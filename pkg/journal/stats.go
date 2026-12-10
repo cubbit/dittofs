@@ -138,11 +138,7 @@ func statsFrom(c datapath.Stats) Stats {
 // Every map and slice in a Stats belongs to the caller: Stats returns copies
 // and never keeps them.
 //
-// decision: Counters carries no descriptor_overruns or
-// descriptor_open_failures, though RFC 1 section 3.9 lists them: nothing
-// maintains a source for either yet. A zero would claim none ever happened,
-// so each is left out until its source lands, which overturns this for that
-// field. SuspectSegments is served, from the unread set's maintained count of
+// SuspectSegments is served from the unread set's maintained count of
 // segments holding a record no read returned.
 type Stats struct {
 	// MaxBytes is the configured capacity. Kind: gauge.
@@ -369,9 +365,6 @@ type ShareStats struct {
 // Counters are the journal's cumulative counts since open. Every field is a
 // counter: it only rises, and restarts at zero on open. Each answers something
 // only the journal knows.
-//
-// The descriptor counters of RFC 1 section 3.9 are left out for the reason
-// Stats gives.
 type Counters struct {
 	// WrittenBytes is the client bytes accepted by WriteAt.
 	WrittenBytes uint64
@@ -444,6 +437,12 @@ type Counters struct {
 	// DoubleRetires is the number of retires that subtracted nothing from the
 	// accounted footprint.
 	DoubleRetires uint64
+
+	// The descriptor counters of RFC 1 §7.4, by the kind of open: opens made
+	// past the bound because no descriptor under it could be closed, and
+	// opens the system refused.
+	DescriptorOverrunsRead, DescriptorOverrunsWrite         uint64
+	DescriptorOpenFailuresRead, DescriptorOpenFailuresWrite uint64
 }
 
 // Histogram is a distribution of durations over fixed buckets.

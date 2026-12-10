@@ -618,44 +618,86 @@ func TestDescriptorsNoSeamCallUnderTheCacheMutex(t *testing.T) {
 	}
 }
 
-// TestDescriptorsRefusalMakesNoIO checks Acquire's refusal: when every slot
-// the budget allows is held by a reference, the acquire fails with
-// ErrNoDescriptor at once, opens nothing and waits for nothing —
-// the refusal is the misconfiguration surfacing, not a queue to wait in.
-func TestDescriptorsRefusalMakesNoIO(t *testing.T) {
-	prof.Watch(t, prof.Options{})
+// TestDescriptorsOverrunOpensPastTheBound checks RFC 1 §7.4's overrun: an
+// acquire that finds every slot held opens one past the bound, counted by
+// kind, and the bound holds again once that descriptor closes.
+func TestDescriptorsOverrunOpensPastTheBound(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		acquire     func(*segment.Descriptors, core.SegmentID) (segment.Ref, error)
+		read, write uint64
+	}{
+		{"read", (*segment.Descriptors).Acquire, 1, 0},
+		{"write", (*segment.Descriptors).AcquireWrite, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof.Watch(t, prof.Options{})
 
-	e := newCache(t, 2)
-	e.stock(t, 3)
-	shutRegister(t, e.c)
+			e := newCache(t, 2)
+			e.stock(t, 4)
+			shutRegister(t, e.c)
 
-	r1, err := e.c.Acquire(1)
-	if err != nil {
-		t.Fatalf("acquiring segment 1 failed: %v", err)
-	}
-	defer r1.Release()
-	r2, err := e.c.Acquire(2)
-	if err != nil {
-		t.Fatalf("acquiring segment 2 failed: %v", err)
-	}
-	defer r2.Release()
-	opens := e.seam.Calls(kit.OpOpen)
+			r1, err := e.c.Acquire(1)
+			if err != nil {
+				t.Fatalf("acquiring segment 1 failed: %v", err)
+			}
+			defer r1.Release()
+			r2, err := e.c.Acquire(2)
+			if err != nil {
+				t.Fatalf("acquiring segment 2 failed: %v", err)
+			}
+			r2Released := false
+			defer func() {
+				if !r2Released {
+					r2.Release()
+				}
+			}()
 
-	start := time.Now()
-	if _, err := e.c.Acquire(3); !errors.Is(err, segment.ErrNoDescriptor) {
-		t.Fatalf("acquiring segment 3 with both slots pinned = %v, want ErrNoDescriptor", err)
-	}
-	if past := time.Since(start); past > time.Second {
-		t.Fatalf("the refusal took %v, want it at once: the bound is not a queue to wait in", past)
-	}
-	if got := e.seam.Calls(kit.OpOpen); got != opens {
-		t.Fatalf("the seam saw %d opens after the refusal, want still %d: the refusal performs no I/O", got, opens)
-	}
+			r3, err := tc.acquire(e.c, 3)
+			if err != nil {
+				t.Fatalf("acquiring segment 3 with both slots pinned = %v, want an overrun open", err)
+			}
+			r3Released := false
+			defer func() {
+				if !r3Released {
+					r3.Release()
+				}
+			}()
+			if got := e.openCount(3); got != 1 {
+				t.Fatalf("segment 3's descriptor count = %d after the overrun open, want 1", got)
+			}
+			if got := e.budget.Open(); got != 2 {
+				t.Fatalf("the budget holds %d slots after the overrun open, want its bound of 2: an overrun takes none", got)
+			}
+			if st := e.c.Stats(); st.OverrunsRead != tc.read || st.OverrunsWrite != tc.write {
+				t.Fatalf("overruns = %d read, %d write, want %d read and %d write", st.OverrunsRead, st.OverrunsWrite, tc.read, tc.write)
+			}
+			r3.Release()
+			r3Released = true
 
-	// One reference returned: one slot is open, so the acquire succeeds.
-	r2.Release()
-	if _, err := e.c.Acquire(3); err != nil {
-		t.Fatalf("acquiring segment 3 after a release = %v, want it to succeed", err)
+			// The overrun took no slot, so its release gives none back.
+			if got := e.budget.Open(); got != 2 {
+				t.Fatalf("the budget holds %d slots after the overrun descriptor's release, want its bound of 2", got)
+			}
+
+			// A slot is free: an acquire of a segment the cache does not hold
+			// takes it and opens no overrun.
+			r2.Release()
+			r2Released = true
+			r4, err := tc.acquire(e.c, 4)
+			if err != nil {
+				t.Fatalf("acquiring segment 4 after a release = %v, want it to succeed", err)
+			}
+			r4.Release()
+			if st := e.c.Stats(); st.OverrunsRead != tc.read || st.OverrunsWrite != tc.write {
+				t.Fatalf("overruns after a normal acquire = %d read, %d write, want still %d and %d", st.OverrunsRead, st.OverrunsWrite, tc.read, tc.write)
+			}
+			// The overrun descriptor held no slot: the open count is back
+			// at the bound.
+			if got := e.c.Stats().Open; got != 2 {
+				t.Fatalf("open descriptors = %d after the overrun descriptor was reclaimed, want the bound of 2", got)
+			}
+		})
 	}
 }
 
@@ -677,6 +719,22 @@ func TestDescriptorsFailedOpenRetries(t *testing.T) {
 	}
 	if got := e.budget.Open(); got != 0 {
 		t.Fatalf("the budget holds %d descriptors after a failed open, want 0: the refused slot returned", got)
+	}
+	if st := e.c.Stats(); st.OpenFailuresRead != 1 || st.OpenFailuresWrite != 0 {
+		t.Fatalf("open failures = %d read, %d write, want 1 read and 0 write", st.OpenFailuresRead, st.OpenFailuresWrite)
+	}
+
+	// A write open the system refuses is counted by its own kind and leaves
+	// no slot.
+	e.seam.SetFault(&eioFault{op: kit.OpOpen, key: name(2), n: 1})
+	if _, err := e.c.AcquireWrite(2); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("the write acquire of segment 2 = %v, want the fault's EIO", err)
+	}
+	if got := e.budget.Open(); got != 0 {
+		t.Fatalf("the budget holds %d descriptors after a refused write open, want 0", got)
+	}
+	if st := e.c.Stats(); st.OpenFailuresRead != 1 || st.OpenFailuresWrite != 1 {
+		t.Fatalf("open failures = %d read, %d write, want 1 read and 1 write", st.OpenFailuresRead, st.OpenFailuresWrite)
 	}
 
 	e.seam.SetFault(nil)
@@ -803,7 +861,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 						return
 					}
 					if err != nil {
-						continue // ErrNoDescriptor under contention: try again
+						continue // a transient open error under contention: try again
 					}
 					if _, err := r.ReadAt(buf, 0); err != nil {
 						t.Errorf("reading segment %d failed: %v", id, err)
@@ -1310,9 +1368,9 @@ func TestDescriptorsForgetKeepsALiveEntry(t *testing.T) {
 // the bound: one journal holds every slot of the shared budget in idle
 // descriptors — nothing of its own held — and a second
 // journal's first read still succeeds, because asking the budget reclaims an
-// idle descriptor from the first journal rather than refusing. A takeSlot
-// that only asked its own cache would answer ErrNoDescriptor and starve every
-// other journal of the process for as long as one holds its descriptors idle.
+// idle descriptor from the first journal rather than opening past the bound.
+// A takeSlot that only asked its own cache would overrun on every read of
+// every other journal for as long as one holds its descriptors idle.
 func TestDescriptorsAIdleJournalYieldsToAnother(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -2258,22 +2316,38 @@ func TestDescriptorsCloseKeepsItsSlotUntilTheFileIsClosed(t *testing.T) {
 		t.Fatal("the Close's file close never reached the hold")
 	}
 
-	if r, err := e.c.Acquire(2); err == nil {
-		r.Release()
-		t.Fatal("Acquire(2) succeeded while segment 1's file was still closing, want ErrNoDescriptor")
-	} else if !errors.Is(err, segment.ErrNoDescriptor) {
-		t.Fatalf("Acquire(2) = %v, want ErrNoDescriptor", err)
+	// The closing descriptor still holds the only slot: the acquire opens
+	// one past the bound.
+	r, err := e.c.Acquire(2)
+	if err != nil {
+		t.Fatalf("Acquire(2) while segment 1's file was still closing = %v, want an overrun open", err)
+	}
+	if got := e.budget.Open(); got != 1 {
+		t.Fatalf("the budget holds %d slots during the close, want 1: the closing descriptor's slot is not back yet", got)
+	}
+	if got := e.c.Stats().OverrunsRead; got != 1 {
+		t.Fatalf("overruns read = %d, want 1", got)
+	}
+	r.Release()
+	if got := e.budget.Open(); got != 1 {
+		t.Fatalf("the budget holds %d slots after the overrun descriptor's release, want 1: it took none", got)
 	}
 
 	h.Release()
 	if err := <-closed; err != nil {
 		t.Fatalf("Close = %v, want nil", err)
 	}
-	r, err := e.c.Acquire(2)
+	if got := e.budget.Open(); got != 0 {
+		t.Fatalf("the budget holds %d slots after the close, want 0", got)
+	}
+	r, err = e.c.Acquire(2)
 	if err != nil {
 		t.Fatalf("Acquire(2) after the close = %v, want nil", err)
 	}
 	r.Release()
+	if got := e.c.Stats().OverrunsRead; got != 1 {
+		t.Fatalf("overruns read = %d after a normal acquire, want still 1", got)
+	}
 }
 
 // TestDescriptorsASecondShutdownWaitsForTheFirst checks that a Shutdown that
@@ -2507,12 +2581,10 @@ func TestDescriptorsSyncDoesNotCoverAWriteInFlight(t *testing.T) {
 	}
 }
 
-// TestDescriptorsEverySlotDirtyOrReferenced checks the refusal when the bound
-// is full of descriptors that may not be closed: two dirty ones at a bound of
-// two leave the third segment's acquire with ErrNoDescriptor, performed with
-// no I/O and no wait — the refusal is the misconfiguration surfacing, which
-// is why the bound must exceed what the process's streams hold at once. It
-// catches a reclaim that falls back to closing a dirty entry.
+// TestDescriptorsEverySlotDirtyOrReferenced checks RFC 1 §7.4's overrun when
+// the bound is full of descriptors that may not be closed: the third
+// segment's acquire opens one past the bound, counted, with neither dirty
+// descriptor closed to make room.
 func TestDescriptorsEverySlotDirtyOrReferenced(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -2531,29 +2603,20 @@ func TestDescriptorsEverySlotDirtyOrReferenced(t *testing.T) {
 		r.Release()
 	}
 
-	opens := e.seam.Calls(kit.OpOpen)
-	start := time.Now()
 	r3, err := e.c.Acquire(3)
 	if err != nil {
-		if !errors.Is(err, segment.ErrNoDescriptor) {
-			t.Fatalf("acquiring segment 3 with every slot dirty = %v, want ErrNoDescriptor", err)
-		}
-	} else {
-		// The acquire succeeded where it must not: release it before the
-		// failure is reported, or the cleanup's Shutdown waits on it
-		// forever and the refusal the test exists to raise never surfaces.
-		r3.Release()
-		t.Fatal("acquiring segment 3 with every slot dirty succeeded, want ErrNoDescriptor")
+		t.Fatalf("acquiring segment 3 with every slot dirty = %v, want an overrun open", err)
 	}
-	if past := time.Since(start); past > time.Second {
-		t.Fatalf("the refusal took %v, want it at once: a dirty slot is not a queue to wait in", past)
+	defer r3.Release()
+	if got := e.openCount(3); got != 1 {
+		t.Fatalf("segment 3's descriptor count = %d after the overrun, want 1", got)
 	}
-	if got := e.seam.Calls(kit.OpOpen); got != opens {
-		t.Fatalf("the seam saw %d opens after the refusal, want still %d: the refusal performs no I/O", got, opens)
+	if st := e.c.Stats(); st.OverrunsRead != 1 || st.OverrunsWrite != 0 {
+		t.Fatalf("overruns = %d read, %d write, want 1 read and 0 write", st.OverrunsRead, st.OverrunsWrite)
 	}
 	for _, id := range []core.SegmentID{1, 2} {
 		if got := e.openCount(id); got != 1 {
-			t.Fatalf("segment %d's descriptor count is %d after the refusal, want its dirty descriptor still held", id, got)
+			t.Fatalf("segment %d's descriptor count = %d after the overrun, want its dirty descriptor still held", id, got)
 		}
 	}
 }
@@ -2640,17 +2703,14 @@ func TestDescriptorsAWriteUnderTheParkedSyncStaysUncovered(t *testing.T) {
 }
 
 // TestDescriptorsTruncateNumbersTheCut checks Ref.Truncate's pin: a cut
-// through a reference numbers the descriptor as a write does, so the cut
-// stays pinned until a sync covers it — an acquire of another segment under
-// the bound is refused ErrNoDescriptor while the cut is unsynced, and passes
-// once a sync has covered it. It catches a Truncate that does not number
-// itself, whose descriptor a later read would close and hand a truncated
-// file to whoever reopens it.
+// numbers the descriptor as a write does, so it stays pinned until a sync
+// covers it — an acquire of another segment opens one past the bound while
+// the cut is unsynced, and takes the slot once a sync has covered it.
 func TestDescriptorsTruncateNumbersTheCut(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	e := newCache(t, 1) // a bound of one: every later acquire needs the slot back
-	e.stock(t, 2)
+	e.stock(t, 3)
 	shutRegister(t, e.c)
 
 	r, err := e.c.Acquire(1)
@@ -2663,9 +2723,14 @@ func TestDescriptorsTruncateNumbersTheCut(t *testing.T) {
 	r.Release()
 
 	// The cut is unsynced, so the descriptor stays pinned: the bound of
-	// one has nothing to give the next acquire.
-	if _, err := e.c.Acquire(2); !errors.Is(err, segment.ErrNoDescriptor) {
-		t.Fatalf("acquiring segment 2 with the truncation unsynced = %v, want ErrNoDescriptor", err)
+	// one has nothing to give the next acquire, which opens one past it.
+	r2, err := e.c.Acquire(2)
+	if err != nil {
+		t.Fatalf("acquiring segment 2 with the truncation unsynced = %v, want an overrun open", err)
+	}
+	r2.Release()
+	if got := e.c.Stats().OverrunsRead; got != 1 {
+		t.Fatalf("overruns read = %d, want 1", got)
 	}
 	if got := e.openCount(1); got != 1 {
 		t.Fatalf("segment 1's descriptor count is %d with an unsynced cut, want it held", got)
@@ -2682,8 +2747,14 @@ func TestDescriptorsTruncateNumbersTheCut(t *testing.T) {
 		t.Fatalf("syncing the cut: %v", err)
 	}
 	r.Release()
-	e.read(t, 2)
+	// A read of a segment the cache does not hold reclaims the idle
+	// overrun descriptor, which gives no slot back, then segment 1's,
+	// clean now that the sync covered the cut.
+	e.read(t, 3)
 	if got := e.openCount(1); got != 0 {
 		t.Fatalf("segment 1's descriptor count is %d after the covering sync, want it evicted", got)
+	}
+	if got := e.c.Stats().OverrunsRead; got != 1 {
+		t.Fatalf("overruns read = %d after a normal acquire, want still 1", got)
 	}
 }

@@ -133,7 +133,7 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 	// nothing durable is claimed for the record the failure lost; the open
 	// fails having retired nothing.
 	cache := segment.NewDescriptors(ra.FS, format.SegmentName, core.NewDescriptorBudget(1))
-	ref, aerr := cache.Acquire(id)
+	ref, aerr := cache.AcquireWrite(id)
 	if aerr != nil {
 		_ = cache.Shutdown()
 		return aerr

@@ -1057,6 +1057,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		return err == nil
 	})
 	state.Set.OnSeal(tr.SealObserved)
+	// A claim released without a retirement wakes the acknowledgement parked
+	// on it: the segment may be retirable now, or held and owed a repack.
+	state.Set.OnClaimRelease(func(id core.SegmentID) {
+		c.ackWaits.done(id, retiredReleased)
+	})
 
 	// The repack pass over the core's own pieces: the selector claims the
 	// candidates a pass runs over, the copier copies and carries under the

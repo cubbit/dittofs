@@ -1491,7 +1491,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// The new segment, opened and named: the header is written once, at
 	// offset 0, and a failure past the take ends the taken segment in the
 	// ledger and releases the ref, leaving the stream on its old segment.
-	ref, err := s.cache.Acquire(id)
+	ref, err := s.cache.AcquireWrite(id)
 	if err != nil {
 		return unwind(Ref{}, err)
 	}
