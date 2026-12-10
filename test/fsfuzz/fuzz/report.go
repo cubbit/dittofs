@@ -116,7 +116,11 @@ func (rp *Report) Write(dir string) (string, error) {
 		if len(m.Leads) > 0 {
 			fmt.Fprintf(&sum, "leads (other divergences met while minimising): %s\n", strings.Join(m.Leads, ", "))
 		}
-		fmt.Fprintf(&sum, "\nreplay: fsfuzz run --plan %s\n\n%s", filepath.Join(d, "minimized.plan"), m.Plan.Format())
+		proto := m.Plan.Proto
+		if proto == "" {
+			proto = "smb"
+		}
+		fmt.Fprintf(&sum, "\nreplay: fsfuzz run --proto %s --plan %s\n\n%s", proto, filepath.Join(d, "minimized.plan"), m.Plan.Format())
 	} else {
 		_ = os.Remove(filepath.Join(d, "minimized.plan"))
 		_ = os.Remove(filepath.Join(d, "minimized.trace"))

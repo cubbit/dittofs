@@ -88,7 +88,7 @@ func TestWorkerLocal(t *testing.T) {
 // A divergence's signature names the op and the two errnos; outputs name the
 // part that differs.
 func TestCompareSignatures(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	s := Step{User: "bob", Op: "open", Args: map[string]string{"path": "f0"}, Out: "bob.h0"}
 	d, _ := c.compare(s, Reply{Errno: int(unix.EACCES)}, Reply{})
 	if d == nil || d.Sig != "open:errno:EACCES/OK" {
@@ -193,7 +193,7 @@ func TestTreeSetupLocal(t *testing.T) {
 		{Path: "f1", Len: "0", Data: "zero"},
 		{Path: WideDir, Dir: true, Fill: 250},
 	}
-	setup := tree.SetupSteps()
+	setup := tree.SetupSteps("smb")
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
 	for _, ts := range setup {
@@ -294,7 +294,7 @@ func TestApplyACEEdit(t *testing.T) {
 // A timeout on one side is signed by that side, whatever the other answered;
 // a crash is a divergence on one side or both; a timeout on both sides agrees.
 func TestTimeoutsAndCrashes(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	s := Step{User: "bob", Op: "pread", Args: map[string]string{"slot": "bob.h0"}}
 	for _, x := range []struct {
 		ref, dut int
@@ -320,7 +320,7 @@ func TestTimeoutsAndCrashes(t *testing.T) {
 // allocation difference, noted like two different offsets; SEEK_HOLE's ENXIO,
 // and SEEK_DATA's other errnos, still diverge.
 func TestSeekDataENXIOIsANote(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	seek := func(whence string) Step {
 		return Step{User: "bob", Op: "lseek", Args: map[string]string{"slot": "bob.h0", "off": "0", "whence": whence}}
 	}
@@ -349,5 +349,22 @@ func TestMinimizeBudgetExpires(t *testing.T) {
 	m := Minimize(fakeExec(func(*Plan) string { return "x" }), first, &bytes.Buffer{})
 	if !m.Incomplete || m.Runs != 0 {
 		t.Errorf("expired budget: Incomplete=%v Runs=%d, want true, 0", m.Incomplete, m.Runs)
+	}
+}
+
+// The NFS protocol turns on owner and permission comparison without needing
+// the posix profile.
+func TestNFSComparerOwnerBits(t *testing.T) {
+	at := func(uid, gid, perm uint32) *Output {
+		return &Output{Stat: &StatOut{Type: "file", UID: uid, GID: gid, Perm: perm}}
+	}
+	c := newComparer("nfs", "", testResolver())
+	s := Step{Op: "stat", Args: map[string]string{"path": "f1"}}
+	if d, _ := c.compare(s, Reply{Out: at(20001, 21003, 0o644)}, Reply{Out: at(20002, 21003, 0o644)}); d == nil || d.Sig != "stat:owner:file" {
+		t.Fatalf("owners: got %+v", d)
+	}
+	c = newComparer("nfs", "", testResolver())
+	if d, _ := c.compare(s, Reply{Out: at(20001, 21003, 0o644)}, Reply{Out: at(20001, 21003, 0o600)}); d == nil || d.Sig != "stat:perm:file" {
+		t.Fatalf("perm: got %+v", d)
 	}
 }

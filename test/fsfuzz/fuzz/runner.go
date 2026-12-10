@@ -40,27 +40,40 @@ type UserCred struct {
 	UID      int    `json:"uid"`
 	GID      int    `json:"gid"`
 	Keytab   string `json:"keytab,omitempty"`
+	Groups   []int  `json:"groups,omitempty"`
 }
 
-// validate refuses a uid or gid outside 1..0xFFFFFFFE. Such a value cannot
-// name a fixture user: a negative id or 0xFFFFFFFF would not set the worker's
-// credential as intended, and 0 would leave it running as root, where a domain
-// user is expected (DESIGN.md §4.1). The uint32 conversion happens after this.
-func (c UserCred) validate(name string) error {
+// validate refuses a uid, gid or supplementary group outside 1..0xFFFFFFFE.
+// Such a value cannot name a fixture user: a negative id or 0xFFFFFFFF would
+// not set the worker's credential as intended, and 0 would leave it running as
+// root, where a domain user is expected (DESIGN.md §4.1). The NFS fixture's
+// admin is the exception: its workers run as the export's local uids and the
+// admin is root on purpose (no_root_squash). The uint32 conversion happens
+// after this.
+func (c UserCred) validate(name string, allowRoot bool) error {
 	const maxID = int64(math.MaxUint32)
-	if int64(c.UID) <= 0 || int64(c.UID) >= maxID {
-		return fmt.Errorf("user %q: uid %d outside 1..%d", name, c.UID, maxID-1)
+	bad := func(id int) bool {
+		return int64(id) < 0 || int64(id) >= maxID || (id == 0 && !allowRoot)
 	}
-	if int64(c.GID) <= 0 || int64(c.GID) >= maxID {
-		return fmt.Errorf("user %q: gid %d outside 1..%d", name, c.GID, maxID-1)
+	if bad(c.UID) {
+		return fmt.Errorf("user %q: uid %d outside the accepted range", name, c.UID)
+	}
+	if bad(c.GID) {
+		return fmt.Errorf("user %q: gid %d outside the accepted range", name, c.GID)
+	}
+	for _, g := range c.Groups {
+		if bad(g) {
+			return fmt.Errorf("user %q: group %d outside the accepted range", name, g)
+		}
 	}
 	return nil
 }
 
 // Env is everything a run needs from the fixture.
 type Env struct {
-	Proto     string              `json:"proto"` // smb | nfs
-	Dut       string              `json:"dut"`   // dfs | ref
+	Proto     string              `json:"proto"`          // smb | nfs
+	Dut       string              `json:"dut"`            // dfs | ref
+	Vers      string              `json:"vers,omitempty"` // nfs: 3, 4.0 or 4.1
 	NotRun    string              `json:"not_run,omitempty"`
 	RefRoot   string              `json:"ref_root"` // mountpoint of the reference share
 	DutRoot   string              `json:"dut_root"`
@@ -151,7 +164,8 @@ func NewRunner(env Env, hooks Hooks, log io.Writer) (*Runner, error) {
 		res.Accounts[n] = sid
 	}
 	for name, cred := range env.Users {
-		if err := cred.validate(name); err != nil {
+		allowRoot := env.Proto == "nfs" && name == "admin"
+		if err := cred.validate(name, allowRoot); err != nil {
 			return nil, err
 		}
 	}
@@ -187,6 +201,14 @@ func (w *workerProc) kill() {
 	_ = w.cmd.Wait()
 }
 
+func uint32s(in []int) []uint32 {
+	out := make([]uint32, len(in))
+	for i, v := range in {
+		out[i] = uint32(v) //nolint:gosec // UserCred.validate bounds it
+	}
+	return out
+}
+
 // WorkerEnv is the environment variable carrying a worker's configuration.
 const WorkerEnv = "FSFUZZ_WORKER"
 
@@ -218,8 +240,12 @@ func (r *Runner) worker(user string) (*workerProc, error) {
 	cmd.Env = append(os.Environ(), WorkerEnv+"="+string(b),
 		fmt.Sprintf("KRB5CCNAME=FILE:/tmp/krb5cc_%d", cred.UID))
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Credential: &syscall.Credential{Uid: uint32(cred.UID), Gid: uint32(cred.GID), Groups: []uint32{}},
-		Setsid:     true,
+		Credential: &syscall.Credential{
+			Uid:    uint32(cred.UID), //nolint:gosec // UserCred.validate bounds it
+			Gid:    uint32(cred.GID), //nolint:gosec // UserCred.validate bounds it
+			Groups: uint32s(cred.Groups),
+		},
+		Setsid: true,
 	}
 	if user == "admin" {
 		// The passthrough ioctl that sends an explicit SET_SPARSE needs
@@ -556,6 +582,16 @@ func (r *Runner) localID(t string) int {
 			return c.UID
 		}
 	}
+	if r.env.Proto == "nfs" {
+		switch t {
+		case "devs":
+			return 21001
+		case "engineering":
+			return 21002
+		case "fuzzers":
+			return 21003
+		}
+	}
 	for i, tr := range Trustees {
 		if tr.V == t {
 			return 30000 + i
@@ -629,8 +665,10 @@ func (r *Runner) Run(p *Plan) *Result {
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
 	defer func() {
-		if b, err := os.ReadFile("/proc/mounts"); err == nil {
-			r.checkServerino(res, string(b))
+		if r.env.Proto != "nfs" {
+			if b, err := os.ReadFile("/proc/mounts"); err == nil {
+				r.checkServerino(res, string(b))
+			}
 		}
 	}()
 	defer r.cleanup(dir)
@@ -638,10 +676,10 @@ func (r *Runner) Run(p *Plan) *Result {
 		res.Err = err
 		return res
 	}
-	cmp := newComparer(r.env.Profile, r.resolver)
+	cmp := newComparer(r.env.Proto, r.env.Profile, r.resolver)
 	// The tree is built as admin steps, compared like plan steps: a server
 	// that cannot build it the same way diverges at a step numbered T.
-	for _, ts := range p.Tree.SetupSteps() {
+	for _, ts := range p.Tree.SetupSteps(r.env.Proto) {
 		sr := r.runStepFrom(p.Round, dir, ts.N, "T", ts.Step, cmp, true)
 		sr.Line = "T" + strings.TrimLeft(sr.Line, "0123456789")
 		res.Steps = append(res.Steps, sr)
@@ -788,17 +826,28 @@ func (r *Runner) runStepFrom(round uint64, dir string, n int, label string, s St
 // setupRound creates the round directory as admin on both sides and sets the
 // round root's DACL.
 func (r *Runner) setupRound(dir, root string) error {
-	text, ok := RoundRoots[root]
-	if !ok {
-		return fmt.Errorf("unknown round root %q", root)
-	}
-	d, err := r.resolver.Parse(text)
-	if err != nil {
-		return err
-	}
-	sdBytes, err := d.Marshal()
-	if err != nil {
-		return err
+	var sdBytes []byte
+	var spec RootSpec
+	if r.env.Proto == "nfs" {
+		s, ok := NFSRoots[root]
+		if !ok {
+			return fmt.Errorf("unknown NFS round root %q", root)
+		}
+		spec = s
+	} else {
+		text, ok := RoundRoots[root]
+		if !ok {
+			return fmt.Errorf("unknown round root %q", root)
+		}
+		d, err := r.resolver.Parse(text)
+		if err != nil {
+			return err
+		}
+		b, err := d.Marshal()
+		if err != nil {
+			return err
+		}
+		sdBytes = b
 	}
 	// A member server may still be settling just after a mount, so a setup
 	// call retries a refusal for a short time every round. Five seconds is
@@ -811,6 +860,16 @@ func (r *Runner) setupRound(dir, root string) error {
 		path := filepath.Join(r.root(side), dir)
 		if rep := setupCall(&Request{Side: side, Op: "mkdir", Path: path, Mode: 0o777}); rep.Errno != 0 || rep.Fatal != "" {
 			return fmt.Errorf("%s: mkdir %s: %s%s", side, dir, errName(rep.Errno), rep.Fatal)
+		}
+		if r.env.Proto == "nfs" {
+			// chown clears setuid/setgid, so the mode goes on after it.
+			if rep := setupCall(&Request{Side: side, Op: "chown", Path: path, UID: spec.UID, GID: spec.GID}); rep.Errno != 0 || rep.Fatal != "" {
+				return fmt.Errorf("%s: chown round root: %s%s", side, errName(rep.Errno), rep.Fatal)
+			}
+			if rep := setupCall(&Request{Side: side, Op: "chmod", Path: path, Mode: spec.Mode}); rep.Errno != 0 || rep.Fatal != "" {
+				return fmt.Errorf("%s: chmod round root: %s%s", side, errName(rep.Errno), rep.Fatal)
+			}
+			continue
 		}
 		if rep := setupCall(&Request{Side: side, Op: "setacl", Path: path, Part: "dacl", SD: sdBytes}); rep.Errno != 0 || rep.Fatal != "" {
 			return fmt.Errorf("%s: set round root: %s%s", side, errName(rep.Errno), rep.Fatal)
@@ -855,6 +914,11 @@ func (r *Runner) cleanup(dir string) {
 }
 
 func (r *Runner) adminTakeOver(side, path string) {
+	if r.env.Proto == "nfs" {
+		r.call("admin", &Request{Side: side, Op: "chmod", Path: path, Mode: 0o777})
+		r.call("admin", &Request{Side: side, Op: "chown", Path: path, UID: 0, GID: 0})
+		return
+	}
 	own, _ := r.resolver.Parse("O:AdministratorG:DU")
 	full, _ := r.resolver.Parse("D:(A;OICI;FA;;;Administrator)(A;OICI;FA;;;WD)")
 	ownBin, _ := own.Marshal()
@@ -931,13 +995,17 @@ func (r *Runner) sweep(round uint64, dir string, cmp *comparer, res *Result) {
 			// The wide directory's fillers are empty files the listing
 			// above already compared; looking at each would cost thousands
 			// of requests per round.
-			if IsFiller(p) {
+			if IsFiller(p) || r.env.Proto == "nfs" && isSillyName(e.Name) {
 				continue
 			}
 			steps := []Step{
 				{User: "admin", Op: "lstat", Args: map[string]string{"path": p}},
-				{User: "admin", Op: "getdosattr", Args: map[string]string{"path": p}},
-				{User: "admin", Op: "getacl", Args: map[string]string{"path": p, "part": "ntsd"}},
+			}
+			if r.env.Proto != "nfs" {
+				steps = append(steps,
+					Step{User: "admin", Op: "getdosattr", Args: map[string]string{"path": p}},
+					Step{User: "admin", Op: "getacl", Args: map[string]string{"path": p, "part": "ntsd"}},
+				)
 			}
 			if e.Type == "file" {
 				steps = append(steps,

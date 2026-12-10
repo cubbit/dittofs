@@ -35,6 +35,22 @@ func TestNewRunnerRefusesOutOfRangeIDs(t *testing.T) {
 	}
 }
 
+func TestNFSAdminMayBeRoot(t *testing.T) {
+	if _, err := NewRunner(Env{Proto: "nfs", Users: map[string]UserCred{"admin": {UID: 0, GID: 0, Groups: []int{21000}}}}, nil, io.Discard); err != nil {
+		t.Fatalf("NFS admin at uid 0: %v", err)
+	}
+	for _, cred := range []UserCred{
+		{UID: -1, GID: 20001},
+		{UID: 0, GID: 20001},
+		{UID: 20001, GID: math.MaxUint32},
+		{UID: 20001, GID: 20001, Groups: []int{0}},
+	} {
+		if _, err := NewRunner(Env{Proto: "nfs", Users: map[string]UserCred{"alice": cred}}, nil, io.Discard); err == nil {
+			t.Errorf("NFS alice %+v: accepted", cred)
+		}
+	}
+}
+
 func TestResolveRefusesFallocateModeOver32Bits(t *testing.T) {
 	r := &Runner{env: Env{RefRoot: "/r", DutRoot: "/d"}, resolver: testResolver()}
 	step := func(mode string) Step {
