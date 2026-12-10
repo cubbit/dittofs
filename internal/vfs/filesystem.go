@@ -194,6 +194,7 @@ type Filesystem struct {
 	callbackErrors *prometheus.CounterVec
 	refusals       prometheus.Counter
 	opSeconds      *prometheus.HistogramVec
+	opObs          opTable // opSeconds' series, resolved once
 
 	clock Clock
 	retry time.Duration // grantRetry but in tests
@@ -280,6 +281,7 @@ func New(d Deps) (*Filesystem, error) {
 	if fs.clock == nil {
 		fs.clock = hostClock{time.Now()}
 	}
+	fs.opObs = newOpTable(fs.opSeconds)
 	fs.callers = newCallers(d.Identity, fs.clock.Now, maxCallers, maxCallerGroups)
 	fs.engine, fs.checks, fs.opens, fs.log = d.Engine, d.Open.Checks(), d.Open.Opens(), d.Logger
 	if fs.log == nil {

@@ -111,3 +111,12 @@ func opSeconds(t *testing.T, reg *prometheus.Registry, op, protocol, outcome str
 	}
 	return nil
 }
+
+// The table holds a cell for every protocol kind: the kind past its last
+// slot has no label of its own, so a kind added after SMB fails here until
+// protocolSlots counts it.
+func TestOpTableHoldsEveryProtocol(t *testing.T) {
+	if got := entity.Protocol(protocolSlots).Label(); got != "none" {
+		t.Errorf("protocol kind %d is labelled %q past the table's %d slots, want none", protocolSlots, got, protocolSlots)
+	}
+}

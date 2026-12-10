@@ -6,6 +6,9 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
 
@@ -21,20 +24,58 @@ var _ vfs.Service = timed{}
 // Timed is fs as the Service adapters call, each call timed.
 func (fs *Filesystem) Timed() vfs.Service { return timed{fs} }
 
+// The outcome label's values, indexing opTable's last dimension.
+const (
+	outcomeOK = iota
+	outcomeError
+	outcomeDelay
+	outcomes
+)
+
+var outcomeNames = [outcomes]string{"ok", "error", "delay"}
+
+// protocolSlots is how many protocol kinds opTable holds a cell for, the
+// zero kind, none, included: every kind the context can carry, up to SMB.
+const protocolSlots = int(entity.ProtocolSMB) + 1
+
+// opTable is each (op, protocol, outcome) series of vfs_op_seconds, resolved
+// once when the filesystem is built, so that recording a call looks no label
+// up and allocates nothing. It is indexed by op, then protocol kind, then
+// outcome; two kinds under one label, NFSv3 and NLM, share the one child.
+type opTable [][protocolSlots][outcomes]prometheus.Observer
+
+// newOpTable resolves every series of h.
+func newOpTable(h *prometheus.HistogramVec) opTable {
+	t := opTable{{}} // Op 0 names no operation
+	for op := vfs.Op(1); op.String() != "Op(?)"; op++ {
+		var row [protocolSlots][outcomes]prometheus.Observer
+		for p := range protocolSlots {
+			for o := range outcomes {
+				row[p][o] = h.WithLabelValues(op.Label(), entity.Protocol(p).Label(), outcomeNames[o])
+			}
+		}
+		t = append(t, row)
+	}
+	return t
+}
+
 // observe records one call of op that started at start on the filesystem's
 // clock and answered *err: ok, error, or delay for ErrDelay. A nil err is a
 // call whose errors are answers, not failures.
 func (fs *Filesystem) observe(ctx context.Context, op vfs.Op, start time.Duration, err *error) {
-	outcome := "ok"
+	o := outcomeOK
 	switch {
 	case err == nil || *err == nil:
 	case errors.Is(*err, vfs.ErrDelay):
-		outcome = "delay"
+		o = outcomeDelay
 	default:
-		outcome = "error"
+		o = outcomeError
 	}
 	p, _ := vfs.ProtocolFrom(ctx) // an emitter's read of the label
-	fs.opSeconds.WithLabelValues(op.Label(), p.Label(), outcome).Observe((fs.clock.Elapsed() - start).Seconds())
+	if int(p) >= protocolSlots {
+		p = 0
+	}
+	fs.opObs[op][p][o].Observe((fs.clock.Elapsed() - start).Seconds())
 }
 
 func (tm timed) Propose(ctx context.Context, c vfs.Call, info vfs.ClientInfo) (_ vfs.Proposal, err error) {
