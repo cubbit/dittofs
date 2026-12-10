@@ -116,7 +116,13 @@ func (rp *Report) Write(dir string) (string, error) {
 	}
 	files["summary.txt"] = sum.String()
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0o644); err != nil {
+		// Write beside the target and rename, so a killed rewrite never leaves a
+		// truncated plan or trace where a complete earlier write had succeeded.
+		tmp := filepath.Join(d, "."+name+".tmp")
+		if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+			return "", err
+		}
+		if err := os.Rename(tmp, filepath.Join(d, name)); err != nil {
 			return "", err
 		}
 	}

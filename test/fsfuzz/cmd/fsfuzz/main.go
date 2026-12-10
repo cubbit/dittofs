@@ -312,11 +312,14 @@ func runCmd(args []string) (int, error) {
 			}
 			stable, sigs := fuzz.Stability(r, res)
 			rp.Stable, rp.Sigs = stable, sigs
-			if stable && *minimize {
-				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
-			}
 			if _, err := rp.Write(*reports); err != nil {
 				return 2, err
+			}
+			if stable && *minimize {
+				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
+				if _, err := rp.Write(*reports); err != nil {
+					return 2, err
+				}
 			}
 		}
 		// Rewritten after every round, so a run stopped part way still

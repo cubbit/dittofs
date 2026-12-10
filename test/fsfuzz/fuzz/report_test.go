@@ -34,4 +34,17 @@ func TestReportWriteBeforeStability(t *testing.T) {
 	if got := string(b); strings.Contains(got, "UNSTABLE") || !strings.Contains(got, "stability not checked") {
 		t.Errorf("summary before stability = %q, want it to say stability was not checked", got)
 	}
+
+	rp.Stable = true
+	dir2, err := rp.Write(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(filepath.Join(dir2, "summary.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); !strings.Contains(got, "stable over") || strings.Contains(got, "not checked") {
+		t.Errorf("stable summary = %q, want the stable verdict", got)
+	}
 }

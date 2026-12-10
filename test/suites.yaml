@@ -254,16 +254,17 @@ suites:
     timeout: { test: 105m, cell: 110m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
   # cell, because it runs on tmpfs and is non-blocking: it currently finds a deterministic
-  # "acknowledged writes lost" divergence on develop, so it would turn the night red until
-  # the engine or the model is fixed. It still runs and keeps its crashers under {out}.
-  # decision: non-blocking until that divergence is fixed; make it blocking then.
+  # "acknowledged writes lost" divergence on develop (#7939), so it would turn the
+  # night red until the engine or the model is fixed. It still runs and keeps its
+  # crashers under {out}.
+  # decision: non-blocking until #7939 is fixed; make it blocking then.
   fuzz-engine:
     tier: nightly
     blocking: false
     cmd:
       # FuzzEngine's own advice: on tmpfs, where some inputs that take seconds on ext4 don't.
       # No /dev/shm on macOS, and some hosts mount it noexec: probe it, else use TMPDIR.
-      - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=/dev/shm/.dt-fuzz-exec-$$; if printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; elif [ "$d" = /dev/shm ]; then d=/tmp; fi; rm -f "$q"; fi; go test -list "^$t$" $p | grep -qx $t && TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
+      - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=/dev/shm/.dt-fuzz-exec-$$; if printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; rm -f "$q"; fi; unset GOTMPDIR; go test -list "^$t$" $p | grep -qx $t && TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
@@ -993,7 +994,7 @@ suites:
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - { sh: 'n=900; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git rev-parse --short HEAD 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+      - { sh: 'n=900; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git describe --always --abbrev=9 --dirty --exclude=* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
     # The normal block is ~18m; the extra headroom covers one stable failure's
@@ -1004,7 +1005,7 @@ suites:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - { sh: 'n=900; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git rev-parse --short HEAD 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan when the failure was stable" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=900; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git describe --always --abbrev=9 --dirty --exclude=* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan when minimisation completed, otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
