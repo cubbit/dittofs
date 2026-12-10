@@ -448,6 +448,10 @@ func TestEndASealEndedSegmentSendsOneEvent(t *testing.T) {
 	if err := e.seam.Schedule(kit.Failing(kit.OpSync, streamSegName(p1.Loc.Segment), 1, syscall.EIO)); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
+	// The seal's record sync is held until the rest has landed: a seal that
+	// failed first would end the successor while it is still empty, and the
+	// rest's roll would pass it by for a third segment.
+	held := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 	straddle := streamTestBody(3072, 0xa5)
 	h, body := streamWriteHeader(streamFileID(2), 4096, straddle, 7, core.Version{Counter: 2})
 	p2, err := e.s.AppendRoll(h, body, segment.Roll{})
@@ -462,10 +466,24 @@ func TestEndASealEndedSegmentSendsOneEvent(t *testing.T) {
 	// seal it left behind.
 	rest := straddle[p2.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
-	p3, err := e.s.AppendRoll(h2, b2, segment.Roll{})
-	if err != nil {
-		t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", err)
+	restDone := make(chan endAppendResult, 1)
+	go func() {
+		p, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+		restDone <- endAppendResult{p: p, err: err}
+	}()
+	// A roll that waited for the held seal would never return, so the
+	// bounded wait is the assertion.
+	var p3 segment.Placed
+	select {
+	case r := <-restDone:
+		if r.err != nil {
+			t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", r.err)
+		}
+		p3 = r.p
+	case <-time.After(10 * time.Second):
+		t.Fatal("the AppendRoll of the rest never returned while the seal's record sync was held: the roll waits for the seal it left behind")
 	}
+	held.Release()
 	succ := p3.Loc.Segment
 	if succ == p1.Loc.Segment {
 		t.Fatalf("the rest landed in segment %d, want the successor", succ)
