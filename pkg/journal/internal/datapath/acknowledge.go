@@ -526,11 +526,16 @@ func extentOverlaps(a, b core.Extent) bool {
 // a retirer that keeps a retired segment's sync answer for a later caller to
 // read.
 //
-// decision: the wait ends on the retirement's sync answer, the core's close
-// or the caller's context, never on a timer: a retirement the worker refuses
-// releases its claim and is retried by the worker, so the acknowledgement
-// waits on until it lands. Overturned by a retirer that signals a refused
-// retirement, which would let the call answer the refusal at once.
+// decision: the wait ends on the retirement's sync answer, the core's close,
+// the journal turning read-only or the caller's context, never on a timer: a
+// retirement the worker refuses releases its claim and is retried by the
+// worker, so the acknowledgement waits on until it lands. A read-only journal
+// retries nothing, so the switch ends the wait whoever holds the claim. The
+// ceiling is a retirement already past its read-only check, which unlinks
+// after the call answered: the operation stays running and its resume finds
+// the segment gone (ErrNotInSet answers nil).
+// Overturned by a retirer that signals every refusal it or its worker gives,
+// which would let the call answer the refusal at once.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 	for range ackRetireSteps {
 		gone := c.ackWaits.wait(seg)
@@ -595,19 +600,8 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
-			select {
-			case r := <-gone:
-				switch r {
-				case retiredDurable:
-					return nil
-				case retiredNotDurable:
-					return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
-				}
-				return core.ErrClosed
-			case <-ctx.Done():
-				c.ackWaits.cancel(seg, gone)
-				return ctx.Err()
-			}
+
+			return c.waitRetired(ctx, seg, gone)
 		default:
 			c.ackWaits.cancel(seg, gone)
 			return rerr
@@ -617,6 +611,57 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		return nil
 	}
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
+}
+
+// waitRetired parks the call on gone, the wait registered for seg's
+// retirement, until that retirement answers, the core closes, the journal
+// turns read-only or ctx ends.
+//
+// A read-only journal runs no retirement (the retirer refuses before it
+// touches anything, and its worker's pass returns without calling it), so no
+// answer would come. The call then answers the refusal the journal gives a
+// write, naming the segment, and the operation stays running for the next
+// open. An answer already delivered when the switch is seen wins: that
+// retirement happened. The ceiling is a retirement already past its
+// read-only check, which unlinks after the call answered: its resume finds
+// the segment gone (ErrNotInSet answers nil).
+func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan retiredAnswer) error {
+	select {
+	case r := <-gone:
+		return retiredResult(seg, r)
+	case <-ctx.Done():
+		c.ackWaits.cancel(seg, gone)
+		return ctx.Err()
+	case <-c.dur.ReadOnlyCh():
+		select {
+		case r := <-gone:
+			return retiredResult(seg, r)
+		default:
+		}
+
+		c.ackWaits.cancel(seg, gone)
+
+		return fmt.Errorf(
+			"journal: the acknowledged segment %d cannot retire in a read-only journal: %w",
+			seg,
+			c.dur.Admit(),
+		)
+	}
+}
+
+// retiredResult is what the call answers for a retirement's answer r.
+func retiredResult(seg core.SegmentID, r retiredAnswer) error {
+	switch r {
+	case retiredDurable:
+		return nil
+	case retiredNotDurable:
+		return fmt.Errorf(
+			"journal: the acknowledged segment %d was unlinked, but its directory sync failed",
+			seg,
+		)
+	}
+
+	return core.ErrClosed
 }
 
 // RetireAcknowledged retires seg as the acknowledgement's step 3 does: its
