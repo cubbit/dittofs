@@ -60,16 +60,19 @@ func (s *Sessions) Conns(sess *Session) int {
 }
 
 // Latest is the back channel of cl's sessions bound last that a connection
-// is still bound to, nil when none is: where a callback of the client goes.
-// The registry's lock is released before any channel's is taken.
+// is still bound to and that is not silent, nil when none is: where a
+// callback of the client goes. A silent channel sends nothing, so it is the
+// answer only when it is the client's one channel with a connection, which
+// then refuses the call with its own error. The registry's lock is released
+// before any channel's is taken.
 func (s *Sessions) Latest(cl vfs.ClientID) *BackChannel {
 	s.mu.Lock()
 	sessions := slices.Clone(s.byClient[cl])
 	s.mu.Unlock()
 
 	var (
-		latest *BackChannel
-		high   uint64
+		latest, quiet *BackChannel
+		high, quietAt uint64
 	)
 
 	for _, sess := range sessions {
@@ -81,11 +84,20 @@ func (s *Sessions) Latest(cl vfs.ClientID) *BackChannel {
 		b.mu.Lock()
 		stamp := b.stamp
 		live := len(b.conns) > 0
+		silent := b.silentLocked()
 		b.mu.Unlock()
 
-		if live && stamp > high {
+		switch {
+		case !live:
+		case silent && stamp > quietAt:
+			quiet, quietAt = b, stamp
+		case !silent && stamp > high:
 			latest, high = b, stamp
 		}
+	}
+
+	if latest == nil {
+		return quiet
 	}
 
 	return latest

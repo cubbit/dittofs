@@ -160,9 +160,9 @@ func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel
 // their deadline are dropped as they come to be sent. The caller holds the
 // client's back-channel lock.
 //
-// decision: a carried call is sent by the session's end, where another back
-// channel of the client is live, by a slot of a live channel freeing, and
-// otherwise by the first sweep after a bind, never by the bind itself:
+// decision: a carried call is sent by the session's end or the sweep that
+// finds a channel silent, where another back channel of the client is live,
+// by a slot of a live channel freeing, and otherwise by the first sweep after a bind, never by the bind itself:
 // CREATE_SESSION binds its back channel before the client reads the reply
 // naming the session, so a call queued then names a session the client does
 // not know yet. That window is narrowed, not closed: a sweep that runs

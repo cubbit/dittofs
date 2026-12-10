@@ -100,18 +100,17 @@ type heldRecall struct {
 	sent  bool
 }
 
-// carriedCall is one call a session's end left held, kept by the client's
-// limiter: the operation it carries past CB_SEQUENCE and its first
-// sending's reading on the sessions' clock, which its deadline counts from.
+// carriedCall is one call a session's end or a silent channel left held, kept by the client's
+// limiter: the operation it carries past CB_SEQUENCE and its first sending's reading on the
+// sessions' clock, which its deadline counts from.
 type carriedCall struct {
 	op    cb.Argop
 	first time.Duration
 }
 
-// carryList is the calls a client's ended sessions left held, oldest first,
-// for the client's live back channels to send as new calls. Its mutex is the
-// last lock of all, taken under a channel's: a slot that frees on an answer
-// takes from it there.
+// carryList is the calls a client's ended or silent sessions left held, oldest first, for the
+// client's live back channels to send as new calls. Its mutex is the last lock of all, taken under
+// a channel's: a slot that frees on an answer takes from it there.
 type carryList struct {
 	mu    sync.Mutex
 	calls []carriedCall
@@ -128,13 +127,14 @@ type placedCall struct {
 // heldLocked takes the calls of the ended channel that no connection sends,
 // held on their slot or held to be sent again, within their deadline, for
 // the client's next back channel: the session's end leaves no way to retry
-// them over it (RFC 8881 section 2.10.6.2). The caller holds the client's
-// back-channel lock.
+// them over it (RFC 8881 section 2.10.6.2). Each slot it takes is retired,
+// so a call is carried once. The caller holds the client's back-channel lock.
 //
 // decision: a call in flight on a connection still bound at the session's
 // end is not carried, since the client may have read it and answer it, and
-// a recall the client answered stays answered. Overturned if a client is
-// seen dropping a recall it read on a session it then destroyed.
+// a recall the client answered stays answered. A silent channel's calls are
+// carried by the sweep, once it has unbound its connections. Overturned if a
+// client is seen dropping a recall it read on a session it then destroyed.
 func (b *BackChannel) heldLocked() []carriedCall {
 	b.mu.Lock()
 
@@ -145,17 +145,18 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	var out []carriedCall
 
 	for i := range b.tab {
-		e := b.tab[i].call
-		if b.tab[i].busy && e != nil && e.c == nil && now-e.first < backCallDeadline {
+		if e := b.tab[i].call; b.heldSlotLocked(i, now) {
 			out = append(out, carriedCall{
 				op:    e.op,
 				first: e.first,
 			})
+
+			b.tab[i].busy, b.tab[i].retired, b.tab[i].call = false, true, nil
 		}
 	}
 
 	for _, r := range b.overtaken {
-		if !r.sent && now-r.first < backCallDeadline {
+		if carriable(r, now) {
 			out = append(out, carriedCall{
 				op:    cb.Argop{Op: cb.OpRecall, Recall: r.args},
 				first: r.first,
@@ -166,6 +167,45 @@ func (b *BackChannel) heldLocked() []carriedCall {
 	b.overtaken = nil
 
 	return out
+}
+
+// silentHolds reports whether the channel is silent and holds a call
+// heldLocked would take.
+func (b *BackChannel) silentHolds() bool {
+	b.mu.Lock()
+
+	defer b.mu.Unlock()
+
+	if !b.silentLocked() {
+		return false
+	}
+
+	now := b.clk.Elapsed()
+
+	for i := range b.tab {
+		if b.heldSlotLocked(i, now) {
+			return true
+		}
+	}
+
+	return slices.ContainsFunc(b.overtaken, func(r heldRecall) bool {
+		return carriable(r, now)
+	})
+}
+
+// heldSlotLocked reports whether slot i holds a call no connection sends,
+// within its deadline: one heldLocked takes. The caller holds the channel's
+// mutex.
+func (b *BackChannel) heldSlotLocked(i int, now time.Duration) bool {
+	e := b.tab[i].call
+
+	return b.tab[i].busy && e != nil && e.c == nil && now-e.first < backCallDeadline
+}
+
+// carriable reports whether the held recall r is unsent and within its
+// deadline: one heldLocked takes.
+func carriable(r heldRecall, now time.Duration) bool {
+	return !r.sent && now-r.first < backCallDeadline
 }
 
 // carryOnLocked puts the client's oldest carried call inside its deadline on
