@@ -31,11 +31,32 @@ func knownLoss(h format.RecordHeader) bool {
 // its effect, so a reconcile that covers it must be judged by metadata.
 func (st State) corruptNamed() bool {
 	for _, c := range st.Tails.Corrupt {
-		if !knownLoss(c.header()) {
-			return false
+		h := c.header()
+		if knownLoss(h) {
+			continue
 		}
+		if st.judged(c.Segment, h.Offset, h.Offset+h.Size()) {
+			// A per-range reconciled record already covers this record's
+			// bytes: the metadata reconcile that named the range judged
+			// the effect, so the open does not owe it again.
+			continue
+		}
+		return false
 	}
 	return true
+}
+
+// judged reports whether a per-range reconciled record on disk covers the
+// bytes [start, end) of segment id: the metadata reconcile that named the
+// range judged every effect inside it, so a later open owes nothing for
+// those bytes again.
+func (st State) judged(id core.SegmentID, start, end int64) bool {
+	for _, r := range st.Kinds.Ranges {
+		if r.Segment == id && r.Start <= start && r.End >= end {
+			return true
+		}
+	}
+	return false
 }
 
 // unaccounted reports whether this open's recovery leaves something the

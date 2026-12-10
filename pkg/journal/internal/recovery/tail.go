@@ -124,6 +124,19 @@ func isCounted(counted []core.NamedRange, id core.SegmentID, start, end int64) b
 	return false
 }
 
+// coveredByCounted reports whether a reconciled record on disk covers the
+// bytes [start, end) of segment id whole. The reconcile that named the
+// covering range judged every record in it, so a shorter missing end the
+// same record covers is not unbounded again.
+func coveredByCounted(counted []core.NamedRange, id core.SegmentID, start, end int64) bool {
+	for _, r := range counted {
+		if r.Segment == id && r.Start <= start && r.End >= end {
+			return true
+		}
+	}
+	return false
+}
+
 // countRange folds one range that names no record into tl's answer, the one
 // the open reads for its report, its raise and its reconcile: counted says
 // whether a reconciled record on disk already named the range — such a one
@@ -374,7 +387,7 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				// unnamed whatever the remnant's headers name — unless an
 				// earlier open already named this exact end with its
 				// per-range record, which judged the suffix with it.
-				if !isCounted(counted, id, start, sc.Size) {
+				if !coveredByCounted(counted, id, start, sc.Size) {
 					out.Unbounded = append(out.Unbounded, id)
 				}
 				drops, serr := sweepRangeHeaders(rd, identity, sc, start, sc.Size)

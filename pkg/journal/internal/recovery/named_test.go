@@ -423,3 +423,26 @@ func TestRangesNamedReadsTheTwinsCoverage(t *testing.T) {
 		t.Errorf("rangesNamed() = true over a range reaching past the twin's span, want false")
 	}
 }
+
+// TestAJudgedRangeCoversItsCorruptRecords holds the other half of a
+// per-range record: once metadata has judged a counted range, a corrupt
+// non-write record inside it does not owe the reconcile again on the next
+// open, though the drop itself remains on disk.
+func TestAJudgedRangeCoversItsCorruptRecords(t *testing.T) {
+	const seg = core.SegmentID(2)
+	at := int64(format.SegmentHeaderSize)
+	trunc := format.RecordHeader{Kind: format.KindTruncate, Segment: seg, Offset: at}
+	st := State{}
+	st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: trunc}}}
+
+	if st.corruptNamed() {
+		t.Fatalf("corruptNamed() = true before any per-range record, want false")
+	}
+	st.Kinds.Ranges = []core.NamedRange{{Segment: seg, Start: at - 8, End: at + trunc.Size() + 8}}
+	if !st.corruptNamed() {
+		t.Errorf("corruptNamed() = false over a corrupt record a judged range covers, want true")
+	}
+	if st.unaccounted() {
+		t.Errorf("unaccounted() = true over a judged corrupt record, want false: the metadata reconcile already judged it")
+	}
+}
