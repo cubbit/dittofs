@@ -129,7 +129,7 @@ While children run, you hold the contended resources. When one asks:
 ## 5. Shepherd the merge queue
 
 Do not merge by hand. Arm each PR once its head is approved with no open thread, with
-`scripts/arm-pr.sh <PR>` (`pr-opening`), and the target's merge queue
+`scripts/arm-pr.sh <PR>` (`.github/instructions/pr-opening.instructions.md`), and the target's merge queue
 serializes the landing: it tests every PR on top of the target plus the entries
 ahead of it, so nothing needs rebasing just because another PR landed.
 

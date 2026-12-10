@@ -384,7 +384,7 @@ else that is red gets fixed, on this branch, and the loop returns to step 6.
 ## 10. Merge and close
 
 Once a reviewer approves, arm it with `scripts/arm-pr.sh <PR>` (`pr-opening`): you arm it,
-nobody else does. Auto-merge then puts it in the merge queue once it is green, so do not merge by hand — but every Copilot comment must be
+nobody else does, unless you run under `solve-issues`, whose orchestrator arms it. Auto-merge then puts it in the merge queue once it is green, so do not merge by hand — but every Copilot comment must be
 addressed before the approval lands. The issue closes as step 8 says.
 Once merged:
 

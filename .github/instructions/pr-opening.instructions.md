@@ -169,17 +169,20 @@ The check counts each writer's latest verdict, so an approval from an account wi
 access does not count, and neither does one followed by a request for changes. It counts any
 thread it did not fetch as open. It is necessary, not sufficient: a blocking point left in a
 review body, not a thread, does not show in it, so read each writer's latest review body for
-an `issue (blocking)` before you arm. Resolve each suggestion or question thread that is
-answered, as [`REVIEW.md`](../../REVIEW.md) §3 lets the author, so a bot thread nobody owns does
-not hold the PR. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, and
-a §2 thread by a maintainer.
+an `issue (blocking)` before you arm. Resolve each answered thread that is not an
+`issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
+the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
+writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. The script
+reads the bodies too: it refuses while a writer's latest review that is not an approval names
+an `issue (blocking)` or `objection (blocking)`. Past 100 threads it never arms, which fails
+closed.
 
 Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
-(`gh pr merge <PR> --disable-auto`). Arm it again only when the reviewer has approved the new
+(`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new
 head and no thread is open. After a rebase whose `git range-diff` shows no change to the PR's
 own commits, the reviewer re-approves without a new round (`REVIEW.md` §3). GitHub sends the
 reviewer no notice of a rebase, so ask for it: `gh pr edit <PR> --add-reviewer <login>`, with the
-empty `git range-diff` in a comment.
+approved SHA and the new head in a comment, so the reviewer can run the `git range-diff`.
 
 Why: the repository keeps an approval of an older head, and the merge queue requires
 an approving review, green checks and signed commits, but not resolved threads. So a PR

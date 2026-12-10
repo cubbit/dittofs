@@ -25,22 +25,27 @@ fi
 
 # Each writer's latest verdict counts, so an approval from an account without
 # write access does not, and neither does one followed by a request for
-# changes. A thread the query did not fetch counts as open.
+# changes. A thread the query did not fetch counts as open. A writer whose
+# latest review is not an approval and names an issue or objection
+# (blocking) in its body blocks the arm, since a review body is no thread; a
+# bot's review and the author's own replies are left out of that read.
 verdict=$(gh api graphql -F n="$pr" -F owner='{owner}' -F name='{repo}' -f query='query($owner:String!,$name:String!,$n:Int!){
-  repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid
+  repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid author{login}
   latestOpinionatedReviews(first:100,writersOnly:true){nodes{state commit{oid}}}
+  latestReviews(first:100){nodes{author{__typename login} state body}}
   reviewThreads(last:100){totalCount nodes{isResolved}}}}}' \
-	--jq '.data.repository.pullRequest | .headRefOid as $h | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
+	--jq '.data.repository.pullRequest | .headRefOid as $h | .author.login as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
     | {head: $h,
        approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
-       open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length))}') || {
+       open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length)),
+       blocked: [.latestReviews.nodes[] | select(.author.__typename == "User" and .author.login != $me and .state != "APPROVED" and (.body | test("(issue|objection) \\(blocking\\)"; "i"))) | .author.login]}') || {
 	echo "arm-pr: the query for #$pr failed" >&2
 	exit 2
 }
 echo "$verdict"
 
-if [ "$(jq -r '.approved and .open == 0' <<<"$verdict")" != true ]; then
-	echo "arm-pr: #$pr is not ready: it needs an approved head and no open thread" >&2
+if [ "$(jq -r '.approved and .open == 0 and (.blocked | length) == 0' <<<"$verdict")" != true ]; then
+	echo "arm-pr: #$pr is not ready: it needs an approved head, no open thread, and no review body naming a blocking point" >&2
 	exit 1
 fi
 $check && exit 0
