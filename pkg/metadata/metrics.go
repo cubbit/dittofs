@@ -3,6 +3,7 @@ package metadata
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -114,8 +115,15 @@ const (
 	areaServer    = "server"
 )
 
+// kindSeries is one op's series, made on the op's first transaction.
+type kindSeries struct {
+	read, written prometheus.Observer
+	retries       prometheus.Counter
+}
+
 // storeMetrics is a kv.Observer that records into the store's series.
 type storeMetrics struct {
+	byKind    [1 + kinds]atomic.Pointer[kindSeries]
 	keys      *prometheus.HistogramVec
 	retries   *prometheus.CounterVec
 	conflicts *prometheus.CounterVec
@@ -154,18 +162,35 @@ func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *st
 
 func (m *storeMetrics) Call(c kv.Call, d time.Duration) { m.calls[c].Observe(d.Seconds()) }
 
+// series is the op's series of kind, made on first use: a series appears
+// once its op has run, and a transaction looks its series up without
+// hashing labels.
+func (m *storeMetrics) series(kind int) *kindSeries {
+	if k := m.byKind[kind].Load(); k != nil {
+		return k
+	}
+	op := kindOps[kind]
+	k := &kindSeries{
+		read:    m.keys.WithLabelValues(op, "read"),
+		written: m.keys.WithLabelValues(op, "written"),
+		retries: m.retries.WithLabelValues(op),
+	}
+	m.byKind[kind].CompareAndSwap(nil, k)
+	return m.byKind[kind].Load()
+}
+
 func (m *storeMetrics) Done(d kv.Done) {
-	op := kindOps[d.Kind]
+	k := m.series(d.Kind)
 	c := d.Counts
-	m.keys.WithLabelValues(op, "read").Observe(float64(c.Gets + c.Versions + c.Befores + c.Scanned))
+	k.read.Observe(float64(c.Gets + c.Versions + c.Befores + c.Scanned))
 	if d.Update {
 		written := c.Sets + c.Deletes
-		m.keys.WithLabelValues(op, "written").Observe(float64(written))
+		k.written.Observe(float64(written))
 		m.entries.Observe(float64(written))
 		m.bytes.Observe(float64(d.Bytes))
 	}
 	if d.Attempts > 1 {
-		m.retries.WithLabelValues(op).Add(float64(d.Attempts - 1))
+		k.retries.Add(float64(d.Attempts - 1))
 	}
 	if d.Conflicts > 0 {
 		m.conflicts.WithLabelValues(kindArea(d.Kind)).Add(float64(d.Conflicts))

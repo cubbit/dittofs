@@ -739,7 +739,7 @@
     {
       "type": "timeseries",
       "title": "Transaction entries against the limit",
-      "description": "Keys one update's last attempt set or deleted (dittofs_metadata_txn_entries), p99 and the largest bucket reached, against the backend's limit (dittofs_metadata_txn_entries_limit). A transaction past the limit fails with the backend's too-large error, so the store sizes its batches from it; a p99 near the line means a batch size is wrong. A limit of 0 is a backend with none.",
+      "description": "Keys one update's last attempt set or deleted (dittofs_metadata_txn_entries), p99 and the largest bucket reached, against the backend's limit (dittofs_metadata_txn_entries_limit). A transaction past the limit fails with the backend's too-large error, so the store sizes its batches from it; a p99 near the line means a batch size is wrong. A limit of 0 is a backend with none. The histogram's top bucket is 4,096 keys, so a quantile past it reads 4,096.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

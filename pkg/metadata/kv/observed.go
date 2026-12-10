@@ -58,47 +58,66 @@ type Done struct {
 // Observed wraps a KV and reports each transaction to Observer: the time of
 // each read call and of the commit, and once the call returns, what its last
 // attempt touched and how often it conflicted.
+//
+// ponytail: an attempt is counted when fn runs. A backend that retries
+// before running fn, as fdbkv does when its read version is too old or when
+// it reads back the mark of a commit whose outcome was unknown, retries
+// uncounted, and the commit's time then spans those attempts. Have the
+// backend report its attempts when a FoundationDB deployment needs its
+// conflict rate exact.
 type Observed struct {
 	KV
 	Observer Observer
 }
 
-func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
-	var last tally
-	attempts := 0
-	var ended time.Time // when the last attempt's fn returned nil, so its commit began
-	err := o.KV.Update(ctx, func(t Txn) error {
-		attempts++
-		last, ended = tally{obs: o.Observer}, time.Time{}
-		err := fn(&countingTxn{Txn: t, c: &last})
-		if err == nil {
-			ended = time.Now()
-		}
-		return err
-	})
-	if !ended.IsZero() {
-		o.Observer.Call(CallCommit, time.Since(ended))
+// observedTxn is one observed call's state, in one allocation: the tally,
+// the wrapper fn sees, and the attempts.
+type observedTxn struct {
+	last     tally
+	txn      countingTxn
+	reader   countingReader
+	fn       func(Txn) error
+	attempts int
+	ended    time.Time // when the last attempt's fn returned nil, so its commit began
+}
+
+func (x *observedTxn) attempt(t Txn) error {
+	x.attempts++
+	x.last, x.ended = tally{obs: x.last.obs}, time.Time{}
+	x.txn = countingTxn{Txn: t, c: &x.last}
+	err := x.fn(&x.txn)
+	if err == nil {
+		x.ended = time.Now()
 	}
-	conflicts := max(attempts-1, 0)
+	return err
+}
+
+func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
+	x := &observedTxn{last: tally{obs: o.Observer}, fn: fn}
+	err := o.KV.Update(ctx, x.attempt)
+	if !x.ended.IsZero() {
+		o.Observer.Call(CallCommit, time.Since(x.ended))
+	}
+	conflicts := max(x.attempts-1, 0)
 	if errors.Is(err, ErrConflict) {
 		conflicts++
 	}
-	kind := last.writeKind
+	kind := x.last.writeKind
 	if kind == 0 {
-		kind = last.readKind
+		kind = x.last.readKind
 	}
-	o.Observer.Done(Done{Update: true, Counts: last.Counts, Bytes: last.bytes, Kind: kind,
-		Attempts: attempts, Conflicts: conflicts, Err: err})
+	o.Observer.Done(Done{Update: true, Counts: x.last.Counts, Bytes: x.last.bytes, Kind: kind,
+		Attempts: x.attempts, Conflicts: conflicts, Err: err})
 	return err
 }
 
 func (o *Observed) View(ctx context.Context, fn func(Reader) error) error {
-	last := tally{obs: o.Observer}
-	attempts := 0
+	x := &observedTxn{last: tally{obs: o.Observer}}
 	err := o.KV.View(ctx, func(r Reader) error {
-		attempts++
-		return fn(&countingReader{Reader: r, c: &last})
+		x.attempts++
+		x.reader = countingReader{Reader: r, c: &x.last}
+		return fn(&x.reader)
 	})
-	o.Observer.Done(Done{Counts: last.Counts, Kind: last.readKind, Attempts: attempts, Err: err})
+	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind, Attempts: x.attempts, Err: err})
 	return err
 }
