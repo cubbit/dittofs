@@ -249,9 +249,12 @@ func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) e
 // retry it waits for a wake alone.
 //
 // ponytail: a lookup of a namespace the map lacks wakes a retry at once, so
-// while the control plane cannot be read and such lookups keep coming, Run
-// retries back to back, one round at a time. Hold a woken retry to the
-// backoff too if those rounds show in the control plane's load.
+// while such lookups keep coming Run retries back to back, one round at a
+// time: while the control plane cannot be read, and for the process's life
+// with it healthy when a fill fails for good, a namespace holding no
+// encrypts or one whose value is not true or false, which is never stored.
+// Hold a woken retry to the backoff after a failed round if those rounds
+// show in the control plane's load.
 func (e *Encrypts) Run(ctx context.Context) {
 	backoff := encryptsRetryMin
 	for {
@@ -265,9 +268,13 @@ func (e *Encrypts) Run(ctx context.Context) {
 		case <-e.wake:
 		case <-wait:
 		}
-		if err := e.retry(ctx); err == nil {
+		switch err := e.retry(ctx); {
+		case err == nil:
 			backoff = encryptsRetryMin
-		} else {
+		case ctx.Err() != nil:
+			// The round failed because the node is stopping, not the
+			// control plane; Run returns at its next wait.
+		default:
 			backoff = min(2*backoff, encryptsRetryMax)
 			e.log.Warn("encrypts: a retry of the failed fills failed; namespaces not filled are answered as encrypting",
 				"error", err, "retry_in", backoff)

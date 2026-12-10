@@ -637,3 +637,28 @@ func TestPinOfUnfilledPlainNamespace(t *testing.T) {
 	}
 	a.Release()
 }
+
+// A round failing because Run's context ended logs no warning: a node's stop
+// is not the control plane failing.
+func TestEncryptsRunStoppingLogsNoWarning(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	var logged bytes.Buffer
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)), slog.New(slog.NewTextHandler(&logged, nil)))
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	f.hold, f.held = make(chan struct{}), make(chan struct{})
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	waitFor(t, "the round's read held", f.held)
+	stop()
+	close(f.hold)
+	waitFor(t, "Run returning after its context ended", done)
+	if got := logged.String(); strings.Contains(got, "level=WARN") {
+		t.Errorf("a round failed while Run stopped logged %q, want no warning", got)
+	}
+}
