@@ -57,7 +57,7 @@
           },
           "filters": [],
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ \"$journal\" && span.journal.root = true && span:name =~ \"journal.$op\" } | histogram_over_time(span:duration)",
+          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | histogram_over_time(span:duration)",
           "queryType": "traceql",
           "refId": "A",
           "step": "15s"
@@ -110,7 +110,7 @@
           "filters": [],
           "legendFormat": "{{name}} p{{p}}",
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ \"$journal\" && span.journal.root = true && span:name =~ \"journal.$op\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
+          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
           "queryType": "traceql",
           "refId": "A",
           "step": "15s"
@@ -165,7 +165,7 @@
           },
           "filters": [],
           "limit": 50,
-          "query": "{ span.journal =~ \"$journal\" && span.journal.root = true && span:name =~ \"journal.$op\" } | select(span:name, span:duration, span.journal)",
+          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | select(span:name, span:duration, span.journal)",
           "queryType": "traceql",
           "refId": "A",
           "tableType": "traces"
@@ -247,21 +247,20 @@
     "list": [
       {
         "name": "journal",
-        "label": "Journal",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
+        "label": "Journal (empty = all)",
+        "type": "textbox",
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
         },
-        "definition": "label_values(dittofs_journal_max_bytes, journal)",
-        "query": "label_values(dittofs_journal_max_bytes, journal)",
-        "refresh": 1,
-        "sort": 1,
-        "multi": false,
-        "includeAll": false,
-        "regex": "",
-        "options": [],
-        "current": {}
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ]
       },
       {
         "current": {
@@ -273,7 +272,7 @@
         "multi": false,
         "name": "op",
         "options": [],
-        "query": ".*,sync,reserve_refused,repack_pass,open(\\..*)?,fill,offload_pass",
+        "query": ".*,sync,reserve_refused,repack_pass,open,fill,offload_pass",
         "type": "custom"
       },
       {
