@@ -361,9 +361,9 @@ func TestWriteAt_LaterPieceFails(t *testing.T) {
 	f := testFile(12)
 	c, seam = newTestCore(t, func(o *coreOptions) {
 		o.afterAppend = func() {
-			// Piece 1 is in its segment and not yet published: every segment
-			// after its own fails to take a write, so the next piece's record
-			// cannot land.
+			// Piece 1 is in its segment and not yet published: the segment
+			// after its own fails every write this WriteAt makes there, so
+			// the next piece's record cannot land.
 			if !armed.Load() {
 				return
 			}
