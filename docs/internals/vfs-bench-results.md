@@ -37,7 +37,7 @@ DITTOFS_STRESS_SCALE=full \
 
 `vfs-bench` is the manual suite in `test/suites.yaml`; `VFS_BENCH_COUNT=1` takes one count, and an
 unset `DITTOFS_BENCH_DIR` fails it with exit 2 before measuring, since every benchmark would skip.
-The tag `vfs_load` keeps the package's `engine_conformance` files out of the binary. No `-race`:
+The package's engine tests carry no tag, so the binary holds them too, and `-run ^$` skips them. No `-race`:
 the detector changes the timings the figures measure. `DITTOFS_STRESS_SCALE=small` runs the
 scenarios over a hosted runner's filesystem and checks only that they still run; the figures here
 come from `full` alone (RFC 17 §8, D3).

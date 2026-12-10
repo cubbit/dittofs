@@ -33,9 +33,3 @@
   category: feature
   reason: 'Waits on offload being composed. The settled answer gives retry-later for dirty bytes only with a put-healthy store behind them (RFC 8 section 10.2), and this part composes no store, so the settled no-space in settled() stands; this row checks only that the share filled to its limit is refused with retry-later while another share is healthy, and goes green once offload reads the store put-health for the dirty half. The other share being served is TestRFC8B_SharedJournal and passes.'
   issue: '#5757'
-- test: TestContentSuiteOverTheJournal/ACopyAnswersTheVerifierFromBeforeItsFirstChunk
-  message: 'the Content under test cannot hold a copy after its first chunk'
-  status: skip
-  fix: wontfix
-  category: permanent
-  reason: 'the real journal has no hook to hold a clone once its first chunk is staged, and none is added for a test: the case runs over the engine on the fake journal, whose next CloneTarget waits until released, and over Memory; this subject runs every other content case.'

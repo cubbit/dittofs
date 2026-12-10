@@ -1,4 +1,4 @@
-//go:build engine_conformance && engine_soak
+//go:build engine_soak
 
 package integration
 

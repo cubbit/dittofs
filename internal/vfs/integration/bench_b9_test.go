@@ -1,4 +1,4 @@
-//go:build engine_conformance && engine_bench
+//go:build engine_bench
 
 package integration
 
