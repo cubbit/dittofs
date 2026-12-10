@@ -216,8 +216,8 @@ problem: do not *wait* for the matrix before checking Copilot either.
 
 ## 5. Shepherd the merge queue
 
-Do not merge by hand. Arm each PR (`gh pr merge <PR> --auto`) once its head is approved with no open
-thread (`pr-opening`),
+Do not merge by hand. Arm each PR once its head is approved with no open thread: run
+`pr-opening`'s check, then `gh pr merge <PR> --auto --match-head-commit <head>` with the head it printed,
 and the target's merge queue serializes the landing: it tests every PR on top of
 the target plus the entries ahead of it, so a green check on a stale base no longer
 decides anything, and nothing needs rebasing just because another PR landed.
@@ -226,7 +226,7 @@ What the queue does not do is your part:
 
 - **Check `Closes #NNNN` on every PR** (`gh pr view <PR> --json body`), before it
   is approved — see the scratchpad collision in step 3.
-- **Gate the approval on Copilot.** Auto-merge fires once the PR is approved and
+- **Gate the approval on Copilot.** Auto-merge, once armed, fires when the PR is
   green, so every Copilot finding (step 4b) must be addressed before approval
   lands, not after.
 - **Order, when it matters.** The queue lands PRs in the order they become ready.
@@ -235,8 +235,8 @@ What the queue does not do is your part:
   holds several issues on the same code (step 1) is the usual case.
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
   removed from it. Hand it back to that issue's agent with the failure — it has the
-  context you do not — and once fixed, it re-queues with `gh pr merge <PR> --auto` when
-  the fixed head is approved with no open thread (`pr-opening`).
+  context you do not — and once fixed, it is armed again as above, once the
+  fixed head is approved with no open thread.
 
 On `develop`, the default branch, the issues close themselves on merge; on
 any other target, close them by hand. To add verification notes use

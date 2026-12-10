@@ -84,7 +84,7 @@ Each child prompt says explicitly which skill to work and where the boundaries
 are — the three genuinely shared resources below, plus this deviation:
 
 - **STOP after the PR is green and every Copilot comment is addressed. Do NOT
-  merge by hand** — the orchestrator arms it once its head is approved. Report the PR number
+  merge by hand** — the orchestrator arms it once its head is approved with no open thread. Report the PR number
   and a one-paragraph summary of the root cause. The orchestrator follows the
   merge queue (step 5).
 - **Scratchpad filenames must be issue-scoped** (`pr-body-1958.md`, not
@@ -128,8 +128,8 @@ While children run, you hold the contended resources. When one asks:
 
 ## 5. Shepherd the merge queue
 
-Do not merge by hand. Arm each PR (`gh pr merge <PR> --auto`) once its head is approved
-with no open thread (`.github/instructions/pr-opening.instructions.md`), and the target's merge queue
+Do not merge by hand. Arm each PR once its head is approved with no open thread: run
+`pr-opening`'s check, then `gh pr merge <PR> --auto --match-head-commit <head>` with the head it printed, and the target's merge queue
 serializes the landing: it tests every PR on top of the target plus the entries
 ahead of it, so nothing needs rebasing just because another PR landed.
 
@@ -137,15 +137,14 @@ What the queue does not do is your part:
 
 - **Check `Closes #NNNN` on every PR** (`gh pr view <PR> --json body`) before it
   is approved.
-- **Gate the approval on Copilot.** Auto-merge fires once the PR is approved and
+- **Gate the approval on Copilot.** Auto-merge, once armed, fires when the PR is
   green, so every Copilot finding must be addressed before approval lands.
 - **Order, when it matters.** The queue lands PRs in the order they become ready;
   where one must land before another, the PRs are stacked.
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
   removed from it. Hand it back to that issue's agent through the supervisor
-  channel — it has the context you do not — and once fixed, re-queue it with
-  `gh pr merge <PR> --auto` when the fixed head is approved with no open thread
-  (`pr-opening`).
+  channel — it has the context you do not — and once fixed, arm it again as above,
+  once the fixed head is approved with no open thread.
 
 Once everything is landed, in the MAIN checkout on merged code:
 
