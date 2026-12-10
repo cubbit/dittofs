@@ -40,11 +40,15 @@ type Params struct {
 	//
 	// decision: the journal's settings arrive here, as journal.WithSettings,
 	// because Engine.Apply takes only the engine's own settings and forwards
-	// none to the journal; the node passes no settings, so its journals
-	// open on the defaults. Move the journal's settings to Apply, and narrow this to
+	// none to the journal. Move the journal's settings to Apply, and narrow this to
 	// storage and mount options, when the node first applies configured
-	// journal settings.
+	// journal settings through it.
 	Journal []journal.Option
+	// JournalSettings are one device's own settings, keyed by its path: the
+	// bootstrap's per-journal streams and spare target. Each non-zero field
+	// replaces that field of the settings Journal gives the device; the
+	// other fields, and a device named in no entry, keep Journal's.
+	JournalSettings map[string]journal.Settings
 }
 
 // Compose builds open state over p.Store and returns it with the engine's
@@ -65,7 +69,11 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 			for i, m := range recorded {
 				marks[i] = journal.SyncMark(m)
 			}
-			j, err := journal.Open(ctx, dir, floor, expect, marks, journalOptions(p, expect)...)
+			opts := journalOptions(p, expect)
+			if over, ok := p.JournalSettings[dir]; ok {
+				opts = withSettings(opts, over)
+			}
+			j, err := journal.Open(ctx, dir, floor, expect, marks, opts...)
 			if err != nil {
 				return nil, err
 			}
@@ -85,6 +93,22 @@ func noTrace(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, fu
 	return ctx, func(error) {}
 }
 
+// withSettings returns opts with over's non-zero fields laid over the
+// settings already in them, so a device's stock replaces only its own two
+// values and every other setting — a maximum, an idle-seal threshold, a
+// test's segment cap — survives.
+func withSettings(opts []journal.Option, over journal.Settings) []journal.Option {
+	settings := journal.SettingsOf(opts...)
+	if over.Streams != 0 {
+		settings.Streams = over.Streams
+	}
+	if over.SpareTarget != 0 {
+		settings.SpareTarget = over.SpareTarget
+	}
+
+	return append(opts[:len(opts):len(opts)], journal.WithSettings(settings))
+}
+
 // journalOptions adds to the options every journal opens with the two the
 // identity the open resolved carries: the tracer adapted to the journal's
 // own, and the logger naming this journal — each only when the caller
@@ -101,6 +125,31 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 	// The caller's own options come last, so one it names itself, a logger or
 	// a tracer, replaces the one derived from the node's.
 	return append(opts, p.Journal...)
+}
+
+const (
+	journalRootAttribute      = "journal.root"
+	journalSpanAttributeCount = 2 // the journal identity and journal.root
+)
+
+// journalRootContextKey carries the lineage of journal spans a context is
+// inside, so only the outermost span of each journal is its root. A different
+// journal's operation is still the root of its own subtree, and an A → B → A
+// chain keeps the inner A under the outer A.
+type journalRootContextKey struct{}
+
+type journalLineage struct {
+	id     journal.JournalID
+	parent *journalLineage
+}
+
+func (l *journalLineage) has(id journal.JournalID) bool {
+	for ; l != nil; l = l.parent {
+		if l.id == id {
+			return true
+		}
+	}
+	return false
 }
 
 // journalTracer adapts the host's OpenTelemetry tracer to the journal's own
@@ -126,17 +175,31 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 // anyway. Withdraw it when a request span reaches the node: the journal marks
 // its background contexts, the adapter gates the request-path ops on
 // IsSampled, and the engine's own Deps.Tracer takes the same adaptation.
+//
+// decision: journal.root is a trace-shape boolean, not one of RFC 25 §6.1's
+// operation fields. It marks the outermost journal span of a subtree as a
+// virtual root even when a caller's span is its OTel parent. The marker is an
+// attribute alone: the trace ID and parentage stay unchanged, so a trace can
+// be read as if it started at the journal without detaching it from the
+// request it belongs to. Withdraw it if a backend can select the journal's
+// outer span from span names and parentage alone.
 func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	ident := attribute.String("journal", hex.EncodeToString(id[:]))
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {
-		kvs := make([]attribute.KeyValue, 0, len(attrs)+1)
+		lineage, _ := ctx.Value(journalRootContextKey{}).(*journalLineage)
+		nested := lineage.has(id)
+		kvs := make([]attribute.KeyValue, 0, len(attrs)+journalSpanAttributeCount)
 		kvs = append(kvs, ident)
 		for _, a := range attrs {
 			if kv, ok := otelAttr(a); ok {
 				kvs = append(kvs, kv)
 			}
 		}
+		kvs = append(kvs, attribute.Bool(journalRootAttribute, !nested))
 		c, s := t.Start(ctx, "journal."+string(op), trace.WithAttributes(kvs...))
+		if !nested {
+			c = context.WithValue(c, journalRootContextKey{}, &journalLineage{id: id, parent: lineage})
+		}
 		return c, func(err error) {
 			if err != nil {
 				s.RecordError(err)

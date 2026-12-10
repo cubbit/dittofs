@@ -40,6 +40,14 @@ type Config struct {
 	// way.
 	SparesReady func(SparesWait)
 
+	// IdlePassReady, when not nil, is called by Open with the opened
+	// journal's idle-sealer pass wait, before Open returns: the callback a
+	// test uses to wait for the pass an advance of the clock releases. It is
+	// a hook the test components pass through WithIdlePassReady, off the
+	// journal's public surface; production callers set nothing, and an Open
+	// with no callback runs the same either way.
+	IdlePassReady func(IdlePass)
+
 	// NoRetireStart, when true, keeps the retirement worker from starting,
 	// so a test drives every retirement itself through Repack. It is a hook
 	// the test components pass through journaltest; production
@@ -70,6 +78,18 @@ type SparesWait interface {
 	// before — and returns nil there, the core.ErrClosed of a stopped pool,
 	// and the context's error once it is done.
 	WaitIdle(ctx context.Context) error
+	// WaitReserveSpare blocks until the pool holds a ready spare of the
+	// repack reserve, and answers as WaitSpares does otherwise: the spare
+	// refusal naming LimitSpare once the pool stands idle with none.
+	WaitReserveSpare(ctx context.Context) error
+}
+
+// IdlePass waits for the idle sealer of the journal Open built.
+type IdlePass interface {
+	// WaitPass blocks until the sealer is waiting on its timer and returns a
+	// channel closed when the pass that timer releases completes. A stopped
+	// sealer returns a closed channel.
+	WaitPass(ctx context.Context) (<-chan struct{}, error)
 }
 
 // Settings are the journal's settings. A zero field takes its default; a

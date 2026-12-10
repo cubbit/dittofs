@@ -407,8 +407,18 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// open, refuses none the reserve here admits: the plan stays the bound.
 	// Withdrawn when the open draws these records through the capacity
 	// ledger instead of counting its own reserve.
-	plan, past := planOpenLosses(*st, d.Named, d.PlacedUnsynced, capacity.OpenReserveRecords(headroomRecords))
+	plan, past := planOpenLosses(*st, d.Named, d.PlacedUnsynced, d.DeferredLoss, capacity.OpenReserveRecords(headroomRecords))
 	st.Kinds.PastReserve = past
+	// A synced loss the reserve could not hold is deferred: its record is
+	// the retiring copy's to write, so this open's debt is not accounted
+	// for until that copy lands. The reconcile record the open appends for
+	// it keeps the debt across the segment's retirement.
+	for _, l := range plan {
+		if l.Deferred && l.Synced {
+			st.Unaccounted = true
+			st.UnnamedDebt = true
+		}
+	}
 
 	// appends wait for the pool's settle before the first record: asked here
 	// rather than ahead of the pass, for the placement above is what names
@@ -509,7 +519,7 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 // over one piece, which the next open's placement answers once. Withdrawn
 // when the open learns which found loss records are durable, or when an
 // acknowledged loss's record reaches the pass.
-func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent) bool, reserve int) (plan []durability.Loss, past []ReadOnlyDrop) {
+func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent) bool, deferred func(core.SegmentID, core.Seq, core.Extent) (durability.Loss, bool), reserve int) (plan []durability.Loss, past []ReadOnlyDrop) {
 	type pieceKey struct {
 		seq core.Seq
 		ext core.Extent
@@ -542,20 +552,13 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		})
 	}
 	for _, c := range st.Tails.Corrupt {
-		// decision: a corrupt hold, unhold or stamp the catalogue named draws
-		// no reserve: it carries no content, so no piece of the plan is keyed
-		// by its seq and the Lose the draw buys appends nothing. A corrupt
-		// unmark or offloaded never reaches this list from the catalogue —
-		// the catalogue feeds those kinds on the entry's word. Only a
-		// catalogue entry decides the exclusion: a drop the catalogue made
-		// carries the entry, whose RecordOffset is never 0 since every record
-		// starts past the segment header, while a scanned drop carries a
-		// header and a zero entry. A scanned corrupt hold, unhold or stamp
-		// whose header verified does name its kind, and keeps its draw: the
-		// draw buys a Lose that appends nothing, so it costs reserve and no
-		// record. Overturned by a loss event that ever answers a header-only
-		// record's seq.
-		if c.Drop.Entry.RecordOffset != 0 && headerOnlyAside(c.Drop.Entry.Kind) {
+		// decision: only a corrupt write or fill's effect is a loss record's
+		// to carry. Every other kind's replacement would be wrong or
+		// unrepresentable — a loss names the record it dropped, a clone its
+		// source, a hold its cut, a removal its extent — so the drop is left
+		// to the reconcile the open owes for it, and no reserve is drawn.
+		// Overturned by a loss record that carries another kind's effect.
+		if !knownLoss(c.header()) {
 			continue
 		}
 		l := corruptLoss(c)
@@ -569,6 +572,12 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		}
 		owed := unsynced(l.Seq, l.Extent)
 		if !owed && named(l.Seq, l.Extent) {
+			if prior, deferred := deferred(c.Segment, l.Seq, l.Extent); deferred {
+				// Re-plan the stored loss as deferred: this open's index
+				// still needs the cut, and the retiring copy writes the record.
+				prior.Deferred, prior.Seg = true, c.Segment
+				plan = append(plan, prior)
+			}
 			continue
 		}
 		seen[k] = true
@@ -584,13 +593,6 @@ func planOpenLosses(st State, named, unsynced func(seq core.Seq, ext core.Extent
 		plan = append(plan, l)
 	}
 	return plan, past
-}
-
-// headerOnlyAside reports whether k is a catalogued kind whose record carries
-// no content and whose seq no placed piece answers to: a hold, an unhold or
-// a stamp.
-func headerOnlyAside(k format.Kind) bool {
-	return k == format.KindHold || k == format.KindUnhold || k == format.KindStamp
 }
 
 // rangeIn answers whether the open counted any range of segment id.

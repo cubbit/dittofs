@@ -396,6 +396,7 @@ var sectionSeeds = []entity.Setting{
 	{Scope: probeRemote, Key: "remote.credential", Value: []byte(`[201,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1]`)},
 	{Scope: probeNamespace, Key: "remote.prefix", Value: []byte(`"probe/"`)},
 	{Scope: probeNamespace, Key: "remote.block_format_version", Value: []byte(`1`)},
+	{Scope: probeNamespace, Key: "encrypts", Value: []byte(`false`)},
 	{Scope: probeShare, Key: "journal_limit", Value: []byte(`0`)},
 }
 

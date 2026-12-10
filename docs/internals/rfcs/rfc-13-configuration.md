@@ -325,7 +325,28 @@ kept under version control. Its path is a bootstrap fact, which joins
 [Appendix C](#Appendix%20C%3A%20the%20bootstrap%20file) with this file's first reader. The file declares
 records by their API names — settings at any scope, remote stores, namespaces,
 shares, users, groups, grants, quotas, snapshot policies — in the same shape
-the management API accepts.
+the management API accepts. Each record kind is a map keyed by the record's
+**declaring name**: a user's, group's or share's own name, and for a record the
+API addresses only by an ID it mints, such as a namespace or a remote store, a
+name the file gives it. A record with no name of its own is keyed by the names
+it joins, as [RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)'s
+`Retired` spells them: a grant or a quota by its share's name and its
+principal's kind and name, and a setting by its key, nested under the item of the scope it
+sits at. An item refers to another by that name — a share to its namespace, a
+namespace to its remote store, a grant or a quota to its principal — never by
+an ID, which a file cannot know before the record exists. A principal is named
+with its kind, a user or a group, since a user and a group may share a name.
+The apply resolves every name to its record inside its own transaction, so a
+name and the record it names are read together. A name that resolves to no
+record the store holds or the file declares refuses the file, a directory
+principal not yet resolved ([RFC 23 §3.5](rfc-23-control-plane.md#3.5%20Users%2C%20groups%2C%20grants%20and%20netgroups))
+among them, since its resolution is an operation that cannot run inside the
+apply. A name the file declares whose record is retired (below) resolves to
+nothing: the item that refers to it is reported with the retired record and
+not applied. A reference to a record the file does not declare, which an API
+call has since deleted or renamed, no longer resolves and refuses the whole
+file, the refused start or reload naming the missing record; so an operator
+declares in the file every record it refers to.
 
 **Applying is a merge through the API.** At start, and on every reload, the node
 validates the whole file with the API's validator ([§6](#6.%20Validation)) and then writes
@@ -344,7 +365,8 @@ the whole file over it would stop a start or a reload that has nothing wrong.
 
 **A declared record has one source, the file.** A file declares a **source
 name**, stable across edits, and a **revision**, a number its author raises with
-every edit. Each record the file writes is marked **managed**, with the source
+every edit, as its top-level `source` and `revision` keys, beside `prune` and
+`prune_snapshots` (below). Each record the file writes is marked **managed**, with the source
 name, the revision and the content hash that wrote it. Ownership follows the
 source name, never the hash: a hash changes with every edit, and a record owned
 by a hash would refuse the next version of its own file. The API **MUST** refuse
@@ -506,9 +528,9 @@ above. [Appendix B](#Appendix%20B%20%E2%80%94%20the%20settings) writes it in one
   instance's value is its own record. A name that already carries the thing is
   the key as written: `adapters.<protocol>.<field>` carries the adapter, and
   its `<protocol>` is the thing's ID. Any other name takes the thing's ID after
-  its first part: `journal.spare_target` for the journal `<id>` is the key
-  `journal.<id>.spare_target`. Either way a bad value refuses that one instance
-  and leaves the others readable;
+  its first part: `journal.headroom_records` for the journal `<id>` is the
+  key `journal.<id>.headroom_records`. Either way a bad value refuses that
+  one instance and leaves the others readable;
 - *scope* **default**, *narrower scope* **override** — a value at the wider
   scope that one narrower record **MAY** replace, such as a replica count with
   an installation default and a per-shard value in the shard record. The two are
@@ -730,7 +752,10 @@ differ unless 0, so a write of any of them at either scope is checked against th
 others on every node it reaches; a clash with the API's or the metrics
 listener's port, which are the host's bootstrap facts, refuses that adapter on
 that node, as a port conflict does (Appendix B), or fails the port mapper alone
-([RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars)).
+([RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars)). The nodes a write reaches are
+listed untracked, since a guard over the node records would also cover each
+node's status, written every second; a node that registers meanwhile meets the
+clash at its own start, as a port conflict does (Appendix B).
 
 **A write check may read store state beyond settings.** A section's check
 **MAY** read a record that is not a setting, as a tracked read in the write's
@@ -987,7 +1012,7 @@ Metric names are shown without the deployment's prefix, which the exporter adds.
 | each format's active version, and the lowest and highest version each node registers | `format_active_version`, `format_supported_min`, `format_supported_max` | gauges, labelled by format |
 | records refused, by component and reason | `config_refused_total` | counter |
 | changes refused because a setting is bound | `config_bound_refusals_total` | counter |
-| the provisioning file hash each node applied, and applies refused by reason | `config_provisioning_applied`, `config_provisioning_refused_total` | gauge, counter |
+| when each node last applied its provisioning file, and applies refused by reason | `config_provisioning_applied_timestamp_seconds`, `config_provisioning_refused_total` | gauge, counter; the hash is in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), since a hash is no gauge value |
 
 A node whose reconciled position stays behind a live record's own for longer
 than the 5 s propagation bound ([§5](#5.%20Binding%20classes)) is a health condition of that node,
@@ -1018,7 +1043,7 @@ Conventions and tiers are the index's ([Test tiers](rfc-index.md#Test%20tiers)).
 | [§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap) scratch paths | Each path runs this once its first reader adds its key to [Appendix C](#Appendix%20C%3A%20the%20bootstrap%20file), since a key not listed there is refused as unknown. Start a node with `backups.spill_path` on a journal's filesystem, then on a second subvolume of the journal's pool, then on a separate filesystem and add a journal on it before the next start; assert each is refused at start, the node serves, nothing spills, and a stranded tag's export with `salvage.path` refused the same way is a failed export reported as a health condition. Set either path as a record field: refused.  Start one with `events.path` on a journal's filesystem: assert the start is refused. |
 | [§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap) no host override | Set a record field in the host's environment. Assert it is refused at start, not applied. |
 | [§2.3](#2.3%20A%20record%20is%20versioned) schema | Present a record with a newer schema version. Assert refused. |
-| [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) provisioning | Start a node with a file declaring a namespace, a share and a setting. Assert all three exist and are marked managed. Edit the share through the API; assert refused, naming the file. Change the file and reload; assert applied. Remove the share from the file; assert it stays, unmanaged; add `prune: true`; assert deleted. |
+| [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) provisioning | Start a node with a file declaring a namespace and two shares and a setting. Assert all four exist and are marked managed. Edit a share through the API; assert refused, naming the file. Change the file and reload; assert applied. Remove the first share from the file without `prune`; assert it stays, unmanaged. Remove the second share and set `prune: true` in the same edit; wait for its removal to end and assert it gone. |
 | [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) all or nothing | Reload a file with one valid change and one invalid record, then one changing a bound setting with content behind it. Assert nothing changed, the health condition names the record, and at start the node refuses to start. Move a declared namespace away and reload the unchanged file with one valid change: assert the change applied and the retired record reported, not re-created and not refusing the file. |
 | [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) secrets | Declare a remote store whose credential is an environment variable. Assert the file holds no value, the record references a sealed `Secret`, and no API or log shows the value. |
 | [§5.4](#5.4%20A%20format%20version%20is%20written%20only%20once%20every%20reader%20reads%20it) format version | Run two nodes, one reading one format version fewer. Advance the namespace's version to write; assert refused. Upgrade the second node; assert accepted, and every block either node writes afterwards reads on both. |
@@ -1197,11 +1222,9 @@ host's file, so a value valid in one place is valid in all:
 | `ExtentLimit`: placement-index entries per journal | [RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes) | node, per journal | restart | derived: the journal's part of the node's journal-index pool, an eighth of the process memory limit given to the node's journals in proportion to each one's maximum footprint, divided by the entry cost and by nine eighths so the bound and its excess fit (RFC 24 §7.1): about 13.3 million entries for one journal on an 8 GiB node; a value set so that the node's journals together exceed the pool is refused at start, naming the journals and the pool |
 | index excess: how far records without bytes may take the placement index above `ExtentLimit` before a release, deallocate or clone target that would split a held extent is refused, answered as [RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s table does | [RFC 1 §4.2](rfc-1-journal.md#4.2%20The%20index%20is%20bounded%20by%20extent%20count%2C%20not%20by%20bytes) | — | derived | an eighth of `ExtentLimit`; eviction releases whole extents, which split nothing, so the cap never wedges a full journal |
 | drop ranges per (file, segment): past it the two closest ranges merge, keeping the lower pair | [RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack) | — | fixed | 8; settled, since a merge only keeps a removal longer and never drops one, so the value trades memory against repack's cost, never safety; its ponytail names the evidence that would replace it |
-| append streams per journal | [RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments) | node, per journal | restart | proposed: 16; settled by: J1's throughput across stream counts with 16 concurrent writers |
-| `DescriptorLimit`: segment descriptors held open per process | [RFC 1 §7.4](rfc-1-journal.md#7.4%20Open%20descriptors) | node | restart | proposed: a quarter of the process's open-file limit; floor: [RFC 1 §7.4](rfc-1-journal.md#7.4%20Open%20descriptors), over append streams per journal, `journal.spare_target` and the process's journals, refused at the engine's `Apply`; settled by: reopen rate under the mixed read load of [RFC 1](rfc-1-journal.md)'s soak |
+| `DescriptorLimit`: segment descriptors held open per process | [RFC 1 §7.4](rfc-1-journal.md#7.4%20Open%20descriptors) | node | restart | proposed: a quarter of the process's open-file limit; floor: [RFC 1 §7.4](rfc-1-journal.md#7.4%20Open%20descriptors), over the append streams and spare target of each `journals` entry ([Appendix C](#Appendix%20C%3A%20the%20bootstrap%20file)) and the process's journals, refused at the engine's `Apply`; settled by: reopen rate under the mixed read load of [RFC 1](rfc-1-journal.md)'s soak |
 | segments one offer may pin; segments all offers may pin together | [RFC 1 §3.3](rfc-1-journal.md#3.3%20Offload) | — | fixed | proposed in RFC 1: 64; 256; settled by: a journal held at its limit under offload ([RFC 1 §10](rfc-1-journal.md#10.%20Open%20questions), question 4), whether offers ever wait on the bound |
 | `journal.headroom_records`: header-only records reserved for removal, loss, hold and stamp records, the last 4,096 (or half, if fewer) of them kept for the header-only records an open appends before it serves | [RFC 1 §6](rfc-1-journal.md#6.%20Capacity) | node, per journal | restart | proposed: 65,536 (14 MiB at 224 bytes each: the largest header-only record, a clone target, with its footer entry); settled by: a journal held at its limit under a removal-heavy load, `headroom_draws` against the headroom's size, and whether removals ever reach the refusal ([RFC 1 §10](rfc-1-journal.md#10.%20Open%20questions), question 4) |
-| `journal.spare_target`: spare segments the journal keeps ready, made or recycled off the write path; a roll that finds none is refused naming `spare` | [RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments) | node, per journal | restart | proposed: one per append stream (16 at the proposed 16 streams), so every stream can roll once without waiting for a spare; settled by: J8, whether recycling keeps `spare_refusals` at zero under sustained writes past the device's write cache ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)) |
 | `journal.idle_seal_bytes`: idle-seal threshold | [RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding) | node, per journal | restart | proposed: 16 MiB; settled by: J6, the share of time to first read spent scanning active-segment tails, against footer writes from early seals under a trickle load |
 | idle-seal time: an active segment with no append for this long is sealed once past `journal.idle_seal_bytes` | [RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding) | — | fixed | proposed in RFC 28: 30 s; settled by: J6, as `journal.idle_seal_bytes` |
 | repack reserve: journal space outside every share's limit for repack's copies | [RFC 1 §7.2](rfc-1-journal.md#7.2%20Repack) | — | fixed | at least one segment's live payload ([RFC 0 §8.2](rfc-0-data-lifecycle.md#8.2%20Reclaim)) |
@@ -1458,7 +1481,7 @@ their own from their own unit.
 | `metadata.badger.path` | path | the state directory's `metadata` | Badger's directory |
 | `metadata.foundationdb.cluster_file` | path | required with `foundationdb` | FoundationDB's cluster file |
 | `metadata.foundationdb.tls.cert_file`, `.key_file`, `.ca_file` | path | none: named together, or none | the client certificate, its key and the CA file FoundationDB's TLS options take; the files are the credential, never a value in this file |
-| `journals` | list of entries, each with a `path` | required | the journal devices, one directory each; a path listed twice, or two that name one directory, is refused. The environment, `DITTOFS_JOURNALS=/data/j1,/data/j2`, sets the paths only, and replaces the file's list; a fact of one journal needs the file. An empty entry, so a trailing or doubled comma as well as an empty value, is refused |
+| `journals` | list of entries, each with a `path` and optional `streams` and `spare_target` | required | the journal devices, one directory each; a path listed twice, or two that name one directory, is refused. `streams` is the journal's append streams and `spare_target` its ready spare segments, both host facts of this file and not settings (Appendix B): proposed 16 streams and one spare per stream, so every stream can roll once without waiting for a spare; `spare_target` must be at least `streams`, and an open refuses a first stock larger than its device ([RFC 1 §6](rfc-1-journal.md#6.%20Capacity)). J1 settles the streams by throughput across stream counts with 16 concurrent writers; J8 settles the spare target by whether recycling keeps `spare_refusals` at zero under sustained writes past the device's write cache ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)). `DescriptorLimit`'s floor counts three descriptors per append stream plus the spare target per journal ([RFC 1 §7.4](rfc-1-journal.md#7.4%20Open%20descriptors)). The environment, `DITTOFS_JOURNALS=/data/j1,/data/j2`, sets the paths only, and replaces the file's list; a fact of one journal needs the file. An empty entry, so a trailing or doubled comma as well as an empty value, is refused |
 | `adapters.listen` | list of IP literals, each an address to bind | every interface the host serves | the addresses the protocol adapters bind; each adapter's port is its own setting (Appendix B); an unset key resolves in `node.New` ([RFC 20 §3.6](rfc-20-adapters.md#3.6%20Changing%20settings%20while%20serving)) to `0.0.0.0`, plus `::` when a TCP6 socket opens on `[::]:0`, so an IPv6-less host binds what it has; a written list binds as written; a list in which one address overlaps another (a family's wildcard beside any address of that family, or the same address twice) refuses the node's start, naming the key and the index, never the value, as `api.listen`'s refusal does |
 | `api.listen` | list of `ip:port` | `127.0.0.1:8080` | the management API's addresses. `:8080`, an empty host, is refused, not read as every interface: write `0.0.0.0:8080` or `[::]:8080` |
 | `api.tls.cert_file`, `api.tls.key_file` | path | required when an `api.listen` or `metrics.listen` address is not loopback: an IP in `127.0.0.0/8` or `::1`, as [RFC 23 §5.3](rfc-23-control-plane.md#5.3%20Sign-in%2C%20tokens%20and%20sessions) reads it, so a host name, `localhost` included, and an unspecified address (`0.0.0.0`, `::`) are not; a listen value's host is an IP literal, so a name or an empty host (`:8080`) is refused as that before this rule applies | the API's certificate and key (RFC 23 §5.3) |

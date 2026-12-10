@@ -992,8 +992,8 @@ func (h *Hold) Close() {
 //
 // decision: any class short of its target wants the recycle, not the content
 // class alone. "The pool is below its target" is one rule for the three
-// classes a spare serves, and RFC 28 §2.2 names only `journal.spare_target`
-// without saying which class it sizes; a recycle that could not fill a short
+// classes a spare serves, and the bootstrap's `spare_target` names only the
+// content target without saying which class it sizes; a recycle that could not fill a short
 // headroom or reserve would leave the journal one spare less able to free
 // space, for a whole segment's worth of no new allocation. Withdrawn if the
 // RFC's author restricts recycling to the content class, which these two

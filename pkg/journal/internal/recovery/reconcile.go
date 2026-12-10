@@ -86,8 +86,11 @@ func AppendReconcile(ctx context.Context, st *State, ra ReconcileAppend) error {
 	// The one-append rule: an unsettled reconcile record on disk keeps the
 	// debt this open's own ranges stand in, and a second record would spend
 	// a spare every retry would spend again. An open that counted nothing
-	// owes no record of its own either way.
-	if st.Kinds.DebtKept || len(st.Tails.Ranges) == 0 {
+	// and found no unaccounted corruption owes no record of its own either
+	// way; one that found a corrupt record whose effect its replacement
+	// loss does not carry owes the reconcile that judges it, so the debt
+	// outlives the corrupt record's segment.
+	if st.Kinds.DebtKept || (len(st.Tails.Ranges) == 0 && !st.Unaccounted) {
 		return nil
 	}
 	if ra.NextSeq == nil || ra.TakeSpare == nil {

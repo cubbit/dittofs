@@ -316,7 +316,7 @@ func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, 
 
 // checkPortsFor is an adapter section's write check over the port rule: the
 // section CheckTx runs it with the section's effective value at the write's
-// scope, on the node serving the API (RFC 13 section 6).
+// scope, node naming the node serving the API (RFC 13 section 6).
 func checkPortsFor[T asettings.Settings](
 	node entity.NodeID,
 ) func(entity.ControlPlaneTx, settings.Write, T) error {
@@ -329,7 +329,7 @@ func checkPortsFor[T asettings.Settings](
 // which reconcile reads and the API's write check judges a write by. Each
 // component's section joins it with the component; the adapters' sections
 // carry the port rule, which judges a written port against the other
-// adapter's on the node serving the API (RFC 13 section 6).
+// adapter's on every node the write reaches (RFC 13 section 6).
 //
 // decision: the remote tier's sections (content.Sections) join ahead of the
 // remote store, which no node composes yet, so a store's and a namespace's
@@ -451,6 +451,8 @@ func rebuilt() reach {
 // credential again, refusing one that does not open for its store alone and
 // reporting the version that client resolved.
 // remote.block_format_version holds one next-write key and needs no way.
+// encrypts is read at use, by the chain's lookup when it fills a namespace,
+// and its one value, written at the create, never changes after.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -461,7 +463,8 @@ func newReaches() map[string]reach {
 		connectionLimitKey: usedAt(),
 		journalLimitKey:    usedAt(),
 
-		"remote":        {atUse: true, unheld: true},
-		"remote.prefix": usedAt(),
+		"remote":            {atUse: true, unheld: true},
+		"remote.prefix":     usedAt(),
+		content.KeyEncrypts: usedAt(),
 	}
 }

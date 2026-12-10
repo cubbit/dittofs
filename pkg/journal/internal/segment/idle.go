@@ -1,6 +1,7 @@
 package segment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -35,9 +36,17 @@ type IdleSealer struct {
 	// stopped, is never held across I/O or a stream call, and the stream
 	// state the worker reads stays under each stream's own append domain.
 	// Withdrawn the day the worker grows state another goroutine shares.
-	mu      sync.Mutex // guards started, stopped
+	mu      sync.Mutex // guards started, stopped, waiting, passCh, idleCh
 	started bool
 	stopped bool
+	// waiting reports that the worker is blocked on its timer. idleCh is
+	// closed and replaced when waiting or stopped changes, and passCh is
+	// closed and replaced when a pass completes: together they let a test
+	// wait for the pass an advance of the clock releases. Only the
+	// conformance fixture reads them; the journal's own path does not.
+	waiting bool
+	idleCh  chan struct{}
+	passCh  chan struct{}
 
 	done chan struct{}
 	stop sync.Once
@@ -81,6 +90,8 @@ func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit fu
 		unread:    unread,
 		admit:     admit,
 		log:       log,
+		idleCh:    make(chan struct{}),
+		passCh:    make(chan struct{}),
 		done:      make(chan struct{}),
 	}
 }
@@ -116,11 +127,48 @@ func (w *IdleSealer) Stop() {
 	w.stop.Do(func() {
 		w.mu.Lock()
 		w.stopped = true
+		if !w.waiting {
+			close(w.idleCh)
+			w.idleCh = make(chan struct{})
+		}
+		close(w.passCh)
+		w.passCh = make(chan struct{})
 		w.mu.Unlock()
 		close(w.done)
 	})
 	w.wg.Wait()
 }
+
+// WaitPass waits until the worker is blocked on its timer and returns a
+// channel closed when the pass that timer releases completes. A caller that
+// advances the clock after it returns therefore waits for the pass its own
+// advance woke, not for an earlier one. A stopped sealer returns a closed
+// channel.
+func (w *IdleSealer) WaitPass(ctx context.Context) (<-chan struct{}, error) {
+	w.mu.Lock()
+	for !w.waiting && !w.stopped {
+		ch := w.idleCh
+		w.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		w.mu.Lock()
+	}
+	defer w.mu.Unlock()
+	if w.stopped {
+		return closedPass, nil
+	}
+	return w.passCh, nil
+}
+
+// closedPass is the answer of a stopped sealer's WaitPass.
+var closedPass = func() <-chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
 
 // run is the worker's loop: one pass, then a wait for the pass's own next
 // deadline on the clock, until Stop closes done. The done check at the top of
@@ -142,15 +190,27 @@ func (w *IdleSealer) run() {
 		default:
 		}
 		deadline := w.pass()
+		w.mu.Lock()
+		close(w.passCh)
+		w.passCh = make(chan struct{})
+		w.mu.Unlock()
 		wake := w.clock.After(deadline - w.clock.Elapsed())
 		if w.clock.Elapsed() >= deadline {
 			continue
 		}
+		w.mu.Lock()
+		w.waiting = true
+		close(w.idleCh)
+		w.mu.Unlock()
 		select {
 		case <-w.done:
 			return
 		case <-wake:
 		}
+		w.mu.Lock()
+		w.waiting = false
+		w.idleCh = make(chan struct{})
+		w.mu.Unlock()
 	}
 }
 

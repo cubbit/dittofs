@@ -54,6 +54,12 @@ func TestSyscallTableIsReal(t *testing.T) {
 			windows.GetVolumeNameForVolumeMountPoint,
 		},
 		{"deviceIoControl", "windows.DeviceIoControl", got.deviceIoControl, windows.DeviceIoControl},
+		{
+			"getDiskFreeSpaceEx",
+			"windows.GetDiskFreeSpaceEx",
+			got.getDiskFreeSpaceEx,
+			windows.GetDiskFreeSpaceEx,
+		},
 	}
 
 	table := reflect.ValueOf(got)

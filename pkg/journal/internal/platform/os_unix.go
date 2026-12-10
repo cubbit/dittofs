@@ -5,6 +5,8 @@ package platform
 import (
 	"os"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 )
 
@@ -29,6 +31,17 @@ func (o *OS) Open(name string) (storage.File, error) {
 	}
 
 	return o.newFile(f, name), nil
+}
+
+// DeviceSize returns the total bytes of the filesystem holding the
+// journal's directory.
+func (o *OS) DeviceSize() (int64, error) {
+	var st unix.Statfs_t
+	if err := o.calls.statfs(o.dir, &st); err != nil {
+		return 0, &os.PathError{Op: "statfs", Path: o.dir, Err: err}
+	}
+
+	return int64(st.Bsize) * int64(st.Blocks), nil
 }
 
 func (f *file) WriteAt(p []byte, off int64) (int, error) {

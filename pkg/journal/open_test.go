@@ -1191,3 +1191,40 @@ func TestOpen_MaxBytes_RefusesAWritePastTheMaximum(t *testing.T) {
 		t.Fatalf("a write of eight segments under a four-segment maximum = %v, want a NoSpaceError naming the journal", err)
 	}
 }
+
+// deviceSizerFS is a storage.FS that reports a device size of its own, so
+// the first-stock check can be exercised without a device that size.
+type deviceSizerFS struct {
+	storage.FS
+	size int64
+}
+
+func (f deviceSizerFS) DeviceSize() (int64, error) { return f.size, nil }
+
+// An open whose configured first stock is larger than its device is refused
+// before the pool starts filling the device: the headroom, the repack
+// reserve, the reconcile spare and the content spares, each one segment cap.
+func TestOpen_FirstStockLargerThanTheDevice(t *testing.T) {
+	dir := t.TempDir()
+	seam, err := kit.NewSeam(dir)
+	if err != nil {
+		t.Fatalf("seam: %v", err)
+	}
+	fs := deviceSizerFS{FS: seam.FS(), size: 1 << 30}
+	settings := Settings{Streams: 100000, SpareTarget: 100000}
+	opts := []Option{
+		WithStorage(fs),
+		WithSettings(settings),
+		WithMountProbe(platformtest.SuitableGather("/")),
+	}
+	id, err := Init(context.Background(), dir, InstallationID{1}, opts...)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	_, err = Open(context.Background(), dir, Version{}, id, nil,
+		append(opts, WithClock(kit.NewStopwatchClock()))...)
+	if !errors.Is(err, ErrStockExceedsDevice) {
+		t.Fatalf("Open with a first stock past the device: got %v, want ErrStockExceedsDevice", err)
+	}
+}

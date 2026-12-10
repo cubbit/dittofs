@@ -18,21 +18,41 @@
 # gets disabled the first time someone edits it.
 #
 # Usage: no-ai-attribution.sh <base>
+#        no-ai-attribution.sh --message <file>
 #   <base> is the commit the range starts after — a merge base on a pull
 #   request, or the previously pushed head on a push.
+#   --message checks one message file before its commit exists, as the
+#   commit-msg hook in .githooks does, so the hook and CI share one list.
 set -euo pipefail
-
-BASE="${1:-}"
-if [ -z "$BASE" ]; then
-    echo "usage: $0 <base-commit>" >&2
-    exit 2
-fi
 
 # Matched case-insensitively, one pattern per line.
 PATTERNS='<[^>]*@anthropic\.com>
 co-authored-by:.*\(claude\|anthropic\)
 generated with .*claude
 🤖'
+
+if [ "${1:-}" = --message ]; then
+    if [ -z "${2:-}" ] || [ ! -r "$2" ]; then
+        echo "usage: $0 --message <file>" >&2
+        exit 2
+    fi
+    # The message git will store: comment lines and the diff `git commit -v`
+    # appends below the scissors line are not part of it.
+    hits=$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$2" | grep -v '^#' | grep -in "$PATTERNS" || true)
+    if [ -n "$hits" ]; then
+        echo "the commit message credits an AI tool:" >&2
+        echo "$hits" | sed 's/^/    /' >&2
+        echo "Remove those lines and commit again." >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+BASE="${1:-}"
+if [ -z "$BASE" ]; then
+    echo "usage: $0 <base-commit> | --message <file>" >&2
+    exit 2
+fi
 
 fail=0
 while IFS= read -r sha; do
