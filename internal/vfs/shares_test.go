@@ -460,6 +460,7 @@ func TestSecInfoAnswersTheRemedy(t *testing.T) {
 	bob := s.user(t, "bob", "", s.share, entity.AccessReadWrite)
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: other, Principal: bob.Principal, Access: entity.AccessReadWrite}, 0)))
 	weak := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofSecret, Evidence: vfs.Evidence{Principal: bob.Principal}, Client: inLab}}
+	s.fs.Create(t, s.fs.Admin, s.fs.Root, "x", metadata.Regular(0o644))
 	got, err := s.SecInfo(ctx, weak, s.fs.Root, []byte("x"))
 	if want := []vfs.AuthFlavor{vfs.FlavorKrb5p, vfs.FlavorKrb5i}; err != nil || !slices.Equal(got, want) {
 		t.Errorf("SecInfo in the share: %v, %v, want %v", got, err, want)

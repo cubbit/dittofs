@@ -195,38 +195,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Trying to use old stateid after SETCLIENTID_CONFIRM purges state should return NFS4ERR_EXPIRED, instead got NFS4ERR_BAD_STATEID'
-- test: SATT16
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
-- test: SATT17
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
-- test: SEC3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
-- test: SEC2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
   status: fail
   fix: wontfix
@@ -280,22 +248,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: OPDG3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
-- test: OPDG2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
   status: fail
   fix: wontfix
@@ -303,14 +255,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: LOOK4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
 - test: LKU10
   status: fail
   fix: wontfix
@@ -326,14 +270,6 @@
   issue: '#7894'
   where: {minor: ["0"]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
-- test: CR14
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
-  issue: '#7893'
-  where: {minor: ["0"]}
-  message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
   status: fail
   fix: wontfix
@@ -932,38 +868,6 @@
   reason: 'Changing the owner needs root; the Kerberos client is not root. The same test passes as root at minor 0.'
   where: {option: [kerberos]}
   message: 'Changing size from 0 to 10 and owner to b''65534'' using stateid=0 should return NFS4_OK, instead got NFS4ERR_PERM'
-- test: SATT16
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
-- test: SATT17
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
-- test: SEC3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
-- test: SEC2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
   status: fail
   fix: wontfix
@@ -1017,22 +921,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPENDOWNGRADE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: OPDG3
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
-- test: OPDG2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
   status: fail
   fix: wontfix
@@ -1040,14 +928,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'OPEN_CONFIRM with a stale state should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: LOOK4
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
 - test: LOOKCHAR
   status: fail
   fix: wontfix
@@ -1077,14 +957,6 @@
   issue: '#7894'
   where: {option: [kerberos]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
-- test: CR14
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
-  issue: '#7893'
-  where: {option: [kerberos]}
-  message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
   status: fail
   fix: wontfix

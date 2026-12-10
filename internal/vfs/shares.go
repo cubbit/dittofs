@@ -159,11 +159,10 @@ func refused(err error) bool {
 // the pseudo-filesystem, it names the pseudo directory the share is mounted
 // in (RFC 17 §4.3 and §5.10). A share is admitted with its state and client
 // rules but not its security minimums, since what SecInfo answers is how to
-// meet them; ".." in a share is admitted to the share first.
-//
-// ponytail: in a share, name is not looked up: the answer is the share's
-// flavours whether or not name exists. Look it up, answering ErrNotFound,
-// once Lookup reaches the store.
+// meet them; ".." in a share is admitted to the share first. Any other name
+// in a share is looked up as the store's Lookup reads it, with the caller's
+// traverse right on dir, so a name dir does not hold is ErrNotFound and a dir
+// that is no directory ErrNotDir, a TypeError.
 func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) ([]vfs.AuthFlavor, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -191,6 +190,11 @@ func (fs *Filesystem) SecInfo(ctx context.Context, c vfs.Call, dir vfs.Handle, n
 		return nil, err
 	}
 	defer release()
+	if len(name) > 0 && string(name) != ".." {
+		if _, err := fs.entry(ctx, a, dir, name); err != nil {
+			return nil, err
+		}
+	}
 	if string(name) != ".." {
 		return flavors(a.policy), nil
 	}

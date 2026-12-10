@@ -53,6 +53,7 @@ vfs: sign-in credential wrong, or its account cannot sign in -> NFS3ERR_SERVERFA
 vfs: no principal holds the spelling, or none in the scheme asked -> NFS3ERR_INVAL
 vfs: access denied: read-only -> NFS3ERR_ACCES
 vfs: arguments cannot be honoured as given: too big -> NFS3ERR_INVAL
+vfs: arguments cannot be honoured as given: bad name -> NFS3ERR_INVAL
 vfs: quota exceeded: share -> NFS3ERR_NOSPC
 vfs: quota exceeded: project -> NFS3ERR_NOSPC
 vfs: quota exceeded: user -> NFS3ERR_DQUOT

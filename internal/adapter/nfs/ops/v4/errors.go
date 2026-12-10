@@ -99,6 +99,12 @@ var (
 // section 11.5, RFC 8276 section 8.4).
 var xattrChanges = []uint32{opSetXattr, opRemoveXattr}
 
+// xattrNamed are GETXATTR, SETXATTR and REMOVEXATTR, which name an extended
+// attribute, whose name the share refuses, InvalidError BadName, is
+// NFS4ERR_INVAL: NFS4ERR_BADNAME is for an entry's name and is not among RFC
+// 8276's errors for them (RFC 21 section 11.5).
+var xattrNamed = []uint32{opGetXattr, opSetXattr, opRemoveXattr}
+
 // xattrSets is SETXATTR, whose ErrInvalid of cause TooBig, a value past the
 // share's bound, is NFS4ERR_XATTR2BIG (RFC 21 section 11.5).
 var xattrSets = []uint32{opSetXattr}
@@ -371,12 +377,16 @@ func memberErrors() *core.ErrorTable {
 		// entry" would create again, so it is an access error.
 		core.ErrorRow{Err: vfs.ErrDeletePending, Status: core.Status(wire.NFS4ErrAccess)},
 		core.ErrorRow{Err: vfs.ErrShareViolation, Ops: removing, Status: core.Status(wire.NFS4ErrFileOpen)},
-		// decision: ErrInvalid names no cause, so it is answered by
-		// operation: NFS4ERR_BADNAME where the operation's only argument
-		// the service can refuse is a name, NFS4ERR_INVAL everywhere else,
-		// which RFC 21 section 7.3 allows for a name RFC 7 refuses.
-		// Overturned when the service tells a refused name from another
-		// invalid argument.
+		// A name the share's name rule refuses is NFS4ERR_BADNAME on
+		// whichever operation names it, CREATE, OPEN and RENAME among them,
+		// but an extended attribute's (RFC 7530 section 12.7).
+		core.ErrorRow{Err: &vfs.InvalidError{Cause: vfs.BadName}, Status: core.Status(wire.NFS4ErrBadName)},
+		core.ErrorRow{Err: &vfs.InvalidError{Cause: vfs.BadName}, Ops: xattrNamed, Status: core.Status(wire.NFS4ErrInval)},
+		// decision: an ErrInvalid of no cause is answered by operation:
+		// NFS4ERR_BADNAME where the operation's only argument the service
+		// can refuse is a name, NFS4ERR_INVAL everywhere else, which RFC 21
+		// section 7.3 allows for a name RFC 7 refuses. Overturned when every
+		// refused name reaches the table as BadName.
 		core.ErrorRow{Err: vfs.ErrInvalid, Ops: nameOps, Status: core.Status(wire.NFS4ErrBadName)},
 		core.ErrorRow{Err: vfs.ErrNotFound, Ops: xattrChanges, Status: core.Status(wire.NFS4ErrNoXattr)},
 		core.ErrorRow{Err: &vfs.InvalidError{Cause: vfs.TooBig}, Ops: xattrSets, Status: core.Status(wire.NFS4ErrXattr2Big)},
