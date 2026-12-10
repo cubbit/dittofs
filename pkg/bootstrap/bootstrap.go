@@ -6,9 +6,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
-// Journal is one journal device: the directory its journal lives in.
+// Journal is one journal device: the directory its journal lives in, and
+// the spare stock its journal keeps. Streams and SpareTarget are zero when
+// the file names neither, which leaves the journal's own defaults.
 type Journal struct {
-	Path string `mapstructure:"path" yaml:"path" jsonschema:"required"`
+	Path        string `mapstructure:"path" yaml:"path" jsonschema:"required"`
+	Streams     int    `mapstructure:"streams" yaml:"streams"`
+	SpareTarget int    `mapstructure:"spare_target" yaml:"spare_target"`
 }
 
 // WrappingKey is one role's wrapping key, under the keys RFC 13 Appendix C

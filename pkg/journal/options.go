@@ -65,13 +65,19 @@ func WithSettings(s Settings) Option {
 // would read it: the MaxBytes of the last WithSettings among them. Zero is no
 // maximum, a journal bounded by its filesystem's free space alone.
 func MaxBytesOf(opts ...Option) int64 {
+	return SettingsOf(opts...).MaxBytes
+}
+
+// SettingsOf returns the settings opts give a journal, before Open resolves
+// their defaults: the Settings of the last WithSettings among them.
+func SettingsOf(opts ...Option) Settings {
 	var cfg core.Config
 	for _, o := range opts {
 		if o.apply != nil {
 			o.apply(&cfg)
 		}
 	}
-	return cfg.MaxBytes
+	return cfg.Settings
 }
 
 // WithMountProbe makes Init and Open run the platform check over the inputs g

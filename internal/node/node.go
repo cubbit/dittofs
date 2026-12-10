@@ -305,13 +305,14 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		}
 	}
 	open, deps, err := content.Compose(content.Params{
-		Node:    cfg.Bootstrap.Node.ID,
-		Devices: journalPaths(cfg.Bootstrap.Journals),
-		Store:   n.meta,
-		Clock:   cfg.Clock,
-		Logger:  cfg.Logger,
-		Tracer:  cfg.Tracer,
-		Journal: cfg.Journal,
+		Node:           cfg.Bootstrap.Node.ID,
+		Devices:        journalPaths(cfg.Bootstrap.Journals),
+		Store:          n.meta,
+		Clock:          cfg.Clock,
+		Logger:         cfg.Logger,
+		Tracer:         cfg.Tracer,
+		Journal:        cfg.Journal,
+		JournalOptions: journalOptionsByPath(cfg.Bootstrap.Journals),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("node: %w", err)
@@ -479,4 +480,27 @@ func journalPaths(journals []bootstrap.Journal) []string {
 	}
 
 	return paths
+}
+
+// journalOptionsByPath returns the per-device journal options the
+// bootstrap's journals name, keyed by device path: the streams and spare
+// target of each entry that sets either. An entry that sets neither leaves
+// its journal on the node's own options, so a test's WithSettings is not
+// replaced by a zero one.
+func journalOptionsByPath(journals []bootstrap.Journal) map[string][]journal.Option {
+	var out map[string][]journal.Option
+	for _, j := range journals {
+		if j.Streams == 0 && j.SpareTarget == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string][]journal.Option, len(journals))
+		}
+		out[j.Path] = []journal.Option{journal.WithSettings(journal.Settings{
+			Streams:     j.Streams,
+			SpareTarget: j.SpareTarget,
+		})}
+	}
+
+	return out
 }

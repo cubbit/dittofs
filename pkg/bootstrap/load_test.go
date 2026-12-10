@@ -453,6 +453,26 @@ func TestLoadRefusesValues(t *testing.T) {
 			want:    []string{"P: journals: each entry's path must be a string, got a number"},
 		},
 		refusalRow{
+			name:    "journal streams that is no integer",
+			content: "journals:\n  - path: /j1\n    streams: many\n",
+			want:    []string{"P: journals.streams: must be an integer, got a string"},
+		},
+		refusalRow{
+			name:    "journal streams below one",
+			content: "journals:\n  - path: /j1\n    streams: 0\n",
+			want:    []string{"P: journals.streams: must be an integer of at least 1"},
+		},
+		refusalRow{
+			name:    "a journal spare target that is no integer",
+			content: "journals:\n  - path: /j1\n    spare_target: many\n",
+			want:    []string{"P: journals.spare_target: must be an integer, got a string"},
+		},
+		refusalRow{
+			name:    "a journal spare target below one",
+			content: "journals:\n  - path: /j1\n    spare_target: -2\n",
+			want:    []string{"P: journals.spare_target: must be an integer of at least 1"},
+		},
+		refusalRow{
 			name:    "a list holding a number",
 			content: "api:\n  listen: [1]\n",
 			want: []string{
@@ -611,6 +631,17 @@ func TestLoadAcceptsEdges(t *testing.T) {
 
 		if b.Metrics.Listen != "off" {
 			t.Errorf("metrics.listen: got %q, want off", b.Metrics.Listen)
+		}
+	})
+
+	t.Run("a journal's stock", func(t *testing.T) {
+		t.Parallel()
+
+		b := loads(t, "journals:\n  - path: /data/j1\n    streams: 2\n    spare_target: 3\n", nil)
+
+		want := []Journal{{Path: "/data/j1", Streams: 2, SpareTarget: 3}}
+		if !reflect.DeepEqual(b.Journals, want) {
+			t.Errorf("journals: got %+v, want %+v", b.Journals, want)
 		}
 	})
 }

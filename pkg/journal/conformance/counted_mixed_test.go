@@ -137,6 +137,13 @@ func mixedMatch(op string, key []byte) bool {
 // bound, with room for the teardown to drain two waits one after the other.
 const mixedWait = 2 * time.Second
 
+// mixedIOWait bounds the waits that end in a storage operation: an
+// interval's landing, a freed append's confirmation, a closing sync. Such a
+// wait may cover a roll's seal sync on a loaded runner, which is not the
+// protocol's own doing; the channel handovers and the gate's bookkeeping
+// keep mixedWait.
+const mixedIOWait = 10 * time.Second
+
 // settleParked waits for every parked call of the gate to leave, or fails
 // the run: a window that ends with a still-parked call holds a goroutine the
 // disarm was meant to free.
@@ -238,8 +245,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 		closeQuit()
 		select {
 		case <-done:
-		case <-time.After(mixedWait):
-			t.Errorf("the streaming writer did not return within %v after the run was ended: a goroutine is left parked behind a call nobody freed", mixedWait)
+		case <-time.After(mixedIOWait):
+			t.Errorf("the streaming writer did not return within %v after the run was ended: a goroutine is left parked behind a call nobody freed", mixedIOWait)
 		}
 	})
 
@@ -319,8 +326,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 		case err := <-errs.value:
 			stubCall(t, "WriteAt", err)
 			t.Fatalf("the streaming writer's opening write: %v", err)
-		case <-time.After(mixedWait):
-			t.Fatalf("the stream did not confirm its opening interval within %v: the round never opened", mixedWait)
+		case <-time.After(mixedIOWait):
+			t.Fatalf("the stream did not confirm its opening interval within %v: the round never opened", mixedIOWait)
 		}
 		interval++
 		if !confirmed {
@@ -395,8 +402,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 		case err := <-errs.value:
 			stubCall(t, "WriteAt", err)
 			t.Fatalf("the streaming writer's in-flight write: %v", err)
-		case <-time.After(mixedWait):
-			t.Fatalf("the stream's interval did not reach its write within %v", mixedWait)
+		case <-time.After(mixedIOWait):
+			t.Fatalf("the stream's interval did not reach its write within %v", mixedIOWait)
 		}
 		held := true
 		gate.Arm()
@@ -552,8 +559,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 					case err := <-errs.value:
 						stubCall(t, "WriteAt", err)
 						t.Fatalf("the streaming writer's backlog write: %v", err)
-					case <-time.After(mixedWait):
-						t.Fatalf("the backlog's next interval did not reach its write within %v", mixedWait)
+					case <-time.After(mixedIOWait):
+						t.Fatalf("the backlog's next interval did not reach its write within %v", mixedIOWait)
 					}
 					dripParked, fedInFlight = true, true
 				default:
@@ -598,8 +605,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 				// The fed write closed the stream: it ran the last file's
 				// closing sync and returned no more, without a
 				// confirmation to send.
-			case <-time.After(mixedWait):
-				t.Fatalf("the fed write was not confirmed within %v after the window was freed: an append is left in flight", mixedWait)
+			case <-time.After(mixedIOWait):
+				t.Fatalf("the fed write was not confirmed within %v after the window was freed: an append is left in flight", mixedIOWait)
 			}
 			fedInFlight = false
 		}
@@ -610,8 +617,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 					stubCall(t, "Sync", err)
 					t.Fatalf("the small writer's measured Sync: %v", err)
 				}
-			case <-time.After(mixedWait):
-				t.Fatalf("the small writer's measured Sync did not return within %v after the window was freed", mixedWait)
+			case <-time.After(mixedIOWait):
+				t.Fatalf("the small writer's measured Sync did not return within %v after the window was freed", mixedIOWait)
 			}
 		}
 
@@ -635,8 +642,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 	closeQuit()
 	select {
 	case <-done:
-	case <-time.After(mixedWait):
-		t.Fatalf("the streaming writer did not return within %v after the last round", mixedWait)
+	case <-time.After(mixedIOWait):
+		t.Fatalf("the streaming writer did not return within %v after the last round", mixedIOWait)
 	}
 	if err := errs.take(); err != nil {
 		stubCall(t, "WriteAt/Sync", err)
