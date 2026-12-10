@@ -327,8 +327,8 @@ func TestCheckPortsMissingRowIsDefault(t *testing.T) {
 	)
 }
 
-// An installation write this node's own override shadows does not change the
-// port this node runs, so it passes.
+// An installation write a node's own override shadows does not change the
+// port that node runs, so it passes, whatever that node runs.
 func TestCheckPortsOverrideShadowsInstallation(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -338,6 +338,15 @@ func TestCheckPortsOverrideShadowsInstallation(t *testing.T) {
 
 	accepted(t, "installation put smb 12049 under this node's 6000",
 		s.check(settings.Put(portRow(installation, "adapters.smb.port", "12049"))))
+
+	// A clash stored on a node whose override shadows the written key is not
+	// that write's to refuse: the write does not reach the node.
+	s.register(t, nodeY)
+	s.put(t, at(nodeY), "adapters.nfs.port", "7000")
+	s.put(t, at(nodeY), "adapters.smb.port", "7000")
+
+	accepted(t, "installation put smb 6100, shadowed on node Y, which runs both on 7000",
+		s.check(settings.Put(portRow(installation, "adapters.smb.port", "6100"))))
 }
 
 // A delete of an override exposes the installation's value, which is judged.

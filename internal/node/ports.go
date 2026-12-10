@@ -90,13 +90,9 @@ func checkNodePorts(
 	// An installation write reaches the target node only where no override
 	// of the written key shadows it.
 	if w.Scope.Kind == entity.ScopeInstallation {
-		own, found, err := readPort(tx, override, w.Key)
-		if err != nil {
+		_, found, err := readPort(tx, override, w.Key)
+		if err != nil || found {
 			return err
-		}
-
-		if found {
-			port = own
 		}
 	}
 
