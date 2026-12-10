@@ -1,20 +1,22 @@
 package node_test
 
 import (
-	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/sim"
 )
 
 // A node built over namespaces created before encrypts was declared gives
 // each its value at its build, before any settings walk: false on a plain
-// store, true on one whose chain holds aes-gcm. A settings write at such a
-// namespace's scope is then judged over a whole record and accepted, where
-// without the value it would be refused as missing a required key.
+// store, true on one whose chain holds aes-gcm. The content lookup, filled
+// from those rows, then answers each namespace with its value, where without
+// it the fill fails and every namespace is answered as encrypting.
 func TestNodeNewBackfillsEncrypts(t *testing.T) {
 	h := nodetest.New(t)
 	started(t, h)
@@ -58,11 +60,13 @@ func TestNodeNewBackfillsEncrypts(t *testing.T) {
 		}
 	}
 
-	addr, _ := h.Node().Addrs()
-	w := &wired{authNode: &authNode{h: h, addr: addr}}
-	_, tk := h.SignedIn(t, addr, "backfill-admin", entity.RoleAdmin)
-	r := w.putSetting(t, account{token: tk.Access}, "/api/v1/namespaces/"+uuid.UUID(nsPlain).String()+"/settings/remote.block_format_version", "1")
-	if r.status != http.StatusOK {
-		t.Errorf("PUT remote.block_format_version of a backfilled namespace: answered %d %s, want 200", r.status, r.body)
+	lookup := content.NewEncrypts(h.Store().ControlPlane(), sim.NewTestClock(time.Unix(0, 0)), nil)
+	for ns, want := range map[entity.NamespaceID]bool{nsPlain: false, nsEnc: true} {
+		if err := lookup.Fill(t.Context(), ns); err != nil {
+			t.Errorf("the content lookup's fill of backfilled namespace %s: %v, want nil", ns, err)
+		}
+		if v, ok := lookup.Known(ns); !ok || v != want {
+			t.Errorf("the content lookup's answer for backfilled namespace %s: %v (filled %v), want %v (filled)", ns, v, ok, want)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"maps"
 	"strconv"
 	"sync"
@@ -38,6 +39,14 @@ func (encryptsSetting) Validate() error { return nil }
 // state as its encrypts. An absent row is the default, the empty chain. A
 // name this binary does not register counts as encrypting, as the store's
 // own encrypt-stage check counts it.
+//
+// decision: an unregistered name is a guess, and the guess is bound: with
+// nodes of mixed releases, an older node creating a namespace, or
+// backfilling one, over a newer node's compressor writes encrypts true for
+// good, and the namespace refuses every body that compressor writes without
+// encryption. Guessing true fails closed, where guessing false would let an
+// encrypting namespace hold plaintext. Replace the guess with the stage each
+// transform declares in the stored chain once a chain entry carries it.
 func Encrypting(transforms json.RawMessage) (bool, error) {
 	if len(transforms) == 0 {
 		return false, nil
@@ -79,6 +88,7 @@ const (
 type Encrypts struct {
 	cp    NamespaceReader
 	clock engine.Clock
+	log   *slog.Logger
 	// known is replaced whole by each fill, a copy with its answers added, so
 	// Lookup reads no lock and never sees a map half written.
 	known atomic.Pointer[map[entity.NamespaceID]bool]
@@ -93,10 +103,14 @@ type Encrypts struct {
 }
 
 // NewEncrypts returns a lookup over cp that knows no namespace yet; Run's
-// backoff waits on clock.
-func NewEncrypts(cp NamespaceReader, clock engine.Clock) *Encrypts {
+// backoff waits on clock, and a round of it that fails is logged to log, or
+// nowhere when log is nil.
+func NewEncrypts(cp NamespaceReader, clock engine.Clock, log *slog.Logger) *Encrypts {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	e := &Encrypts{
-		cp: cp, clock: clock, wake: make(chan struct{}, 1),
+		cp: cp, clock: clock, log: log, wake: make(chan struct{}, 1),
 		stores: map[[16]byte]struct{}{}, namespaces: map[entity.NamespaceID]struct{}{},
 	}
 	e.known.Store(&map[entity.NamespaceID]bool{})
@@ -105,7 +119,9 @@ func NewEncrypts(cp NamespaceReader, clock engine.Clock) *Encrypts {
 
 // Lookup reports whether ns encrypts. It reads only the map: a namespace the
 // map does not hold is answered true, nothing is stored for it, and Run is
-// woken to retry the fills that failed, without waiting for it.
+// woken to retry the fills that failed, without waiting for it. So the
+// chain's owner must Fill each namespace at its create and its open: one no
+// fill reached is answered true for good.
 //
 // decision: a namespace not yet filled is answered as encrypting, so a body
 // without the encrypt stage is refused as malformed until the fill lands,
@@ -122,10 +138,26 @@ func (e *Encrypts) Lookup(ns entity.NamespaceID) bool {
 	return true
 }
 
+// Known reports ns's answer as a fill stored it, and whether one did, without
+// Lookup's default or its wake.
+//
+// decision: only tests call Known, to tell a namespace filled as encrypting
+// from one Lookup answers true for want of a fill. Drop it if a caller of the
+// lookup can tell the two apart otherwise.
+func (e *Encrypts) Known(ns entity.NamespaceID) (encrypts, ok bool) {
+	encrypts, ok = (*e.known.Load())[ns]
+	return encrypts, ok
+}
+
 // FillStore reads whether each namespace naming store encrypts, as the
 // store's chain is built. A namespace whose read fails is recorded for Run to
 // retry, and the fill goes on to the next; a listing that fails records the
 // store. It keeps what it read and returns the failures joined.
+//
+// ponytail: it lists every namespace of the node to find the store's, one
+// listing per store whose chain is built. Walk the store's reverse index, the
+// one StoreNamed reads, once the control plane lists a store's namespaces
+// through it, if the stores' chain builds show in a node's start.
 func (e *Encrypts) FillStore(ctx context.Context, store [16]byte) error {
 	return e.fillStore(ctx, store, true)
 }
@@ -227,30 +259,32 @@ func (e *Encrypts) Run(ctx context.Context) {
 		case <-e.wake:
 		case <-wait:
 		}
-		if e.retry(ctx) {
+		if err := e.retry(ctx); err == nil {
 			backoff = encryptsRetryMin
 		} else {
 			backoff = min(2*backoff, encryptsRetryMax)
+			e.log.Warn("encrypts: a retry of the failed fills failed; namespaces not filled are answered as encrypting",
+				"error", err, "retry_in", backoff)
 		}
 	}
 }
 
-// retry runs each failed fill again, and reports whether all succeeded. The
+// retry runs each failed fill again, and returns their failures joined. The
 // round's own failures do not wake Run, so the next round waits out the
 // backoff; a fill of another caller failing during the round still does, and
 // Run retries at once.
-func (e *Encrypts) retry(ctx context.Context) bool {
+func (e *Encrypts) retry(ctx context.Context) error {
 	e.mu.Lock()
 	stores, namespaces := maps.Clone(e.stores), maps.Clone(e.namespaces)
 	e.mu.Unlock()
-	ok := true
+	var errs []error
 	for st := range stores {
-		ok = e.fillStore(ctx, st, false) == nil && ok
+		errs = append(errs, e.fillStore(ctx, st, false))
 	}
 	for ns := range namespaces {
-		ok = e.fill(ctx, ns, false) == nil && ok
+		errs = append(errs, e.fill(ctx, ns, false))
 	}
-	return ok
+	return errors.Join(errs...)
 }
 
 // pending reports whether a fill waits for a retry.
@@ -260,17 +294,28 @@ func (e *Encrypts) pending() bool {
 	return len(e.stores)+len(e.namespaces) > 0
 }
 
-// add replaces known with a copy holding got too; e.mu is held.
+// add replaces known with a copy holding got too, unless known already holds
+// every answer of got; e.mu is held.
 //
-// ponytail: each add copies the whole map, so filling N namespaces one at a
-// time, as their opens do, copies O(N²) entries. A store's fill at its
-// chain's build adds all of its namespaces in one copy. Move to a map of
-// shards, or a sync.Map, if the opens' fills show in a node's start.
+// ponytail: each add that brings a new answer copies the whole map, so
+// filling N namespaces one at a time, as their creates do, copies O(N²)
+// entries. A store's fill at its chain's build adds all of its namespaces in
+// one copy, and an open's fill of a namespace already known copies nothing.
+// Move to a map of shards, or a sync.Map, if the creates' fills show in a
+// node's memory or its creates' latency.
 func (e *Encrypts) add(got map[entity.NamespaceID]bool) {
-	if len(got) == 0 {
+	cur := *e.known.Load()
+	same := true
+	for ns, v := range got {
+		if w, ok := cur[ns]; !ok || w != v {
+			same = false
+			break
+		}
+	}
+	if same {
 		return
 	}
-	next := maps.Clone(*e.known.Load())
+	next := maps.Clone(cur)
 	maps.Copy(next, got)
 	e.known.Store(&next)
 }
@@ -301,10 +346,13 @@ func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone boo
 		}
 		return false, false, fmt.Errorf("namespace %s holds no %s", ns, KeyEncrypts)
 	}
-	if err := json.Unmarshal(row.Value, &v); err != nil {
-		return false, false, fmt.Errorf("namespace %s: the stored %s does not decode: %w", ns, KeyEncrypts, err)
+	switch string(row.Value) {
+	case "true":
+		return true, false, nil
+	case "false":
+		return false, false, nil
 	}
-	return v, false, nil
+	return false, false, fmt.Errorf("namespace %s: the stored %s is %q, not true or false", ns, KeyEncrypts, row.Value)
 }
 
 // BackfillEncrypts gives every namespace that holds no encrypts, one created
@@ -320,6 +368,11 @@ func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone boo
 // declared, and before that no chain could encrypt. The write carries no
 // audit record, as the node, not a caller, makes it.
 //
+// ponytail: the first pass reads each namespace's row in a read of its own,
+// N reads per start once every namespace holds the key. Read them in one
+// snapshot, or drop the pass with the backfill, if a node's start over many
+// namespaces shows it.
+//
 // decision: only the setting is written, and the namespace's Bound record,
 // written at its creation, is left without the key, since the metadata store
 // keeps Bound opaque and refuses any change of it. So a store's open that
@@ -332,7 +385,10 @@ func (e *Encrypts) read(ctx context.Context, ns entity.NamespaceID) (v, gone boo
 // own open refuses. Withdrawn with the namespaces it mends: once no
 // installation holds one created before the key, the backfill and its call
 // go.
-func BackfillEncrypts(ctx context.Context, cp metadata.ControlPlane) error {
+func BackfillEncrypts(ctx context.Context, cp metadata.ControlPlane, log *slog.Logger) error {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	var lack []entity.NamespaceID
 	for n, err := range cp.Namespaces(ctx, entity.NamespaceID{}) {
 		if err != nil {
@@ -347,7 +403,9 @@ func BackfillEncrypts(ctx context.Context, cp metadata.ControlPlane) error {
 		}
 	}
 	for _, id := range lack {
+		var wrote, enc bool
 		err := cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			wrote = false
 			n, found, err := tx.Namespace(id)
 			if err != nil || !found {
 				return err
@@ -360,15 +418,21 @@ func BackfillEncrypts(ctx context.Context, cp metadata.ControlPlane) error {
 			if err != nil {
 				return err
 			}
-			enc, err := Encrypting(chain.Value)
-			if err != nil {
+			if enc, err = Encrypting(chain.Value); err != nil {
 				return err
 			}
-			_, err = tx.PutSetting(entity.Setting{Scope: scope, Key: KeyEncrypts, Value: []byte(strconv.FormatBool(enc))}, 0)
-			return err
+			if _, err = tx.PutSetting(entity.Setting{Scope: scope, Key: KeyEncrypts, Value: []byte(strconv.FormatBool(enc))}, 0); err != nil {
+				return err
+			}
+			wrote = true
+			return nil
 		})
 		if err != nil {
 			return fmt.Errorf("encrypts: give namespace %s its value: %w", id, err)
+		}
+		if wrote {
+			log.Info("encrypts: gave a namespace created before the key its value, from its store's chain",
+				"namespace", id, "encrypts", enc)
 		}
 	}
 	return nil

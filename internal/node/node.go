@@ -287,7 +287,15 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	// Before any settings walk, which refuses a namespace without its
 	// required encrypts. Under no context a signal can cut, as New takes
 	// none: see the storage key's decision below.
-	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane()); err != nil {
+	//
+	// decision: one namespace the backfill cannot give its value fails the
+	// whole build, so no node ever serves a namespace without its encrypts
+	// row, which the content lookup would answer as encrypting and refuse
+	// each plaintext body of. The cost is a node that will not start over
+	// one bad row. Withdraw it, starting with the rest and keeping the
+	// failed namespaces unserved, if a start blocked by one namespace's row
+	// shows in operation.
+	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), cfg.Logger); err != nil {
 		return nil, fmt.Errorf("node: %w", err)
 	}
 	// decision: the storage key opens under no context a signal can cut,

@@ -119,7 +119,8 @@ func TestNamespaceStatesEncryptsAtCreation(t *testing.T) {
 	}
 }
 
-// RFC 5's T15 through the API and the chains the store's settings build,
+// RFC 5 §8.2's test that a namespace's encrypts is fixed at its creation
+// (§3.2, §7), through the API and the chains the store's settings build,
 // with the content wiring's lookup over the namespace's bound encrypts:
 // removing aes-gcm from a store holding a namespace, or adding it to a plain
 // one, is refused; replacing it by another cipher is accepted and the older
@@ -133,10 +134,18 @@ func TestNamespaceEncryptsHoldsAcrossChainChanges(t *testing.T) {
 	plainNS := entity.NamespaceID(idOf(t, s.apiNamespace(t, plainSt, `{"remote.prefix":"p/","encrypts":false}`)))
 	encNS := entity.NamespaceID(idOf(t, s.apiNamespace(t, encSt, `{"remote.prefix":"e/","encrypts":true}`)))
 
-	lookup := content.NewEncrypts(s.store, sim.NewTestClock(time.Unix(0, 0)))
+	lookup := content.NewEncrypts(s.store, sim.NewTestClock(time.Unix(0, 0)), nil)
 	for _, st := range []string{plainSt, encSt} {
 		if err := lookup.FillStore(t.Context(), idOf(t, st)); err != nil {
 			t.Fatalf("fill the store's namespaces: %v", err)
+		}
+	}
+	// The lookup holds each namespace's stored answer, so the planted body's
+	// refusal below is the encrypting namespace's own, not the answer given
+	// to a namespace no fill reached.
+	for ns, want := range map[entity.NamespaceID]bool{plainNS: false, encNS: true} {
+		if v, ok := lookup.Known(ns); !ok || v != want {
+			t.Fatalf("the lookup's answer for namespace %s after its store's fill: %v (filled %v), want %v (filled)", ns, v, ok, want)
 		}
 	}
 	mem := keystest.NewMemory()
