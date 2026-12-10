@@ -558,7 +558,8 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   time, client ID and a counter (from memory). No marker beyond `internal/vfs`'s.
 - **D10. Renewal and the status a `SEQUENCE` reports.** The registry keeps, per client on this
   node, the clock reading of its last `Renew` and the `ClientStatus` it answered; a `SEQUENCE` calls
-  `Renew` only when a renewal interval, 10 s, has passed, claiming the renewal under the registry's
+  `Renew` only when a renewal interval, 10 s, has passed, except the first one after a drop of the
+  status kept (below), claiming the renewal under the registry's
   lock first, so the 64 slots of a session crossing the interval together make one `Renew` (open
   state's takes its table-wide lock) and a failed one gives the claim back for the next, and otherwise sets its flags from the
   status kept, which RFC 14 §4.1 lets be one interval stale on another node, and in the cases the

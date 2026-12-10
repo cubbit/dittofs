@@ -347,7 +347,8 @@ so that subtasks and tests can cite them.
   field for it, so `Renew` does not report it. Recommended: `ClientStatus` gains `ChannelDown`, which
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
-  at most once per renewal interval, keeps it with the cached `ClientStatus`; this node's own
+  at most once per renewal interval, except the first one after a drop of the cache (epic 8's D10),
+  keeps it with the cached `ClientStatus`; this node's own
   `ChannelDown`, its re-registration through `Connect`, a revocation reaching the client's callbacks,
   and a successful `FREE_STATEID` while the cache shows a revoked flag or none is kept drop the cache
   (epic 8's D10 has the revocation rules), and a renewal that began
@@ -405,7 +406,9 @@ so that subtasks and tests can cite them.
   or on state an administrator revoked: a recall's slot waits for its own answer, and the session,
   its back channel and the client's slots stay (R27). For `RevokedGrant` and `RevokedByAdmin` the
   callbacks value therefore ends no session or back-channel state: it drops the cached `ClientStatus`
-  (D5) so the next renewal reads the flag; E8's `Renew` carries the flags and E9's rows the errors. A
+  (D5) so the next renewal reads the flag; E8's `Renew` carries the flags and E9's rows the errors.
+  So does every other reason but a lease's expiry, `RevokedShardState` and `RevokedShare` included
+  (`callbacks.go`). A
   `decision:` marker at `Revoked`, overturned if NFS ever holds a request on a grant.
 - **D12. The call encoder and reply decoder move into `wire/call.go`** from `nfsclient`, as E3's D11
   foresees, when the back channel sends its first call; `nfsclient` keeps its surface and calls them.
@@ -836,7 +839,8 @@ internal/adapter/adaptertest/nfsclient/
     connection's close, from its `OnClose`; E8's `DESTROY_SESSION` of the session holding it, whose
     session end this subtask makes `Unbind` each of the session's back-channel connections; and a
     silent back channel, every slot outstanding past the 35 s callback
-    deadline on the server's clock or retired (D3), which the registry's sweep finds whether or not
+    deadline on the server's clock or retired, or the client's answer of `NFS4ERR_BADSESSION` or
+    `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` to a call (D3), which the registry's sweep finds whether or not
     another `Send` comes, unbinding the session's connections from the back channel (without
     closing them, and releasing their `Keep`). The sweep also repeats a `ChannelDown` that failed
     until it succeeds or a `Bind` clears it (D15), runs the held calls' deadlines and resends (D3),
@@ -884,6 +888,10 @@ internal/adapter/adaptertest/nfsclient/
   `SEQ4_STATUS_CB_PATH_DOWN` and the next `OPEN` offered no delegation: the `DESTROY_SESSION`
   and the silent client, its clock advanced past the callback deadline and one
   sweep period with its slots unanswered and no further recall sent (catch a path left up with no working back channel, R28, RFC 14 §5.4).
+  A client answering a `CB_SEQUENCE` with `NFS4ERR_BADSESSION`, and another with
+  `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`: the next `SEQUENCE` carries `SEQ4_STATUS_CB_PATH_DOWN` and
+  `SEQ4_STATUS_BACKCHANNEL_FAULT`, the next `OPEN` is offered no delegation, and the sweep
+  unbinds the session's connections (catches a session-error answer left out of the silent causes, D3).
   The silent client then re-binding the same session with `BIND_CONN_TO_SESSION`: the next
   `SEQUENCE` carries `SEQ4_STATUS_BACKCHANNEL_FAULT` and `SEQ4_STATUS_CB_PATH_DOWN`, the next `OPEN`
   is offered no delegation, and after `DESTROY_SESSION` and a `CREATE_SESSION` with a back channel
@@ -1167,7 +1175,8 @@ What this epic takes from other epics, settled with their documents:
   through T10.6, which adds the call where E8's session end does not make it (R28). A
   `BIND_CONN_TO_SESSION` that demands the fore channel alone for a connection bound to the back
   channel is `NFS4ERR_INVAL` and changes nothing (RFC 8881 §18.34.3), so it is no cause of R28.
-  T8.6's renewal step caching `ClientStatus` once per renewal interval, which T10.6 extends (Q2).
+  T8.6's renewal step caching `ClientStatus` once per renewal interval, bar the first after a drop
+  of the cache (E8's D10), which T10.6 extends (Q2).
 - **E9:** T9.4's `OPEN` passing `OpenRequest.Want` and encoding T10.4's `open_delegation4`; T9.3's
   stateid codec giving a grant-typed stateid's `GrantID` and its `ErrState` (`Revoked`) row by
   cause; T9.9's I/O under a delegation stateid and its `FreeState` on an NFSv4.0 client's behalf;
