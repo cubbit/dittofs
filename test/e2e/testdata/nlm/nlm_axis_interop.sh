@@ -112,11 +112,24 @@ ip netns exec sns unshare --mount bash -c "
   exec $DFS start --config $WORK/config.yaml
 " >"$WORK/dfs.out" 2>&1 &
 
-for _ in $(seq 1 80); do
-  ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 && { log "server ready"; break; }
-  sleep 0.3
+# The first fill writes the journal's whole default stock before readiness
+# answers: 35 segments of 256 MiB, measured at 39-55 s on a CI runner. Give
+# it minutes, and log the elapsed time so a slow fill is visible.
+waited=$SECONDS
+ready=0
+for _ in $(seq 1 300); do
+  if ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1; then
+    log "server ready after $((SECONDS - waited))s"
+    ready=1
+    break
+  fi
+  sleep 1
 done
-ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 || { log "server never ready"; tail -20 "$WORK/dfs.out" 2>/dev/null; exit 1; }
+if [ "$ready" != 1 ]; then
+  log "server never ready after $((SECONDS - waited))s"
+  tail -20 "$WORK/dfs.out" 2>/dev/null
+  exit 1
+fi
 
 # --- 3. provision (dfsctl, inside sns so the API is reachable) -------------
 NS="ip netns exec sns"

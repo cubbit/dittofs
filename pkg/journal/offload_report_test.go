@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // TestOffload_ReportMarksBlockByBlock is the RFC's sixteen-block example: a
@@ -387,10 +388,15 @@ func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
 	// A journal held at its limit — one segment's footprint already past a
 	// small maximum — with a drawing side of twenty records, half of it ten,
 	// so eleven truncates of nothing draw it below half.
-	j, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(func(s *Settings) {
+	settings := func(s *Settings) {
 		s.MaxBytes = 6 * openSegmentCap
 		s.HeadroomRecords = 40
-	})...)
+	}
+	// The stock stands on disk before the open, so the first write takes a
+	// content spare instead of racing the fill that makes one at a maximum
+	// that holds the stock exactly.
+	plantSettledStock(t, f, settings)
+	j, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(settings)...)
 	if err != nil {
 		t.Fatalf("Open at the limit: %v", err)
 	}
@@ -447,5 +453,23 @@ func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("the post-crash offer: %v", err)
+	}
+}
+
+// plantSettledStock makes every spare of the settings set narrows — the
+// headroom, the reserve, the reconcile spare and the content class — so the
+// open adopts a settled pool. A test whose maximum holds the stock exactly
+// then writes without racing the first fill, whose failed makes can leave
+// segments accounted at the maximum with no content spare.
+func plantSettledStock(t *testing.T, f *assembledJournal, set func(*Settings)) {
+	t.Helper()
+	s := f.settings(set)
+	targets := buildTargets(s)
+	ledger := segment.NewSet(core.SegmentCapOf(s), nil)
+	maker := segment.NewMaker(f.seam.FS(), ledger, 1<<40, 0, nil)
+	for range targets.Headroom + targets.Reserve + targets.Reconcile + targets.Content {
+		if _, err := maker.Make(); err != nil {
+			t.Fatalf("plant a spare of the settled stock: %v", err)
+		}
 	}
 }

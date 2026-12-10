@@ -794,8 +794,14 @@ func TestWriteAt_ThirdPieceFailsReturnsGrant(t *testing.T) {
 			// The second piece sits in the segment the first rolled to;
 			// the third rolls to the next one. Fault from the segment
 			// after the piece we faulted on: the third piece's write.
+			// The seal a roll leaves behind writes the successor's header
+			// through the same seam: fault the record writes alone, or the
+			// seal's header fails too and the stream stops on a second
+			// segment in a row, which takes the journal read-only.
 			for id := seg + 1; id <= seg+8; id++ {
-				rules = append(rules, kit.Failing(kit.OpWrite, format.SegmentName(id), 0, boom))
+				rule := kit.Failing(kit.OpWrite, format.SegmentName(id), 0, boom)
+				rule.Caller = "*AppendRoll*"
+				rules = append(rules, rule)
 			}
 			if err := seam.Schedule(rules...); err != nil {
 				panic(err)
@@ -841,6 +847,45 @@ func TestWriteAt_ThirdPieceFailsReturnsGrant(t *testing.T) {
 	waitIn(t, 5*time.Second, "the pool to return to its target", func() bool {
 		return c.pool.Counters().Spares >= 2*testStreams
 	})
+}
+
+// TestWriteAt_AnInFlightSpareCoversTheMaximum pins the admission's cover: a
+// content make the refill already runs has its cap reserved in the ledger,
+// so a write that arrives while it lands is not refused at the journal's
+// maximum for a spare the pool is about to have. The write meets the pool's
+// ordinary spare refusal instead, and succeeds once the make lands and the
+// hold it waited behind is released.
+func TestWriteAt_AnInFlightSpareCoversTheMaximum(t *testing.T) {
+	c, seam := newTestCore(t, func(o *coreOptions) {
+		o.maxBytes = 6 * testSegmentCap
+	})
+	waitPoolIdle(t, c)
+
+	stop := seam.HoldFirst(t, kit.OpCreate, "*.spare.tmp")
+	if _, err := c.pool.Take(segment.Content); err != nil {
+		t.Fatalf("take a content spare: %v", err)
+	}
+	<-stop.Reached()
+
+	// Every ready content spare is held, so only the make in flight can
+	// cover a write: its cap is already in the footprint.
+	hold, err := c.pool.Hold(c.pool.ReadyContent(), 0)
+	if err != nil {
+		t.Fatalf("hold the ready content: %v", err)
+	}
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	_, err = c.WriteAt(context.Background(), s, f, 0, make([]byte, 4<<10), 1)
+	var ns *core.NoSpaceError
+	if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+		t.Fatalf("WriteAt with the make in flight = %v, want the pool's spare refusal", err)
+	}
+
+	stop.Release()
+	hold.Close()
+	if _, err := c.WriteAt(context.Background(), s, f, 0, make([]byte, 4<<10), 1); err != nil {
+		t.Fatalf("the retry once the make landed: %v", err)
+	}
 }
 
 // TestEdge_FilesystemENOSPCIsNotErrNoSpace fails the device under a write

@@ -33,8 +33,16 @@ import (
 // directory: every call reaches the real files.
 func seamed(t *testing.T, maxBytes int64) (*nodetest.Harness, *kit.Seam) {
 	t.Helper()
+	return seamedWith(t, maxBytes)
+}
+
+// seamedWith is seamed over extra harness options, for a check whose subject
+// is the journal's metrics rather than the metadata store: an in-memory store
+// keeps a parallel suite's disk for the journals.
+func seamedWith(t *testing.T, maxBytes int64, opts ...nodetest.Option) (*nodetest.Harness, *kit.Seam) {
+	t.Helper()
 	var seam *kit.Seam
-	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+	opts = append(opts, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		s, err := kit.NewSeam(cfg.Bootstrap.Journals[0].Path)
 		if err != nil {
 			return nil, err
@@ -43,6 +51,7 @@ func seamed(t *testing.T, maxBytes int64) (*nodetest.Harness, *kit.Seam) {
 		cfg.Journal = append(cfg.Journal, journal.WithStorage(s.FS()), journal.WithSettings(fillSettings(maxBytes)))
 		return node.New(cfg)
 	}))
+	h := nodetest.New(t, opts...)
 	if seam == nil {
 		t.Fatal("the harness built no node, so the seam was never made")
 	}
@@ -579,7 +588,7 @@ func TestJournalSeriesClosedJournalAbsent(t *testing.T) {
 // a path, a slash.
 func TestJournalSeriesLabelAllowList(t *testing.T) {
 	t.Parallel()
-	h, _ := seamed(t, 8<<20)
+	h, _ := seamedWith(t, 8<<20, nodetest.InMemory())
 	started(t, h)
 	sh := addShare(t, h)
 	file := createFiles(t, h, sh, 1)[0]
