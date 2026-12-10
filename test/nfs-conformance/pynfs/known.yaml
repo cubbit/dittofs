@@ -2,8 +2,7 @@
 # 2 (the minor-2 option), and over krb5 (the Kerberos option, an entry's where naming it).
 # Each entry RFC 21 §13 lists in "Tests expected to fail" is wontfix and cites the section
 # whose decision fails it. Every other failure of a v2 run is planned, and names the open
-# issue of the RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is closed or
-# no epic owns the area; the burn-down replaces it with a defect's own issue when it files one.
+# issue of its own defect.
 # The skips pynfs makes itself come from its source at the pinned commit: the tests whose
 # flags the run's selection doesn't name, and those whose dependency fails. A run that names no
 # tests selects all, delegations and writedelegations at minor 0 without REBT8, courteous at
@@ -178,7 +177,7 @@
   fix: planned
   category: bug
   reason: 'Consecutive WRITEs do not advance the change attribute.'
-  issue: '#6959'
+  issue: '#7892'
   where: {minor: ["0"]}
   message: 'consecutive WRITE''s don''t change change attribute'
 - test: CID2
@@ -186,7 +185,7 @@
   fix: planned
   category: bug
   reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7894'
   where: {minor: ["0"]}
   message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
@@ -201,7 +200,7 @@
   fix: planned
   category: bug
   reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
 - test: SATT17
@@ -209,7 +208,7 @@
   fix: planned
   category: bug
   reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
 - test: SEC3
@@ -217,7 +216,7 @@
   fix: planned
   category: bug
   reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
 - test: SEC2
@@ -225,7 +224,7 @@
   fix: planned
   category: bug
   reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
@@ -240,7 +239,7 @@
   fix: planned
   category: bug
   reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
-  issue: '#6959'
+  issue: '#7892'
   where: {minor: ["0", "1", "2"]}
   message: 'RENAME of file b'''
 - test: RNM18
@@ -248,7 +247,7 @@
   fix: planned
   category: bug
   reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
-  issue: '#6959'
+  issue: '#7892'
   where: {minor: ["0", "1", "2"]}
   message: 'RENAME of dir b'''
 - test: RNM20
@@ -256,7 +255,7 @@
   fix: planned
   category: bug
   reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
-  issue: '#6959'
+  issue: '#7892'
   where: {minor: ["0", "1", "2"]}
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
@@ -271,7 +270,7 @@
   fix: planned
   category: bug
   reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0", "1", "2"]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
 - test: OPDG6
@@ -286,7 +285,7 @@
   fix: planned
   category: bug
   reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPDG2
@@ -294,7 +293,7 @@
   fix: planned
   category: bug
   reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
@@ -309,7 +308,7 @@
   fix: planned
   category: bug
   reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
 - test: LKU10
@@ -324,7 +323,7 @@
   fix: planned
   category: bug
   reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7894'
   where: {minor: ["0"]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
@@ -332,7 +331,7 @@
   fix: planned
   category: bug
   reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
-  issue: '#6959'
+  issue: '#7893'
   where: {minor: ["0"]}
   message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
@@ -908,7 +907,7 @@
   fix: planned
   category: bug
   reason: 'Consecutive WRITEs do not advance the change attribute.'
-  issue: '#6959'
+  issue: '#7892'
   where: {option: [kerberos]}
   message: 'consecutive WRITE''s don''t change change attribute'
 - test: CID2
@@ -916,7 +915,7 @@
   fix: planned
   category: bug
   reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7894'
   where: {option: [kerberos]}
   message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
@@ -938,7 +937,7 @@
   fix: planned
   category: bug
   reason: 'SETATTR with an empty owner answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'Setting empty owner should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
 - test: SATT17
@@ -946,7 +945,7 @@
   fix: planned
   category: bug
   reason: 'SETATTR with an empty owner_group answers NFS4ERR_BADOWNER where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'Setting empty owner_group should return NFS4ERR_INVAL, instead got NFS4ERR_BADOWNER'
 - test: SEC3
@@ -954,7 +953,7 @@
   fix: planned
   category: bug
   reason: 'SECINFO on a file that does not exist returns NFS4_OK where it must answer NFS4ERR_NOENT.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'SECINFO on nonexistant file b''SEC3-1''/vapor should return NFS4ERR_NOENT, instead got NFS4_OK'
 - test: SEC2
@@ -962,7 +961,7 @@
   fix: planned
   category: bug
   reason: 'SECINFO whose current filehandle is a file returns NFS4_OK where it must answer NFS4ERR_NOTDIR.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'SECINFO with cfh a file should return NFS4ERR_NOTDIR, instead got NFS4_OK'
 - test: RENEW3
@@ -976,7 +975,7 @@
   status: fail
   fix: planned
   category: bug
-  issue: '#6959'
+  issue: '#7892'
   reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of file b''RNM19-1'' into itself should do nothing, but cinfo was changed'
@@ -984,7 +983,7 @@
   status: fail
   fix: planned
   category: bug
-  issue: '#6959'
+  issue: '#7892'
   reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of dir b''RNM18-1'' into itself should do nothing, but cinfo was changed'
@@ -992,7 +991,7 @@
   status: fail
   fix: planned
   category: bug
-  issue: '#6959'
+  issue: '#7892'
   reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
   where: {option: [kerberos]}
   message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
@@ -1007,7 +1006,7 @@
   status: fail
   fix: planned
   category: bug
-  issue: '#6959'
+  issue: '#7893'
   reason: 'PUTFH with a malformed filehandle returns NFS4_OK where it must answer NFS4ERR_BADHANDLE.'
   where: {option: [kerberos]}
   message: 'PUTFH with bad filehandle=''abc'' should return NFS4ERR_BADHANDLE, instead got NFS4_OK'
@@ -1023,7 +1022,7 @@
   fix: planned
   category: bug
   reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPDG2
@@ -1031,7 +1030,7 @@
   fix: planned
   category: bug
   reason: 'OPENDOWNGRADE to a mode the file was never opened in returns NFS4_OK where it must answer NFS4ERR_INVAL.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'OPENDOWNGRADE to never opened mode should return NFS4ERR_INVAL, instead got NFS4_OK'
 - test: OPCF6
@@ -1046,7 +1045,7 @@
   fix: planned
   category: bug
   reason: 'LOOKUP of a component past the name limit answers NFS4ERR_NOENT where it must answer NFS4ERR_NAMETOOLONG.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'LOOKUP with very long component should return NFS4ERR_NAMETOOLONG, instead got NFS4ERR_NOENT'
 - test: LOOKCHAR
@@ -1075,7 +1074,7 @@
   fix: planned
   category: bug
   reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
-  issue: '#6959'
+  issue: '#7894'
   where: {option: [kerberos]}
   message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
@@ -1083,7 +1082,7 @@
   fix: planned
   category: bug
   reason: 'Creating a directory whose name holds a slash answers NFS4ERR_INVAL where it must answer NFS4ERR_BADNAME or NFS4ERR_BADCHAR.'
-  issue: '#6959'
+  issue: '#7893'
   where: {option: [kerberos]}
   message: 'Creation of dir named ''b''CR14-1''/foo'' should return NFS4ERR_BADNAME or NFS4ERR_BADCHAR, instead got NFS4ERR_INVAL'
 - test: CLOSE9
