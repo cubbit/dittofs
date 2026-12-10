@@ -41,6 +41,18 @@ var apiListening = regexp.MustCompile(`node: listening api=(\S+)(?: metrics=(\S+
 // password from.
 const passwordEnv = "DT_ADMIN_PASSWORD"
 
+// The fixture journal's stock. The defaults are 16 streams and one spare
+// per stream, with a headroom spare per stream, a repack reserve and a
+// reconcile spare: 34 segments of the format's 256 MiB, about 8.5 GiB, made
+// and conditioned before the node is ready, and a refill of the same size
+// after a suite's first test. On the fixture's 12 GiB image that leaves
+// little room for the suite's own files, and on a slow runner the first
+// stock outlasts the setup budget and the refill outlasts a test's. Two
+// streams, and the one spare per stream the journal defaults to, keep the
+// whole stock at six segments (about 1.5 GiB), enough for two concurrent
+// first rolls, and leave the image to the suite.
+const fixtureJournalStreams = 2
+
 // installedText is what dfs init answers over a finished installation.
 const installedText = "the installation is already initialised"
 
@@ -168,13 +180,14 @@ func (s *Server) install(ctx context.Context) error {
 	config := fmt.Sprintf(`logging: { output: stderr }
 node: { id: %s }
 metadata: { badger: { path: %q } }
-journals: [ { path: %q } ]
+journals: [ { path: %q, streams: %d } ]
 keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, local: { file: %q } } }
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
 adapters: { listen: [%q] }
 sidecars: { rpcbind: { socket: %q } }
-`, uuid.UUID(s.node), s.store(), journal, filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server, rpcbind)
+`, uuid.UUID(s.node), s.store(), journal, fixtureJournalStreams,
+		filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server, rpcbind)
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err
 	}

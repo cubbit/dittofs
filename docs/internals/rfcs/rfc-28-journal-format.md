@@ -330,7 +330,8 @@ want of one: the two grades differ only in what a sync into the segment costs
 ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)). A spare's id is drawn when it is made; its header slot
 is zeros until a stream takes it. So making a segment happens off the write
 path, and a roll costs only the take. How many spares the pool keeps ready for
-rolls, its **target**, is `journal.spare_target` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)),
+rolls, its **target**, is `spare_target` of the journal's `journals` entry
+([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)),
 proposed at one per append stream (16 at the proposed 16 streams), so every
 stream can roll once without waiting for a spare.
 

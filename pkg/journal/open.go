@@ -328,6 +328,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			}, names)}
 	}
 	s := resolveDefaults(cfg.Settings)
+	if err := checkStockFits(cfg.Storage, s); err != nil {
+		return nil, err
+	}
 	if hasSegment {
 		// The recovery runs over the directory: the attach pass's bounded
 		// reads and .spare.tmp unlinks, the rebuild, the marks, the tail's
@@ -720,6 +723,31 @@ func classifyListing(names []string) (hasFormat, hasSegment bool) {
 // a segment-shaped one, so the open fails closed on it.
 func looksSegmental(name string) bool {
 	return strings.HasSuffix(name, ".seg") || strings.HasSuffix(name, ".spare.tmp")
+}
+
+// checkStockFits refuses an open whose configured first spare stock cannot
+// fit the device holding the journal. Storage that reports no device size, as
+// a test's seam, is not checked: the rule is about a real device.
+func checkStockFits(fs storage.FS, s core.Settings) error {
+	sizer, ok := fs.(storage.DeviceSizer)
+	if !ok {
+		return nil
+	}
+
+	device, err := sizer.DeviceSize()
+	if err != nil {
+		return fmt.Errorf("journal: measuring the device: %w", err)
+	}
+
+	targets := buildTargets(s)
+	segments := int64(targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile)
+	stock := segments * core.SegmentCapOf(s)
+	if stock > device {
+		return fmt.Errorf("%w: the first stock is %d segments of %d bytes (%d bytes), the device holds %d",
+			ErrStockExceedsDevice, segments, core.SegmentCapOf(s), stock, device)
+	}
+
+	return nil
 }
 
 // buildTargets returns the spare pool's targets from the settings, which

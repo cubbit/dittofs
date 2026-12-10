@@ -40,11 +40,15 @@ type Params struct {
 	//
 	// decision: the journal's settings arrive here, as journal.WithSettings,
 	// because Engine.Apply takes only the engine's own settings and forwards
-	// none to the journal; the node passes no settings, so its journals
-	// open on the defaults. Move the journal's settings to Apply, and narrow this to
+	// none to the journal. Move the journal's settings to Apply, and narrow this to
 	// storage and mount options, when the node first applies configured
-	// journal settings.
+	// journal settings through it.
 	Journal []journal.Option
+	// JournalSettings are one device's own settings, keyed by its path: the
+	// bootstrap's per-journal streams and spare target. Each non-zero field
+	// replaces that field of the settings Journal gives the device; the
+	// other fields, and a device named in no entry, keep Journal's.
+	JournalSettings map[string]journal.Settings
 }
 
 // Compose builds open state over p.Store and returns it with the engine's
@@ -65,7 +69,11 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 			for i, m := range recorded {
 				marks[i] = journal.SyncMark(m)
 			}
-			j, err := journal.Open(ctx, dir, floor, expect, marks, journalOptions(p, expect)...)
+			opts := journalOptions(p, expect)
+			if over, ok := p.JournalSettings[dir]; ok {
+				opts = withSettings(opts, over)
+			}
+			j, err := journal.Open(ctx, dir, floor, expect, marks, opts...)
 			if err != nil {
 				return nil, err
 			}
@@ -83,6 +91,22 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 
 func noTrace(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
 	return ctx, func(error) {}
+}
+
+// withSettings returns opts with over's non-zero fields laid over the
+// settings already in them, so a device's stock replaces only its own two
+// values and every other setting — a maximum, an idle-seal threshold, a
+// test's segment cap — survives.
+func withSettings(opts []journal.Option, over journal.Settings) []journal.Option {
+	settings := journal.SettingsOf(opts...)
+	if over.Streams != 0 {
+		settings.Streams = over.Streams
+	}
+	if over.SpareTarget != 0 {
+		settings.SpareTarget = over.SpareTarget
+	}
+
+	return append(opts[:len(opts):len(opts)], journal.WithSettings(settings))
 }
 
 // journalOptions adds to the options every journal opens with the two the

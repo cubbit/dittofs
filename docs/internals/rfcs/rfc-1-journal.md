@@ -2478,6 +2478,14 @@ The journal has a configured maximum local footprint, shared by its shares. Each
 share's handle also carries a limit ([§3](#3.%20Interface)); limits **MAY** sum to more than the
 maximum, and a share's limit is what stops one share taking the whole device.
 
+**The spare stock is sized before the journal serves.** The pool keeps
+`spare_target` content spares, headroom of `k + streams − 1` segments, k the
+segments its records fill, one repack reserve and one reconcile spare; the first stock is their sum, each at
+the segment cap. `streams` and `spare_target` are host facts of the bootstrap
+`journals` entry ([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)),
+not settings: `spare_target` is at least `streams`, so every stream can roll
+once, and an open refuses a first stock larger than its device.
+
 **The two bounds count different things, at different granularities.** Segments
 are allocated whole ([RFC 28 §2.2](rfc-28-journal-format.md#2.2%20Segments)), so a write into one changes no allocation:
 
@@ -3222,8 +3230,10 @@ the window to recovery ([§5.3](#5.3%20A%20failed%20sync)).
 > open — costs an overrun, never a closed writer. A limit below the floor is
 > refused at the engine's `Apply` ([RFC 8 §2.4](rfc-8-engine.md#2.4%20Settings%20are%20validated%20once%2C%20and%20refused%20rather%20than%20replaced), [RFC 13 §6](rfc-13-configuration.md#6.%20Validation)), where the
 > process's journals and its open-file limit are known, naming both and the
-> figure needed. A write of the limit, the stream count or the spare target is
-> checked against one journal's figure ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)). Overturned if a soak
+> figure needed. A write of the limit is checked against one journal's figure
+> ([RFC 13 §6](rfc-13-configuration.md#6.%20Validation)); the stream count and the spare target are host facts of the
+> bootstrap `journals` entry ([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)),
+> read at open. Overturned if a soak
 > run with `DescriptorLimit` set to the floor, injecting no failure, running
 > one repack pass at a time and holding no more reads in flight than streams,
 > counts an overrun with `kind` = `write` outside the bursts priced above: the
@@ -3646,7 +3656,7 @@ sync pattern. The targets are proposed, and the first run replaces them under
 | — | `Stats` | polled under write load | grows with the number of shares, never with extents or segments; ≤ 1 µs at one share |
 
 J1's targets for its 16 writers are judged with the writers on the default 16 append streams
-([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)); its rows at 1 and 4 streams are reported for comparison.
+([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)); its rows at 1 and 4 streams are reported for comparison.
 
 J6, J7 and J9 measure recovery, reseed and the journal's shape, and are
 [RFC 28 §4.3](rfc-28-journal-format.md#4.3%20Benchmarks)'s; the setup and method here apply to
