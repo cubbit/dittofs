@@ -69,10 +69,13 @@ func classOf(n int) int {
 // released with its bytes, at its last Release, so no byte a holder has is
 // uncharged. An idle free list holds bytes no budget counts: see BufPool.
 type Buf struct {
-	// B has the record's or reply's length. Its capacity is its class's: the
-	// class size plus, on every class but the small one, 4 KiB of header room.
-	// Only B[:n] is zeroed: past it lie the last holder's bytes, so a holder
-	// grows B only by appending to B[:0], never by reslicing past len(B).
+	// B is the record's or reply's bytes. Get hands it out empty, its
+	// capacity its class's: the class size plus, on every class but the small
+	// one, 4 KiB of header room. Past its length lie the last holder's bytes,
+	// never cleared, so a holder grows B by appending to it; one that reads
+	// into B, a record off the connection or a READ's data, reslices it to the
+	// bytes it reads and cuts it to those it filled before any byte of it is
+	// read or sent.
 	B []byte
 
 	// decision: the pool keeps its own slice of the bytes Get took, since a
@@ -140,7 +143,7 @@ func NewBufPool(b *WaitBudget) *BufPool {
 
 // Get takes one reservation for key, as Reserve does, of the capacity of n's
 // class plus the fixed 8 KiB per-request overhead, released with the buffer;
-// then a buffer with one reference, whose B is n bytes long.
+// then a buffer with one reference, whose B is empty, with room for n bytes.
 func (p *BufPool) Get(ctx context.Context, key netip.Addr, n int) (*Buf, error) {
 	if n < 0 {
 		return nil, fmt.Errorf("resources: get a %d-byte buffer", n)
@@ -198,22 +201,18 @@ func (p *BufPool) take(class, n int, res Reservation) *Buf {
 	// largest class is the pool's own, since a pool is told no protocol.
 	if class == unpooled {
 		mem := make([]byte, n)
-		return &Buf{B: mem, mem: mem, pool: p, class: unpooled, res: res}
+		return &Buf{B: mem[:0], mem: mem, pool: p, class: unpooled, res: res}
 	}
 	b := p.free[class].Get().(*Buf)
 	b.res = res
-	// decision: B is handed out at the length asked and zeroed, as
-	// make([]byte, n) would be, so a reader fills it as it is and a holder
-	// that sends it short of what it wrote sends zeros, never the last
-	// holder's bytes; a caller that appends cuts it to B[:0] first, and stays
-	// within cap(B): an append past it allocates bytes no budget is charged.
-	//
-	// ponytail: the n bytes are cleared on every Get, also where the caller
-	// overwrites all of them. Hand them out as they are to a caller that
-	// says it fills B whole, when a profile shows the clear in the cost of a
-	// transfer-class request.
-	b.B = b.mem[:n]
-	clear(b.B)
+	// decision: B is handed out empty and its bytes are not cleared: none of
+	// the last holder's bytes shows through it, and no Get pays to zero bytes
+	// its holder overwrites, a 1 MiB reply's or READ's among them. A holder
+	// appends within cap(B), since an append past it allocates bytes no
+	// budget is charged; one that reslices B past its length, to read into
+	// it, writes every byte it exposes, or cuts B to those it wrote, before
+	// any byte of B is read or sent.
+	b.B = b.mem[:0]
 	// The count leaves -1 last, so a stale call on the buffer panics until
 	// it is ready to hand out.
 	b.borrowers.Store(0)
@@ -373,9 +372,11 @@ func (b *Buf) Head() []byte {
 
 // GrowHead lengthens b's first part by n bytes, the n past its end, moving
 // the bytes b holds after it, up to its tail b.B, n further along its array;
-// no lent segment moves. It reports false, changing nothing, when the array's
-// capacity cannot hold n more, or b's own bytes no longer lie in one array, as
-// they stop doing when b.B is appended past its capacity.
+// no lent segment moves. The n bytes are left as the array holds them, an
+// earlier holder's among them, for the caller to write before b is sent. It
+// reports false, changing nothing, when the array's capacity cannot hold n
+// more, or b's own bytes no longer lie in one array, as they stop doing when
+// b.B is appended past its capacity.
 func (b *Buf) GrowHead(n int) bool {
 	if len(b.ended) == 0 {
 		if cap(b.B)-len(b.B) < n {

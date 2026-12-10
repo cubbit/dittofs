@@ -30,8 +30,8 @@ func mustGet(t *testing.T, p *BufPool, n int) *Buf {
 }
 
 // Get draws the smallest class that holds n with its header room, hands out B
-// at the length asked and the class's capacity, and charges that capacity
-// plus the overhead; past the largest class it charges n exactly.
+// empty with the class's capacity, and charges that capacity plus the
+// overhead; past the largest class it charges n exactly.
 func TestGetDrawsTheSmallestClassThatHolds(t *testing.T) {
 	budget := NewWaitBudget("receive", 64*mib)
 	p := NewBufPool(budget)
@@ -54,8 +54,8 @@ func TestGetDrawsTheSmallestClassThatHolds(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := mustGet(t, p, c.n)
-			if len(b.B) != c.n || cap(b.B) != c.cap {
-				t.Errorf("Get(%d): len %d cap %d, want len %d cap %d", c.n, len(b.B), cap(b.B), c.n, c.cap)
+			if len(b.B) != 0 || cap(b.B) != c.cap {
+				t.Errorf("Get(%d): len %d cap %d, want len 0 cap %d", c.n, len(b.B), cap(b.B), c.cap)
 			}
 			if got := budget.Reserved(); got != c.charge {
 				t.Errorf("Get(%d) charged %d, want %d", c.n, got, c.charge)
@@ -147,26 +147,45 @@ func TestGetReservesBeforeItTakesABuffer(t *testing.T) {
 	})
 }
 
-// A buffer taken from the free list comes zeroed over the length asked,
-// whatever its last holder left in it.
-func TestGetHandsOutZeroedBytes(t *testing.T) {
+// A buffer taken from the free list shows nothing of what its last holder
+// left in it, by Get or TryGet: B comes empty, though the bytes are still in
+// its array, uncleared.
+func TestGetShowsNothingOfTheLastHolder(t *testing.T) {
 	if prof.RaceEnabled {
-		t.Skip("under the race detector sync.Pool drops some of what it is given")
+		t.Skip("under the race detector sync.Pool drops some of what it is given, and Release poisons the rest")
 	}
 	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	// Put fills the current P's private slot, which a Get on another P cannot reach.
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	p := NewBufPool(NewWaitBudget("reply", mib))
-	first := mustGet(t, p, 3)
-	copy(first.B, "abc")
-	first.Release()
-	again := mustGet(t, p, 3)
-	defer again.Release()
-	if again != first {
-		t.Fatal("the released buffer was not handed out again, so the test saw no reuse")
-	}
-	if string(again.B) != "\x00\x00\x00" {
-		t.Errorf("a reused buffer reads %q, want zeros", again.B)
+	for _, take := range []struct {
+		name string
+		get  func() *Buf
+	}{
+		{"Get", func() *Buf { return mustGet(t, p, 3) }},
+		{"TryGet", func() *Buf {
+			b, ok := p.TryGet(client, 3)
+			if !ok {
+				t.Fatal("TryGet(3) on an empty budget refused")
+			}
+			return b
+		}},
+	} {
+		first := take.get()
+		first.B = append(first.B[:0], "abc"...)
+		first.Release()
+		again := take.get()
+		if again != first {
+			t.Fatalf("%s: the released buffer was not handed out again, so the test saw no reuse", take.name)
+		}
+		if len(again.B) != 0 {
+			t.Errorf("%s: a reused buffer shows %q, want nothing of its last holder's", take.name, again.B)
+		}
+		// The check above is worth something only while the bytes are there.
+		if got := string(again.B[:3]); got != "abc" {
+			t.Errorf("%s: a reused buffer's array holds %q, want its last holder's abc, uncleared", take.name, got)
+		}
+		again.Release()
 	}
 }
 
@@ -229,7 +248,7 @@ func TestBufReturnsAtItsLastRelease(t *testing.T) {
 	budget := NewWaitBudget("reply", mib)
 	p := NewBufPool(budget)
 	b := mustGet(t, p, 3)
-	copy(b.B, "abc")
+	b.B = append(b.B, "abc"...)
 	kept := b.B
 	if b.Retain() != b {
 		t.Fatal("Retain returned another Buf")
@@ -397,8 +416,8 @@ func TestTryGetTakesOnlyWhatFitsWithNoWaiter(t *testing.T) {
 		got.Release()
 
 		b, ok := p.TryGet(client, n)
-		if !ok || len(b.B) != n || budget.Reserved() != charge {
-			t.Fatalf("TryGet(%d) on an empty budget: ok %v, %d reserved; want a buffer of %d bytes charged %d as Get charges it",
+		if !ok || len(b.B) != 0 || cap(b.B) < n || budget.Reserved() != charge {
+			t.Fatalf("TryGet(%d) on an empty budget: ok %v, %d reserved; want an empty buffer with room for %d bytes charged %d as Get charges it",
 				n, ok, budget.Reserved(), n, charge)
 		}
 		// 76 KiB of 100 are reserved: a second directory-class charge does not fit.

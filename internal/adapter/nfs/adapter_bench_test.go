@@ -97,8 +97,9 @@ var statAttrs = [2]uint32{
 // answers none and the end, as a file at least as long as every read would:
 // under Null's answer READ ships no data, so its 4 KiB, 64 KiB and 1 MiB
 // cases would time the same empty reply. The bytes are what the read pool's
-// buffer holds, zeros, which no check reads. Overturned if Null comes to
-// answer a read in full.
+// buffer last held, which no check reads: a service fills them, and this one
+// is timed without that copy. Overturned if Null comes to answer a read in
+// full.
 type fullReads struct{ sessionNull }
 
 func (fullReads) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {

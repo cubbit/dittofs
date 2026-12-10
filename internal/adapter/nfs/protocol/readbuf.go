@@ -25,10 +25,13 @@ func NewReadPool() *resources.BufPool {
 // ReadBuffer is a buffer of n bytes for a READ's data: from pool, or a fresh
 // one, outside any pool, where pool is nil, n is 0 or pool's budget refuses
 // the charge. The handler returns it in its reply, whose encoder lends it to
-// the reply buffer, or releases it through Lend.
+// the reply buffer, or releases it, through Lend, which cuts it to the bytes
+// Read filled: past them a pooled buffer holds an earlier READ's bytes,
+// which are never cleared.
 func ReadBuffer(pool *resources.BufPool, n int) *resources.Buf {
 	if pool != nil && n > 0 {
 		if b, ok := pool.TryGet(netip.Addr{}, n); ok {
+			b.B = b.B[:n] // for Read to fill
 			return b
 		}
 	}
