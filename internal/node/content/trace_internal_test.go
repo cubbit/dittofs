@@ -95,6 +95,66 @@ func TestJournalTracerMarksADifferentJournalsSpanAsItsOwnRoot(t *testing.T) {
 	}
 }
 
+func TestJournalTracerKeepsAnOuterJournalAcrossAnotherJournal(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	tracer := tp.Tracer("test")
+	first, second := journal.JournalID{1}, journal.JournalID{2}
+	firstTracer := journalTracer(tracer, first)
+	secondTracer := journalTracer(tracer, second)
+
+	ctxFirst, endFirst := firstTracer(context.Background(), journal.SpanSync)
+	ctxSecond, endSecond := secondTracer(ctxFirst, journal.SpanSync)
+	_, endInner := firstTracer(ctxSecond, journal.SpanSync)
+	endInner(nil)
+	endSecond(nil)
+	endFirst(nil)
+
+	var firstSpans, secondSpans []sdktrace.ReadOnlySpan
+	for _, s := range sr.Ended() {
+		switch spanAttr(s, "journal") {
+		case hex.EncodeToString(first[:]):
+			firstSpans = append(firstSpans, s)
+		case hex.EncodeToString(second[:]):
+			secondSpans = append(secondSpans, s)
+		}
+	}
+	if len(firstSpans) != 2 || len(secondSpans) != 1 {
+		t.Fatalf("spans = %v, want two of the first journal and one of the second", sr.Ended())
+	}
+	middle := secondSpans[0]
+	var outer, inner sdktrace.ReadOnlySpan
+	for _, s := range firstSpans {
+		if s.Parent().SpanID() == middle.SpanContext().SpanID() {
+			inner = s
+		} else {
+			outer = s
+		}
+	}
+	if outer == nil || inner == nil {
+		t.Fatalf("the first journal's spans = %v, want one outer and one inner", firstSpans)
+	}
+	if got := spanAttr(outer, "journal.root"); got != true {
+		t.Errorf("outer span journal.root = %v, want true", got)
+	}
+	if got := spanAttr(middle, "journal.root"); got != true {
+		t.Errorf("the other journal's span journal.root = %v, want true", got)
+	}
+	if got := spanAttr(inner, "journal.root"); got != false {
+		t.Errorf("inner span journal.root = %v, want false", got)
+	}
+	if got, want := middle.Parent().SpanID(), outer.SpanContext().SpanID(); got != want {
+		t.Errorf("the other journal's parent = %s, want the outer span %s", got, want)
+	}
+	if got, want := inner.Parent().SpanID(), middle.SpanContext().SpanID(); got != want {
+		t.Errorf("inner parent = %s, want the other journal's span %s", got, want)
+	}
+	if got, want := inner.SpanContext().TraceID(), outer.SpanContext().TraceID(); got != want {
+		t.Errorf("inner trace = %s, want the outer trace %s", got, want)
+	}
+}
+
 func spanAttr(s sdktrace.ReadOnlySpan, key attribute.Key) any {
 	for _, a := range s.Attributes() {
 		if a.Key == key {

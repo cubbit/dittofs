@@ -105,10 +105,25 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 
 const journalRootAttribute = "journal.root"
 
-// journalRootContextKey marks a context already inside a journal span. Its
-// value is the journal the span belongs to, so a different journal's
-// operation running under that context is still the root of its own subtree.
+// journalRootContextKey carries the lineage of journal spans a context is
+// inside, so only the outermost span of each journal is its root. A different
+// journal's operation is still the root of its own subtree, and an A → B → A
+// chain keeps the inner A under the outer A.
 type journalRootContextKey struct{}
+
+type journalLineage struct {
+	id     journal.JournalID
+	parent *journalLineage
+}
+
+func (l *journalLineage) has(id journal.JournalID) bool {
+	for ; l != nil; l = l.parent {
+		if l.id == id {
+			return true
+		}
+	}
+	return false
+}
 
 // journalTracer adapts the host's OpenTelemetry tracer to the journal's own
 // Tracer: each span is named journal.<op>, the journal's prefix on the op the
@@ -142,8 +157,8 @@ type journalRootContextKey struct{}
 func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	ident := attribute.String("journal", hex.EncodeToString(id[:]))
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {
-		owner, nested := ctx.Value(journalRootContextKey{}).(journal.JournalID)
-		nested = nested && owner == id
+		lineage, _ := ctx.Value(journalRootContextKey{}).(*journalLineage)
+		nested := lineage.has(id)
 		kvs := make([]attribute.KeyValue, 0, len(attrs)+2)
 		kvs = append(kvs, ident)
 		for _, a := range attrs {
@@ -153,7 +168,7 @@ func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 		}
 		kvs = append(kvs, attribute.Bool(journalRootAttribute, !nested))
 		c, s := t.Start(ctx, "journal."+string(op), trace.WithAttributes(kvs...))
-		return context.WithValue(c, journalRootContextKey{}, id), func(err error) {
+		return context.WithValue(c, journalRootContextKey{}, &journalLineage{id: id, parent: lineage}), func(err error) {
 			if err != nil {
 				s.RecordError(err)
 				s.SetStatus(codes.Error, err.Error())
