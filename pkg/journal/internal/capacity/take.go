@@ -868,8 +868,8 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	}
 	// Journal maximum: the whole segments the bytes beyond the room need
 	// that no ready or in-flight content spare covers, counted at their cap
-	// against the maximum. A ready spare is already in the footprint, so it covers a
-	// need without moving UsedBytes; the seats other admitted takes
+	// against the maximum. A ready or in-flight spare is already in the
+	// footprint, so it covers a need without moving UsedBytes; the seats other admitted takes
 	// reserve and no hold has served yet cover none of the snapshot, and
 	// this take's own shortfall is the part it reserves: creating a
 	// segment reserves its cap against the maximum (RFC 1 §6), and the
