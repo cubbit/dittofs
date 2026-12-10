@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Tests for grafana-dashboards.sh: a good dashboard passes, and each rule refuses the
+# dashboard that breaks it, naming the rule's fault.
+#
+# Usage: test/grafana-dashboards_test.sh
+
+set -uo pipefail
+
+SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/grafana-dashboards.sh"
+FAILURES=0
+ASSERTIONS=0
+
+ok()   { ASSERTIONS=$((ASSERTIONS + 1)); echo "ok: $1"; }
+fail() { FAILURES=$((FAILURES + 1));     echo "FAIL: $1"; }
+
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+
+cat >"$WORK/stats.go" <<'GO'
+var (
+	selfFences = engineDesc("self_fences_total", "help", "reason")
+	pendingOps = engineDesc("pending_existence_ops", "help")
+	readSecs   = engineDesc("read_seconds", "help")
+)
+
+	counter(selfFences, s.SelfFences, "store")
+	counter(pendingOps, s.PendingExistenceOps)
+	histogram(readSecs, s.Read)
+	prometheus.CounterOpts{
+		Namespace: "dittofs",
+		Subsystem: "health",
+		Name:      "export_partial_total",
+	}
+GO
+
+# A dashboard: ID, DESCRIPTION and EXPR fill the one panel; the row holds no description.
+dash() {
+	jq -n --arg uid "$1" --argjson id "$2" --arg desc "$3" --arg expr "$4" '{
+		uid: $uid,
+		templating: {list: [{name: "instance"}]},
+		panels: [
+			{id: 1, type: "row", title: "Row", panels: []},
+			{id: $id, type: "stat", title: "P", description: $desc,
+			 targets: [{expr: $expr}]}
+		]}'
+}
+
+# A dashboard whose only row is collapsed and holds the one panel: ID, DESCRIPTION and EXPR
+# fill it. A panel at the top level, id 2, comes with it when the fourth argument is "top".
+cdash() {
+	jq -n --arg uid "$1" --argjson id "$2" --arg desc "$3" --arg expr "$4" --arg top "${5:-}" '{
+		uid: $uid,
+		templating: {list: [{name: "instance"}]},
+		panels: ([
+			{id: 1, type: "row", title: "Row", collapsed: true,
+			 panels: [{id: $id, type: "stat", title: "Nested", description: $desc,
+			           targets: [{expr: $expr}]}]}
+		] + (if $top == "top" then [{id: 2, type: "stat", title: "Top", description: "d"}] else [] end))}'
+}
+
+# expect NAME WANT_EXIT WANT_TEXT: runs the check on $WORK/d and checks the exit status and
+# that the output holds WANT_TEXT, or "ok:" when it is empty.
+expect() {
+	local name=$1 want=$2 text=$3 got out
+	out=$(bash "$SCRIPT" "$WORK/d" "$WORK/stats.go" 2>&1); got=$?
+	if [ "$got" -ne "$want" ]; then
+		fail "$name: exit $got, want $want; output: $out"
+	elif [ -n "$text" ] && [[ "$out" != *"$text"* ]]; then
+		fail "$name: output lacks \"$text\": $out"
+	else
+		ok "$name"
+	fi
+}
+
+reset() { rm -rf "$WORK/d"; mkdir "$WORK/d"; }
+
+reset; dash a 2 "what" 'up{instance="$instance"}' >"$WORK/d/a.json"
+expect "a good dashboard passes" 0 "ok: 1 dashboards"
+
+reset; echo '{' >"$WORK/d/a.json"
+expect "invalid JSON is refused" 1 "a.json: not valid JSON"
+
+reset; dash a 2 "what" 'up' >"$WORK/d/a.json"; dash a 2 "what" 'up' >"$WORK/d/b.json"
+expect "a repeated uid is refused" 1 "uid a is used by two dashboards"
+
+reset; dash a 1 "what" 'up' >"$WORK/d/a.json"
+expect "a repeated panel id is refused" 1 "a.json: panel id 1 is used twice"
+
+reset; dash a 2 "what" 'up{instance="$inst"}' >"$WORK/d/a.json"
+expect "an undefined variable is refused" 1 'a query uses $inst, which the dashboard does not define'
+
+reset; dash a 2 "what" 'rate(x[$__rate_interval])' >"$WORK/d/a.json"
+expect "a built-in variable is accepted" 0 "ok:"
+
+reset; dash a 2 "" 'up' >"$WORK/d/a.json"
+expect "a panel without a description is refused" 1 'panel "P" has no description'
+
+reset; dash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
+expect "an undeclared engine series is refused" 1 "dittofs_engine_bogus_total is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/other.json"
+expect "series names are checked in engine.json only" 0 "ok:"
+
+reset; dash a 3 "what" 'rate(dittofs_engine_read_seconds_sum[1m]) / rate(dittofs_engine_read_seconds_count[1m])' >"$WORK/d/engine.json"
+expect "a histogram's _sum and _count are accepted" 0 "ok:"
+
+reset; dash a 3 "what" 'dittofs_engine_pending_existence_ops_total' >"$WORK/d/engine.json"
+expect "an ingested _total is accepted" 0 "ok:"
+
+reset; dash a 3 "what" 'dittofs_health_export_partial_total{component="engine"}' >"$WORK/d/engine.json"
+expect "a declared health series is accepted" 0 "ok:"
+
+reset; cdash a 2 "what" 'up' top >"$WORK/d/a.json"
+expect "a panel id repeated inside a collapsed row is refused" 1 "a.json: panel id 2 is used twice"
+
+reset; cdash a 3 "" 'up' >"$WORK/d/a.json"
+expect "a nested panel without a description is refused" 1 'panel "Nested" has no description'
+
+reset; cdash a 3 "what" 'up{instance="$inst"}' >"$WORK/d/a.json"
+expect "an undefined variable in a nested panel is refused" 1 'a query uses $inst, which the dashboard does not define'
+
+reset; cdash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
+expect "a nested undeclared series is refused" 1 "dittofs_engine_bogus_total is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_pending_existence_ops' >"$WORK/d/engine.json"
+expect "a counter without the _total the stack adds is refused" 1 "dittofs_engine_pending_existence_ops is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_total_sum' >"$WORK/d/engine.json"
+expect "_sum on a counter is refused" 1 "dittofs_engine_self_fences_total_sum is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_total_bucket' >"$WORK/d/engine.json"
+expect "_bucket on a counter is refused" 1 "dittofs_engine_self_fences_total_bucket is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_read_seconds' >"$WORK/d/engine.json"
+expect "a histogram's bare name is refused" 1 "dittofs_engine_read_seconds is not a series"
+
+reset; dash a 3 "what" 'sum(rate(dittofs_engine_read_seconds_bucket[1m]))' >"$WORK/d/engine.json"
+expect "a histogram's _bucket is accepted" 0 "ok:"
+
+echo
+echo "$ASSERTIONS passed, $FAILURES failed"
+[ "$FAILURES" -eq 0 ]

@@ -68,6 +68,8 @@ suites:
       - test/commit-type-matches-diff_test.sh
       - test/commit-type-matches-diff.sh {base}
       - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
+      - test/grafana-dashboards_test.sh        # the dashboard check's own refusals
+      - test/grafana-dashboards.sh             # every provisioned dashboard: JSON, uids, variables, descriptions, engine series
       - .github/scripts/notify-outsiders_test.sh   # the Slack notice for an issue or pull request from outside the team
       - .github/scripts/p0-alerts_test.sh   # the Slack notice for an issue set to P0 on the board
       - test/no-ai-attribution.sh {base}
