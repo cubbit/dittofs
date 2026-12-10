@@ -583,7 +583,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
   - `res_namespaces.go`: `createNamespace` reads the store's `remote.transforms` tracked and refuses
     an `encrypts` that differs from whether they hold an encrypt-stage transform, naming
     `spec.settings.encrypts` (D5). It asks `Deps.Encrypting(transforms json.RawMessage) (bool,
-    error)`, which the content wiring builds over `chain.StageOf`, so the API imports no `chain`.
+    error)`, which the node wires to `content.Encrypting`, so the API imports no `chain`. That
+    counts a transform as encrypting when `chain.StageOf` places it in the encrypt stage or does
+    not register its name, as the store's own encrypt-stage check counts it (the `decision:` at
+    `content.Encrypting`); `StageOf` alone answers false for an unregistered name.
   - Namespaces created before this subtask, through `POST /namespaces` while the table declared
     only `remote.prefix` (the `decision:` at `createNamespace`), hold no `encrypts` row: once the
     key is required their section is refused at every settings walk. `content.BackfillEncrypts`,
