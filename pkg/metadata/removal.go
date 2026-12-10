@@ -232,8 +232,11 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 	p := PendingExistence{Share: share, File: file, Epoch: epoch, Ops: pending}
 	if op.Kind != entity.RemoveRelease {
 		err := e.s.kv.Update(ctx, func(tx kv.Txn) error {
+			used := 0
 			if len(pending) > 0 {
-				n, _, err := commitExistence(tx, p, 0, e.s.k, true)
+				var n int
+				var err error
+				n, used, err = commitExistence(tx, p, 0, e.s.k, true)
 				if ff, ok := err.(fileFailure); ok {
 					return ff.err
 				}
@@ -244,7 +247,7 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 					return errSplit
 				}
 			}
-			if len(pending) == 0 {
+			if used == 0 {
 				tx.Freeing() // see below: client writes landing grow the store
 			}
 			return removePhase1(tx, share, file, epoch, op, e.s.k)
