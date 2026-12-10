@@ -175,6 +175,17 @@ func (fs *Filesystem) pause() {
 // not overtaken by it, as SetAttr commits the writes staged before it first.
 // Overturned once metadata changes draw from the engine's version counter and
 // are replayed by the overlay in order.
+//
+// ponytail: the record's version counts store time while the overlay's counts
+// the journal's operations on from its floor, so the record's is almost always
+// the greater and an overlay's never moves it. The version is therefore the
+// record's raised by one per pending operation it has not applied, which
+// moves the change attribute with every staged write. It stays ahead of the
+// version a commit stamps only while store time outruns the operations
+// staged, so a stopped clock or one stepped back can repeat a value; and a
+// write a loss drops stays counted until its batch removes it, which lowers
+// the value by one. Drop the raise once record versions are drawn from the
+// engine and order with the overlay's.
 func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
 	if !pending || !f.Applied.Less(o.Version) {
 		return f
@@ -187,9 +198,7 @@ func withOverlay(f vfs.File, o Overlay, pending bool) vfs.File {
 	}
 	f.Charged = min(charged, f.Size)
 	f.Modify, f.Change = later(f.Modify, o.Mtime), later(f.Change, o.Ctime)
-	if f.Version.Less(o.Version) {
-		f.Version = o.Version
-	}
+	f.Version = entity.MaxVersion(o.Version, entity.VersionOf(f.Version.Counter()+uint64(o.Above(f.Applied))))
 	return f
 }
 

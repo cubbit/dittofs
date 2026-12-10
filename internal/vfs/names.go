@@ -534,7 +534,10 @@ func (fs *Filesystem) renameLocked(ctx context.Context, a *admitted, c vfs.Call,
 		// succeeds, and a no-op cannot replace or revive anything. Refuse
 		// here first if a protocol is found that expects EEXIST or a
 		// delete-pending status for it.
+		// Each directory's Before is its After, read under the steps that
+		// held it unchanged, so a client sees the rename changed nothing.
 		r.From.After, r.To.After = fs.attrs(ctx, a, from.H), fs.attrs(ctx, a, to)
+		r.From.Before, r.To.Before = new(r.From.After), new(r.To.After)
 		return r, false, nil
 	}
 	if _, err := fs.addable(ctx, a, c, vfs.OpRename, to, toName, addRight(src.Type), &r.To); err != nil {

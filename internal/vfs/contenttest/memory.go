@@ -99,7 +99,7 @@ func (m *Memory) Bind(s entity.ShareID) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.shares[s] == nil {
-		m.shares[s] = &journal{}
+		m.shares[s] = &journal{last: uint64(max(m.clock.Now().UnixNano(), 0))}
 	}
 }
 
@@ -163,11 +163,12 @@ func (m *Memory) file(f entity.FileID) *file {
 	return fl
 }
 
-// draw is j's next version: above every one it issued, and at least the
-// clock's nanoseconds, as the store stamps its own records by time. The
-// caller holds mu.
+// draw is j's next version: one above the last it issued, counted on from
+// the clock's nanoseconds at the bind, as the journal counts on from its
+// floor, one per operation, while the store stamps its records with the
+// time. The caller holds mu.
 func (m *Memory) draw(j *journal) uint64 {
-	j.last = max(j.last+1, uint64(max(m.clock.Now().UnixNano(), 0)))
+	j.last++
 	return j.last
 }
 
@@ -566,7 +567,7 @@ func invalid(x vfs.Extent, oneFile bool) bool {
 // the size exactly, each later write or clone raises it to its end, each
 // write adds its bytes to Written and a truncate or a deallocate cuts them, the
 // change time is the newest operation's and the modification time the newest
-// of one that moved it.
+// of one that moved it, and Versions holds each one's.
 func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID) (engine.Overlay, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -596,6 +597,7 @@ func (m *Memory) Overlay(ctx context.Context, s entity.ShareID, f entity.FileID)
 			o.Mtime = p.at
 		}
 		o.Version = entity.VersionOf(p.version)
+		o.Versions = append(o.Versions, o.Version)
 	}
 	return o, true, nil
 }
