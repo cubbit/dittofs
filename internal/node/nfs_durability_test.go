@@ -21,6 +21,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -55,6 +56,7 @@ const (
 const (
 	proc3Read   = 6
 	proc3Write  = 7
+	proc3Remove = 12
 	proc3Commit = 21
 )
 
@@ -1299,5 +1301,117 @@ func TestAShareAtItsJournalLimitIsRefusedWhileAnotherWrites(t *testing.T) {
 			t.Fatalf("WRITE to share %s was answered JUKEBOX for 60s after its fill file was removed, want room to return", n.sh.Name)
 		}
 		time.Sleep(time.Millisecond) // a pause between polls of the real condition
+	}
+}
+
+// errReleaseRefused is the store's answer to the release in the row below.
+var errReleaseRefused = errors.New("the store refused the release")
+
+// refusedRelease is the node's KV fault that holds op on key, once armed,
+// until let is closed, then fails it; it arms on a Set of arm, or at once
+// when arm is nil, and reached closes at the first such op. Keys are as the
+// fault is handed them, keys.Describe's.
+type refusedRelease struct {
+	op       string
+	key, arm []byte
+	armed    atomic.Bool
+	once     sync.Once
+	reached  chan struct{}
+	let      chan struct{}
+}
+
+func (f *refusedRelease) At(op string, key []byte) (time.Duration, int, error) {
+	if op == kvtest.OpSet && bytes.Equal(key, f.arm) {
+		f.armed.Store(true)
+	}
+	if op == f.op && bytes.Equal(key, f.key) && (f.arm == nil || f.armed.Load()) {
+		f.once.Do(func() { close(f.reached) })
+		<-f.let
+		return 0, 0, errReleaseRefused
+	}
+	return 0, 0, nil
+}
+
+// remove3 removes name from the directory dir over NFSv3, answering the
+// status.
+func (v *v3Client) remove3(ctx context.Context, dir []byte, name string) (uint32, error) {
+	// REMOVE3args: a diropargs3, the directory and the name.
+	var w nfswire.Writer
+	w.Opaque(dir)
+	w.String(name)
+	st, _, err := v.call(ctx, proc3Remove, w.Bytes())
+	return st, err
+}
+
+// RFC 17 §5.3, a release after a remove: a REMOVE is answered OK while the
+// release of the file it orphaned is held, and, that release then refused
+// and a crash beneath the node, the file is still freed at the next start: the File record is gone and the
+// share's usage is what it was before the file was made. Refused before
+// the engine's Delete, the file's read once the unlink committed its
+// pending release, the release is run by the recovery at grace's end;
+// refused at its phase 1, the deletion of the File record, the journal's
+// durable Delete is replayed at the start. A release lost with the crash
+// and recovered by neither leaves the file and its bytes charged for good,
+// and a REMOVE that waits on its release is never answered.
+func TestARemoveAnsweredBeforeItsReleaseFreesTheFileAfterACrash(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		op      string
+		armedBy byte // the key, past the File record's, whose Set arms the fault, 0 for none
+	}{
+		{"refused before the engine's Delete", kvtest.OpGet, keys.FRel},
+		{"refused at phase 1", kvtest.OpDelete, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			n := newDurNode(t, nil)
+			ctx := durWithin(t)
+			usage := func() entity.Usage {
+				t.Helper()
+				u, err := n.h.Store().Capacity().Usage(ctx, n.sh.ID)
+				if err != nil {
+					t.Fatalf("read the share's usage: %v", err)
+				}
+				return u
+			}
+			base := usage()
+			f := n.file(t, "doomed")
+			n.committed(t, f, pattern("doomed", 64<<10))
+			if u := usage(); u.Files != base.Files+1 || u.Bytes <= base.Bytes {
+				t.Fatalf("usage with the file written = %+v, want one more file and more bytes than %+v", u, base)
+			}
+			record := keys.ID(keys.ID([]byte{keys.KindF}, n.sh.ID[:]), f.File.ID[:])
+			fault := &refusedRelease{op: row.op, key: []byte(keys.Describe(record)), reached: make(chan struct{}), let: make(chan struct{})}
+			let := sync.OnceFunc(func() { close(fault.let) })
+			t.Cleanup(let)
+			if row.armedBy != 0 {
+				fault.arm = []byte(keys.Describe(append(record, row.armedBy)))
+			}
+			n.h.KV().SetFault(fault)
+
+			if st, err := n.v3(t).remove3(ctx, n.root, "doomed"); err != nil || st != nfsOK {
+				t.Fatalf("REMOVE of the file: %s, %v; want OK", statusName(st), err)
+			}
+			select {
+			case <-fault.reached:
+			case <-ctx.Done():
+				t.Fatalf("the file's release never reached the refusal: %v", ctx.Err())
+			}
+			let()
+
+			n.crash(t)
+
+			h := entity.NewHandle(n.sh.ID, f.File.ID)
+			var err error
+			for range graceSteps {
+				_, err = n.h.Store().Files().Get(ctx, entity.Identity{Privileged: true, Access: entity.AccessAdmin}, h)
+				if errors.Is(err, entity.ErrStale) && usage() == base {
+					return
+				}
+				n.h.Clock().Advance(graceStep)
+				caughtUp(t, n.h)
+			}
+			t.Errorf("%v after the restart: the removed file's record read %v, usage %+v; want it stale and usage %+v as before the file",
+				graceSteps*graceStep, err, usage(), base)
+		})
 	}
 }

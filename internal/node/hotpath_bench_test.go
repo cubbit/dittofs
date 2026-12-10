@@ -39,7 +39,9 @@ import (
 // the adapter spends around the service call, every stage of
 // adapter_wire_seconds summed; engine-read-ns/op is engine_read_seconds;
 // lock-wait-ns/op is engine_lock_wait_seconds, the contended takes of a
-// file's state lock; journal-sync-ns/op and syncs/op are the journal's syncs.
+// file's state lock; journal-sync-ns/op and syncs/op are the journal's syncs;
+// store-txns/op is the metadata store's write transactions, each waiting for a
+// Badger sync, alone or shared with those committing beside it.
 // The service, the engine's write and commit path, the journal's append and
 // the metadata store time nothing of their own today: in a serial row, what
 // the request took past these series is theirs and loopback's, and the CPU
@@ -143,7 +145,6 @@ const (
 	acceptSuccess   = 0             // SUCCESS
 	proc3Lookup     = 3
 	proc3Create     = 8
-	proc3Remove     = 12
 	proc3Rename     = 14
 	createGuarded   = 1 // createmode3 GUARDED
 	nf3Reg          = 1 // ftype3 NF3REG
@@ -775,7 +776,7 @@ func (hb *hotBench) run(b *testing.B, v41, serial bool, c hotCase) {
 		b.Fatalf("bench: %v", err)
 	}
 	hb.awaitIdle(b)
-	before := hb.layers(b)
+	before, txns := hb.layers(b), hb.h.Updates()
 	if c.size > 0 {
 		b.SetBytes(int64(c.size))
 	}
@@ -805,7 +806,7 @@ func (hb *hotBench) run(b *testing.B, v41, serial bool, c hotCase) {
 		}
 	}
 	hb.awaitIdle(b)
-	after := hb.layers(b)
+	after, txns := hb.layers(b), hb.h.Updates()-txns
 	var lat, split []time.Duration
 	retries := 0
 	for _, conn := range conns {
@@ -817,6 +818,7 @@ func (hb *hotBench) run(b *testing.B, v41, serial bool, c hotCase) {
 	for i, l := range hotLayers {
 		b.ReportMetric((after[i]-before[i])/float64(b.N), l.unit)
 	}
+	b.ReportMetric(float64(txns)/float64(b.N), "store-txns/op")
 	b.ReportMetric(float64(retries)/float64(b.N), "retries/op")
 }
 
