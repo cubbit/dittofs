@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
@@ -117,6 +118,23 @@ func seed0(
 	}
 
 	return id
+}
+
+// holdState gives client id, which call's principal owns, an open of a new
+// file, so its client holds state.
+func holdState(t *testing.T, rn *adaptertest.Runner, call vfs.Call, id vfs.ClientID) {
+	t.Helper()
+
+	f := newFile(t, rn, fmt.Sprintf("held-%d", id), regularFile)
+	call.Client = id
+	one := uint32(1)
+
+	if _, err := rn.Mem.Open(t.Context(), call, vfs.OpenRequest{
+		H: f, Disposition: vfs.OpenExisting, Access: vfs.ReadData,
+		Owner: vfs.LockOwner{Client: id, Name: []byte("oo")}, Seqs: vfs.Seqs{Owner: &one},
+	}); err != nil {
+		t.Fatalf("the seeded client's Open: %v", err)
+	}
 }
 
 // holds reports whether the node's table holds a proposal for any of the
@@ -270,21 +288,29 @@ func TestSetClientIDNewVerifierKeepsTheOldRecord(t *testing.T) {
 	}
 }
 
-// A name another principal holds is NFS4ERR_CLID_INUSE, whatever the verifier,
-// and no proposal is held.
+// A name another principal holds while its client holds state is
+// NFS4ERR_CLID_INUSE, whatever the verifier, and no proposal is held; one whose
+// client holds none is proposed under a new client ID (RFC 7530 section 9.1.2).
 func TestSetClientIDOtherPrincipal(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	e := newExchange(t, rn, 7)
-	seed0(t, rn, plain(rn), "client-a", verifier0, "tcp", otherAddr, false)
-	other := alice(t, rn)
-
 	for name, v := range map[string][8]byte{"same verifier": verifier0, "new verifier": verifier2} {
-		got := e.set(t, other, setArgs("client-a", v, callbackNetID, callbackAddr, 99))
-		wantStatus(t, got, statusInUse)
+		t.Run(name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			e := newExchange(t, rn, 7)
+			id := seed0(t, rn, plain(rn), "client-a", verifier0, "tcp", otherAddr, false)
+			other := alice(t, rn)
 
-		if e.holds() {
-			t.Errorf("%s: the table holds a proposal, want none", name)
-		}
+			got := e.set(t, other, setArgs("client-a", v, callbackNetID, callbackAddr, 99))
+			wantStatus(t, got, statusOK)
+
+			if clientID(got) == id {
+				t.Errorf("another principal was answered the stateless owner's client ID %d, want a new one", id)
+			}
+
+			holdState(t, rn, plain(rn), id)
+
+			got = e.set(t, other, setArgs("client-a", v, callbackNetID, callbackAddr, 99))
+			wantStatus(t, got, statusInUse)
+		})
 	}
 }
 
@@ -394,7 +420,11 @@ func TestSetClientIDInUseBody(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rn := adaptertest.NewRunner(t)
 			e := newExchange(t, rn, 7)
-			seed0(t, rn, c.seedAs(t, rn), "client-a", verifier0, c.netid, otherAddr, c.protect)
+			seeder := c.seedAs(t, rn)
+			id := seed0(t, rn, seeder, "client-a", verifier0, c.netid, otherAddr, c.protect)
+			if !c.protect {
+				holdState(t, rn, seeder, id) // a protected name is refused with no state
+			}
 
 			got := e.set(
 				t,

@@ -319,6 +319,21 @@ func refuses(rec entity.ClientRecord, p entity.Principal) bool {
 	return !rec.Owner.IsZero() && rec.Owner != p
 }
 
+// taken reports whether rec's name is refused to a proposal or confirm from
+// p: another principal's, while the record is protected, or its client holds
+// state or still owes a reclaim in grace. A name whose client holds none is
+// p's to take (RFC 7530 §9.1.2); a lapsed lease is expired before this is
+// asked.
+func (t *Table) taken(rec entity.ClientRecord, p entity.Principal) bool {
+	if !refuses(rec, p) {
+		return false
+	}
+	t.cmu.Lock()
+	owes := t.owesLocked(rec.ID)
+	t.cmu.Unlock()
+	return rec.Protect || owes || t.holdsAny(rec.ID)
+}
+
 // source is the source a proposal is charged to: an IPv6 /64 is one, since
 // one host holds a whole prefix.
 func source(a netip.Addr) netip.Prefix {
@@ -367,14 +382,14 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 	switch {
 	case err != nil:
 		return Proposal{}, err
-	case found && (refuses(cur, rec.Owner) || cur.Protect && !c.Proved):
+	case found && (t.taken(cur, rec.Owner) || cur.Protect && !c.Proved):
 		// decision: the caller's proof is checked here too, from a flag the
 		// service sets, though the adapter reads the stored record by name
 		// first and checks it: that read can be stale, and the Connect that
 		// confirms a proposal reads the same flag. Overturned when the
 		// adapter's check and the Connect's are the table's own, in one step.
 		return Proposal{}, ErrClientInUse
-	case found && cur.Boot == rec.Boot:
+	case found && cur.Boot == rec.Boot && !refuses(cur, rec.Owner):
 		p.ID, known = cur.ID, true
 	default:
 		if p.ID, err = t.nextClientID(ctx); err != nil {
@@ -508,6 +523,14 @@ func (t *Table) connect(
 		// before the sweep never revives it: the name then has no record.
 		gone, expired, xerr := t.expireLocked(ctx, cur.ID, out)
 		if err, found = xerr, false; expired {
+			ended = &gone
+		}
+	}
+	if err == nil && found && p != nil && refuses(cur, rec.Owner) && !t.taken(cur, rec.Owner) {
+		// Another principal's confirm takes a name whose client holds no
+		// state: the old ID ends first, and the name then has no record.
+		gone, ok, xerr := t.endLocked(ctx, cur.ID, out)
+		if err, found = xerr, false; ok {
 			ended = &gone
 		}
 	}
@@ -995,6 +1018,12 @@ func (t *Table) expireLocked(ctx context.Context, c entity.ClientID, out *outbox
 	if !t.lapsed(c) {
 		return entity.ClientRecord{}, false, nil
 	}
+	return t.endLocked(ctx, c, out)
+}
+
+// endLocked is expireLocked for a client whose lease has not lapsed: it ends
+// c, under the client step, whatever its lease.
+func (t *Table) endLocked(ctx context.Context, c entity.ClientID, out *outbox) (entity.ClientRecord, bool, error) {
 	rec, err := t.d.Clients.Get(ctx, c)
 	if merrs.IsNotFoundError(err) {
 		// an earlier delete answered an error may have landed: it ended all the same

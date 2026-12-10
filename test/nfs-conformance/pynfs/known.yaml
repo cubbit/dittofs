@@ -180,14 +180,6 @@
   issue: '#7892'
   where: {minor: ["0"]}
   message: 'consecutive WRITE''s don''t change change attribute'
-- test: CID2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
-  issue: '#7894'
-  where: {minor: ["0"]}
-  message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
   status: fail
   fix: wontfix
@@ -318,14 +310,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
-- test: LOCK24
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
-  issue: '#7894'
-  where: {minor: ["0"]}
-  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
   status: fail
   fix: planned
@@ -910,14 +894,6 @@
   issue: '#7892'
   where: {option: [kerberos]}
   message: 'consecutive WRITE''s don''t change change attribute'
-- test: CID2
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'SETCLIENTID with the same client id answers NFS4ERR_CLID_INUSE where it must return NFS4_OK.'
-  issue: '#7894'
-  where: {option: [kerberos]}
-  message: 'SETCLIENTID with same nfs_client_id.id should return NFS4_OK, instead got NFS4ERR_CLID_INUSE'
 - test: CID1
   status: fail
   fix: wontfix
@@ -1069,14 +1045,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
-- test: LOCK24
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A LOCK of a new lock owner answers NFS4ERR_BAD_SEQID where it must return NFS4_OK.'
-  issue: '#7894'
-  where: {option: [kerberos]}
-  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
   status: fail
   fix: planned

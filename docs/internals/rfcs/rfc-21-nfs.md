@@ -734,7 +734,10 @@ the wire:
   repeated `SETCLIENTID`, a loop after every restart.
 - One whose owner a confirmed record holds under another principal **MUST** be
   `NFS4ERR_CLID_INUSE` (`ErrState` (`ClientInUse`)), whatever its verifier, and leaves no
-  `Pending` proposal (RFC 8881 §18.35.5).
+  `Pending` proposal (RFC 8881 §18.35.5), while the record is protected or its
+  client holds state. A `SETCLIENTID` for a record whose client holds none is
+  proposed as a new owner's, and its confirm ends the old client ID (RFC 7530
+  §9.1.2).
 - An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` **MUST** make no
   proposal. The adapter reads the owner with `ClientByName`
   ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), which changes no state and
