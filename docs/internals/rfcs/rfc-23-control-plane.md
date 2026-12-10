@@ -574,7 +574,13 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    transactions run or any adapter serves.
 4. **Read the records**: the settings, the share list and the principals
    generation, and apply the provisioning file if one is named
-   ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)). Then `apply` (§2.3) hands identity,
+   ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)).
+   No component has started yet, so an item whose write needs one — a user
+   whose Kerberos name the directory must confirm, for one — cannot be
+   applied here. Such an item refuses the whole file, as any change the API
+   would refuse does, and the start stops with a reason naming the item and
+   the component it waits for; the operator takes the item out, starts the
+   node, and declares it again by a reload. Then `apply` (§2.3) hands identity,
    `*vfs.Filesystem`, the engine and GC their first settings through `Apply`, so
    every component holds the records' values before any of them starts.
 5. **The content side and the state the filesystem reads**, in build order:
