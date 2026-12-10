@@ -297,16 +297,26 @@ func (e *Encrypts) Run(ctx context.Context) {
 			// control plane; Run returns at its next wait.
 		default:
 			backoff = min(2*backoff, encryptsRetryMax)
+			first, fills := err, 1
+			if j, ok := err.(interface{ Unwrap() []error }); ok {
+				first, fills = j.Unwrap()[0], len(j.Unwrap())
+			}
 			e.log.Warn("encrypts: a retry of the failed fills failed; namespaces not filled are answered as encrypting",
-				"error", err, "retry_in", backoff)
+				"fills_failed", fills, "first_error", first, "retry_in", backoff)
 		}
 	}
 }
 
-// retry runs each failed fill again, and returns their failures joined. The
+// retry runs each failed fill again, and returns their failures joined, one
+// per failed fill. The
 // round's own failures do not wake Run; a fill of another caller failing
 // during the round still does, though Run holds that wake to the backoff
 // after a round that failed.
+//
+// ponytail: each namespace the round fills is added on its own, so a round
+// that fills N of them copies the map up to N times, O(N²) entries. Add the
+// round's answers in one copy, as a store's fill does, if a round after an
+// outage over many namespaces shows in a node's memory.
 func (e *Encrypts) retry(ctx context.Context) error {
 	e.mu.Lock()
 	stores, namespaces := maps.Clone(e.stores), maps.Clone(e.namespaces)

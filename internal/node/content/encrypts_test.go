@@ -201,8 +201,11 @@ func TestEncryptsFailedFillRetriedOnTheClock(t *testing.T) {
 		}
 	}
 	// Run logged the round before it armed the backoff waitFor saw.
-	if got := logged.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, errRead.Error()) {
-		t.Errorf("the failed round's log: %q, want a warning naming %q", got, errRead)
+	// The round retried on and off, the two namespaces the store's fill
+	// failed on: one count, and the first failure alone.
+	if got := logged.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "fills_failed=2") ||
+		strings.Count(got, errRead.Error()) != 1 {
+		t.Errorf("the failed round's log: %q, want one warning counting 2 failed fills and naming %q once", got, errRead)
 	}
 
 	f.fail.Store(false)
