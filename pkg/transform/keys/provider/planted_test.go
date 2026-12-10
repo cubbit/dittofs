@@ -171,6 +171,15 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
+// reset empties l and drops its memory, which Buffer.Reset would keep; a
+// provider that still logs writes to the empty buffer.
+func (l *lockedBuffer) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.b = bytes.Buffer{}
+}
+
 // leakWatch searches, when its test ends, everything the providers it
 // watches wrote or reported: its log, text and JSON at debug level, every
 // error and Status given to it, each provider's last Status and every keys
@@ -196,8 +205,11 @@ func newLeakWatch(t testing.TB, b *buckets) *leakWatch {
 	w := &leakWatch{buckets: b, h: harvested{secrets: make(map[string][]byte), clear: make(map[string][]byte)}}
 	level := &slog.HandlerOptions{Level: slog.LevelDebug}
 	w.log = slog.New(slog.NewMultiHandler(slog.NewTextHandler(&w.text, level), slog.NewJSONHandler(&w.json, level)))
-	// The watch holds every log line and keys object of the test, so it is let
-	// go once searched, before a heap check sees it.
+	// The watch holds every log line and error of the test, and a stop the
+	// test registered still points at it at the heap check, so the search
+	// releases what it held, before a heap check sees it. It leaves the
+	// buckets: the rig holds them anyway, and a body is added by a put, not by
+	// a Get.
 	prof.Cleanup(t, func() { w.search(t) })
 	return w
 }
@@ -266,6 +278,8 @@ func (w *leakWatch) harvest() {
 
 func (w *leakWatch) search(t testing.TB) {
 	t.Helper()
+
+	defer w.release()
 	if w.skip != "" {
 		return
 	}
@@ -299,6 +313,17 @@ func (w *leakWatch) search(t testing.TB) {
 		w.buckets.mu.Unlock()
 	}
 	searchSecrets(t, w.h.secrets, places)
+}
+
+// release lets go of the errors, Statuses and logs the watch kept for its
+// search, which it does also when the search does not run.
+func (w *leakWatch) release() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.errs, w.statuses = nil, nil
+	w.text.reset()
+	w.json.reset()
 }
 
 // failures is a testing.TB that keeps what Errorf reports.
