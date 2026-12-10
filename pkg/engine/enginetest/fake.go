@@ -66,13 +66,12 @@ type FakeJournal struct {
 	synced        entity.SyncMark         // the mark of the stream's last sync; zero before one
 	recorded      []entity.SyncMark       // the marks MarksRecorded was last handed
 
-	readOnly      journal.ReadOnlyState   // ReadOnly's state, reported by Stats
-	owed          bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
-	unnamed       bool                    // OweReconcile's: the debt names no record the journal can account for
-	unaccounted   bool                    // OweUnaccounted's: this open found a corrupt record whose effect it cannot account for
-	reconciledErr error                   // RefuseReconciled's: what the next Reconciled answers
-	refusal       error                   // what a write answers once read-only
-	undone        map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
+	readOnly    journal.ReadOnlyState   // ReadOnly's state, reported by Stats
+	owed        bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
+	unnamed     bool                    // OweReconcile's: the debt names no record the journal can account for
+	unaccounted bool                    // OweUnaccounted's: this open found a corrupt record whose effect it cannot account for
+	refusal     error                   // what a write answers once read-only
+	undone      map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
 
 	afterRefusal func()         // AfterRefusal's action, run inside a refused WriteAt
 	pauseClone   func()         // PauseClone's wait, which the next CloneTarget takes
@@ -362,17 +361,11 @@ func (j *FakeJournal) owe(unnamed, unaccounted bool) {
 	j.unaccounted = unaccounted
 }
 
-// RefuseReconciled makes the next Reconciled answer err, as a settle the
-// headroom or the device refuses does. The debt stays.
-func (j *FakeJournal) RefuseReconciled(err error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-
-	j.reconciledErr = err
-}
-
-// Reconciled settles a debt whose ranges the open named: the fake keeps no
-// per-range records, so a named debt clears and an unnamed one stands.
+// Reconciled settles whatever the journal owes, exactly as the real
+// journal's does: the caller decides which debt may be settled, and a caller
+// that asks over an unnamed one has made the fail-open the engine's own gate
+// exists to prevent. A refusal armed with Refuse(CallReconciled, err) is the
+// settle's own.
 func (j *FakeJournal) Reconciled(ctx context.Context) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
@@ -380,12 +373,10 @@ func (j *FakeJournal) Reconciled(ctx context.Context) error {
 	if j.closed {
 		return journal.ErrClosed
 	}
-	if j.reconciledErr != nil {
-		return j.reconciledErr
+	if err := j.refused[CallReconciled]; err != nil {
+		return err
 	}
-	if !j.unnamed {
-		j.owed = false
-	}
+	j.owed = false
 	return nil
 }
 
@@ -1391,6 +1382,7 @@ const (
 	CallDelete
 	CallCloneTarget
 	CallReserve
+	CallReconciled
 )
 
 // Refuse arms every call of kind c to answer err until Refuse is called with a
@@ -1438,6 +1430,9 @@ var refusalLimits = map[Call][]journal.Limit{
 		journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
 		journal.LimitVersion, journal.LimitSpare,
 	},
+	// Reconciled draws only the journal's own headroom class, so the one
+	// capacity refusal it can answer is that limit's.
+	CallReconciled: {journal.LimitHeadroom},
 }
 
 // refusalAllowed reports whether the journal can answer err to call c: a

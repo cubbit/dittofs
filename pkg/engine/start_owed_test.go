@@ -155,7 +155,11 @@ func TestAJournalWhoseNamedDebtCannotBeSettledIsRefused(t *testing.T) {
 	s := newStarter(t)
 	s.closeAtEnd(t)
 	s.j.OweNamedReconcile()
-	s.j.RefuseReconciled(errors.New("headroom"))
+	if err := s.j.Refuse(enginetest.CallReconciled, &journal.NoSpaceError{
+		Limit: journal.LimitHeadroom, Missing: 1, Unit: journal.UnitEntries,
+	}); err != nil {
+		t.Fatalf("arm the settle's headroom refusal: %v", err)
+	}
 
 	if err := s.start(t); err != nil {
 		t.Fatalf("Start = %v, want nil", err)

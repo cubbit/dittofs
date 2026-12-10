@@ -176,6 +176,14 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 			e.d.Logger.Debug("settle the journal's reconcile", "device", dir, "err", err)
 		}
 		rec = j.Stats().Recovery
+		// decision: a settle the journal holds back — a snapshot hold,
+		// a headroom refusal, a device error — leaves the debt owed and
+		// falls through to the refusal below, failing closed until the
+		// next restart re-offers the steps. The debt is named, so this
+		// costs availability alone: no share is served before the
+		// journal's own reconcile completes, and start has no bounded
+		// event to wait for. Overturned by a runtime retry that can
+		// wait on the hold or the headroom.
 	}
 	if rec.Owed {
 		o := e.refuse(
@@ -825,7 +833,7 @@ func unreconciledCondition(
 	switch {
 	case len(ranges) > 0:
 		r := ranges[0]
-		what := "lost synced tail(s)"
+		what := "range(s) whose loss the journal accounts for"
 		if unnamed {
 			what = "lost synced tail(s) or range(s) that name no record"
 		}
