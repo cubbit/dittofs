@@ -109,13 +109,21 @@ func Open(opts Options) (*Store, error) {
 	lim.TxnEntries = int(db.MaxBatchCount()) - 2
 	lim.TxnBytes = int(db.MaxBatchSize()) - 1 - markerSize - entryOverhead*lim.TxnEntries
 	lim.Key = maxKeySize
-	lim.Value = min(int(bo.ValueLogFileSize), lim.TxnBytes-1)
+	// decision: no value reaches the value log, so nothing runs its GC.
+	// Badger keeps a value smaller than ValueThreshold (1 MiB) in the LSM
+	// tree, where compaction reclaims it once overwritten or deleted, and
+	// writes a larger one to the value log, which only RunValueLogGC
+	// reclaims. Value is capped below the threshold, on disk as in memory,
+	// where Badger admits a value of exactly the threshold and then panics
+	// writing it. The filesystem's records stay far below it (an xattr, the
+	// largest, is 64 KiB); the ones that can pass it are a management write's
+	// audit record and idempotent answer, whose size follows the request
+	// body's, and those are refused with ErrTooLarge, as the replicated
+	// backend refuses any value past about 100 kB. Overturned by a record that
+	// must outgrow the threshold: then raise the cap and run RunValueLogGC on
+	// a schedule.
+	lim.Value = min(int(bo.ValueThreshold)-1, lim.TxnBytes-1)
 	lim.Age = maxAge
-	if bo.InMemory {
-		// Badger admits a value of exactly ValueThreshold in memory, then
-		// panics writing it, since only a smaller one skips the value log.
-		lim.Value = int(bo.ValueThreshold) - 1
-	}
 	var y *syncer
 	var r *room
 	if !bo.InMemory {
