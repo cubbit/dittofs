@@ -227,7 +227,9 @@ var notifyParkHook func()
 // before the first append — before any reservation, roll or end — for a later
 // call would hand a consumer an event whose segment's history it never asked
 // to watch; a later call panics. A nil consumer (the default) drops the
-// events.
+// events. A seal running behind the stream hands its event over from its own
+// goroutine, so the events of two segments can arrive concurrently and the
+// consumer serializes its own use.
 func (s *Stream) OnEnd(fn func(EndEvent)) {
 	s.appendMu.Lock()
 	defer s.appendMu.Unlock()

@@ -126,7 +126,8 @@ func (ss *Streams) Len() int {
 // OnEnd registers fn as the consumer of every stream's end events: each stream
 // hands its own over, so fn can see events of any of them. It must be called
 // before the first append of any stream, and panics past one, as Stream.OnEnd
-// does.
+// does. Events can arrive concurrently: a seal running behind a stream hands
+// its event over from its own goroutine.
 func (ss *Streams) OnEnd(fn func(EndEvent)) {
 	for _, s := range ss.s {
 		s.OnEnd(fn)
