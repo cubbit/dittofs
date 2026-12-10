@@ -139,6 +139,49 @@ func (n Namespace) Lookup(ctx context.Context, id entity.Identity, dir entity.Ha
 	return entity.NewHandle(child.Share, child.ID), child, nil
 }
 
+// Named is the file name names in dir, read as Lookup reads it, and false
+// where it names nothing: one entry read and one file read, with no access
+// decided and dir's own record not read.
+//
+// decision: Named decides no access, so a caller that already looked the
+// name up through Lookup, holding the locks that keep the name, can confirm
+// what it names without deciding traverse on dir again. A caller holding no
+// such earlier answer looks up through Lookup. Overturned if a caller ever
+// reaches it with a name no Lookup answered.
+func (n Namespace) Named(ctx context.Context, dir entity.Handle, name []byte) (_ entity.File, found bool, err error) {
+	defer opError(&err, "named", dir, name)
+	share, dirID, err := dir.Parse()
+	if err != nil {
+		return entity.File{}, false, err
+	}
+	var child entity.File
+	err = n.s.kv.View(ctx, func(r kv.Reader) error {
+		found = false
+		b, err := n.s.bound(r, share)
+		if err != nil {
+			return err
+		}
+		key, err := b.entryKeyFor(share, dirID, name)
+		if err != nil {
+			return err
+		}
+		v, ok, err := get(r, key)
+		if err != nil || !ok {
+			return err
+		}
+		e, err := decodeEntry(dirID, v)
+		if err != nil {
+			return err
+		}
+		if child, err = fileIn(r, share, e.Child); err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	return child, found, err
+}
+
 // NewFile is what a create makes: the type and its type-specific fields,
 // the requested mode, and optionally an owner, a group and times the request
 // names. Verifier makes the create exclusive.
