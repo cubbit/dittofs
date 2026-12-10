@@ -85,11 +85,12 @@ var noSpan = trace.SpanFromContext(context.Background())
 // call naming no share stops there, with Mapped set.
 //
 // On a share, a caller the policy squashes, a ProofNone one, a claimed one
-// mapped to anonymous, or a proven one whose user holds no uid acts as the
-// policy's Anonymous, with that principal's closure for its groups, no
+// whose uid no principal holds, or a proven one whose user holds no uid acts
+// as the policy's Anonymous, with that principal's closure for its groups, no
 // deny-only principal and no flag; a deleted or disabled Anonymous refuses
 // it. A caller mapped to the well-known root holds uid 0: a root squash
-// replaces it, and unsquashed it is privileged.
+// replaces it, and unsquashed it is privileged. A claimed uid 65534 is the
+// well-known anonymous with its claimed gids: only a squash replaces it.
 // Otherwise a proven caller's groups are its closure unioned with those of
 // its evidence's SIDs, its deny-only SIDs mapped apart, and a claimed
 // caller's are its claimed gids, each mapped, with Group the holder of its
@@ -254,7 +255,15 @@ func (s *Server) resolve(ctx context.Context, span trace.Span, st *State, id ide
 	// by the reserved uid alone, unprivileged on a share that squashes root.
 	named := proven || claimed
 	root := named && mapped == entity.RootPrincipal
-	fileUser := root || named && slices.ContainsFunc(u.IDs, func(i entity.ProtocolID) bool { return i.Scheme == entity.SchemeUID })
+	// decision: a claimed uid 65534 is a file user as the well-known
+	// anonymous, so only a squash replaces it, and unsquashed it keeps its
+	// claimed gids as any claimed uid with a record does. knfsd passes it
+	// through the same way, and it gains no right another claimed uid
+	// lacks. Any other claimed uid no principal holds still acts as the
+	// policy's Anonymous. Overturned if a claimed uid 65534 must be told
+	// apart from a squashed caller.
+	nobody := claimed && id.Claims.UID == anonymousID
+	fileUser := root || nobody || named && slices.ContainsFunc(u.IDs, func(i entity.ProtocolID) bool { return i.Scheme == entity.SchemeUID })
 
 	onShare := p.Share != (entity.ShareID{})
 	squashed := !fileUser || p.Squash == entity.SquashAll || root && p.Squash == entity.SquashRoot

@@ -67,6 +67,49 @@ func TestClaimedRootByUIDAndGIDZero(t *testing.T) {
 	}
 }
 
+// A claimed uid 65534 is the well-known anonymous, unsquashed on a share
+// squashing nobody or root: it keeps its claimed gids, the group holding gid
+// 65534 being anonymous too, with no flag. Only a squash of everyone
+// replaces it with the share's Anonymous, its claimed gids dropped.
+func TestClaimedUID65534IsSquashedOnlyByASquash(t *testing.T) {
+	ctx := context.Background()
+	r := newResolving(t)
+	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: fileIDs("60000")}
+	r.user(t, nobody, 0)
+	eng := r.group(t, "eng", "")
+	engGID := gidOf(t, r, eng)
+	grants := []entity.ShareGrant{grantTo(entity.Everyone, entity.AccessReadWrite)}
+	for _, row := range []struct {
+		name  string
+		sq    entity.Squash
+		gid   uint32
+		group entity.Principal
+	}{
+		{"squashing nobody, gid 65534", entity.SquashNone, 65534, entity.AnonymousPrincipal},
+		{"squashing root, gid 65534", entity.SquashRoot, 65534, entity.AnonymousPrincipal},
+		{"squashing nobody, eng's gid", entity.SquashNone, engGID, eng},
+	} {
+		share := entity.SharePolicy{Share: r.sharing(t, grants...), Squash: row.sq, Anonymous: nobody.Principal}
+		c, err := r.srv.Resolve(ctx, claim(65534, row.gid), share, pid.ReadOnlyNotNarrowed)
+		if err != nil {
+			t.Fatalf("uid 65534 %s: %v", row.name, err)
+		}
+		if c.Principal != entity.AnonymousPrincipal || c.Group != row.group || !slices.Equal(c.Groups, []entity.Principal{row.group}) || c.Privileged || c.Authenticated || c.Admin {
+			t.Errorf("uid 65534 %s: Principal %v, Group %v, Groups %v, flags %v %v %v; want anonymous, %v, [%v], no flag",
+				row.name, c.Principal, c.Group, c.Groups, c.Privileged, c.Authenticated, c.Admin, row.group, row.group)
+		}
+	}
+
+	all := entity.SharePolicy{Share: r.sharing(t, grants...), Squash: entity.SquashAll, Anonymous: nobody.Principal}
+	c, err := r.srv.Resolve(ctx, claim(65534, engGID), all, pid.ReadOnlyNotNarrowed)
+	if err != nil {
+		t.Fatalf("uid 65534 squashing everyone: %v", err)
+	}
+	if c.Principal != nobody.Principal || !c.Group.IsZero() || len(c.Groups) != 0 {
+		t.Errorf("uid 65534 squashing everyone: Principal %v, Group %v, Groups %v; want nobody, none, none", c.Principal, c.Group, c.Groups)
+	}
+}
+
 // A claimed uid no principal holds maps to the well-known anonymous before
 // any squash and acts as the share's Anonymous, counted under uid; a claimed
 // gid no principal holds is in neither Group nor Groups, counted under gid.
