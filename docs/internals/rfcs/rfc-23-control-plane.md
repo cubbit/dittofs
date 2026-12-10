@@ -771,7 +771,12 @@ and then at most once a second and only when a value changed:
   its protocol's listener bound, so §3.4's status shows it per node;
 - the version of each secret it holds, so that an old version is deleted only
   once every node that resolves the secret holds the new one
-  ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)).
+  ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets));
+- the source name, revision and content hash of the last provisioning file it
+  applied, none when its bootstrap names no file
+  ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)).
+  A file it refused leaves this as the last one applied; the refusal is its
+  health condition.
 
 A record's own generation (§4.4) counts its changes; it is not comparable with
 these counters. So every record of a reconciled kind — a setting, a share, a
@@ -1157,7 +1162,8 @@ A record a provisioning file declares is **managed** ([RFC 13 §2.4](rfc-13-conf
 API **MUST** refuse a write to a declared field of a managed record with `409`
 `managed`, naming the source, and **MUST** accept the system fields and
 create-only changes RFC 13 lists. Each resource's body carries `managed`: the
-source name and revision, or absent. A reload is `POST /nodes/{id}:reload-provisioning`.
+source name and revision, or absent. The mark is the record's `Managed` field
+([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)), which only a provisioning apply writes. A reload is `POST /nodes/{id}:reload-provisioning`.
 
 ## 4. The management API
 
@@ -1950,7 +1956,7 @@ Every management action leaves an **audit record**:
 | Field | Holds |
 | --- | --- |
 | time | store time of the commit |
-| actor | the account's principal and name, the session or token ID; for the break-glass reset, the host; for an operation no call started, the schedule, written `{"kind": "schedule"}` (§4.6) |
+| actor | the account's principal and name, the session or token ID; for the break-glass reset, the host; for a provisioning apply no call started, at start or on a signal, the host, the record's request naming the file's path on the host and the source's name and revision ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)); for an operation no call started, the schedule, written `{"kind": "schedule"}` (§4.6) |
 | node, source | the node that took the request; the client's address |
 | request | method, path, the request ID, the idempotency key |
 | target | the resource's kind and ID, and the generation before and after |
