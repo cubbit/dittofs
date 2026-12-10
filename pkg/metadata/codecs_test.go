@@ -483,7 +483,9 @@ func TestNodeStatusUnknownAdapterState(t *testing.T) {
 // as the port its low 16 bits name.
 func TestNodeStatusPortOutOfRange(t *testing.T) {
 	b := encodeNodeStatus(entity.NodeStatus{Adapters: []entity.AdapterStatus{{Protocol: "nfs", State: entity.AdapterServing, Port: 1}}})
-	binary.BigEndian.PutUint32(b[len(b)-4:], 1<<16+1)
+	// The port's four bytes are the last that read 1: the zero provisioning
+	// source after them is all zeros.
+	binary.BigEndian.PutUint32(b[bytes.LastIndex(b, binary.BigEndian.AppendUint32(nil, 1)):], 1<<16+1)
 	if _, err := decodeNodeStatus(entity.NodeID{}, b); !errors.Is(err, errMalformed) {
 		t.Errorf("adapter port %d: %v, want %v", 1<<16+1, err, errMalformed)
 	}
