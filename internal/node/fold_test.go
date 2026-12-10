@@ -111,11 +111,17 @@ func TestNodeExportsTheStoreSeries(t *testing.T) {
 	for _, mf := range mfs {
 		got[mf.GetName()] = mf
 	}
-	if mf := got["dittofs_metadata_fold_seconds"]; mf == nil || mf.GetMetric()[0].GetHistogram().GetSampleCount() == 0 {
-		t.Errorf("dittofs_metadata_fold_seconds after a fold turn: %v, want a sample", mf)
+	first := func(name string) *dto.Metric {
+		if mf := got[name]; mf != nil && len(mf.GetMetric()) > 0 {
+			return mf.GetMetric()[0]
+		}
+		return nil
 	}
-	if mf := got["dittofs_metadata_format_version"]; mf == nil || mf.GetMetric()[0].GetGauge().GetValue() != metadata.MaxFormat {
-		t.Errorf("dittofs_metadata_format_version: %v, want %d", mf, metadata.MaxFormat)
+	if n := first("dittofs_metadata_fold_seconds").GetHistogram().GetSampleCount(); n == 0 {
+		t.Errorf("dittofs_metadata_fold_seconds after a fold turn: %d samples, want at least 1", n)
+	}
+	if v := first("dittofs_metadata_format_version").GetGauge().GetValue(); v != metadata.MaxFormat {
+		t.Errorf("dittofs_metadata_format_version = %v, want %d", v, metadata.MaxFormat)
 	}
 	if mf := got["dittofs_metadata_txn_keys"]; mf == nil || len(mf.GetMetric()) == 0 {
 		t.Error("dittofs_metadata_txn_keys after the node's start: no series, want the start's transactions")

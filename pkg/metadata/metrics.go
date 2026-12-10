@@ -96,15 +96,23 @@ func kindArea(kind int) string {
 	case kind == 0:
 		return opNone
 	case b == keys.KindF:
-		return "file"
+		return areaFile
 	case b == keys.KindS:
-		return "share"
+		return areaShare
 	case b >= keys.KindC && b <= keys.KindNS:
-		return "namespace"
+		return areaNamespace
 	default:
-		return "server"
+		return areaServer
 	}
 }
+
+// The key layout groups, as RFC 16 §4's key table sorts the kinds.
+const (
+	areaFile      = "file"
+	areaShare     = "share"
+	areaNamespace = "namespace"
+	areaServer    = "server"
+)
 
 // storeMetrics is a kv.Observer that records into the store's series.
 type storeMetrics struct {
@@ -130,9 +138,13 @@ func newStoreMetrics(reg *metrics.Registry, lim kv.TxnLimits, format uint64) *st
 	for c := range kv.NumCalls {
 		m.calls[c] = secs.WithLabelValues(c.String())
 	}
-	// A corrupt value is a bug an alert reads, so each kind starts at zero.
+	// A corrupt value is a bug, and the conflict rate a health threshold:
+	// counters an alert reads, so each starts at zero.
 	for _, k := range codecKinds {
 		m.codec.WithLabelValues(k.label)
+	}
+	for _, a := range []string{areaFile, areaShare, areaNamespace, areaServer} {
+		m.conflicts.WithLabelValues(a)
 	}
 	reg.Gauge(txnEntriesLimitSpec).WithLabelValues().Set(float64(lim.TxnEntries))
 	reg.Gauge(txnBytesLimitSpec).WithLabelValues().Set(float64(lim.TxnBytes))
