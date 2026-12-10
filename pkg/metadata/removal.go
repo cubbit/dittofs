@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"slices"
@@ -185,10 +186,18 @@ func (ms masks) span(longest int64) int64 {
 // Both fences are read and written, so the removal conflicts with an
 // offload commit and with an existence commit of the file.
 //
-// decision: the pending existence commits in its own transactions before
-// phase 1 rather than in phase 1's. The engine holds the file's guard across
-// both, so nothing lands between them, and a crash between them leaves the
-// removal above applied for recovery to apply, as any uncommitted operation.
+// A truncate's or a deallocate's pending existence commits in phase 1's own
+// transaction, so the removal waits on one store sync, not two (RFC 8 §8.1
+// step 3). Existence that does not fit one batch's key budget commits in
+// transactions of its own first, as a release's always does.
+//
+// decision: phase 1's few keys ride over the budget the existence commit
+// fills, as Commit lets a single operation do: the budget bounds a batch, the
+// backend's own limit is far above it. The engine holds the file's guard
+// across a split commit, so nothing lands between it and phase 1, and a
+// crash between them leaves the removal above applied for recovery to apply,
+// as any uncommitted operation. A release keeps the split: its phase 1
+// deletes under the file's streams and attributes, in proportion to them.
 //
 // decision: a deallocate's extent becomes a hole record at once, at the
 // removal's version, rather than when phase 2 finishes: a write after the
@@ -220,8 +229,32 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 			return ErrHeld
 		}
 	}
+	p := PendingExistence{Share: share, File: file, Epoch: epoch, Ops: pending}
+	if op.Kind != entity.RemoveRelease {
+		err := e.s.kv.Update(ctx, func(tx kv.Txn) error {
+			if len(pending) > 0 {
+				n, _, err := commitExistence(tx, p, 0, e.s.k, true)
+				if ff, ok := err.(fileFailure); ok {
+					return ff.err
+				}
+				if err != nil {
+					return err
+				}
+				if n < len(pending) {
+					return errSplit
+				}
+			}
+			if len(pending) == 0 {
+				tx.Freeing() // see below: client writes landing grow the store
+			}
+			return removePhase1(tx, share, file, epoch, op, e.s.k)
+		})
+		if !errors.Is(err, errSplit) {
+			return err
+		}
+	}
 	if len(pending) > 0 {
-		failed, err := e.Commit(ctx, []PendingExistence{{Share: share, File: file, Epoch: epoch, Ops: pending}}, nil)
+		failed, err := e.Commit(ctx, []PendingExistence{p}, nil)
 		if err != nil {
 			return err
 		}
@@ -248,6 +281,10 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 		return removePhase1(tx, share, file, epoch, op, e.s.k)
 	})
 }
+
+// errSplit aborts a phase 1 whose pending existence does not fit one
+// transaction, for Remove to commit it in transactions of its own first.
+var errSplit = errors.New("metadata: pending existence exceeds one transaction")
 
 func removePhase1(tx kv.Txn, share entity.ShareID, file entity.FileID, epoch uint64, op RemoveOp, k int) error {
 	if err := rewriteFences(tx, share, file, epoch); err != nil {

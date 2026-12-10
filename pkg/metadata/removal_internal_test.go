@@ -708,3 +708,43 @@ func TestHoleCreditOtherPaths(t *testing.T) {
 		})
 	}
 }
+
+// RFC 8 §8.1 step 3: a truncate's phase 1 commits the file's pending
+// existence in its own transaction, one store sync, and, when that existence
+// does not fit one transaction's key budget, commits it in transactions of
+// its own first and still leaves the same file.
+func TestTruncateCommitsPendingExistenceInPhase1(t *testing.T) {
+	// Each write leaves a hole before it, so three of them overrun a budget
+	// of two keys beyond the File and its fence.
+	pending := []PendingOp{write(2, mib, mib), write(3, 3*mib, mib), write(4, 5*mib, mib)}
+	for _, c := range []struct {
+		name        string
+		budget      int // zero keeps the store's
+		wantUpdates int
+	}{
+		{"fits", 0, 1},
+		// The phase 1 that found it does not fit, aborted, a commit per write
+		// and phase 1.
+		{"split", fileKeys + 1, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var cnt *kv.Counting
+			f := newContentFix(t, func(db kv.KV) kv.KV { cnt = &kv.Counting{KV: db}; return cnt })
+			if c.budget > 0 {
+				f.s.SetKeyBudget(c.budget)
+			}
+			file := f.file(0)
+			cnt.TakeUpdates()
+			if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(5, 4*mib), pending); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if got := cnt.TakeUpdates().Updates; got != c.wantUpdates {
+				t.Errorf("Remove's transactions = %d, want %d", got, c.wantUpdates)
+			}
+			if got := f.get(file); got.Size != 4*mib || got.Applied != entity.VersionOf(5) || got.Charged != 2*mib {
+				t.Errorf("after the truncate: size %d, applied %d, charged %d; want size %d, applied 5, charged %d",
+					got.Size, got.Applied.Counter(), got.Charged, 4*mib, 2*mib)
+			}
+		})
+	}
+}
