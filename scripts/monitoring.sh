@@ -87,8 +87,8 @@ NODE_EXPORTER_IMAGE="docker.io/prom/node-exporter:v1.13.1@sha256:7296504d4ada44b
 # Helpers
 # ---------------------------------------------------------------------------
 info()  { echo -e "\033[1;34m[INFO]\033[0m  $*"; }
-warn()  { echo -e "\033[1;33m[WARN]\033[0m  $*"; }
-error() { echo -e "\033[1;31m[ERROR]\033[0m $*"; }
+warn()  { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
+error() { echo -e "\033[1;31m[ERROR]\033[0m $*" >&2; }
 die()   { error "$@"; exit 1; }
 
 usage() { awk 'NR>1 { if (!/^#/) exit; if (/^# /) {sub(/^# ?/,""); print} else print "" }' "$0"; }

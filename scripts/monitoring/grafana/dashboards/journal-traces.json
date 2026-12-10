@@ -57,7 +57,7 @@
           },
           "filters": [],
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | histogram_over_time(span:duration)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal.$op\" } | histogram_over_time(span:duration)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -109,7 +109,7 @@
           "filters": [],
           "legendFormat": "{{name}} p{{p}}",
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal.$op\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -138,7 +138,7 @@
             {
               "targetBlank": false,
               "title": "Open journal trace",
-              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=$journal&var-op=$op"
+              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=$journal&var-journal_filter=${__data.fields.journal}&var-op=$op"
             }
           ]
         },
@@ -180,7 +180,7 @@
           },
           "filters": [],
           "limit": 50,
-          "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | select(span:name, span:duration, span.journal)",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal.$op\" } | select(span:name, span:duration, span.journal)",
           "queryType": "traceql",
           "refId": "A",
           "tableType": "spans"
@@ -205,7 +205,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "The trace selected in the root-span table, filtered to the selected journal and to spans whose name contains journal. Select a row above; the stored trace is not modified.",
+      "description": "The trace selected in the root-span table, filtered to that row's journal and to spans whose name contains journal. Select a row above; the stored trace is not modified.",
       "fieldConfig": {
         "defaults": {},
         "overrides": []
@@ -228,7 +228,7 @@
             {
               "key": "journal",
               "operator": "=~",
-              "value": "$journal"
+              "value": "$journal_filter"
             }
           ],
           "criticalPathOnly": false,
@@ -251,7 +251,7 @@
       "type": "traces"
     }
   ],
-  "refresh": "30s",
+  "refresh": "1m",
   "schemaVersion": 41,
   "tags": [
     "dittofs",
@@ -262,8 +262,27 @@
     "list": [
       {
         "name": "journal",
-        "label": "Journal (empty = all)",
+        "label": "Journal (regex)",
         "type": "textbox",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": ".*",
+            "value": ".*"
+          }
+        ],
+        "hide": 0
+      },
+      {
+        "name": "journal_filter",
+        "label": "Journal filter",
+        "type": "textbox",
+        "hide": 2,
         "query": "",
         "current": {
           "text": "",

@@ -370,7 +370,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace(label_replace(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_held_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace((dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "expr": "label_join(label_replace(label_replace(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_held_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace((dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -395,7 +395,7 @@
           "options": {
             "columnField": "metric",
             "emptyValue": "null",
-            "rowField": "share",
+            "rowField": "row",
             "valueField": "Value"
           }
         },
@@ -410,10 +410,12 @@
               "journal": true,
               "service_instance_id": true,
               "service_name": true,
-              "stream": true
+              "stream": true,
+              "share": true,
+              "row": false
             },
             "renameByName": {
-              "share\\metric": "Share"
+              "row\\metric": "Share"
             }
           }
         }

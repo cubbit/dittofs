@@ -103,7 +103,10 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 	return append(opts, p.Journal...)
 }
 
-const journalRootAttribute = "journal.root"
+const (
+	journalRootAttribute      = "journal.root"
+	journalSpanAttributeCount = 2 // the journal identity and journal.root
+)
 
 // journalRootContextKey carries the lineage of journal spans a context is
 // inside, so only the outermost span of each journal is its root. A different
@@ -160,7 +163,7 @@ func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {
 		lineage, _ := ctx.Value(journalRootContextKey{}).(*journalLineage)
 		nested := lineage.has(id)
-		kvs := make([]attribute.KeyValue, 0, len(attrs)+2)
+		kvs := make([]attribute.KeyValue, 0, len(attrs)+journalSpanAttributeCount)
 		kvs = append(kvs, ident)
 		for _, a := range attrs {
 			if kv, ok := otelAttr(a); ok {
