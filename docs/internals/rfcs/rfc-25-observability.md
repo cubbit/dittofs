@@ -547,7 +547,7 @@ owner.
 
 | Scope | Raised by | Applies to |
 | --- | --- | --- |
-| store | the syncer, the remote store | itself, and every share whose flow uses it |
+| store | the syncer, the remote store, the transforms | itself, and every share whose flow uses it, except the transforms' `material_unavailable`, which applies to the store alone: a share reads a master key's outage from its namespace's condition (§3.9) |
 | namespace | GC, transforms, the claim | itself, and every share in it |
 | journal | the journal, the engine | itself, and every share it serves |
 | share | the engine, snapshots, backups, the service | itself |
@@ -742,7 +742,7 @@ row.
 | `copied_image` | [RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model) | node | unhealthy; waits for an operator, and clears once no namespace answers copy | page at once |
 | `namespace_unclaimed` | [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim), [RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) | namespace, naming the answer: copy, foreign, pending or unread | unhealthy: a copy's shares serve reads only and wait for an operator's `:accept-copy`; the others' shares are not attached | page at once; `pending` and `unread` only after 5 min |
 | `clock_unsynchronised` | [RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model) | node | degraded | ticket |
-| `material_unavailable` | [RFC 5 §6](rfc-5-transforms.md#6.%20Observability) | namespace, naming the material ID; for a master key the provider cannot use, the store too, raised before any namespace loads, and each namespace whose key records the master key wraps | unhealthy: behaves as an unavailable remote | page at 5 min |
+| `material_unavailable` | [RFC 5 §6](rfc-5-transforms.md#6.%20Observability) | namespace, naming the material ID; for a master key the provider cannot use, the store too, raised before any namespace loads, and each namespace whose key records the master key wraps | unhealthy: behaves as an unavailable remote; on the store, the store alone, not its shares (§3.3) | page at 5 min |
 | `material_unknown` | [RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data) | namespace, naming the material ID the census lists and the provider was never given | unhealthy: behaves as an unavailable remote | page at 5 min |
 | `material_destroyed` | [RFC 5 Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data) | namespace, naming the material ID | unhealthy, `data_loss`, while a census entry or a journal-held chunk depends on the material, or while that is not yet known: every remote-only chunk it covered is Lost. The engine evaluates it, since only it sees the census and the journal. Material nothing depends on, such as a retired key whose census was empty, raises nothing; the condition clears once nothing depends on it | page at once |
 | `config_generation_behind` | [RFC 13 §8](rfc-13-configuration.md#8.%20Observability) | node | degraded, past the 5 s propagation bound | ticket at 5 min |

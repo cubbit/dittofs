@@ -2104,8 +2104,8 @@ of every chunk it covered.
 
 Each of these is a health condition, not only a log line, raised on the
 namespace whose material it is; a master key the provider cannot use is raised
-on the store, even before any namespace loads, and on each namespace whose key
-records it wraps:
+on the store, even before any namespace loads, where it applies to the store
+alone and not its shares, and on each namespace whose key records it wraps:
 `material_unavailable` for material the provider cannot return now,
 `material_unknown` for material the census lists and the provider was never
 given, and `material_destroyed`, with `data_loss`, for material lost for good
@@ -2181,7 +2181,7 @@ What a bucket reader can still see:
 | --- | --- | --- |
 | chunks encrypted | `encryption_chunks_total` | counter |
 | how long the namespace's current data key has been current; the key ID itself is read through the management API | `encryption_current_key_age_seconds` | gauge, labelled `namespace` |
-| configured keys the provider cannot currently return with a matching fingerprint, a count; the `material_unavailable` health condition names the keys (RFC 25) | `encryption_keys_unavailable` | gauge |
+| configured keys the provider cannot currently return with a matching fingerprint, and master keys it cannot use, a count, each key once; the `material_unavailable` health condition names the keys (RFC 25) | `encryption_keys_unavailable` | gauge |
 
 ## Appendix C — example, a parity transform
 
