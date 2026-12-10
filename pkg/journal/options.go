@@ -138,6 +138,14 @@ func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
 }
 
+// WithIdlePassReady makes Open call f with the opened journal's idle-sealer
+// pass wait before it returns, so a test can advance the clock and wait for
+// the pass the advance releases. It is the idle sealer's counterpart of
+// WithSparesReady, and off the journal's public surface for the same reason.
+func WithIdlePassReady(f func(core.IdlePass)) Option {
+	return Option{func(cfg *core.Config) { cfg.IdlePassReady = f }}
+}
+
 // NewOption builds an Option from a configuration function. Its parameter
 // type is internal, so only code inside the journal's tree can call it: it
 // is the door the test components use to add an option of their own without
