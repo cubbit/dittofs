@@ -153,26 +153,17 @@ gh pr create --base <target> --assignee @me --title "..." --body-file <file>
 ```
 
 Always assign the PR to yourself. Do not enable auto-merge when you open it. Arm it only once
-its current head is approved and it has no open review thread. Run this check from the
+its current head is approved and it has no open review thread. Arm it with the script, from the
 checkout:
 
 ```bash
-gh api graphql -F n=<PR> -F owner='{owner}' -F name='{repo}' -f query='query($owner:String!,$name:String!,$n:Int!){
-  repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid
-  latestOpinionatedReviews(first:100,writersOnly:true){nodes{state commit{oid}}}
-  reviewThreads(last:100){totalCount nodes{isResolved}}}}}' \
-  --jq '.data.repository.pullRequest | .headRefOid as $h | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
-    | {head: $h,
-       approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
-       open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length))}'
+scripts/arm-pr.sh <PR>          # check, print the verdict, and arm on a pass
+scripts/arm-pr.sh --check <PR>  # check and print the verdict only
 ```
 
-When it prints `"approved":true` and `"open":0`, arm the head it checked, so a push between the
-check and the arm cannot be armed unchecked:
-
-```bash
-gh pr merge <PR> --auto --match-head-commit <head>
-```
+It prints `{"approved":...,"head":...,"open":...}` and arms only on `"approved":true` and `"open":0`,
+with `--match-head-commit` on the head it checked, so a push between the check and the arm
+cannot be armed unchecked. Do not arm with a bare `gh pr merge <PR> --auto`.
 
 The check counts each writer's latest verdict, so an approval from an account without write
 access does not count, and neither does one followed by a request for changes. It counts any
