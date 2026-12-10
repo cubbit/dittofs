@@ -111,9 +111,9 @@ func is(value, fragment string) rowFixture {
 
 // validationRows is the row's table: every key the node's table declares,
 // the ten sections of newTable (internal/node/settings.go), 58 keys. The
-// keytab's out-of-range value is pinned by no fragment: its refusal is the
-// secret provider's own error, and the row never pins another package's
-// wording. directory_stale_grace holds no own Validate fragment either: the
+// keytab's out-of-range value is a reference naming no secret, so its refusal
+// is the node's own line for a secret that does not open, not the secret
+// provider's error. directory_stale_grace holds no own Validate fragment: the
 // duration decode itself refuses a leading minus (pkg/settings/decode.go,
 // durationRule), so the negative never reaches the section's rule and the
 // record names the row. bind_credential's out-of-range value is a reference
@@ -157,7 +157,11 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity", key: "identity.keytab",
-		out:   rowFixture{value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, differs: byRoute},
+		out: rowFixture{
+			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, differs: byRoute,
+			fragment: "names a secret of kind keytab that could not be read or opened",
+			named:    "identity.keytab: ",
+		},
 		wrong: rowFixture{value: `7`, fragment: "must be a secret reference", differs: byRoute},
 	},
 	{
@@ -197,6 +201,9 @@ var validationRows = []rowValue{
 		out: rowFixture{
 			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, field: "spec.value",
 			detail: "as a JSON string", differs: bySeal,
+			fragment: "names a secret of kind directory credential " +
+				"that could not be read or opened",
+			named: "identity.directory.bind_credential: ",
 		},
 		wrong: rowFixture{
 			value: `7`, fragment: "must be a secret reference", field: "spec.value",
