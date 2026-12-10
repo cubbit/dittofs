@@ -97,6 +97,9 @@ type Encrypts struct {
 	known atomic.Pointer[map[entity.NamespaceID]bool]
 	// wake asks Run to retry now; one pending signal is enough.
 	wake chan struct{}
+	// parked, when set, is called each time Run waits, with whether it
+	// listens for a wake.
+	parked func(wake bool)
 
 	mu sync.Mutex // serialises the copy and replace of known, and guards the two sets below
 	// The fills that failed and wait for Run: whole stores, whose listing
@@ -243,32 +246,42 @@ func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) e
 }
 
 // Run retries the fills that failed until ctx ends: at once when woken, by a
-// failed fill or a lookup of a namespace the map lacks, else after the
-// backoff, which doubles after each round that fails, up to
-// encryptsRetryMax, and resets after one that succeeds. With nothing to
-// retry it waits for a wake alone.
+// failed fill or a lookup of a namespace the map lacks, unless the last
+// round failed, else after the backoff, which doubles after each round that
+// fails, up to encryptsRetryMax, and resets after one that succeeds. With
+// nothing to retry it waits for a wake alone.
 //
-// ponytail: a lookup of a namespace the map lacks wakes a retry at once, so
-// while such lookups keep coming Run retries back to back, one round at a
-// time: while the control plane cannot be read, and for the process's life
-// with it healthy when a fill fails for good, a namespace holding no
-// encrypts or one whose value is not true or false, which is never stored.
-// Hold a woken retry to the backoff after a failed round if those rounds
-// show in the control plane's load.
+// decision: after a round that fails, a wake waits out the backoff too, so a
+// fill that fails for good, a namespace holding no encrypts or one that is
+// not true or false, costs one round per backoff however often it is looked
+// up, rather than rounds back to back for the process's life. The price is a
+// namespace whose fill fails during the backoff waits up to encryptsRetryMax
+// for its retry, answered as encrypting meanwhile. Retry such a fill at once
+// if that wait shows in a namespace's first writes.
 func (e *Encrypts) Run(ctx context.Context) {
 	backoff := encryptsRetryMin
+	failed := false
 	for {
 		var wait <-chan struct{}
 		if e.pending() {
 			wait = e.clock.After(backoff)
 		}
+		wake := e.wake
+		if failed && wait != nil {
+			wake = nil
+		}
+		if e.parked != nil {
+			e.parked(wake != nil)
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-e.wake:
+		case <-wake:
 		case <-wait:
 		}
-		switch err := e.retry(ctx); {
+		err := e.retry(ctx)
+		failed = err != nil
+		switch {
 		case err == nil:
 			backoff = encryptsRetryMin
 		case ctx.Err() != nil:
@@ -283,9 +296,9 @@ func (e *Encrypts) Run(ctx context.Context) {
 }
 
 // retry runs each failed fill again, and returns their failures joined. The
-// round's own failures do not wake Run, so the next round waits out the
-// backoff; a fill of another caller failing during the round still does, and
-// Run retries at once.
+// round's own failures do not wake Run; a fill of another caller failing
+// during the round still does, though Run holds that wake to the backoff
+// after a round that failed.
 func (e *Encrypts) retry(ctx context.Context) error {
 	e.mu.Lock()
 	stores, namespaces := maps.Clone(e.stores), maps.Clone(e.namespaces)

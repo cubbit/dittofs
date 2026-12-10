@@ -193,30 +193,77 @@ func TestEncryptsFailedFillRetriedOnTheClock(t *testing.T) {
 	until(t, "the retried fill's answer", func() bool { v, ok := e.Known(off); return ok && !v })
 }
 
-// A lookup of a namespace the map lacks wakes the retry at once, without
-// the clock moving.
-func TestEncryptsAbsentLookupWakesTheRetry(t *testing.T) {
-	cp, _, _, off, _ := encryptsStore(t)
-	f := &faultyReader{NamespaceReader: cp}
+// After a round that fails, Run holds a wake to the backoff: a namespace
+// whose fill fails for good, holding no encrypts, costs one round per backoff
+// however often it is looked up, with the control plane healthy.
+func TestEncryptsWakeAfterAFailedRoundWaitsTheBackoff(t *testing.T) {
+	cp, a, _, _, _ := encryptsStore(t)
+	bare := entity.NewNamespaceID()
+	putNamespace(t, cp, bare, a, "")
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	e := NewEncrypts(f, clock, nil)
-
-	f.fail.Store(true)
-	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
-		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	e := NewEncrypts(cp, clock, nil)
+	parks := make(chan bool, 8)
+	e.parked = func(wake bool) { parks <- wake }
+	next := func(what string) bool {
+		t.Helper()
+		select {
+		case w := <-parks:
+			return w
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: Run did not wait in 10s", what)
+			return false
+		}
 	}
-	armed := clock.Armed(2 * encryptsRetryMin)
+
+	if err := e.Fill(t.Context(), bare); err == nil {
+		t.Fatalf("Fill of a namespace holding no encrypts: nil, want an error")
+	}
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); e.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
-	waitFor(t, "Run waiting out its doubled backoff", armed)
 
-	f.fail.Store(false)
-	if !e.Lookup(off) {
-		t.Errorf("the namespace before its retry: answered false, want true")
+	if !next("the first wait") {
+		t.Errorf("Run's first wait, no round failed yet: not listening for a wake, want listening")
 	}
-	until(t, "the woken retry's answer", func() bool { v, ok := e.Known(off); return ok && !v })
+	if next("the wait after the failed round") {
+		t.Errorf("Run's wait after a failed round: listening for a wake, want the backoff alone")
+	}
+	if !e.Lookup(bare) {
+		t.Errorf("a namespace holding no encrypts: answered false, want true")
+	}
+	clock.Advance(2 * encryptsRetryMin)
+	if next("the wait after the backoff's round") {
+		t.Errorf("Run's wait after a second failed round: listening for a wake, want the backoff alone")
+	}
+	if n := len(e.wake); n != 1 {
+		t.Errorf("the lookup's wake after the backoff's round: %d pending, want 1, untaken", n)
+	}
+}
+
+// A round failing because Run's context ended logs no warning: a node's stop
+// is not the control plane failing.
+func TestEncryptsRunStoppingLogsNoWarning(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	var logged bytes.Buffer
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)), slog.New(slog.NewTextHandler(&logged, nil)))
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	f.hold, f.held = make(chan struct{}), make(chan struct{})
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	waitFor(t, "the round's read held", f.held)
+	stop()
+	close(f.hold)
+	waitFor(t, "Run returning after its context ended", done)
+	if got := logged.String(); strings.Contains(got, "level=WARN") {
+		t.Errorf("a round failed while Run stopped logged %q, want no warning", got)
+	}
 }
 
 // A lookup never waits on the control plane: while a fill's read is held,
@@ -469,9 +516,8 @@ func TestEncryptsDeletedNamespaceLeavesTheRetry(t *testing.T) {
 	}
 }
 
-// A retry round's own failures leave no wake pending, so Run waits out its
-// backoff after them; a fill of another caller failing during the round
-// leaves one, so Run retries at once.
+// A retry round's own failures leave no wake pending; a fill of another
+// caller failing during the round leaves one.
 func TestEncryptsRetryWakesOnlyForAConcurrentFailure(t *testing.T) {
 	cp, _, on, off, _ := encryptsStore(t)
 	f := &faultyReader{NamespaceReader: cp}
@@ -636,29 +682,4 @@ func TestPinOfUnfilledPlainNamespace(t *testing.T) {
 		t.Fatalf("Pin of the plain namespace after its fill: %v, want nil", err)
 	}
 	a.Release()
-}
-
-// A round failing because Run's context ended logs no warning: a node's stop
-// is not the control plane failing.
-func TestEncryptsRunStoppingLogsNoWarning(t *testing.T) {
-	cp, _, _, off, _ := encryptsStore(t)
-	f := &faultyReader{NamespaceReader: cp}
-	var logged bytes.Buffer
-	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)), slog.New(slog.NewTextHandler(&logged, nil)))
-	f.fail.Store(true)
-	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
-		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
-	}
-	f.hold, f.held = make(chan struct{}), make(chan struct{})
-
-	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); e.Run(ctx) }()
-	waitFor(t, "the round's read held", f.held)
-	stop()
-	close(f.hold)
-	waitFor(t, "Run returning after its context ended", done)
-	if got := logged.String(); strings.Contains(got, "level=WARN") {
-		t.Errorf("a round failed while Run stopped logged %q, want no warning", got)
-	}
 }
