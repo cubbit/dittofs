@@ -1301,8 +1301,10 @@ part way still reports the rounds it finished. One test per corpus plan
 (RFC 29's R10), so a fixture that dies at round 40 of 300 is not green: `run` exits 75, which
 `dt` grades as not run (RFC 29 §4.6), and so does a failed probe (§3.6).
 
-Which tiers run the suite, how many rounds each runs and from which round, is decided once the
-suite exists and its cost per round is measured.
+The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
+logged with the range, so a failure replays with `fsfuzz run --from <round> --count 1` or from the
+round's minimised plan. The block's size is the measured round cost fitted into the cell's budget.
+The DittoFS base cell stays not run, and off the workflow's schedule, until the node serves SMB.
 
 ### 12.4 Opening an issue for a divergence
 

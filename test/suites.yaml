@@ -957,8 +957,10 @@ suites:
   # mounts and state it left.
   # decision: nightly, as a random block of rounds. The start round is drawn from
   # /dev/urandom and logged with the range, so a failure replays from its round;
-  # a round is its seed (DESIGN.md §5.1). The count is N, from the measured round
-  # cost on a hosted runner; see the timeout below for the budget.
+  # a round is its seed (DESIGN.md §5.1). A hosted runner measured 1.13 s a round,
+  # 66 s to bring the fixture up and 40 s to build it, so 800 rounds are about 17
+  # minutes, and with the engine fuzzer's ~12 the pair fits the ~30-minute budget
+  # with the cell's timeout as headroom.
   # decision: the base has no fixture, since an option cannot drop one it inherits.
   # decision: the base stays unminimised while known-smb.yaml is untriaged.
   fs-fuzz:
@@ -967,7 +969,7 @@ suites:
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - { sh: 'n=50; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut dfs --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+      - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut dfs --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
     timeout: { test: 25m, cell: 30m }
@@ -976,7 +978,7 @@ suites:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - { sh: 'n=50; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut ref --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=800; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)); replay one: fsfuzz run --proto smb --dut ref --from N --count 1, or fsfuzz plan --proto smb --round N" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the

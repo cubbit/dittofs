@@ -194,8 +194,8 @@ need Windows in `clients/windows`, the platform clients' workloads in `clients`,
 `clients/macos`, fsfuzz's rounds in `fs-fuzz`, and the hour-long profile-container run in `system`.
 Every one of those suites is registered already. **Epic 2 registers no red suite**: `unit` keeps no
 `known.yaml`, so its tests land green with the epic that makes them pass. Every other suite named
-there stays off under `tests.yml`'s data-path skip until the cutover, except `fs-fuzz`, whose
-`manual` tier keeps it off until its cells are run by hand. `e2e` keeps no
+there stays off under `tests.yml`'s data-path skip until the cutover, except `fs-fuzz`'s DittoFS
+base cell, which stays on the skip; its samba control runs nightly on a random block of rounds. `e2e` keeps no
 `known.yaml` either, so its SMB rows land green in epic 16, once epic 15 has turned it on.
 `smbtorture`, `smbtorture/kerberos`, `wpts` and `system` keep one each, and epic 15 rewrites them for
 v2 once `dfs` serves SMB, each v2 failure an entry `status: fail`, `fix: planned`,
