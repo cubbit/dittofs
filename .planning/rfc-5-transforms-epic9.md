@@ -586,14 +586,17 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     error)`, which the content wiring builds over `chain.StageOf`, so the API imports no `chain`.
   - Namespaces created before this subtask, through `POST /namespaces` while the table declared
     only `remote.prefix` (the `decision:` at `createNamespace`), hold no `encrypts` row: once the
-    key is required their section is refused at every settings walk. This subtask sets each
-    one's `encrypts` once, as false, in the change that declares the key, so none is left refused
+    key is required their section is refused at every settings walk. `content.BackfillEncrypts`,
+    run at each `node.New` before anything reads the key, writes each such namespace's
+    `encrypts` once, as whether its store's chain encrypts, which is what it was at the
+    namespace's creation (the first `decision:` at `BackfillEncrypts`), so none is left refused
     or behind a `409 bound_setting` (a required key's first value passes the bound gate,
-    `pkg/settings/gates.go`), and rewrites its `Namespace.Bound` to hold the key, since the
-    record is written only by `createNamespace` and a store's open compares it with the settings
-    (RFC 13 §5.3). The metadata store refuses any change of an existing namespace's `Bound`
-    today (`PutNamespace`, `pkg/metadata/kvstore/namespaces.go`), so the subtask also lets it take
-    a bound key the record lacks, never a changed one. It withdraws that `decision:`.
+    `pkg/settings/gates.go`). It writes only the setting: the namespace's `Bound`, written by
+    `createNamespace`, is left without the key, and `PutNamespace` still refuses any change of
+    an existing namespace's `Bound` (`pkg/metadata/kvstore/namespaces.go`). A store's open that
+    compares `Bound` with the settings (RFC 13 §5.3), which none does yet, reads a bound key
+    missing from `Bound` as one declared after the namespace's creation, judged by its setting
+    alone (the second `decision:` at `BackfillEncrypts`; the RFC 13 config plan's epic 5, R34).
   - Every existing namespace create made to state `encrypts`: the API's and the client's tests, the
     fixtures under `internal/node/testdata`, `clisuite`'s rows, and `dfsctl namespace create`, which
     gains `--encrypts`; `go run ./cmd/gendocs`; `docs/guide/configuration.md`'s entry.
@@ -601,7 +604,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
 - **Acceptance criteria:**
   - A namespace created with `encrypts` omitted is `400` `required`; with `encrypts: true` on a store
     whose chain does not encrypt, or `false` on one that does, it is refused naming the field (R10).
-  - Any later change of `encrypts` is `409` `bound_setting` (R10, R12).
+  - A later change of `encrypts`'s value is `409` `bound_setting` (R10, R12). Its removal is
+    `400` `required`, naming the key: the section's required check refuses it before the bound
+    gate is reached, and either refusal keeps the row (the `decision:` at the section's
+    declaration in `remote_settings.go`).
   - Compression added to a store holding a namespace is accepted, and bodies written before decode
     (R12).
 - **Tests:**

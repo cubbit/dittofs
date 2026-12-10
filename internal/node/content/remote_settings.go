@@ -99,6 +99,14 @@ func Sections(keys *Keys) []settings.Section {
 			formatVersion{Version: 1}, settings.SelfKey(), settings.FormatVersion("Version")),
 		// Required with no default: a namespace states whether it encrypts
 		// at its creation, and the bound gate refuses every change after.
+		//
+		// decision: a removal of the key is answered 400 required, not 409
+		// bound_setting: the section's required check refuses it before the
+		// bound gate is reached, and either refusal keeps the row, so the
+		// namespace can neither start nor stop encrypting. Only a change of
+		// the value reaches the gate. Route a removal to the bound gate first
+		// if a client must tell a bound key's removal from any other
+		// missing required key.
 		settings.Of(KeyEncrypts, settings.At(entity.ScopeNamespace), encryptsSetting{},
 			settings.SelfKey(), settings.Required("Encrypts")),
 	}
