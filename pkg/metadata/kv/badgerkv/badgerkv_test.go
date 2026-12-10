@@ -2,10 +2,13 @@ package badgerkv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	badger "github.com/dgraph-io/badger/v4"
 
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/internal/backend"
@@ -284,5 +287,27 @@ func TestBeforeStopsAtItsPrefix(t *testing.T) {
 		}
 
 		snap.Discard()
+	}
+}
+
+// No value reaches Badger's value log, which nothing garbage-collects: on
+// disk, as in memory, Limits admits only values below ValueThreshold, and a
+// write of a value at the threshold is refused.
+func TestNoValueReachesTheValueLog(t *testing.T) {
+	threshold := int(badger.DefaultOptions("").ValueThreshold)
+	for name, dir := range map[string]string{"disk": t.TempDir(), "memory": ""} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t, Options{Dir: dir})
+			t.Cleanup(func() { _ = s.Close() })
+			if got := s.Limits().Value; got >= threshold {
+				t.Errorf("Limits().Value = %d, want below the value threshold %d", got, threshold)
+			}
+			err := s.Update(t.Context(), func(tx kv.Txn) error {
+				return tx.Set([]byte("k"), make([]byte, threshold))
+			})
+			if !errors.Is(err, kv.ErrTooLarge) {
+				t.Errorf("Set of a %d-byte value = %v, want kv.ErrTooLarge", threshold, err)
+			}
+		})
 	}
 }

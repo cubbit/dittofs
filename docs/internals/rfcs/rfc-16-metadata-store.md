@@ -2830,6 +2830,7 @@ adds. Metric names follow RFC 25's conventions, under the prefix `metadata_`.
 | Are transactions near the backend's limits? | `metadata_txn_entries`, `metadata_txn_bytes` against `metadata_txn_entries_limit`, `metadata_txn_bytes_limit` | histograms, gauges |
 | Is the fold keeping up? | `metadata_unfolded_deltas{kind=usage\|dirtime}`, `metadata_fold_seconds` | gauge, histogram |
 | Store | `metadata_format_version`, `metadata_codec_errors_total{kind}` | gauge, counter |
+| Is the embedded backend's LSM tree keeping up? | `metadata_badger_lsm_bytes`, `metadata_badger_level_tables{level}`, `metadata_badger_level_bytes{level}` against `metadata_badger_level_bytes_limit{level}`, `metadata_badger_cache_hits_total{cache=block\|index}`, `metadata_badger_cache_misses_total{cache}`; `level` is Badger's levels, `0` to `6` | gauges, counters |
 
 Every metric here is internal to the store. Per-operation latency is the
 filesystem service's `vfs_op_seconds` ([RFC 17](rfc-17-vfs.md)); forwarding and epoch

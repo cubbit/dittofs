@@ -39,6 +39,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/secrets"
+	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -344,6 +345,13 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	if err := reg.Register(n.fold.unfolded); err != nil {
 		return nil, fmt.Errorf("node: fold series: %w", err)
+	}
+	// The embedded backend exports its own figures; a KV that is no collector,
+	// the replicated backend's or a test's wrapper, exports none.
+	if c, ok := cfg.KV.(prometheus.Collector); ok {
+		if err := reg.Register(c); err != nil {
+			return nil, fmt.Errorf("node: metadata backend series: %w", err)
+		}
 	}
 	n.health = &monitor.Evaluator{}
 	n.health.Add(&engineConditions{snap: snap, subject: n.subject()})

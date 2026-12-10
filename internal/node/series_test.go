@@ -274,3 +274,19 @@ func TestARefusedSettingWriteCountsOnTheNodeRegistry(t *testing.T) {
 		)
 	}
 }
+
+// The node's registry answers the embedded backend's own series: Badger's
+// LSM bytes, one sample, and its level shape, one sample per level.
+func TestTheBackendSeriesAreOnTheNodeRegistry(t *testing.T) {
+	t.Parallel()
+
+	h := nodetest.New(t)
+	reg := h.Metrics()
+
+	if got := configSeries(t, reg, "metadata_badger_lsm_bytes"); len(got) != 1 {
+		t.Errorf("metadata_badger_lsm_bytes: got %+v, want one sample", got)
+	}
+	if got := configSeries(t, reg, "metadata_badger_level_tables"); len(got) == 0 {
+		t.Error("metadata_badger_level_tables: no sample, want one per level")
+	}
+}
