@@ -3,6 +3,7 @@ package metadatatest
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -110,6 +111,13 @@ func testCreateAndLookup(t *testing.T, kvo Opener) {
 	}
 	if _, _, err := ns.Lookup(ctx, f.admin, f.root, []byte("readme")); !merrs.IsNotFoundError(err) {
 		t.Errorf("case-sensitive share found readme: %v", err)
+	}
+	// Named reads what Lookup reads, and a name naming nothing is no error.
+	if named, found, err := ns.Named(ctx, f.root, []byte("README")); err != nil || !found || !reflect.DeepEqual(named, got) {
+		t.Errorf("Named(README) = %+v, %v, %v; want %+v as Lookup read it", named, found, err, got)
+	}
+	if _, found, err := ns.Named(ctx, f.root, []byte("readme")); err != nil || found {
+		t.Errorf("Named(readme) on a case-sensitive share found it: %v, %v", found, err)
 	}
 	if _, _, err := ns.Create(ctx, f.admin, f.root, []byte("README"), regular(0o644)); !merrs.IsAlreadyExistsError(err) {
 		t.Errorf("second README: %v", err)
