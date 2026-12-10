@@ -12,7 +12,7 @@ tier runs in `unit`, and the `Content` suite over the journal); the
 **Paths:** this epic names `develop`'s tree, where the engine is `pkg/engine` and v1's
 `pkg/block/syncer`, `pkg/block/carver`, `pkg/block/remote` and `pkg/block/journal` are gone
 since #3645, so the import rule that refuses them holds by construction.
-**Epic 10 estimate: 5 subtasks, 19.75 man-days.**
+**Epic 10 estimate: 5 subtasks, 18.25 man-days.**
 **Depends on:** S3, through which epics 3 to 8 give the engine every content method and epic 9
 composes it with the filesystem service: T9.3's composition, which T10.1 runs over and T10.2's
 benchmark composition (D12) repeats with the parts a benchmark needs,
@@ -48,15 +48,13 @@ At the end of the epic:
   contains) and in the `nightly` tier with the long list (D7);
 - B5, B7 and B9 (adapted) run in the `manual` tier over a benchmark composition on a real
   directory (D12), with their
-  figures recorded as the baselines that replace RFC 8 §15.4's proposed targets, and B5's and
-  B9's figures set beside v1's on the same box (R27).
+  figures recorded as the baselines that replace RFC 8 §15.4's proposed targets.
 
 ### 1.1 In scope
 
 §3's requirements, through §6's subtasks: the soak and its two suites, the three benchmarks
 with their composition on a real directory and their suite, the re-pointing of the known failures that outlive the middle epics, the
-burn-down itself, the engine fixes the real journal shows, and the baselines with the v1
-comparison.
+burn-down itself, the engine fixes the real journal shows, and the baselines.
 
 ### 1.2 Out of scope
 
@@ -71,8 +69,6 @@ comparison.
 - B1 to B4, B6 and B8 of RFC 8 §15.4: they need offload and eviction, the engine's second
   part.
 - B9's two runs that need a snapshot cut (RFC 12): the run with a cut every 10 s.
-- A v1 comparison of the soak, of B7, or of anything but B5's and B9's latency and throughput
-  (R27); v1 has no soak and no counterpart of B7's `chmod` storm to compare with.
 - A real remote service, and RFC 8 §15.4's "each real service daily": there is no remote
   store in this part.
 - The deferred rows named in R9. They need a store that answers puts, which only offload
@@ -148,10 +144,9 @@ comparison.
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
-   allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
-   worktree of its own, never on `develop`.
+   engine and journal left `develop` with #3645. The walk checks every package on its
+   own, so its allowlist names each package an exception applies to, test packages
+   included. v1 is not touched.
 8. **Real dependencies for properties of those dependencies.** No fake stands in for a
    check about what the real thing does: the real journal on a real directory, with its crash
    seam, for durability, recovery and loss; the real `kvstore` for what a transaction
@@ -195,12 +190,12 @@ comparison.
 | 4 Profiling | all | the fixture already runs `prof.Watch` over each test, so a goroutine or descriptor left by a restart fails it; the soak adds no second watch (two overlap and both fail). The heap check does not run under `-race`, so the soak measures live heap itself with `prof.LiveHeap` in a build without it (D9) |
 | 5 Public and internal | all | every assertion is read where the value is consumed: what a client of `vfs.Service` is answered, and what `kvstore` committed. No test reads the engine's internals. `engine-conformance` runs under `-race`; the soak and the benchmarks do not, since the race detector hides the heap check and changes latency, and D10 gives the reason |
 | 6 Known failures | T10.3, T10.4, T10.1 | this epic is the rule's end point: T10.3 re-points the entries the middle epics leave, T10.4 removes the last of this part's entries, and the soak's own suite starts with a known file of its own, emptied by the change that turns its tests green |
-| 7 v2 ignores v1 | T10.1, T10.2, T10.5 | the soak and the benchmarks import `internal/vfs`, so they live in `internal/vfs/integration`, outside `pkg/engine`, and the import walk and its allowlist do not change. T10.5's v1 benchmark (R27) is built and run from the v1 release tag `v0.37.0`, in a worktree of its own, apart from v2: nothing is imported or copied either way, nothing lands on `develop`, and only the two result files meet, in `benchstat` |
+| 7 v2 ignores v1 | T10.1, T10.2 | the soak and the benchmarks import `internal/vfs`, so they live in `internal/vfs/integration`, outside `pkg/engine`, and the import walk and its allowlist do not change |
 | 8 Real dependencies | all | durability, recovery and loss over the real journal on a real directory with its crash seam; transaction counts and store faults over the real `kvstore` on the in-memory `kv.KV`. The in-memory journal appears in this epic's tests only in the soak's early variant (T10.1), under D11 until S4, which T10.4 drops with the other runs over it; the oracle's unit test uses no journal |
 | 9 Comments | T10.1, T10.2 | a `decision:` marker at the oracle's site: **Lost** is accepted only for a synced record the schedule faulted (D2). A `ponytail:` marker on the soak's fixed seed list (D5). No epic, subtask or requirement ids in any comment |
 | 10 Tests can fail | all | each test below names the change it catches |
 | 11 Exports | T10.1, T10.2 | no new exported name in `pkg/engine`. `enginetest` and `kvstoretest` change only what a test helper needs: `testing.TB` in place of `*testing.T` on the fixture's constructors (T10.2) and a setter for a store fault schedule (T10.1). The store's transactions are already counted (`FS.Counts`) and the journal seam is already exported (`Fixture.Seam`) |
-| 12 Creates only what it declares | all | a suite lands with its first test: `engine-soak` with T10.1, `engine-bench` with T10.2; T10.5 adds `engine-soak-long` once the soak is green, the v1 benchmark, its result file and the measured values, with a regenerated table |
+| 12 Creates only what it declares | all | a suite lands with its first test: `engine-soak` with T10.1, `engine-bench` with T10.2; T10.5 adds `engine-soak-long` once the soak is green, the baselines and the measured values, with a regenerated table |
 
 ## 3. Requirements and invariants
 
@@ -250,8 +245,8 @@ the next free number in its group's table, and a withdrawn one keeps its row.
 | R24 | Performance is tracked, not gated: the benchmarks run in the `manual` tier and write their results as standard Go benchmark output, so runs compare over time with `benchstat` | invariant | RFC 29 §4.3, §4.10; RFC 17 §8 (Tiers) | T10.2, T10.5 |
 | R25 | The soak runs on every pull request and every push to `develop`, as a bounded list of seeds in the `pr` tier (`merge` contains `pr`), so CI on the pull request confirms its known entries, and in the `nightly` tier with the long list; each fits its tier's budget, the `pr` one shared with `engine-conformance`. (`nightly` runs only on a schedule, which runs only on `develop`, so the branch needs the `pr` run.) The plan step's select in `tests.yml` names the suite, or the branch never runs it | invariant | RFC 29 §4.3; `CLAUDE.md`, "By kind" | T10.1, T10.5 |
 | R26 | Every benchmark result is recorded in absolute numbers with the commit, the box (CPU, memory, device and its raw figures), the operating system and filesystem with its mount options, and each row's concurrency; results from another box are compared only with themselves | invariant | RFC index, "Test tiers" (Recording results) | T10.2, T10.5 |
-| R27 | B5's and B9's p99 latency and throughput are reported against v1's same workload on the same box, with `-count=10` and read by `benchstat`, so the baselines show whether v2 is better than the engine it replaces: 64 writers with an `fsync` every 1 MiB, and 64 stable overwriters against unstable writes with a flush every second. The two runs share no code, only their result files meet (rule 7) | invariant | none in the RFCs: this epic's, from review, proposed for RFC 8 §15.4 in §9 point 8 | T10.5 |
-| R29 | The latency and throughput the baselines record are measured on a composition with no cost of its own that a device would not have: the journal on a real directory with real `fsync`, an on-disk store, the real clock and a share sized for the workload. v1's side of R27 pays the same, on an on-disk metadata store. The counts of R17, R18 and R20 hold on either composition | invariant | RFC index, "Test tiers" (what must not stand in: an in-memory backend is never the only one under test for a check about cost); RFC 8 §15.4 | T10.2, T10.5 |
+| R27 | Withdrawn: the comparison of B5's and B9's latency and throughput with v1 is dropped, decided on 2026-12-09 (§9 point 8), because there is no point comparing by component now that the end-to-end benchmarks compare Ditto with knfsd, and v1's code is gone from `develop` (#3645). The row keeps its number | withdrawn | §9 point 8 | none |
+| R29 | The latency and throughput the baselines record are measured on a composition with no cost of its own that a device would not have: the journal on a real directory with real `fsync`, an on-disk store, the real clock and a share sized for the workload. The counts of R17, R18 and R20 hold on either composition | invariant | RFC index, "Test tiers" (what must not stand in: an in-memory backend is never the only one under test for a check about cost); RFC 8 §15.4 | T10.2, T10.5 |
 
 R9, R10 and R26 are checked by their subtask's acceptance criteria, not by a test that can fail: an
 entry for a test that passes is caught by the harness (R7), one for a test still red is not.
@@ -409,7 +404,7 @@ of §15.4's decision block is R23.
   calls `fsync` and whose every file call holds one lock. Its store is badger in memory. Its
   clock is a `sim.TestClock` that moves only when the test moves it, with `ExistenceAge` at a
   minute, so the group commit never comes due and R17's bound would hold with no existence
-  commit at all. The p99 and throughput of R19 to R27 would measure the seam and memory, not
+  commit at all. The p99 and throughput of R19, R21 and R22 would measure the seam and memory, not
   the device. So T10.2 builds a benchmark composition beside the benchmarks: the filesystem
   service over the engine, the journal on a real directory with no seam, an on-disk store
   (`badgerkv.Options.Dir`), the real clock, an `ExistenceAge` short enough for the group
@@ -418,7 +413,7 @@ of §15.4's decision block is R23.
   `kv.Counting` wrapper on the store, as `FS.Counts` is on the row fixture. That counter
   counts every `Update` on the store, B7's 10³ `chmod`/s included, so B7 measures the storm's
   own `Update`s in a window with no `fsync` and subtracts them from the burst's count to get
-  the engine's. v1's side of R27 pays the same, on an on-disk metadata store (T10.5).
+  the engine's.
 
 ## 5. Target tree
 
@@ -445,10 +440,7 @@ internal/vfs/integration/
   bench_b7_test.go                         T10.2           B7
   bench_b9_test.go                         T10.2           B9, three runs
   baseline.txt                             T10.5           the baseline run's benchmark lines, the input of benchstat
-  baseline-v1.txt                          T10.5           v1's run of the same two workloads, the other input
 ```
-
-The v1 benchmark itself is built from the v1 release tag `v0.37.0` (T10.5), outside this tree.
 
 ## 6. Subtasks
 
@@ -649,14 +641,13 @@ The v1 benchmark itself is built from the v1 release tag `v0.37.0` (T10.5), outs
 - **Rules:** 6, 8 and 9: a `decision:` marker where the real journal forces a behaviour the
   RFC leaves open.
 
-### T10.5 Baselines and the v1 comparison
+### T10.5 Baselines
 
-**Subtask T10.5 estimate: 3.25 man-days.**
+**Subtask T10.5 estimate: 1.75 man-days.**
 
 - **Track:** the team. **Depends on:** T10.1, T10.2; S4 for measured figures; for where
-  `baseline.txt` is stored, RFC 29 §4.10's `benchstat` step (§9 point 7); and a worktree of
-  the v1 release tag `v0.37.0` for the v1 run (§9 point 8).
-- **Covers:** R23 to R27, R29.
+  `baseline.txt` is stored, RFC 29 §4.10's `benchstat` step (§9 point 7).
+- **Covers:** R23 to R26, R29.
 - **Deliverables:** the soak's seed counts and iteration counts set so `engine-soak` fits the
   `pr` budget, which `engine-conformance` shares, from `dt plan --tier pr --estimate`;
   `engine-soak-long`, `tier: nightly`, registered once the soak is green, with its share of
@@ -665,30 +656,13 @@ The v1 benchmark itself is built from the v1 release tag `v0.37.0` (T10.5), outs
   names in the plan step's select in `.github/workflows/tests.yml`, since a suite runs on the
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
   from a run of ten on the named reference box over the benchmark composition (D12), its
-  header carrying R26's fields. The v1 side of R27 (the part that adds 1.5 days): a
-  benchmark built from the v1 release tag `v0.37.0`, in a worktree of its own, beside
-  `pkg/block/journal/wave7_group_commit_bench_test.go`
-  (parallel writers each doing `WriteAt` then `Commit`, the closest v1 has to B5) and
-  `pkg/block/engine/write_bench_test.go` (writes with no `fsync`), which have neither
-  workload as it stands. It drives what v1's NFS WRITE and COMMIT handlers call, so both
-  sides pay for metadata as v2's B5 and B9 do through `vfs.Service`: the metadata service's
-  `PrepareWrite` and `CommitWrite` and then `engine.Store.WriteAt` for a write, and
-  `FlushPendingWriteForFile` and then `engine.Store.Flush` for a commit, over an on-disk
-  metadata store (R29). A benchmark that drives only v1's journal would make v1 look faster
-  than it is. It is written for the two shapes, 64 writers with an `fsync` every 1 MiB, and
-  64 stable overwriters against unstable writes with a flush every second, carries the same
-  benchmark names and metric units as B5's and B9's so `benchstat` pairs them, and its output
-  is `baseline-v1.txt`, from `-count=10` on the same box and the same week as
-  `baseline.txt`, with the v1 tag and commit in its header. It shares no code with v2 (rule 7). Then
+  header carrying R26's fields. Then
   the soak's resource constants (D9), each the measured value plus headroom; and the
   replacement of RFC 8 §15.4's proposed figures by the measured ones, through the RFC pull
   request §9 point 2 names.
 - **Acceptance criteria:**
   - `engine-soak` runs within the `pr` budget and `engine-soak-long` within the nightly one
     (R25), and `dt plan --tier pr` on the branch lists `engine-soak` and the smoke;
-  - `benchstat baseline-v1.txt baseline.txt` reads, giving fsync p99, write p99 and MB/s of
-    B5 and B9 against v1's, and a figure where v2 is worse is filed as a design finding
-    (R27, R23);
   - `baseline.txt` states the box, the commit and the headroom of every figure, and
     `benchstat` reads it against a new run;
   - a figure the design cannot meet is filed as a design finding, not widened (R23).
@@ -708,7 +682,7 @@ flowchart TD
   J(["the journal's calls, one by one"]):::sync --> T1b["T10.4 The burn-down, in slices"]
   T1a --> T1b
   S4(["S4 the journal's calls built"]):::sync -.-> T4
-  T2 & T3 --> T4["T10.5 Baselines and the v1 comparison"]
+  T2 & T3 --> T4["T10.5 Baselines"]
   T1b & T4 --> done(["epic 10: deferred rows only in known.yaml, baselines recorded"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
@@ -729,7 +703,7 @@ part can bring forward.
 | 2 | T10.2 | 5 | T9.3 | the three benchmarks, their composition on a real directory, the helper changes they stand on and their manual suite, independent of PR 1 |
 | 3 | T10.3 | 1.75 | the epic's issue; S3 for its second change | the re-pointing of the entries that name a closed issue, then the coverage table, so every entry has an open owner |
 | 4a to 4d | T10.4 | 1.25, 1.25, 0.75, 1 | PR 3; each after its journal call (slices table of T10.4) | the burn-down; the journal's own changes remove their entries first, each slice the rest |
-| 5 | T10.5 | 3.25 | PR 1a, PR 1b, PR 2; S4 | the baselines, the v1 comparison, the soak's budgets, `engine-soak-long` and the smoke with their select entries, which need the soak and the benchmarks green |
+| 5 | T10.5 | 1.75 | PR 1a, PR 1b, PR 2; S4 | the baselines, the soak's budgets, `engine-soak-long` and the smoke with their select entries, which need the soak and the benchmarks green |
 
 A suggestion only: one pull request per subtask works as well. PRs 1, 2 and 3 are independent
 of one another and can be open at once.
@@ -773,15 +747,8 @@ of one another and can be open at once.
    `baseline.txt` lives and how a run reaches it, so T10.5's `baseline.txt` waits on it. T10.5
    writes the file and its header (R26) and places it where the step says; until the step
    exists, it keeps the file beside the benchmarks. T10.1 to T10.4 do not wait for it.
-8. **The v1 comparison runs from the v1 release tag, and the benchmark does not exist yet.**
-   v1's engine and journal left `develop` with #3645, so R27's v1 side is built and run from
-   the release tag `v0.37.0`, in a worktree of its own, and nothing of it lands on `develop`.
-   Neither `wave7_group_commit_bench_test.go` nor `write_bench_test.go` at that tag has the
-   two workloads (T10.5), so the benchmark is new work there, and it needs an owner. No RFC states
-   R27: it is this epic's, from review, and RFC 8 §15.4's text on the baseline run does not
-   mention v1. R27's Source points here until RFC 8 §15.4 gets the requirement in a pull
-   request of its own. *Pending: no PR yet.*
-9. **The estimate is above the plan's, 12.5 man-days over 5 subtasks, by 7.25 man-days.** The
+8. **The v1 comparison is dropped.** Decided by Victor on 2026-12-09, with Simone and Radu, who asked for it. The reason, as they put it: there is no point comparing by component now that the end-to-end benchmarks compare Ditto with knfsd, and v1's code is gone from `develop` (#3645). So R27 is withdrawn, no v1 benchmark will be written or run, and the v2 baselines of B5, B7 and B9 stay. RFC 8 §15.4 has no v1 requirement, so it needs no change. *Settled.*
+9. **The estimate is above the plan's, 12.5 man-days over 5 subtasks, by 5.75 man-days.** The
    plan gives only the total, so the difference per subtask cannot be derived, and every
    figure here is an estimate, not a measure. What this document adds: the soak (5.5) carries
    the oracle with its operation model, the loop with `Commit` and the clock, the fault log,
@@ -790,15 +757,13 @@ of one another and can be open at once.
    (5) carry the benchmark composition on a real directory and the widening to `testing.TB`;
    the re-pointing and the coverage table (1.75) carry epic 9's rows; the burn-down (4.25) is
    the plan's, less the first slice #4094 took, and its size follows the journal's pace (§6
-   point 7 of the plan); the baselines (3.25) carry the v1 comparison, `engine-soak-long`
+   point 7 of the plan); the baselines (1.75) carry `engine-soak-long`
    and the smoke. The plan's figure stays the first one until the plan is revised.
 10. **Does #4138's in-memory exception cover the soak?** Yes, the reviewer confirmed it on the
     pull request: D11 extends it from engine conformance rows to the soak's variant (T10.1),
     on the same terms and with the two conditions D11 records. The plan's and epic 9's rule 8
     name only rows and stay word for word. *Settled.*
-11. **Rule 7 and T10.5's v1 benchmark.** §2 copies the plan's rule 7 word for word, as epics
-    3 to 9 do. The rule needs no exception: T10.5 builds and runs the v1 side from the release
-    tag `v0.37.0`, never on `develop`, so v1 is not touched, and the rule says so. *Settled.*
+11. **Rule 7 needs no exception.** Point 8 drops the v1 run, so nothing outside v2 is built or run, and §2 keeps the plan's rule 7 word for word, as epics 3 to 9 do. *Settled.*
 12. **Where a write loss fires.** D5's fault log credits a write loss to the client call in
     flight when it fires. That holds if the journal writes a record to its storage inside the
     call that appends it. T10.1 does not rely on it: a loss that fires in any other call is
