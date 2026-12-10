@@ -183,6 +183,22 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 	// piece as though nothing named the loss.
 	retaken := false
 	if took, takeover, debt := d.dir.take(k, d); !took {
+		if l.Deferred {
+			// A deferred loss re-planned at open: its record is the retiring
+			// copy's to write, and this instance's index still lacks the cut
+			// the deferring instance applied. Re-apply it, appending nothing
+			// and publishing nothing.
+			if l.Synced && !l.Marked && l.Reason != core.LossSuperseded && d.markLoss != nil {
+				delta, _, merr := d.markLoss(l.File, l.Extent, l.Version)
+				if merr != nil {
+					return core.LossEvent{}, merr
+				}
+				if d.account != nil {
+					d.account(delta)
+				}
+			}
+			return core.LossEvent{}, nil
+		}
 		if !l.Reported || !d.dir.retakeUnsynced(k) {
 			return core.LossEvent{}, nil
 		}
@@ -529,6 +545,20 @@ func (d *Durability) Named(seq core.Seq, ext core.Extent) bool {
 // record again, reported, as a Lose that takes the piece back.
 func (d *Durability) PlacedUnsynced(seq core.Seq, ext core.Extent) bool {
 	return d.dir.isUnsynced(piece{seq, ext})
+}
+
+// DeferredLoss returns the loss of the piece seq over ext deferred against
+// seg, its record owed to the copy that retires it. The open's loss pass
+// reads it to re-plan a deferred loss into a reopened index, whose cut the
+// deferral's own instance applied and a new one has not, with the flags the
+// retiring copy's record will carry.
+func (d *Durability) DeferredLoss(seg core.SegmentID, seq core.Seq, ext core.Extent) (Loss, bool) {
+	for _, l := range d.dir.deferredAgainst(seg) {
+		if l.Seq == seq && l.Extent == ext {
+			return l, true
+		}
+	}
+	return Loss{}, false
 }
 
 // DeferredAgainst returns the losses whose record the copy that retires seg

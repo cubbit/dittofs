@@ -1,6 +1,10 @@
 package recovery
 
-import "github.com/cubbit/dittofs/pkg/journal/internal/format"
+import (
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
+)
 
 // header is the record's header: the catalog entry's where the record was
 // confined by its footer, the scanned header otherwise.
@@ -38,6 +42,20 @@ func (st State) corruptNamed() bool {
 // metadata reconcile must judge: a corrupt drop whose effect its
 // replacement loss does not carry, or a counted range no exact loss covers.
 func (st State) unaccounted() bool {
+	if len(st.Tails.Unbounded) != 0 {
+		// A named predecessor's missing end may hide records no header
+		// names: the remnant is counted, but the truncated-away suffix
+		// cannot be bounded or tiled, so no loss record accounts for it.
+		return true
+	}
+	for _, ref := range st.Unread {
+		if ref.Kind == unread.HeaderOnly && ref.Record == format.KindReconcile && ref.File == (core.FileID{}) && ref.Tag == 0 {
+			// A reconcile or reconciled record names no file or tag, so
+			// no read gate covers it: its effect is undecided until it
+			// reads, and the debt it settles or owes is unknown.
+			return true
+		}
+	}
 	return !st.corruptNamed() || !st.rangesNamed()
 }
 
@@ -58,7 +76,12 @@ func (st State) unnamedDebt() bool {
 // copy-subtraction passes still change after the classing.
 func (st State) rangesNamed() bool {
 	for _, r := range st.Tails.Ranges {
-		var covered [][2]int64
+		if r.Start >= r.End {
+			// An empty range names no record: it stands for a segment a
+			// truncation cut to nothing, whose records no loss covers.
+			return false
+		}
+		covered := append([][2]int64(nil), st.Tails.Covered[r.Segment]...)
 		for _, c := range st.Tails.Corrupt {
 			if c.Segment != r.Segment {
 				continue

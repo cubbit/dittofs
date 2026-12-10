@@ -6,6 +6,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/unread"
 )
 
 // TestRangesNamed pins which corrupt drops carry their whole effect in the
@@ -262,4 +263,163 @@ func TestSubtractCopiesLeavesADropWhoseTwinIsWithheld(t *testing.T) {
 			t.Fatalf("subtractCopies left %d corrupt drops, want none: the healthy twin feeds", len(got))
 		}
 	})
+}
+
+// TestATruncatedPredecessorIsUnaccounted holds the missing end's other
+// half: the remnant the file still holds can be tiled by verifying headers,
+// but the sealed segment was longer, and the records truncation took past
+// the file's end are bounded by nothing on disk. The counted remnant is
+// named; the truncated-away suffix is not, so the debt stays unnamed and
+// the engine must not settle it.
+func TestATruncatedPredecessorIsUnaccounted(t *testing.T) {
+	sealed, _ := buildSealed(1,
+		tailRec(200, 0x4100),
+		tailRec(201, 0x8100),
+		tailRec(202, 0xc100),
+	)
+	// Cut inside the second record: the first verifies, the second's header
+	// survives, and the third is gone with the rest of the sealed file.
+	cut := endAfter(tailRec(200, 0x4100)) + format.RecordHeaderSize + 8
+	r := newRig(t)
+	r.writeFormat()
+	r.plantSeg(1, sealed[:cut])
+	r.plantSeg(2, namingSeg(2, 1))
+
+	st := runWithMarks(t, r, nil)
+
+	if len(st.Tails.Unbounded) != 1 || st.Tails.Unbounded[0] != 1 {
+		t.Fatalf("Unbounded = %v, want the truncated named predecessor 1", st.Tails.Unbounded)
+	}
+	if !st.Unaccounted {
+		t.Errorf("Unaccounted = false over a truncated predecessor, want true: the suffix names no record")
+	}
+	if !st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = false over a truncated predecessor, want true: the engine must not settle it")
+	}
+}
+
+// TestAnUnreadReconcileRecordIsUnaccounted pins the unread half of the
+// journal's own records: a reconcile names no file or tag, so no read gate
+// covers it and its debt is unknown until it reads. A reconciled record is
+// not the same: the acknowledgement path re-owes it explicitly.
+func TestAnUnreadReconcileRecordIsUnaccounted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind format.Kind
+		want bool
+	}{
+		{"a reconcile", format.KindReconcile, true},
+		{"a reconciled", format.KindReconciled, false},
+		{"a write", format.KindWrite, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := State{}
+			st.Unread = []unread.Ref{{Kind: unread.HeaderOnly, Record: tc.kind}}
+			if got := st.unaccounted(); got != tc.want {
+				t.Errorf("unaccounted() = %v over an unread %s, want %v", got, tc.kind, tc.want)
+			}
+		})
+	}
+}
+
+// TestAnEmptyCountedRangeIsUnaccounted pins the vanished segment's [0,0)
+// sentinel: it names no record at all, so no loss covers whatever the
+// segment held.
+func TestAnEmptyCountedRangeIsUnaccounted(t *testing.T) {
+	st := State{}
+	st.Tails.Ranges = []core.NamedRange{{Segment: 2, Start: 0, End: 0}}
+	if !st.unaccounted() {
+		t.Errorf("unaccounted() = false over an empty counted range, want true")
+	}
+}
+
+// TestUnsealByProofKeepsAMarkProvenDrop holds the mark's proof across the
+// unseal: a drop the caller's durable sync mark covers is a synced corrupt
+// record, not a tear the unsealed fate may drop from Corrupt.
+func TestUnsealByProofKeepsAMarkProvenDrop(t *testing.T) {
+	const id = core.SegmentID(2)
+	h := format.RecordHeader{
+		Kind: format.KindWrite, Segment: id, Offset: format.SegmentHeaderSize,
+		Extent: core.Extent{Len: 16}, Seq: 200,
+	}
+	drop := droppedRecord{Header: h}
+	newTails := func() tails {
+		return tails{Corrupt: []corruptRecord{{Segment: id, Drop: drop}}}
+	}
+	newScan := func() *segmentScan {
+		return &segmentScan{ID: id, Dropped: []droppedRecord{drop}}
+	}
+
+	tl := newTails()
+	unsealByProof(&tl, &segmentFate{ID: id}, newScan(), nil, map[core.SegmentID]core.SyncMark{
+		id: {Segment: uint64(id), Through: h.Offset + h.Size()},
+	})
+	if len(tl.Corrupt) != 1 {
+		t.Fatalf("Corrupt = %+v, want the mark-proven drop kept", tl.Corrupt)
+	}
+
+	tl = newTails()
+	unsealByProof(&tl, &segmentFate{ID: id}, newScan(), nil, nil)
+	if len(tl.Corrupt) != 0 {
+		t.Fatalf("Corrupt = %+v, want the unproven drop left to the unsealed fate", tl.Corrupt)
+	}
+}
+
+// TestSubtractCopiesRecordsWhatTheTwinCovers holds the range half of the
+// copy rule: the corrupt drop leaves Corrupt because a healthy twin carries
+// its effect, and the bytes the drop covered are named by that twin, so no
+// counted range over them is unaccounted.
+func TestSubtractCopiesRecordsWhatTheTwinCovers(t *testing.T) {
+	const seq = core.Seq(200)
+	h := format.RecordHeader{
+		Kind: format.KindWrite, Segment: 2, Offset: 64,
+		Extent: core.Extent{Len: 16}, Seq: seq,
+	}
+	drop := corruptRecord{Segment: 2, Drop: droppedRecord{Header: h}}
+
+	t.Run("a content twin", func(t *testing.T) {
+		twin := index.Record{Kind: index.RecWrite, Segment: 4, At: 128, Numbers: index.Numbers{Seq: seq}}
+		ks := kindState{confined: map[index.RecordAt]bool{}}
+		got := ks.subtractCopies([]segmentScan{{ID: 4, Records: []index.Record{twin}}}, tails{Corrupt: []corruptRecord{drop}})
+		if len(got) != 0 {
+			t.Fatalf("subtractCopies left %d corrupt drops, want none", len(got))
+		}
+		want := [2]int64{h.Offset, h.Offset + h.Size()}
+		if spans := ks.subtracted[2]; len(spans) != 1 || spans[0] != want {
+			t.Fatalf("subtracted = %v, want the drop's span %v", spans, want)
+		}
+	})
+
+	t.Run("an aside twin", func(t *testing.T) {
+		// A hold's effect is its body's cut, but the record itself is a
+		// copy of the same sequence: a healthy one answers the corrupt
+		// twin's drop, and the drop leaves Corrupt.
+		ah := format.RecordHeader{Kind: format.KindHold, Segment: 4, Offset: 128, Seq: seq, Tag: 7}
+		ks := kindState{confined: map[index.RecordAt]bool{}}
+		got := ks.subtractCopies([]segmentScan{{ID: 4, Aside: []asideRecord{{Header: ah}}}}, tails{Corrupt: []corruptRecord{drop}})
+		if len(got) != 0 {
+			t.Fatalf("subtractCopies left %d corrupt drops, want none: the healthy aside twin answers it", len(got))
+		}
+	})
+}
+
+// TestRangesNamedReadsTheTwinsCoverage holds the range rule beside the
+// copy rule: a counted range fully covered by a subtracted twin's span is
+// named, while a range reaching past it stays unaccounted.
+func TestRangesNamedReadsTheTwinsCoverage(t *testing.T) {
+	const seg = core.SegmentID(2)
+	h := format.RecordHeader{Kind: format.KindWrite, Segment: seg, Offset: 64, Extent: core.Extent{Len: 16}}
+	span := [2]int64{h.Offset, h.Offset + h.Size()}
+
+	st := State{}
+	st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: span[0], End: span[1]}}
+	st.Tails.Covered = map[core.SegmentID][][2]int64{seg: {span}}
+	if !st.rangesNamed() {
+		t.Errorf("rangesNamed() = false over a range the healthy twin covers, want true")
+	}
+
+	st.Tails.Ranges[0].End++
+	if st.rangesNamed() {
+		t.Errorf("rangesNamed() = true over a range reaching past the twin's span, want false")
+	}
 }

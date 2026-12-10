@@ -312,6 +312,12 @@ type kindState struct {
 	// same place for the classing and the append a later open makes.
 	confined map[index.RecordAt]bool
 
+	// subtracted holds, per segment, the byte spans of the corrupt drops a
+	// live twin accounted for: the drop left Corrupt because a healthy copy
+	// feeds (or is carried), so the range the drop's bytes cover is named by
+	// that copy and needs no loss record.
+	subtracted map[core.SegmentID][][2]int64
+
 	// copies holds, per fed record — its file and the seq every copy
 	// carries — where the fed copies sit, for the repoint pass after the
 	// cuts: a copy the collapse kept in a segment the open ends or saw fail
@@ -1147,6 +1153,18 @@ func (ks *kindState) subtractCopies(scans []segmentScan, tl tails) []corruptReco
 			}
 			live[rec.Numbers.Seq] = append(live[rec.Numbers.Seq], rec.Segment)
 		}
+		for _, a := range scans[i].Aside {
+			if !kept(a.Header.Segment, a.Header.Offset) && !lives[a.Header.Segment] {
+				continue // the open keeps neither this record's home nor a carry of it
+			}
+			if ks.covered(a.Header.Seq, a.Header.Tag) {
+				continue // a loss, the failed list or a forget already drops this copy's effect
+			}
+			if live == nil {
+				live = map[core.Seq][]core.SegmentID{}
+			}
+			live[a.Header.Seq] = append(live[a.Header.Seq], a.Header.Segment)
+		}
 	}
 	if live == nil {
 		return tl.Corrupt
@@ -1156,6 +1174,11 @@ func (ks *kindState) subtractCopies(scans []segmentScan, tl tails) []corruptReco
 		for _, s := range live[c.Drop.Header.Seq] {
 			if s != c.Segment {
 				// A bad copy does not mask the good one that replaced it.
+				h := c.header()
+				if ks.subtracted == nil {
+					ks.subtracted = map[core.SegmentID][][2]int64{}
+				}
+				ks.subtracted[c.Segment] = append(ks.subtracted[c.Segment], [2]int64{h.Offset, h.Offset + h.Size()})
 				goto subtract
 			}
 		}

@@ -816,6 +816,7 @@ func rebuildIndex(ctx context.Context, rd *reader, identity core.JournalID, own 
 		// phase will report, and every one of them named a copy that never
 		// feeds.
 		tl.Corrupt = ks.subtractCopies(scans, tl)
+		tl.Covered = ks.subtracted
 	}
 	// The marks' own numbers seed the kinds' answer before the feed: each
 	// entry the feed raises stands for a walk-attached copy carrying the
