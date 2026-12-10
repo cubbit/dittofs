@@ -40,7 +40,7 @@ func set(t *testing.T, s *Store, k string, v []byte) {
 func needSkips(t *testing.T, s *Store) {
 	t.Helper()
 	if !s.sync.skip {
-		t.Skip("the syncer skips no file here: run on Linux with TMPDIR on a disk filesystem")
+		t.Skip("the syncer skips no file here: run on Linux with TMPDIR on ext4, xfs, btrfs, f2fs or bcachefs")
 	}
 }
 
