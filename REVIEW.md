@@ -123,8 +123,12 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   wherever its other side lives. Any other point outside the delta is a
   follow-up issue.
 - A push after an approval needs a new approval, and an open
-  `issue (blocking)` thread holds the merge. The author resolves a
-  suggestion or question thread once it is answered. A push whose
+  `issue (blocking)` thread holds the merge. The author resolves an
+  answered thread that is not an `issue (blocking)`, an `objection
+  (blocking)` or a §2 thread: a suggestion, question, nitpick, praise or
+  untagged one. An `issue (blocking)` thread is resolved by its reviewer,
+  or by a writer who checked the fix when the reviewer is a bot; an
+  `objection (blocking)` by its objector; a §2 thread by a maintainer. A push whose
   `git range-diff` shows no change to the PR's own commits, such as a
   rebase, needs no new round: the reviewer re-approves the new head. This
   is a convention: branch protection does not enforce it, so an approval

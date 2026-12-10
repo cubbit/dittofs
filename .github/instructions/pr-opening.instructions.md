@@ -161,7 +161,8 @@ scripts/arm-pr.sh <PR>          # check, print the verdict, and arm on a pass
 scripts/arm-pr.sh --check <PR>  # check and print the verdict only
 ```
 
-It prints `{"approved":...,"head":...,"open":...}` and arms only on `"approved":true` and `"open":0`,
+It prints `{"approved":...,"blocked":[...],"head":...,"open":...}` and arms only on `"approved":true`,
+`"blocked":[]` and `"open":0`,
 with `--match-head-commit` on the head it checked, so a push between the check and the arm
 cannot be armed unchecked. Do not arm with a bare `gh pr merge <PR> --auto`.
 
@@ -172,10 +173,12 @@ review body, not a thread, does not show in it, so read each writer's latest rev
 an `issue (blocking)` before you arm. Resolve each answered thread that is not an
 `issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
 the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
-writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. The script
-reads the bodies too: it refuses while a writer's latest review that is not an approval names
-an `issue (blocking)` or `objection (blocking)`. Past 100 threads it never arms, which fails
-closed.
+writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. An `objection (blocking)` thread is
+resolved by its objector (`REVIEW.md` §2a). The script reads the bodies too: it refuses while
+a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
+no later approval of theirs follows; a re-requested reviewer still counts, and a dismissed
+review does not. A bot never approves, so its blocking points reach the check as threads
+instead. Past 100 threads or 100 reviews it never arms, which fails closed.
 
 Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
 (`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new
