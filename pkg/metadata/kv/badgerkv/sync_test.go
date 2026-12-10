@@ -91,8 +91,8 @@ func same(a, b map[string]float64) bool {
 	return true
 }
 
-// When Badger starts a new memtable WAL, the next sync syncs the new file,
-// the old one's tail and the directory.
+// When Badger starts a new memtable WAL, the next sync syncs the new file and
+// the directory.
 func TestASyncCoversANewMemtable(t *testing.T) {
 	const memTable = 1 << 20
 	reg := metrics.New("test", "test")
@@ -129,10 +129,11 @@ func TestASyncCoversANewMemtable(t *testing.T) {
 		got = slices.Clone(reached)
 		mu.Unlock()
 	}
-	for _, want := range []string{fmt.Sprintf("%05d.mem", first), "."} {
-		if !slices.Contains(got, want) {
-			t.Errorf("the sync that found %s synced %v, want %s among them", newMem, got, want)
-		}
+	// The old file is not asserted: Badger writes a commit to the new one,
+	// so the old one needs a sync only when a commit before reached it
+	// after the last sync.
+	if !slices.Contains(got, ".") {
+		t.Errorf("the sync that found %s synced %v, want the directory among them", newMem, got)
 	}
 	if after := syncCounts(reg); after["dir"] <= before["dir"] {
 		t.Errorf("directory syncs = %v after a new memtable WAL, want more than %v", after["dir"], before["dir"])
