@@ -351,13 +351,26 @@ func (fs *Filesystem) AckRecall(ctx context.Context, c vfs.Call, g vfs.GrantID, 
 		return err
 	}
 	defer done()
-	who, err := fs.who(ctx, c, c.Client)
-	if err != nil {
-		return err
-	}
 	opens, err := fs.grants.Openers(ctx, g)
 	if err != nil {
 		return openErr(err)
+	}
+	// decision: a grant no open is under, an NFSv4 delegation, is returned on
+	// a session with no principal resolved: it is its client's, the session
+	// proves the client, and open state refuses any other client NotYours, so
+	// a client whose account was deleted or disabled can still let go of it
+	// and of its client ID (RFC 18 §3.7's one exemption from resolution,
+	// RFC 19 §3.1's return of a grant as a release). A return
+	// grants no state and reads no data. A grant that covers opens is still
+	// answered only by a resolved opener, and a call on no session, judged by
+	// the holder's principal, is still resolved. Resolve here again if a
+	// delegation ever carries anything but caching.
+	who := openstate.Caller{Client: c.Client, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}
+	if len(opens) == 0 && who.Sessioned {
+		return openErr(fs.grants.AckRecall(ctx, who, g, to))
+	}
+	if who, err = fs.who(ctx, c, c.Client); err != nil {
+		return err
 	}
 	if len(opens) > 0 && !slices.ContainsFunc(opens, func(o openstate.Open) bool { return o.Principal == who.Principal }) {
 		return &vfs.StateError{Kind: vfs.StateNotYours}
