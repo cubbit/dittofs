@@ -70,6 +70,16 @@ func TestScore(t *testing.T) {
 	if !seen["Conformance"] || !seen["pynfs/badger/0"] {
 		t.Errorf("json lacks the headline or the planned cell: %v\n%s", seen, out)
 	}
+	md := filepath.Join(t.TempDir(), "score.md")
+	if _, _, err := run("score", "--md", md); err != nil {
+		t.Fatalf("--md: %v", err)
+	}
+	if data, err := os.ReadFile(md); err != nil || !strings.Contains(string(data), "| Conformance") || !strings.Contains(string(data), "| pjdfstest/badger/3 | cell |") {
+		t.Errorf("--md: %q, %v", data, err)
+	}
+	if _, _, err := run("score", "no-such-run"); err == nil {
+		t.Error("unreadable named run: no error")
+	}
 	if _, _, err := run("score", "--format", "xml"); err == nil {
 		t.Error("unknown format: no error")
 	}

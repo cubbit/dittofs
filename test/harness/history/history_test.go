@@ -200,11 +200,11 @@ func TestCI(t *testing.T) {
 		{"pjdfstest", 2, []string{
 			"20261020T221300Z-111 on linux pjdfstest/badger-s3/3=not run",
 			"20261021T120000Z-33333333 on linux pjdfstest/badger-s3/4.1=failed",
-		}, "11 32 31 41 42", 3},
+		}, "11 31 41 42", 3},
 		{"", 1, []string{
 			"20261021T120000Z-33333333 on windows pynfs/badger-s3/0=passed",
 			"20261021T120000Z-33333333 on linux pjdfstest/badger-s3/4.1=failed",
-		}, "33 32 31 41 42", 3},
+		}, "33 31 41 42", 3},
 		{"pynfs", 5, []string{"20261021T120000Z-33333333 on windows pynfs/badger-s3/0=passed"}, "33", 0},
 	} {
 		fetched = nil
@@ -337,5 +337,76 @@ func TestCounts(t *testing.T) {
 		if fmt.Sprint(c.got) != fmt.Sprint(c.want) {
 			t.Errorf("%s: %v, want %v", name, c.got, c.want)
 		}
+	}
+}
+
+// NewestConformance walks the scheduled runs newest first, reads only the
+// conformance suites' blocking artifacts, and stops at the first with a
+// counted cell, so the night before it is never downloaded.
+func TestNewestConformance(t *testing.T) {
+	dir := t.TempDir()
+	var srvURL string
+	zipRun := func(run, cell, result string) []byte {
+		var b bytes.Buffer
+		z := zip.NewWriter(&b)
+		w, err := z.Create(run + "/summary.json")
+		if err == nil {
+			_, err = w.Write(summary(t, dir, report.Run{Name: run, Cells: []report.Cell{{Name: cell, Result: result, Tests: []report.Test{{Name: "p", Status: report.Passed}}}}}))
+		}
+		if err == nil {
+			err = z.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.Bytes()
+	}
+	downloads := map[string][]byte{
+		"unit":     zipRun("20261021T120000Z-22222222", "unit/s", "passed"),
+		"conform":  zipRun("20261020T120000Z-11111111", "pjdfstest/badger/3", "passed"),
+		"nonblock": zipRun("20261021T120000Z-22222222", "pjdfstest/badger/3", "passed"),
+		"old":      zipRun("20261019T120000Z-00000000", "pjdfstest/badger/3", "passed"),
+	}
+	var fetched []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := strings.TrimPrefix(r.URL.Path, "/repos/o/r/actions/"); {
+		case p == "workflows/tests.yml/runs" && r.URL.Query().Get("status") == "completed":
+			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []any{
+				map[string]any{"id": 2, "event": "schedule", "status": "completed", "conclusion": "success", "head_sha": "22222222", "created_at": "2026-10-21T12:00:00Z"},
+				map[string]any{"id": 1, "event": "schedule", "status": "completed", "conclusion": "success", "head_sha": "11111111", "created_at": "2026-10-20T12:00:00Z"},
+				map[string]any{"id": 0, "event": "schedule", "status": "completed", "conclusion": "success", "head_sha": "00000000", "created_at": "2026-10-19T12:00:00Z"},
+			}})
+		case p == "runs/2/artifacts":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "artifacts": []any{
+				map[string]any{"name": "dt-run-unit-1", "archive_download_url": srvURL + "/download/unit"},
+				map[string]any{"name": "dt-non-blocking-pjdfstest-badger-3-1", "archive_download_url": srvURL + "/download/nonblock"},
+			}})
+		case p == "runs/1/artifacts":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{
+				map[string]any{"name": "dt-run-pjdfstest-badger-3-1", "archive_download_url": srvURL + "/download/conform"},
+			}})
+		case p == "runs/0/artifacts":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{
+				map[string]any{"name": "dt-run-pjdfstest-badger-3-1", "archive_download_url": srvURL + "/download/old"},
+			}})
+		case strings.HasPrefix(r.URL.Path, "/download/"):
+			id := strings.TrimPrefix(r.URL.Path, "/download/")
+			fetched = append(fetched, id)
+			_, _ = w.Write(downloads[id])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	runs, err := NewestConformance(context.Background(), 3, "develop", "schedule", io.Discard)
+	if err != nil || len(runs) != 1 || runs[0].Cells[0].Name != "pjdfstest/badger/3" {
+		t.Fatalf("runs %v, %v", names(runs), err)
+	}
+	if !slices.Equal(fetched, []string{"conform"}) {
+		t.Errorf("downloaded %v, want only the conformance artifact", fetched)
 	}
 }

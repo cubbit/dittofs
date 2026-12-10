@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -33,7 +34,20 @@ var suiteOptions = map[string][]string{
 }
 
 // excludedCells are the option cells that are not the protocol's score.
+// decision: this list is deliberately narrower than the registry's options,
+// because an option that runs another server or changes the security
+// environment is not comparable with the suite's own cells. A new option needs
+// a look here before it is scored.
 var excludedCells = []string{"pynfs/knfsd", "pynfs/kerberos", "smbtorture/kerberos"}
+
+// ConformanceSuites is every suite whose cells the score counts.
+func ConformanceSuites() []string {
+	var out []string
+	for _, p := range protocols {
+		out = append(out, p.suites...)
+	}
+	return out
+}
 
 // The kinds of a score line.
 const (
@@ -86,8 +100,9 @@ type Report struct {
 	Previous     string   `json:"previous,omitempty"`
 	CellsAdded   int      `json:"cells_added,omitempty"`
 	CellsRemoved int      `json:"cells_removed,omitempty"`
-	Gone         []string `json:"gone,omitempty"` // counted cells that disappeared
-	Lost         []string `json:"lost,omitempty"` // cells present but no longer counted
+	Added        []string `json:"added,omitempty"` // counted cells that weren't before
+	Gone         []string `json:"gone,omitempty"`  // counted cells that disappeared
+	Lost         []string `json:"lost,omitempty"`  // cells present but no longer counted
 	Lines        []Line   `json:"lines"`
 }
 
@@ -101,7 +116,8 @@ func Score(current, previous []report.Run) Report {
 // HasConformance is whether runs hold a conformance cell with a counted
 // test, so a previous run that wrote only other suites is no trend baseline.
 func HasConformance(runs []report.Run) bool {
-	_, counted, _ := buildLines(merge(runs, nil))
+	cells, _ := merge(runs, nil)
+	_, counted, _ := buildLines(cells)
 	return len(counted) > 0
 }
 
@@ -109,7 +125,7 @@ func HasConformance(runs []report.Run) bool {
 // none of current's runs wrote is listed as not run, so a job that died before
 // uploading doesn't shrink the denominator silently.
 func ScorePlanned(current, previous []report.Run, planned []string) Report {
-	cells := merge(current, planned)
+	cells, synthetic := merge(current, planned)
 	lines, counted, all := buildLines(cells)
 	r := Report{Compared: previous != nil, Lines: lines}
 	if previous == nil {
@@ -118,7 +134,7 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 	if len(previous) > 0 {
 		r.Previous = previous[len(previous)-1].Name
 	}
-	prevCells := merge(previous, nil)
+	prevCells, _ := merge(previous, nil)
 	prevLines, prevCounted, _ := buildLines(prevCells)
 	prev := make(map[string]Line, len(prevLines))
 	for _, l := range prevLines {
@@ -127,7 +143,7 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 	for i, l := range r.Lines {
 		p, ok := prev[l.Name]
 		switch {
-		case ok && p.Tests.Total() > 0:
+		case ok && p.Tests.Total() > 0 && l.Tests.Total() > 0:
 			t := p.Tests
 			r.Lines[i].Previous = &t
 		case l.Kind == CellLine && l.Tests.Total() > 0 && !prevCounted[l.Name]:
@@ -139,19 +155,21 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 	for name := range counted {
 		if !prevCounted[name] {
 			r.CellsAdded++
+			r.Added = append(r.Added, name)
 		}
 	}
 	for name := range prevCounted {
 		if counted[name] {
 			continue
 		}
-		if all[name] {
+		if all[name] && !synthetic[name] {
 			r.Lost = append(r.Lost, name)
 		} else {
 			r.Gone = append(r.Gone, name)
 		}
 	}
 	r.CellsRemoved = len(r.Gone) + len(r.Lost)
+	slices.Sort(r.Added)
 	slices.Sort(r.Gone)
 	slices.Sort(r.Lost)
 	return r
@@ -159,8 +177,9 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 
 // merge is the cells of runs, a later run's cell replacing an earlier one of
 // the same name, then any planned cell no run wrote as not run.
-func merge(runs []report.Run, planned []string) []report.Cell {
+func merge(runs []report.Run, planned []string) ([]report.Cell, map[string]bool) {
 	at := map[string]int{}
+	synthetic := map[string]bool{}
 	var cells []report.Cell
 	for _, r := range runs {
 		for _, c := range r.Cells {
@@ -175,11 +194,12 @@ func merge(runs []report.Run, planned []string) []report.Cell {
 	for _, name := range planned {
 		if _, ok := at[name]; !ok {
 			at[name] = len(cells)
+			synthetic[name] = true
 			cells = append(cells, report.Cell{Name: name, Result: report.NotRun, Note: "no run"})
 		}
 	}
 	slices.SortFunc(cells, func(a, b report.Cell) int { return strings.Compare(a.Name, b.Name) })
-	return cells
+	return cells, synthetic
 }
 
 // buildLines is the aggregate lines over the counted cells then a line for
@@ -201,7 +221,21 @@ func buildLines(cells []report.Cell) ([]Line, map[string]bool, map[string]bool) 
 		l := Line{Name: c.Name, Kind: CellLine, Protocol: protocolOf(suite), Result: c.Result}
 		if len(c.Tests) > 0 {
 			l.Tests = tally(c)
+			group := suite
+			if version != "" {
+				group += "/" + version
+			}
 			if l.Tests.Total() == 0 {
+				// A cell of only expected skips contributes its skip count,
+				// but no denominator.
+				overall.Skipped += l.Tests.Skipped
+				p := byProtocol[l.Protocol]
+				p.Skipped += l.Tests.Skipped
+				byProtocol[l.Protocol] = p
+				g := byGroup[group]
+				g.Skipped += l.Tests.Skipped
+				byGroup[group] = g
+				groupProtocol[group] = l.Protocol
 				cellLines = append(cellLines, l)
 				continue
 			}
@@ -210,10 +244,6 @@ func buildLines(cells []report.Cell) ([]Line, map[string]bool, map[string]bool) 
 			p := byProtocol[l.Protocol]
 			add(&p, l.Tests)
 			byProtocol[l.Protocol] = p
-			group := suite
-			if version != "" {
-				group += "/" + version
-			}
 			g := byGroup[group]
 			add(&g, l.Tests)
 			byGroup[group] = g
@@ -222,7 +252,7 @@ func buildLines(cells []report.Cell) ([]Line, map[string]bool, map[string]bool) 
 		cellLines = append(cellLines, l)
 	}
 	var lines []Line
-	if overall.Total() > 0 {
+	if overall.Total() > 0 || overall.Skipped > 0 {
 		lines = append(lines, Line{Name: "Conformance", Kind: ConformanceLine, Tests: overall})
 	}
 	for _, p := range protocols {
@@ -305,12 +335,42 @@ func tally(c report.Cell) Tally {
 
 func scoreOutcome(t report.Test) string {
 	switch t.Grade {
-	case report.ExpectedSkip:
+	case report.ExpectedSkip, report.Ungraded:
 		return report.Skipped
 	case report.UnexpectedSkip, report.Incomplete:
 		return report.Other
 	}
-	return Outcome(t)
+	if t.Status == report.Skipped && t.Grade == "" {
+		return report.Skipped
+	}
+	raw := t.RawStatus
+	if raw == "" {
+		raw = t.Status
+	}
+	switch raw {
+	case report.Passed, report.Failed, report.Other, report.Skipped:
+		return Outcome(t)
+	}
+	return report.Other
+}
+
+// percentText prints the share, never rounding a shortfall up to 100%.
+func percentText(t Tally) string {
+	if t.Total() > 0 && t.Passed == t.Total() {
+		return "100%"
+	}
+	if t.Total() > 0 && t.Percent() >= 99.95 {
+		return "99.9%"
+	}
+	return fmt.Sprintf("%.1f%%", t.Percent())
+}
+
+// pp prints a percentage-point change, never as -0.0.
+func pp(d float64) string {
+	if d > -0.05 && d < 0.05 {
+		return "0.0 pp"
+	}
+	return fmt.Sprintf("%+.1f pp", d)
 }
 
 // profiles returns the distinct profiles of the counted cells under a line,
@@ -339,7 +399,18 @@ func (r Report) Write(w io.Writer, format string) error {
 		_, err := io.WriteString(w, r.text(false))
 		return err
 	case "slack":
-		_, err := io.WriteString(w, escapeSlack(r.text(true)))
+		text := escapeSlack(r.text(true))
+		if len(text) > slackLimit {
+			cut := strings.LastIndexByte(text[:slackLimit], '\n')
+			if cut < 0 {
+				cut = slackLimit
+				for cut > 0 && !utf8.RuneStart(text[cut]) {
+					cut--
+				}
+			}
+			text = text[:cut] + "\n(truncated)"
+		}
+		_, err := io.WriteString(w, text)
 		return err
 	case "md":
 		_, err := io.WriteString(w, r.markdown())
@@ -361,15 +432,20 @@ func (r Report) text(slack bool) string {
 		return "no conformance cell ran\n"
 	}
 	var b strings.Builder
+	headline := false
 	for _, l := range r.Lines {
 		if l.Kind != ConformanceLine && l.Kind != ProtocolLine {
 			continue
 		}
-		if slack && !changed && l.Previous != nil && l.Tests.Percent() < l.Previous.Percent() {
+		headline = true
+		if slack && !r.changedFor(l.Protocol) && l.Previous != nil && l.Tests.Percent() < l.Previous.Percent() {
 			b.WriteString(":x: ")
 		}
 		b.WriteString(r.line(l))
 		b.WriteByte('\n')
+	}
+	if !headline {
+		b.WriteString("no conformance test counted\n")
 	}
 	if r.Compared && r.Previous != "" {
 		b.WriteString("compared with " + r.Previous + "\n")
@@ -406,13 +482,19 @@ func (r Report) text(slack bool) string {
 }
 
 func (r Report) line(l Line) string {
-	if l.Kind == CellLine && l.Result != "" && l.Tests.Total() == 0 {
-		if l.Tests.Skipped > 0 {
-			return fmt.Sprintf("%s: %s (%d skipped)", l.Name, l.Result, l.Tests.Skipped)
+	if l.Tests.Total() == 0 {
+		if l.Kind == CellLine && l.Result != "" {
+			if l.Tests.Skipped > 0 {
+				return fmt.Sprintf("%s: %s (%d skipped)", l.Name, l.Result, l.Tests.Skipped)
+			}
+			return fmt.Sprintf("%s: %s", l.Name, l.Result)
 		}
-		return fmt.Sprintf("%s: %s", l.Name, l.Result)
+		if l.Tests.Skipped > 0 {
+			return fmt.Sprintf("%s: — (%d skipped)", l.Name, l.Tests.Skipped)
+		}
+		return l.Name + ": —"
 	}
-	s := fmt.Sprintf("%s: %.1f%% (%s / %s; %s skipped)", l.Name, l.Tests.Percent(),
+	s := fmt.Sprintf("%s: %s (%s / %s; %s skipped)", l.Name, percentText(l.Tests),
 		comma(l.Tests.Passed), comma(l.Tests.Total()), comma(l.Tests.Skipped))
 	if l.Kind == ConformanceLine || l.Kind == ProtocolLine {
 		if p := r.profiles(l.Protocol); len(p) > 0 {
@@ -430,7 +512,7 @@ func (r Report) line(l Line) string {
 		if dt == 0 && dp == 0 {
 			s += " (no change)"
 		} else {
-			s += fmt.Sprintf(" (%+.1f pp, %+d passed, %+d total)", l.Tests.Percent()-l.Previous.Percent(), dp, dt)
+			s += fmt.Sprintf(" (%s, %+d passed, %+d total)", pp(l.Tests.Percent()-l.Previous.Percent()), dp, dt)
 		}
 	}
 	return s
@@ -443,8 +525,16 @@ func (r Report) markdown() string {
 	var b strings.Builder
 	b.WriteString("| Line | Kind | Score | Passed | Total | Skipped | Trend |\n|---|---|---|---|---|---|---|\n")
 	for _, l := range r.Lines {
-		if l.Kind == CellLine && l.Result != "" && l.Tests.Total() == 0 {
-			_, _ = fmt.Fprintf(&b, "| %s | %s | %s | — | — | — | — |\n", l.Name, l.Kind, l.Result)
+		if l.Tests.Total() == 0 {
+			skipped := "—"
+			if l.Tests.Skipped > 0 {
+				skipped = fmt.Sprint(l.Tests.Skipped)
+			}
+			score := "—"
+			if l.Kind == CellLine && l.Result != "" {
+				score = l.Result
+			}
+			_, _ = fmt.Fprintf(&b, "| %s | %s | %s | — | — | %s | — |\n", mdCell(l.Name), l.Kind, score, skipped)
 			continue
 		}
 		trend := "—"
@@ -455,7 +545,7 @@ func (r Report) markdown() string {
 			if l.Tests.Total()-l.Previous.Total() == 0 && l.Tests.Passed-l.Previous.Passed == 0 {
 				trend = "no change"
 			} else {
-				trend = fmt.Sprintf("%+.1f pp (%+d passed, %+d total)", l.Tests.Percent()-l.Previous.Percent(),
+				trend = fmt.Sprintf("%s (%+d passed, %+d total)", pp(l.Tests.Percent()-l.Previous.Percent()),
 					l.Tests.Passed-l.Previous.Passed, l.Tests.Total()-l.Previous.Total())
 			}
 		}
@@ -468,7 +558,7 @@ func (r Report) markdown() string {
 		if l.Kind == CellLine && l.Result != "" && l.Result != report.Passed && l.Result != report.Failed {
 			name += " (" + l.Result + ")"
 		}
-		_, _ = fmt.Fprintf(&b, "| %s | %s | %.1f%% | %d | %d | %d | %s |\n", name, l.Kind, l.Tests.Percent(), l.Tests.Passed, l.Tests.Total(), l.Tests.Skipped, trend)
+		_, _ = fmt.Fprintf(&b, "| %s | %s | %s | %d | %d | %d | %s |\n", mdCell(name), l.Kind, percentText(l.Tests), l.Tests.Passed, l.Tests.Total(), l.Tests.Skipped, trend)
 	}
 	if r.Compared && (r.CellsAdded > 0 || len(r.Gone) > 0 || len(r.Lost) > 0) {
 		_, _ = fmt.Fprintf(&b, "\nCells changed: +%d -%d.\n", r.CellsAdded, r.CellsRemoved)
@@ -487,6 +577,36 @@ func (r Report) markdown() string {
 	}
 	return b.String()
 }
+
+// changedFor is whether a headline's own cell set changed: a cell appeared,
+// disappeared, or stopped counting. A report-wide change in another protocol
+// does not hide its regression marker.
+func (r Report) changedFor(protocol string) bool {
+	for _, name := range r.Added {
+		if protocol == "" || protocolOfCell(name) == protocol {
+			return true
+		}
+	}
+	for _, name := range append(slices.Clone(r.Gone), r.Lost...) {
+		if protocol == "" || protocolOfCell(name) == protocol {
+			return true
+		}
+	}
+	return false
+}
+
+func protocolOfCell(name string) string {
+	suite, _, _, _ := cellParts(name)
+	return protocolOf(suite)
+}
+
+// mdCell is a string in a Markdown table's cell: one line, and a | can't end
+// it.
+func mdCell(s string) string {
+	return strings.ReplaceAll(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s), "|", `\|`)
+}
+
+const slackLimit = 39000
 
 // escapeSlack escapes what Slack markup reads.
 func escapeSlack(s string) string {

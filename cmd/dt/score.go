@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -13,7 +15,7 @@ import (
 )
 
 func newScore() *cobra.Command {
-	var format, results string
+	var format, results, mdFile string
 	var ci bool
 	var previous, planned []string
 	cmd := &cobra.Command{
@@ -45,14 +47,14 @@ func newScore() *cobra.Command {
 				}
 				args = []string{run}
 			}
-			current, err := readRuns(dir, args)
+			current, err := readRuns(dir, args, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
 			var prev []report.Run
 			switch {
 			case len(previous) > 0:
-				prev, err = readRuns(dir, previous)
+				prev, err = readRuns(dir, previous, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -61,10 +63,7 @@ func newScore() *cobra.Command {
 					prev = nil
 				}
 			case ci:
-				prev, err = history.CIEvent(cmd.Context(), "", 5, "develop", "schedule", cmd.ErrOrStderr())
-				if err == nil {
-					prev = newestConformance(prev)
-				}
+				prev, err = history.NewestConformance(cmd.Context(), scoreBaselineRuns, "develop", "schedule", cmd.ErrOrStderr())
 				if err == nil && prev == nil {
 					err = errors.New("no completed scheduled run of tests.yml on develop has a readable conformance result")
 				}
@@ -73,12 +72,27 @@ func newScore() *cobra.Command {
 					prev = nil
 				}
 			}
-			return history.ScorePlanned(current, prev, planned).Write(cmd.OutOrStdout(), format)
+			rep := history.ScorePlanned(current, prev, planned)
+			if mdFile != "" {
+				f, err := os.Create(mdFile)
+				if err != nil {
+					return err
+				}
+				err = rep.Write(f, "md")
+				if cerr := f.Close(); err == nil {
+					err = cerr
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return rep.Write(cmd.OutOrStdout(), format)
 		},
 	}
 	cmd.Flags().StringVar(&format, "format", "text", "text, md, slack or json")
 	cmd.Flags().StringVar(&results, "results", "", "where the runs are, relative to the checkout's root (default test/harness/results)")
-	cmd.Flags().BoolVar(&ci, "ci", false, "compare with the last completed scheduled run of tests.yml on develop, through the GitHub API with the token in GITHUB_TOKEN")
+	cmd.Flags().StringVar(&mdFile, "md", "", "also write the report as Markdown to this file, as the job summary needs it")
+	cmd.Flags().BoolVar(&ci, "ci", false, "compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN")
 	cmd.Flags().StringSliceVar(&previous, "previous", nil, "compare with these runs, as RUN names or paths")
 	cmd.Flags().StringSliceVar(&planned, "planned", nil, "the conformance cells the run planned; one no run wrote is listed as not run")
 	cmd.ValidArgsFunction = completeRuns
@@ -86,41 +100,32 @@ func newScore() *cobra.Command {
 	return cmd
 }
 
-// newestConformance is the newest workflow run in runs, oldest first, that
-// holds a counted conformance cell: a recent nightly that wrote no result is
-// no baseline, and the night before it still is.
-func newestConformance(runs []report.Run) []report.Run {
-	var groups [][]report.Run
-	for _, r := range runs {
-		if len(groups) == 0 || groups[len(groups)-1][0].Name != r.Name {
-			groups = append(groups, nil)
-		}
-		groups[len(groups)-1] = append(groups[len(groups)-1], r)
-	}
-	for i := len(groups) - 1; i >= 0; i-- {
-		if history.HasConformance(groups[i]) {
-			return groups[i]
-		}
-	}
-	return nil
-}
+// scoreBaselineRuns is how many scheduled runs --ci looks back through for
+// the newest one with a readable conformance result.
+const scoreBaselineRuns = 5
 
 // readRuns reads each run named, by its directory name in results or its path.
-func readRuns(results string, names []string) ([]report.Run, error) {
+// A run that can't be read is skipped with a warning, as the baseline is: one
+// lost artifact must not stop the score.
+func readRuns(results string, names []string, warn io.Writer) ([]report.Run, error) {
 	runs := make([]report.Run, 0, len(names))
 	for _, name := range names {
 		dir, err := runDir(results, name)
-		if err != nil {
-			return nil, err
+		if err == nil {
+			var r report.Run
+			r, err = report.Read(dir)
+			if err == nil {
+				runs = append(runs, r)
+				continue
+			}
 		}
-		r, err := report.Read(dir)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(runs, r)
+		_, _ = fmt.Fprintf(warn, "skipped the run %s: %v\n", name, err)
 	}
 	// A run's name begins with the time it started, so this is oldest first;
 	// Score merges a cell from the last run that has it.
+	if len(runs) == 0 && len(names) > 0 {
+		return nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
+	}
 	slices.SortFunc(runs, func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
 	return runs, nil
 }

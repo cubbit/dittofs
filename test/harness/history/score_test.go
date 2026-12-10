@@ -374,3 +374,95 @@ func TestScoreNotRunWithTests(t *testing.T) {
 		t.Errorf("not-run result not shown:\n%s", b.String())
 	}
 }
+
+// A cell of only expected skips contributes its skip count but no percentage
+// or trend; its headline says so instead of 0.0%.
+func TestScoreZeroTotal(t *testing.T) {
+	skip := report.Cell{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
+		testResult("a", report.Skipped, report.Skipped, report.ExpectedSkip),
+		testResult("b", report.Skipped, report.Skipped, report.ExpectedSkip),
+	}}
+	prev := report.Run{Name: "old", Cells: []report.Cell{{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
+		testResult("p", report.Passed, "", ""),
+	}}}}
+	got := Score([]report.Run{{Name: "new", Cells: []report.Cell{skip}}}, []report.Run{prev})
+	var line Line
+	for _, l := range got.Lines {
+		if l.Name == "Conformance" {
+			line = l
+		}
+	}
+	if line.Tests.Total() != 0 || line.Tests.Skipped != 2 || line.Previous != nil {
+		t.Errorf("zero-total headline: %+v", line)
+	}
+	var b bytes.Buffer
+	if err := got.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "Conformance: — (2 skipped)") || strings.Contains(b.String(), "0.0%") {
+		t.Errorf("zero-total text:\n%s", b.String())
+	}
+}
+
+// A cell change in one protocol does not hide another protocol's drop marker.
+func TestScoreChangedPerProtocol(t *testing.T) {
+	cell := func(name string, passed, failed int) report.Cell {
+		c := report.Cell{Name: name, Result: report.Passed}
+		for i := 0; i < passed; i++ {
+			c.Tests = append(c.Tests, testResult("p", report.Passed, "", ""))
+		}
+		for i := 0; i < failed; i++ {
+			c.Tests = append(c.Tests, testResult("f", report.Failed, "", ""))
+		}
+		return c
+	}
+	got := Score([]report.Run{{Name: "new", Cells: []report.Cell{
+		cell("smbtorture/badger-s3/shard-1", 8, 2),
+		cell("pynfs/badger/0", 1, 0),
+	}}}, []report.Run{{Name: "old", Cells: []report.Cell{
+		cell("smbtorture/badger-s3/shard-1", 10, 0),
+	}}})
+	var b bytes.Buffer
+	if err := got.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), ":x: SMB conformance") {
+		t.Errorf("SMB drop hidden by an NFS cell:\n%s", b.String())
+	}
+}
+
+// A planned cell with no run is gone, not merely no longer counted.
+func TestScorePlannedDead(t *testing.T) {
+	prev := report.Run{Name: "old", Cells: []report.Cell{{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
+		testResult("p", report.Passed, "", ""),
+	}}}}
+	got := ScorePlanned(nil, []report.Run{prev}, []string{"pynfs/badger/0"})
+	if !slices.Contains(got.Gone, "pynfs/badger/0") || len(got.Lost) != 0 {
+		t.Errorf("gone %v, lost %v; want the planned cell gone", got.Gone, got.Lost)
+	}
+}
+
+func TestScoreFormatHelpers(t *testing.T) {
+	if percentText(Tally{Passed: 2999, Failed: 1}) != "99.9%" || percentText(Tally{Passed: 3, Failed: 0}) != "100%" || pp(-0.01) != "0.0 pp" {
+		t.Errorf("formatting: %q %q %q", percentText(Tally{Passed: 2999, Failed: 1}), percentText(Tally{Passed: 3}), pp(-0.01))
+	}
+	if mdCell("a|b\nc") != `a\|b c` {
+		t.Errorf("mdCell: %q", mdCell("a|b\nc"))
+	}
+}
+
+// An ungraded skip (a suite with no known file, e.g. TRX NotExecuted) is a
+// skip, not Other, whatever raw status its tool gave it.
+func TestScoreUngradedSkip(t *testing.T) {
+	got := Score([]report.Run{{Name: "r", Cells: []report.Cell{
+		{Name: "wpts/badger-s3", Result: report.Passed, Tests: []report.Test{
+			testResult("p", report.Passed, "", ""),
+			testResult("n", report.Skipped, "NotExecuted", report.Ungraded),
+		}},
+	}}}, nil)
+	for _, l := range got.Lines {
+		if l.Name == "Conformance" && l.Tests != (Tally{Passed: 1, Skipped: 1}) {
+			t.Errorf("ungraded skip: %+v, want 1 passed, 1 skipped", l.Tests)
+		}
+	}
+}

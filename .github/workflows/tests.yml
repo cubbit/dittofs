@@ -5,7 +5,8 @@
 # dt run CELL, on the runner the plan names: the blocking cells in run, the
 # others in non-blocking, which nothing waits for. gate waits for plan and run,
 # always runs, and is the check that decides. post, after a push to develop,
-# posts the blocking cells' failures to the develop-status issue.
+# posts the blocking cells' failures to the develop-status issue; score, on the
+# schedule, posts the nightly conformance score to #dittofs-ci.
 #
 # The suites move in from their own workflows one at a time. A conformance
 # suite runs here beside its old job until their results match on 5
@@ -975,7 +976,7 @@ jobs:
 
   # On the schedule only, after gate, one conformance score for the whole run:
   # the share of conformance tests that passed, by protocol and cell, and the
-  # change since the last scheduled run. It reads the runs every job gate waits
+  # change since a recent scheduled run. It reads the runs every job gate waits
   # for uploaded, and posts to #dittofs-ci through the incoming webhook the P0
   # alerts already use. A missing webhook or no run posts nothing; the job is
   # continue-on-error, so the score never turns the run red.
@@ -1008,10 +1009,9 @@ jobs:
           pattern: dt-run-*
           path: ${{ runner.temp }}/results
 
-      - name: Post the conformance score
+      - name: Compute the conformance score
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_P0_WEBHOOK }}
           BLOCKING: ${{ needs.plan.outputs.blocking }}
           FIXED: ${{ needs.plan.outputs.fixed }}
         run: |
@@ -1025,9 +1025,19 @@ jobs:
           cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
           planned=()
           [ -z "$cells" ] || planned=(--planned "$cells")
-          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.txt"
-          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format md "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.md"
+          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack --md "$RUNNER_TEMP/score.md" \
+            "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.txt"
           cat "$RUNNER_TEMP/score.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # The webhook is only in this step, so a compute failure never has it.
+      - name: Post the conformance score
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_P0_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/score.txt" ]; then
+            exit 0
+          fi
           if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
             echo "SLACK_P0_WEBHOOK is not set; not posting the conformance score"
             exit 0

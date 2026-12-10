@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,59 @@ func CIEvent(ctx context.Context, suite string, n int, branch, event string, war
 	if err != nil {
 		return nil, err
 	}
+	found, err := c.listRuns(n, branch, event)
+	if err != nil {
+		return nil, err
+	}
+	var runs []report.Run
+	for _, w := range slices.Backward(found) {
+		got, err := c.readRun(w, suite, warn)
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, got...)
+	}
+	return runs, nil
+}
+
+// NewestConformance reads the newest of the last n completed scheduled runs
+// that wrote a counted conformance cell, from the blocking dt-run artifacts of
+// the conformance suites only. It stops there, so older nights' artifacts are
+// never downloaded.
+func NewestConformance(ctx context.Context, n int, branch, event string, warn io.Writer) ([]report.Run, error) {
+	c, err := newClient(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found, err := c.listRuns(n, branch, event)
+	if err != nil {
+		return nil, err
+	}
+	suites := ConformanceSuites()
+	match := func(name string) bool {
+		for _, s := range suites {
+			if strings.HasPrefix(name, "dt-run-"+s+"-") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range found {
+		runs, err := c.readRunFiltered(w, match, true, warn)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortFunc(runs, func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
+		if HasConformance(runs) {
+			return runs, nil
+		}
+	}
+	return nil, nil
+}
+
+// listRuns lists the last n completed runs of tests.yml on branch, newest
+// first, skipping pull requests unless event names one and cancelled runs.
+func (c *client) listRuns(n int, branch, event string) ([]workflowRun, error) {
 	branch = url.QueryEscape(cmp.Or(branch, "develop"))
 	query := fmt.Sprintf("%s/actions/workflows/tests.yml/runs?branch=%s&status=completed&per_page=100", c.base, branch)
 	if event != "" {
@@ -102,16 +156,7 @@ func CIEvent(ctx context.Context, suite string, n int, branch, event string, war
 			}
 		}
 	}
-
-	var runs []report.Run
-	for _, w := range slices.Backward(found) {
-		got, err := c.readRun(w, suite, warn)
-		if err != nil {
-			return nil, err
-		}
-		runs = append(runs, got...)
-	}
-	return runs, nil
+	return found, nil
 }
 
 // Workflow returns the runs of one run of the tests workflow, by its ID, as
@@ -137,6 +182,7 @@ func Workflow(ctx context.Context, suite string, id int64, warn io.Writer) ([]re
 type client struct {
 	ctx         context.Context
 	base, token string
+	http        *http.Client
 }
 
 func newClient(ctx context.Context) (*client, error) {
@@ -144,7 +190,7 @@ func newClient(ctx context.Context) (*client, error) {
 	if token == "" {
 		return nil, errors.New("reading the runs' artifacts needs a token in GITHUB_TOKEN, as GITHUB_TOKEN=$(gh auth token)")
 	}
-	return &client{ctx, cmp.Or(os.Getenv("GITHUB_API_URL"), "https://api.github.com") + "/repos/" + cmp.Or(os.Getenv("GITHUB_REPOSITORY"), "cubbit/dittofs"), token}, nil
+	return &client{ctx, cmp.Or(os.Getenv("GITHUB_API_URL"), "https://api.github.com") + "/repos/" + cmp.Or(os.Getenv("GITHUB_REPOSITORY"), "cubbit/dittofs"), token, &http.Client{Timeout: 2 * time.Minute}}, nil
 }
 
 func (c *client) get(url string) ([]byte, error) {
@@ -154,7 +200,7 @@ func (c *client) get(url string) ([]byte, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +236,12 @@ func (c *client) readRun(w workflowRun, suite string, warn io.Writer) ([]report.
 	if suite != "" {
 		prefix = suite + "-"
 	}
+	return c.readRunFiltered(w, func(name string) bool {
+		return strings.HasPrefix(name, "dt-run-"+prefix) || strings.HasPrefix(name, "dt-non-blocking-"+prefix)
+	}, false, warn)
+}
+
+func (c *client) readRunFiltered(w workflowRun, match func(string) bool, latest bool, warn io.Writer) ([]report.Run, error) {
 	type artifact struct {
 		Name    string `json:"name"`
 		Expired bool   `json:"expired"`
@@ -210,9 +262,10 @@ func (c *client) readRun(w workflowRun, suite string, warn io.Writer) ([]report.
 		}
 		artifacts, total = append(artifacts, got.Artifacts...), got.Total
 	}
+	slices.SortStableFunc(artifacts, func(a, b artifact) int { return attemptOf(a.Name) - attemptOf(b.Name) })
 	var runs []report.Run
 	for _, a := range artifacts {
-		if !strings.HasPrefix(a.Name, "dt-run-"+prefix) && !strings.HasPrefix(a.Name, "dt-non-blocking-"+prefix) {
+		if !match(a.Name) || !latest && attemptOf(a.Name) > 1 {
 			continue
 		}
 		if a.Expired {
@@ -222,7 +275,7 @@ func (c *client) readRun(w workflowRun, suite string, warn io.Writer) ([]report.
 		data, err := c.get(a.URL)
 		var jobs []report.Run
 		if err == nil {
-			jobs, err = jobRuns(a.Name, data)
+			jobs, err = jobRuns(a.Name, data, latest)
 		}
 		if err != nil {
 			_, _ = fmt.Fprintf(warn, "skipped the artifact %s of run %s: %v\n", a.Name, name, err)
@@ -236,9 +289,23 @@ func (c *client) readRun(w workflowRun, suite string, warn io.Writer) ([]report.
 	return runs, nil
 }
 
+// attemptOf is the run attempt an artifact's name ends with, 1 when it
+// doesn't say.
+func attemptOf(name string) int {
+	i := strings.LastIndexByte(name, '-')
+	if i < 0 {
+		return 1
+	}
+	n, err := strconv.Atoi(name[i+1:])
+	if err != nil || n < 1 {
+		return 1
+	}
+	return n
+}
+
 // jobRuns are the runs an artifact holds: a job's results directory, with
-// the one run it made, unless it's a re-run's.
-func jobRuns(name string, data []byte) ([]report.Run, error) {
+// the one run it made, unless it's a re-run's and latest is false.
+func jobRuns(name string, data []byte, latest bool) ([]report.Run, error) {
 	z, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -246,7 +313,7 @@ func jobRuns(name string, data []byte) ([]report.Run, error) {
 	var runs []report.Run
 	for _, f := range z.File {
 		dir, file := path.Split(f.Name)
-		if file != "summary.json" || strings.Count(dir, "/") != 1 || reRun.MatchString(strings.TrimSuffix(dir, "/")) {
+		if file != "summary.json" || strings.Count(dir, "/") != 1 || !latest && reRun.MatchString(strings.TrimSuffix(dir, "/")) {
 			continue
 		}
 		rc, err := f.Open()
