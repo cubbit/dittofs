@@ -33,4 +33,7 @@ regexes = [
   # internal/node/api's testCredential: base64 of a fake access key
   # ("AKIDFAKE", "s3-secret"), a fixture the credential check accepts.
   '''eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9''',
+  # internal/node/api's verify-escrow answer: the field naming which key a
+  # pass is of, set to one of apiv1's EscrowKey constants, not a credential.
+  '''^apiv1\.EscrowKey(Current|Retired|NotHeld)$''',
 ]
