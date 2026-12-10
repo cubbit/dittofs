@@ -167,7 +167,7 @@ func openFailed(path string, err error) error {
 	switch {
 	case errors.As(err, &pe), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("content: key file %s cannot be read now: %w", path, keys.ErrMaterialUnavailable)
-	case errors.Is(err, keyfile.ErrCorrupt), errors.Is(err, keyfile.ErrUnwrap), errors.Is(err, keyfile.ErrPassphrase):
+	case errors.Is(err, keyfile.ErrCorrupt), errors.Is(err, keyfile.ErrUnwrap):
 		return fmt.Errorf("%w: key file %s is corrupt or does not open under the node's passphrase", settings.ErrInvalid, path)
 	}
 	// The rest is the records' walk, or a provider refusal no read
