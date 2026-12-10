@@ -1665,7 +1665,7 @@ key for the file's path, is one row of `pkg/bootstrap`, which this epic adds.
 **Done when:** RFC 13 §9's rows "§2.4 provisioning", "§2.4 all or nothing", "§2.4 secrets", "§2.4
 source, not hash" and "§2.4 system fields" pass through the API in `unit`, in their single-node
 parts: the moved namespace, the re-home and the backup location wait for RFC 27's and RFC 26's
-plans, and the second node for RFC 15; "§2.4 provisioning" in the form the epic's O8 settles.
+plans, and the second node for RFC 15.
 
 **Expected content:**
 - RFC 16 §2.3's `Managed`, `ProvisionSource` and `Retired` records and `NodeStatus.Provisioned`

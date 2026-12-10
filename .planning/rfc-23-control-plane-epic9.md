@@ -24,7 +24,7 @@ for this epic in its breakdown's pull request (§9).
 **Depends on:** E2 (the records and `Write`), E3 (the start's steps, the runner, node status), E4
 (the write rows, the problem table, the resource bodies), E5 (an admin signed in), E6 (`dfsctl
 node`), E7 (the harness's rows through the API) and X3 (`settings.Table.Check` in the write path):
-every one has landed. O7, O8 and O9 (§9) wait on the user; none blocks a subtask's start.
+every one has landed.
 **Blocks:** nothing in RFC 23's plan; E7 blocks it. The ledger's audit-volume row (RFC 23 §13 item 2) names this
 epic's landing as its trigger.
 
@@ -126,7 +126,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | The file's path is a bootstrap fact, read from the host's file or the environment, and joins Appendix C's table with this, its first reader | MUST | RFC 13 §2.2, Appendix C | T9.6 |
-| R2 | The file declares records by their API names — settings at any scope, remote stores, namespaces, shares, users, groups, grants, quotas — in the same shape the management API accepts | MUST | RFC 13 §2.4 | T9.3, T9.4b |
+| R2 | The file declares records by their API names — settings at any scope, remote stores, namespaces, shares, users, groups, grants, quotas — in the same shape the management API accepts, each kind a map keyed by the record's declaring name (its own name, or for a namespace or a remote store a name the file gives it); an item refers to another only by that name, never by an ID | MUST | RFC 13 §2.4 | T9.3, T9.4b |
 | R3 | The file declares a source name, stable across edits, and a revision, a number its author raises with every edit, as its top-level `source` and `revision` keys, beside `prune` and `prune_snapshots` | MUST | RFC 13 §2.4 | T9.3 |
 | R4 | A provisioning file never holds a secret value: it names one by reference, an environment variable or a file on the host, and applying seals the value into a `Secret` record as the API would | MUST NOT | RFC 13 §2.4, §7 | T9.3, T9.4a, T9.4b |
 | R5 | A file that declares a system field is refused at validation | MUST | RFC 13 §2.4; RFC 23 §4.1 (`status`) | T9.3 |
@@ -137,10 +137,12 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R7 | At start and on every reload, the node validates the whole file with the API's validator before writing anything | MUST | RFC 13 §2.4, §6 | T9.4b |
+| R40 | The apply resolves every name to its record inside its own transaction; a name that resolves to no record the store holds or the file declares refuses the file, a directory principal not yet resolved among them | MUST | RFC 13 §2.4 | T9.4b |
 | R8 | Each declared record is written as the API would: created if absent, replaced if it differs (a record already in the store under the declaring name included, which the write then marks); records the file does not declare are left alone | MUST | RFC 13 §2.4 | T9.4b |
 | R9 | A file that fails validation, or whose change the API would refuse (a bound setting with content behind it, for one), is refused whole: at start the node refuses to start; on reload the running records stay as they were and the node reports a health condition naming the record and the reason. Nothing is half-applied | MUST | RFC 13 §2.4 | T9.4b, T9.6, T9.7 |
 | R10 | Three cases are reported and the rest applied: a refused prune, a declared record the control plane retired, and a create-only field whose value differs | MUST | RFC 13 §2.4 | T9.4b, T9.5 |
 | R11 | The file is applied at start step 4, after the records are read and before `apply` hands any component its first settings | MUST | RFC 23 §2.2 (step 4) | T9.6 |
+| R41 | At start, an item whose write needs a component not yet started refuses the whole file, and the start stops with a reason naming the item and the component it waits for | MUST | RFC 23 §2.2 (step 4) | T9.6 |
 | R12 | A reload is an explicit request through the API, a signal, or a start; the node reports the source, revision and hash it applied | MUST | RFC 13 §2.4 (table, "reload"); RFC 23 §2.4 | T9.6, T9.7 |
 | R13 | A provisioning apply writes `identity.ntlm` through the settings route's own check, as the API would | MUST | RFC 23 §4.1 | T9.4a, T9.4b |
 | R14 | Every record the apply writes commits with its audit record, in the same transaction (`WriteMeta.More`); for an apply no call started, at start or on a signal, the actor is the host and the record's request names the file's path on the host and the source's name and revision | MUST | RFC 23 §6; RFC 16 §2.3 (`AuditRecord`), §3 (`WriteMeta`) | T9.1, T9.4b, T9.6 |
@@ -189,7 +191,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R35 | "§2.4 provisioning": a start with a file declaring a namespace, a share and a setting creates all three, marked managed; the share's edit through the API refused, naming the file; a changed file reloaded applies; the share removed from the file stays, unmanaged; with `prune: true` it is deleted (O8) | test row | RFC 13 §9 | T9.8 |
+| R35 | "§2.4 provisioning": a start with a file declaring a namespace, two shares and a setting creates all four, marked managed; a share's edit through the API refused, naming the file; a changed file reloaded applies; the first share removed without `prune` stays, unmanaged; the second removed with `prune: true` set in the same edit is deleted | test row | RFC 13 §9 | T9.8 |
 | R36 | "§2.4 all or nothing": a reload of a file with one valid change and one invalid record, then of one changing a bound setting with content behind it, changes nothing, the condition names the record, and the same file at start refuses the start | test row | RFC 13 §9; its moved-namespace half RFC 27's (§1.2) | T9.8 |
 | R37 | "§2.4 secrets": a remote store whose credential is an environment variable; the file holds no value, the record references a sealed `Secret`, and no API answer or log shows the value | test row | RFC 13 §9 | T9.8 |
 | R38 | "§2.4 source, not hash": a file applied, edited with its revision raised and reloaded, applies; a restart on the earlier revision is refused as stale and no record reverts; the same revision with other content is refused | test row | RFC 13 §9; its second node the cluster row (§1.2) | T9.8 |
@@ -223,7 +225,7 @@ RFC 12 §3.2 (`shares: photos: namespace: photos`), RFC 26 §4.2 (`locations: sa
 27 §3.2 show; an item's fields the spec the kind's create or `PUT` accepts, and the settings at its
 scope nested under it. One item names another by its declaring name (a share its namespace, a
 namespace its store, a grant or a quota its principal), resolved to the ID inside the apply's
-transaction (O7). Prior art: Terraform's state carries a `lineage` and a rising `serial` and refuses
+transaction (RFC 13 §2.4, R40). Prior art: Terraform's state carries a `lineage` and a rising `serial` and refuses
 an older serial (from memory), the model for R3 and R22.
 
 **D4. The content hash is over the canonical form, not the bytes.** SHA-256 of the decoded file
@@ -247,7 +249,8 @@ the node-status record; RFC 13 §8 now carries that name.
 **D7. One condition for every report.** RFC 25 §3.9 lists one, `provisioning_refused`. A refused
 apply and each of R10's reported cases raise it, its detail naming the case, the record and the
 reason; `config_provisioning_refused_total{reason}` counts only refused applies, by a closed set:
-`invalid`, `refused`, `other_source`, `stale`, `same_revision`, `unresolved`, `too_large`. The
+`invalid`, `refused`, `other_source`, `stale`, `same_revision`, `unresolved`, `unavailable` (R41),
+`too_large`. The
 condition clears at the next apply that reports nothing.
 
 **D8. `SIGHUP` applies at once, not as an operation.** RFC 23 §4.1 makes the API's reload an
@@ -434,7 +437,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 
 - **Track:** B. **Depends on:** T9.1, T9.3, T9.4a.
 - **Covers:** R2, R4 (the seal), R6, R7, R8, R9, R10 (the create-only case), R13, R14, R15, R16,
-  R19, R21, R22, R23.
+  R19, R21, R22, R23, R40.
 - **Deliverables:** `provision_apply.go`: `(*Server).Provision(ctx, file, actor) (Report, error)`
   (D2). Inside one `Write` (D5): it reads the source record and refuses another source's record
   (R21), a lower revision (R22) and the same revision with another hash (R23), and treats the same
@@ -501,7 +504,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 
 - **Track:** B. **Depends on:** T9.4b.
 - **Covers:** R1, R9 (at start), R11, R12 (the report), R14 (the host actor), R22 (at restart),
-  R32, R33, R34.
+  R32, R33, R34, R41.
 - **Deliverables:** `provisioning.file` in `pkg/bootstrap`, a clean absolute path, unset by
   default, with its row in RFC 13 Appendix C and `docs/guide/configuration.md`'s key table;
   `internal/node/provision.go`: at the top of start step 4 (`readRecords`), before the counters, the
@@ -513,6 +516,9 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   D7's reason, and raises or clears `provisioning_refused`.
 - **Acceptance criteria:**
   - a node with a refused file does not start, and no record changed;
+  - a file declaring a user whose Kerberos name the directory must confirm refuses the start with
+    `unavailable`, naming the user and the directory; the same item declared by a reload once the
+    node serves is applied;
   - a node with a valid file starts with every component holding the file's settings from its first
     `Apply`;
   - `GET /nodes/{id}` shows the applied source, revision and hash, and the last applied one after a
@@ -559,7 +565,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   `docs/guide/configuration.md`, with an example file declaring a remote store, a namespace, a
   share, a grant and a setting, and how to reload it.
 - **Acceptance criteria:**
-  - the five rows pass in `unit`, in their single-node parts (§1.2), R35 in the form O8 settles;
+  - the five rows pass in `unit`, in their single-node parts (§1.2);
   - the guide's example file is decoded by a test, so the guide cannot drift from the shape.
 - **Tests:** the rows themselves; "§2.4 source, not hash" fails a design owning records by hash,
   and "§2.4 system fields"' `:quiesce` step fails one refusing every write to a managed record,
@@ -620,24 +626,15 @@ PRs 1 and 2 can be open together. A suggestion only: one pull request per subtas
   list has it (D10).
 - **O6. The file's key names — decided:** `source` and `revision`, named in RFC 13 §2.4 beside
   `prune` and `prune_snapshots` (D3).
-- **O7. How one item names another — to confirm.** A namespace and a remote store have no name in
-  the API, and a share, a grant and a quota name their namespace or principal by ID, which a file
-  cannot know ahead. D3 takes the answer RFC 12 §3.2, RFC 26 §4.2 and RFC 27 §3.2 already show:
-  records keyed by a declaring name, and a reference by that name, resolved inside the apply. RFC
-  13 §2.4 does not say it in words; the proposal is a sentence there saying so, and that a principal
-  a grant or a quota names must be one the store holds (a directory principal not yet resolved is
-  `unresolved`, since `resolve-principal` is an operation that cannot run inside the apply).
-- **O8. RFC 13 §9's "§2.4 provisioning" row cannot pass as written — to answer.** It removes the
-  share from the file, asserts it stays unmanaged, and then adds `prune: true` and expects it
-  deleted; but once unmanaged, nothing marks it as the source's, so a prune finds nothing to
-  delete. The proposal: the row removes the share and sets `prune: true` in one edit, and a
-  separate edit without `prune` shows "stays, unmanaged"; an RFC 13 §9 amendment. T9.8 runs that
-  form until answered.
-- **O9. What a start cannot apply yet — to answer.** At step 4 no component has started: a user
-  whose Kerberos name needs the directory answers `ErrUnavailable` (RFC 23 §3.5), and a new
-  namespace's first claim is an operation (RFC 23 §4.6). The proposal: an item whose write the API
-  would refuse for a component not yet running refuses the start, as any refused change does, and
-  the operator applies it by a reload once the node serves; RFC 27's claim is not built (the
-  ledger's row), so a namespace serves held.
+- **O7. How one item names another — decided (the user, 2026-12-10).** By declaring name: RFC 13
+  §2.4 now says each kind is keyed by name, items refer to each other by name, the apply resolves
+  the names inside its transaction, and an unresolved name, a directory principal not yet resolved
+  among them, refuses the file (R2, R40, D3).
+- **O8. RFC 13 §9's "§2.4 provisioning" row — decided.** The row now removes one share without
+  `prune`, which stays unmanaged, and another with `prune: true` set in the same edit, which is
+  deleted (R35).
+- **O9. What a start cannot apply yet — decided.** RFC 23 §2.2 step 4 now says such an item refuses
+  the whole file and the start stops naming the item and the component it waits for (R41, D7's
+  `unavailable`).
 - **The figure least certain** is T9.4a's, since how much of each kind's handler splits cleanly
   from its `request` is not known until it is tried.
