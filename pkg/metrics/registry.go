@@ -33,6 +33,10 @@ var buckets = [...][]float64{
 	Request: {100e-6, 250e-6, 500e-6, 1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3, 1, 2.5, 5, 10, 30, 60},
 }
 
+// Bounds is b's upper bounds in seconds, for a component that registers its
+// histogram on a prometheus.Registerer rather than on Metrics.
+func (b Buckets) Bounds() []float64 { return slices.Clone(buckets[b]) }
+
 // Counter registers s as a counter vector, or returns the one registered
 // under it already.
 func (m *Metrics) Counter(s Spec) *prometheus.CounterVec {

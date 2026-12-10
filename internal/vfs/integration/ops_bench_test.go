@@ -146,7 +146,7 @@ func composeOps(b *testing.B) *opsFixture {
 	}
 	nc := composeNode(b, base, p)
 	ctx := b.Context()
-	f := &opsFixture{nc: nc, svc: nc.fs, call: nc.clients[0], files: map[string]opsFile{}, spares: p.journal.SpareTarget}
+	f := &opsFixture{nc: nc, svc: nc.fs.Timed(), call: nc.clients[0], files: map[string]opsFile{}, spares: p.journal.SpareTarget}
 
 	root, _, err := f.svc.Root(ctx, f.call, vfs.ShareRef{Path: nc.store.Share.Path})
 	if err != nil {
