@@ -1668,8 +1668,8 @@ parts: the moved namespace, the re-home and the backup location wait for RFC 27'
 plans, and the second node for RFC 15.
 
 **Expected content:**
-- The managed mark, the source record and the retired marker in the store, once RFC 16 says where
-  they live (the epic's O1).
+- RFC 16 §2.3's `Managed`, `ProvisionSource` and `Retired` records and `NodeStatus.Provisioned`
+  in the store, amended in the epic's breakdown.
 - The API's `409` `managed`, naming the source, and `managed` on every resource body.
 - The file's decoder, its canonical form and hash, fuzzed.
 - The apply: one plan judged by the API's write rows and `Check`, committed in one `Write` with its
