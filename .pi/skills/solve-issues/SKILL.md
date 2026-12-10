@@ -144,7 +144,8 @@ What the queue does not do is your part:
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
   removed from it. Hand it back to that issue's agent through the supervisor
   channel — it has the context you do not — and once fixed, re-queue it with
-  `gh pr merge <PR> --auto`.
+  `gh pr merge <PR> --auto` when the fixed head is approved with no open thread
+  (`pr-opening`).
 
 Once everything is landed, in the MAIN checkout on merged code:
 

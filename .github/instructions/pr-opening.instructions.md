@@ -133,16 +133,15 @@ A stacked PR targets the branch below it (`--base <branch-below>`) and says
 
 Prefer adding it to a GitHub stack on the PR below: when that one merges, GitHub retargets
 the upper PR onto the integration branch and rebases it, but auto-merge does not carry over,
-so enable it again then. A plain branch-on-branch PR gets no auto-merge until it targets the
-integration branch, since nothing gates a merge into the branch below, and its retarget is
-manual:
+so arm it again then, under the rule below. A plain branch-on-branch PR gets no auto-merge until
+it targets the integration branch, since nothing gates a merge into the branch below, and its
+retarget is manual:
 
 ```bash
 git fetch origin
 git rebase -S --onto origin/<target> origin/<branch-below>
 git push --force-with-lease
 gh pr edit <PR> --base <target>
-gh pr merge <PR> --auto
 ```
 
 ## Commands
@@ -151,11 +150,29 @@ gh pr merge <PR> --auto
 git fetch origin && git rebase -S origin/<target>
 git push -u origin <branch>
 gh pr create --base <target> --assignee @me --title "..." --body-file <file>
-gh pr merge <PR> --auto
 ```
 
-Always assign the PR to yourself, and always enable auto-merge. Before a push that changes an
-approved PR's own commits, disarm it (`gh pr merge <PR> --disable-auto`), and arm it again after the
-delta round ([`REVIEW.md`](../../REVIEW.md) §3). Both integration branches
-have a squash merge queue that also requires an approving review, green checks and signed
-commits, so `--auto` queues the PR once those are in place; it does not skip the review.
+Always assign the PR to yourself. Do not enable auto-merge when you open it. Arm it
+(`gh pr merge <PR> --auto`) only once its current head is approved and it has no open review
+thread:
+
+```bash
+gh api graphql -F n=<PR> -f query='query($n:Int!){repository(owner:"cubbit",name:"dittofs"){
+  pullRequest(number:$n){headRefOid reviews(last:50){nodes{state commit{oid}}}
+  reviewThreads(first:100){nodes{isResolved}}}}}' \
+  --jq '.data.repository.pullRequest | .headRefOid as $h
+    | {approved: any(.reviews.nodes[]; .state == "APPROVED" and .commit.oid == $h),
+       open: [.reviewThreads.nodes[] | select(.isResolved | not)] | length}'
+```
+
+Arm it when this prints `{"approved":true,"open":0}`.
+
+Before a push that changes an armed PR's own commits, disarm it (`gh pr merge <PR> --disable-auto`),
+and arm it again only when the new head is approved, after the delta round
+([`REVIEW.md`](../../REVIEW.md) §3), with no open thread.
+
+Why: the repository keeps an approval of an older head, and the merge queue requires
+an approving review, green checks and signed commits, but not resolved threads. So a PR
+armed at open, or before a delta round, merges on a stale approval or with a thread still
+open. Arming on the approved head with no open thread closes both gaps. A thread kept open
+on purpose, such as a private security note, holds the PR until the maintainer resolves it.

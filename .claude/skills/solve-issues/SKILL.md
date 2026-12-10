@@ -234,7 +234,8 @@ What the queue does not do is your part:
   holds several issues on the same code (step 1) is the usual case.
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
   removed from it. Hand it back to that issue's agent with the failure — it has the
-  context you do not — and once fixed, it re-queues with `gh pr merge <PR> --auto`.
+  context you do not — and once fixed, it re-queues with `gh pr merge <PR> --auto` when
+  the fixed head is approved with no open thread (`pr-opening`).
 
 On `develop`, the default branch, the issues close themselves on merge; on
 any other target, close them by hand. To add verification notes use
