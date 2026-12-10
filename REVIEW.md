@@ -126,11 +126,13 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   `issue (blocking)` thread holds the merge. The author resolves a
   suggestion or question thread once it is answered. A push whose
   `git range-diff` shows no change to the PR's own commits, such as a
-  rebase, keeps the approval. This is a convention: branch protection does
-  not enforce it, so an approval at an older head still counts and
-  auto-merge can take a pushed head before any delta round. So an author
-  disarms auto-merge before a push that changes an approved PR's own
-  commits, and arms it again after the delta round.
+  rebase, needs no new round: the reviewer re-approves the new head. This
+  is a convention: branch protection does not enforce it, so an approval
+  at an older head still counts and auto-merge can take a pushed head
+  before any delta round. So an author disarms auto-merge before any push
+  to an armed PR, and arms it again only as
+  [`pr-opening.instructions.md`](.github/instructions/pr-opening.instructions.md)
+  says: on an approved head with no open thread.
 - If you approved text and now find a break in it, say so in those words:
   "my approval at `<sha>` missed this". The break blocks; nothing else
   reopens.

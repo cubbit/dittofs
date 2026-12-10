@@ -152,28 +152,44 @@ git push -u origin <branch>
 gh pr create --base <target> --assignee @me --title "..." --body-file <file>
 ```
 
-Always assign the PR to yourself. Do not enable auto-merge when you open it. Arm it
-(`gh pr merge <PR> --auto`) only once its current head is approved and it has no open review
-thread:
+Always assign the PR to yourself. Do not enable auto-merge when you open it. Arm it only once
+its current head is approved and it has no open review thread. Run this check from the
+checkout:
 
 ```bash
-gh api graphql -F n=<PR> -f query='query($n:Int!){repository(owner:"cubbit",name:"dittofs"){
-  pullRequest(number:$n){headRefOid reviews(last:50){nodes{state commit{oid}}}
-  reviewThreads(first:100){nodes{isResolved}}}}}' \
-  --jq '.data.repository.pullRequest | .headRefOid as $h
-    | {approved: any(.reviews.nodes[]; .state == "APPROVED" and .commit.oid == $h),
-       open: [.reviewThreads.nodes[] | select(.isResolved | not)] | length}'
+gh api graphql -F n=<PR> -F owner='{owner}' -F name='{repo}' -f query='query($owner:String!,$name:String!,$n:Int!){
+  repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid
+  latestOpinionatedReviews(first:100,writersOnly:true){nodes{state commit{oid}}}
+  reviewThreads(last:100){totalCount nodes{isResolved}}}}}' \
+  --jq '.data.repository.pullRequest | .headRefOid as $h | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
+    | {head: $h,
+       approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
+       open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length))}'
 ```
 
-Arm it when this prints `{"approved":true,"open":0}`.
+When it prints `"approved":true` and `"open":0`, arm the head it checked, so a push between the
+check and the arm cannot be armed unchecked:
 
-Before a push that changes an armed PR's own commits, disarm it (`gh pr merge <PR> --disable-auto`),
-and arm it again only when the new head is approved, after the delta round
-([`REVIEW.md`](../../REVIEW.md) §3), with no open thread.
+```bash
+gh pr merge <PR> --auto --match-head-commit <head>
+```
+
+The check counts each writer's latest verdict, so an approval from an account without write
+access does not count, and neither does one followed by a request for changes. It counts any
+thread it did not fetch as open. It is necessary, not sufficient: a blocking point left in a
+review body, not a thread, does not show in it. Before you arm, resolve each thread that is
+answered or outdated, as [`REVIEW.md`](../../REVIEW.md) §3 lets the author, so a bot thread
+nobody owns does not hold the PR.
+
+Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
+(`gh pr merge <PR> --disable-auto`). Arm it again only when the reviewer has approved the new
+head and no thread is open. After a rebase whose `git range-diff` shows no change to the PR's
+own commits, the reviewer re-approves without a new round (`REVIEW.md` §3).
 
 Why: the repository keeps an approval of an older head, and the merge queue requires
 an approving review, green checks and signed commits, but not resolved threads. So a PR
 armed at open, or before a delta round, merges on a stale approval or with a thread still
 open. Arming on the approved head with no open thread narrows both gaps; a thread opened
-while the PR is armed still merges open, so disarm the PR when one opens. A thread kept open
-on purpose, such as a private security note, holds the PR until the maintainer resolves it.
+while the PR is armed still merges open, so disarm the PR when one opens. A thread naming a
+security finding's class (`REVIEW.md` §2) stays open, and holds the PR, until a maintainer
+resolves it.
