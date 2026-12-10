@@ -489,6 +489,7 @@ func TestDeleteOnCloseRunsAtTheLastClose(t *testing.T) {
 	if _, _, err := n.Lookup(ctx, n.admin, n.fs.Root, []byte("f")); !errors.Is(err, vfs.ErrNotFound) {
 		t.Errorf("f after its last close: %v, want gone", err)
 	}
+	n.awaitReleases(t)
 	if n.held(t, r.File.ID) {
 		t.Error("f's content is held once its delete on close removed its last name")
 	}
@@ -805,6 +806,7 @@ func TestAReleaseIsMarkedFirst(t *testing.T) {
 		n.stored(t, f.ID)
 		_, err := n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("f"))
 		n.must(t, err)
+		n.awaitReleases(t)
 		switch {
 		case held && (!n.held(t, f.ID) || len(m.got) != 0):
 			t.Errorf("a release the mark found held: content held %v, marks ended %v", n.held(t, f.ID), m.got)
@@ -1586,6 +1588,7 @@ func TestADeleteOnClosesReleaseOutlivesItsCall(t *testing.T) {
 	if _, err := n.Close(call, c, r.Ref, vfs.Seqs{}); err != nil {
 		t.Fatal(err)
 	}
+	n.awaitReleases(t)
 	if n.held(t, f.ID) {
 		t.Error("a file deleted on close whose client dropped mid-release is still held")
 	}
@@ -1603,6 +1606,7 @@ func TestAnUnlinksReleaseOutlivesItsCall(t *testing.T) {
 	if _, err := n.Unlink(call, n.admin, vfs.Target{H: n.fs.Root}, []byte("f")); err != nil {
 		t.Errorf("an unlink whose client dropped as its release began: %v, want nil", err)
 	}
+	n.awaitReleases(t)
 	if n.held(t, f.ID) {
 		t.Error("an unlinked file whose client dropped mid-release is still held")
 	}
@@ -2062,6 +2066,7 @@ func TestARenameOverAFileReleasesIt(t *testing.T) {
 	if _, err := n.Rename(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte("a"), n.fs.Root, []byte("b"), false); err != nil {
 		t.Fatal(err)
 	}
+	n.awaitReleases(t)
 	if n.held(t, dst.ID) {
 		t.Error("the file a rename replaced is held, with no name and no open")
 	}

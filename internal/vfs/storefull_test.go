@@ -96,6 +96,7 @@ func TestACreateOnAFullStoreIsNoSpace(t *testing.T) {
 	if _, err := n.Unlink(ctx, n.admin, root, []byte("big")); err != nil {
 		t.Errorf("an unlink of a file holding content below the floor: %v, want nil", err)
 	}
+	n.awaitReleases(t)
 	if _, err := n.fs.Store.Files().Get(ctx, n.fs.Admin, big); !errors.Is(err, entity.ErrStale) {
 		t.Errorf("the release's phase 1 below the floor: the file's record reads %v, want ErrStale", err)
 	}

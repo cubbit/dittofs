@@ -173,6 +173,7 @@ type Filesystem struct {
 	reg       *registry      // each client's callback paths
 	notifying inOrder        // each client's Notify deliveries, in the order raised
 	sending   sync.WaitGroup // the callbacks being delivered and the releases being run
+	releases  chan struct{}  // a token per release run after its change's reply
 	marks     releaser
 
 	mu       sync.Mutex
@@ -244,6 +245,7 @@ func New(d Deps) (*Filesystem, error) {
 		watchers:  watchers{set: map[vfs.WatchID]watcher{}},
 		reg:       newRegistry(),
 		build:     make(chan struct{}, 1),
+		releases:  make(chan struct{}, maxBackgroundReleases),
 		joins:     map[entity.ShareID]*join{},
 		served:    map[entity.ShareID]bool{},
 		events:    d.Events,

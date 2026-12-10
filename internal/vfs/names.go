@@ -662,19 +662,65 @@ func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func
 }
 
 // releaseOrphan runs f's release when a change left it orphan, with no name
-// and no open, holding f's admission lock. The change has committed, so the
-// call succeeds whatever the release answers (RFC 17 §5.3): a failure is
-// logged, and f's pending release is left for the next start's recovery.
+// and no open, after the change's reply: on a goroutine of its own, admitted
+// as a call, so a drain joins it, and counted against f's share. The
+// goroutine takes f's admission lock once the change lets it go. With
+// maxBackgroundReleases already running, or the filesystem draining, it runs
+// here, holding f's admission lock, before the reply. The change has
+// committed, so the call succeeds whatever the release answers (RFC 17 §5.3):
+// a failure is logged, and f's pending release is left for the next start's
+// recovery.
+//
+// decision: the reply waits on the unlink's commit, not on the release. The
+// unlink commits f's pending release with it, so a crash before the release
+// ends leaves it to the next start's recovery (RFC 17 §5.3), which frees f's
+// content then; a client's flush has nothing to wait on in a file with no
+// name. Until the release marks f, a call by f's handle is served as on any
+// orphan, an open of it then holding f until its last close. Overturned if a
+// client must see such a handle stale as soon as the removal is answered.
 func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan metadata.Orphaned) {
 	if orphan.File.IsZero() {
 		return
 	}
 	// The release outlives a client dropping, as a last close's does.
 	ctx, cancel := fs.uncancelled(ctx)
+	if fs.releaseLater(ctx, cancel, keyOf(f)) {
+		return
+	}
 	defer cancel()
 	if err := fs.release(ctx, keyOf(f)); err != nil {
 		fs.log.Warn("vfs: a release after a name's removal failed", "file", f.ID, "err", err)
 	}
+}
+
+// maxBackgroundReleases bounds the releases releaseOrphan runs after their
+// replies at once; beyond it a change waits on its own release.
+const maxBackgroundReleases = 64
+
+// releaseLater runs the release of the file key names on a goroutine of its
+// own, admitted as a call and counted against its share, ending with cancel,
+// ctx's. It answers false, starting nothing, when maxBackgroundReleases run
+// already or the filesystem admits no call.
+func (fs *Filesystem) releaseLater(ctx context.Context, cancel context.CancelFunc, key openstate.FileKey) bool {
+	select {
+	case fs.releases <- struct{}{}:
+	default:
+		return false
+	}
+	ctx, done, err := fs.enter(ctx)
+	if err != nil {
+		<-fs.releases
+		return false
+	}
+	uncount := fs.count(key.Share)
+	// Admitted, the filesystem cannot stop before done, so background runs it.
+	fs.background(func(context.Context) {
+		defer func() { uncount(); done(); cancel(); <-fs.releases }()
+		if err := fs.releaseAlone(ctx, key.Share, key.ID); err != nil {
+			fs.log.Warn("vfs: a release after a name's removal failed", "file", key.ID, "err", err)
+		}
+	})
+	return true
 }
 
 // before is dir's attributes as a WCC's Before, read under its accept lock:

@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/openstate"
@@ -225,6 +226,7 @@ func TestTheLastUnlinkReleasesOnlyAFileNoOpenHolds(t *testing.T) {
 		_, err := n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte(name))
 		n.must(t, err)
 	}
+	n.awaitReleases(t)
 	if !n.held(t, held.File.ID) {
 		t.Error("the content of a file an open holds was released at its unlink")
 	}
@@ -937,6 +939,7 @@ func pendingRelease(t *testing.T) (*names, *failMark, chan error, entity.FileID,
 	if _, err := n.Unlink(t.Context(), n.admin, vfs.Target{H: n.fs.Root}, []byte("f")); err != nil {
 		t.Fatalf("an unlink whose release is pending: %v, want success", err)
 	}
+	n.awaitReleases(t)
 	return n, m, retry, f.ID, deletes
 }
 
@@ -1018,6 +1021,7 @@ func TestAReleaseFailingWithinItsCallKeepsItsMark(t *testing.T) {
 			if _, err := n.Unlink(t.Context(), n.admin, vfs.Target{H: n.fs.Root}, []byte("f")); err != nil {
 				t.Fatalf("an unlink whose release failed: %v, want success", err)
 			}
+			n.awaitReleases(t)
 			if got := m.ended(0); !slices.Equal(got, tc.marks) {
 				t.Errorf("the mark ended %v, want %v", got, tc.marks)
 			}
@@ -1285,6 +1289,73 @@ func TestAJoinHoldsAcrossACommitBetweenItsReads(t *testing.T) {
 					t.Errorf("%s change = %v after a commit between its reads, want no earlier than GetAttr's %v", r.name, got.Change, before.Change)
 				}
 			})
+		}
+	}
+}
+
+// heldMark holds each release at its mark, telling reached, until let
+// closes, then marks it as next does.
+type heldMark struct {
+	next         releaser
+	reached, let chan struct{}
+}
+
+func (m *heldMark) Releasing(ctx context.Context, f openstate.FileKey) (func(bool), bool, error) {
+	m.reached <- struct{}{}
+	<-m.let
+	return m.next.Releasing(ctx, f)
+}
+
+// RFC 17 §5.3: an unlink is answered before the release of the file it left
+// orphan, up to maxBackgroundReleases such releases at once; past them an
+// unlink waits on its own release. Drain joins the releases still running,
+// so each file is released when it returns.
+func TestAnUnlinkIsAnsweredBeforeItsRelease(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	m := &heldMark{next: n.marks, reached: make(chan struct{}, maxBackgroundReleases+1), let: make(chan struct{})}
+	n.marks = m
+	let := sync.OnceFunc(func() { close(m.let) })
+	t.Cleanup(let)
+	unlink := func(name string) <-chan error {
+		done := make(chan error, 1)
+		go func() {
+			_, err := n.Unlink(ctx, n.admin, vfs.Target{H: n.fs.Root}, []byte(name))
+			done <- err
+		}()
+		return done
+	}
+	var files []entity.FileID
+	for i := range maxBackgroundReleases + 1 {
+		name := fmt.Sprint("f", i)
+		_, f := n.fs.Create(t, n.fs.Admin, n.fs.Root, name, metadata.Regular(0o644))
+		n.stored(t, f.ID)
+		files = append(files, f.ID)
+		done := unlink(name)
+		awaited(t, "the release of "+name+" reaching its mark", m.reached)
+		if i < maxBackgroundReleases {
+			if err := awaited(t, "the unlink of "+name+" with its release held", done); err != nil {
+				t.Fatalf("the unlink of %s: %v, want success", name, err)
+			}
+			continue
+		}
+		// A bounded wait is the assertion: nothing answers it but the release.
+		select {
+		case err := <-done:
+			t.Fatalf("the unlink past %d releases running answered %v before its own release", maxBackgroundReleases, err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+
+	drained := make(chan error, 1)
+	go func() { drained <- n.Drain(ctx) }()
+	let()
+	if err := awaited(t, "Drain", drained); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+	for _, f := range files {
+		if n.held(t, f) {
+			t.Errorf("file %v is held when Drain returned, want its release joined", f)
 		}
 	}
 }
