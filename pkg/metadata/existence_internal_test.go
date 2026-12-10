@@ -477,6 +477,30 @@ func TestExistenceLostRunsChargeNothing(t *testing.T) {
 	}
 }
 
+// A deallocate that reads more holes than its budget allows charges off
+// its whole extent less the edge holes its merged hole joins. A lost run
+// touching its start is never joined, so the hole whose key the merged
+// hole replaces is still taken off, and Charged ends at what holds content.
+func TestExistenceLostRunAtADeallocatesStartPastTheHoleBudget(t *testing.T) {
+	const half = mib / 2
+	f := newContentFix(t, nil)
+	file := f.file(0)
+	lost := write(2, 0, mib)
+	lost.Lost = []entity.Extent{lost.Extent}
+	f.exist(file, write(1, 0, 4*mib), lost)
+	for i, off := range []int64{mib, 2 * mib, 3 * mib} {
+		f.remove(file, dealloc(uint64(3+i), off, half))
+		f.resume(file)
+	}
+	f.s.SetKeyBudget(1)
+	f.remove(file, dealloc(6, mib, 3*mib)) // reads low by the masked holes' bytes until done
+	f.resume(file)
+	f.want(file, "after the deallocate", "uncarved[0,1) hole[1,4)")
+	if got := f.get(file).Charged; got != 0 {
+		t.Errorf("after the deallocate: Charged = %d, want 0", got)
+	}
+}
+
 // The journal's open generation and sync mark keys hold RFC 16 §4.2.1's
 // layout: J‖journal‖og is og 0x02, and J‖journal‖sm‖stream is sm 0x01 then
 // the stream, 4 bytes big-endian.

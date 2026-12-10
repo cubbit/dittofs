@@ -381,10 +381,10 @@ func chargedIn(r kv.Reader, share entity.ShareID, file entity.FileID, f entity.F
 		if err != nil {
 			return 0, false, err
 		}
-		atStart := false // the merged hole's key holds an edge hole already
+		atStart := false // the merged hole's key holds an edge hole it joins
 		for _, h := range edges {
 			n -= h.Intersect(e).Length
-			atStart = atStart || h.Offset <= e.Offset
+			atStart = atStart || !h.Lost && h.Offset <= e.Offset // no hole joins a lost run
 		}
 		if replaces && !atStart {
 			if b, ok, err := get(r, holeKey(share, file, e.Offset)); err != nil {
