@@ -325,38 +325,83 @@ func (s *Store) Capacity() Capacity { return Capacity{s} }
 // Add a share-wide total folded from the per-shard ones on a slow period
 // when a share with many shards shows that scan in a statfs profile.
 func (c Capacity) Usage(ctx context.Context, share entity.ShareID) (entity.Usage, error) {
-	d, err := c.s.usageOf(ctx, share)
-	return d.Share, err
+	return c.s.usageOf(ctx, share, QuotaTarget{})
 }
 
 // PrincipalUsage is one principal's usage in a share, what rquota and an
 // SMB per-user quota report.
 func (c Capacity) PrincipalUsage(ctx context.Context, share entity.ShareID, p entity.Principal) (entity.Usage, error) {
-	d, err := c.s.usageOf(ctx, share)
-	return d.Principals[p], err
+	return c.s.usageOf(ctx, share, QuotaTarget{Principal: p})
 }
 
 // ProjectUsage is one project's usage in a share: the files charged to the
 // tree it roots, wherever they now are.
 func (c Capacity) ProjectUsage(ctx context.Context, share entity.ShareID, project uint64) (entity.Usage, error) {
-	d, err := c.s.usageOf(ctx, share)
-	return d.Projects[project], err
+	return c.s.usageOf(ctx, share, QuotaTarget{Project: project})
 }
 
-// usageOf sums every total and unfolded delta of a share.
-//
-// ponytail: a principal's read sums every principal's totals with the
-// rest, O(principals with usage in the share). Read the one principal's
-// prefix and the deltas alone when quota checks show it.
-func (s *Store) usageOf(ctx context.Context, share entity.ShareID) (out usageDelta, err error) {
+// usageOf is t's usage in a share: its totals and every unfolded delta.
+func (s *Store) usageOf(ctx context.Context, share entity.ShareID, t QuotaTarget) (out entity.Usage, err error) {
 	err = s.kv.View(ctx, func(r kv.Reader) (err error) {
-		out, err = usageIn(r, share)
+		out, err = targetUsageIn(r, share, t)
 		return err
 	})
 	return out, err
 }
 
-// usageIn is usageOf within one transaction.
+// targetUsageIn is usageOf within one transaction. It reads t's own totals,
+// one per shard, and no other principal's or project's, so its cost does
+// not grow with how many owners the share has.
+//
+// ponytail: every unfolded delta of the share is read, whoever it charges,
+// O(deltas the fold has not reached). Keep a delta range per target, or
+// fold before a read, when a quota check shows that scan in a profile.
+func targetUsageIn(r kv.Reader, share entity.ShareID, t QuotaTarget) (entity.Usage, error) {
+	var sum entity.Usage
+	add := func(u entity.Usage) { sum.Bytes, sum.Files = sum.Bytes+u.Bytes, sum.Files+u.Files }
+	pre := shareKey(share, keys.SUt)
+	switch {
+	case !t.Principal.IsZero():
+		pre = principalTotalsPrefix(share, t.Principal.ID)
+	case t.Project != 0:
+		pre = projectTotalsPrefix(share, t.Project)
+	}
+	for row, err := range r.Scan(pre, nil) {
+		if err != nil {
+			return entity.Usage{}, err
+		}
+		if t == (QuotaTarget{}) {
+			d, err := decodeShareTotal(row.Value)
+			if err != nil {
+				return entity.Usage{}, err
+			}
+			add(d.Share)
+			continue
+		}
+		kind, u, err := decodeTotal(row.Value)
+		if err != nil {
+			return entity.Usage{}, err
+		}
+		// A principal's total is keyed by its ID alone and carries its kind.
+		if t.Principal.IsZero() || kind == t.Principal.Kind {
+			add(u)
+		}
+	}
+	for row, err := range r.Scan(shareKey(share, keys.SUd), nil) {
+		if err != nil {
+			return entity.Usage{}, err
+		}
+		d, err := decodeUsageDelta(row.Value)
+		if err != nil {
+			return entity.Usage{}, err
+		}
+		add(d.of(t))
+	}
+	return sum, nil
+}
+
+// usageIn sums every total and unfolded delta of a share, what a check
+// compares with the files.
 func usageIn(r kv.Reader, share entity.ShareID) (out usageDelta, err error) {
 	out = usageDelta{Principals: map[entity.Principal]entity.Usage{}, Projects: map[uint64]entity.Usage{}}
 	err = func() error {

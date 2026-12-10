@@ -160,6 +160,7 @@ func Run(t *testing.T, open Opener) {
 		{"UsageFollowsOwner", testUsageFollowsOwner},
 		{"UsageOfBareNumbers", testUsageOfBareNumbers},
 		{"ZeroTotalsDropped", testZeroTotalsDropped},
+		{"UsageReadsOnlyItsTarget", testUsageReadsOnlyItsTarget},
 		{"FoldDirectory", testFoldDirectory},
 		{"DirectoryTimeSet", testDirectoryTimeSet},
 		{"Clients", testClients},
