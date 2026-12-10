@@ -10,9 +10,9 @@
 
 rclone mkdir s3:dittofs/shared
 SX="$(dfs-store dittofs)"
-NX="$(dfsctl namespace create --store "$SX" --setting remote.prefix=shared/ -o json | jq -er .id)"
+NX="$(dfsctl namespace create --store "$SX" --setting remote.prefix=shared/ --encrypts=false -o json | jq -er .id)"
 SY="$(dfs-store dittofs)"
-NY="$(dfsctl namespace create --store "$SY" --setting remote.prefix=shared/ -o json 2>/tmp/ny.err | jq -er .id)" && Y=accepted || Y=refused
+NY="$(dfsctl namespace create --store "$SY" --setting remote.prefix=shared/ --encrypts=false -o json 2>/tmp/ny.err | jq -er .id)" && Y=accepted || Y=refused
 cat /tmp/ny.err
 echo "second namespace on the same bucket and prefix: $Y"
 if test "$Y" = accepted; then

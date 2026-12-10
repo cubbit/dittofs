@@ -3,7 +3,7 @@
 # over https with setup's certificate as its trust roots, with setup's credential and any further
 # flags (--setting key=value, say), and prints its ID.
 #   S="$(dfs-store x)"
-#   N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ -o json | jq -r .id)"
+#   N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ --encrypts=false -o json | jq -r .id)"
 # Assign it first: inside --store "$(...)" a failure here would not stop the caller.
 set -euo pipefail
 B="$1"

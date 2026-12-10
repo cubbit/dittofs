@@ -285,6 +285,20 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	// Set before anything that judges a setting runs.
 	keys.Records = n.meta.KeyRecords()
+	// Before any settings walk, which refuses a namespace without its
+	// required encrypts. Under no context a signal can cut, as New takes
+	// none: see the storage key's decision below.
+	//
+	// decision: one namespace the backfill cannot give its value fails the
+	// whole build, so no node ever serves a namespace without its encrypts
+	// row, which the content lookup would answer as encrypting and refuse
+	// each plaintext body of. The cost is a node that will not start over
+	// one bad row. Withdraw it, starting with the rest and keeping the
+	// failed namespaces unserved, if a start blocked by one namespace's row
+	// shows in operation.
+	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), cfg.Logger); err != nil {
+		return nil, fmt.Errorf("node: %w", err)
+	}
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each
@@ -451,6 +465,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 			_, _, err := content.ParseCredential(v)
 			return err
 		},
+		Encrypting: content.Encrypting,
 	})
 	return n, nil
 }

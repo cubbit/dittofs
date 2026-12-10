@@ -43,9 +43,9 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'Stops at line 14, where the namespace create is refused unknown_key for namespace.encrypts: the settings table declares no namespace `encrypts` and no store `remote.transforms` (with its aes-gcm stage) until RFC 5''s T9.1 and T9.2 (#6477, roadmap v1.1). Past it, its first SMB call (line 19) fails as every scenario''s does (#3615).'
-  issue: '#6478'
-  message: ': line 14: N='
+  reason: 'Stops at line 19, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, no plaintext marker may reach the bucket and the cold reads must round-trip.'
+  issue: '#3615'
+  message: ': line 19: smbclient //127.0.0.1/enc'
 - test: test/scenarios/13-smb-compression-frame-magic-xs.sh
   status: fail
   fix: planned

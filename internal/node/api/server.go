@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -137,6 +138,12 @@ type Deps struct {
 	// the caller and so must not hold the value. It may copy the value where
 	// the caller's clear does not reach.
 	CheckCredential func(value []byte) error
+	// Encrypting reports whether a store's remote.transforms, its stored
+	// value or nil for the default, hold a transform of the encrypt stage:
+	// what a namespace created on the store must state as its encrypts. The
+	// content wiring builds it, so the API imports no chain; nil, every
+	// namespace's create answers 503, failing closed as a nil Sealer does.
+	Encrypting func(transforms json.RawMessage) (bool, error)
 	// Directory is identity's directory, asked the user SID a Kerberos name
 	// links for before the write that stores it; nil, a write giving a user
 	// a new Kerberos name answers 503.

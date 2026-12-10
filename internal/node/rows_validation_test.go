@@ -462,6 +462,11 @@ var validationRows = []rowValue{
 		out: is(`0`, "is not one any codec reads"), wrong: is(`"1"`, "must be a number"),
 	},
 	{
+		section: "encrypts", key: "encrypts", at: entity.ScopeNamespace,
+		out:   rowFixture{none: "a bool admits every value; the create judges it against the store's chain"},
+		wrong: is(`7`, "must be true or false"),
+	},
+	{
 		section: "journal_limit", key: "journal_limit", at: entity.ScopeShare,
 		out:   is(`9223372036854775808`, "is above the largest limit a journal takes"),
 		wrong: is(`true`, "must be a size"),
@@ -480,7 +485,7 @@ var validationSeeds = map[string]string{
 // seedValidationRows writes the seed rows through the API, where both stay
 // for the whole run until a planted refusal replaces and is erased, and,
 // through the store, a remote store whole and a namespace on it with its
-// prefix and its block format version, so the remote tier's three sections
+// prefix, its block format version and encrypts, so the remote tier's four sections
 // list their keys, and a share in that namespace with its journal_limit, so
 // the share's section lists its key: the rows' IDs are the table's own, which
 // a create through the API would mint. It returns every seed row, for the
@@ -504,6 +509,7 @@ func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	remote := append(wholeStore(t, w.h, validationStore),
 		entity.Setting{Scope: ns, Key: "remote.prefix", Value: []byte(`"p/"`)},
 		entity.Setting{Scope: ns, Key: "remote.block_format_version", Value: []byte(`1`)},
+		entity.Setting{Scope: ns, Key: "encrypts", Value: []byte(`false`)},
 		entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}, Key: "journal_limit", Value: []byte(`"1GiB"`)},
 	)
 
