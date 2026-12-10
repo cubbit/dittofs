@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform"
@@ -36,11 +38,12 @@ type faultyReader struct {
 	failNS entity.NamespaceID
 	hold   chan struct{}
 	held   chan struct{}
+	once   sync.Once
 }
 
 func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
 	if f.hold != nil {
-		close(f.held)
+		f.once.Do(func() { close(f.held) })
 		<-f.hold
 	}
 	if f.fail.Load() || (!f.failNS.IsZero() && scope.ID == [16]byte(f.failNS)) {
@@ -53,13 +56,22 @@ func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, k
 // encrypts and one that does not, and on store b one that does not.
 func encryptsStore(t *testing.T) (cp metadata.ControlPlane, a [16]byte, on, off, other entity.NamespaceID) {
 	t.Helper()
+	_, cp, a, on, off, other = encryptsStoreFaulting(t)
+	return cp, a, on, off, other
+}
+
+// encryptsStoreFaulting is encryptsStore over a fault wrapper around its KV,
+// which it returns too.
+func encryptsStoreFaulting(t *testing.T) (fkv *kvtest.FaultKV, cp metadata.ControlPlane, a [16]byte, on, off, other entity.NamespaceID) {
+	t.Helper()
 	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
 		db, err := badgerkv.Open(badgerkv.Options{})
 		if err != nil {
 			tb.Fatal(err)
 		}
 		tb.Cleanup(func() { _ = db.Close() })
-		return db
+		fkv = kvtest.NewFaultKV(db)
+		return fkv
 	})
 	cp = fs.Store.ControlPlane()
 	a, b := [16]byte{15: 0xA}, [16]byte{15: 0xB}
@@ -71,7 +83,7 @@ func encryptsStore(t *testing.T) (cp metadata.ControlPlane, a [16]byte, on, off,
 	}{{on, a, "true"}, {off, a, "false"}, {other, b, "false"}} {
 		putNamespace(t, cp, n.id, n.store, n.enc)
 	}
-	return cp, a, on, off, other
+	return fkv, cp, a, on, off, other
 }
 
 // putNamespace writes a namespace on store with its encrypts row, or none
@@ -256,7 +268,7 @@ func TestEncrypting(t *testing.T) {
 // chain encrypts, and leaves its Bound record as it was; one holding the key
 // is left alone, and a second run writes nothing.
 func TestBackfillEncrypts(t *testing.T) {
-	cp, a, on, _, _ := encryptsStore(t)
+	fkv, cp, a, on, _, _ := encryptsStoreFaulting(t)
 	b := [16]byte{15: 0xB}
 	plain, enc := entity.NewNamespaceID(), entity.NewNamespaceID()
 	putNamespace(t, cp, plain, b, "")
@@ -286,6 +298,11 @@ func TestBackfillEncrypts(t *testing.T) {
 
 	var first map[entity.NamespaceID]uint64
 	for run := range 2 {
+		if run == 1 {
+			// Every namespace holds the key now: a run that opened a write
+			// would fail on it.
+			fkv.SetFault(refuseUpdates{})
+		}
 		if err := BackfillEncrypts(t.Context(), cp); err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
@@ -313,6 +330,18 @@ func TestBackfillEncrypts(t *testing.T) {
 	}
 }
 
+// refuseUpdates fails every write transaction the KV is asked to open.
+type refuseUpdates struct{}
+
+var errUpdate = errors.New("a write transaction was opened")
+
+func (refuseUpdates) At(op string, _ []byte) (time.Duration, int, error) {
+	if op == kvtest.OpUpdate {
+		return 0, 0, errUpdate
+	}
+	return 0, 0, nil
+}
+
 // One namespace whose read fails does not hold back the others of its
 // store: they are filled, and it alone waits for a retry, answered true.
 func TestEncryptsFillStoreGoesPastAFailedNamespace(t *testing.T) {
@@ -328,7 +357,7 @@ func TestEncryptsFillStoreGoesPastAFailedNamespace(t *testing.T) {
 			good, want = off, false
 		}
 		if v, ok := e.knownOf(good); !ok || v != want {
-			t.Errorf("with %s's read failing, the other namespace: %v (known %v), want %v", bad, v, ok, want)
+			t.Errorf("with %s's read failing, the other namespace: answer %v, in the map %v; want %v, in the map", bad, v, ok, want)
 		}
 		if _, ok := e.knownOf(bad); ok || !e.Lookup(bad) {
 			t.Errorf("the namespace whose read failed: known %v, answered %v; want absent and true", ok, e.Lookup(bad))
