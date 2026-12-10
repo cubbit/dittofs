@@ -84,7 +84,7 @@ Each child prompt says explicitly which skill to work and where the boundaries
 are — the three genuinely shared resources below, plus this deviation:
 
 - **STOP after the PR is green and every Copilot comment is addressed. Do NOT
-  merge by hand** — the PR was opened with auto-merge on. Report the PR number
+  merge by hand** — the orchestrator arms it once its head is approved. Report the PR number
   and a one-paragraph summary of the root cause. The orchestrator follows the
   merge queue (step 5).
 - **Scratchpad filenames must be issue-scoped** (`pr-body-1958.md`, not
@@ -128,8 +128,8 @@ While children run, you hold the contended resources. When one asks:
 
 ## 5. Shepherd the merge queue
 
-Do not merge by hand. Each PR was opened with auto-merge on
-(`.github/instructions/pr-opening.instructions.md`), and the target's merge queue
+Do not merge by hand. Arm each PR (`gh pr merge <PR> --auto`) once its head is approved
+with no open thread (`.github/instructions/pr-opening.instructions.md`), and the target's merge queue
 serializes the landing: it tests every PR on top of the target plus the entries
 ahead of it, so nothing needs rebasing just because another PR landed.
 

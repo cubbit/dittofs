@@ -292,8 +292,8 @@ else that is red gets fixed, on this branch, and the loop returns to step 6.
 
 ## 10. Merge and close
 
-Auto-merge, enabled when the PR was opened, puts it in the merge queue once it is
-approved and green, so do not merge by hand — but every Copilot comment must be
+Auto-merge, armed once the head is approved with no open thread (`pr-opening`),
+puts it in the merge queue once it is green, so do not merge by hand — but every Copilot comment must be
 addressed before the approval lands. The issue closes as step 8 says. Once merged:
 
 ```bash

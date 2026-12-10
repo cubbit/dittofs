@@ -94,7 +94,7 @@ Use the fix-issue skill to work DittoFS issue(s) #<N>[, #<M> in order].
 Worktree: ~/dittofs-worktrees/<slug>   (create it yourself, branch off origin/develop)
 
 Deviations from fix-issue for this parallel run:
-- STOP once the PR is open (pr-opening: assigned, auto-merge on) and your
+- STOP once the PR is open (pr-opening: assigned, not armed) and your
   own local verification is done. Do NOT merge by hand, do NOT wait for
   CI, and do NOT arm a Monitor or any polling loop on check status, the
   merge queue, or Copilot. Report the
@@ -216,7 +216,8 @@ problem: do not *wait* for the matrix before checking Copilot either.
 
 ## 5. Shepherd the merge queue
 
-Do not merge by hand. Each agent opened its PR with auto-merge on (`pr-opening`),
+Do not merge by hand. Arm each PR (`gh pr merge <PR> --auto`) once its head is approved with no open
+thread (`pr-opening`),
 and the target's merge queue serializes the landing: it tests every PR on top of
 the target plus the entries ahead of it, so a green check on a stale base no longer
 decides anything, and nothing needs rebasing just because another PR landed.

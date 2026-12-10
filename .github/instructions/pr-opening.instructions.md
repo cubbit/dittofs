@@ -174,5 +174,6 @@ and arm it again only when the new head is approved, after the delta round
 Why: the repository keeps an approval of an older head, and the merge queue requires
 an approving review, green checks and signed commits, but not resolved threads. So a PR
 armed at open, or before a delta round, merges on a stale approval or with a thread still
-open. Arming on the approved head with no open thread closes both gaps. A thread kept open
+open. Arming on the approved head with no open thread narrows both gaps; a thread opened
+while the PR is armed still merges open, so disarm the PR when one opens. A thread kept open
 on purpose, such as a private security note, holds the PR until the maintainer resolves it.
