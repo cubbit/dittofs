@@ -160,8 +160,7 @@ func (c controlTx) Node(id entity.NodeID) (entity.Node, bool, error) {
 	return nodeIn(c.tx, id)
 }
 
-// NodeIDs lists every node with a record in node ID order, a scan, not
-// tracked.
+// NodeIDs lists the node records' IDs by an untracked scan.
 func (c controlTx) NodeIDs() ([]entity.NodeID, error) {
 	var ids []entity.NodeID
 	for kvp, err := range c.tx.Scan([]byte{keys.KindN}, nil) {

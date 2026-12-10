@@ -257,10 +257,10 @@ func (n Nodes) RegisteredStatuses(ctx context.Context) (sts []entity.NodeStatus,
 			}
 			k := kvp.Key
 			switch {
-			case len(k) == 1+keys.IDLen:
+			case len(k) == nodeRecordKeyLen:
 				sts = append(sts, entity.NodeStatus{Node: entity.NodeID(k[1:])})
-			case len(k) == 2+keys.IDLen && k[1+keys.IDLen] == keys.NSt &&
-				len(sts) > 0 && sts[len(sts)-1].Node == entity.NodeID(k[1:1+keys.IDLen]):
+			case len(k) == nodeRecordKeyLen+1 && k[nodeRecordKeyLen] == keys.NSt &&
+				len(sts) > 0 && sts[len(sts)-1].Node == entity.NodeID(k[1:nodeRecordKeyLen]):
 				s, err := decodeNodeStatus(sts[len(sts)-1].Node, kvp.Value)
 				if err != nil {
 					return err

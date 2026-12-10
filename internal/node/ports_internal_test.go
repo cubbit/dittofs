@@ -413,8 +413,9 @@ func (s portStore) register(t *testing.T, node entity.NodeID) {
 
 // An installation write reaches every node with a record: one whose override
 // of the other port equals the written value refuses it, naming that node,
-// though this node runs apart from it. An override stored for a node with no
-// record is not judged.
+// though the nodes judged before it run apart from it. An override stored for
+// a node with no record is not judged, and a node-scope write is judged on
+// the node it names alone.
 func TestCheckPortsInstallationWriteReachesEveryNode(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -424,14 +425,19 @@ func TestCheckPortsInstallationWriteReachesEveryNode(t *testing.T) {
 	accepted(t, "installation put smb 5000 over node Y's nfs 5000, Y with no record",
 		s.check(settings.Put(portRow(installation, "adapters.smb.port", "5000"))))
 
-	s.register(t, nodeX)
-	s.put(t, at(nodeX), "adapters.nfs.port", "6000")
+	// Y has the highest ID, so the nodes before it are judged clean first.
+	for _, n := range []entity.NodeID{thisNode, nodeX, nodeY} {
+		s.register(t, n)
+	}
+
+	accepted(t, "node X put smb 5000 beside node Y's nfs 5000",
+		s.check(settings.Put(portRow(at(nodeX), "adapters.smb.port", "5000"))))
 
 	refusedLine(
 		t,
-		"installation put smb 6000 over node X's nfs 6000",
-		s.check(settings.Put(portRow(installation, "adapters.smb.port", "6000"))),
-		portLine("installation", "adapters.smb.port", nodeXHex, 6000),
+		"installation put smb 5000 over node Y's nfs 5000",
+		s.check(settings.Put(portRow(installation, "adapters.smb.port", "5000"))),
+		portLine("installation", "adapters.smb.port", nodeYHex, 5000),
 	)
 }
 
@@ -449,6 +455,7 @@ func TestCheckPortsDifferentPortsPass(t *testing.T) {
 // The nodes' IDs as a refusal prints them.
 const (
 	nodeXHex    = "0a00000000000000000000000000000a"
+	nodeYHex    = "0b00000000000000000000000000000b"
 	thisNodeHex = "01000000000000000000000000000001"
 )
 

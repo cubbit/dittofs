@@ -26,17 +26,13 @@ const (
 // setting row it reads is read through tx, tracked, so a concurrent write of
 // one makes the write retry; a missing row is the adapter's default.
 //
-// decision: two narrowings of RFC 13 §6's rule. The port mapper's port is
-// not compared, since its section is not declared and so has no value; it
-// joins the rule once its section is. And the nodes an installation write
-// reaches are listed untracked, so a node registering concurrently does not
-// conflict with the write: such a node, like one registering after it, meets
-// a clash at its own start, where the adapter that fails to bind is refused.
-// Tracking the listing would close no gap a later registration leaves open.
-// Nor is a node-scope ID checked to be registered, so an override stored for a
-// node that has not joined escapes a later installation write, and that
-// node's adapter is refused when it joins. Overturned if a node's join must
-// refuse a clash before it serves.
+// decision: two narrowings of RFC 13 §6. The port mapper's port is not
+// compared until its section is declared. And the nodes an installation write
+// reaches are listed untracked, and a node-scope ID is not checked to be
+// registered: a node that registers concurrently, later, or after its
+// override was stored meets the clash at its own start, where the adapter
+// that fails to bind is refused. Overturned if a join must refuse a clash
+// before it serves.
 func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, port uint16) error {
 	var other string
 
@@ -58,6 +54,7 @@ func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, 
 		return err
 	}
 
+	// The serving node is judged even before its record is written.
 	if !slices.Contains(targets, node) {
 		targets = append(targets, node)
 	}
