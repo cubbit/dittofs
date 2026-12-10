@@ -743,7 +743,8 @@ built on its pid and log files go:
   probes do not verify the certificate, since the probe reads one word and the
   certificate names the host, not `localhost`. The certificate and key are host bootstrap facts
   (RFC 13 §2.2): the image ships none; the operator mounts one, and the repository's launchers
-  generate a self-signed one for their own installs (the RFC 13 plan's epic 6, §6.1);
+  generate a self-signed one for their own installs (the RFC 13 plan's epic 6,
+  `scripts/lib/dfs-install.sh`'s `dfs_install_pair`);
 - `stop`: a termination signal stops the node (RFC 23 §2, step 4). `test/scenarios`' `dfs-server stop`
   becomes a signal when epic 8 rebuilds that setup (D9);
 - `status` and `logs`: `dfsctl`'s `node` and `/api/v1/health` report the node (epics 3 and 6), and the
@@ -1700,8 +1701,9 @@ T8.10, while T8.5 and T8.9 run on `badger`.
   plan onto `feat/storage-v2` keeps #4000's text there. R37 of
   `rfc-20-adapters-epic1.md` stays true: addresses still come from the host. RFC 13 §6's rule that
   the adapters' and the port mapper's ports differ on each node, checked on every node a write
-  reaches, is built by the RFC 13 plan's epic 5 (#4059), the first cross-component rule it builds
-  (§6.1).
+  reaches, is built for the adapters' ports in `internal/node/ports.go`, an installation write
+  judged on every node with a record; the port mapper's port joins it when its section is
+  declared (the RFC 13 plan's §6.1).
 
 - **O8. An MCP server for the API.** It was asked about while this plan was written, and the user
   deferred it. An MCP server is one more client of the API, like the CLI, and needs nothing on the
@@ -1764,8 +1766,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | The health registry beyond this plan's conditions, and the watchdog beyond the node's loops (§4.3's `ponytail:`) | only what this plan raises | RFC 25's plan | that plan |
 | Leaving the domain's runner kind, the identity steps of RFC 18 §3.5's leave; its route and `dfsctl` command are this plan's, as the RFC 18 plan's ledger records (#4515) | A5: RFC 18 §3.5 defined the leave after this plan was broken down | the RFC 18 plan's epic 7, as the join's runner kind is | #4515 is scheduled |
 | The node's adapter rows (D12) | RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | S2; a settings generation reaches them once X3 is in |
-| The self-signed certificate and key the repository's launchers generate for their installs (D13) | epic 4 refuses a non-loopback API address without them (RFC 23 §5.3), and the image binds one; the image ships none; the operator mounts one | the RFC 13 plan's epic 6 (#4059) | that epic lands |
-| RFC 13 §6's port rule, checked on every node a write reaches (O7) | a cross-component rule of the settings check, which is the RFC 13 plan's | the RFC 13 plan's epic 5 (#4059), its first cross-component rule | X3 |
 | The Kubernetes operator on the new wire shapes (O4, D9) | it mirrors v1's wire shapes; its envtest cell stays on | RFC 30's plan | that plan |
 | The bootstrap's key names for the API's TLS certificate and key and its local socket's path (RFC 23 §5.3, epic 4's T4.3) | epic 4 takes them as `api.Deps.TLS` and `Socket`, and `pkg/bootstrap` names no key for them | the RFC 13 plan (`pkg/bootstrap`) | `dfs start` serves the API |
 | `GET /nodes/{id}/connections`, the node-local connection listing (RFC 23 §4.2, epic 4) | its producer, each adapter's `Connections()`, is wired into the node by RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | its producer is wired into the node |
