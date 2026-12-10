@@ -1645,7 +1645,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=\"$instance\"} > 0",
+          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=\"$instance\"} and on(level) dittofs_metadata_badger_level_bytes{instance=\"$instance\"} > 0",
           "legendFormat": "L{{level}} target",
           "interval": "5s",
           "refId": "B",

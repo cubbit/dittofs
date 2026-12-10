@@ -15,7 +15,7 @@ var (
 	levelBytesDesc = prometheus.NewDesc("dittofs_metadata_badger_level_bytes",
 		"Bytes of the tables in each level of the metadata store's LSM tree.", []string{"level"}, nil)
 	levelLimitDesc = prometheus.NewDesc("dittofs_metadata_badger_level_bytes_limit",
-		"The size Badger's compaction aims each level of the metadata store's LSM tree at.", []string{"level"}, nil)
+		"The size Badger's compaction aims each level of the metadata store's LSM tree at, levels 1 to 6: level 0 is compacted on its table count.", []string{"level"}, nil)
 	cacheHitsDesc = prometheus.NewDesc("dittofs_metadata_badger_cache_hits_total",
 		"Lookups the metadata store's Badger cache answered, by cache: block, or index when Badger keeps an index cache.",
 		[]string{"cache"}, nil)
@@ -53,7 +53,10 @@ func (s *Store) Collect(ch chan<- prometheus.Metric) {
 		lsm += l.Size
 		ch <- prometheus.MustNewConstMetric(levelTablesDesc, prometheus.GaugeValue, float64(l.NumTables), level)
 		ch <- prometheus.MustNewConstMetric(levelBytesDesc, prometheus.GaugeValue, float64(l.Size), level)
-		ch <- prometheus.MustNewConstMetric(levelLimitDesc, prometheus.GaugeValue, float64(l.TargetSize), level)
+		// Badger compacts level 0 on its table count and sets it no byte target.
+		if l.TargetSize > 0 {
+			ch <- prometheus.MustNewConstMetric(levelLimitDesc, prometheus.GaugeValue, float64(l.TargetSize), level)
+		}
 	}
 	// The levels' sum, not Size's, which Badger measures once a minute.
 	ch <- prometheus.MustNewConstMetric(lsmBytesDesc, prometheus.GaugeValue, float64(lsm))

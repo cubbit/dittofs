@@ -87,8 +87,12 @@ func TestCollectReportsTheTables(t *testing.T) {
 	if tables <= 0 || bytes <= 0 {
 		t.Errorf("level tables = %v, bytes = %v over every level, want both > 0", tables, bytes)
 	}
-	if got := len(samples(t, reg, "dittofs_metadata_badger_level_bytes_limit")); got == 0 {
-		t.Error("level bytes limit: no series, want one per level")
+	limits := samples(t, reg, "dittofs_metadata_badger_level_bytes_limit")
+	if len(limits) == 0 {
+		t.Error("level bytes limit: no series, want one per level from 1")
+	}
+	if v, ok := limits["0"]; ok {
+		t.Errorf("level bytes limit for level 0 = %v, want no series: Badger sets level 0 no byte target", v)
 	}
 	hits := samples(t, reg, "dittofs_metadata_badger_cache_hits_total")
 	misses := samples(t, reg, "dittofs_metadata_badger_cache_misses_total")
