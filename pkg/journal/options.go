@@ -47,10 +47,10 @@ func WithClock(c Clock) Option {
 
 // WithStorage makes the journal reach its directory and files through fs
 // instead of the operating system's. Its parameter type is internal, so only
-// code inside the journal's tree, such as the crash-simulating seam its tests
-// use, can build a value to pass. Without it the journal uses the operating
-// system's files. The journal does no file I/O yet, so it does not read fs
-// today.
+// code inside the journal's tree can build a value to pass: code outside it
+// takes one from the journaltest kit, as the crash-simulating seam and the
+// kit's HoldFS are. Without it the journal uses the operating
+// system's files.
 func WithStorage(fs storage.FS) Option {
 	return Option{func(cfg *core.Config) { cfg.Storage = fs }}
 }
