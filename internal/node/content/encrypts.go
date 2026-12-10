@@ -45,7 +45,10 @@ func (encryptsSetting) Validate() error { return nil }
 // backfilling one, over a newer node's compressor writes encrypts true for
 // good, and the namespace refuses every body that compressor writes without
 // encryption. Guessing true fails closed, where guessing false would let an
-// encrypting namespace hold plaintext. Replace the guess with the stage each
+// encrypting namespace hold plaintext. Such a namespace cannot be repaired:
+// once it states true over a chain with no encrypt stage, a newer node cannot
+// add one, since the store's check refuses adding the encrypt stage while a
+// namespace names the store. Replace the guess with the stage each
 // transform declares in the stored chain once a chain entry carries it.
 func Encrypting(transforms json.RawMessage) (bool, error) {
 	if len(transforms) == 0 {
