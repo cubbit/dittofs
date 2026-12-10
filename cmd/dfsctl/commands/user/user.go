@@ -71,10 +71,13 @@ func specFlags(cmd *cobra.Command) {
 	cmd.Flags().String("email", "", "E-mail address; empty clears it")
 	cmd.Flags().String("role", "", "Role in the management API (viewer|operator|admin); empty for none")
 	cmd.Flags().Bool("disabled", false, "Refuse the user on every protocol and on the API")
+	cmd.Flags().String("kerberos", "", "Kerberos name, such as alice@AD.EXAMPLE; empty clears it")
+	cmdutil.AddWait(cmd)
 }
 
 // applyFlags sets on spec each field whose flag cmd was given, so an
-// update changes only those, and an empty --email or --role clears it.
+// update changes only those, and an empty --email, --role or --kerberos
+// clears it.
 func applyFlags(cmd *cobra.Command, spec *apiv1.UserSpec) {
 	f := cmd.Flags()
 	if f.Changed("uid") {
@@ -91,11 +94,14 @@ func applyFlags(cmd *cobra.Command, spec *apiv1.UserSpec) {
 	if f.Changed("disabled") {
 		spec.Disabled, _ = f.GetBool("disabled")
 	}
+	if f.Changed("kerberos") {
+		spec.Kerberos, _ = f.GetString("kerberos")
+	}
 }
 
 // printResult prints the user a write answered, or the operation it
-// started, as a write moving a machine's Kerberos name starts one; no flag
-// here writes a Kerberos name, so none is waited on.
+// started, as a write of --kerberos naming a name a machine holds starts
+// the machine's deletion; with --wait it follows that operation to its end.
 func printResult(cmd *cobra.Command, c *client.Client, res client.Result[apiv1.UserSpec, struct{}]) error {
 	if res.Operation != nil {
 		return cmdutil.Follow(cmd, c, res.Operation)
@@ -108,8 +114,12 @@ func newCreateCmd(env cmdutil.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a user",
-		Long:  `Create a user. It has no password until 'dfsctl user set-password' gives it one.`,
-		Args:  cobra.ExactArgs(1),
+		Long: `Create a user. It has no password until 'dfsctl user set-password' gives it one.
+
+A --kerberos naming a name a machine account holds moves the name to the user
+and deletes the machine: the command prints that operation's ID, or, with
+--wait, follows it to its end.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {
@@ -179,8 +189,12 @@ func newUpdateCmd(env cmdutil.Env) *cobra.Command {
 		Use:   "update <name>",
 		Short: "Change a user",
 		Long: `Change the fields of a user that the flags name, leaving the others as they
-are. An empty --email clears the address, and an empty --role takes the role
-away.`,
+are. An empty --email clears the address, an empty --role takes the role
+away, and an empty --kerberos unlinks the Kerberos name.
+
+A --kerberos naming a name a machine account holds moves the name to the user
+and deletes the machine: the command prints that operation's ID, or, with
+--wait, follows it to its end.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {
