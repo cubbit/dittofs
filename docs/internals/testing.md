@@ -596,10 +596,12 @@ test/harness/bin/dt hooks status
 | Hook | Checks | Skip with |
 |---|---|---|
 | `pre-commit` | conflict markers, staged files over 1 MiB, `gofmt -s` on staged Go files, `go vet`, `go build`, golangci-lint (if installed), `go mod tidy -diff`, shellcheck on staged scripts | `DITTOFS_SKIP_CONFLICT`, `_BIGFILE`, `_GOFMT`, `_VET`, `_BUILD`, `_LINT`, `_TIDY`, `_SHELLCHECK` (each `=1`) |
-| `commit-msg` | a conventional subject of at most 100 characters; no AI attribution trailers | `DITTOFS_SKIP_COMMITMSG=1` |
+| `commit-msg` | the commit will be signed (`-S`, `--gpg-sign` or `commit.gpgsign`, and no `--no-gpg-sign`); no AI attribution trailers, matched as `no-ai-attribution.sh` matches them; a conventional subject of at most 100 characters | `DITTOFS_SKIP_COMMITMSG=1` |
+| `post-commit` | warns when the commit just made carries no signature; it never refuses | — |
 | `pre-push` | builds the changed packages, and runs `dt run unit --packages` on those with tests, 2 packages at once with `GOMAXPROCS=4` unless set; one push per clone tests at a time, and a second waits for it (lock `.git/prepush.flock`, held by the hook shell alone and freed when it exits) | `DITTOFS_SKIP_PREPUSH=1` |
 
-`git commit --no-verify` and `git push --no-verify` skip them all. The pre-push hook compares
+`git commit --no-verify` and `git push --no-verify` skip all but `post-commit`. In `--container` mode,
+`commit-msg` and `post-commit` still run on the host, since they judge how the host's git signs. The pre-push hook compares
 with `DITTOFS_PREPUSH_BASE` (default `origin/develop`); on a branch based on another branch, set
 it to that branch.
 
