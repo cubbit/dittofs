@@ -7,7 +7,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -391,7 +393,23 @@ func TestVerifyEscrowKeepsTheKeyOut(t *testing.T) {
 	}
 
 	planted := map[string][]byte{"the passphrase": []byte(keyPass)}
-	for name, v := range map[string][]byte{"the master key": key, "the copy": copy, "the other copy": otherCopy} {
+	encoded := map[string][]byte{"the master key": key, "the copy": copy, "the other copy": otherCopy}
+	// A copy is PEM: an output holding part of it holds one of its body's
+	// lines, or the body it decodes to. A line under 16 characters, the
+	// last one's tail, could match an output by chance, and is left out.
+	for name, c := range map[string][]byte{"the copy": copy, "the other copy": otherCopy} {
+		block, _ := pem.Decode(c)
+		if block == nil {
+			t.Fatalf("%s is not PEM", name)
+		}
+		encoded[name+"'s body"] = block.Bytes
+		for i, line := range bytes.Split(c, []byte("\n")) {
+			if len(line) >= 16 && !bytes.HasPrefix(line, []byte("-----")) {
+				planted[fmt.Sprintf("%s's line %d", name, i+1)] = line
+			}
+		}
+	}
+	for name, v := range encoded {
 		planted[name] = v
 		planted[name+" in hex"] = []byte(hex.EncodeToString(v))
 		planted[name+" in base64"] = []byte(base64.StdEncoding.EncodeToString(v))
