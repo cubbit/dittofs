@@ -418,12 +418,12 @@ registers no suite and no group, and changes no `lint-go` tag.
 | E4 | The management API | server, route table, typed handlers (D14), write path, preconditions, idempotency, problems, reads, resources with a share's export policy, operations, audit read, the domain's actions (A5), each resource's wire types, the client | 12 | 39.5 | B | E5 (partly), E6 (partly), E7; the RFC 13 plan's S3 (#4059, the write path's `Check` slot) |
 | E5 🔀 | Accounts and sign-in | on RFC 18 §8.1's interface (X1, X2): resumable `dfs init`, `dfs`'s `reset-admin`, tokens, sessions, roles, throttling, first password, signing key and its retention, their wire types | 10 | 25.5 | C | E6 (partly), E7; X3 (partly); the RFC 13 plan's S4 (#4059, `dfs init`) |
 | E6 | The CLI | `login` and the rebuilt `dfsctl` on epic 4's client, generated reference | 6 | 11.5 | A | E7 |
-| E7 🔀 | Integration | RFC 23 §12's single-node rows through the API, the harness's server fixture, the guides and `CLAUDE.md` | 7 | 12 | team | E8 (partly) |
+| E7 🔀 | Integration | RFC 23 §12's single-node rows through the API, the harness's server fixture, the guides and `CLAUDE.md` | 7 | 12 | team | E8 (partly), E9 |
 | E8 🔀 | E2E green | the e2e helpers rebuilt on the new client, the e2e rows over NFS, the #3714 filter's entries removed; its SMB parts deferred to v1.1 (§6.1) | 11 | 15.5 | team | — |
-| E9 | The provisioning file | RFC 13 §2.4's file applied through the API at start, on `:reload-provisioning` and on a signal; managed records refused `409` `managed`; removal, prune and the retired marker; its series, condition and node report; RFC 13 §9's provisioning rows | 8 | 26 | B | — |
-| | **Total** | | **84** | **208** | | |
+| E9 | The provisioning file | RFC 13 §2.4's file applied through the API at start, on `:reload-provisioning` and on a signal; managed records refused `409` `managed`; removal, prune and the retired marker; its series, condition and node report; RFC 13 §9's provisioning rows | 9 | 31 | B | — |
+| | **Total** | | **85** | **213** | | |
 
-**Plan estimate: 84 subtasks, 208 man-days.**
+**Plan estimate: 85 subtasks, 213 man-days.**
 
 The figure counts none of the work this plan consumes from the RFC 13 plan (#4059) and the RFC 18
 plan (#4058), which estimate it once, in their own epics.
@@ -519,7 +519,7 @@ flowchart TD
 | E4 | E5 (partly), E6 (partly), E7; the RFC 13 plan's S3 (#4059) | Epic 5's sign-in routes go in the route table; the CLI is built against `pkg/node/apiv1` from S1, and tested against the routes. The RFC 13 plan's epic 5 fills the write path's `Check` slot. |
 | E5 | E6 (partly), E7; X3 (partly); the RFC 13 plan's S4 (#4059) | The CLI's `login` calls sign-in; every integration row runs as a signed-in caller; `dfs init` ends the RFC 13 plan's epic 2, which its epic 5 (X3) waits on (D6), and starts its epic 6. |
 | E6 | E7 | Integration's "§7 CLI" row runs the CLI's whole suite. |
-| E7 | E8 (partly) | E2E green runs the server through the harness's server fixture on `dfs init` and `dfs start`; it waits for that fixture, T7.4's CLI rows for its second-user row, and S3, not for the rest of integration (the guides, the throttling and audit rows), so the data-path cells D9 filters come back as soon as both are in. |
+| E7 | E8 (partly), E9 | E2E green runs the server through the harness's server fixture on `dfs init` and `dfs start`; it waits for that fixture, T7.4's CLI rows for its second-user row, and S3, not for the rest of integration (the guides, the throttling and audit rows), so the data-path cells D9 filters come back as soon as both are in. Epic 9 runs RFC 13 §9's provisioning rows through the harness the integration epic builds. |
 
 ### 3.4 Splitting the work
 
@@ -1649,7 +1649,7 @@ T8.10, while T8.5 and T8.9 run on `badger`.
 
 ### Epic 9 — The provisioning file
 
-**Epic 9 estimate: 8 subtasks, 26 man-days.**
+**Epic 9 estimate: 9 subtasks, 31 man-days.**
 
 The user moved the provisioning file into v1.0 (#4282) after epics 1 to 8 had landed, so this epic
 builds on all of them and on X3. Its breakdown,
@@ -1665,7 +1665,7 @@ key for the file's path, is one row of `pkg/bootstrap`, which this epic adds.
 **Done when:** RFC 13 §9's rows "§2.4 provisioning", "§2.4 all or nothing", "§2.4 secrets", "§2.4
 source, not hash" and "§2.4 system fields" pass through the API in `unit`, in their single-node
 parts: the moved namespace, the re-home and the backup location wait for RFC 27's and RFC 26's
-plans, and the second node for RFC 15.
+plans, and the second node for RFC 15; "§2.4 provisioning" in the form the epic's O8 settles.
 
 **Expected content:**
 - RFC 16 §2.3's `Managed`, `ProvisionSource` and `Retired` records and `NodeStatus.Provisioned`
@@ -1766,7 +1766,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| The cluster rows: RFC 23 §4.6's claim takeover, §8's **(cluster)** rules, §9's schema gate, CP15, §12's multi-node tier, the two-node half of "§5.3 revocation" (header, O2, §1.4) | single node only | RFC 15 | RFC 15 leaves `deferred` |
+| The cluster rows: RFC 23 §4.6's claim takeover, §8's **(cluster)** rules, §9's schema gate, CP15, §12's multi-node tier, the two-node half of "§5.3 revocation", and RFC 13 §9's "§2.4 source, not hash" on a second node (header, O2, §1.4; epic 9 §1.2) | single node only | RFC 15 | RFC 15 leaves `deferred` |
 | The syncer, the remote clients and GC in the node's composition, a namespace added to GC, and the registry's refusal of the in-memory remote store outside tests (header's dependency limits, D11, epic 3, §4.3's `ponytail:`) | the journal-only engine composes none of them, and nothing offloads | the RFC 8 second part plan; GC: RFC 9 | RFC 8's second part lands; GC: GC is built |
 | The runner's claim and its lapse-takeover (§4.3's `ponytail:`) | one node resumes every unended operation | RFC 15, with the cluster rows | a second node |
 | A rotation's wait for every node to hold the new version (§4.3's `ponytail:`) | "every node" is this node | RFC 15, with the cluster rows | a second node |
@@ -1776,11 +1776,11 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | `TokenVerifier.VerifyToken`, identity's check of an OpenID Connect ID token for sign-in (RFC 23 §5.5, RFC 18 §8.2) | identity's, and the API's OpenID Connect sign-in waits on it | the RFC 18 plan's OpenID Connect epic, which it has not yet added: its ledger holds `TokenVerifier` unowned | that epic |
 | A remote store's audit change and tag covering its other settings (RFC 23 §4.4, §6): the audit record of `PATCH /stores/{id}` holds only the endpoint and the credential, so one changing only other settings records no change, and a write through `PUT /stores/{id}/settings/{key}` moves no store ETag (`res_stores.go`'s `ponytail:`) | a write's transaction reads a setting by its key only, and a remote store has no record of its own; a PATCH writes the endpoint again, so its own tag moves | unowned | `ControlPlaneTx` can list a scope, or RFC 16 gives a remote store its own record |
 | The keytab import command, a `dfsctl` command sealing a keytab as a `Secret` version of `identity.keytab`, and a `user update` flag writing a user's Kerberos name (epic 6's §1.2) | RFC 23 §7 names neither; the keytab's check waits on the RFC 18 plan's epic 5's D3, and the Kerberos name's write is epic 4's T4.11 `krb` link | unowned | the RFC 18 plan's epic 5's T5.2 and this plan's epic 4's T4.11 land |
-| `rehome`, `accept-copy` and the move resource; the "§4.4 background field" row (header, O2, §1.4) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
+| `rehome`, `accept-copy` and the move resource; the "§4.4 background field" row; a move's `Retired` marker for a provisioned namespace and its shares, RFC 13 §9's "§2.4 all or nothing" moved-namespace half and "§2.4 system fields"' re-home half (header, O2, §1.4; epic 9 §1.2) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
 | A new namespace's first claim (RFC 23 §3.2, §4.6); every namespace answers held (O2, §4.3's `ponytail:`) | RFC 27's `Claim` does not exist | RFC 27's plan | `Claim` exists |
 | `rebuild-index`, `rebuild-reverse-index` (header, O2) | RFC 9 has no implementation | RFC 9's plan | that plan adds the verbs |
-| The snapshot resource (header, O2) | RFC 12 has no implementation | RFC 12's plan | that plan adds the resource |
-| The backup resource and `declare-lost` (header, O2) | RFC 26 and RFC 13 §2.5 have no implementation | RFC 26's plan | that plan adds the resource |
+| The snapshot resource, and snapshot policies in the provisioning file (RFC 13 §2.4) (header, O2; epic 9 §1.2) | RFC 12 has no implementation | RFC 12's plan | that plan adds the resource |
+| The backup resource and `declare-lost`; RFC 13 §9's "§2.4 system fields"' backup-location half (header, O2; epic 9 §1.2) | RFC 26 and RFC 13 §2.5 have no implementation | RFC 26's plan | that plan adds the resource |
 | `acknowledge-unreadable` (header, O2) | RFC 28 §3.3 has no implementation | RFC 28's plan | that plan adds the verb |
 | The admin-only node action that writes the lost-journal acknowledgement `dfs init`'s rerun reads (RFC 13 §2.2), which RFC 8 §2.5 proposes shaped as `acknowledge-unreadable`, with its `expect JournalID` | RFC 23 §4 names no such action yet; the rerun reads the record and never writes it, so until the action lands an operator has no call that acknowledges a loss | RFC 28's plan | that plan adds `acknowledge-unreadable` |
 | `drain` (header, O2) | RFC 30 §5.2 has no implementation | RFC 30's plan | that plan adds the verb |
