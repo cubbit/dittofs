@@ -127,6 +127,31 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 	return append(opts, p.Journal...)
 }
 
+const (
+	journalRootAttribute      = "journal.root"
+	journalSpanAttributeCount = 2 // the journal identity and journal.root
+)
+
+// journalRootContextKey carries the lineage of journal spans a context is
+// inside, so only the outermost span of each journal is its root. A different
+// journal's operation is still the root of its own subtree, and an A → B → A
+// chain keeps the inner A under the outer A.
+type journalRootContextKey struct{}
+
+type journalLineage struct {
+	id     journal.JournalID
+	parent *journalLineage
+}
+
+func (l *journalLineage) has(id journal.JournalID) bool {
+	for ; l != nil; l = l.parent {
+		if l.id == id {
+			return true
+		}
+	}
+	return false
+}
+
 // journalTracer adapts the host's OpenTelemetry tracer to the journal's own
 // Tracer: each span is named journal.<op>, the journal's prefix on the op the
 // journal chose, and carries the journal's identity as an attribute, built
@@ -150,17 +175,31 @@ func journalOptions(p Params, expect journal.JournalID) []journal.Option {
 // anyway. Withdraw it when a request span reaches the node: the journal marks
 // its background contexts, the adapter gates the request-path ops on
 // IsSampled, and the engine's own Deps.Tracer takes the same adaptation.
+//
+// decision: journal.root is a trace-shape boolean, not one of RFC 25 §6.1's
+// operation fields. It marks the outermost journal span of a subtree as a
+// virtual root even when a caller's span is its OTel parent. The marker is an
+// attribute alone: the trace ID and parentage stay unchanged, so a trace can
+// be read as if it started at the journal without detaching it from the
+// request it belongs to. Withdraw it if a backend can select the journal's
+// outer span from span names and parentage alone.
 func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	ident := attribute.String("journal", hex.EncodeToString(id[:]))
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {
-		kvs := make([]attribute.KeyValue, 0, len(attrs)+1)
+		lineage, _ := ctx.Value(journalRootContextKey{}).(*journalLineage)
+		nested := lineage.has(id)
+		kvs := make([]attribute.KeyValue, 0, len(attrs)+journalSpanAttributeCount)
 		kvs = append(kvs, ident)
 		for _, a := range attrs {
 			if kv, ok := otelAttr(a); ok {
 				kvs = append(kvs, kv)
 			}
 		}
+		kvs = append(kvs, attribute.Bool(journalRootAttribute, !nested))
 		c, s := t.Start(ctx, "journal."+string(op), trace.WithAttributes(kvs...))
+		if !nested {
+			c = context.WithValue(c, journalRootContextKey{}, &journalLineage{id: id, parent: lineage})
+		}
 		return c, func(err error) {
 			if err != nil {
 				s.RecordError(err)

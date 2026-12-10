@@ -227,11 +227,11 @@ and compare the two with `benchstat`; never against a number from another host. 
 `scripts/monitoring.sh` is a one-command local monitoring stack for dev and bench
 machines: [grafana/docker-otel-lgtm](https://github.com/grafana/docker-otel-lgtm)
 plus `prom/node-exporter`, run as containers by Docker or podman. It collects
-node-exporter metrics, and a dev node's traces: the image's Tempo receives spans
-exported by a node started with `DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`.
-The node's own Prometheus series are not scraped yet; scraping its metrics
-listener is a separate follow-up
-([#7792](https://github.com/cubbit/dittofs/issues/7792)).
+node-exporter metrics, a dev node's own Prometheus series, and its traces. A
+headless OTel collector runs in the host's network namespace, scrapes the
+node's loopback metrics listener (`127.0.0.1:9090` by default) and forwards the
+series to the same Prometheus; the image's Tempo receives spans exported by a
+node started with `DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`.
 See [debugging.md](debugging.md#viewing-metrics-and-traces) for what to look at.
 The hand-started recipe there also publishes Grafana's port 3000 and OTLP 4318,
 so do not run it beside this stack.
@@ -245,24 +245,30 @@ and `runuser` (util-linux) — under `sudo` it also resolves your own
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
 scripts/monitoring.sh stop           # stop, keeping metric history
 scripts/monitoring.sh stop --purge   # also wipe the data volume and the generated password
-scripts/monitoring.sh status         # show containers, Grafana URL and OTLP endpoint
+scripts/monitoring.sh status         # show containers, Grafana URL, OTLP endpoint and metrics target
 ```
 
 Both images are pinned by digest, so there is nothing to refresh: a newer image
 is a change to the script.
 
-Dashboard JSON edits hot-reload within ~10 s while the stack runs; changes to
-the Prometheus template, the provisioning file, the ports, the data directory,
-the checkout the stack was started from or the script's `run` flags need a
-`stop` and `start` (a running `start` warns about the older config).
+Dashboard JSON hot-reloads within ~10 s while the stack runs, including a new
+file in the dashboards directory. A change to the Prometheus or collector
+template, the provisioning file, the ports, the data directory, the checkout
+the stack was started from or the script's `run` flags needs a `stop` and
+`start` (a running `start` warns about the older config).
 
 Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`),
 `MONITORING_NODE_EXPORTER_PORT` (default `9100`),
 `MONITORING_OTLP_HTTP_PORT` (default `4318`) and
 `MONITORING_OTLP_GRPC_PORT` (default `4317`). The three published ports all
-bind `127.0.0.1`, so they must differ; `start` refuses a collision up front. If
-the host already runs a node exporter of its own on `9100`, ours cannot bind and
-`start` fails saying so: give ours another port.
+bind `127.0.0.1`, so they must differ; `start` refuses a collision up front.
+`MONITORING_NODE_METRICS_PORT` (default `9090`) is the node's loopback
+metrics listener the host-side collector scrapes. It is not published, but it
+binds `127.0.0.1` like the three published ports, so it must differ from
+them; `start` refuses a collision. The node exporter binds the bridge
+gateway, so its port may equal any of theirs. If the host already runs a node
+exporter of its own on `9100`, ours cannot bind and `start` fails saying so:
+give ours another port.
 
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
 overrides it:
@@ -307,8 +313,8 @@ loopback-guard, so the published ports are reachable from off-loopback by
 anything that can route to the host's `127.0.0.1` — other containers on the host
 can reach the Grafana login page this way (verified on netavark 1.4; a physical
 LAN peer additionally needs FORWARD to pass, which a podman-only host usually
-allows). Docker before 28.3.3 behaves the same way (earlier 28.x can re-expose
-the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
+allows). Docker before 28.3.3 does not reliably filter it (28.0.0–28.3.2 can
+re-expose the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
 login still requires the password, but the OTLP receivers take none at all:
 anything that reaches them can push traces, metrics or logs. The script drops
 `NET_RAW`/`NET_ADMIN` from the lgtm container so `route_localnet` on `dfsmon0`
@@ -320,10 +326,11 @@ port values you configured:
 sudo iptables -t raw -I PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp -m multiport --dports 3000,4318,4317 -j DROP
 ```
 
-The stack's SELinux handling (`label=disable` on both containers, so the host
-mounts are readable without relabeling) removes SELinux confinement from the
-network-facing lgtm container too — a deliberate trade, the alternative
-(`:z`/`:Z`) relabels the host.
+The stack's SELinux handling (`label=disable` on all three containers, so the
+host mounts are readable without relabeling) removes SELinux confinement from
+the network-facing lgtm container and the host-network node exporter and
+metrics sidecar too — a deliberate trade, the alternative (`:z`/`:Z`)
+relabels the host.
 
 Inside the `dfsmon0` bridge network, the stack's own endpoints — Prometheus,
 Loki, Tempo, Pyroscope and OTLP — answer **unauthenticated** to any local
@@ -404,21 +411,23 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Four dashboards (`Node Overview`, `Performance`, `VFS and NFS` and
-`Metadata Store`) are provisioned from
+Six dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
+`VFS and NFS` and `Metadata Store`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
-import. NFS and SMB mounts are deliberately left out, by the flags our node
-exporter is started with rather than by the panels: a DittoFS mount under
-benchmark doesn't get FSSTAT'd on every scrape and can't hang a scrape on a
-stuck mount.
+import. `Journal` (`journal.json`) follows the journal's limits, performance
+and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
+virtual-root spans, their duration heatmap and quantiles, and a trace
+waterfall filtered to the journal. NFS and SMB mounts are deliberately left
+out of the node-exporter panels, by the flags our node exporter is started
+with rather than by the panels: a DittoFS mount under benchmark doesn't get
+FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
 
 `VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
 request rate, throughput and per-stage wire latency, then errors and refusals.
-It stays empty until the stack's Prometheus scrapes the node.
 
-`Metadata Store` (`metadata-store.json`) shows the metadata store's limits, performance and
-errors; its `dittofs_*` panels stay empty until the stack scrapes the node's metrics listener.
+`Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
+performance and errors.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a
@@ -436,8 +445,9 @@ sudo ufw allow in on dfsmon0
 no restart-after-reboot: run `start` again.
 
 Prometheus (`9090`, which collides with DittoFS's own default metrics port) is
-still not published: the stack scrapes node-exporter only, and the node's own
-series are not collected yet. The OTLP/HTTP receiver is published on
+still not published. The stack reaches the node's metrics listener through the
+host-side collector, so the node's own series land in Prometheus without
+publishing either port. The OTLP/HTTP receiver is published on
 `127.0.0.1:4318`, so a dev node's traces
 (`DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318`) land in this stack's Tempo.
 
