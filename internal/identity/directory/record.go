@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -115,20 +116,22 @@ func (r Record) Validate() error {
 	if !r.IsAD() && r.Schema != SchemaRFC2307 {
 		return fmt.Errorf("schema %q is neither %q nor %q", r.Schema, SchemaAD, SchemaRFC2307)
 	}
+	shown := withoutUserinfo(r.Address)
 	u, err := url.Parse(r.Address)
 	if err != nil {
-		return fmt.Errorf("address: %w", err)
+		// url.Error quotes the whole address, a password in it included.
+		return fmt.Errorf("address %q does not parse as a URL", shown)
 	}
 	if u.Scheme != "ldaps" && u.Scheme != "ldap" {
-		return fmt.Errorf("address %q is not ldaps:// or ldap://", r.Address)
+		return fmt.Errorf("address %q is not ldaps:// or ldap://", shown)
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("address %q names no host", r.Address)
+		return fmt.Errorf("address %q names no host", shown)
 	}
 	// A password in the address would sit in a plain setting, past the
 	// BindCredential reference meant to hold it.
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return fmt.Errorf("address %q holds more than ldaps:// or ldap://, a host and a port", r.Address)
+		return fmt.Errorf("address %q holds more than ldaps:// or ldap://, a host and a port", shown)
 	}
 	if err := checkPEM(r.TrustRoots); err != nil {
 		return err
@@ -174,4 +177,23 @@ func checkPEM(s string) error {
 		return errors.New("trust_roots is not a list of PEM certificates")
 	}
 	return nil
+}
+
+// withoutUserinfo is address with any userinfo in its authority replaced by
+// "redacted", so a refusal quoting it never carries a password, whether or
+// not the address parses as a URL.
+func withoutUserinfo(address string) string {
+	scheme, rest, ok := strings.Cut(address, "://")
+	if !ok {
+		return address
+	}
+	authority, tail := rest, ""
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		authority, tail = rest[:i], rest[i:]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return address
+	}
+	return scheme + "://redacted@" + authority[at+1:] + tail
 }

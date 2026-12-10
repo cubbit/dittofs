@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,29 @@ func TestRecordValidate(t *testing.T) {
 		tc.edit(&r)
 		if err := r.Validate(); (err != nil) != tc.refuse {
 			t.Errorf("%s: Validate(%+v) = %v, want refused %v", tc.name, r, err, tc.refuse)
+		}
+	}
+}
+
+// A refusal never quotes the password an address carries, whichever check
+// refuses it: the userinfo check, the scheme check, or the parse itself.
+func TestRecordRefusalKeepsTheAddressPasswordOut(t *testing.T) {
+	const password = "s3cr3t-pw"
+	for _, address := range []string{
+		"ldaps://binduser:" + password + "@dc1.corp.example",
+		"https://binduser:" + password + "@dc1.corp.example",
+		"ldaps://binduser:" + password + "@dc1.corp.example/x?y#z",
+		"ldaps://binduser:" + password + "@dc1 corp.example",
+		"ldaps://binduser:" + password + "@[::1",
+	} {
+		r := directory.Record{Schema: directory.SchemaAD, Address: address, Realm: "CORP.EXAMPLE", NetBIOSDomain: "CORP"}
+		err := r.Validate()
+		if err == nil {
+			t.Errorf("Validate with address %s = nil, want refused", address)
+			continue
+		}
+		if strings.Contains(err.Error(), password) {
+			t.Errorf("Validate with address %s = %q, want the password left out", address, err)
 		}
 	}
 }
