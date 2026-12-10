@@ -149,7 +149,8 @@ func (l *journalLineage) has(id journal.JournalID) bool {
 // its background contexts, the adapter gates the request-path ops on
 // IsSampled, and the engine's own Deps.Tracer takes the same adaptation.
 //
-// decision: journal.root marks the outermost journal span of a subtree as a
+// decision: journal.root is a trace-shape boolean, not one of RFC 25 §6.1's
+// operation fields. It marks the outermost journal span of a subtree as a
 // virtual root even when a caller's span is its OTel parent. The marker is an
 // attribute alone: the trace ID and parentage stay unchanged, so a trace can
 // be read as if it started at the journal without detaching it from the

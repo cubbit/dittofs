@@ -404,7 +404,7 @@ all_running() { lgtm_running && exporter_running && metrics_running; }
 metrics_target() {
     local target
     target="$(runt container inspect -f '{{index .Config.Labels "io.dittofs.monitoring.metrics_port"}}' "$METRICS_CONTAINER" 2>/dev/null || true)"
-    echo "${target:-$METRICS_PORT}"
+    printf '%s\n' "${target:-$METRICS_PORT}"
 }
 
 grafana_admin_password_args() {
@@ -464,6 +464,9 @@ cmd_start() {
     valid_port MONITORING_OTLP_HTTP_PORT "$OTLP_HTTP_PORT"
     valid_port MONITORING_OTLP_GRPC_PORT "$OTLP_GRPC_PORT"
     valid_port MONITORING_NODE_METRICS_PORT "$METRICS_PORT"
+    # Refuse an unquotable host name before the bridge network exists: the
+    # render functions run after it, and a failure there would leave it behind.
+    config_hostname >/dev/null
     # Normalise the spellings (04318 is 4318) so the config hash compares the
     # port the stack actually publishes, not the way it was written.
     GRAFANA_PORT="$((10#$GRAFANA_PORT))"
@@ -637,6 +640,7 @@ cmd_start() {
     runt run -d --name "$METRICS_CONTAINER" \
         --network host "${selinux_args[@]}" \
         --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
+        --read-only --memory 900m \
         "${log_args[@]}" \
         --label "$LABEL" \
         --label "io.dittofs.monitoring.metrics_port=$METRICS_PORT" \

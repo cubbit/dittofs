@@ -138,11 +138,28 @@
             {
               "targetBlank": false,
               "title": "Open journal trace",
-              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceID}&var-journal=$journal&var-op=$op"
+              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=$journal&var-op=$op"
             }
           ]
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceIdHidden"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": false
+              },
+              {
+                "id": "displayName",
+                "value": "Trace ID"
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 10,

@@ -142,9 +142,10 @@ Grafana's Explore:
   on a restart. Every span carries the `journal` attribute — the same 32 hex
   characters of identity the series label holds — so a trace filters to one
   journal the same way its series do, by the same value. The outermost span
-  of each journal subtree also carries `journal.root=true` (nested journal
-  spans carry `false`), which is what the **Journal Traces** dashboard uses
-  as its virtual root; the OTel parent and trace ID are unchanged.
+  of each journal subtree also carries `journal.root=true` (spans nested
+  within the same journal's subtree carry `false`; another journal's span is
+  still its own root), which is what the **Journal Traces** dashboard uses as
+  its virtual root; the OTel parent and trace ID are unchanged.
 
 The **Journal** dashboard, captured against a local node:
 

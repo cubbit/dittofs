@@ -97,7 +97,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Placement-index entries as a fraction of the configured extent limit. A full index refuses new placements.",
+      "description": "Index entries as a fraction of their limit. Content writes and fills are refused at the bound; removals and splits can carry the count above it.",
       "fieldConfig": {
         "defaults": {
           "max": 1,
@@ -163,7 +163,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Open segment descriptors as a fraction of their limit. Hitting the bound refuses new segment opens.",
+      "description": "Open segment descriptors as a fraction of their limit.",
       "fieldConfig": {
         "defaults": {
           "max": 1,
@@ -277,7 +277,7 @@
           "expr": "dittofs_journal_versions_left{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "versions left",
+          "legendFormat": "{{journal}} versions left",
           "range": true,
           "refId": "A"
         }
@@ -545,7 +545,7 @@
           "expr": "dittofs_journal_reserved_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "reserved",
+          "legendFormat": "{{journal}} reserved",
           "range": true,
           "refId": "A"
         },
@@ -558,7 +558,7 @@
           "expr": "dittofs_journal_held_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "held",
+          "legendFormat": "{{journal}} held",
           "range": true,
           "refId": "B"
         },
@@ -571,7 +571,7 @@
           "expr": "dittofs_journal_dirty_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "dirty",
+          "legendFormat": "{{journal}} dirty",
           "range": true,
           "refId": "C"
         },
@@ -584,7 +584,7 @@
           "expr": "dittofs_journal_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "unreclaimed",
+          "legendFormat": "{{journal}} unreclaimed",
           "range": true,
           "refId": "D"
         },
@@ -597,7 +597,7 @@
           "expr": "dittofs_journal_unreclaimed_ended_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "unreclaimed ended",
+          "legendFormat": "{{journal}} unreclaimed ended",
           "range": true,
           "refId": "E"
         },
@@ -610,7 +610,7 @@
           "expr": "dittofs_journal_repack_reserve_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "repack reserve",
+          "legendFormat": "{{journal}} repack reserve",
           "range": true,
           "refId": "F"
         },
@@ -623,7 +623,7 @@
           "expr": "dittofs_journal_headroom_bytes{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "headroom",
+          "legendFormat": "{{journal}} headroom",
           "range": true,
           "refId": "G"
         }
@@ -673,7 +673,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "loss generation"
+              "options": "{{journal}} loss generation"
             },
             "properties": [
               {
@@ -691,6 +691,42 @@
                     }
                   ]
                 }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "{{journal}} damaged segments"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": []
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "{{journal}} rejected segments"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": []
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "{{journal}} tag conflicts"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": []
               }
             ]
           }
@@ -724,7 +760,7 @@
           "expr": "dittofs_journal_read_only{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "read only",
+          "legendFormat": "{{journal}} read only",
           "range": false,
           "refId": "A"
         },
@@ -737,7 +773,7 @@
           "expr": "dittofs_journal_last_sync_error{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "last sync error",
+          "legendFormat": "{{journal}} last sync error",
           "range": false,
           "refId": "B"
         },
@@ -750,7 +786,7 @@
           "expr": "dittofs_journal_damaged_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "damaged segments",
+          "legendFormat": "{{journal}} damaged segments",
           "range": false,
           "refId": "C"
         },
@@ -763,7 +799,7 @@
           "expr": "dittofs_journal_rejected_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "rejected segments",
+          "legendFormat": "{{journal}} rejected segments",
           "range": false,
           "refId": "D"
         },
@@ -776,7 +812,7 @@
           "expr": "dittofs_journal_tag_conflicts{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "tag conflicts",
+          "legendFormat": "{{journal}} tag conflicts",
           "range": false,
           "refId": "E"
         },
@@ -789,7 +825,7 @@
           "expr": "dittofs_journal_loss_generation{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "loss generation",
+          "legendFormat": "{{journal}} loss generation",
           "range": false,
           "refId": "F"
         }
@@ -960,7 +996,7 @@
           "expr": "rate(dittofs_journal_syncs_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "syncs",
+          "legendFormat": "{{journal}} syncs",
           "range": true,
           "refId": "A"
         }
@@ -1013,7 +1049,7 @@
           "expr": "histogram_quantile(0.50, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "p50",
+          "legendFormat": "{{journal}} p50",
           "range": true,
           "refId": "A"
         },
@@ -1026,7 +1062,7 @@
           "expr": "histogram_quantile(0.95, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "p95",
+          "legendFormat": "{{journal}} p95",
           "range": true,
           "refId": "B"
         },
@@ -1039,7 +1075,7 @@
           "expr": "histogram_quantile(0.99, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "p99",
+          "legendFormat": "{{journal}} p99",
           "range": true,
           "refId": "C"
         }
@@ -1066,7 +1102,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "segment reopens"
+              "options": "{{journal}} segment reopens"
             },
             "properties": [
               {
@@ -1105,7 +1141,7 @@
           "expr": "rate(dittofs_journal_freed_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "freed",
+          "legendFormat": "{{journal}} freed",
           "range": true,
           "refId": "A"
         },
@@ -1118,7 +1154,7 @@
           "expr": "rate(dittofs_journal_repacked_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "repacked",
+          "legendFormat": "{{journal}} repacked",
           "range": true,
           "refId": "B"
         },
@@ -1131,7 +1167,7 @@
           "expr": "rate(dittofs_journal_segment_reopens_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "segment reopens",
+          "legendFormat": "{{journal}} segment reopens",
           "range": true,
           "refId": "C"
         }
@@ -1184,7 +1220,7 @@
           "expr": "dittofs_journal_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "segments",
+          "legendFormat": "{{journal}} segments",
           "range": true,
           "refId": "A"
         },
@@ -1197,7 +1233,7 @@
           "expr": "dittofs_journal_sealed{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "sealed",
+          "legendFormat": "{{journal}} sealed",
           "range": true,
           "refId": "B"
         },
@@ -1210,7 +1246,7 @@
           "expr": "dittofs_journal_pinned_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "pinned",
+          "legendFormat": "{{journal}} pinned",
           "range": true,
           "refId": "C"
         },
@@ -1223,7 +1259,7 @@
           "expr": "dittofs_journal_spares{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "spares",
+          "legendFormat": "{{journal}} spares",
           "range": true,
           "refId": "D"
         },
@@ -1236,7 +1272,7 @@
           "expr": "dittofs_journal_reconcile_spares{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "reconcile spares",
+          "legendFormat": "{{journal}} reconcile spares",
           "range": true,
           "refId": "E"
         },
@@ -1249,7 +1285,7 @@
           "expr": "dittofs_journal_headroom_spares_short{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "headroom short",
+          "legendFormat": "{{journal}} headroom short",
           "range": true,
           "refId": "F"
         }
@@ -1271,7 +1307,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "catalog segments"
+              "options": "{{journal}} catalog segments"
             },
             "properties": [
               {
@@ -1283,7 +1319,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "scanned segments"
+              "options": "{{journal}} scanned segments"
             },
             "properties": [
               {
@@ -1322,7 +1358,7 @@
           "expr": "dittofs_journal_recovery_duration_seconds{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "recovery duration",
+          "legendFormat": "{{journal}} recovery duration",
           "range": false,
           "refId": "A"
         },
@@ -1335,7 +1371,7 @@
           "expr": "dittofs_journal_recovery_catalog_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "catalog segments",
+          "legendFormat": "{{journal}} catalog segments",
           "range": false,
           "refId": "B"
         },
@@ -1348,7 +1384,7 @@
           "expr": "dittofs_journal_recovery_scanned_segments{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "scanned segments",
+          "legendFormat": "{{journal}} scanned segments",
           "range": false,
           "refId": "C"
         }
@@ -1495,7 +1531,7 @@
           "expr": "rate(dittofs_journal_reservation_refused_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "reservation refused",
+          "legendFormat": "{{journal}} reservation refused",
           "range": true,
           "refId": "A"
         },
@@ -1508,7 +1544,7 @@
           "expr": "rate(dittofs_journal_spare_refusals_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "spare refusals",
+          "legendFormat": "{{journal}} spare refusals",
           "range": true,
           "refId": "B"
         },
@@ -1521,7 +1557,7 @@
           "expr": "rate(dittofs_journal_index_refusals_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "index refusals",
+          "legendFormat": "{{journal}} index refusals",
           "range": true,
           "refId": "C"
         },
@@ -1534,7 +1570,7 @@
           "expr": "rate(dittofs_journal_fill_refused_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "fill refused",
+          "legendFormat": "{{journal}} fill refused",
           "range": true,
           "refId": "D"
         },
@@ -1547,7 +1583,7 @@
           "expr": "rate(dittofs_journal_headroom_draws_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "headroom draws",
+          "legendFormat": "{{journal}} headroom draws",
           "range": true,
           "refId": "E"
         }
@@ -1574,7 +1610,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "re-appended bytes"
+              "options": "{{journal}} re-appended bytes"
             },
             "properties": [
               {
@@ -1613,7 +1649,7 @@
           "expr": "rate(dittofs_journal_sync_failures_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "sync failures",
+          "legendFormat": "{{journal}} sync failures",
           "range": true,
           "refId": "A"
         },
@@ -1626,7 +1662,7 @@
           "expr": "rate(dittofs_journal_sync_reappended_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "re-appended bytes",
+          "legendFormat": "{{journal}} re-appended bytes",
           "range": true,
           "refId": "B"
         }
@@ -1732,7 +1768,7 @@
           "expr": "rate(dittofs_journal_torn_tails_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "torn tails",
+          "legendFormat": "{{journal}} torn tails",
           "range": true,
           "refId": "A"
         },
@@ -1745,7 +1781,7 @@
           "expr": "rate(dittofs_journal_scan_resyncs_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "scan resyncs",
+          "legendFormat": "{{journal}} scan resyncs",
           "range": true,
           "refId": "B"
         },
@@ -1758,7 +1794,7 @@
           "expr": "rate(dittofs_journal_stale_extents_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "stale extents",
+          "legendFormat": "{{journal}} stale extents",
           "range": true,
           "refId": "C"
         },
@@ -1771,7 +1807,7 @@
           "expr": "rate(dittofs_journal_superseded_extents_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "superseded extents",
+          "legendFormat": "{{journal}} superseded extents",
           "range": true,
           "refId": "D"
         },
@@ -1784,7 +1820,7 @@
           "expr": "rate(dittofs_journal_double_retires_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "double retires",
+          "legendFormat": "{{journal}} double retires",
           "range": true,
           "refId": "E"
         }
@@ -1837,7 +1873,7 @@
           "expr": "sum(rate(dittofs_health_export_partial_total{component=\"journal\",instance=\"$instance\"}[$__rate_interval])) or (vector(0) and on() (sum(dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"}) >= bool 0))",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "partial exports",
+          "legendFormat": "{{journal}} partial exports",
           "range": true,
           "refId": "A"
         }
@@ -1886,13 +1922,13 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "definition": "label_values(dittofs_journal_max_bytes{instance=\"$instance\"}, journal)",
         "includeAll": true,
         "label": "Journal",
         "multi": true,
         "name": "journal",
         "options": [],
-        "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "query": "label_values(dittofs_journal_max_bytes{instance=\"$instance\"}, journal)",
         "refresh": 1,
         "regex": "",
         "sort": 1,
@@ -1906,8 +1942,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_sync_mark_through{instance=~\"$instance\",journal=~\"$journal\"}, stream)",
-        "query": "label_values(dittofs_journal_sync_mark_through{instance=~\"$instance\",journal=~\"$journal\"}, stream)",
+        "definition": "label_values(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\"}, stream)",
+        "query": "label_values(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\"}, stream)",
         "refresh": 1,
         "sort": 1,
         "multi": true,
@@ -1938,13 +1974,13 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "definition": "label_values(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\"}, share)",
         "includeAll": true,
         "label": "Share",
         "multi": true,
         "name": "share",
         "options": [],
-        "query": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "query": "label_values(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\"}, share)",
         "refresh": 1,
         "regex": "",
         "sort": 1,

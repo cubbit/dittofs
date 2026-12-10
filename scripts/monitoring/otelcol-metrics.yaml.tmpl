@@ -13,6 +13,8 @@ receivers:
         - job_name: dittofs
           scrape_interval: 5s
           follow_redirects: false
+          body_size_limit: 16MB
+          sample_limit: 200000
           static_configs:
             - targets: ['127.0.0.1:@NODE_METRICS_PORT@']
               labels:
