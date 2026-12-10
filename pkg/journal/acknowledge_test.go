@@ -638,7 +638,23 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 	})
 	t.Run("another path's retirement it waited on", func(t *testing.T) {
 		p := truncatePlant(t)
-		j, _ := p.open(t)
+
+		var spares core.SparesWait
+
+		opts := append(p.opts(nil), WithSparesReady(func(w core.SparesWait) { spares = w }))
+
+		j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+
+		t.Cleanup(func() { _ = j.Close() })
+		withLimit(t, j)
+		shareOf(t, j, 1)
+
+		if err := spares.WaitSpares(t.Context()); err != nil {
+			t.Fatalf("wait for the pool's spares: %v", err)
+		}
 		complete := claimRetirement(t, j)
 		parked := make(chan struct{})
 		var once sync.Once
