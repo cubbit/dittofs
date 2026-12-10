@@ -41,8 +41,8 @@ const conditionJournalOpenRefused = "journal_open_refused"
 const conditionJournalRangeUnreadable = "journal_range_unreadable"
 
 // conditionJournalUnreconciled is RFC 25 §3.9's condition for a journal that
-// opened owing a metadata reconcile: its shares are not served, as this
-// version runs no reconcile.
+// opened owing a metadata reconcile the start could not settle: its shares
+// are not served, as this version runs no reconcile.
 const conditionJournalUnreconciled = "journal_unreconciled"
 
 // conditionJournalReadOnly is RFC 8 §11.1's condition for a journal turned

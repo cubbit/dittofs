@@ -66,10 +66,12 @@ type FakeJournal struct {
 	synced        entity.SyncMark         // the mark of the stream's last sync; zero before one
 	recorded      []entity.SyncMark       // the marks MarksRecorded was last handed
 
-	readOnly journal.ReadOnlyState   // ReadOnly's state, reported by Stats
-	owed     bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
-	refusal  error                   // what a write answers once read-only
-	undone   map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
+	readOnly      journal.ReadOnlyState   // ReadOnly's state, reported by Stats
+	owed          bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
+	unnamed       bool                    // OweReconcile's: the debt names no record the journal can account for
+	reconciledErr error                   // RefuseReconciled's: what the next Reconciled answers
+	refusal       error                   // what a write answers once read-only
+	undone        map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
 
 	afterRefusal func()         // AfterRefusal's action, run inside a refused WriteAt
 	pauseClone   func()         // PauseClone's wait, which the next CloneTarget takes
@@ -276,7 +278,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 		NextVersion:    journal.Version{Counter: j.last + 1},
 		ReadOnly:       j.readOnly,
 		ReservedBytes:  j.reservedBytes,
-		Recovery:       journal.RecoveryStats{Owed: j.owed},
+		Recovery:       journal.RecoveryStats{Owed: j.owed, UnnamedDebt: j.unnamed},
 	}
 
 	for tag, n := range j.held {
@@ -334,14 +336,50 @@ func (j *FakeJournal) Close() error {
 	return nil
 }
 
-// OweReconcile makes the journal report the metadata reconcile as owed, as a
-// journal does that opened over a damaged range. The debt is on disk, so a
-// Reopen does not clear it.
-func (j *FakeJournal) OweReconcile() {
+// OweReconcile makes the journal report the metadata reconcile as owed over
+// a range that names no record, as a journal does that opened over a damaged
+// range. The debt is on disk, so a Reopen does not clear it.
+func (j *FakeJournal) OweReconcile() { j.owe(true) }
+
+// OweNamedReconcile makes the journal report the metadata reconcile as owed
+// over ranges the open named: a debt of lost writes alone, whose records the
+// journal's own Reconciled settles.
+func (j *FakeJournal) OweNamedReconcile() { j.owe(false) }
+
+// owe sets the debt OweReconcile or OweNamedReconcile reports.
+func (j *FakeJournal) owe(unnamed bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	j.owed = true
+	j.unnamed = unnamed
+}
+
+// RefuseReconciled makes the next Reconciled answer err, as a settle the
+// headroom or the device refuses does. The debt stays.
+func (j *FakeJournal) RefuseReconciled(err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.reconciledErr = err
+}
+
+// Reconciled settles a debt whose ranges the open named: the fake keeps no
+// per-range records, so a named debt clears and an unnamed one stands.
+func (j *FakeJournal) Reconciled(ctx context.Context) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if j.closed {
+		return journal.ErrClosed
+	}
+	if j.reconciledErr != nil {
+		return j.reconciledErr
+	}
+	if !j.unnamed {
+		j.owed = false
+	}
+	return nil
 }
 
 // Reopen models the journal after a restart. It first closes what the

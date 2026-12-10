@@ -97,6 +97,56 @@ func TestStartRefusesTheSharesOfAJournalThatOwesAReconcile(t *testing.T) {
 	}
 }
 
+// A journal whose owed reconcile names only lost writes is settled at start:
+// the open recovered every lost record's extent, so the engine runs the
+// journal's own Reconciled and serves the shares, with no
+// journal_unreconciled condition.
+func TestStartSettlesAJournalWhoseDebtNamesItsRecords(t *testing.T) {
+	s := newStarter(t)
+	s.closeAtEnd(t)
+	s.j.OweNamedReconcile()
+
+	if err := s.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+
+	st := s.e.Stats()
+	for _, sh := range []engine.Share{s.one, s.two} {
+		if got := st.Shares[sh.ID].Refused; got != nil {
+			t.Errorf("share %v refused with %v, want it served", sh.ID, got)
+		}
+	}
+	if got := st.Journals[startDevice].Conditions; len(got) != 0 {
+		t.Errorf("conditions = %+v, want none: the named debt is settled", got)
+	}
+	if s.j.Stats().Recovery.Owed {
+		t.Errorf("the journal still owes the reconcile after start")
+	}
+}
+
+// A named debt whose settle fails is refused, not served: the engine re-reads
+// the debt after Reconciled and falls through to the refusal.
+func TestAJournalWhoseNamedDebtCannotBeSettledIsRefused(t *testing.T) {
+	s := newStarter(t)
+	s.closeAtEnd(t)
+	s.j.OweNamedReconcile()
+	s.j.RefuseReconciled(errors.New("headroom"))
+
+	if err := s.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+
+	st := s.e.Stats()
+	for _, sh := range []engine.Share{s.one, s.two} {
+		if got := st.Shares[sh.ID].Refused; !errors.Is(got, engine.ErrReconcileOwed) {
+			t.Errorf("share %v refused with %v, want ErrReconcileOwed", sh.ID, got)
+		}
+	}
+	if !s.j.Stats().Recovery.Owed {
+		t.Errorf("the journal's debt cleared despite the failed settle")
+	}
+}
+
 // No retry is armed, because no retry could clear a debt the disk keeps. The
 // retry's timer is armed by another goroutine after Start returns, so the
 // test closes the engine, which arms one timer of its own, and counts them.
