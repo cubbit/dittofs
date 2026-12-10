@@ -344,7 +344,8 @@ the whole file over it would stop a start or a reload that has nothing wrong.
 
 **A declared record has one source, the file.** A file declares a **source
 name**, stable across edits, and a **revision**, a number its author raises with
-every edit. Each record the file writes is marked **managed**, with the source
+every edit, as its top-level `source` and `revision` keys, beside `prune` and
+`prune_snapshots` (below). Each record the file writes is marked **managed**, with the source
 name, the revision and the content hash that wrote it. Ownership follows the
 source name, never the hash: a hash changes with every edit, and a record owned
 by a hash would refuse the next version of its own file. The API **MUST** refuse
@@ -987,7 +988,7 @@ Metric names are shown without the deployment's prefix, which the exporter adds.
 | each format's active version, and the lowest and highest version each node registers | `format_active_version`, `format_supported_min`, `format_supported_max` | gauges, labelled by format |
 | records refused, by component and reason | `config_refused_total` | counter |
 | changes refused because a setting is bound | `config_bound_refusals_total` | counter |
-| the provisioning file hash each node applied, and applies refused by reason | `config_provisioning_applied`, `config_provisioning_refused_total` | gauge, counter |
+| the provisioning file hash each node applied, and applies refused by reason | `config_provisioning_applied_timestamp_seconds`, `config_provisioning_refused_total` | gauge, counter; the hash is in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), since a hash is no gauge value |
 
 A node whose reconciled position stays behind a live record's own for longer
 than the 5 s propagation bound ([§5](#5.%20Binding%20classes)) is a health condition of that node,
