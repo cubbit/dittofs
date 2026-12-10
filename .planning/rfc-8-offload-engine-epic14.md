@@ -201,7 +201,7 @@ the scheduler itself guarantees is epic 13's, held by its tests; a row here stat
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R37 | The queue's entries by journal, source and state and per share, the instance's total, and events posted by `event` (`dirty`, `age_tick`, `pressure`, `removal_pending`) | MUST | RFC 8 §14 | T14.1, T14.3, T14.4, T14.7 |
+| R37 | The queue's entries by journal, source and state and per share, each source's reservation of the instance's total by journal and source (the instance's total is their sum), and events posted by `event` (`dirty`, `age_tick`, `pressure`, `removal_pending`) | MUST | RFC 8 §14 | T14.1, T14.3, T14.4, T14.7 |
 | R38 | Per journal and source, the scheduler's own figures, reported by shard: the oldest pending entry's age, the last run's return, runs in flight and their bound, runs overdue, items dropped and items expired | MUST | RFC 8 §14, §6.1.1 | T14.1 |
 | R39 | Per share: removals not done and the oldest one's age; phase-2 runs by `result` (`done`, `advanced`, `conflict`, `error`) | MUST | RFC 8 §14 | T14.5, T14.6 |
 | R40 | Time waiting on the work queue's lock, not labelled by share: the scheduler's, which every post takes, and the work lists' | MUST | RFC 8 §14, §1.1 | T14.3, T14.6 |
