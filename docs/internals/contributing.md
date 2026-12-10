@@ -251,11 +251,11 @@ scripts/monitoring.sh status         # show containers, Grafana URL, OTLP endpoi
 Both images are pinned by digest, so there is nothing to refresh: a newer image
 is a change to the script.
 
-Edits to an existing dashboard JSON hot-reload within ~10 s while the stack
-runs; a new dashboard file, a change to the Prometheus or collector template,
-the provisioning file, the ports, the data directory, the checkout the stack
-was started from or the script's `run` flags need a `stop` and `start` (a
-running `start` warns about the older config).
+Dashboard JSON hot-reloads within ~10 s while the stack runs, including a new
+file in the dashboards directory. A change to the Prometheus or collector
+template, the provisioning file, the ports, the data directory, the checkout
+the stack was started from or the script's `run` flags needs a `stop` and
+`start` (a running `start` warns about the older config).
 
 Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`),
 `MONITORING_NODE_EXPORTER_PORT` (default `9100`),

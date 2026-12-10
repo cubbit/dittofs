@@ -18,14 +18,13 @@ receivers:
               labels:
                 instance: '@HOSTNAME@'
 
-processors:
-  batch:
-    timeout: 5s
-
 exporters:
   otlp_http:
     endpoint: http://127.0.0.1:@OTLP_HTTP_PORT@
 
+# decision: telemetry metrics level none (and no extensions) keeps this
+# host-network collector from opening its own 127.0.0.1:8888 listener; the
+# node's loopback listener is the only metrics endpoint on the host.
 service:
   telemetry:
     metrics:
@@ -33,5 +32,4 @@ service:
   pipelines:
     metrics:
       receivers: [prometheus]
-      processors: [batch]
       exporters: [otlp_http]

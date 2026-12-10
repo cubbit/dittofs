@@ -12,9 +12,9 @@
 #          MONITORING_NODE_EXPORTER_PORT (default 9100),
 #          MONITORING_OTLP_HTTP_PORT (default 4318),
 #          MONITORING_OTLP_GRPC_PORT (default 4317),
-#          MONITORING_NODE_METRICS_PORT (default 9090),
-#          the node's loopback metrics listener the host-side collector
-#          scrapes; it is an outbound scrape target, not a published port,
+#          MONITORING_NODE_METRICS_PORT (default 9090), the node's loopback
+#          metrics listener the host-side collector scrapes; it is an
+#          outbound scrape target, not a published port.
 #   Data:  MONITORING_DATA_DIR (default: the dittofs-monitoring-data volume,
 #          wherever the container runtime puts it — set it to keep the
 #          stack's time series off the disk under benchmark).
@@ -511,6 +511,12 @@ cmd_start() {
     # no-op above, a Ctrl-C must not tear down a healthy stack.
     trap 'teardown; die "interrupted — the stack was cleaned up."' INT TERM
 
+    # A stack started before the metrics sidecar existed has no collector; say
+    # why this start is not the usual no-op.
+    if lgtm_running && exporter_running && ! metrics_running; then
+        warn "this stack has no node metrics collector; restarting to add it"
+    fi
+
     # Half-started or half-torn-down leftovers are cleaned up, never adopted.
     # stop before rm -f: a leftover LGTM may hold a TSDB that SKIPS recovery
     # when SIGKILLed (teardown does the same for a full stop).
@@ -642,6 +648,7 @@ cmd_start() {
 
     require_exporter_running
     wait_for_node_target || warn "the node exporter target is not up: a host firewall may block $BRIDGE_NAME — on ufw default-deny hosts: sudo ufw allow in on $BRIDGE_NAME"
+    wait_for_node_metrics || warn "the node metrics target is not up: start dfs with metrics.listen 127.0.0.1:$METRICS_PORT; the journal panels stay empty until then"
     # Again after the wait: a target that answers proves nothing by itself,
     # another exporter on the same port answers as well. The metrics
     # collector is checked again for the same reason.
@@ -820,6 +827,20 @@ wait_for_node_target() {
     return 1
 }
 
+wait_for_node_metrics() {
+    info "waiting for the node metrics target..."
+    local _i result # loop counter; Prometheus's answer
+    local deadline=$((SECONDS + 15))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        result="$(runt exec "$LGTM_CONTAINER" curl -s --max-time 5 --data-urlencode 'query=up{job="dittofs"}' 'localhost:9090/api/v1/query' 2>/dev/null || true)"
+        case "$result" in
+            *'"job":"dittofs"'*'"1"]'*) return 0 ;;
+        esac
+        sleep 2
+    done
+    return 1
+}
+
 # Empty when the container is gone, which a caller has to expect: the stack
 # can be stopped by someone else between two commands of this script.
 published_port() {
@@ -920,7 +941,12 @@ cmd_status() {
         running_port="${running_port:-$GRAFANA_PORT}"
         out="running: Grafana at http://127.0.0.1:$running_port"
     elif lgtm_running; then
-        out="partially running: a collector is not running; run 'stop' then 'start'"
+        local missing=""
+        exporter_running || missing="$NODE_EXPORTER_CONTAINER"
+        if ! metrics_running; then
+            missing="${missing:+$missing and }$METRICS_CONTAINER"
+        fi
+        out="partially running: $missing not running; run 'stop' then 'start'"
     elif exporter_running || metrics_running; then
         out="partially running: Grafana is not running; run 'stop' then 'start'"
     else

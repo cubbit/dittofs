@@ -1,12 +1,12 @@
 {
-  "editable": true,
+  "editable": false,
   "panels": [
     {
       "datasource": {
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "Distribution of journal-root span durations over time, from Tempo's TraceQL metrics. Each cell is the count of spans in that duration bucket.",
+      "description": "Distribution of journal-root span durations over time, from Tempo's TraceQL metrics. Each tile is an aggregate of spans, so it has no single trace; click a pink exemplar dot to open that span's trace, or select a row in the root-span table below.",
       "fieldConfig": {
         "defaults": {
           "unit": "s"
@@ -59,8 +59,7 @@
           "metricsQueryType": "range",
           "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | histogram_over_time(span:duration)",
           "queryType": "traceql",
-          "refId": "A",
-          "step": "15s"
+          "refId": "A"
         }
       ],
       "title": "Journal-root duration heatmap",
@@ -112,8 +111,7 @@
           "metricsQueryType": "range",
           "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
           "queryType": "traceql",
-          "refId": "A",
-          "step": "15s"
+          "refId": "A"
         }
       ],
       "title": "Journal-root duration quantiles",
@@ -168,7 +166,7 @@
           "query": "{ span.journal =~ \".*$journal.*\" && span.journal.root = true && span:name =~ \"journal.$op\" } | select(span:name, span:duration, span.journal)",
           "queryType": "traceql",
           "refId": "A",
-          "tableType": "traces"
+          "tableType": "spans"
         }
       ],
       "title": "Journal-root spans",
@@ -190,7 +188,7 @@
         "type": "tempo",
         "uid": "tempo"
       },
-      "description": "The selected trace, filtered to the selected journal and to spans whose name contains journal. so the journal's outer span is the visible root. The stored trace is not modified.",
+      "description": "The trace selected in the root-span table, filtered to the selected journal and to spans whose name contains journal. Select a row above; the stored trace is not modified.",
       "fieldConfig": {
         "defaults": {},
         "overrides": []
@@ -236,7 +234,7 @@
       "type": "traces"
     }
   ],
-  "refresh": "5s",
+  "refresh": "30s",
   "schemaVersion": 41,
   "tags": [
     "dittofs",
