@@ -1207,7 +1207,7 @@ dt flaky
 
 ### `dt flaky scan`
 
-List the lines of Go tests that look like a flaky shape, as FILE:LINE: SCENARIO: why, the scenarios of docs/internals/testing-flaky.md; with no PATH, the test files the branch adds or changes since --base. Suspects to read, not verdicts: exit 0 either way
+List the lines of Go tests that look like a flaky shape, as FILE:LINE: SCENARIO: why, the scenarios of docs/internals/testing-flaky.md; with no PATH, the test files the branch adds or changes since --base. Suspects to read, not verdicts: exit 0 when every file was scanned, whether or not there are hits
 
 ```text
 dt flaky scan [PATH...] [--base REF] [flags]

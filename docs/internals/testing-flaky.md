@@ -78,18 +78,27 @@ same load once fixed (#7803). Use more than plain repeats:
 `FILE:LINE: SCENARIO: why`. Its hits are suspects to read against their scenario, not verdicts.
 
 ```bash
-test/harness/bin/dt flaky scan                # the test files the branch adds or changes
+test/harness/bin/dt flaky scan                # the test files the branch commits (commit first)
 test/harness/bin/dt flaky scan pkg/journal    # every test file under a folder
 ```
 
-It finds S1, S2, S3, S7, S8, S9, S11, S19 and S20. It parses the code, so an aliased import does
-not hide a call, and it leaves out the safe forms: a sleep or a wall-clock deadline inside a poll
-loop (a loop around a subtest does not count), a short timer that shows nothing arrives,
-`t.Setenv`, port 0, a port helper and `runtime.Stack`. It sees only a window it can read as under a
-second: a 5 s window around real work (S3), or one held in a variable, is found by reading.
+It finds S1, S2, S3, S7, S8, S9, S11, S19 and S20. It parses the code, so an aliased import does not
+hide a call, and it leaves out the safe forms: a sleep or a wall-clock deadline inside a poll loop
+(a loop around a subtest does not count), a short timer that shows nothing arrives, `t.Setenv` (and
+an `os.Unsetenv` of a name the function gave to `t.Setenv`, or any state put back in a `t.Cleanup`),
+port 0 and `runtime.Stack`. It takes any loop for a poll loop, so a sleep then a check, or a
+wall-time bound, in a loop over cases is found by reading. So are a port helper that returns a
+number to bind later (S8), a port on every address (`":12049"`, `"0.0.0.0:2049"`), a bare
+`<-time.After(d)` used as a sleep, an `Advance` in a loop that waits on a ticker made before it
+(S20), and a call through a dot-import (`import . "time"`). It sees only a window it can read as
+under a second: a 5 s window around real work (S3), one held in a variable, or one set by
+`context.WithDeadline`, is found by reading. It reads every string for S8, so a port written in an
+error message or a command argument is a suspect to dismiss. With no PATH it reads the committed
+changes only, and warns when a test file has changes that are not committed. A clean scan is not a
+clean test.
 
 Everything else is found by reading: every test that starts a component with workers, an injected
-clock or a fault hook (S5, S6, S12, S14, S15, S16, S21 to S24, S27), and every changed product file
+clock or a fault hook (S5, S6, S12, S14, S15, S16, S20 to S24, S27), and every changed product file
 with a goroutine, a `select` or a deferred release (S13). S4, S10, S17, S18, S25 and S26 show in the
 failure more than in the code.
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,31 @@ func TestFlakyScanBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, filepath.Join("new", "x_test.go")+":9: S1: ") || strings.Contains(out, "old") {
+	if !strings.Contains(out, filepath.Join("new", "x_test.go")+":9: S1: ") ||
+		strings.Contains(out, filepath.Join("old", "x_test.go")) {
 		t.Errorf("dt flaky scan --base HEAD~1:\n%s\nwant the new file's sleep only", out)
+	}
+}
+
+// A folder that is a link is walked, a file that does not parse does not hide
+// the others, and a path that is not a test file is an error.
+func TestFlakyScanPathEdges(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "real", "a_test.go"), sleepyTest)
+	writeFile(t, filepath.Join(dir, "real", "b_test.go"), "package p\nfunc {")
+	writeFile(t, filepath.Join(dir, "real", "c.go"), "package p\n")
+	if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "link")); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+
+	out, err := dt(t, "flaky", "scan", filepath.Join(dir, "link"))
+	if err == nil {
+		t.Error("a file that does not parse: want an error at the end")
+	}
+	if !strings.Contains(out, "a_test.go:9: S1: ") {
+		t.Errorf("dt flaky scan through a link:\n%s\nwant the sleep of a_test.go", out)
+	}
+	if _, err := dt(t, "flaky", "scan", filepath.Join(dir, "real", "c.go")); err == nil {
+		t.Error("a path that is not a _test.go file: want an error")
 	}
 }

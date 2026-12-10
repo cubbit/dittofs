@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path"
 	"regexp"
 	"slices"
@@ -25,6 +26,11 @@ type Hit struct {
 
 // fixedAddr is a loopback address with a port other than 0, written into
 // the test.
+//
+// decision: a port that comes from a helper is not judged, since the scan
+// cannot tell a helper that hands over a bound listener from one that returns
+// a number to bind later; nor is a port with no host, as ":12049". Both are
+// found by reading. Match them here if a reused port turns up in one.
 var fixedAddr = regexp.MustCompile(`(127\.0\.0\.1|localhost|\[::1\]):[1-9]`)
 
 // Scan parses one Go source file, named name for its errors, and returns its
@@ -35,7 +41,7 @@ func Scan(name string, src []byte) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := scanner{fset: fset, pkgs: map[string]string{}, since: map[string]bool{}}
+	s := scanner{fset: fset, pkgs: map[string]string{}}
 	for _, im := range f.Imports {
 		p, err := strconv.Unquote(im.Path.Value)
 		if err != nil {
@@ -48,10 +54,32 @@ func Scan(name string, src []byte) ([]Hit, error) {
 		s.pkgs[local] = p
 	}
 	// First pass: the loops, whether each waits on real time, and the names
-	// that hold a time.Since.
+	// that hold an elapsed wall time, each in its own function.
+	var fn *ast.FuncDecl
+	held := func(n ast.Node, name string, value ast.Expr) {
+		scope := ast.Node(f)
+		if fn != nil && within(n, fn) {
+			scope = fn
+		}
+		if s.elapsed(value) {
+			s.since = append(s.since, named{name: name, scope: scope})
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		var body ast.Node
 		switch n := n.(type) {
+		case *ast.FuncDecl:
+			fn = n
+			s.decls = append(s.decls, n)
+		case *ast.CallExpr:
+			// What a cleanup runs puts state back.
+			if sel, ok := n.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Cleanup" {
+				for _, a := range n.Args {
+					if fl, ok := a.(*ast.FuncLit); ok {
+						s.cleanups = append(s.cleanups, fl)
+					}
+				}
+			}
 		case *ast.ForStmt:
 			body = n
 		case *ast.RangeStmt:
@@ -60,8 +88,14 @@ func Scan(name string, src []byte) ([]Hit, error) {
 			s.funcs = append(s.funcs, n)
 		case *ast.AssignStmt:
 			for i, r := range n.Rhs {
-				if id, ok := lhsIdent(n, i); ok && s.pkgCall(r) == "time.Since" {
-					s.since[id] = true
+				if id, ok := lhsIdent(n, i); ok {
+					held(n, id, r)
+				}
+			}
+		case *ast.ValueSpec:
+			if len(n.Names) == len(n.Values) {
+				for i, id := range n.Names {
+					held(n, id.Name, n.Values[i])
 				}
 			}
 		}
@@ -78,20 +112,29 @@ func Scan(name string, src []byte) ([]Hit, error) {
 
 type loop struct {
 	body     ast.Node // the whole loop, its condition and post statement in
-	realTime bool     // the body sleeps, waits on a timer or polls with a deadline
+	realTime bool     // the body sleeps, waits on a timer, or reads the wall time gone by or left
+}
+
+// named is a name and the function it is declared in, or the file.
+type named struct {
+	name  string
+	scope ast.Node
 }
 
 type scanner struct {
 	fset  *token.FileSet
 	pkgs  map[string]string // an import's local name to its path
-	since map[string]bool   // names assigned a time.Since
+	since []named           // names assigned an elapsed wall time
 	loops []loop
 	funcs []*ast.FuncLit // a function literal ends the loop around it: a subtest is not a poll
-	hits  []Hit
+	// the function literals given to a Cleanup, and the function declarations
+	cleanups []*ast.FuncLit
+	decls    []*ast.FuncDecl
+	hits     []Hit
 }
 
 func (s *scanner) hit(n ast.Node, scenario, why string) {
-	s.hits = append(s.hits, Hit{Line: s.fset.Position(n.Pos()).Line, Scenario: scenario, Why: why})
+	s.hits = append(s.hits, Hit{Line: s.fset.PositionFor(n.Pos(), false).Line, Scenario: scenario, Why: why})
 }
 
 func (s *scanner) visit(n ast.Node) bool {
@@ -112,7 +155,7 @@ func (s *scanner) visit(n ast.Node) bool {
 		}
 	case *ast.AssignStmt:
 		for _, l := range n.Lhs {
-			if p := s.pkgSel(l); p == "os.Stdout" || p == "os.Stderr" {
+			if p := s.pkgSel(l); (p == "os.Stdout" || p == "os.Stderr") && !s.inCleanup(n) {
 				s.hit(n, "S9", p+" reassigned: inject an io.Writer")
 			}
 		}
@@ -123,6 +166,10 @@ func (s *scanner) visit(n ast.Node) bool {
 func (s *scanner) call(c *ast.CallExpr) {
 	switch name := s.pkgCall(c); name {
 	case "time.Sleep":
+		// decision: a sleep in any loop is taken for the pause of a poll,
+		// since the scan cannot tell a poll loop from a loop over cases; a
+		// sleep then a check in a loop over cases is found by reading. Exempt
+		// only a loop that reads the polled state if a flake turns up in one.
 		if !s.inLoop(c, false) {
 			s.hit(c, "S1", "a sleep, then the test goes on: wait on the event or poll the condition")
 		}
@@ -137,6 +184,13 @@ func (s *scanner) call(c *ast.CallExpr) {
 			s.hit(c, "S7", name+" to let another goroutine run first: park one side with a hook")
 		}
 	case "os.Setenv", "os.Unsetenv", "os.Chdir":
+		// decision: a call that puts state back is not a suspect: one in a
+		// Cleanup, or an Unsetenv of a name the same function gave to
+		// t.Setenv, since testing.T has no Unsetenv and the pair is the way to
+		// unset and still restore.
+		if s.inCleanup(c) || name == "os.Unsetenv" && s.setByTest(c) {
+			break
+		}
 		s.hit(c, "S9", name+" changes the process for every test: use the testing.T method")
 	case "runtime.ReadMemStats", "runtime.NumGoroutine":
 		s.hit(c, "S19", name+" counts the whole process: use testing.AllocsPerRun, or find the goroutines by name")
@@ -154,11 +208,17 @@ func (s *scanner) method(c *ast.CallExpr) {
 		}
 		if f.Sel.Name == "After" || f.Sel.Name == "Before" {
 			// In a loop it is the backstop of a poll.
-			if s.pkgCall(f.X) == "time.Now" && !s.inLoop(c, false) {
+			if s.readsNow(c) && !s.inLoop(c, false) {
 				s.hit(c, "S11", "an expiry checked against the wall clock: inject the clock")
 			}
 		}
 	}
+}
+
+// readsNow says whether the After or Before call c compares against time.Now.
+func (s *scanner) readsNow(c *ast.CallExpr) bool {
+	f, ok := c.Fun.(*ast.SelectorExpr)
+	return ok && (s.pkgCall(f.X) == "time.Now" || len(c.Args) == 1 && s.pkgCall(c.Args[0]) == "time.Now")
 }
 
 // inLoop says whether n is in a loop of its own function; with realTime,
@@ -170,11 +230,44 @@ func (s *scanner) inLoop(n ast.Node, realTime bool) bool {
 	})
 }
 
+// inCleanup says whether n is in a function literal given to a Cleanup.
+func (s *scanner) inCleanup(n ast.Node) bool {
+	return slices.ContainsFunc(s.cleanups, func(f *ast.FuncLit) bool { return within(n, f) })
+}
+
+// setByTest says whether the function around the os.Unsetenv call c also
+// calls t.Setenv on the same name.
+func (s *scanner) setByTest(c *ast.CallExpr) bool {
+	if len(c.Args) != 1 {
+		return false
+	}
+	key := types.ExprString(c.Args[0])
+	found := false
+	for _, d := range s.decls {
+		if !within(c, d) {
+			continue
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 0 {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Setenv" && s.pkgSel(sel) == "" &&
+					types.ExprString(call.Args[0]) == key {
+					found = true
+				}
+			}
+			return !found
+		})
+	}
+	return found
+}
+
 func within(n, outer ast.Node) bool { return outer.Pos() <= n.Pos() && n.End() <= outer.End() }
 
 func (s *scanner) waitsOnRealTime(body ast.Node) bool {
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false // a function literal ends the loop, as in inLoop
+		}
 		c, ok := n.(*ast.CallExpr)
 		if !ok || found {
 			return !found
@@ -183,8 +276,14 @@ func (s *scanner) waitsOnRealTime(body ast.Node) bool {
 		case "time.Sleep", "time.After", "time.NewTimer", "time.NewTicker":
 			found = true
 		}
-		if sel, ok := c.Fun.(*ast.SelectorExpr); ok && strings.HasPrefix(sel.Sel.Name, "Eventually") {
+		if s.elapsed(c) {
 			found = true
+		}
+		if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+			if strings.HasPrefix(sel.Sel.Name, "Eventually") ||
+				(sel.Sel.Name == "After" || sel.Sel.Name == "Before") && s.readsNow(c) {
+				found = true // a deadline against the wall clock
+			}
 		}
 		return !found
 	})
@@ -194,6 +293,10 @@ func (s *scanner) waitsOnRealTime(body ast.Node) bool {
 // subSecond says whether a duration written as units, or a literal count of
 // a unit, is under a second. A duration it cannot read is not, nor is zero:
 // a context already expired on purpose.
+//
+// decision: only zero counts as expired on purpose, so a window of a few
+// nanoseconds is still a suspect to read. Exempt it too if such windows turn
+// out to be used only as expired contexts.
 func (s *scanner) subSecond(e ast.Expr) bool {
 	d, ok := s.duration(e)
 	return ok && d > 0 && d < time.Second
@@ -215,7 +318,15 @@ func (s *scanner) duration(e ast.Expr) (time.Duration, bool) {
 	case *ast.BinaryExpr:
 		x, okx := s.duration(e.X)
 		y, oky := s.duration(e.Y)
-		return x * y, e.Op == token.MUL && okx && oky
+		switch {
+		case !okx || !oky:
+			return 0, false
+		case e.Op == token.MUL:
+			return x * y, true
+		case e.Op == token.QUO && y != 0:
+			return x / y, true
+		}
+		return 0, false
 	}
 	d, ok := units[s.pkgSel(e)]
 	return d, ok
@@ -223,9 +334,27 @@ func (s *scanner) duration(e ast.Expr) (time.Duration, bool) {
 
 func (s *scanner) isSince(e ast.Expr) bool {
 	if id, ok := e.(*ast.Ident); ok {
-		return s.since[id.Name]
+		return slices.ContainsFunc(s.since, func(v named) bool { return v.name == id.Name && within(id, v.scope) })
 	}
-	return s.pkgCall(e) == "time.Since"
+	return s.elapsed(e)
+}
+
+// elapsed says whether e reads the wall time gone by or left: time.Since,
+// time.Until or time.Now().Sub, or a method of one, as .Seconds().
+func (s *scanner) elapsed(e ast.Node) bool {
+	c, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	switch s.pkgCall(c) {
+	case "time.Since", "time.Until":
+		return true
+	}
+	sel, ok := c.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	return sel.Sel.Name == "Sub" && s.pkgCall(sel.X) == "time.Now" || s.elapsed(sel.X)
 }
 
 // pkgCall names a call of an imported package's function, as "time.Sleep",
