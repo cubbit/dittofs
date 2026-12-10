@@ -145,15 +145,19 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	}
 	var current []byte
 	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
+		field := "key_file"
+		if i > 0 {
+			field = "retired_files"
+		}
 		id, err := keyFileID(f)
 		if err != nil {
-			return nil, nil, openFailed(f, err)
+			return nil, nil, openFailed(field, f, err)
 		}
 		if slices.ContainsFunc(k.StorageKeys, func(s provider.StorageKey) bool {
 			u, err := uuid.Parse(s.ID)
 			return err == nil && bytes.Equal(u[:], id)
 		}) {
-			return nil, nil, fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)
+			return nil, nil, &invalidFile{field: field, err: fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)}
 		}
 		if i == 0 {
 			current = id
@@ -174,7 +178,12 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		},
 	})
 	if err != nil {
-		return nil, nil, openFailed(cfg.KeyFile, err)
+		// The provider opens every held file and its error names the one that
+		// failed, which is the key file's only when no retired file is held.
+		if len(cfg.RetiredKeyFiles) == 0 {
+			return nil, nil, openFailed("key_file", cfg.KeyFile, err)
+		}
+		return nil, nil, openFailed("", "", err)
 	}
 	e, err := p.VerifyEscrow(ctx, copy)
 	if err != nil {
@@ -187,23 +196,44 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	return materials, pass, err
 }
 
-// openFailed is a failure to open the key file at path: one that may pass on
-// a retry, a read of the file or of the key records, as
-// keys.ErrMaterialUnavailable; one that will not, a file that is corrupt or
-// does not open under the passphrase, as settings.ErrInvalid. Neither names
-// a byte of the file.
-func openFailed(path string, err error) error {
+// openFailed is a failure to open the key file at path, held in
+// remote.materials' field, or, path and field empty, one of the store's key
+// files the provider's error names: one that may pass on a retry, a read of
+// the file or of the key records, as keys.ErrMaterialUnavailable; one that
+// will not, a file that is corrupt or does not open under the passphrase, as
+// settings.ErrInvalid naming the field. Neither names a byte of the file.
+func openFailed(field, path string, err error) error {
 	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		path = pe.Path
+	}
 	switch {
-	case errors.As(err, &pe), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+	case pe != nil, errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("content: key file %s cannot be read now: %w", path, keys.ErrMaterialUnavailable)
 	case errors.Is(err, keyfile.ErrCorrupt), errors.Is(err, keyfile.ErrUnwrap):
-		return fmt.Errorf("%w: key file %s is corrupt or does not open under the node's passphrase", settings.ErrInvalid, path)
+		if path == "" {
+			return &invalidFile{field: field, err: fmt.Errorf("%w: a key file is corrupt or does not open under the node's passphrase: %w", settings.ErrInvalid, err)}
+		}
+		return &invalidFile{field: field, err: fmt.Errorf("%w: key file %s is corrupt or does not open under the node's passphrase", settings.ErrInvalid, path)}
 	}
 	// The rest is the records' walk, or a provider refusal no read
 	// repairs, such as a storage key matched by fingerprint alone.
 	return fmt.Errorf("content: open the store's key files: %w: %w", keys.ErrMaterialUnavailable, err)
 }
+
+// invalidFile is a settings.ErrInvalid refusal of a key file, naming the
+// field of remote.materials that holds it, empty when it may be any.
+type invalidFile struct {
+	field string
+	err   error
+}
+
+func (e *invalidFile) Error() string { return e.err.Error() }
+func (e *invalidFile) Unwrap() error { return e.err }
+
+// Field is the member of remote.materials holding the refused file, empty
+// when the file may be the key file or a retired one.
+func (e *invalidFile) Field() string { return e.field }
 
 // AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
 // added unless it holds it already, when it is row unchanged.

@@ -164,7 +164,10 @@ type Deps struct {
 type storeKeys interface {
 	// VerifyEscrow checks copy, an off-host copy of store's current key
 	// file, and returns the remote.materials row it judged and the pass,
-	// encoded as remote.escrowed holds one. It records nothing.
+	// encoded as remote.escrowed holds one. It records nothing. A key file it
+	// refuses for good is settings.ErrInvalid, whose Field method, when it
+	// has one, names the member of remote.materials holding the file, empty
+	// when that may be any.
 	VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, err error)
 	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
 	// added once.

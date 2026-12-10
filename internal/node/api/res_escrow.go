@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -67,7 +68,13 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrowRequest]) (es
 	}
 	materials, pass, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
 	if errors.Is(err, settings.ErrInvalid) {
-		return escrowCheck{}, &componentError{field: storeMaterials + ".key_file", detail: err.Error(), err: err}
+		field := storeMaterials + ".key_file"
+		// A refused file names the member of remote.materials holding it.
+		var named interface{ Field() string }
+		if errors.As(err, &named) {
+			field = strings.TrimSuffix(storeMaterials+"."+named.Field(), ".")
+		}
+		return escrowCheck{}, &componentError{field: field, detail: err.Error(), err: err}
 	}
 	return escrowCheck{materials, pass}, err
 }

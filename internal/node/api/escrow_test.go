@@ -343,6 +343,50 @@ func TestVerifyEscrowRefusedByCause(t *testing.T) {
 	}
 }
 
+// A retired file the node cannot use is refused 400 invalid naming the
+// file that failed, never the key file, which opens: one the provider fails
+// to open under the passphrase under remote.materials, as the provider's
+// error is not told apart by member, and a corrupt one under
+// remote.materials.retired_files.
+func TestVerifyEscrowNamesTheRetiredFileThatFails(t *testing.T) {
+	dir := t.TempDir()
+	garbage := filepath.Join(dir, "garbage.key")
+	if err := os.WriteFile(garbage, []byte("not a key file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	otherPass, _ := writeKeyFile(t, dir, "other-pass.key", "another passphrase")
+	for _, tc := range []struct {
+		name, retired, field string
+	}{
+		{"a retired file under another passphrase", otherPass, "remote.materials"},
+		{"a corrupt retired file", garbage, "remote.materials.retired_files"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := escrowServe(t, entity.RoleAdmin)
+			st, a, copyA := escrowStore(t, s)
+			if err := s.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+				row, _, err := tx.Setting(storeAt(idOf(t, st)), "remote.materials")
+				if err != nil {
+					return err
+				}
+				v := `{"key_file":"` + a + `","retired_files":["` + tc.retired + `"]}`
+				_, err = tx.PutSetting(entity.Setting{Scope: storeAt(idOf(t, st)), Key: "remote.materials", Value: []byte(v)}, row.Generation)
+				return err
+			}); err != nil {
+				t.Fatalf("hold %s as retired: %v", tc.retired, err)
+			}
+			r := verifyEscrow(t, s, st, copyA)
+			p := r.problem(t)
+			if r.status != http.StatusBadRequest || p.Code != "invalid" || p.Field != tc.field {
+				t.Errorf("answered %d %s, want 400 invalid naming %q", r.status, r.body, tc.field)
+			}
+			if !strings.Contains(p.Detail, tc.retired) || strings.Contains(p.Detail, a) {
+				t.Errorf("detail %q, want it naming the retired file %s and not the key file %s", p.Detail, tc.retired, a)
+			}
+		})
+	}
+}
+
 // verify-escrow is admin's: an operator, who may create the store, is
 // refused 403 and writes nothing.
 func TestVerifyEscrowIsAdmins(t *testing.T) {
