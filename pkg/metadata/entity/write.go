@@ -120,7 +120,7 @@ type WriteMeta struct {
 // does and returns the record's new generation, or version, the value a
 // read after the commit reports and the next write passes as its expect; a
 // quota that limits nothing is deleted and returns zero. A deletion is its
-// first transaction, the mark. A read is tracked, so
+// first transaction, the mark. A read is tracked, NodeIDs alone excepted, so
 // a concurrent write of what it read makes the transaction retry, and the
 // write's function runs again.
 type ControlPlaneTx interface {

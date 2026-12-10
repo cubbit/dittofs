@@ -28,11 +28,16 @@ const (
 //
 // decision: two narrowings of RFC 13 §6. The port mapper's port is not
 // compared until its section is declared. And the nodes an installation write
-// reaches are listed untracked, and a node-scope ID is not checked to be
-// registered: a node that registers concurrently, later, or after its
-// override was stored meets the clash at its own start, where the adapter
-// that fails to bind is refused. Overturned if a join must refuse a clash
-// before it serves.
+// reaches are listed untracked: a node that registers concurrently or later
+// meets the clash at its own start, where the adapter that fails to bind is
+// refused, and a guard over the node records would also conflict with every
+// node's status write. Overturned if a join must refuse a clash before it
+// serves.
+//
+// ponytail: an installation write reads about three rows per node with a
+// record in its one transaction, so its size grows with the node count.
+// Read the installation's row of the other key once, or check per node in
+// its own transaction, once node counts near the transaction's limit.
 func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, port uint16) error {
 	var other string
 
