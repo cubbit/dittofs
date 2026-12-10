@@ -418,7 +418,7 @@ func TestMaterialsFromTheProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMaterials: %v", err)
 	}
-	remove := s.Add("store-1", f.p)
+	remove := add(t, s, "store-1", f.p)
 	defer func() { remove() }()
 
 	// The data key's record holds the chunking key's wrap, and the chunking
@@ -472,7 +472,7 @@ func TestMaterialsFromTheProvider(t *testing.T) {
 	if conds := s.Conditions(nil); len(conds) != 0 {
 		t.Errorf("Conditions after remove = %+v, want none", conds)
 	}
-	remove = s.Add("store-1", f.p)
+	remove = add(t, s, "store-1", f.p)
 
 	f.put(t, f.rows[keys.KindDataKey], f.rows[keys.KindChunkingKey])
 	for _, id := range []keys.MaterialID{data, chunking} {
@@ -601,7 +601,7 @@ func TestMaterialsMasterKeyFromTheProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMaterials: %v", err)
 	}
-	defer s.Add("store-1", f.p)()
+	defer add(t, s, "store-1", f.p)()
 
 	st := f.p.Status()
 	if len(st.MasterKeysUnavailable) != 1 {
@@ -642,7 +642,7 @@ func TestMaterialsMasterKeyFromTheProvider(t *testing.T) {
 	if err := second.Open(t.Context(), g.ns); !errors.Is(err, keys.ErrMaterialUnavailable) {
 		t.Fatalf("control: the second provider's Open = %v, want ErrMaterialUnavailable", err)
 	}
-	defer s.Add("store-1", second)()
+	defer add(t, s, "store-1", second)()
 	refused := make(map[string]bool)
 	for _, id := range append(st.Unavailable, second.Status().Unavailable...) {
 		refused[id.Kind] = true
@@ -672,6 +672,7 @@ func TestKeysUnavailable(t *testing.T) {
 		{"one provider", []storeStatus{{"store-1", st}}, 2},
 		{"a replaced provider still published", []storeStatus{{"store-1", st}, {"store-1", st}}, 2},
 		{"another master key", []storeStatus{{"store-1", st}, {"store-2", provider.Status{MasterKeysUnavailable: [][]byte{{0x12}}}}}, 3},
+		{"two keys of one namespace", []storeStatus{{"store-1", provider.Status{Unavailable: []keys.MaterialID{data, {Namespace: ns, Kind: keys.KindChunkingKey, ID: "c1"}}}}}, 2},
 		{"none", []storeStatus{{"store-1", provider.Status{}}}, 0},
 	} {
 		if got := keysUnavailable(tc.sts); got != tc.want {
@@ -680,21 +681,47 @@ func TestKeysUnavailable(t *testing.T) {
 	}
 }
 
-// A provider published under one store and added under another is refused:
-// it serves one store, and its conditions would name the first one only.
-func TestMaterialsAddUnderASecondStorePanics(t *testing.T) {
+// A provider published under one store and added under another is refused
+// with an error, and stays published under the first: it serves one store,
+// and its conditions would name the first one only.
+func TestMaterialsAddUnderASecondStoreIsRefused(t *testing.T) {
 	s, err := NewMaterials(metrics.New("test", "test"), nil)
 	if err != nil {
 		t.Fatalf("NewMaterials: %v", err)
 	}
 	f := newMaterialFixture(t, time.Now())
-	defer s.Add("store-1", f.p)()
-	defer func() {
-		if recover() == nil {
-			t.Error("Add of a provider published under store-1 under store-2 returned, want a panic")
-		}
-	}()
-	s.Add("store-2", f.p)
+	defer add(t, s, "store-1", f.p)()
+	if _, err := s.Add("store-2", f.p); err == nil {
+		t.Error("Add of a provider published under store-1 under store-2 = nil, want an error")
+	}
+	if got := s.statuses(); len(got) != 1 || got[0].store != "store-1" {
+		t.Errorf("published after the refused Add = %d providers, want one under store-1", len(got))
+	}
+}
+
+// Two providers reporting one namespace export the age of the one added
+// last, the new one during a replacement, and every other namespace once. A
+// Collect keeping the first provider's age fails here.
+func TestCurrentSinceNewestWins(t *testing.T) {
+	ns, other := entity.NewNamespaceID(), entity.NewNamespaceID()
+	old, cur := time.Unix(100, 0), time.Unix(200, 0)
+	got := currentSince([]storeStatus{
+		{"store-1", provider.Status{CurrentSince: map[entity.NamespaceID]time.Time{ns: old, other: old}}},
+		{"store-1", provider.Status{CurrentSince: map[entity.NamespaceID]time.Time{ns: cur}}},
+	})
+	if len(got) != 2 || !got[ns].Equal(cur) || !got[other].Equal(old) {
+		t.Errorf("currentSince = %v, want %s at %v (the newer provider's) and %s at %v", got, ns, cur, other, old)
+	}
+}
+
+// add publishes p on s under store, failing the test if Add refuses.
+func add(t *testing.T, s *Materials, store string, p *provider.Provider) (remove func()) {
+	t.Helper()
+	remove, err := s.Add(store, p)
+	if err != nil {
+		t.Fatalf("Add under %s: %v", store, err)
+	}
+	return remove
 }
 
 // sameMasterKey reports whether id is the key file ID uuid, a UUID's text.
@@ -722,8 +749,8 @@ func TestMaterialsOneNamespaceTwoProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMaterials: %v", err)
 	}
-	defer s.Add("store-1", f.p)()
-	removeSecond := s.Add("store-1", second)
+	defer add(t, s, "store-1", f.p)()
+	removeSecond := add(t, s, "store-1", second)
 
 	if _, err := m.Registry().Gather(); err != nil {
 		t.Fatalf("Gather with two providers reporting namespace %s: %v, want gathered", f.ns, err)
@@ -739,14 +766,14 @@ func TestMaterialsOneNamespaceTwoProviders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewMaterials: %v", err)
 	}
-	defer sb.Add("store-1", f.p)()
+	defer add(t, sb, "store-1", f.p)()
 	if got, _, _ := samplesOf(t, behind, observed...); got[fmt.Sprintf("dittofs_encryption_current_key_age_seconds{namespace=%s}", f.ns)] != 0 || len(got) != 2 {
 		t.Errorf("scrape with the clock a minute behind the record = %v, want the gauge and a key age of 0", got)
 	}
 
 	// A repeated Add publishes nothing more, so its remove takes nothing:
 	// with second removed too, the first still publishes the key age.
-	s.Add("store-1", f.p)()
+	add(t, s, "store-1", f.p)()
 	removeSecond()
 	age := fmt.Sprintf("dittofs_encryption_current_key_age_seconds{namespace=%s}", f.ns)
 	if got, _, _ := samplesOf(t, m, observed...); len(got) != 2 {

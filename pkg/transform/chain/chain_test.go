@@ -49,6 +49,20 @@ func TestFailureReasonLabels(t *testing.T) {
 	}
 }
 
+// Every reason below NumReasons has its own non-empty label, so a reason
+// added without one, which would record under error="", fails here.
+func TestEveryReasonHasALabel(t *testing.T) {
+	seen := make(map[string]chain.FailureReason)
+	for i := range chain.NumReasons {
+		r := chain.FailureReason(i)
+		got := r.String()
+		if prev, dup := seen[got]; got == "" || dup {
+			t.Errorf("FailureReason(%d).String() = %q, also reason %d's or empty; want a distinct non-empty label", i, got, prev)
+		}
+		seen[got] = r
+	}
+}
+
 // sink is a Recorder that keeps what the chain delivers to it, as text, one
 // line per call naming the transform For resolved. It is safe for concurrent
 // use, as a chain's recorder must be.

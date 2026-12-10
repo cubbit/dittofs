@@ -208,18 +208,18 @@ func NewMaterials(m *metrics.Registry, now func() time.Time) (*Materials, error)
 // Add publishes p's Status, store being the ID of the remote store p serves,
 // until remove is called; adding a provider already published under store
 // does nothing, and its remove removes nothing. A provider serves one store,
-// so adding one published under another store panics. A namespace belongs to
+// so adding one published under another store is refused with an error. A namespace belongs to
 // one store, so to one published provider: a second one reporting it, a
 // provider replaced with the new one added before the old one is removed,
 // has its key age and keys counted once in a scrape.
-func (s *Materials) Add(store string, p *provider.Provider) (remove func()) {
+func (s *Materials) Add(store string, p *provider.Provider) (remove func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if i := slices.IndexFunc(s.providers, func(x published) bool { return x.p == p }); i >= 0 {
 		if s.providers[i].store != store {
-			panic(fmt.Sprintf("content: a provider published under store %q added under %q", s.providers[i].store, store))
+			return nil, fmt.Errorf("content: a provider published under store %q added under %q", s.providers[i].store, store)
 		}
-		return func() {}
+		return func() {}, nil
 	}
 	s.providers = append(s.providers, published{store, p})
 	var once sync.Once
@@ -229,7 +229,7 @@ func (s *Materials) Add(store string, p *provider.Provider) (remove func()) {
 			defer s.mu.Unlock()
 			s.providers = slices.DeleteFunc(s.providers, func(x published) bool { return x.p == p })
 		})
-	}
+	}, nil
 }
 
 // storeStatus is one provider's Status and its store.
@@ -267,38 +267,47 @@ func (s *Materials) Describe(ch chan<- *prometheus.Desc) { ch <- s.unavailable; 
 // keys are not known, and its condition says so.
 func (s *Materials) Collect(ch chan<- prometheus.Metric) {
 	now, sts := s.now(), s.statuses()
-	seen := make(map[entity.NamespaceID]bool)
-	for _, x := range sts {
-		// ponytail: one series per namespace, uncapped, where RFC 25 §2.4 caps
-		// an entity label at 64 values per metric. Export the worst 64 ages
-		// and the rest as _other once the registry applies the cap.
-		for ns, since := range x.st.CurrentSince {
-			if seen[ns] {
-				continue
-			}
-			seen[ns] = true
-			ch <- prometheus.MustNewConstMetric(s.age, prometheus.GaugeValue, max(now.Sub(since), 0).Seconds(), ns.String())
-		}
+	// ponytail: one series per namespace, uncapped, where RFC 25 §2.4 caps an
+	// entity label at 64 values per metric. Export the worst 64 ages and the
+	// rest as _other once the registry applies the cap.
+	for ns, since := range currentSince(sts) {
+		ch <- prometheus.MustNewConstMetric(s.age, prometheus.GaugeValue, max(now.Sub(since), 0).Seconds(), ns.String())
 	}
 	ch <- prometheus.MustNewConstMetric(s.unavailable, prometheus.GaugeValue, float64(keysUnavailable(sts)))
+}
+
+// currentSince is the time each namespace's current data key became current,
+// over sts, each namespace once: the newest provider's, the last added, so
+// during a replacement the new provider's is the one exported.
+func currentSince(sts []storeStatus) map[entity.NamespaceID]time.Time {
+	out := make(map[entity.NamespaceID]time.Time)
+	for _, x := range slices.Backward(sts) {
+		for ns, since := range x.st.CurrentSince {
+			if _, ok := out[ns]; !ok {
+				out[ns] = since
+			}
+		}
+	}
+	return out
 }
 
 // keysUnavailable is encryption_keys_unavailable over sts: each namespace key
 // and master key reported unavailable, once however many report it, and no
 // entry for a namespace whose records could not be loaded.
 func keysUnavailable(sts []storeStatus) int {
-	missing := make(map[string]bool)
+	missing := make(map[keys.MaterialID]bool)
+	masters := make(map[string]bool)
 	for _, x := range sts {
 		for _, id := range x.st.Unavailable {
 			if id.Kind != "" {
-				missing[fmt.Sprintf("%s/%s/%x", id.Namespace, id.Kind, id.ID)] = true
+				missing[id] = true
 			}
 		}
 		for _, mk := range x.st.MasterKeysUnavailable {
-			missing["master/"+string(mk)] = true
+			masters[string(mk)] = true
 		}
 	}
-	return len(missing)
+	return len(missing) + len(masters)
 }
 
 // Conditions appends every provider's material conditions.
