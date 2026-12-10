@@ -5,6 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
 
 // TestRangesNamed pins which corrupt drops carry their whole effect in the
@@ -228,6 +229,37 @@ func TestUnaccounted(t *testing.T) {
 		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: write}}}
 		if !st.unaccounted() {
 			t.Errorf("unaccounted() = false over a range whose last bytes no header covers, want true")
+		}
+	})
+}
+
+// TestSubtractCopiesLeavesADropWhoseTwinIsWithheld pins the feed's rule in
+// the copy subtraction: a twin a loss, the failed list or a forget
+// withholds whole feeds nothing, so it is no live copy and may not subtract
+// the corrupt drop whose effect nothing else carries.
+func TestSubtractCopiesLeavesADropWhoseTwinIsWithheld(t *testing.T) {
+	const seq = core.Seq(200)
+	twin := index.Record{Kind: index.RecCloneTarget, Segment: 4, At: 128, Numbers: index.Numbers{Seq: seq}}
+	scans := []segmentScan{{ID: 4, Records: []index.Record{twin}}}
+	drop := corruptRecord{Segment: 2, Drop: droppedRecord{Header: format.RecordHeader{
+		Kind: format.KindCloneTarget, Segment: 2, Seq: seq,
+	}}}
+	tl := tails{Corrupt: []corruptRecord{drop}}
+
+	t.Run("a twin a whole loss withholds", func(t *testing.T) {
+		ks := kindState{
+			confined: map[index.RecordAt]bool{},
+			whole:    map[core.Seq]bool{seq: true},
+		}
+		if got := ks.subtractCopies(scans, tl); len(got) != 1 {
+			t.Fatalf("subtractCopies left %d corrupt drops, want the one whose twin feeds nothing", len(got))
+		}
+	})
+
+	t.Run("a twin the feed serves", func(t *testing.T) {
+		ks := kindState{confined: map[index.RecordAt]bool{}}
+		if got := ks.subtractCopies(scans, tl); len(got) != 0 {
+			t.Fatalf("subtractCopies left %d corrupt drops, want none: the healthy twin feeds", len(got))
 		}
 	})
 }
