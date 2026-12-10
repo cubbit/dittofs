@@ -219,7 +219,10 @@ func (h *Handlers) Sequence(
 	// callbacks is still on its way, reaches the flags at most one renewal
 	// interval late; a client is served the flags the last claim kept
 	// meanwhile. Overturned by a client shown to break state its lease's
-	// owner revoked within the interval.
+	// owner revoked within the interval. A reply whose renewal was in
+	// flight across a drop, or that comes while the renewal after it is out,
+	// carries no status flags, or the newer renewal's once that one settled.
+	// The next SEQUENCE after the renewal settles shows them.
 	//
 	// decision: the client's back channel lost, SEQ4_STATUS_CB_PATH_DOWN, is
 	// read from the same renewal. On one node it is current in the common

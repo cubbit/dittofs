@@ -65,9 +65,9 @@ budget in each compound.
   and never run twice; a session caches at most 64 × 8 KiB, charged to the connection-state pool;
 - a `CREATE_SESSION` replayed after the adapter restarts over the same service is answered from the
   record's bytes, with one session;
-- `SEQUENCE` renews at most once per renewal interval, sets the revocation and reclaim flags from
-  the service's `ClientStatus`, and `RECLAIM_COMPLETE` names the grace instances its session's
-  replies showed;
+- `SEQUENCE` renews at most once per renewal interval, except the first one after a drop of the
+  status kept (D10), sets the revocation and reclaim flags from the service's `ClientStatus`, and
+  `RECLAIM_COMPLETE` names the grace instances its session's replies showed;
 - an NFSv4.0 client confirms with `SETCLIENTID_CONFIRM`, renews with `RENEW`, and is told a lost
   shard by `NFS4ERR_STALE_CLIENTID`;
 - a `READ` in an NFSv4.1 compound is answered within the session's `ca_maxresponsesize`.
@@ -1148,9 +1148,10 @@ internal/adapter/nfs/
 
 - **Track:** A. **Depends on:** T8.5.
 - **Covers:** R44, R45, R46, R47, R48, R61, R68.
-- **Deliverables:** `sequence.go`: `Renew` at most once per renewal interval (D10), the
-  `SEQ4_STATUS` flags of R46 from the status, the `GraceRef`s shown kept on the session; a `Renew`
-  answered `StaleClient` ending the client's sessions here and answering `NFS4ERR_BADSESSION`;
+- **Deliverables:** `sequence.go`: `Renew` at most once per renewal interval, except the first one
+  after a drop of the status kept (D10), the `SEQ4_STATUS` flags of R46 from the status, the
+  `GraceRef`s shown kept on the session; a `Renew` answered `StaleClient` ending the client's
+  sessions here and answering `NFS4ERR_BADSESSION`;
   `reclaim_complete.go`: `ReclaimComplete` with the session's `GraceRef`s, its `ErrNotYours` (a
   protected record's other principal, `pkg/openstate/recovery.go`) answered `NFS4ERR_WRONG_CRED`,
   which RFC 8881's error table lists for it; drain role none.

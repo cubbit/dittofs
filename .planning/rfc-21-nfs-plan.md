@@ -949,8 +949,8 @@ signal, N18, N20, N27; the `FlowControl` conformance check; RFC 20 §10.1's
   retries; NFS's `Flow` and the `FlowControl` conformance check.
 - `DESTROY_SESSION`, `DESTROY_CLIENTID`, `Disconnect` with `Last` and `Gen`, `Deps.Retry`'s NFS
   half; `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` re-registering through `Connect`.
-- `RENEW` and renewal once per interval; `SEQ4_STATUS` flags from `ClientStatus`; the NFSv4.0
-  stale-client-ID signal; `RECLAIM_COMPLETE` with the session's reclaim list.
+- `RENEW` and renewal once per interval, bar the first after a drop of the `ClientStatus` kept between renewals;
+  `SEQ4_STATUS` flags from `ClientStatus`; the NFSv4.0 stale-client-ID signal; `RECLAIM_COMPLETE` with the session's reclaim list.
 - Over loopback, each NFSv4.1 code this epic adds a row for, `SEQUENCE` among them, sent under
   NFSv4.0 answered `NFS4ERR_OP_ILLEGAL`, as RFC 21 §11.5 has it.
 - After S2b, A1: `core`'s compound runner asking each member's hook again just before it runs, and
