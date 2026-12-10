@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/identity"
@@ -39,6 +40,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/secrets"
+	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -299,6 +301,10 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), cfg.Logger); err != nil {
 		return nil, fmt.Errorf("node: %w", err)
 	}
+	keys.Settings = n.meta.ControlPlane()
+	// A store's key file opens under the passphrase the node's own key
+	// file does (RFC 13 Appendix C).
+	keys.Passphrase = os.Getenv(keyprovider.PassphraseEnv)
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each
@@ -308,6 +314,8 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if n.storageKey, err = keyprovider.NewProvider(context.Background(), cfg.Bootstrap.Keys.Storage.Provider()); err != nil {
 		return nil, fmt.Errorf("node: the storage key: %w", err)
 	}
+	// A store's key file may not hold the storage key, matched by its ID.
+	keys.StorageKeys = []provider.StorageKey{{ID: n.storageKey.CurrentMasterKeyID()}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, n.closeKeys())
@@ -462,6 +470,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Directory:    n.identity,
 		Joins:        n.identity,
 		Sealer:       providerSealer{p},
+		Keys:         keys,
 		CheckCredential: func(v []byte) error {
 			_, _, err := content.ParseCredential(v)
 			return err

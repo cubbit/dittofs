@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
@@ -60,6 +62,46 @@ func storeRows() []row {
 				if !strings.Contains(errOut, want) {
 					t.Errorf("store create with an http endpoint: stderr %q, want %q", errOut, want)
 				}
+			}
+		}},
+		// The node opens a store's key file under its own passphrase, so
+		// only a node the harness started opens the file it writes.
+		{name: "store verify-escrow records the pass of a held key file's copy and prints which key it is", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+			path, raw := s.Harness.MasterKeyFile(t)
+			id, err := keyfile.MasterKeyID(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, nextRaw := s.Harness.MasterKeyFile(t)
+			nextID, err := keyfile.MasterKeyID(nextRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := c.Stores().Create(t.Context(), apiv1.StoreSpec{
+				Settings:   map[string]json.RawMessage{"remote.endpoint": json.RawMessage(`"https://s3.example.com"`), "remote.bucket": json.RawMessage(`"builds"`), "remote.materials": json.RawMessage(`{"key_file":"` + path + `","retired_files":["` + next + `"]}`)},
+				Credential: &apiv1.StoreCredential{Value: []byte(`{"access_key_id":"AKIDFAKE","secret_access_key":"a password"}`)},
+			})
+			if err != nil {
+				t.Fatalf("create a remote store: %v", err)
+			}
+			removeAtEnd(t, c.Stores(), st.ID)
+			// The next key's pass alone leaves the current key unescrowed, and
+			// the command says so.
+			out, errOut, status := run(t.Context(), "store", "verify-escrow", st.ID, "--copy", next)
+			if status != 0 || !regexp.MustCompile(nextID+`\s+retired\s`).MatchString(out) || !strings.Contains(errOut, "current master key has no escrow pass") {
+				t.Errorf("store verify-escrow of the next key's copy: status %d, stdout %q, stderr %q; want 0, master key %s printed as retired, and a warning that the current key has no pass", status, out, errOut, nextID)
+			}
+			out, errOut, status = run(t.Context(), "store", "verify-escrow", st.ID, "--copy", path)
+			if status != 0 || !regexp.MustCompile(id+`\s+current\s`).MatchString(out) || strings.Contains(errOut, "no escrow pass") {
+				t.Errorf("store verify-escrow of the key file's copy: status %d, stdout %q, stderr %q; want 0, master key %s printed as current, and no warning", status, out, errOut, id)
+			}
+			got, err := c.Stores().Get(t.Context(), st.ID)
+			if err != nil || !strings.Contains(string(got.Spec.Settings["remote.escrowed"]), id) {
+				t.Errorf("store verify-escrow: remote.escrowed read back %s (%v), want a pass of master key %s", got.Spec.Settings["remote.escrowed"], err, id)
+			}
+			other, _ := s.Harness.MasterKeyFile(t)
+			if _, errOut, status := run(t.Context(), "store", "verify-escrow", st.ID, "--copy", other); status == 0 || !strings.Contains(errOut, "409 not_escrowed") {
+				t.Errorf("store verify-escrow of another key file's copy: status %d, stderr %q, want non-zero and 409 not_escrowed", status, errOut)
 			}
 		}},
 		{name: "namespace create writes the namespace, its prefix and whether it encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {

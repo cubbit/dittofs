@@ -13,6 +13,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 	"github.com/cubbit/dittofs/pkg/settings"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -155,6 +156,21 @@ var components = []struct {
 	{settings.ErrSecretRef, answerOf{http.StatusBadRequest, "secret_ref", false}},
 	{settings.ErrFormatVersion, answerOf{http.StatusConflict, "format_version", false}},
 	{settings.ErrUnproven, answerOf{http.StatusConflict, "unproven", false}},
+	// The material provider's errors (RFC 5 §2.7, Appendix B.2), each by
+	// its name.
+	//
+	// decision: unavailable and unknown material answer 503, retryable,
+	// though RFC 23 §4.7's 503 row names only the metadata store, a node
+	// starting and the API at its bound: RFC 5 Appendix B.4 and RFC 25 §3.9
+	// make both behave as an unavailable remote, which recovers without the
+	// client changing anything. Destroyed material and a master key with no
+	// passed escrow check are 409, and so is a spent master key, which asks
+	// for a rotation. Withdraw it if §4.7 gains rows of its own for them.
+	{keys.ErrMaterialUnavailable, answerOf{http.StatusServiceUnavailable, "material_unavailable", true}},
+	{keys.ErrUnknownMaterial, answerOf{http.StatusServiceUnavailable, "unknown_material", true}},
+	{keys.ErrMaterialDestroyed, answerOf{http.StatusConflict, "material_destroyed", false}},
+	{keys.ErrNotEscrowed, answerOf{http.StatusConflict, "not_escrowed", false}},
+	{keys.ErrWrapLimit, answerOf{http.StatusConflict, "wrap_limit", false}},
 	// The secret provider's refusals of a seal.
 	{secreterr.ErrWrongRole, answerOf{http.StatusInternalServerError, "wrong_role", false}},
 	{secreterr.ErrWrongKind, answerOf{http.StatusConflict, "wrong_kind", false}},
