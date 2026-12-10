@@ -282,12 +282,18 @@ func runCmd(args []string) (int, error) {
 				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)), Original: res}
 			stable, sigs := fuzz.Stability(r, res)
 			rp.Stable, rp.Sigs = stable, sigs
-			if stable && *minimize {
-				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
-			}
+			// Write the original plan and trace before minimising: Minimize has no
+			// budget of its own, so a cell timeout during it must not lose the report.
 			dir, err := rp.Write(*reports)
 			if err != nil {
 				return 2, err
+			}
+			if stable && *minimize {
+				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
+				dir, err = rp.Write(*reports)
+				if err != nil {
+					return 2, err
+				}
 			}
 			fmt.Printf("  report: %s\n", dir)
 			tc.Failure.Message += "; report " + dir

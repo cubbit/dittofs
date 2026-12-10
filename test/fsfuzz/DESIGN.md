@@ -1407,8 +1407,8 @@ until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. ~~**The cost of a round**~~ Settled: a hosted runner measured 1.13 s a round, so the nightly
-   block is 800 rounds within the cell's 30-minute test limit (§12.3).
+1. ~~**The cost of a round**~~ Settled: a hosted runner ran 800 rounds in 585 s (0.73 s a
+   round), so the nightly block is 1300 rounds within the cell's 30-minute test limit (§12.3).
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).
