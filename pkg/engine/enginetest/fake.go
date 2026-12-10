@@ -200,6 +200,17 @@ func (j *FakeJournal) Share(tag journal.ShareTag, limit int64, floor journal.Ver
 	return h, nil
 }
 
+// LossGeneration reports the journal's loss generation, the figure Stats
+// serves, without the rest of the snapshot.
+func (j *FakeJournal) LossGeneration() uint64 {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.closed {
+		return 0
+	}
+	return j.gen
+}
+
 // NextVersion reports the version the next successful Draw would issue.
 func (j *FakeJournal) NextVersion() journal.Version {
 	j.mu.Lock()
