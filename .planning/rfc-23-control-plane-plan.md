@@ -108,7 +108,7 @@ and A10 after it merged:
   turning NTLM back on kept on the installation record (`Installation.NTLMOff`, RFC 16 §2.3), which
   outlives the operations' 7-day sweep; and §3.5 says how a grant
   names a directory principal (resolve first, then grant by ID) and where the join's state is
-  read. Leaving the domain, `leave-domain`, which RFC 18 §3.5 now defines, is in §6.1. This touches RFC 23 §3.5,
+  read. Leaving the domain, `leave-domain`, which RFC 18 §3.5 now defines, is built: its route and `dfsctl domain leave`. This touches RFC 23 §3.5,
   §4.1, §4.5 (neither join, online or offline, carries an `Idempotency-Key`), §4.6 and §12, RFC 16
   §2.3 and §4.2's `IN` row, and settles the RFC 18
   plan's O5 (#4058).
@@ -1777,7 +1777,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | OpenID Connect sign-in (RFC 23 §5.5) and `dfsctl login`'s `--oidc` (header, O2, §7) | needs RFC 18 §8.2's `VerifyToken` | unowned; the RFC 18 plan (#4058) defers it too | a plan takes RFC 18 §8.2 |
 | `TokenVerifier.VerifyToken`, identity's check of an OpenID Connect ID token for sign-in (RFC 23 §5.5, RFC 18 §8.2) | identity's, and the API's OpenID Connect sign-in waits on it | the RFC 18 plan's OpenID Connect epic, which it has not yet added: its ledger holds `TokenVerifier` unowned | that epic |
 | A remote store's audit change and tag covering its other settings (RFC 23 §4.4, §6): the audit record of `PATCH /stores/{id}` holds only the endpoint and the credential, so one changing only other settings records no change, and a write through `PUT /stores/{id}/settings/{key}` moves no store ETag (`res_stores.go`'s `ponytail:`) | a write's transaction reads a setting by its key only, and a remote store has no record of its own; a PATCH writes the endpoint again, so its own tag moves | unowned | `ControlPlaneTx` can list a scope, or RFC 16 gives a remote store its own record |
-| The keytab import command, a `dfsctl` command sealing a keytab as a `Secret` version of `identity.keytab`, and a `user update` flag writing a user's Kerberos name (epic 6's §1.2) | RFC 23 §7 names neither; the keytab's check waits on the RFC 18 plan's epic 5's D3, and the Kerberos name's write is epic 4's T4.11 `krb` link | unowned | the RFC 18 plan's epic 5's T5.2 and this plan's epic 4's T4.11 land |
 | `rehome`, `accept-copy` and the move resource; the "§4.4 background field" row; RFC 16's `Retired` marker, whole (its record, its write by a move's release, and the provisioning apply's report of a retired record and of an item referring to one, epic 9's R29), since no v1.0 path deletes a managed record by an allowed operation, RFC 13 §9's "§2.4 all or nothing" moved-namespace half and "§2.4 system fields"' re-home half (header, O2, §1.4; epic 9 §1.2) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
 | A new namespace's first claim (RFC 23 §3.2, §4.6); every namespace answers held (O2, §4.3's `ponytail:`) | RFC 27's `Claim` does not exist | RFC 27's plan | `Claim` exists |
 | `rebuild-index`, `rebuild-reverse-index` (header, O2) | RFC 9 has no implementation | RFC 9's plan | that plan adds the verbs |
@@ -1797,7 +1796,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | Project quotas (RFC 7 §2.8; epic 4's T4.10) | no plan builds projects, so the routes serve a share's own quota and its users' and groups' only | unowned | a plan builds RFC 7 §2.8's projects |
 | The alert rules for rule 3's conditions (RFC 25 §7) (O2, §7) | the repository has no alert rules | RFC 25's plan | that plan |
 | The health registry beyond this plan's conditions, and the watchdog beyond the node's loops (§4.3's `ponytail:`) | only what this plan raises | RFC 25's plan | that plan |
-| Leaving the domain's runner kind, the identity steps of RFC 18 §3.5's leave; its route and `dfsctl` command are this plan's, as the RFC 18 plan's ledger records (#4515) | A5: RFC 18 §3.5 defined the leave after this plan was broken down | the RFC 18 plan's epic 7, as the join's runner kind is | #4515 is scheduled |
 | The Kubernetes operator on the new wire shapes (O4, D9) | it mirrors v1's wire shapes; its envtest cell stays on | RFC 30's plan | that plan |
 | The bootstrap's key names for the API's TLS certificate and key and its local socket's path (RFC 23 §5.3, epic 4's T4.3) | epic 4 takes them as `api.Deps.TLS` and `Socket`, and `pkg/bootstrap` names no key for them | the RFC 13 plan (`pkg/bootstrap`) | `dfs start` serves the API |
 | `GET /nodes/{id}/connections`, the node-local connection listing (RFC 23 §4.2, epic 4) | its producer, each adapter's `Connections()`, is wired into the node by RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | its producer is wired into the node |
