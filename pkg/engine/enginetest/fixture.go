@@ -142,10 +142,6 @@ type Fixture struct {
 	// RefuseFirstServeSecond.
 	refuseFirst atomic.Bool
 
-	// fake, once set by WithFakeJournal, is the journal every process start
-	// opens in place of the one in Dir.
-	fake *FakeJournal
-
 	// asked is every component the options asked for: see refuseMissing.
 	asked []component
 
@@ -163,7 +159,7 @@ type Fixture struct {
 	// startGate, once set by HoldNextStart, holds the next engine start.
 	startGate atomic.Pointer[gate]
 	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
-	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened, nil over the fake
+	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened
 	handedIn  atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
@@ -341,7 +337,6 @@ func (w *seamFaults) segments() int {
 // window it belongs to fails. A spare's sync as it is made is not one.
 func (f *Fixture) FailNextSync() {
 	f.t.Helper()
-	f.journalOnly("FailNextSync")
 	if err := f.watch.rules(kit.Failing(kit.OpSync, "*.seg", 1, errors.New("fixture: an injected sync failure"))); err != nil {
 		f.t.Fatalf("fixture: schedule a sync failure: %v", err)
 	}
@@ -354,18 +349,10 @@ func (f *Fixture) FailNextSync() {
 // the stale reads end with the window's consumption: the failure ends that
 // segment, which takes no record after and whose durable image is exactly its
 // synced bytes, so every later write of the stream lands on a segment made
-// after, which reads as written. Over the fake journal it is the fake's
-// FailNextWindow. It fails the test, refusing, before the journal wrote any
-// segment.
+// after, which reads as written. It fails the test, refusing, before the
+// journal wrote any segment.
 func (f *Fixture) FailNextWindow() {
 	f.t.Helper()
-	if f.fake != nil {
-		f.fake.FailNextWindow()
-		return
-	}
-
-	f.journalOnly("FailNextWindow")
-
 	target := f.watch.target()
 	if target == "" {
 		f.t.Fatalf("fixture: FailNextWindow before the journal wrote a segment")
@@ -396,7 +383,6 @@ func (f *Fixture) SegmentHolding(p []byte) string {
 // holds p, oldest first.
 func (f *Fixture) SegmentsHolding(p []byte) []string {
 	f.t.Helper()
-	f.journalOnly("SegmentsHolding")
 
 	names, err := f.Seam.List()
 	if err != nil {
@@ -425,7 +411,6 @@ func (f *Fixture) SegmentsHolding(p []byte) []string {
 // it, as an open that cannot read a segment is refused instead.
 func (f *Fixture) FailReadsAfterOpen(segments ...string) {
 	f.t.Helper()
-	f.journalOnly("FailReadsAfterOpen")
 	f.failAfterOpen.Store(&segments)
 }
 
@@ -452,7 +437,6 @@ func readFaults(segments []string) []kit.Rule {
 // HealReads ends the fault FailReadsAfterOpen and FailReads set: later reads succeed.
 func (f *Fixture) HealReads() {
 	f.t.Helper()
-	f.journalOnly("HealReads")
 	f.failAfterOpen.Store(nil)
 	if err := f.watch.rules(); err != nil {
 		f.t.Fatalf("fixture: clear the read failure: %v", err)
@@ -464,37 +448,18 @@ func (f *Fixture) HealReads() {
 // stream take a segment no write had touched, whose spare the pool refills in
 // the real time of the background.
 func (f *Fixture) SegmentsWritten() int {
-	f.journalOnly("SegmentsWritten")
-
 	return f.watch.segments()
 }
 
 // HoldFirstRepack holds the first repack pass mid-way, its segments selected
 // and none yet returned, until release; reached is closed once it is there.
-// Over the journal it holds the pass where it removes a segment it retired;
-// over the fake journal, after it selected. A test's cleanup releases it.
+// It holds the pass where it removes a segment it retired. A test's cleanup
+// releases it.
 func (f *Fixture) HoldFirstRepack() (reached <-chan struct{}, release func()) {
 	f.t.Helper()
-	if f.fake == nil {
-		h := f.Seam.HoldFirst(f.t, "remove", "*")
-		return h.Reached(), h.Release
-	}
-	in, out := make(chan struct{}), make(chan struct{})
-	var first, rel sync.Once
-	f.fake.AtRepackSelected(func(ctx context.Context) {
-		held := false
-		first.Do(func() { held = true; close(in) })
-		if !held {
-			return
-		}
-		select {
-		case <-out:
-		case <-ctx.Done():
-		}
-	})
-	release = func() { rel.Do(func() { close(out) }) }
-	f.t.Cleanup(release)
-	return in, release
+	h := f.Seam.HoldFirst(f.t, "remove", "*")
+
+	return h.Reached(), h.Release
 }
 
 // HoldBatches holds every removal batch the engine running now, and the
@@ -652,47 +617,6 @@ func New(t *testing.T, opts ...Option) *Fixture {
 // Option changes what New composes.
 type Option func(*Fixture)
 
-// WithFakeJournal has every process start open one in-memory journal, kept
-// across Restart and Crash, in place of the journal in Dir: for a check of the
-// composition's own order of work that the journal's unbuilt parts would stop
-// first. The fake runs its segment model, segments of fakeSegmentCap bytes
-// under a maximum of fakeMaxBytes, so repack has segments to free. It is held
-// to the journal for Share and Since alone (TestShareAgreesWithTheJournal,
-// TestSinceYieldsOverAsTheJournalDoes), so nothing else it answers here is
-// checked against the journal. FailNextWindow and HoldFirstRepack act on the
-// fake; the other journal-side controls (FailNextSync, Reinit, Crash's
-// variants, HandleOf) act on the journal in Dir, which nothing reads then, so
-// each fails the test.
-//
-// decision: a check run this way proves nothing about the journal, only what
-// the engine and the service above it do in what order; the fake stands in
-// where the logic under test is theirs. Its Crash is a Reopen, since the fake
-// holds every operation durable at once. Withdraw it, and run those checks
-// over the journal alone, once a restart reopens a journal that holds
-// segments.
-func WithFakeJournal() Option {
-	return func(f *Fixture) {
-		f.fake = NewFakeJournal()
-		f.fake.SegmentCap(fakeSegmentCap, fakeMaxBytes)
-	}
-}
-
-// Fake is the in-memory journal WithFakeJournal put under every process
-// start, nil without it, for a check that loses its records or fails its sync
-// windows with the fake's own calls.
-func (f *Fixture) Fake() *FakeJournal {
-	return f.fake
-}
-
-// The fake journal's segment model under WithFakeJournal: 1 MiB segments
-// under a maximum well above the share's limit. The rows need the model on,
-// so repack has segments to free, not these sizes: a capacity pass seals the
-// active segment.
-const (
-	fakeSegmentCap = 1 << 20
-	fakeMaxBytes   = 64 << 20
-)
-
 // WithSpares has every open of the journal in Dir keep n content spares, and
 // the fixture wait for all n before the engine's first write. Every write holds
 // a spare of the pool for as long as it runs, so a row with more concurrent
@@ -745,15 +669,6 @@ func WithVersionBlock(n uint64) Option {
 // device through the seam reports the room it gives back.
 func WithFreeSpace(free func(dir string) (int64, error)) Option {
 	return func(f *Fixture) { f.free = free }
-}
-
-// journalOnly fails a control that acts on the journal in Dir, which
-// WithFakeJournal leaves unread.
-func (f *Fixture) journalOnly(what string) {
-	f.t.Helper()
-	if f.fake != nil {
-		f.t.Fatalf("fixture: %s acts on the journal in Dir, which WithFakeJournal leaves unread", what)
-	}
 }
 
 // Service is what a compose hook builds over the fixture's open-state table
@@ -1007,7 +922,6 @@ func (f *Fixture) RestartAfter(change func()) {
 // is stopped, inside RestartAfter.
 func (f *Fixture) Reinit() journal.JournalID {
 	f.t.Helper()
-	f.journalOnly("Reinit")
 
 	// Removed through the seam, which would otherwise still serve the files
 	// it tracks under their old names.
@@ -1062,9 +976,6 @@ var (
 // with none, which keeps no unsynced write, and returns the refusal.
 func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 	f.t.Helper()
-	if len(opts) > 0 {
-		f.journalOnly("a crash variant")
-	}
 	f.crashed.Store(true) // before the crash, so nothing the old engine runs meanwhile reaches the store
 	f.kv.left.Store(-1)
 	f.kv.setting.Store(nil)
@@ -1140,7 +1051,7 @@ func (f *Fixture) OpenedWithMarks() []entity.SyncMark {
 
 // JournalSyncMarks is the sync marks of the journal the running engine opened,
 // as it serves them to the group commit, for a row that compares them with
-// what the store recorded. It fails the row over the fake journal.
+// what the store recorded.
 func (f *Fixture) JournalSyncMarks() []entity.SyncMark {
 	f.t.Helper()
 
@@ -1245,19 +1156,15 @@ func (f *Fixture) start() {
 	d.FreeSpace = f.free
 	open := d.Open
 	crashed := f.crashed
-	// decision: the refuse and fake-journal branches answer without the
-	// composed opener, as fault injection: rows that run them test the fake,
-	// not the shipped opener. Every other open goes through it.
+	// decision: the refuse branch answers without the composed opener, as
+	// fault injection: a row that runs it tests the refusal, not the shipped
+	// opener. Every other open goes through it.
 	d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
 		if f.refuse.Load() {
 			return nil, fmt.Errorf(
 				"journal: directory %s refused: mount has no barriers: %w",
 				dir, journal.ErrUnsuitableStorage,
 			)
-		}
-		if f.fake != nil {
-			f.fake.Reopen()
-			return f.fake, nil
 		}
 		f.handedIn.Store(&marks)
 		f.store(marks)
