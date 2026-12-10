@@ -3122,9 +3122,11 @@ Create a user
 
 Create a user. It has no password until 'dfsctl user set-password' gives it one.
 
-A --kerberos naming a name a machine account holds moves the name to the user
-and deletes the machine: the command prints that operation's ID, or, with
---wait, follows it to its end.
+A --kerberos naming a name a machine account holds moves the name, with the
+computer account's SID it is linked for, to the user, and deletes the machine;
+only an admin may move one. The command prints the deletion's ID, or, with
+--wait, follows it to its end: the user is written and the name moved even
+when that deletion then fails.
 
 ```
 dfsctl user create <name> [flags]
@@ -3249,9 +3251,11 @@ Change the fields of a user that the flags name, leaving the others as they
 are. --no-email clears the address, --no-kerberos unlinks the Kerberos name,
 and an empty --role takes the role away.
 
-A --kerberos naming a name a machine account holds moves the name to the user
-and deletes the machine: the command prints that operation's ID, or, with
---wait, follows it to its end.
+A --kerberos naming a name a machine account holds moves the name, with the
+computer account's SID it is linked for, to the user, and deletes the machine;
+only an admin may move one. The command prints the deletion's ID, or, with
+--wait, follows it to its end: the user is written and the name moved even
+when that deletion then fails.
 
 ```
 dfsctl user update <name> [flags]

@@ -6,6 +6,7 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -191,6 +192,26 @@ disable or delete; it takes no credential and no --delete.`,
 	return cmd
 }
 
+// maxKeytab is the largest keytab file import-keytab reads: far above any
+// real keytab, and its base64 form well inside the API's 1 MiB request body.
+const maxKeytab = 512 << 10
+
+// readKeytab reads the keytab file path names, refusing one larger than
+// maxKeytab before more than maxKeytab+1 bytes of it are read.
+func readKeytab(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	kt, err := io.ReadAll(io.LimitReader(f, maxKeytab+1))
+	if err == nil && len(kt) > maxKeytab {
+		clear(kt)
+		err = fmt.Errorf("%s: larger than %d bytes, not a keytab", path, maxKeytab)
+	}
+	return kt, err
+}
+
 func newImportKeytabCmd(env cmdutil.Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import-keytab",
@@ -206,10 +227,16 @@ A keytab already imported is not replaced: the import is refused, so run
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			path, _ := cmd.Flags().GetString("keytab-file")
-			kt, err := os.ReadFile(path)
+			kt, err := readKeytab(path)
 			if err != nil {
 				return fmt.Errorf("%s: %w", cmd.CommandPath(), err)
 			}
+			// decision: only the file's bytes are cleared. The request body
+			// the client encodes, the keytab in base64 inside JSON, and the
+			// HTTP transport's buffers stay in memory until they are
+			// collected: the client owns them and exposes no way to clear
+			// them. The process is short-lived and the keytab's holder ran
+			// it. Overturned if dfsctl ever runs long-lived, holding keytabs.
 			defer clear(kt)
 			c, _, err := cmdutil.NewClient(env)
 			if err != nil {

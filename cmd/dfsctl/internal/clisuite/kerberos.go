@@ -58,6 +58,12 @@ func kerberosRows() []row {
 			if _, errOut, status := run(t.Context(), "domain", "import-keytab", "--keytab-file", missing); status == 0 || !strings.Contains(errOut, missing) {
 				t.Errorf("domain import-keytab of a missing file: status %d, stderr %q, want non-zero naming %s", status, errOut, missing)
 			}
+			// One byte past what the command reads, so a refusal before the
+			// server's 400 shows the bound, not the server, refused it.
+			big := secretFile(t, strings.Repeat("k", 512<<10+1))
+			if _, errOut, status := run(t.Context(), "domain", "import-keytab", "--keytab-file", big); status == 0 || strings.Contains(errOut, "400 ") || !strings.Contains(errOut, "larger than 524288 bytes") {
+				t.Errorf("domain import-keytab of a file past the bound: status %d, stderr %q, want non-zero and its size refused before the server", status, errOut)
+			}
 		}},
 		{name: "domain delete-keytab deletes the imported keytab, so a keytab can be imported again", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			if _, errOut, status := run(t.Context(), "domain", "delete-keytab", "--force"); status == 0 || !strings.Contains(errOut, "no keytab is imported") {
@@ -113,6 +119,20 @@ func kerberosRows() []row {
 			}
 			if u := userNamed(t, c, name); u.Spec.Email != name+"@example.com" {
 				t.Errorf("user %s after refused updates: email %q, want %s@example.com kept", name, u.Spec.Email, name)
+			}
+		}},
+		{name: "user create --kerberos --wait creates the user holding a machine's name", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
+			name, krb := unique("u"), unique("host/m")+"@AD.EXAMPLE"
+			m := entity.User{Principal: entity.Principal{Kind: entity.PrincipalMachine, ID: entity.NewPrincipalID()},
+				IDs: entity.ProtocolIDs{{Scheme: entity.SchemeKerberos, Value: krb}}}
+			if _, err := s.Harness.Store().ControlPlane().PutUser(t.Context(), m, 0, entity.Alloc{}); err != nil {
+				t.Fatalf("store a machine holding %s: %v", krb, err)
+			}
+			if _, errOut, status := s.awaitRun(t, run, "user", "create", name, "--kerberos", krb, "--wait"); status != 0 {
+				t.Fatalf("user create %s --kerberos %s --wait: status %d, stderr %q, want 0", name, krb, status, errOut)
+			}
+			if u := userNamed(t, c, name); u.Spec.Kerberos != krb {
+				t.Errorf("user %s after create --kerberos %s: Kerberos name %q, want %q", name, krb, u.Spec.Kerberos, krb)
 			}
 		}},
 		{name: "user update --kerberos --wait moves a machine's name to the user, and --no-kerberos clears it", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
