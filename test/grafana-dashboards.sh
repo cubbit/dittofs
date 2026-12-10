@@ -11,7 +11,8 @@
 # engine.json also names, in its queries, only series the node exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
-#      declared name lacks it), a histogram as name_sum, name_count or name_bucket.
+#      declared name lacks it), a histogram as name_sum, name_count or name_bucket, a gauge
+#      as name itself.
 #
 # Usage: test/grafana-dashboards.sh [DASHBOARD_DIR] [STATS_GO]
 # Exit 0 when every rule holds, 1 with one line per broken rule otherwise.
@@ -34,19 +35,22 @@ FAILURES=0
 bad() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
 
 # The names a query may use, as the stack ingests them. stats.go names each series with
-# engineDesc("name", ...) and exports it with counter(var, ...) or histogram(var, ...):
+# engineDesc("name", ...) and exports it with counter(var, ...), gauge(var, ...) or
+# histogram(var, ...):
 #   a counter is ingested as name_total (name itself when it already ends so);
+#   a gauge is ingested as name;
 #   a histogram is ingested as name_sum, name_count and name_bucket, never as name.
 # The health series is the partial counter's Subsystem "health" and Name "export_partial_total".
 declared() {
 	local vars kinds
-	vars=$(sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*\)[[:space:]]*=[[:space:]]*engineDesc("\([a-z0-9_]*\)".*/\1 \2/p' "$STATS")
-	kinds=$(sed -nE 's/^[[:space:]]*(counter|histogram)\(([A-Za-z0-9_]*),.*/\2 \1/p' "$STATS")
+	vars=$(sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*\)[[:space:]]*=[[:space:]]*engineDesc("\([a-z0-9_]*\)".*/\1 \2/p' <(awk '{ if (join) sub(/^[[:space:]]+/, ""); printf "%s", $0; join = /engineDesc\($/; if (!join) printf "\n" }' "$STATS"))
+	kinds=$(sed -nE 's/^[[:space:]]*(counter|gauge|histogram)\(([A-Za-z0-9_]*),.*/\2 \1/p' "$STATS")
 	{
 		awk 'NR == FNR { kind[$1] = $2; next }
 			($1 in kind) {
 				n = "dittofs_engine_" $2
 				if (kind[$1] == "histogram") { print n "_sum"; print n "_count"; print n "_bucket" }
+				else if (kind[$1] == "gauge") print n
 				else if (n ~ /_total$/) print n
 				else print n "_total"
 			}' <(printf '%s\n' "$kinds") <(printf '%s\n' "$vars")

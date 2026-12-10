@@ -126,17 +126,17 @@ type JournalStats struct {
 	// removal batches and prunes), and then by shard: engine_queue_entries
 	// (Pending, Backoff and Running, by state),
 	// engine_queue_oldest_pending_seconds,
-	// engine_queue_last_done_timestamp_seconds, engine_work_runs_inflight
-	// (Running), engine_work_runs_overdue_total (Overdue),
+	// engine_queue_last_done_timestamp_seconds,
 	// engine_work_items_dropped_total (Dropped) and
-	// engine_work_items_expired_total (Expired). The three counters keep the
-	// scheduler's own types. Overdue is an int beside its gauges, but RFC 8
-	// §14 makes engine_work_runs_overdue_total a counter, so Overdue counts
-	// every run that has passed twice its run timeout and never falls;
-	// Dropped and Expired are uint64. The node adapter converts each to its
-	// counter. WorkLimits is the limits each source registered: their
-	// Total is engine_queue_entries_limit and their Concurrency
-	// engine_work_runs_inflight_limit.
+	// engine_work_items_expired_total (Expired). Those two counters keep
+	// the scheduler's own uint64 and the node adapter converts each.
+	// Running counts entries in a run, not runs, so it is not
+	// engine_work_runs_inflight: that series waits for a count of runs in
+	// the scheduler. Overdue is a gauge of runs overdue now, and
+	// engine_work_runs_overdue_total is a counter that a gauge cannot feed
+	// (a run that returns between two reads is missed), so that series
+	// waits for a count of overdue runs. WorkLimits is the limits each
+	// source registered: their Total is engine_queue_entries_limit.
 	Work       map[string]map[entity.ShardID]workqueue.Stats
 	WorkLimits map[string]workqueue.Limits
 	// QueueEvents is engine_queue_events_total by its event label.

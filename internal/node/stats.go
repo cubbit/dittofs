@@ -175,10 +175,26 @@ var (
 	readSeconds  = engineDesc("read_seconds", "Time reads took.")
 	lockWaits    = engineDesc("lock_wait_seconds", "Contended takes of a lock.", "area")
 	removalRuns  = engineDesc("removal_runs_total", "Removal runs, by their result.", "result")
+	queueEntries = engineDesc(
+		"queue_entries",
+		"Entries in the work queue, by state.",
+		"journal",
+		"source",
+		"state",
+	)
+	queueLimit = engineDesc(
+		"queue_entries_limit",
+		"The source's reservation of the work queue's entries.",
+		"journal",
+		"source",
+	)
 )
 
 func (engineSeries) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{selfFences, stabilityPoints, writeRefusals, pendingOps, commitSplits, reads, readSeconds, lockWaits, removalRuns} {
+	for _, d := range []*prometheus.Desc{
+		selfFences, stabilityPoints, writeRefusals, pendingOps, commitSplits, reads, readSeconds,
+		lockWaits, removalRuns, queueEntries, queueLimit,
+	} {
 		ch <- d
 	}
 }
@@ -206,6 +222,9 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	histogram := func(d *prometheus.Desc, v engine.Series, labels ...string) {
 		ch <- prometheus.MustNewConstHistogram(d, uint64(v.Count), v.Total.Seconds(), nil, labels...)
 	}
+	gauge := func(d *prometheus.Desc, v int, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), labels...)
+	}
 	counter(selfFences, s.SelfFences, "store")
 	counter(stabilityPoints, s.StabilityPoints)
 	counter(writeRefusals, s.WriteRefusals)
@@ -218,6 +237,38 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	histogram(lockWaits, s.FileStateLockWaits, "file_state")
 	for result, n := range s.RemovalRuns {
 		counter(removalRuns, n, result)
+	}
+
+	for _, js := range s.Journals {
+		// decision: a journal with no open behind it, or no identity, serves
+		// no work queue series, as it serves no journal series: its empty
+		// maps would read as an idle queue under no meaningful label.
+		if js.Stats == nil || js.ID == (journal.JournalID{}) {
+			continue
+		}
+
+		id := hex.EncodeToString(js.ID[:])
+		for source, shards := range js.Work {
+			var pending, backoff, running int
+			for _, w := range shards {
+				pending += w.Pending
+				backoff += w.Backoff
+				running += w.Running
+			}
+
+			gauge(queueEntries, pending, id, source, "pending")
+			gauge(queueEntries, backoff, id, source, "backoff")
+			gauge(queueEntries, running, id, source, "running")
+		}
+		// decision: the limit is the source's own part of the instance's
+		// total, so a ratio over it shows how full the source is. A post is
+		// dropped earlier when its shard holds its own share of the limit, so
+		// a hot shard drops while the ratio is below 1. The instance's total
+		// is the sum of the parts. Withdraw when RFC 8 §14 asks for the
+		// instance's total by itself.
+		for source, l := range js.WorkLimits {
+			gauge(queueLimit, l.Total, id, source)
+		}
 	}
 }
 
