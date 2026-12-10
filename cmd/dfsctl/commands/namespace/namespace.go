@@ -89,6 +89,7 @@ such as aes-gcm. It never changes after the namespace is created.`,
 	create.Flags().StringArray("setting", nil, "A setting of the namespace, key=value (repeatable)")
 	create.Flags().Bool("encrypts", false, "Whether the namespace encrypts, as its store's chain does (required; fixed at creation)")
 	_ = create.MarkFlagRequired("store")
+	_ = create.MarkFlagRequired("encrypts")
 
 	list := &cobra.Command{
 		Use:   "list",

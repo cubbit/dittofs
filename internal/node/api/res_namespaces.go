@@ -129,8 +129,12 @@ func encryptsMatches(d Deps, tx entity.ControlPlaneTx, store [16]byte, stated js
 	}
 	var want bool
 	if len(stated) > 0 {
-		if err := json.Unmarshal(stated, &want); err != nil {
-			return &fieldError{field: "spec.settings." + keyEncrypts, detail: "not a boolean"}
+		switch string(stated) {
+		case "true":
+			want = true
+		case "false":
+		default:
+			return &fieldError{field: "spec.settings." + keyEncrypts, detail: "not true or false"}
 		}
 	}
 	row, _, err := tx.Setting(storeScope(store), keyTransforms)

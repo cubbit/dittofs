@@ -93,6 +93,7 @@ func TestNamespaceStatesEncryptsAtCreation(t *testing.T) {
 		{"encrypts omitted", plain, `{"remote.prefix":"p/"}`, "required", "encrypts"},
 		{"true on a plain store", plain, `{"remote.prefix":"p/","encrypts":true}`, "invalid", "spec.settings.encrypts"},
 		{"false on an encrypting store", enc, `{"remote.prefix":"p/","encrypts":false}`, "invalid", "spec.settings.encrypts"},
+		{"null on a plain store", plain, `{"remote.prefix":"p/","encrypts":null}`, "invalid", "encrypts"},
 	} {
 		before := s.written(t)
 		refusedAs(t, tc.name, createNS(s, t, tc.store, tc.settings), http.StatusBadRequest, tc.code, tc.field)

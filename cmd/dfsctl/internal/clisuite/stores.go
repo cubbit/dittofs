@@ -78,13 +78,13 @@ func storeRows() []row {
 				t.Errorf("namespace create with both: status %d, stderr %q; want it refused naming both", status, errOut)
 			}
 		}},
-		{name: "namespace create without --encrypts is refused naming encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+		{name: "namespace create without --encrypts is refused as a required flag, before any call", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			_, errOut, status := run(t.Context(), "namespace", "create", "--store", apiStore(t, c), "--setting", "remote.prefix=builds/")
 			if status == 0 {
 				t.Errorf("namespace create without --encrypts: status 0, want it refused")
 			}
-			if !strings.Contains(errOut, "encrypts") {
-				t.Errorf("namespace create without --encrypts: stderr %q, want it to name encrypts", errOut)
+			if want := `required flag(s) "encrypts" not set`; !strings.Contains(errOut, want) {
+				t.Errorf("namespace create without --encrypts: stderr %q, want %q", errOut, want)
 			}
 		}},
 		{name: "setting get reads a record at the installation's scope and at a node's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
