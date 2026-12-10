@@ -49,8 +49,8 @@ type escrowCheck struct{ materials, pass []byte }
 
 // checkEscrow is POST /stores/{id}:verify-escrow's pre-write step: the copy
 // the body carries checked by the store's material provider, cleared once
-// read. No copy is 400, a store with no endpoint 404, a copy that is not
-// the store's current key file 409 not_escrowed, and a key file the node
+// read. No copy is 400, a store with no endpoint 404, a copy of no key file
+// the store holds 409 not_escrowed, and a key file the node
 // cannot use for good 400 naming it, each before anything is written.
 func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowCheck, error) {
 	defer clear(rq.Body.Copy)
@@ -83,7 +83,7 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowChe
 // added to remote.escrowed with a raw put, once, while remote.materials,
 // read tracked, still holds the row the check judged: a rotation committed
 // since is refused 409 record_changed, retryable, so a 200 always names a
-// pass of the store's current master key. Its answer is the store's passes.
+// pass of a master key the store holds as the commit leaves it. Its answer is the store's passes.
 //
 // decision: the pass is written with tx.PutSetting, which no section's check
 // judges, since the remote section refuses every other write that changes

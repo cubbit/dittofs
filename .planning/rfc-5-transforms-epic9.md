@@ -654,8 +654,9 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     `AppendEscrow(row, pass []byte) ([]byte, error)`, plain values, so the API imports no `provider`
     and never decodes a pass: `pass` is the entry as `remote.escrowed` holds it (the master key's ID,
     fingerprint and proof, the proof being what `provider.Escrow` needs to open the gate), and
-    `materials` the `remote.materials` row the check judged. Only a copy of the store's current
-    master key passes; the section decodes the entry into `provider.Escrow`.
+    `materials` the `remote.materials` row the check judged. A copy of any key file the store
+    holds passes, its key file or a retired one, so the next key file's pass is recorded before
+    the rotation that makes it current (D2); the section decodes the entry into `provider.Escrow`.
   - The route `POST /stores/{id}:verify-escrow`, `admin`'s, body `{"copy": <base64>}`: its pre-write
     step calls `Keys.VerifyEscrow`, and on a pass the transaction, re-reading `remote.materials`
     tracked and refusing `409 record_changed` if a rotation changed it since the check, appends the

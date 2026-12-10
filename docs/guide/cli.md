@@ -2877,8 +2877,10 @@ Check the off-host copy of a remote store's key file
 Check the off-host copy of a remote store's key file: the server opens the
 copy --copy names with the node's passphrase, checks it holds the store's master
 key, and records the pass, which the store needs before a namespace that
-encrypts is created on it. Only an admin may run it. The copy is sent once and
-never kept; a copy that is not the store's key file is refused 409
+encrypts is created on it. A copy of a retired file the store holds passes too,
+so the next key file, added to retired_files, is checked before the rotation
+that makes it current. Only an admin may run it. The copy is sent once and
+never kept; a copy of no key file the store holds is refused 409
 not_escrowed. It prints the store's passes, each by master key ID and
 fingerprint.
 

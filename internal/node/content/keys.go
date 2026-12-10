@@ -110,14 +110,17 @@ func decodeMaterials(row []byte) (materialsSetting, error) {
 	return m.materialsSetting, nil
 }
 
-// VerifyEscrow runs the escrow check of store's current key-file master key
-// on copy, an off-host copy of its key file the operator hands back (RFC 5
-// Appendix B.2), and returns the remote.materials row it judged and the
+// VerifyEscrow runs the escrow check of a key-file master key store holds,
+// its key file's or a retired file's, on copy, an off-host copy of that file
+// the operator hands back (RFC 5 Appendix B.2), so the next key file's pass
+// is recorded while it is retired, before the rotation that makes it
+// current. It returns the remote.materials row it judged and the
 // pass, encoded as remote.escrowed holds one. It records nothing: the caller
 // commits the pass with AppendEscrow, while remote.materials still holds the
 // row returned, and a provider opens its gate only from that committed row.
 //
-// A copy that fails, or holds a retired master key, is keys.ErrNotEscrowed.
+// A copy that fails, or holds a master key no file of the store holds, is
+// keys.ErrNotEscrowed.
 // A read of the key records or of a key file that fails is
 // keys.ErrMaterialUnavailable, which may pass on a retry. A store whose
 // master key no key file holds, a key file that is corrupt or does not open
@@ -143,7 +146,6 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	if k.Passphrase == "" {
 		return nil, nil, errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
 	}
-	var current []byte
 	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
 		field := "key_file"
 		if i > 0 {
@@ -158,9 +160,6 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 			return err == nil && bytes.Equal(u[:], id)
 		}) {
 			return nil, nil, &invalidFile{field: field, err: fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)}
-		}
-		if i == 0 {
-			current = id
 		}
 	}
 
@@ -188,9 +187,6 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	e, err := p.VerifyEscrow(ctx, copy)
 	if err != nil {
 		return nil, nil, err
-	}
-	if u, err := uuid.Parse(e.MasterKeyID); err != nil || !bytes.Equal(u[:], current) {
-		return nil, nil, fmt.Errorf("%w: the copy holds master key %s, a retired key, not the store's current one", keys.ErrNotEscrowed, e.MasterKeyID)
 	}
 	pass, err = json.Marshal(escrowSetting{MasterKeyID: e.MasterKeyID, Fingerprint: hex.EncodeToString(e.Fingerprint[:]), Proof: hex.EncodeToString(e.Proof[:])})
 	return materials, pass, err

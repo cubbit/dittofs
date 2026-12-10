@@ -213,12 +213,12 @@ func (r *rotateFirst) Write(ctx context.Context, meta entity.WriteMeta, fn func(
 	return r.ControlPlane.Write(ctx, meta, fn)
 }
 
-// A copy of the key a rotation has retired is refused 409 not_escrowed,
-// writing nothing, and the new key's gate stays shut; and a rotation that
-// commits between the check and its write refuses the write 409
-// record_changed, retryable, writing nothing, so a 200 always names the
-// current key.
-func TestVerifyEscrowCurrentKeyOnly(t *testing.T) {
+// A rotation that commits between the check and its write refuses the write
+// 409 record_changed, retryable, writing nothing, so a 200 always names a
+// key of the row the commit leaves; and a copy of the key the rotation
+// retired, which the store still holds, passes and is recorded, but opens no
+// gate of the new key.
+func TestVerifyEscrowHeldKeysAndRace(t *testing.T) {
 	race := &rotateFirst{}
 	s, k := escrowServe(t, entity.RoleAdmin, func(d *api.Deps) {
 		race.ControlPlane = d.Store.(metadata.ControlPlane)
@@ -240,10 +240,15 @@ func TestVerifyEscrowCurrentKeyOnly(t *testing.T) {
 		t.Errorf("a check a rotation raced wrote remote.escrowed")
 	}
 
-	before := s.written(t, storeAt(idOf(t, st)))
-	refusedAs(t, "the retired key's copy", verifyEscrow(t, s, st, copyA), http.StatusConflict, "not_escrowed", "")
-	if after := s.written(t, storeAt(idOf(t, st))); after != before {
-		t.Errorf("a retired copy's check wrote:\n got %s\nwant %s", after, before)
+	idA, err := keyfile.MasterKeyID(copyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := verifyEscrow(t, s, st, copyA); r.status != http.StatusOK {
+		t.Errorf("the retired key's copy: answered %d %s, want 200", r.status, r.body)
+	}
+	if row, ok := s.settingRow(t, storeAt(idOf(t, st)), "remote.escrowed"); !ok || !strings.Contains(row, idA) {
+		t.Errorf("remote.escrowed after the retired key's pass %q, want a pass of %s", row, idA)
 	}
 	if err := escrowGate(t, s, k, st); !errors.Is(err, keys.ErrNotEscrowed) {
 		t.Errorf("the new key's gate after the retired copy: %v, want ErrNotEscrowed", err)
@@ -253,8 +258,31 @@ func TestVerifyEscrowCurrentKeyOnly(t *testing.T) {
 	}
 }
 
-// A copy of another key file is refused 409 not_escrowed and writes
-// nothing; so is a body with no copy, 400, and a store that does not exist,
+// The next key file, added to retired_files, passes its escrow check
+// before the rotation that makes it current, and its pass is recorded, as
+// the swap requires.
+func TestVerifyEscrowNextKeyBeforeRotation(t *testing.T) {
+	s, _ := escrowServe(t, entity.RoleAdmin)
+	st, _, _ := escrowStore(t, s)
+	b, _ := writeKeyFile(t, t.TempDir(), "next.key", keyPass)
+	if r := s.patch(t, st, `"remote.materials":{"retired_files":["`+b+`"]}`); r.status != http.StatusOK {
+		t.Fatalf("adding the next key file as retired: answered %d %s, want 200", r.status, r.body)
+	}
+	copyB := readFile(t, b)
+	id, err := keyfile.MasterKeyID(copyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := verifyEscrow(t, s, st, copyB); r.status != http.StatusOK {
+		t.Errorf("verify-escrow of the next key file's copy before the swap: answered %d %s, want 200", r.status, r.body)
+	}
+	if row, ok := s.settingRow(t, storeAt(idOf(t, st)), "remote.escrowed"); !ok || !strings.Contains(row, id) {
+		t.Errorf("remote.escrowed %q, want a pass of the next master key %s, which the swap needs", row, id)
+	}
+}
+
+// A copy of a key file the store does not hold is refused 409 not_escrowed
+// and writes nothing; so is a body with no copy, 400, and a store that does not exist,
 // 404.
 func TestVerifyEscrowRefusals(t *testing.T) {
 	s, _ := escrowServe(t, entity.RoleAdmin)
