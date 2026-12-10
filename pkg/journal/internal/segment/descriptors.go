@@ -699,38 +699,36 @@ func (c *Descriptors) reclaimOne() bool {
 	return true
 }
 
-// reclaimSlotless closes one idle descriptor opened past the bound, so the
-// open that follows does not add to the overrun. It reports whether it
-// closed one. A dirty overrun is a pinned writer and stays until a sync
-// covers it.
-func (c *Descriptors) reclaimSlotless() bool {
+// reclaimSlotless closes every idle descriptor opened past the bound, so the
+// open that follows does not add to the overrun. A dirty overrun is a pinned
+// writer and stays until a sync covers it.
+func (c *Descriptors) reclaimSlotless() {
+	var files []storage.File
+	var entries []*descEntry
 	c.mu.Lock()
-	var victim *descEntry
-	for el := c.idle.Back(); el != nil; el = el.Prev() {
+	for el := c.idle.Back(); el != nil; {
+		prev := el.Prev()
 		e := el.Value.(*descEntry)
 		if e.refs == 0 && e.file != nil && !e.slot && !e.dirty() {
-			victim = e
-			break
+			files = append(files, e.file)
+			entries = append(entries, e)
+			e.file = nil
+			c.slotless.Add(-1)
+			c.idleRemove(e)
+			c.open.Add(-1)
+			e.refs++
+			c.totalRefs++
 		}
+		el = prev
 	}
-	if victim == nil {
-		c.mu.Unlock()
-		return false
-	}
-	file := victim.file
-	victim.file = nil
-	c.slotless.Add(-1)
-	c.idleRemove(victim)
-	c.open.Add(-1)
-	victim.refs++
-	c.totalRefs++
 	c.mu.Unlock()
 
 	// As in reclaimOne, the close's error is ignored: the descriptor is
 	// gone from this process either way.
-	_ = file.Close()
-	c.dropRef(victim)
-	return true
+	for i, f := range files {
+		_ = f.Close()
+		c.dropRef(entries[i])
+	}
 }
 
 // Close starts the segment's reference drain and returns once the segment's

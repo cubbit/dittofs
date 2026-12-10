@@ -2586,15 +2586,15 @@ func TestDescriptorsSyncDoesNotCoverAWriteInFlight(t *testing.T) {
 	}
 }
 
-// TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen checks that an
-// idle descriptor opened past the bound is closed by the next open, so the
-// bound holds again: at a limit of two, pin 1 and 2, overrun-open 3, release
-// 3 and 2, close 2, and acquire 4.
+// TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen checks that
+// idle descriptors opened past the bound are closed by the next open, so the
+// bound holds again: at a limit of two, pin 1 and 2, overrun-open 3 and 4,
+// release them and 2, close 2, and acquire 5.
 func TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	e := newCache(t, 2)
-	e.stock(t, 4)
+	e.stock(t, 5)
 	shutRegister(t, e.c)
 
 	r1, err := e.c.Acquire(1)
@@ -2610,23 +2610,30 @@ func TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acquiring segment 3 with both slots pinned = %v, want an overrun open", err)
 	}
-	if st := e.c.Stats(); st.OverrunsRead != 1 {
-		t.Fatalf("overruns read = %d, want 1", st.OverrunsRead)
+	r4, err := e.c.Acquire(4)
+	if err != nil {
+		t.Fatalf("acquiring segment 4 with both slots pinned = %v, want an overrun open", err)
+	}
+	if st := e.c.Stats(); st.OverrunsRead != 2 {
+		t.Fatalf("overruns read = %d, want 2", st.OverrunsRead)
 	}
 	r3.Release()
+	r4.Release()
 	r2.Release()
 	if err := e.c.Close(2); err != nil {
 		t.Fatalf("Close(2) = %v, want nil", err)
 	}
 
-	r4, err := e.c.Acquire(4)
+	r5, err := e.c.Acquire(5)
 	if err != nil {
-		t.Fatalf("acquiring segment 4 = %v, want it to succeed", err)
+		t.Fatalf("acquiring segment 5 = %v, want it to succeed", err)
 	}
-	defer r4.Release()
+	defer r5.Release()
 
-	if got := e.openCount(3); got != 0 {
-		t.Errorf("segment 3's descriptor count = %d after the next open, want 0: the idle overrun descriptor is closed before the open", got)
+	for _, id := range []core.SegmentID{3, 4} {
+		if got := e.openCount(id); got != 0 {
+			t.Errorf("segment %d's descriptor count = %d after the next open, want 0: the idle overrun descriptor is closed before the open", id, got)
+		}
 	}
 	if got := e.c.Stats().Open; got != 2 {
 		t.Errorf("open descriptors = %d after the next open, want the bound of 2", got)
