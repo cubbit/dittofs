@@ -108,6 +108,9 @@ func (c controlTx) PutNamespace(n entity.Namespace, expect uint64) (uint64, erro
 	if existed && (old.Store != n.Store || !bytes.Equal(old.Bound, n.Bound)) {
 		return 0, merrs.NewInvalidArgumentError("namespace " + n.ID.String() + "'s store and bound fields never change")
 	}
+	if err := remark(c.tx, entity.ResourceNamespace, n.ID[:], namespaceInfoKey(n.ID), old.Managed, n.Managed); err != nil {
+		return 0, err
+	}
 	n.Generation = old.Generation + 1
 	if err := c.tx.Set(namespaceInfoKey(n.ID), encodeNamespace(n)); err != nil {
 		return 0, err
@@ -142,6 +145,9 @@ func (c controlTx) DeleteNamespace(id entity.NamespaceID, expect uint64) error {
 		if err == nil {
 			err = merrs.NewConflictError("delete namespace", "a share names namespace "+id.String())
 		}
+		return err
+	}
+	if err := remark(c.tx, entity.ResourceNamespace, id[:], namespaceInfoKey(id), old.Managed, entity.Managed{}); err != nil {
 		return err
 	}
 	if err := c.tx.Delete(namespaceInfoKey(id)); err != nil {
@@ -257,17 +263,18 @@ func storeIndexKey(store [16]byte, id entity.NamespaceID) []byte {
 }
 
 func encodeNamespace(n entity.Namespace) []byte {
-	return codec.NewWriter(v1).Fixed(n.Store[:]).Bytes(n.Bound).Uint64(n.Generation).Encode()
+	return putManaged(codec.NewWriter(markedV2).Fixed(n.Store[:]).Bytes(n.Bound).Uint64(n.Generation), n.Managed).Encode()
 }
 
 func decodeNamespace(id entity.NamespaceID, b []byte) (entity.Namespace, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.Namespace{}, err
 	}
 	n := entity.Namespace{ID: id}
 	copy(n.Store[:], r.Fixed(16))
 	n.Bound, n.Generation = cloneOrNil(r.Bytes()), r.Uint64()
+	n.Managed = readManaged(r, ver)
 	return n, r.Done()
 }
 

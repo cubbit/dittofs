@@ -13,9 +13,45 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 )
 
-// Every control-plane codec is at version 1. A field the key carries is not
-// repeated in the value: the decoders take it from the caller.
+// Every control-plane codec is at version 1, but the records a provisioning
+// file may declare, at markedV2, and the node status. A field the key carries
+// is not repeated in the value: the decoders take it from the caller.
 const v1 = 1
+
+// markedV2 is the layout of a record a provisioning file may declare with its
+// Managed mark after every other field; a version 1 record reads as
+// unmanaged.
+//
+// decision: version 2 is written, and version 1 only read, under store
+// format 1, which is not raised, since no release has written format 1 and
+// so no older reader of it can meet version 2. Once a release ships, a new
+// codec version is written only under a store format that names it.
+const markedV2 = 2
+
+// openMarked opens a value of a record a provisioning file may declare, at
+// either of its versions.
+func openMarked(b []byte) (*codec.Reader, byte, error) { return codec.NewReader(b, v1, markedV2) }
+
+// putManaged writes m after a presence flag, so an unmanaged record costs one
+// byte.
+func putManaged(w *codec.Writer, m entity.Managed) *codec.Writer {
+	if w.Bool(!m.IsZero()); m.IsZero() {
+		return w
+	}
+	return w.String(m.Source).String(m.Name).Uint64(m.Revision).Fixed(m.Hash[:])
+}
+
+// readManaged reads what putManaged wrote in a value at version ver; a
+// version 1 value has none.
+func readManaged(r *codec.Reader, ver byte) entity.Managed {
+	var m entity.Managed
+	if ver < markedV2 || !r.Bool() {
+		return m
+	}
+	m.Source, m.Name, m.Revision = r.String(), r.String(), r.Uint64()
+	copy(m.Hash[:], r.Fixed(len(m.Hash)))
+	return m
+}
 
 // errMalformed is a value whose fields decode but name no valid choice.
 var errMalformed = errors.New("metadata: malformed value")
@@ -119,10 +155,11 @@ func linkedSID(b string) bool {
 // encodeUser writes the record's kind, a user or a machine, which its key
 // does not hold.
 func encodeUser(u entity.User) []byte {
-	w := codec.NewWriter(v1).Uint8(uint8(u.Principal.Kind)).String(u.Name)
+	w := codec.NewWriter(markedV2).Uint8(uint8(u.Principal.Kind)).String(u.Name)
 	putIDs(w, u.IDs)
 	putPrincipal(w, u.Primary).Bool(u.Disabled).Fixed(u.Password[:]).Fixed(u.NTHash[:]).String(u.Email).Uint8(uint8(u.Role))
-	return putSeconds(w, u.NotBefore).Bool(u.MustChange).Uint64(u.Generation).Uint64(u.Position).Bool(u.Deleted).Encode()
+	putSeconds(w, u.NotBefore).Bool(u.MustChange).Uint64(u.Generation).Uint64(u.Position).Bool(u.Deleted)
+	return putManaged(w, u.Managed).Encode()
 }
 
 // putSeconds writes t in whole seconds, the zero time as zero.
@@ -142,7 +179,7 @@ func readSeconds(r *codec.Reader) time.Time {
 }
 
 func decodeUser(id entity.PrincipalID, b []byte) (entity.User, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.User{}, err
 	}
@@ -157,6 +194,7 @@ func decodeUser(id entity.PrincipalID, b []byte) (entity.User, error) {
 	copy(u.NTHash[:], r.Fixed(16))
 	u.Email, u.Role = r.String(), entity.APIRole(r.Uint8())
 	u.NotBefore, u.MustChange, u.Generation, u.Position, u.Deleted = readSeconds(r), r.Bool(), r.Uint64(), r.Uint64(), r.Bool()
+	u.Managed = readManaged(r, ver)
 	if err := r.Done(); err != nil {
 		return u, err
 	}
@@ -169,13 +207,13 @@ func decodeUser(id entity.PrincipalID, b []byte) (entity.User, error) {
 }
 
 func encodeGroup(g entity.Group) []byte {
-	w := codec.NewWriter(v1).String(g.Name)
+	w := codec.NewWriter(markedV2).String(g.Name)
 	putIDs(w, g.IDs)
-	return w.Uint64(g.Generation).Uint64(g.Position).Bool(g.Deleted).Encode()
+	return putManaged(w.Uint64(g.Generation).Uint64(g.Position).Bool(g.Deleted), g.Managed).Encode()
 }
 
 func decodeGroup(id entity.PrincipalID, b []byte) (entity.Group, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.Group{}, err
 	}
@@ -184,6 +222,7 @@ func decodeGroup(id entity.PrincipalID, b []byte) (entity.Group, error) {
 		return g, err
 	}
 	g.Generation, g.Position, g.Deleted = r.Uint64(), r.Uint64(), r.Bool()
+	g.Managed = readManaged(r, ver)
 	return g, r.Done()
 }
 
@@ -260,12 +299,13 @@ func decodeProtocolRow(scheme entity.ProtocolScheme, b []byte) (entity.Principal
 
 // encodeShareInfo writes the fields a share put owns; State is its own record.
 func encodeShareInfo(s entity.Share) []byte {
-	return codec.NewWriter(v1).String(s.Name).String(s.Path).Fixed(s.Root[:]).
-		Uint32(uint32(s.Fold)).Uint8(uint8(s.Names)).Fixed(s.DigestKey[:]).Uint32(s.Tag).Uint64(s.Generation).Uint64(s.Position).Encode()
+	w := codec.NewWriter(markedV2).String(s.Name).String(s.Path).Fixed(s.Root[:]).
+		Uint32(uint32(s.Fold)).Uint8(uint8(s.Names)).Fixed(s.DigestKey[:]).Uint32(s.Tag).Uint64(s.Generation).Uint64(s.Position)
+	return putManaged(w, s.Managed).Encode()
 }
 
 func decodeShareInfo(id entity.ShareID, b []byte) (entity.Share, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.Share{}, err
 	}
@@ -275,6 +315,7 @@ func decodeShareInfo(id entity.ShareID, b []byte) (entity.Share, error) {
 	s.Names = entity.NameRule(r.Uint8())
 	copy(s.DigestKey[:], r.Fixed(entity.DigestKeyLen))
 	s.Tag, s.Generation, s.Position = r.Uint32(), r.Uint64(), r.Uint64()
+	s.Managed = readManaged(r, ver)
 	return s, r.Done()
 }
 
@@ -306,17 +347,18 @@ func decodeState(b []byte) (shareState, error) {
 }
 
 func encodeGrant(g entity.ShareGrant) []byte {
-	return codec.NewWriter(v1).Uint8(uint8(g.Principal.Kind)).Uint8(uint8(g.Access)).Uint64(g.Version).Encode()
+	return putManaged(codec.NewWriter(markedV2).Uint8(uint8(g.Principal.Kind)).Uint8(uint8(g.Access)).Uint64(g.Version), g.Managed).Encode()
 }
 
 func decodeGrant(share entity.ShareID, p entity.PrincipalID, b []byte) (entity.ShareGrant, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.ShareGrant{}, err
 	}
 	g := entity.ShareGrant{Share: share, Principal: entity.Principal{Kind: entity.PrincipalKind(r.Uint8()), ID: p}}
 	g.Access = entity.ShareAccess(r.Uint8())
 	g.Version = r.Uint64()
+	g.Managed = readManaged(r, ver)
 	return g, r.Done()
 }
 
@@ -491,11 +533,11 @@ func decodeCounter(b []byte) (uint64, error) {
 }
 
 func encodeSetting(s entity.Setting) []byte {
-	return codec.NewWriter(v1).Bytes(s.Value).Uint64(s.Generation).Uint32(s.Schema).Uint64(s.Position).Encode()
+	return putManaged(codec.NewWriter(markedV2).Bytes(s.Value).Uint64(s.Generation).Uint32(s.Schema).Uint64(s.Position), s.Managed).Encode()
 }
 
 func decodeSetting(scope entity.SettingScope, key string, b []byte) (entity.Setting, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.Setting{}, err
 	}
@@ -505,6 +547,7 @@ func decodeSetting(scope entity.SettingScope, key string, b []byte) (entity.Sett
 	}
 	s.Generation = r.Uint64()
 	s.Schema, s.Position = r.Uint32(), r.Uint64()
+	s.Managed = readManaged(r, ver)
 	return s, r.Done()
 }
 

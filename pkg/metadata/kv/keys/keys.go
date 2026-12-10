@@ -74,6 +74,7 @@ const (
 	KindSF     byte = 0x49 // sign-in counts: SF‖tagged
 	KindSSA    byte = 0x4C // per-account session index: SSA‖principal‖session, empty
 	KindMKW    byte = 0x4D // a master key's wrap count: MKW‖masterKeyFP
+	KindPV     byte = 0x4E // provisioning source: PV‖source, and its managed index PV‖source‖kind‖name
 )
 
 // Sub-kinds under F‖id. The File itself has none.
