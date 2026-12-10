@@ -44,10 +44,10 @@ verdict=$(gh api graphql -F n="$pr" -F owner='{owner}' -F name='{repo}' -f query
     | {head: $h,
        approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
        open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length)),
-       blocked: ([$v[] | select(.state != "APPROVED" and (.body | test("(issue|objection) *\\(blocking\\)"; "i"))) as $b
+       blocked: (([$v[] | select(.state != "APPROVED" and (.body | test("(issue|objection) *\\(blocking\\)"; "i"))) as $b
                   | select(any($v[]; .author.login == $b.author.login and .state == "APPROVED" and .submittedAt > $b.submittedAt) | not)
                   | $b.author.login] | unique)
-               + (if .reviews.totalCount > (.reviews.nodes | length) then ["(reviews not fetched)"] else [] end)}') || {
+               + (if .reviews.totalCount > (.reviews.nodes | length) then ["(reviews not fetched)"] else [] end))}') || {
 	echo "arm-pr: the query for #$pr failed" >&2
 	exit 2
 }
