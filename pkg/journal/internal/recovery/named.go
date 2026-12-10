@@ -42,6 +42,8 @@ func (st State) corruptNamed() bool {
 //
 // decision: a per-range record is not a metadata judgement; it is the open's
 // proof that a loss record or a live twin carried every effect in the range.
+// Overturned by a per-range record written for a range whose effect neither
+// a loss record nor a live twin carried.
 func (st State) accounted(id core.SegmentID, start, end int64) bool {
 	for _, r := range st.Kinds.Ranges {
 		if r.Segment == id && r.Start <= start && r.End >= end {
