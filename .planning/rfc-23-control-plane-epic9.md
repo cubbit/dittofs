@@ -162,7 +162,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | R21 | A create-only field takes the file's value when the record is created; afterwards a file whose value differs is not applied but reported as a health condition naming the field and both values | MUST | RFC 13 §2.4 | T9.6 |
 | R22 | Each resource body carries `managed`: the source name and revision, or absent | MUST | RFC 23 §3.6, §4.1 | T9.2 |
 | R23 | A file declaring a record managed by another source name is refused; the record changes source only after the first source stops declaring it; a health condition on the refusing node | MUST | RFC 13 §2.4 (table) | T9.6 |
-| R24 | A source applied at a revision below the one recorded (`ProvisionSource`, at `PV‖source`, never deleted) is refused as stale, so a node restarted with an older copy never reverts a newer edit, even after a revision that declared nothing; a health condition naming both revisions | MUST | RFC 13 §2.4 (table); RFC 16 §2.3, §4.2 | T9.6, T9.8 |
+| R24 | A source applied at a revision below the one recorded (`ProvisionSource`, at `PV‖source`, never deleted) is refused as stale, so a node restarted with an older copy never reverts a newer edit, even after a revision that declared nothing; a health condition naming both revisions | MUST | RFC 13 §2.4 (table); RFC 16 §2.3, §4.2 | T9.1, T9.6, T9.8 |
 | R25 | A source applied at the recorded revision with a different hash is refused: one revision is one content; a health condition | MUST | RFC 13 §2.4 (table) | T9.6 |
 
 **Removal**
