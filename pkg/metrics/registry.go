@@ -32,12 +32,14 @@ const (
 )
 
 // buckets is each set's upper bounds: in seconds, in bytes for Size, and a
-// plain count for Count.
+// plain count for Count. Count doubles up to 1<<17, past Badger's batch entry
+// limit (about 105k at the default memtable), so a transaction near the
+// backend's limit still lands in a bucket of its own.
 var buckets = [...][]float64{
 	Request:    {100e-6, 250e-6, 500e-6, 1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3, 1, 2.5, 5, 10, 30, 60},
 	Background: {10e-3, 100e-3, 1, 5, 10, 30, 60, 5 * 60, 15 * 60, 60 * 60, 6 * 60 * 60},
 	Size:       {512, 2 << 10, 8 << 10, 32 << 10, 128 << 10, 512 << 10, 2 << 20, 8 << 20, 32 << 20, 128 << 20},
-	Count:      {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096},
+	Count:      {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1 << 10, 2 << 10, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10, 128 << 10},
 }
 
 // Counter registers s as a counter vector, or returns the one registered
