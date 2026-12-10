@@ -78,21 +78,21 @@ func (f *Fixture) refuseMissing() {
 	}
 }
 
-// refuseComponent and refuseControl are the only places the text of the
-// fixture's refusal of what it cannot do yet is formed: an option's component
-// not composed, or a control over something not built.
+// refuseComponent is the refusal of an option's component, not composed yet;
+// see refuse's decision, which covers both.
+func refuseComponent(c component) string {
+	return "fixture: the " + c.String() + " is not composed"
+}
+
+// refuse is the refusal of a control over what, not built yet. It and
+// refuseComponent are the only places the text of the fixture's refusal of
+// what it cannot do yet is formed.
 //
 // decision: a row that asks for a component or a control not built fails at
 // this one check, so its known failure names one stable message, rather than
 // being written only up to the part that exists. It stands in until the
 // fixture composes every component and builds every control; withdraw it
 // when the last refusal is replaced by its composition.
-func refuseComponent(c component) string {
-	return "fixture: the " + c.String() + " is not composed"
-}
-
-// refuseControl is the refusal of a control over what, not built yet; see
-// refuseComponent's decision.
-func refuseControl(what string) string {
+func refuse(what string) string {
 	return "fixture: " + what + " is not built"
 }

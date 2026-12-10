@@ -5,7 +5,7 @@ import "testing"
 // TestMissingIsInOrder checks, over every subset asked and every subset built,
 // that New's refusal names the first component asked and not built in the
 // order carver, chain, syncer, Refs, whatever order the options asked in,
-// with D1's exact text: every row's known failure matches on that text.
+// with the refusal's exact text, which every row's known failure matches on.
 func TestMissingIsInOrder(t *testing.T) {
 	order := []component{carver, chain, syncer, refs}
 	wantMsg := map[component]string{
@@ -55,13 +55,26 @@ func TestMissingIsInOrder(t *testing.T) {
 				t.Errorf("refusal(%v, %v) = %q, %v; want %q, %v", asked, built, msg, ok, wantText, wantOK)
 			}
 		}
+		if t.Failed() {
+			return
+		}
+	}
+
+	// A component asked twice is refused once, by its own name.
+	twice := []component{refs, refs}
+	if got, ok := missing(twice, nil); !ok || got != refs {
+		t.Errorf("missing(%v, nil) = %v, %v; want %v, true", twice, got, ok, refs)
+	}
+	if msg, ok := refusal(twice, nil); !ok || msg != wantMsg[refs] {
+		t.Errorf("refusal(%v, nil) = %q, %v; want %q, true", twice, msg, ok, wantMsg[refs])
 	}
 }
 
-// TestRefuseControlText checks a control's refusal carries D1's exact text.
-func TestRefuseControlText(t *testing.T) {
+// TestRefuseText checks a control's refusal carries the refusal's exact text,
+// which every row's known failure matches on.
+func TestRefuseText(t *testing.T) {
 	const want = "fixture: the gates' switch is not built"
-	if got := refuseControl("the gates' switch"); got != want {
-		t.Errorf("refuseControl(%q) = %q, want %q", "the gates' switch", got, want)
+	if got := refuse("the gates' switch"); got != want {
+		t.Errorf("refuse(%q) = %q, want %q", "the gates' switch", got, want)
 	}
 }
