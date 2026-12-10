@@ -583,10 +583,9 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    applied value, or removes it if it is new, raising the file's revision,
    starts the node, and applies the change by a reload. A managed item the
    file leaves unchanged writes nothing and consults no component. A write
-   whose follow-on is an operation the runner drives, such as a new
-   namespace's first claim (§3.2) or a prune's removal, waits on no
-   component: the operation is recorded here and runs once the runner
-   starts. Then `apply` (§2.3) hands identity,
+   whose follow-on is an operation the runner drives, such as a prune's
+   removal of a share, a user or a group, waits on no component: the
+   operation is recorded here and runs once the runner starts. Then `apply` (§2.3) hands identity,
    `*vfs.Filesystem`, the engine and GC their first settings through `Apply`, so
    every component holds the records' values before any of them starts.
 5. **The content side and the state the filesystem reads**, in build order:
