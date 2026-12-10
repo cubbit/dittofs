@@ -44,7 +44,8 @@ func openDowngrade4(sid []byte, seqid, access uint32) []byte {
 
 // A SETATTR of an empty owner or owner_group is NFS4ERR_INVAL, the
 // zero-length string being no owner string, never NFS4ERR_BADOWNER, which
-// names a well-formed one no principal holds (RFC 7530 section 5.9).
+// names a well-formed one no principal holds, as knfsd answers it and pynfs
+// SATT16 and SATT17 expect.
 func TestLoopbackAnEmptyOwnerIsInval(t *testing.T) {
 	n := newStateNode(t, only4)
 	f := putFH(n.file("f", nil))

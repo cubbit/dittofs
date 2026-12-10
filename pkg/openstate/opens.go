@@ -347,6 +347,13 @@ type shareAsk struct{ access, deny entity.AccessMask }
 // mayDowngrade reports whether access and deny are the union of some of o's asks,
 // as a downgrade must be (RFC 7530 section 16.19.4): the asks within them
 // cover them. An open whose asks are not kept takes any mode within its own.
+//
+// decision: NFSv4.0's rule is applied at every minor version, access and deny
+// from the same subset of asks, though RFC 8881 section 18.18.3 lets NFSv4.1
+// take them from different subsets (a SHOULD). The two differ only for an
+// open whose asks name a deny, and Linux's client asks DENY_NONE on every
+// OPEN, so no downgrade it sends is refused. Overturned if an NFSv4.1 client
+// is seen downgrading, under a deny, to a mode only the looser rule allows.
 func (o *open) mayDowngrade(access, deny entity.AccessMask) bool {
 	if o.asks == nil {
 		return true
@@ -953,8 +960,8 @@ func (t *Table) upgrade(e *entry, up *open, who Caller, r OpenRequest, access, d
 		return err
 	}
 	up.Mode.Access, up.Mode.Deny, up.Ref.Seq = access, deny, seq
-	if up.asks != nil {
-		up.asks = append(up.asks, shareAsk{r.Access, r.Deny})
+	if k := (shareAsk{r.Access, r.Deny}); up.asks != nil && !slices.Contains(up.asks, k) {
+		up.asks = append(up.asks, k) // an ask already held adds nothing to the unions
 	}
 	if r.DeleteOnClose {
 		up.Delete = DeleteMark{OnClose: true, By: who.Principal}

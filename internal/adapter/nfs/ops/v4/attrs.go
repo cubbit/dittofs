@@ -265,7 +265,8 @@ func fromNFSTime(t nfsTime) (time.Time, error) {
 // name whatever the call's proof. A string no principal holds is
 // ErrUnknownPrincipal, NFS4ERR_BADOWNER; the adapter parses no owner string
 // itself. An empty string is no owner string at all, so it is ErrInvalid,
-// NFS4ERR_INVAL, before any Find (RFC 7530 section 5.9).
+// NFS4ERR_INVAL, before any Find, as knfsd answers it and pynfs SATT16 and
+// SATT17 expect.
 //
 // decision: Find runs before SetAttr admits the call, so a caller the share
 // refuses learns whether an owner string it names is held, NFS4ERR_BADOWNER

@@ -2,6 +2,7 @@ package openstate
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -240,6 +241,30 @@ func TestDowngrade(t *testing.T) {
 	}
 	if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
 		t.Errorf("a write open once the deny-write was downgraded away: %v", err)
+	}
+}
+
+// Repeated OPENs of one mode by one owner keep one ask, so a client opening
+// a file it holds again and again grows nothing; a new mode adds one.
+func TestRepeatedOpensKeepOneAsk(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smb("alice-pc"))
+	file := anyFile()
+	for range 10 {
+		f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "oo")})
+	}
+	f.mustOpen(t, a, file, OpenRequest{Access: wr, Owner: owner(a, "oo")})
+	var asks []shareAsk
+	if err := f.step(file.ID, func(e *entry) error {
+		for _, o := range e.opens {
+			asks = o.asks
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []shareAsk{{rd, 0}, {wr, 0}}; !slices.Equal(asks, want) {
+		t.Errorf("the open's asks after ten OPENs of read and one of write: %v, want %v", asks, want)
 	}
 }
 
