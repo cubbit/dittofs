@@ -381,7 +381,7 @@ a span attribute (§5, §6).
 
 **No share or shard label on any counter or histogram.** This generalises
 [RFC 16 §8.1](rfc-16-metadata-store.md#8.1%20Metrics): at 10⁴ shares, a share
-label on `vfs_op_seconds` multiplies its 8,500 series by 10⁴. A per-share count of
+label on `vfs_op_seconds` multiplies its 5,100 series by 10⁴. A per-share count of
 events is read through the management API from the component that keeps it, or
 from traces.
 
@@ -418,8 +418,12 @@ its cap of 64 values, every protocol in use — a node **MUST** export no more t
 all and no single metric more than **10,000**, histogram buckets included. Both
 are fixed design limits, checked by counting after the reference workload (§12);
 a table whose metric cannot fit is a defect in that table. `vfs_op_seconds` sets
-the scale: about 45 operations × 3 protocols × 3 outcomes × 21 series per
-histogram (18 boundaries, `+Inf`, `_sum`, `_count`) is 8,505.
+the scale, each of its series resolved on first use (§2.9), so only the
+operations a protocol reaches count: today 28 under `nfs3` (NFSv3, MOUNT, NLM
+and NSM, `SignIn` and `MoveTarget` included), 50 under `nfs4`, none under
+`smb`, and 3 under `none` (`SignIn`, `ChannelDown`, `NoticeCallbacks`), 81 in
+all, × 3 outcomes × 21 series per histogram (18 boundaries, `+Inf`, `_sum`,
+`_count`) is 5,103. Once SMB reaches all 61 operations it is 142 × 63, 8,946.
 
 > ponytail: the budget is checked by one count at one profile. Past it, add a
 > per-metric series limit in the exporter that drops and counts new series,
@@ -483,8 +487,8 @@ misses what the other saw. §11 lists the duplicates in the set today.
 
 ### 2.9 Recording
 
-- A series a request touches is resolved once, at construction or when its entity is
-  added; recording is an atomic add or an observe, with no label lookup and no
+- A series a request touches is resolved once, at construction, when its entity is
+  added or on its first use; recording is an atomic add or an observe, with no label lookup and no
   allocation.
 - The registry refuses a metric whose name, unit word, prefix or labels break §2.1–§2.4
   when it is registered, so every unit test that builds a component checks its names.

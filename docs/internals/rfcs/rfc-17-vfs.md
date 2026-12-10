@@ -212,7 +212,9 @@ The service **MUST NOT**:
 
 `vfs.Service` (§3.1) is the one interface the adapters call. Two types in
 `internal/vfs` implement it, and a third function receives what one of them
-sends:
+sends. On a single node the filesystem reaches the adapters through `Timed()`,
+a wrapper that passes each call unchanged and records `vfs_op_seconds` (§7,
+§2.3); it decides nothing, so the table leaves it out:
 
 | Piece | What it is | Does | Never |
 | --- | --- | --- | --- |
@@ -234,7 +236,7 @@ reaches, then admits, authorises and runs the call. An adapter is handed a
 
 | Deployment | Builds | Adapters are handed |
 | --- | --- | --- |
-| a single node | `*vfs.Filesystem` | the filesystem |
+| a single node | `*vfs.Filesystem` | the filesystem, through `Timed()` (§2.3) |
 | each node of a cluster | the filesystem, `Serve` over it, and the gateway over the checked `Service` `Serve` returns | the gateway, whose local `Service` is that checked `Service`, never the bare filesystem |
 
 Every node runs the whole filesystem, so the identity resolver runs on every
@@ -456,8 +458,9 @@ names through `Peers.ClientState`
 > `Serve` then takes that and a `Service`. The adapters are not this RFC's to build: `node.New` builds
 each one last, as [RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface) and
 [§4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)
-say, and hands it the filesystem or the gateway as `adapter.Deps.VFS` (§2), and
-nothing else of the service.
+say, and hands it the filesystem, through `Timed()`, which passes each call
+unchanged and records `vfs_op_seconds` (§7), or the gateway as
+`adapter.Deps.VFS` (§2), and nothing else of the service.
 
 ### 2.4 Package layout
 
