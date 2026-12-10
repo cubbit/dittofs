@@ -1229,11 +1229,15 @@ finish() {
         tail -n +2 "$NIGHT/points.csv" >>"$WORK/trend.csv"
     fi
     # A failed or timed-out step fails the night, and so does a night missing the figure of a
-    # comparison it ran or carrying any failure at all in its summary: the cell and the
+    # core comparison it ran or carrying any failure at all in its summary: the cell and the
     # summary never disagree. The summary's figures are the comparisons the night ran, so a
     # comparison COMPARISONS left out is never a missing figure.
+    # decision: only a core figure (smb, nfs, nfs-v41) is required here. A competitor's failed
+    # step or incomplete area still reaches the summary's failures; only an area its baseline's
+    # disk guard emptied is a note. Require competitor figures here too if one ever enters the
+    # aggregate or the bands.
     if test "$rc" -eq 0 && { awk -F'\t' 'NR > 1 && ($4 == "fail" || $4 == "timeout") { f = 1 } END { exit !f }' "$NIGHT/steps.tsv" ||
-        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; need = core; sys.exit(not f or any(x is None for x in need) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
+        ! python3 -c 'import json, sys; e = json.load(open(sys.argv[1]))["results"]["extra"]; f = e["figures"]; core = [f[c]["score"] for c in ("smb", "nfs", "nfs-v41") if c in f]; sys.exit(not f or any(x is None for x in core) or bool(e.get("failures")))' "$NIGHT/summary.json"; }; then
         rc=1
         # decision: the night exits 3 only when its summary lists at least one failure, every one
         # of them DittoFS's SMB start refused at the mount's ENOTSUP while RFC 22's negotiation

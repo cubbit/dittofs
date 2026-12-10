@@ -111,7 +111,7 @@ never mixes them.
 A write point on an S3-backed mount acknowledges once the write is staged and uploads in the
 background (`--writeback`, `--vfs-write-back 0s`), and `drop_caches`' sync does not wait for
 that queue. Until the figures are written up, read points on those systems are noted as
-contended by the preceding write point.
+contended by the layout's and the write points' background uploads.
 
 The competitor comparisons score the **compact set**, the same on both sides of each comparison:
 the matrix at 1 and 8 threads (8 scored points), the six small-file points, and `bigwrite` at 30 GiB
@@ -155,10 +155,11 @@ As root, from the branch checkout, outside the nightly window:
 bench/ditto/setup.sh competitors
 SMOKE=yes COMPARISONS="nfs nfs-v41 ganesha ganesha-v41 juicefs juicefs-v41 rclone rclone-v41 s3fs s3fs-v41" \
   ROTATE=0 HARNESS=local bench/ditto/night.sh
-# one competitor at a time, a few minutes each
+# all ten comparisons in one smoke night, a few minutes each
 column -t /var/tmp/dittofs-perf/smoke-*/steps.tsv
 cat /var/tmp/dittofs-perf/smoke-*/slack.txt
-ss -ltn   # afterwards: no 2049, 18649, 18650, 18333, 19333, and no /srv/perf/mnt/fuse-* mounts
+ss -ltn   # afterwards: no 2049, 18649/18650, 18333/28333, 19333/29333,
+           # 18080/28080, 18888/28888, 18412; no /srv/perf/mnt/fuse-* mounts
 ```
 
 Then one full run of a single competitor, with the size trimmed to keep it short:

@@ -738,15 +738,16 @@ def main():
         for a, reason in why.items():
             area_points = COMPARISONS[cmp_name].get("points", {}).get(a, ())
             if is_competitor(cmp_name):
-                # Only the S3 baseline's two-copy guard can empty a competitor area; a
-                # missing point it did not skip stays a failure.
+                # Only a competitor baseline's guard, including the S3 two-copy count, can
+                # empty its area; a missing point it did not skip stays a failure.
                 if area_points and all(n in skips.get(base_target, {}) for n in area_points):
                     guard_emptied.add((cmp_name, a))
                     notes.append(f"{COMPARISONS[cmp_name]['label']} {a} area empty: no room for any of its points")
                 continue
             area_skips = cmp_skips & set(area_points) if area_points else cmp_skips
             measured_in_area = [n for (c, n), m in meta.items()
-                                if c == cmp_name and m[0] == a and (not allowed or loose or n in allowed)]
+                                if c == cmp_name and m[0] == a and n not in cmp_dropped[cmp_name]
+                                and (not allowed or loose or n in allowed)]
             if measured_in_area or not area_skips:
                 # A partially-measured area scores what its measured points give it; an
                 # unmeasured one with no skips behind it failed for some other reason.
@@ -974,7 +975,10 @@ def main():
             # and the count, carry all a reader needs to go look.
             picked = [p.strip() for p in why.split(";")[:3]]
             why = "; ".join(picked) + f"; and {why.count(';') + 1 - len(picked)} more"
-        title = f":x: Nightly performance: incomplete, no figure tonight ({why or 'no points'})"
+        title = f":x: Nightly performance: incomplete, no core figure tonight ({why or 'no points'})"
+        for c in complete:
+            if c not in AGGREGATE and c != "nfs-v41":
+                title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
     if off:
         title += f"; the {' and '.join(COMPARISONS[c]['label'] for c in off)} comparison off"
 

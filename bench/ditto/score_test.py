@@ -314,6 +314,18 @@ class ComparisonOff(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
+    def test_gate_requires_nfs_v41_when_it_ran(self):
+        work = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(work, "summary.json"), "w") as f:
+                json.dump({"results": {"extra": {"failures": [],
+                                                 "figures": {"nfs": {"score": 1.0},
+                                                             "nfs-v41": {"score": None}}}}}, f)
+            self.assertNotEqual(night_gate(work), 0,
+                                "a night with nfs-v41 enabled must fail without its figure")
+        finally:
+            shutil.rmtree(work)
+
     def test_bad_comparisons_stop_the_night_at_its_start(self):
         for value, want in (("nfs cifs", "'cifs' is no comparison"), ("nfs,smb", "'nfs,smb' is no comparison"),
                             (" ", "names no comparison")):
