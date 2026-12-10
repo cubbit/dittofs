@@ -147,14 +147,6 @@ Grafana's Explore:
   still its own root), which is what the **Journal Traces** dashboard uses as
   its virtual root; the OTel parent and trace ID are unchanged.
 
-The **Journal** dashboard, captured against a local node:
-
-![Journal dashboard](../assets/observability/journal-dashboard.png)
-
-The **Journal Traces** dashboard, with a journal-root trace selected:
-
-![Journal traces](../assets/observability/journal-traces.png)
-
 When the node stops and the start unwinds, the provider flushes what it
 recorded within a five-second bound and shuts down — enough for a collector
 on the same laptop, but a collector that will not answer loses that run's
