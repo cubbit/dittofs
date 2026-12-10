@@ -287,6 +287,15 @@ func (n *Node) OnRunnerTurn(turned func(ctx context.Context)) { n.runner.turned 
 // wait on the node's clock. Call it only from the OnRunnerTurn hook.
 func (n *Node) RunnerWaits() bool { return n.runner.waits }
 
+// RunnerTurns is how many turns the operation runner has ended, so a test
+// can wait for the runner's own schedule instead of a duration.
+func (n *Node) RunnerTurns() uint64 { return n.runner.turns.Load() }
+
+// RunnerWaiting reports whether the operation runner has ended a turn that
+// waits on the clock and armed that wait, so a test may advance the clock
+// without leaving the runner's own next wait unarmed.
+func (n *Node) RunnerWaiting() bool { return n.runner.waiting.Load() }
+
 // OnStatus has the status writer call turned at the end of each turn with
 // the status it built and whether it committed it. Call it before Start.
 func (n *Node) OnStatus(turned func(s entity.NodeStatus, wrote bool)) { n.status.turned = turned }
