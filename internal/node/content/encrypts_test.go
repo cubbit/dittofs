@@ -118,6 +118,14 @@ func putNamespace(t *testing.T, cp metadata.ControlPlane, id entity.NamespaceID,
 	}
 }
 
+// drain takes a pending wake of e's, if one is.
+func drain(e *Encrypts) {
+	select {
+	case <-e.wake:
+	default:
+	}
+}
+
 // waitFor waits for ch to close, failing after a generous bound.
 func waitFor(t *testing.T, what string, ch <-chan struct{}) {
 	t.Helper()
@@ -300,6 +308,41 @@ func TestEncryptsWakeHeardOnceNothingWaits(t *testing.T) {
 	close(f.hold)
 	if !next("the wait after the failed round, nothing left to retry") {
 		t.Errorf("Run's wait after a failed round with nothing to retry: not listening for a wake, want listening")
+	}
+}
+
+// A lookup of a namespace the map lacks wakes Run only while a failed fill
+// waits: one no fill reached wakes nothing, since a round with nothing to
+// retry would succeed and reset the backoff, once per decode.
+func TestEncryptsLookupWakesOnlyWhileAFillWaits(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)), nil)
+	if !e.Lookup(entity.NewNamespaceID()) {
+		t.Errorf("a namespace no fill reached: answered false, want true")
+	}
+	if n := len(e.wake); n != 0 {
+		t.Errorf("a lookup with no fill waiting: %d wakes pending, want 0", n)
+	}
+
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	drain(e)
+	e.Lookup(off)
+	if n := len(e.wake); n != 1 {
+		t.Errorf("a lookup while a failed fill waits: %d wakes pending, want 1", n)
+	}
+
+	drain(e)
+	f.fail.Store(false)
+	if err := e.Fill(t.Context(), off); err != nil {
+		t.Fatalf("Fill with the fault lifted: %v", err)
+	}
+	e.Lookup(entity.NewNamespaceID())
+	if n := len(e.wake); n != 0 {
+		t.Errorf("a lookup once the waiting fill landed: %d wakes pending, want 0", n)
 	}
 }
 

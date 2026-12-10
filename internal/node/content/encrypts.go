@@ -97,6 +97,9 @@ type Encrypts struct {
 	known atomic.Pointer[map[entity.NamespaceID]bool]
 	// wake asks Run to retry now; one pending signal is enough.
 	wake chan struct{}
+	// waiting is whether a fill waits for a retry, so Lookup wakes Run only
+	// then, without the lock; set with the two sets below.
+	waiting atomic.Bool
 	// parked, when set, is called each time Run waits, with whether it
 	// listens for a wake.
 	parked func(wake bool)
@@ -124,10 +127,11 @@ func NewEncrypts(cp NamespaceReader, clock engine.Clock, log *slog.Logger) *Encr
 }
 
 // Lookup reports whether ns encrypts. It reads only the map: a namespace the
-// map does not hold is answered true, nothing is stored for it, and Run is
-// woken to retry the fills that failed, without waiting for it. So the
+// map does not hold is answered true, nothing is stored for it, and, while a
+// failed fill waits, Run is woken to retry it, without waiting for it. So the
 // chain's owner must Fill each namespace at its create and its open: one no
-// fill reached is answered true for good.
+// fill reached is answered true for good, and wakes nothing, since no retry
+// would reach it.
 //
 // decision: a namespace not yet filled is answered as encrypting, so a body
 // without the encrypt stage is refused as malformed until the fill lands,
@@ -143,7 +147,9 @@ func (e *Encrypts) Lookup(ns entity.NamespaceID) bool {
 	if v, ok := (*e.known.Load())[ns]; ok {
 		return v
 	}
-	e.signal()
+	if e.waiting.Load() {
+		e.signal()
+	}
 	return true
 }
 
@@ -195,6 +201,7 @@ func (e *Encrypts) fillStore(ctx context.Context, store [16]byte, wake bool) err
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer e.settle()
 	e.add(got)
 	errs := make([]error, 0, len(failed)+1)
 	for id, err := range failed {
@@ -231,6 +238,7 @@ func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) e
 	v, gone, err := e.read(ctx, ns)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	defer e.settle()
 	switch {
 	case err != nil:
 		e.namespaces[ns] = struct{}{}
@@ -318,6 +326,11 @@ func (e *Encrypts) pending() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return len(e.stores)+len(e.namespaces) > 0
+}
+
+// settle records in waiting whether a fill waits for a retry; e.mu is held.
+func (e *Encrypts) settle() {
+	e.waiting.Store(len(e.stores)+len(e.namespaces) > 0)
 }
 
 // add replaces known with a copy holding got too, unless known already holds
