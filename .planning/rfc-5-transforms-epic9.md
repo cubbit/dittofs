@@ -443,7 +443,7 @@ internal/node/content/
                             the reach's apply (D12); the conversion to transform.Config and
                             provider.Config
   encrypts.go         T9.2  the encrypts section, in Sections(); the Encrypts lookup (D9) and
-                            Deps.Encrypting over StageOf
+                            Encrypting, which Deps.Encrypting is wired to
   keys.go             T9.1  Keys: MasterKeysNamed, KeyFileID; T9.3 VerifyEscrow; T9.4 CreateKeys, CurrentDataKey;
                       T9.5  RotateDataKey, RotateMasterKey, CurrentKeyFile, the
                             primary-version reader
