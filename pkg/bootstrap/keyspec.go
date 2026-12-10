@@ -357,6 +357,23 @@ func (s *keySpec) journalsFromNode(n *yaml.Node, c check) (any, bool) {
 			}
 		}
 
+		// A spare target below the streams leaves a stream's first roll
+		// without a spare, so the journal refuses the entry here rather
+		// than at the roll. An omitted count takes the journal's default.
+		streams, spare := j.Streams, j.SpareTarget
+		if streams == 0 {
+			streams = defaultJournalStreams
+		}
+		if spare == 0 {
+			spare = streams
+		}
+		if spare < streams {
+			c.rep.add(c.where, "journals.spare_target",
+				"must be at least the entry's streams ("+strconv.Itoa(streams)+")")
+
+			ok = false
+		}
+
 		journals = append(journals, j)
 		paths = append(paths, j.Path)
 	}
@@ -736,7 +753,6 @@ var settingKeys = []string{
 	"identity.oidc",
 	"journal.headroom_records",
 	"journal.idle_seal_bytes",
-	"journal.spare_target",
 	"metrics.top_shares",
 	"migration.freeze_timeout",
 	"migration.hold_reply",

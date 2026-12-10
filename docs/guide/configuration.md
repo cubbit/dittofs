@@ -150,7 +150,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `metadata.foundationdb.tls.cert_file` | path | none | The client certificate for FoundationDB's TLS. Name it with the key and CA files, or none of them. |
 | `metadata.foundationdb.tls.key_file` | path | none | The client certificate's key. Name it with the certificate and CA files, or none of them. |
 | `metadata.foundationdb.tls.ca_file` | path | none | The CA file for FoundationDB's TLS. Name it with the certificate and key files, or none of them. |
-| `journals` | list of entries, each with a `path` and optional `streams` and `spare_target` | required | The journal devices, one directory each. A path listed twice, or two paths for one directory, is refused. `streams` and `spare_target` size that journal's append streams and ready spare segments; omitted, they leave the journal's defaults (16 streams and one spare per stream). `DITTOFS_JOURNALS` replaces the list with a comma-separated list of paths, and sets no stock; an empty entry, such as a trailing comma, is refused. |
+| `journals` | list of entries, each with a `path` and optional `streams` and `spare_target` | required | The journal devices, one directory each. A path listed twice, or two paths for one directory, is refused. `streams` and `spare_target` size that journal's append streams and ready spare segments; omitted, they leave the journal's defaults (16 streams and one spare per stream). `spare_target` must be at least `streams`, and an open refuses a first stock larger than its device. `DITTOFS_JOURNALS` replaces the list with a comma-separated list of paths, and sets no stock; an empty entry, such as a trailing comma, is refused. |
 | `adapters.listen` | list of IP addresses | every interface | The addresses the NFS and SMB adapters bind. Unset, they bind `0.0.0.0`, plus `::` when the host has IPv6. A written list binds as written. Overlapping entries, such as `0.0.0.0` beside `192.0.2.10`, or one address twice, stop the start. Each adapter's port is a setting, not a key. |
 | `api.listen` | list of `ip:port` | `127.0.0.1:8080` | The management API's address. Write a full address: `:8080` is refused; use `0.0.0.0:8080` or `[::]:8080` for every interface. One address only today. |
 | `api.tls.cert_file` | path | required off loopback | The API's TLS certificate. Required when `api.listen` or `metrics.listen` is not a loopback IP (`127.0.0.0/8` or `::1`). A host name, `localhost` included, and `0.0.0.0` or `::` are not loopback. |
@@ -185,6 +185,19 @@ What the two keys protect:
 
 `dfs init` creates the storage key file. Nothing creates the protocol key file for
 you; the next section shows how.
+
+A journal's stock is a host fact, since it depends on the device, so it is set
+in the file rather than through the management API:
+
+```yaml
+journals:
+  - path: /data/j1
+    streams: 2
+    spare_target: 2
+```
+
+`spare_target` must be at least `streams`; omitted, they default to 16 streams
+and one spare per stream.
 
 ## Adding the protocol key
 

@@ -44,10 +44,11 @@ type Params struct {
 	// storage and mount options, when the node first applies configured
 	// journal settings through it.
 	Journal []journal.Option
-	// JournalOptions are one device's own options, keyed by its path and
-	// appended after Journal for that device's opens: the bootstrap's
-	// per-journal streams and spare target.
-	JournalOptions map[string][]journal.Option
+	// JournalSettings are one device's own settings, keyed by its path: the
+	// bootstrap's per-journal streams and spare target. Each non-zero field
+	// replaces that field of the settings Journal gives the device; the
+	// other fields, and a device named in no entry, keep Journal's.
+	JournalSettings map[string]journal.Settings
 }
 
 // Compose builds open state over p.Store and returns it with the engine's
@@ -69,7 +70,16 @@ func Compose(p Params) (*openstate.Table, engine.Deps, error) {
 				marks[i] = journal.SyncMark(m)
 			}
 			opts := journalOptions(p, expect)
-			opts = append(opts[:len(opts):len(opts)], p.JournalOptions[dir]...)
+			if over, ok := p.JournalSettings[dir]; ok {
+				settings := journal.SettingsOf(p.Journal...)
+				if over.Streams != 0 {
+					settings.Streams = over.Streams
+				}
+				if over.SpareTarget != 0 {
+					settings.SpareTarget = over.SpareTarget
+				}
+				opts = append(opts[:len(opts):len(opts)], journal.WithSettings(settings))
+			}
 			j, err := journal.Open(ctx, dir, floor, expect, marks, opts...)
 			if err != nil {
 				return nil, err

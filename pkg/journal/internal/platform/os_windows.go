@@ -29,6 +29,21 @@ func (o *OS) Open(name string) (storage.File, error) {
 	return f, nil
 }
 
+// DeviceSize returns the total bytes of the volume holding the journal's
+// directory.
+func (o *OS) DeviceSize() (int64, error) {
+	p, err := windows.UTF16PtrFromString(o.dir)
+	if err != nil {
+		return 0, &fs.PathError{Op: "GetDiskFreeSpaceEx", Path: o.dir, Err: err}
+	}
+	var free, total, totalFree uint64
+	if err := windows.GetDiskFreeSpaceEx(p, &free, &total, &totalFree); err != nil {
+		return 0, &fs.PathError{Op: "GetDiskFreeSpaceEx", Path: o.dir, Err: err}
+	}
+
+	return int64(total), nil
+}
+
 // open opens name for reading and writing, creating it or opening an
 // existing file as disposition says. An existing name refused by CREATE_NEW
 // matches fs.ErrExist, and a missing one refused by OPEN_EXISTING matches

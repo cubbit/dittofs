@@ -122,9 +122,10 @@ func start(t *testing.T, ctx context.Context, bin string) *Server {
 }
 
 // The fixture's journal keeps the small stock its bootstrap names, not the
-// defaults' 34 segments of the format's 256 MiB: two append streams and two
-// content spares, with the headroom, reserve and reconcile spares, leave a
-// handful of segment files once the node is ready.
+// defaults' 34 segments of the format's 256 MiB: two append streams, and the
+// one spare per stream the journal defaults to, with the headroom, reserve
+// and reconcile spares, leave a handful of segment files once the node is
+// ready.
 func TestJournalStockIsSmall(t *testing.T) {
 	bin := buildDfs(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)

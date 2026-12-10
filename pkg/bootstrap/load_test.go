@@ -473,6 +473,16 @@ func TestLoadRefusesValues(t *testing.T) {
 			want:    []string{"P: journals.spare_target: must be an integer of at least 1"},
 		},
 		refusalRow{
+			name:    "a journal spare target below its streams",
+			content: "journals:\n  - path: /j1\n    streams: 2\n    spare_target: 1\n",
+			want:    []string{"P: journals.spare_target: must be at least the entry's streams (2)"},
+		},
+		refusalRow{
+			name:    "a journal spare target below the default streams",
+			content: "journals:\n  - path: /j1\n    spare_target: 2\n",
+			want:    []string{"P: journals.spare_target: must be at least the entry's streams (16)"},
+		},
+		refusalRow{
 			name:    "a list holding a number",
 			content: "api:\n  listen: [1]\n",
 			want: []string{
@@ -642,6 +652,14 @@ func TestLoadAcceptsEdges(t *testing.T) {
 		want := []Journal{{Path: "/data/j1", Streams: 2, SpareTarget: 3}}
 		if !reflect.DeepEqual(b.Journals, want) {
 			t.Errorf("journals: got %+v, want %+v", b.Journals, want)
+		}
+
+		// An omitted spare target defaults to the streams, so two streams
+		// alone are a valid stock.
+		b = loads(t, "journals:\n  - path: /data/j1\n    streams: 2\n", nil)
+		want = []Journal{{Path: "/data/j1", Streams: 2}}
+		if !reflect.DeepEqual(b.Journals, want) {
+			t.Errorf("journals with streams alone: got %+v, want %+v", b.Journals, want)
 		}
 	})
 }

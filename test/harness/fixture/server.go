@@ -48,13 +48,10 @@ const passwordEnv = "DT_ADMIN_PASSWORD"
 // after a suite's first test. On the fixture's 12 GiB image that leaves
 // little room for the suite's own files, and on a slow runner the first
 // stock outlasts the setup budget and the refill outlasts a test's. Two
-// streams and two content spares keep the whole stock at six segments
-// (about 1.5 GiB), enough for two concurrent first rolls, and leave the
-// image to the suite.
-const (
-	fixtureJournalStreams = 2
-	fixtureJournalSpares  = 2
-)
+// streams, and the one spare per stream the journal defaults to, keep the
+// whole stock at six segments (about 1.5 GiB), enough for two concurrent
+// first rolls, and leave the image to the suite.
+const fixtureJournalStreams = 2
 
 // installedText is what dfs init answers over a finished installation.
 const installedText = "the installation is already initialised"
@@ -183,13 +180,13 @@ func (s *Server) install(ctx context.Context) error {
 	config := fmt.Sprintf(`logging: { output: stderr }
 node: { id: %s }
 metadata: { badger: { path: %q } }
-journals: [ { path: %q, streams: %d, spare_target: %d } ]
+journals: [ { path: %q, streams: %d } ]
 keys: { storage: { kind: local, local: { file: %q } }, protocol: { kind: local, local: { file: %q } } }
 api: { listen: ['127.0.0.1:0'] }
 metrics: { listen: '127.0.0.1:0' }
 adapters: { listen: [%q] }
 sidecars: { rpcbind: { socket: %q } }
-`, uuid.UUID(s.node), s.store(), journal, fixtureJournalStreams, fixtureJournalSpares,
+`, uuid.UUID(s.node), s.store(), journal, fixtureJournalStreams,
 		filepath.Join(s.data, "storage.key"), filepath.Join(s.data, "protocol.key"), s.server, rpcbind)
 	if err := os.WriteFile(s.config, []byte(config), 0o600); err != nil {
 		return err

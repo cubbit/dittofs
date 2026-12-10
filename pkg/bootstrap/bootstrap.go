@@ -6,6 +6,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
+// defaultJournalStreams is the append streams a journal opens with when its
+// entry names none: RFC 13 Appendix C's proposed 16, the journal's own
+// default. It is here so a spare_target is checked against the streams the
+// journal will really have.
+const defaultJournalStreams = 16
+
 // Journal is one journal device: the directory its journal lives in, and
 // the spare stock its journal keeps. Streams and SpareTarget are zero when
 // the file names neither, which leaves the journal's own defaults.
