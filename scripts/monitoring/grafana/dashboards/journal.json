@@ -84,7 +84,7 @@
           "expr": "(dittofs_journal_used_bytes{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"} * 0 - 1)",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "used",
+          "legendFormat": "{{journal}} used",
           "range": true,
           "refId": "A"
         }
@@ -150,7 +150,7 @@
           "expr": "dittofs_journal_extent_count{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "used",
+          "legendFormat": "{{journal}} used",
           "range": true,
           "refId": "A"
         }
@@ -216,7 +216,7 @@
           "expr": "dittofs_journal_open_descriptors{instance=\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=\"$instance\",journal=~\"$journal\"}",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "used",
+          "legendFormat": "{{journal}} used",
           "range": true,
           "refId": "A"
         }
@@ -277,7 +277,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Per-share journal usage against the share's journal_limit. A share with no limit shows 'unbounded'. Only the worst shares are labelled; the unlabelled total is deliberately excluded.",
+      "description": "Per-share journal usage against the share's journal_limit. A share whose limit series is present and zero shows 'unbounded'; a missing limit sample shows 'no data'. Only the worst shares are labelled; the unlabelled total is deliberately excluded.",
       "fieldConfig": {
         "defaults": {
           "unit": "bytes"
@@ -295,7 +295,7 @@
               },
               {
                 "id": "noValue",
-                "value": "unbounded"
+                "value": "no data"
               },
               {
                 "id": "mappings",
@@ -817,7 +817,7 @@
           "expr": "rate(dittofs_journal_written_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "written",
+          "legendFormat": "{{journal}} written",
           "range": true,
           "refId": "A"
         },
@@ -830,7 +830,7 @@
           "expr": "rate(dittofs_journal_filled_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "filled",
+          "legendFormat": "{{journal}} filled",
           "range": true,
           "refId": "B"
         },
@@ -843,7 +843,7 @@
           "expr": "rate(dittofs_journal_offered_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "offered",
+          "legendFormat": "{{journal}} offered",
           "range": true,
           "refId": "C"
         },
@@ -856,7 +856,7 @@
           "expr": "rate(dittofs_journal_marked_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "marked",
+          "legendFormat": "{{journal}} marked",
           "range": true,
           "refId": "D"
         },
@@ -869,7 +869,7 @@
           "expr": "rate(dittofs_journal_released_bytes_total{instance=\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "released",
+          "legendFormat": "{{journal}} released",
           "range": true,
           "refId": "E"
         }

@@ -334,9 +334,23 @@ bridge_gateway() {
         | grep -oE '^[0-9.]+$' | head -1
 }
 
+# The host name lands in a sed replacement and a YAML single-quoted scalar.
+# Hostnames are letters, digits, dots and hyphens; refuse anything else rather
+# than let it break out of either quoting.
+config_hostname() {
+    local host
+    host="$(uname -n)"
+    case "$host" in
+        ''|*[!A-Za-z0-9._-]*)
+            die "host name '$host' cannot be written to the monitoring config; use letters, digits, dots, hyphens or underscores"
+            ;;
+    esac
+    printf '%s' "$host"
+}
+
 render_prometheus_config() {
     local target="$1" host escaped
-    host="$(uname -n)"
+    host="$(config_hostname)"
     escaped="${host//\\/\\\\}"   # \ is a sed replacement metachar
     escaped="${escaped//&/\\&}"     # so is &
     escaped="${escaped//|/\\|}"     # and | is the delimiter
@@ -349,7 +363,7 @@ render_prometheus_config() {
 
 render_metrics_config() {
     local host escaped
-    host="$(uname -n)"
+    host="$(config_hostname)"
     escaped="${host//\\/\\\\}"
     escaped="${escaped//&/\\&}"
     escaped="${escaped//|/\\|}"
@@ -432,10 +446,10 @@ published_port_exposure_warning() {
                 *[!0-9]*) warn "could not read the Docker version '$dver': $message"; return 0 ;;
             esac
             if [ "$major" -lt 28 ]; then
-                warn "Docker $dver predates the loopback-port guard (28.3.3+): $message"
+                warn "Docker $dver does not reliably guard loopback ports (28.3.3+ is the fixed release): $message"
             elif [ "$major" -eq 28 ]; then
                 if [ "$minor" -lt 3 ] || { [ "$minor" -eq 3 ] && [ "$patch" -lt 3 ]; }; then
-                    warn "Docker $dver predates the loopback-port guard (28.3.3+): $message"
+                    warn "Docker $dver does not reliably guard loopback ports (28.3.3+ is the fixed release): $message"
                 fi
             fi
             ;;
@@ -457,16 +471,17 @@ cmd_start() {
     OTLP_HTTP_PORT="$((10#$OTLP_HTTP_PORT))"
     OTLP_GRPC_PORT="$((10#$OTLP_GRPC_PORT))"
     METRICS_PORT="$((10#$METRICS_PORT))"
-    # Grafana and both OTLP receivers publish on the same loopback address, so
-    # two of them on one port would leave one silently unreachable. The node
-    # exporter binds the bridge gateway, but an OTLP port on its port still
-    # fails the start, so name that collision too.
+    # Grafana, both OTLP receivers and the node's metrics listener bind
+    # 127.0.0.1, so any two of them on one port would leave one unreachable.
+    # The node exporter binds the bridge gateway, so its port may equal any
+    # of theirs.
     if [ "$OTLP_HTTP_PORT" -eq "$GRAFANA_PORT" ] \
        || [ "$OTLP_GRPC_PORT" -eq "$GRAFANA_PORT" ] \
        || [ "$OTLP_HTTP_PORT" -eq "$OTLP_GRPC_PORT" ] \
-       || [ "$OTLP_HTTP_PORT" -eq "$NODE_EXPORTER_PORT" ] \
-       || [ "$OTLP_GRPC_PORT" -eq "$NODE_EXPORTER_PORT" ]; then
-        die "MONITORING_GRAFANA_PORT, MONITORING_NODE_EXPORTER_PORT, MONITORING_OTLP_HTTP_PORT and MONITORING_OTLP_GRPC_PORT must differ (got $GRAFANA_PORT, $NODE_EXPORTER_PORT, $OTLP_HTTP_PORT, $OTLP_GRPC_PORT); they all bind ports on this host."
+       || [ "$METRICS_PORT" -eq "$GRAFANA_PORT" ] \
+       || [ "$METRICS_PORT" -eq "$OTLP_HTTP_PORT" ] \
+       || [ "$METRICS_PORT" -eq "$OTLP_GRPC_PORT" ]; then
+        die "MONITORING_GRAFANA_PORT, MONITORING_OTLP_HTTP_PORT, MONITORING_OTLP_GRPC_PORT and MONITORING_NODE_METRICS_PORT must differ (got $GRAFANA_PORT, $OTLP_HTTP_PORT, $OTLP_GRPC_PORT, $METRICS_PORT); they all bind 127.0.0.1."
     fi
     case "${DATA_DIR:-}" in
         /*|"") ;;
@@ -841,7 +856,7 @@ print_urls() {
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
     info "Metrics:       node 127.0.0.1:$(metrics_target) via the host-side collector (job dittofs)"
-    info "Dashboards:    'DittoFS' folder — Node Overview, Performance, Journal, Journal Traces"
+    info "Dashboards:    'DittoFS' folder — Node Overview, Performance, Journal, Journal Traces, VFS and NFS, Metadata Store"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
 

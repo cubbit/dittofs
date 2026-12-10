@@ -262,11 +262,13 @@ Ports can be overridden with `MONITORING_GRAFANA_PORT` (default `3000`),
 `MONITORING_OTLP_HTTP_PORT` (default `4318`) and
 `MONITORING_OTLP_GRPC_PORT` (default `4317`). The three published ports all
 bind `127.0.0.1`, so they must differ; `start` refuses a collision up front.
-`MONITORING_NODE_METRICS_PORT` (default `9090`) is different: it is the
-node's loopback metrics port the host-side collector scrapes, not a port the
-stack publishes, so it may equal one of the published ports. If the host
-already runs a node exporter of its own on `9100`, ours cannot bind and
-`start` fails saying so: give ours another port.
+`MONITORING_NODE_METRICS_PORT` (default `9090`) is the node's loopback
+metrics listener the host-side collector scrapes. It is not published, but it
+binds `127.0.0.1` like the three published ports, so it must differ from
+them; `start` refuses a collision. The node exporter binds the bridge
+gateway, so its port may equal any of theirs. If the host already runs a node
+exporter of its own on `9100`, ours cannot bind and `start` fails saying so:
+give ours another port.
 
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
 overrides it:
@@ -311,8 +313,8 @@ loopback-guard, so the published ports are reachable from off-loopback by
 anything that can route to the host's `127.0.0.1` — other containers on the host
 can reach the Grafana login page this way (verified on netavark 1.4; a physical
 LAN peer additionally needs FORWARD to pass, which a podman-only host usually
-allows). Docker before 28.3.3 behaves the same way (earlier 28.x can re-expose
-the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
+allows). Docker before 28.3.3 does not reliably filter it (28.0.0–28.3.2 can
+re-expose the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
 login still requires the password, but the OTLP receivers take none at all:
 anything that reaches them can push traces, metrics or logs. The script drops
 `NET_RAW`/`NET_ADMIN` from the lgtm container so `route_localnet` on `dfsmon0`
@@ -324,10 +326,11 @@ port values you configured:
 sudo iptables -t raw -I PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp -m multiport --dports 3000,4318,4317 -j DROP
 ```
 
-The stack's SELinux handling (`label=disable` on both containers, so the host
-mounts are readable without relabeling) removes SELinux confinement from the
-network-facing lgtm container too — a deliberate trade, the alternative
-(`:z`/`:Z`) relabels the host.
+The stack's SELinux handling (`label=disable` on all three containers, so the
+host mounts are readable without relabeling) removes SELinux confinement from
+the network-facing lgtm container and the host-network node exporter and
+metrics sidecar too — a deliberate trade, the alternative (`:z`/`:Z`)
+relabels the host.
 
 Inside the `dfsmon0` bridge network, the stack's own endpoints — Prometheus,
 Loki, Tempo, Pyroscope and OTLP — answer **unauthenticated** to any local
@@ -408,8 +411,8 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Four dashboards (`Node Overview`, `Performance`, `Journal` and
-`Journal Traces`) are provisioned from
+Six dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
+`VFS and NFS` and `Metadata Store`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
 import. `Journal` (`journal.json`) follows the journal's limits, performance
 and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
@@ -422,10 +425,9 @@ FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
 `VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
 request rate, throughput and per-stage wire latency, then errors and refusals.
-It stays empty until the stack's Prometheus scrapes the node.
 
-`Metadata Store` (`metadata-store.json`) shows the metadata store's limits, performance and
-errors; its `dittofs_*` panels stay empty until the stack scrapes the node's metrics listener.
+`Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
+performance and errors.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a

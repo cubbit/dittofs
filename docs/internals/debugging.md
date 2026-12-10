@@ -112,19 +112,19 @@ On Docker Desktop, `host.docker.internal` reaches the host's loopback, so the
 same mount gives you the node's `dittofs_journal_*` series. Start from the
 image's own Prometheus config (`docker/prometheus.yaml` in
 `grafana/docker-otel-lgtm`, whose `otlp` and `storage` sections its dashboards
-need) and append, for a node with `metrics.listen: 127.0.0.1:9100`:
+need) and append, for a node with `metrics.listen: 127.0.0.1:9090`:
 
 ```yaml
 scrape_configs:
   - job_name: dittofs
     static_configs:
-      - targets: ["host.docker.internal:9100"]
+      - targets: ["host.docker.internal:9090"]
 ```
 
-This hand-started container is a traces-only fallback: it provisions neither
-the repository dashboards nor the metrics collector. On a supported Linux
-host, use `scripts/monitoring.sh` for the full stack; its host-side collector
-scrapes the node's own listener (`127.0.0.1:9090` by default,
+This hand-started container is a fallback without the repository dashboards
+or the host-side collector. On a supported Linux host, use
+`scripts/monitoring.sh` for the full stack; its host-side collector scrapes
+the node's own listener (`127.0.0.1:9090` by default,
 `MONITORING_NODE_METRICS_PORT` to change it), so the same series land in
 Prometheus without publishing the listener.
 
@@ -145,6 +145,14 @@ Grafana's Explore:
   of each journal subtree also carries `journal.root=true` (nested journal
   spans carry `false`), which is what the **Journal Traces** dashboard uses
   as its virtual root; the OTel parent and trace ID are unchanged.
+
+The **Journal** dashboard, captured against a local node:
+
+![Journal dashboard](../assets/observability/journal-dashboard.png)
+
+The **Journal Traces** dashboard, with a journal-root trace selected:
+
+![Journal traces](../assets/observability/journal-traces.png)
 
 When the node stops and the start unwinds, the provider flushes what it
 recorded within a five-second bound and shuts down — enough for a collector
