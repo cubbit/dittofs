@@ -128,9 +128,8 @@ type Copier struct {
 // durable and outlives the record itself, so consulting it would miss a copy
 // racing the barrier and abandon a re-attached tag's copies long after. The
 // mark belongs to the share registry the Forget path writes before its
-// barrier and clears when it returns, whose reader the core wires and whose
-// setter does not exist yet, so copies append undisturbed by forgets.
-// Overturned when the Forget path's mark lands elsewhere than a
+// barrier and clears when it returns; the core wires both its reader and
+// its setter. Overturned when the Forget path's mark lands elsewhere than a
 // func(core.ShareTag) bool the pass can hold.
 //
 // deferred answers, per segment, the losses whose record the copy that

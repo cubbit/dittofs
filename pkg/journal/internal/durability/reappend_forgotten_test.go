@@ -3,6 +3,7 @@ package durability
 import (
 	"context"
 	"errors"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -171,4 +172,262 @@ func TestAHeldRecordOfAForgottenFileIsLetGoWithoutAReappend(t *testing.T) {
 		t.Fatalf("re-appended %+v, want only the other file's record", got)
 	}
 	cr.wantNoLoss(t)
+}
+
+func TestForgetLedgerReturnsOnlySegmentsBelowTheForget(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.BeginForget(tag)
+	d.forgetGate.RLock()
+	d.recordReappend(tag, 5, core.SegmentID(101))
+	d.recordReappend(tag, 15, core.SegmentID(102))
+	d.forgetGate.RUnlock()
+	got := d.NoteForgotten(tag, 10)
+	if len(got) != 1 || got[0] != core.SegmentID(101) {
+		t.Fatalf("NoteForgotten segments = %v, want [101]", got)
+	}
+}
+
+func TestCancelForgetClearsTheLedger(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.BeginForget(tag)
+	d.forgetGate.RLock()
+	d.recordReappend(tag, 5, core.SegmentID(101))
+	d.forgetGate.RUnlock()
+	d.CancelForget(tag)
+	d.forgetGate.RLock()
+	n := len(d.reappendLedger[tag])
+	d.forgetGate.RUnlock()
+	if n != 0 {
+		t.Fatalf("the ledger holds %d entries after CancelForget, want 0", n)
+	}
+}
+
+func TestForgetLedgerIsPerTag(t *testing.T) {
+	d := &Durability{}
+	d.BeginForget(1)
+	d.BeginForget(2)
+	d.forgetGate.RLock()
+	d.recordReappend(1, 5, core.SegmentID(101))
+	d.recordReappend(2, 6, core.SegmentID(102))
+	d.forgetGate.RUnlock()
+	if got := d.NoteForgotten(1, 10); len(got) != 1 || got[0] != core.SegmentID(101) {
+		t.Fatalf("tag 1 segments = %v, want [101]", got)
+	}
+	d.forgetGate.RLock()
+	d.recordReappend(2, 7, core.SegmentID(103))
+	d.forgetGate.RUnlock()
+	got := d.NoteForgotten(2, 10)
+	if len(got) != 2 || !slices.Contains(got, core.SegmentID(102)) || !slices.Contains(got, core.SegmentID(103)) {
+		t.Fatalf("tag 2 segments = %v, want [102 103]", got)
+	}
+}
+
+func TestFailForgetActivatesSuppression(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.BeginForget(tag)
+	d.forgetGate.RLock()
+	d.recordReappend(tag, 5, core.SegmentID(101))
+	d.forgetGate.RUnlock()
+	d.FailForget(tag, 9)
+	d.forgetGate.RLock()
+	suppressed := d.forgetSuppressed(tag, 9)
+	d.forgetGate.RUnlock()
+	if !suppressed {
+		t.Fatal("FailForget did not activate the suppression")
+	}
+	d.forgetGate.RLock()
+	n := len(d.reappendLedger[tag])
+	d.forgetGate.RUnlock()
+	if n != 0 {
+		t.Fatalf("FailForget left %d ledger entries, want 0", n)
+	}
+}
+
+func TestFailForgetTouchesOnlyItsTag(t *testing.T) {
+	d := &Durability{}
+	d.BeginForget(1)
+	d.BeginForget(2)
+	d.forgetGate.RLock()
+	d.recordReappend(2, 5, core.SegmentID(102))
+	d.forgetGate.RUnlock()
+	d.FailForget(1, 9)
+	d.forgetGate.RLock()
+	n, collect := len(d.reappendLedger[2]), d.collect[2]
+	d.forgetGate.RUnlock()
+	if n != 1 || !collect {
+		t.Fatalf("tag 2 ledger entries = %d, collect = %v, want 1 and true", n, collect)
+	}
+}
+
+func TestSuppressedForgetIsNotReappended(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	fr := newFailRig(t, nil)
+	seq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	p, err := fr.streams.For(core.FileID{}).Append(format.RecordHeader{
+		Kind: format.KindForget, Tag: 7, Seq: seq,
+	}, format.RecordBody{})
+	if err != nil {
+		t.Fatalf("append the forget record: %v", err)
+	}
+	fr.d.FailForget(7, seq)
+	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	// A Sync starts the failed segment's sync; the failure itself is the
+	// forget caller's to report, and this row only needs the window to run.
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), core.FileID{}))
+	fr.awaitResolved(t)
+	hs, _ := fr.durableHeaders(t)
+	for _, h := range hs {
+		if h.Kind == format.KindForget && h.Segment != p.Loc.Segment && h.Seq == seq {
+			t.Fatalf("the suppressed forget record of seq %d was re-appended in segment %d, want it settled", seq, h.Segment)
+		}
+	}
+}
+
+func TestAHeldReappendJoinsTheLedger(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	cr := newCorruptRig(t, nil)
+	f := file(1)
+	r := cr.reappend(t, f, 0, "aaaa")
+	cr.d.RegisterCopy(r.c.Seq, r.orig, r.kept)
+	oc := ownedCopy{
+		File: f, Seq: r.c.Seq, Record: r.c.Record, Copy: r.orig,
+		Share: 1, Version: r.c.Version, Extent: r.c.Extent,
+	}
+	cr.d.BeginForget(1)
+	loc, err := cr.d.reappendHeld(cr.d.made[0], oc)
+	if err != nil {
+		t.Fatalf("reappendHeld: %v", err)
+	}
+	segs := cr.d.NoteForgotten(1, r.c.Seq+1)
+	if !slices.Contains(segs, loc.Segment) {
+		t.Fatalf("NoteForgotten segments = %v, want the held copy's segment %d", segs, loc.Segment)
+	}
+}
+
+func TestWaitDurableOnASuppressedForgetEndsAtReadOnly(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	fr := newFailRig(t, nil)
+	seq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	p, err := fr.streams.For(core.FileID{}).Append(format.RecordHeader{
+		Kind: format.KindForget, Tag: 7, Seq: seq,
+	}, format.RecordBody{})
+	if err != nil {
+		t.Fatalf("append the forget record: %v", err)
+	}
+	fr.d.FailForget(7, seq)
+	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	ch := make(chan error, 1)
+	go func() { ch <- fr.d.WaitDurable(p.Loc) }()
+	mustBlock(t, "WaitDurable on a suppressed forget", ch)
+	fr.d.Enter(syscall.EROFS)
+	if err := mustReturn(t, "WaitDurable", ch); !errors.Is(err, core.ErrJournalReadOnly) {
+		t.Fatalf("WaitDurable after read-only = %v, want ErrJournalReadOnly", err)
+	}
+}
+
+func TestAReappendedForgetRegistersItsNewHome(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	var oldLoc, newLoc segment.Location
+	fr := newFailRig(t, func(fr *failRig) {
+		fr.d.reappendRegister = func(old, new segment.Location) {
+			oldLoc, newLoc = old, new
+		}
+	})
+	seq, err := fr.d.counters.NextSeq()
+	if err != nil {
+		t.Fatalf("NextSeq: %v", err)
+	}
+	p, err := fr.streams.For(core.FileID{}).Append(format.RecordHeader{
+		Kind: format.KindForget, Tag: 7, Seq: seq,
+	}, format.RecordBody{})
+	if err != nil {
+		t.Fatalf("append the forget record: %v", err)
+	}
+	fr.failSyncKeepingPages(t, p.Loc.Segment, errors.New("sync boom"))
+	_ = mustReturn(t, "Sync", fr.syncAsync(context.Background(), core.FileID{}))
+	fr.awaitResolved(t)
+	if oldLoc != p.Loc {
+		t.Fatalf("the callback's old place = %+v, want the original %+v", oldLoc, p.Loc)
+	}
+	if newLoc == (segment.Location{}) || newLoc == p.Loc {
+		t.Fatalf("the callback's new place = %+v, want the re-appended home", newLoc)
+	}
+	at, err := fr.d.WaitDurableAt(p.Loc)
+	if err != nil {
+		t.Fatalf("WaitDurableAt: %v", err)
+	}
+	if at != newLoc {
+		t.Fatalf("WaitDurableAt followed the record to %+v, want the re-appended home %+v", at, newLoc)
+	}
+}
+
+func TestNoteForgottenClearsOlderFailedAttempts(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.FailForget(tag, 9)
+	d.FailForget(tag, 10)
+	d.NoteForgotten(tag, 11)
+	d.forgetGate.RLock()
+	older := d.forgetSuppressed(tag, 9) || d.forgetSuppressed(tag, 10)
+	d.forgetGate.RUnlock()
+	if older {
+		t.Fatal("a successful forget left an older failed attempt suppressed")
+	}
+	// A failure newer than the success is not this success's to clear.
+	d.FailForget(tag, 12)
+	d.forgetGate.RLock()
+	newer := d.forgetSuppressed(tag, 12)
+	d.forgetGate.RUnlock()
+	if !newer {
+		t.Fatal("the newer failed attempt is not suppressed")
+	}
+}
+
+func TestCommitForgetRollbackRestoresThePriorState(t *testing.T) {
+	d := &Durability{}
+	const tag = core.ShareTag(7)
+	d.forgets.Store(tag, core.Seq(5))
+	d.FailForget(tag, 9)
+	d.BeginForget(tag)
+	d.forgetGate.RLock()
+	d.recordReappend(tag, 10, core.SegmentID(101))
+	d.forgetGate.RUnlock()
+
+	var got []core.SegmentID
+	ok := d.CommitForget(tag, 11, func(segs []core.SegmentID) bool {
+		got = segs
+		return false
+	})
+	if ok {
+		t.Fatal("CommitForget answered true with a refused liveness update")
+	}
+	if len(got) != 1 || got[0] != core.SegmentID(101) {
+		t.Fatalf("the liveness update saw segments %v, want [101]", got)
+	}
+	if cur, present := d.forgets.Load(tag); !present || cur != core.Seq(5) {
+		t.Fatalf("the runtime mark = %v (present %v), want the older 5 restored", cur, present)
+	}
+	d.forgetGate.RLock()
+	suppressed := d.forgetSuppressed(tag, 9)
+	collect := d.collect[tag]
+	entries := len(d.reappendLedger[tag])
+	d.forgetGate.RUnlock()
+	if !suppressed {
+		t.Fatal("the rollback did not restore the older failed attempt's suppression")
+	}
+	if !collect {
+		t.Fatal("the rollback did not restore the tag's collection")
+	}
+	if entries != 1 {
+		t.Fatalf("the rollback restored %d ledger entries, want 1", entries)
+	}
 }

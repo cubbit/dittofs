@@ -232,7 +232,7 @@ rfc28 / 4.2 / A / "directory entry survives":
 rfc28 / 4.2 / A / "footer is not authoritative":
   tests: [TestRFC28A_FooterIsNotAuthoritative]
 rfc28 / 4.2 / A / "unmark clears":
-  tests: [TestRFC28A_UnmarkClears, TestRFC28C_UnmarkClearsAndSurvivesRestart]
+  tests: [TestRFC28A_UnmarkClears, TestRFC28C_UnmarkClearsAndSurvivesRestart, TestRFC28A_UnmarkIsDurableBeforeReturn, TestRFC28A_UnmarkRetryAfterAppendFailure, TestRFC28A_UnmarkWaitDoesNotBlockRelease]
 rfc28 / 4.2 / A / "write carries its mtime":
   tests: [TestRFC28A_WriteCarriesItsMtime]
 rfc28 / 4.2 / A / "unproven tail verified at open":

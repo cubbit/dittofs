@@ -182,11 +182,11 @@ func (h *Handle) MarkOffloaded(ctx context.Context, id FileID, extents []Extent,
 }
 
 // Unmark clears the offloaded bit of the held extents of file id that extents
-// names, and appends a record for the change. It returns before the record
-// is durable: durability arrives with the file's later Sync, whose marks are
-// the proof a reopen that must see the unmark has to hold. An unproven unmark
-// is a torn tail (RFC 28 section 3.3), and the offloaded bit stands until
-// then. It may be called on any file at any time.
+// names, appends a record for each extent it cleared, and waits until those
+// records are durable before returning. A nil return therefore survives a
+// crash; an error leaves the bits clear in memory and the caller must retry,
+// which re-clears the extents the failed call cleared and writes fresh
+// records for them. It may be called on any file at any time.
 func (h *Handle) Unmark(ctx context.Context, id FileID, extents []Extent) error {
 	if err := h.readOnly(); err != nil {
 		return err

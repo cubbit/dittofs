@@ -1087,12 +1087,17 @@ needs an edit from outside ([§4.4](#4.4%20Corruption%2C%20crashes%20and%20edits
 **`MarkOffloaded` only sets bits; `Unmark` clears them.** `MarkOffloaded` never clears
 a bit, whatever it is called with. Where the engine's reseed finds a bit set that
 no ref justifies — metadata that lost a commit the journal was told of — it calls
-`Unmark` over that extent, and the journal clears the bit and appends an **unmark
-record** for it. Recovery decides a bit from the offloaded and unmark records
-covering an extent: set only where the one with the highest sequence number among
-those whose version is at or above the content's is an offloaded record. Without
-`Unmark`, a bit no ref justifies would let eviction drop content whose only copy
-is here. An unmark is safe in every case: it costs at most a redundant offload.
+`Unmark` over that extent, and the journal clears the bit, appends an **unmark
+record** for it, and returns nil only once that record is durable. Recovery
+decides a bit from the offloaded and unmark records covering an extent: set only
+where the one with the highest sequence number among those whose version is at or
+above the content's is an offloaded record. Without `Unmark`, a bit no ref
+justifies would let eviction drop content whose only copy is here. A crash before
+`Unmark` returns can leave the earlier bit standing, so the caller must retry or
+reseed; the retry re-clears the extent and writes a fresh record, so a mark that
+landed between the attempts cannot leave memory and recovery disagreeing. A lost
+synced tail is likewise the reseed's to re-derive before eviction
+([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 ### 3.3 Torn and corrupt records
 
@@ -2015,7 +2020,7 @@ A check here fails by **serving or destroying the wrong bytes without an error**
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) corrupt, offloaded | After reseed, corrupt a record whose extent's offloaded bit is set; assert the read reports the extent `missing` and the event is reported as repairable. |
 | [§2.2](#2.2%20Segments) directory entry survives | Create a segment, write and `Sync`; crash at the seam dropping every directory change not synced; assert the segment and its record survive. |
 | [§2.4](#2.4%20The%20segment%20catalog) footer is not authoritative | Corrupt a sealed segment's footer; assert recovery scans that segment and reaches the same index. Then write a verifying footer whose entry disagrees with its record's header; assert the read through that entry is refused as corruption. |
-| [§3.2](#3.2%20Offload%20state%20after%20recovery) unmark clears | Offload and mark an extent; `Unmark` it; assert `Release` refuses it, and still does after a crash and reopen. Call `MarkOffloaded` with extents that do not cover a marked extent; assert that extent's bit is unchanged. |
+| [§3.2](#3.2%20Offload%20state%20after%20recovery) unmark clears | Offload and mark an extent; `Unmark` it with no later `Sync`; assert `Release` refuses it, and still does after a crash and reopen. Fail the unmark append after the bit clears, retry, and assert the retry writes the record. Call `MarkOffloaded` with extents that do not cover a marked extent; assert that extent's bit is unchanged. |
 | [§2.3](#2.3%20Records) write carries its mtime | Write A with modification time T1 and B with zero (suspended); crash before any existence commit and reopen. Assert replay yields T1 for A and leaves B's file `mtime` unchanged, and that flipping a byte of either time fails the payload checksum. |
 | [§3.1](#3.1%20Rebuilding) unproven tail verified at open | Write A and B and sync neither; reopen with the seam keeping them readable as a dead process's cache would, and make the device-level read of B fail to verify; then drop every write the seam never saw synced and reopen again. Assert A and B read back both times with their original sequence numbers, A was verified in place and not re-appended, and B was re-appended. Repeat with the journal at its maximum: assert the open succeeds. Repeat with A and B on a segment whose sync failed, the process dying before the failed window is resolved; no later segment names it as predecessor ([§2.2](#2.2%20Segments)), so assert the same. A recovery that trusts what verified at the first open loses them at the second. |
 | [Appendix A](#Appendix%20A%20%E2%80%94%20platform%20profile) directory flush on NTFS | On an NTFS volume, on real storage with a power cut, never at the seam alone ([RFC 1 §9.5](rfc-1-journal.md#9.5%20What%20must%20not%20stand%20in%20for%20the%20real%20thing)): make a spare, recycle a segment by rename, and create the `format` file by its replace, each followed by the directory flush of Appendix A; cut power once each flush has returned. Assert every renamed or created name survives under its new name. A platform that does not honour the flush on a directory opened with backup semantics fails, and the journal then needs another way to make a rename durable there. |

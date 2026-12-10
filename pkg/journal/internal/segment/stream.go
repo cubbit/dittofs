@@ -1241,7 +1241,10 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			if r.Pin != nil {
 				r.Pin.Unpin(id) // the caller never learns the record, so it releases nothing
 			}
-			return Placed{}, err
+			// The bytes are written and the record is in the ledger, so the
+			// caller may still need the place to abandon a re-append handoff
+			// for a record it will not register.
+			return Placed{Loc: Location{Segment: id, Off: off, Len: size}, N: placed, Rolled: rolled}, err
 		}
 		return Placed{Loc: Location{Segment: id, Off: off, Len: size}, N: placed, Rolled: rolled}, nil
 	}

@@ -797,3 +797,98 @@ func tryWriteMtime(t *testing.T, h *journal.Handle, id journal.FileID, off int64
 	})
 	return v, err
 }
+
+// TestRFC28A_UnmarkIsDurableBeforeReturn: an unmark whose call returned
+// survives a crash with no later Sync; the bit stays clear.
+func TestRFC28A_UnmarkIsDurableBeforeReturn(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	a := writeSynced(t, f, 0, 0, 0, 64<<10)
+	mark(t, h, a.id, a.extent, a.version)
+	syncFiles(t, h, a.id) // the offloaded record is durable; only the unmark is in question
+	if err := h.Unmark(t.Context(), a.id, []journal.Extent{a.extent}); err != nil {
+		t.Fatalf("Unmark: %v", err)
+	}
+	f.Crash()
+	h = f.Share(0)
+	if entryAt(t, f, a.id, 0).Offloaded {
+		t.Fatal("the offloaded bit stands after a crash following Unmark's nil return, want it clear: the unmark record was not durable")
+	}
+}
+
+// TestRFC28A_UnmarkRetryAfterAppendFailure: a failed append leaves the bits
+// clear in memory, and the retry must write the records rather than answer
+// nil over an unrecorded clear. write_2 fails the second of two extents.
+func TestRFC28A_UnmarkRetryAfterAppendFailure(t *testing.T) {
+	for _, failOn := range []int{1, 2} {
+		t.Run(fmt.Sprintf("write_%d", failOn), func(t *testing.T) {
+			f := journaltest.New(t)
+			h := f.Share(0)
+			a := writeSynced(t, f, 0, 0, 0, 64<<10)
+			b := writeSynced(t, f, 0, 0, 64<<10, 64<<10)
+			mark(t, h, a.id, a.extent, a.version)
+			mark(t, h, b.id, b.extent, b.version)
+			syncFiles(t, h, a.id)
+
+			rule := kit.FailingFrom(kit.OpWrite, "*", failOn, 1, syscall.EIO)
+			rule.Caller = "*datapath.(*Core).Unmark*"
+			if err := f.Seam.Schedule(rule); err != nil {
+				t.Fatalf("Schedule: %v", err)
+			}
+			exts := []journal.Extent{a.extent, b.extent}
+			if err := h.Unmark(t.Context(), a.id, exts); err == nil {
+				t.Fatal("the faulted Unmark answered nil, want its append refused")
+			}
+			if entryAt(t, f, a.id, 0).Offloaded {
+				t.Fatal("the first extent's bit stands after the failed Unmark, want it clear in memory")
+			}
+			if failOn == 2 && entryAt(t, f, b.id, 64<<10).Offloaded {
+				t.Fatal("the second extent's bit stands after its append failed, want it clear in memory")
+			}
+			// Re-mark the first extent, then retry only the second. The
+			// pending first extent must be re-cleared in memory as well as
+			// re-appended, or the retry returns nil over a bit that
+			// recovery will clear and memory still shows set.
+			mark(t, h, a.id, a.extent, a.version)
+			if !entryAt(t, f, a.id, 0).Offloaded {
+				t.Fatal("the re-mark did not set the bit")
+			}
+			if err := h.Unmark(t.Context(), a.id, []journal.Extent{b.extent}); err != nil {
+				t.Fatalf("the retry: %v", err)
+			}
+			if entryAt(t, f, a.id, 0).Offloaded || entryAt(t, f, b.id, 64<<10).Offloaded {
+				t.Fatal("an offloaded bit stands after the retry, want the pending extent re-cleared in memory")
+			}
+			f.Crash()
+			h = f.Share(0)
+			if entryAt(t, f, a.id, 0).Offloaded || entryAt(t, f, b.id, 64<<10).Offloaded {
+				t.Fatal("an offloaded bit stands after the retry and a crash, want both clears durable")
+			}
+		})
+	}
+}
+
+// TestRFC28A_UnmarkWaitDoesNotBlockRelease: while Unmark waits for its
+// record, the cleared in-memory bit must refuse Release, and the wait must
+// not hold the file append domain.
+func TestRFC28A_UnmarkWaitDoesNotBlockRelease(t *testing.T) {
+	f := journaltest.New(t)
+	h := f.Share(0)
+	a := writeSynced(t, f, 0, 0, 0, 64<<10)
+	mark(t, h, a.id, a.extent, a.version)
+	syncFiles(t, h, a.id)
+
+	hold := f.Seam.Hold(t, kit.OpSync, "*")
+	done := make(chan error, 1)
+	go func() { done <- h.Unmark(t.Context(), a.id, []journal.Extent{a.extent}) }()
+	select {
+	case <-hold.Reached():
+	case err := <-done:
+		t.Fatalf("Unmark returned before its record was durable: %v", err)
+	}
+	wantRelease(t, h, a.id, a.extent, false)
+	hold.Release()
+	if err := <-done; err != nil {
+		t.Fatalf("Unmark: %v", err)
+	}
+}

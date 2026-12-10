@@ -852,7 +852,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    journal (fixed; proposal), beside the runs that reseed their own file, and
    `engine_reseed_files_remaining` reports the held files it has yet to visit. A bit no ref justifies — metadata lost a commit the journal was told
    of — is reported as a ledger mismatch and cleared with `Unmark` ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)), so
-   the extent is offered again; `MarkOffloaded` only ever sets bits.
+   the extent is offered again; `MarkOffloaded` only ever sets bits. `Unmark`'s nil return is durable; the reseed gate still covers a crash before that return and a lost synced tail.
 
    > decision: until the metadata reconcile below is built (planned for v1.1), a
    > journal that opens owing it, from any cause (a lost synced tail, a range that
@@ -3701,7 +3701,7 @@ is destroyed or declared lost, a held extent whose remote body depends on it is
 no longer offloaded: its remote copy cannot be read, so the journal's copy
 is the only one. The engine **MUST** clear its offloaded bit (`Unmark`), so it is
 unevictable and offered again under current material, until a new block holding
-it commits ([RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data)). A read of a remote-only chunk whose material is
+it commits ([RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data)). `Unmark`'s nil return is durable; a crash before it returns leaves the bit for the reseed below to clear again. A read of a remote-only chunk whose material is
 destroyed fails as **Lost**, reported as itself and never as corruption.
 
 **A commit never lands under destroyed material.** An attempt pins its
