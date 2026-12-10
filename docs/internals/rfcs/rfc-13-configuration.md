@@ -331,7 +331,7 @@ API addresses only by an ID it mints, such as a namespace or a remote store, a
 name the file gives it. A record with no name of its own is keyed by the names
 it joins, as [RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)'s
 `Retired` spells them: a grant or a quota by its share's name and its
-principal's, and a setting by its key, nested under the item of the scope it
+principal's kind and name, and a setting by its key, nested under the item of the scope it
 sits at. An item refers to another by that name — a share to its namespace, a
 namespace to its remote store, a grant or a quota to its principal — never by
 an ID, which a file cannot know before the record exists. A principal is named
