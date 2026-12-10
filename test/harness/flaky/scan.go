@@ -203,6 +203,9 @@ func (s *scanner) call(c *ast.CallExpr) {
 // function.
 func (s *scanner) method(c *ast.CallExpr) {
 	if f, ok := c.Fun.(*ast.SelectorExpr); ok {
+		// decision: any method called Advance counts, since the scan reads no
+		// types. A loop that waits on real time around some other Advance is a
+		// suspect to dismiss. Match the receiver's type if such dismissals pile up.
 		if f.Sel.Name == "Advance" && s.inLoop(c, true) {
 			s.hit(c, "S20", "an injected clock advanced in a loop that also waits on real time: advance only when every loop is parked")
 		}
@@ -236,7 +239,8 @@ func (s *scanner) inCleanup(n ast.Node) bool {
 }
 
 // setByTest says whether the function around the os.Unsetenv call c also
-// calls t.Setenv on the same name.
+// calls t.Setenv on the same name before it: the other order loses the
+// variable's first value for the tests that follow.
 func (s *scanner) setByTest(c *ast.CallExpr) bool {
 	if len(c.Args) != 1 {
 		return false
@@ -250,7 +254,7 @@ func (s *scanner) setByTest(c *ast.CallExpr) bool {
 		ast.Inspect(d, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 0 {
 				if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Setenv" && s.pkgSel(sel) == "" &&
-					types.ExprString(call.Args[0]) == key {
+					types.ExprString(call.Args[0]) == key && call.Pos() < c.Pos() {
 					found = true
 				}
 			}

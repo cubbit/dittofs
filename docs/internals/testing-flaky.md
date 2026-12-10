@@ -90,7 +90,7 @@ port 0 and `runtime.Stack`. It takes any loop for a poll loop, so a sleep then a
 wall-time bound, in a loop over cases is found by reading. So are a port helper that returns a
 number to bind later (S8), a port on every address (`":12049"`, `"0.0.0.0:2049"`), a bare
 `<-time.After(d)` used as a sleep, an `Advance` in a loop that waits on a ticker made before it
-(S20), and a call through a dot-import (`import . "time"`). It sees only a window it can read as
+(S20; it takes any method called `Advance` for the clock's), and a call through a dot-import (`import . "time"`). It sees only a window it can read as
 under a second: a 5 s window around real work (S3), one held in a variable, or one set by
 `context.WithDeadline`, is found by reading. It reads every string for S8, so a port written in an
 error message or a command argument is a suspect to dismiss. With no PATH it reads the committed

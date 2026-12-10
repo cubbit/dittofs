@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -82,5 +83,45 @@ func TestFlakyScanPathEdges(t *testing.T) {
 	}
 	if _, err := dt(t, "flaky", "scan", filepath.Join(dir, "real", "c.go")); err == nil {
 		t.Error("a path that is not a _test.go file: want an error")
+	}
+}
+
+// A path that cannot be read is an error, not a file left out; and a scan with
+// no path warns when a test file has changes that are not committed.
+func TestFlakyScanErrorsAndWarning(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "x_test.go"), sleepyTest)
+	if _, err := dt(t, "flaky", "scan", filepath.Join(dir, "x_test.go", "y_test.go")); err == nil {
+		t.Error("a path under a file: want the stat error, not an empty scan")
+	}
+
+	gitless(t)
+	checkout(t)
+	root, err := repoRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		pre := []string{"-C", root, "-c", "user.name=dt", "-c", "user.email=dt@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"}
+		if out, err := exec.Command("git", append(pre, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeFile(t, filepath.Join(root, "a_test.go"), sleepyTest)
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "base")
+	writeFile(t, filepath.Join(root, "a_test.go"), sleepyTest+"\n// edited\n")
+
+	var out, errOut bytes.Buffer
+	cmd := newRoot(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"flaky", "scan", "--base", "HEAD"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), "not committed") {
+		t.Errorf("dt flaky scan with an uncommitted test change, stderr:\n%s\nwant the warning", errOut.String())
 	}
 }

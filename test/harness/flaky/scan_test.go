@@ -71,6 +71,7 @@ func TestScan(t *testing.T) {
 		{"process env", `os.Setenv("A", "b")` + "\nos.Chdir(dir)", []string{"S9@1", "S9@2"}},
 		{"test env", `t.Setenv("A", "b")`, nil},
 		{"unset beside t.Setenv", "t.Setenv(k, \"\")\nos.Unsetenv(k)", nil},
+		{"unset before t.Setenv", "os.Unsetenv(k)\nt.Setenv(k, \"\")", []string{"S9@1"}},
 		{"unset of another name", "t.Setenv(k, \"\")\nos.Unsetenv(j)", []string{"S9@2"}},
 		{"unset in a cleanup", "t.Cleanup(func() { os.Unsetenv(\"K\") })", nil},
 		{"stdout put back in a cleanup", "old := os.Stdout\nt.Cleanup(func() { os.Stdout = old })", nil},
