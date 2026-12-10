@@ -25,7 +25,6 @@ waits for:
 - the cluster rows (RFC 23 §4.6's claim takeover, §8's **(cluster)** rules, §9's schema gate and
   CP15, the multi-node tier of §12);
 - OpenID Connect sign-in (RFC 23 §5.5);
-- the provisioning file (RFC 23 §3.6);
 - the actions whose owning RFC has no implementation: `rehome`, `accept-copy`, `rebuild-index`,
   `rebuild-reverse-index`, `declare-lost`, `acknowledge-unreadable`, `drain`, `decommission`,
   `raise-format`, and the snapshot, backup and move resources;
@@ -201,6 +200,8 @@ before a share can be mounted, and that wait is S3.
 - The integration epic runs RFC 23 §12's single-node rows through the API, once every middle epic
   has landed.
 - The E2E green epic waits for adapters that serve through the node.
+- Epic 9, the provisioning file, added after epics 1 to 8 had landed, when the user moved
+  RFC 13 §2.4 into v1.0 (#4282): it builds on all of them, on track B.
 
 RFC 23's suites paragraph puts every check in `unit`, `e2e` and `e2e/kerberos`. None of those keeps a
 `known.yaml`, so no test lands red: each lands green with the epic that makes it pass. A middle epic
@@ -419,9 +420,10 @@ registers no suite and no group, and changes no `lint-go` tag.
 | E6 | The CLI | `login` and the rebuilt `dfsctl` on epic 4's client, generated reference | 6 | 11.5 | A | E7 |
 | E7 🔀 | Integration | RFC 23 §12's single-node rows through the API, the harness's server fixture, the guides and `CLAUDE.md` | 7 | 12 | team | E8 (partly) |
 | E8 🔀 | E2E green | the e2e helpers rebuilt on the new client, the e2e rows over NFS, the #3714 filter's entries removed; its SMB parts deferred to v1.1 (§6.1) | 11 | 15.5 | team | — |
-| | **Total** | | **76** | **182** | | |
+| E9 | The provisioning file | RFC 13 §2.4's file applied through the API at start, on `:reload-provisioning` and on a signal; managed records refused `409` `managed`; removal, prune and the retired marker; its series, condition and node report; RFC 13 §9's provisioning rows | 8 | 26 | B | — |
+| | **Total** | | **84** | **208** | | |
 
-**Plan estimate: 76 subtasks, 182 man-days.**
+**Plan estimate: 84 subtasks, 208 man-days.**
 
 The figure counts none of the work this plan consumes from the RFC 13 plan (#4059) and the RFC 18
 plan (#4058), which estimate it once, in their own epics.
@@ -468,6 +470,7 @@ flowchart TD
   X2(["X2 the RFC 18 plan's sign-in interface, outside this plan"]):::sync -. "sign-in, hashes" .-> E5
   S3(["S3 adapters serve through the node, outside this plan"]):::sync --> E8["E8 E2E green 🔀"]:::sync
   E7 -. "server fixture" .-> E8
+  E7 & X3 --> E9["E9 The provisioning file"]
   classDef blocker stroke:#c0392b,stroke-width:3px
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
@@ -1644,6 +1647,38 @@ T8.10, while T8.5 and T8.9 run on `badger`.
   `test/harness/plan/plan_test.go`'s list, re-pointed from the trees epic 1 deleted to the v2
   packages, so a change to them plans those cells again.
 
+### Epic 9 — The provisioning file
+
+**Epic 9 estimate: 8 subtasks, 26 man-days.**
+
+The user moved the provisioning file into v1.0 (#4282) after epics 1 to 8 had landed, so this epic
+builds on all of them and on X3. Its breakdown,
+[`rfc-23-control-plane-epic9.md`](rfc-23-control-plane-epic9.md), is the source for its subtasks.
+It is this plan's rather than the RFC 13 plan's because the file is applied through the API's
+validator and write rows, `reload-provisioning` is one of RFC 23 §4.1's actions and a runner
+operation, and the apply at start is RFC 23 §2.2's step 4; the RFC 13 plan's part, the bootstrap
+key for the file's path, is one row of `pkg/bootstrap`, which this epic adds.
+
+**Owns:** RFC 13 §2.4, except its snapshot policies (RFC 12's plan) and a move's retired marker (RFC
+27's plan); RFC 13 §8's provisioning series; RFC 23 §3.6; RFC 23 §4.1's `reload-provisioning` row.
+
+**Done when:** RFC 13 §9's rows "§2.4 provisioning", "§2.4 all or nothing", "§2.4 secrets", "§2.4
+source, not hash" and "§2.4 system fields" pass through the API in `unit`, in their single-node
+parts: the moved namespace, the re-home and the backup location wait for RFC 27's and RFC 26's
+plans, and the second node for RFC 15.
+
+**Expected content:**
+- The managed mark, the source record and the retired marker in the store, once RFC 16 says where
+  they live (the epic's O1).
+- The API's `409` `managed`, naming the source, and `managed` on every resource body.
+- The file's decoder, its canonical form and hash, fuzzed.
+- The apply: one plan judged by the API's write rows and `Check`, committed in one `Write` with its
+  marks and audit records; removal, prune and the retired marker of a completed share removal.
+- The apply at start step 4, `provisioning.file` in the bootstrap, the node's report of the applied
+  source, revision and hash, the series and `provisioning_refused`.
+- `POST /nodes/{id}:reload-provisioning` as an operation, `SIGHUP`, `dfsctl node
+  reload-provisioning`, and the guide's section on the file.
+
 ## 6. Risks and open points
 
 - **O1. v1 is deleted before the programme's cutover.** #3119 places the deletion at stage 7. By the
@@ -1654,7 +1689,6 @@ T8.10, while T8.5 and T8.9 run on `badger`.
     **(cluster)** rules, §9's schema gate and CP15, the multi-node tier, and the two-node half of
     "§5.3 revocation";
   - OpenID Connect: RFC 18 §8.2's `VerifyToken`;
-  - the provisioning file: RFC 13 §2.4's loader;
   - each deferred action and resource: the plan of the RFC that owns it, which adds its verb as one
     route-table row and, for an operation, one runner kind. That includes the "§4.4 background
     field" row, which starts a re-home;
@@ -1742,7 +1776,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | `TokenVerifier.VerifyToken`, identity's check of an OpenID Connect ID token for sign-in (RFC 23 §5.5, RFC 18 §8.2) | identity's, and the API's OpenID Connect sign-in waits on it | the RFC 18 plan's OpenID Connect epic, which it has not yet added: its ledger holds `TokenVerifier` unowned | that epic |
 | A remote store's audit change and tag covering its other settings (RFC 23 §4.4, §6): the audit record of `PATCH /stores/{id}` holds only the endpoint and the credential, so one changing only other settings records no change, and a write through `PUT /stores/{id}/settings/{key}` moves no store ETag (`res_stores.go`'s `ponytail:`) | a write's transaction reads a setting by its key only, and a remote store has no record of its own; a PATCH writes the endpoint again, so its own tag moves | unowned | `ControlPlaneTx` can list a scope, or RFC 16 gives a remote store its own record |
 | The keytab import command, a `dfsctl` command sealing a keytab as a `Secret` version of `identity.keytab`, and a `user update` flag writing a user's Kerberos name (epic 6's §1.2) | RFC 23 §7 names neither; the keytab's check waits on the RFC 18 plan's epic 5's D3, and the Kerberos name's write is epic 4's T4.11 `krb` link | unowned | the RFC 18 plan's epic 5's T5.2 and this plan's epic 4's T4.11 land |
-| The provisioning file (RFC 23 §3.6) and `reload-provisioning` (header, O2) | needs RFC 13 §2.4's loader | unowned; the RFC 13 plan (#4059) defers it too | a plan takes RFC 13 §2.4 |
 | `rehome`, `accept-copy` and the move resource; the "§4.4 background field" row (header, O2, §1.4) | RFC 27 has no implementation | RFC 27's plan | that plan adds the verbs as route-table rows and runner kinds |
 | A new namespace's first claim (RFC 23 §3.2, §4.6); every namespace answers held (O2, §4.3's `ponytail:`) | RFC 27's `Claim` does not exist | RFC 27's plan | `Claim` exists |
 | `rebuild-index`, `rebuild-reverse-index` (header, O2) | RFC 9 has no implementation | RFC 9's plan | that plan adds the verbs |
@@ -1797,7 +1830,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | --- | --- |
 | RFC 23 Start here, In short | — (explanatory) |
 | RFC 23 §1, §1.1 | — (scope) |
-| RFC 23 §2, §2.1, §2.2, §2.3 | E1 (surface), E3; E7 (rows); "§2.2 order"'s adapter clause, RFC 20's plan's epic 7; §2.1's syncer, remote clients and GC §6.1 |
+| RFC 23 §2, §2.1, §2.2, §2.3 | E1 (surface), E3; E7 (rows); E9 (step 4's apply); "§2.2 order"'s adapter clause, RFC 20's plan's epic 7; §2.1's syncer, remote clients and GC §6.1 |
 | RFC 23 §2.4 | E2 (records), E3 (writer), E4 (`applied`); E7 (row) |
 | RFC 23 §2.5 | E3; E7 (row) |
 | RFC 23 §3.1 | E1 (shared types), E2 (records), E4 and E5 (each resource's types) |
@@ -1805,10 +1838,10 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 23 §3.3 | E4 (with the RFC 13 plan's D9 refusal); rotation and deferred actions O2 |
 | RFC 23 §3.4 | E4 (with A1); the node's adapter rows, RFC 20's plan's epic 7 (D12); O7 |
 | RFC 23 §3.5 | E3 (user and group deletion driven), E4 (with A5), E6; E7 (row); E8 (admission half over NFS); over SMB §6.1 |
-| RFC 23 §3.6 | deferred, O2 |
-| RFC 23 §4.1, §4.2, §4.3, §4.4, §4.7 | E1 (shared types), E4; E7 (rows) |
+| RFC 23 §3.6 | E9 |
+| RFC 23 §4.1, §4.2, §4.3, §4.4, §4.7 | E1 (shared types), E4; E7 (rows); E9 (`managed`, `reload-provisioning`) |
 | RFC 23 §4.5 | E2 (record), E4 (server), E5 (credential calls); E7 (row) |
-| RFC 23 §4.6 | E2 (record), E3 (runner), E4 (reading, cancel); takeover O2 |
+| RFC 23 §4.6 | E2 (record), E3 (runner), E4 (reading, cancel); E9 (the reload's kind); takeover O2 |
 | RFC 23 §5.1, §5.2, §5.3 | E5; E7 (rows); E8 (§5.1 mount row over NFS); over SMB §6.1 |
 | RFC 23 §5.4 | E5; E7 (row) |
 | RFC 23 §5.5 | deferred, O2 |
@@ -1822,7 +1855,9 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 23 §13 | O3, O5, O6; items 2 and 3 in §6.1's ledger |
 | RFC 23 Appendix A | — (non-normative) |
 | RFC 23 Appendix B | E1 |
-| RFC 13 §2.2 | the RFC 13 plan; E3, E5 consume it (A1, A2) |
+| RFC 13 §2.2 | the RFC 13 plan; E3, E5 consume it (A1, A2); E9 (the provisioning file's path, and its Appendix C key) |
+| RFC 13 §2.4 | E9; a move's retired marker and the snapshot policies, RFC 27's and RFC 12's plans (§6.1) |
+| RFC 13 §8 (the provisioning series) | E9 |
 | RFC 13 §6 | the RFC 13 plan; its epic 5 wires `Check` into E4's write path (X3) |
 | RFC 13 §7 | the RFC 13 plan; E5 (the signing key, a consumer) |
 | RFC 16 §2.3, §3, §4.2 | E2 (signatures, A3, with `SignInFailures`) |
