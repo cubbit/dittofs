@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -306,5 +307,116 @@ func TestPhase2RunsAreLabelledByResult(t *testing.T) {
 			t.Errorf("a run advanced %v answering %v: %s, answer %d; want %s, answer %d",
 				c.advanced, c.err, runResultNames[res], a, runResultNames[c.res], c.a)
 		}
+	}
+}
+
+// byShare counts, for each share, every item not done once: the ones on the
+// loop, the one running and the ones held back as removal_stalled, and the
+// age of the oldest by the loop's clock. A held item has no enqueue time, so
+// it counts and gives no age.
+func TestByShareCountsEveryItemOnceAndTheOldestAge(t *testing.T) {
+	clock := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := &Engine{d: Deps{Clock: clock, Logger: slog.New(slog.NewTextHandler(&syncBuffer{}, nil))}}
+	l := newRemovalLoop(e) // never run: the test places each item itself
+	a, b := entity.NewShareID(), entity.NewShareID()
+	item := func(s entity.ShareID) *loopItem {
+		return &loopItem{b: &binding{share: Share{ID: s}}, f: entity.NewFileID(), kind: entity.RemoveTruncate}
+	}
+	l.enqueue(item(a)) // queued at 0 s: it becomes the running one
+	clock.Advance(10 * time.Second)
+	l.enqueue(item(a)) // queued at 10 s
+	l.enqueue(item(b)) // queued at 10 s
+	if it, _ := l.next(); it == nil || it.b.share.ID != a {
+		t.Fatalf("next took %+v, want share a's first item", it)
+	}
+	l.waiting(item(b), true) // held back, never queued
+	clock.Advance(5 * time.Second)
+
+	got := l.byShare()
+	want := map[entity.ShareID]removalFigures{
+		a: {pending: 2, oldest: 15 * time.Second},
+		b: {pending: 2, oldest: 5 * time.Second},
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("byShare is %v, want %v", got, want)
+	}
+}
+
+// counters fills each share's removal figures and, over every journal's
+// loop, the sum of the counts and the largest age.
+func TestCountersTotalsTheRemovalsOfEveryLoop(t *testing.T) {
+	clock := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := &Engine{
+		d:     Deps{Clock: clock, Logger: slog.New(slog.NewTextHandler(&syncBuffer{}, nil))},
+		fence: &fence{}, files: newFiles(clock),
+	}
+	la, lb := newRemovalLoop(e), newRemovalLoop(e) // never run: the test places each item itself
+	a := &binding{share: Share{ID: entity.NewShareID()}, gc: &groupCommit{removals: la}}
+	b := &binding{share: Share{ID: entity.NewShareID()}, gc: &groupCommit{removals: lb}}
+	item := func(b *binding) *loopItem {
+		return &loopItem{b: b, f: entity.NewFileID(), kind: entity.RemoveTruncate}
+	}
+	la.enqueue(item(a))
+	clock.Advance(4 * time.Second)
+	la.enqueue(item(a))
+	lb.enqueue(item(b))
+	clock.Advance(3 * time.Second)
+
+	// One binding at a time, in both orders, as a map would not fix the order.
+	for _, order := range [][]*binding{{a, b}, {b, a}} {
+		s := Stats{Shares: map[entity.ShareID]ShareStats{}}
+		for _, x := range order {
+			e.counters(&s, bindings{x.share.ID: x})
+		}
+
+		checkRemovalTotals(t, s, a, b)
+	}
+}
+
+func checkRemovalTotals(t *testing.T, s Stats, a, b *binding) {
+	t.Helper()
+
+	if s.RemovalsPending != 3 || s.OldestRemoval != 7*time.Second {
+		t.Errorf("Stats reads %d pending, oldest %v, want 3 and 7s", s.RemovalsPending, s.OldestRemoval)
+	}
+	if sh := s.Shares[a.share.ID]; sh.RemovalsPending != 2 || sh.OldestRemoval != 7*time.Second {
+		t.Errorf("share a reads %d pending, oldest %v, want 2 and 7s", sh.RemovalsPending, sh.OldestRemoval)
+	}
+	if sh := s.Shares[b.share.ID]; sh.RemovalsPending != 1 || sh.OldestRemoval != 3*time.Second {
+		t.Errorf("share b reads %d pending, oldest %v, want 1 and 3s", sh.RemovalsPending, sh.OldestRemoval)
+	}
+}
+
+// The item a step put back on the loop is still the running one until the
+// loop finishes it: byShare counts it once in that window, and once after.
+func TestByShareCountsAPutBackItemOnce(t *testing.T) {
+	clock := sim.NewTestClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := &Engine{d: Deps{
+		Clock:  clock,
+		Logger: slog.New(slog.NewTextHandler(&syncBuffer{}, nil)),
+		Tracer: func(ctx context.Context, _ string, _ ...slog.Attr) (context.Context, func(error)) {
+			return ctx, func(error) {}
+		},
+	}}
+	l := newRemovalLoop(e) // never run: the test calls next, step and finish itself
+	s := entity.NewShareID()
+	l.enqueue(&loopItem{
+		b: &binding{share: Share{ID: s}}, f: entity.NewFileID(), kind: entity.RemoveTruncate,
+		run: func(context.Context) answer { return itemAdvanced },
+	})
+
+	it, _ := l.next()
+	if it == nil {
+		t.Fatal("next took nothing")
+	}
+
+	l.step(it) // advanced: back on the loop, and still l.running
+	if got := l.byShare()[s].pending; got != 1 {
+		t.Errorf("between step and finish byShare counts %d, want 1", got)
+	}
+
+	l.finish()
+	if got := l.byShare()[s].pending; got != 1 {
+		t.Errorf("after finish byShare counts %d, want 1", got)
 	}
 }

@@ -418,8 +418,10 @@ func (l *removalLoop) isDropped(s entity.ShareID) bool {
 	return l.dropped[s]
 }
 
-// pending is the count of items on the loop and the oldest one's age:
-// engine_removals_pending and engine_removals_oldest_seconds.
+// pending is the count of items on the loop and the oldest one's age. It
+// leaves out the running item and the ones waiting outside the loop, so a
+// test can tell an item is back on the loop; the exported figures are
+// byShare's.
 func (l *removalLoop) pending() (n int, oldest time.Duration) {
 	now := l.e.d.Clock.Now()
 	l.mu.Lock()
@@ -428,6 +430,57 @@ func (l *removalLoop) pending() (n int, oldest time.Duration) {
 		oldest = max(oldest, now.Sub(it.queued))
 	}
 	return len(l.items), oldest
+}
+
+// removalFigures is a share's removals not done and the age of the oldest.
+type removalFigures struct {
+	pending int64
+	oldest  time.Duration
+}
+
+// byShare is each share's removals not done, engine_removals_pending, and
+// the age of its oldest, engine_removals_oldest_seconds: the items on the
+// loop, the one running and the ones held back as removal_stalled, each
+// once. The running item is also on the loop between a step that put it back
+// and its finish, so it is added only when it is not there.
+//
+// decision: a rebuilt clone waiting for its source's shard counts only from
+// the fifth round, when it is held back as removal_stalled, and a held item
+// was never enqueued, so it has no age: the figures can miss a removal
+// that is in fact the oldest. Stamping the rebuild's time would give it an
+// age, at the cost of a loop item that carries two times; the source of
+// these figures is replaced when the lists hold every removal not done.
+func (l *removalLoop) byShare() map[entity.ShareID]removalFigures {
+	now := l.e.d.Clock.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	out := map[entity.ShareID]removalFigures{}
+
+	add := func(it *loopItem) {
+		f := out[it.b.share.ID]
+		f.pending++
+
+		if !it.queued.IsZero() {
+			f.oldest = max(f.oldest, now.Sub(it.queued))
+		}
+
+		out[it.b.share.ID] = f
+	}
+
+	for _, it := range l.items {
+		add(it)
+	}
+
+	if l.running != nil && !slices.Contains(l.items, l.running) {
+		add(l.running)
+	}
+
+	for it := range l.waits {
+		add(it)
+	}
+
+	return out
 }
 
 // stalledOn reports whether f has an item removal_stalled, the one running
