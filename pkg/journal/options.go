@@ -80,6 +80,12 @@ func SettingsOf(opts ...Option) Settings {
 	return cfg.Settings
 }
 
+// SegmentCapOf returns the segment cap s names: the test-only override, or
+// the format's constant when none is set.
+func SegmentCapOf(s Settings) int64 {
+	return core.SegmentCapOf(s)
+}
+
 // WithMountProbe makes Init and Open run the platform check over the inputs g
 // gathers for the directory, rather than over what the platform's own probe
 // reads. Without it the check runs the platform's own probe.

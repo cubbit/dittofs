@@ -37,7 +37,7 @@ func (o *OS) DeviceSize() (int64, error) {
 		return 0, &fs.PathError{Op: "GetDiskFreeSpaceEx", Path: o.dir, Err: err}
 	}
 	var free, total, totalFree uint64
-	if err := windows.GetDiskFreeSpaceEx(p, &free, &total, &totalFree); err != nil {
+	if err := o.calls.getDiskFreeSpaceEx(p, &free, &total, &totalFree); err != nil {
 		return 0, &fs.PathError{Op: "GetDiskFreeSpaceEx", Path: o.dir, Err: err}
 	}
 

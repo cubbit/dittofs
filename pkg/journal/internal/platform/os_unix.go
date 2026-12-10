@@ -37,7 +37,7 @@ func (o *OS) Open(name string) (storage.File, error) {
 // journal's directory.
 func (o *OS) DeviceSize() (int64, error) {
 	var st unix.Statfs_t
-	if err := unix.Statfs(o.dir, &st); err != nil {
+	if err := o.calls.statfs(o.dir, &st); err != nil {
 		return 0, &os.PathError{Op: "statfs", Path: o.dir, Err: err}
 	}
 
