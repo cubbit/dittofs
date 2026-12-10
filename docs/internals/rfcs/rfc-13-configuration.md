@@ -988,7 +988,7 @@ Metric names are shown without the deployment's prefix, which the exporter adds.
 | each format's active version, and the lowest and highest version each node registers | `format_active_version`, `format_supported_min`, `format_supported_max` | gauges, labelled by format |
 | records refused, by component and reason | `config_refused_total` | counter |
 | changes refused because a setting is bound | `config_bound_refusals_total` | counter |
-| the provisioning file hash each node applied, and applies refused by reason | `config_provisioning_applied_timestamp_seconds`, `config_provisioning_refused_total` | gauge, counter; the hash is in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), since a hash is no gauge value |
+| when each node last applied its provisioning file, and applies refused by reason | `config_provisioning_applied_timestamp_seconds`, `config_provisioning_refused_total` | gauge, counter; the hash is in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), since a hash is no gauge value |
 
 A node whose reconciled position stays behind a live record's own for longer
 than the 5 s propagation bound ([§5](#5.%20Binding%20classes)) is a health condition of that node,
