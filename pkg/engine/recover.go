@@ -180,7 +180,7 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 	if rec.Owed {
 		o := e.refuse(
 			dir, shares, tags, errReconcileOwed,
-			unreconciledCondition(dir, expect, rec.Ranges, rec.UnnamedDebt),
+			unreconciledCondition(dir, expect, rec.Ranges, rec.UnnamedDebt, rec.Unaccounted),
 		)
 		o.journal, o.id, o.tags, o.owed = vl, expect, tags, true
 
@@ -810,17 +810,20 @@ func unsuitableCondition(dir string, id journal.JournalID, cause error) *Conditi
 // unreconciledCondition is journal_unreconciled for the device dir, whose
 // journal opened owing a metadata reconcile that is still owed after the
 // start-time settle, and names why: the lost removals or ranges this open
-// counted, the lost synced tails of a named debt whose settle did not finish,
-// or an earlier open's debt when it counted none. No retry is armed: the debt
-// is on disk.
+// counted, a corrupt record whose effect the journal cannot account for,
+// the lost synced tails of a named debt whose settle did not finish, or an
+// earlier open's debt when it counted none. No retry is armed: the debt is
+// on disk.
 func unreconciledCondition(
 	dir string,
 	id journal.JournalID,
 	ranges []journal.NamedRange,
 	unnamed bool,
+	unaccounted bool,
 ) *Condition {
 	cause := "the debt comes from an earlier open"
-	if len(ranges) > 0 {
+	switch {
+	case len(ranges) > 0:
 		r := ranges[0]
 		what := "lost synced tail(s)"
 		if unnamed {
@@ -830,6 +833,8 @@ func unreconciledCondition(
 			"this open counted %d %s, the first in segment %v at bytes %d to %d",
 			len(ranges), what, r.Segment, r.Start, r.End,
 		)
+	case unaccounted:
+		cause = "this open found a corrupt record whose effect the journal cannot account for"
 	}
 
 	return &Condition{

@@ -532,6 +532,7 @@ var journalExcluded = map[string]exclusion{
 	// decision: Unnamed qualifies the owed flag too — whether the debt covers
 	// a range the journal cannot account for — so it carries no series while
 	// the flag carries none, as the journal_unreconciled condition reports it.
+	"Recovery.Unaccounted": {reason: "qualifies the owed flag, which carries no series: this open's unaccounted findings are read with the flag, never charted apart from it"},
 	"Recovery.UnnamedDebt": {reason: "qualifies the owed flag, which carries no series: whether the debt's ranges name no record the journal can account for is read with the flag, never charted apart from it"},
 }
 

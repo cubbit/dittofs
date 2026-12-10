@@ -160,9 +160,13 @@ type State struct {
 	// drops the feed will find. The kinds pass fills it.
 	Kinds kindResults
 
-	// UnnamedDebt says the open's recovery leaves something the metadata
+	// Unaccounted says this open's recovery leaves something the metadata
 	// reconcile must judge: a corrupt record whose effect its replacement
-	// loss does not carry, bytes no verifying header covers, or a debt an
+	// loss does not carry, or bytes no verifying header covers.
+	Unaccounted bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: this open's unaccounted findings, or a debt an
 	// earlier open left that no per-range reconciled record follows. The
 	// engine reads it with Owed to decide whether the journal's own
 	// Reconciled can settle the debt before the shares are served.
@@ -233,9 +237,13 @@ type Reporting struct {
 	// find.
 	Owed bool
 
-	// UnnamedDebt says the open's recovery leaves something the metadata
+	// Unaccounted says this open's recovery leaves something the metadata
 	// reconcile must judge: a corrupt record whose effect its replacement
-	// loss does not carry, bytes no verifying header covers, or a debt an
+	// loss does not carry, or bytes no verifying header covers.
+	Unaccounted bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: this open's unaccounted findings, or a debt an
 	// earlier open left that no per-range reconciled record follows. The
 	// engine reads it with Owed to decide whether the journal's own
 	// Reconciled can settle the debt before the shares are served.
@@ -256,6 +264,7 @@ func (st State) Reporting() Reporting {
 		ReappendedBytes:  st.Proof.ReappendedBytes,
 		Ranges:           st.Tails.Ranges,
 		Owed:             st.Kinds.Owed,
+		Unaccounted:      st.Unaccounted,
 		UnnamedDebt:      st.UnnamedDebt,
 	}
 }
@@ -484,6 +493,7 @@ func Run(ctx context.Context, deps Deps, floor core.Version, expect core.Journal
 	// it whole. A followed debt is named: the engine, the only production
 	// caller of Reconciled, runs it only over ranges the open named.
 	// Overturned by a reconcile record that carries its ranges' bounds.
+	st.Unaccounted = st.unaccounted()
 	st.UnnamedDebt = st.unnamedDebt()
 	return st, nil
 }

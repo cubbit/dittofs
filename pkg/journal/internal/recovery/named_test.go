@@ -187,7 +187,47 @@ func TestACorruptLossRecordOutsideARangeIsUnnamed(t *testing.T) {
 	if len(st.Tails.Ranges) != 0 {
 		t.Fatalf("counted ranges %+v, want none: the loss record's header covers its bytes", st.Tails.Ranges)
 	}
+	if !st.Unaccounted {
+		t.Errorf("Unaccounted = false over a corrupt loss record outside a counted range, want true")
+	}
 	if !st.UnnamedDebt {
 		t.Errorf("UnnamedDebt = false over a corrupt loss record outside a counted range, want true")
 	}
+}
+
+// TestUnaccounted pins this open's own findings apart from a debt an earlier
+// open left: a corrupt non-write record or an uncovered range is unaccounted,
+// a lost write whose header names its extent is not.
+func TestUnaccounted(t *testing.T) {
+	const seg = core.SegmentID(2)
+	at := int64(format.SegmentHeaderSize)
+	write := format.RecordHeader{Kind: format.KindWrite, Segment: seg, Offset: at, Extent: core.Extent{Len: 128}}
+
+	t.Run("a lost write whose header names its extent", func(t *testing.T) {
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + write.Size()}}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: write}}}
+		if st.unaccounted() {
+			t.Errorf("unaccounted() = true over a lost write whose header names its extent, want false")
+		}
+	})
+
+	t.Run("a corrupt loss record outside any counted range", func(t *testing.T) {
+		st := State{}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: format.RecordHeader{
+			Kind: format.KindLoss, Segment: seg, Offset: at,
+		}}}}
+		if !st.unaccounted() {
+			t.Errorf("unaccounted() = false over a corrupt loss record, want true")
+		}
+	})
+
+	t.Run("a range no exact loss covers", func(t *testing.T) {
+		st := State{}
+		st.Tails.Ranges = []core.NamedRange{{Segment: seg, Start: at, End: at + write.Size() + 8}}
+		st.Tails.Corrupt = []corruptRecord{{Segment: seg, Drop: droppedRecord{Header: write}}}
+		if !st.unaccounted() {
+			t.Errorf("unaccounted() = false over a range whose last bytes no header covers, want true")
+		}
+	})
 }

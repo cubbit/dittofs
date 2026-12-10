@@ -39,7 +39,8 @@ func (j *Journal) Stats() Stats {
 	r := j.opened.reporting
 	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
 		Ranges: slices.Clone(r.Ranges), Owed: j.core.ReconcileOwed(),
-		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed(), UnnamedDebt: r.UnnamedDebt}
+		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed(),
+		Unaccounted: r.Unaccounted, UnnamedDebt: r.UnnamedDebt}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -488,15 +489,19 @@ type RecoveryStats struct {
 	// start (RFC 8 section 2.5).
 	Owed bool
 
-	// UnnamedDebt says the open's recovery leaves something the metadata
+	// Unaccounted says this open's recovery leaves something the metadata
 	// reconcile must judge: a corrupt record whose effect its replacement
-	// loss does not carry — a removal, a loss, a clone, a hold — bytes no
-	// verifying header covers, or a debt an earlier open left that no
-	// per-range reconciled record follows. The engine reads it with Owed
-	// to decide whether the journal's own Reconciled can settle the debt
-	// before the shares are served. A debt of lost writes alone, whose
-	// headers name their extents, is named: the journal's own Reconciled
-	// settles it.
+	// loss does not carry — a removal, a loss, a clone, a hold — or bytes
+	// no verifying header covers.
+	Unaccounted bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: this open's unaccounted findings, or a debt an
+	// earlier open left that no per-range reconciled record follows. The
+	// engine reads it with Owed to decide whether the journal's own
+	// Reconciled can settle the debt before the shares are served. A debt
+	// of lost writes alone, whose headers name their extents, is named:
+	// the journal's own Reconciled settles it.
 	UnnamedDebt bool
 
 	// Counted says every range the debt covers is counted: each has its

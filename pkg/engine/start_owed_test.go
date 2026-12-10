@@ -97,6 +97,31 @@ func TestStartRefusesTheSharesOfAJournalThatOwesAReconcile(t *testing.T) {
 	}
 }
 
+// A journal that found a corrupt record whose effect its replacement loss
+// does not carry owes the reconcile even with no counted range: the open
+// appends the record, and the engine refuses the shares until the metadata
+// reconcile judges it.
+func TestStartRefusesAJournalWithUnaccountedCorruption(t *testing.T) {
+	s := newStarter(t)
+	s.closeAtEnd(t)
+	s.j.OweUnaccounted()
+
+	if err := s.start(t); err != nil {
+		t.Fatalf("Start = %v, want nil", err)
+	}
+
+	st := s.e.Stats()
+	for _, sh := range []engine.Share{s.one, s.two} {
+		if got := st.Shares[sh.ID].Refused; !errors.Is(got, engine.ErrReconcileOwed) {
+			t.Errorf("share %v refused with %v, want ErrReconcileOwed", sh.ID, got)
+		}
+	}
+	conds := st.Journals[startDevice].Conditions
+	if len(conds) != 1 || !strings.Contains(conds[0].Detail, "this open found a corrupt record whose effect the journal cannot account for") {
+		t.Errorf("conditions = %+v, want journal_unreconciled naming the corrupt record", conds)
+	}
+}
+
 // A journal whose owed reconcile names only lost writes is settled at start:
 // the open recovered every lost record's extent, so the engine runs the
 // journal's own Reconciled and serves the shares, with no

@@ -69,6 +69,7 @@ type FakeJournal struct {
 	readOnly      journal.ReadOnlyState   // ReadOnly's state, reported by Stats
 	owed          bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
 	unnamed       bool                    // OweReconcile's: the debt names no record the journal can account for
+	unaccounted   bool                    // OweUnaccounted's: this open found a corrupt record whose effect it cannot account for
 	reconciledErr error                   // RefuseReconciled's: what the next Reconciled answers
 	refusal       error                   // what a write answers once read-only
 	undone        map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
@@ -278,7 +279,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 		NextVersion:    journal.Version{Counter: j.last + 1},
 		ReadOnly:       j.readOnly,
 		ReservedBytes:  j.reservedBytes,
-		Recovery:       journal.RecoveryStats{Owed: j.owed, UnnamedDebt: j.unnamed},
+		Recovery:       journal.RecoveryStats{Owed: j.owed, Unaccounted: j.unaccounted, UnnamedDebt: j.unnamed},
 	}
 
 	for tag, n := range j.held {
@@ -339,20 +340,26 @@ func (j *FakeJournal) Close() error {
 // OweReconcile makes the journal report the metadata reconcile as owed over
 // a range that names no record, as a journal does that opened over a damaged
 // range. The debt is on disk, so a Reopen does not clear it.
-func (j *FakeJournal) OweReconcile() { j.owe(true) }
+func (j *FakeJournal) OweReconcile() { j.owe(true, false) }
 
 // OweNamedReconcile makes the journal report the metadata reconcile as owed
 // over ranges the open named: a debt of lost writes alone, whose records the
 // journal's own Reconciled settles.
-func (j *FakeJournal) OweNamedReconcile() { j.owe(false) }
+func (j *FakeJournal) OweNamedReconcile() { j.owe(false, false) }
 
-// owe sets the debt OweReconcile or OweNamedReconcile reports.
-func (j *FakeJournal) owe(unnamed bool) {
+// OweUnaccounted makes the journal report the metadata reconcile as owed over
+// a corrupt record this open found whose effect its replacement loss does not
+// carry: the debt the open appends for unaccounted corruption.
+func (j *FakeJournal) OweUnaccounted() { j.owe(true, true) }
+
+// owe sets the debt the Owe calls report.
+func (j *FakeJournal) owe(unnamed, unaccounted bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	j.owed = true
 	j.unnamed = unnamed
+	j.unaccounted = unaccounted
 }
 
 // RefuseReconciled makes the next Reconciled answer err, as a settle the

@@ -34,14 +34,20 @@ func (st State) corruptNamed() bool {
 	return true
 }
 
-// unnamedDebt reports whether the open's recovery leaves something the
-// metadata reconcile must judge: a debt an earlier open left that no
-// per-range reconciled record follows, a corrupt drop whose effect its
+// unaccounted reports whether this open's recovery leaves something the
+// metadata reconcile must judge: a corrupt drop whose effect its
 // replacement loss does not carry, or a counted range no exact loss covers.
-// A followed debt is named: the engine, the only production caller of
-// Reconciled, runs it only over ranges the open named.
+func (st State) unaccounted() bool {
+	return !st.corruptNamed() || !st.rangesNamed()
+}
+
+// unnamedDebt reports whether the reconcile this open owes covers something
+// the journal cannot account for: a debt an earlier open left that no
+// per-range reconciled record follows, or this open's own unaccounted
+// findings. A followed debt is named: the engine, the only production caller
+// of Reconciled, runs it only over ranges the open named.
 func (st State) unnamedDebt() bool {
-	return st.Kinds.DebtKept || !st.corruptNamed() || !st.rangesNamed()
+	return st.Kinds.DebtKept || st.unaccounted()
 }
 
 // rangesNamed reports whether every range this open counted is fully covered
