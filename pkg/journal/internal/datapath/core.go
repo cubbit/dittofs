@@ -288,12 +288,16 @@ const unmarkShardCount = 64
 //
 // decision: a Core owns no lock that spans I/O except an Unmark shard, which
 // serializes one file's unmark across its durability wait and is taken before
-// the file append domain, never while holding it. The one domain it uses is
-// the file append domain, taken through its domain table and held across a
-// file's append and publish, which includes I/O; its counters are atomics.
-// Its other mutexes, the dirty-file list's, the per-share ledger's and the
-// unmark pending map's, are leaves, each held only for a map operation.
-// Revisit if a core-wide invariant ever needs a mutex that outlives one.
+// the file append domain, never while holding it. The wait uses
+// context.Background: a cancelled caller cannot interrupt it, so a stalled
+// sync blocks that caller and every file hashing to its shard until the sync
+// resolves. The one domain it uses is the file append domain, taken through
+// its domain table and held across a file's append and publish, which
+// includes I/O; its counters are atomics. Its other mutexes, the dirty-file
+// list's, the per-share ledger's and the unmark pending map's, are leaves,
+// each held only for a map operation. Revisit if a core-wide invariant ever
+// needs a mutex that outlives one, or if the durability wait takes a
+// context.
 type Core struct {
 	index         *index.Index
 	dirtyFiles    dirtyList
@@ -371,6 +375,10 @@ type Core struct {
 	//
 	// decision: unmarkMu is a leaf: it guards unmarkPending alone and is
 	// never held across a call into another domain.
+	//
+	// ponytail: an entry stays for the life of the process when the caller
+	// gives up or the tag is forgotten. Prune it on the tag's forget, or when
+	// a long-lived journal shows the map in a heap profile.
 	unmarkMu      sync.Mutex
 	unmarkPending map[core.FileID][]pendingUnmark
 
@@ -598,27 +606,6 @@ func New(deps Deps, state State) (*Core, error) {
 // that plants records through the core's streams reads the set the core
 // built rather than handing it one, since New builds its own.
 func (c *Core) Set() *segment.Set { return c.set }
-
-// SetAfterReappend installs f, run after a content re-append repoints its
-// record, with the record's tag and new segment. It is a test seam for the
-// forget window's re-append ledger. It is installed before the re-append it
-// serves, with no pass of the watched records running.
-//
-// decision: an exported setter with no production caller, because the rows
-// that order a re-append against a forget plant their records through the
-// journal package's own fixtures, which cannot reach this package's test
-// files. Overturned when those rows move into this package.
-func (c *Core) SetAfterReappend(f func(core.ShareTag, core.SegmentID)) {
-	c.dur.SetAfterReappend(f)
-}
-
-// SetBeforeReappendAppend installs f, run before a content re-append takes
-// the forget gate's read side, so a test can hold one there while a forget
-// takes its snapshot. It is a test seam, installed before the re-append it
-// serves.
-func (c *Core) SetBeforeReappendAppend(f func(core.ShareTag)) {
-	c.dur.SetBeforeReappendAppend(f)
-}
 
 func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// A caller's State can carry a rebuilt set; the set the core did not

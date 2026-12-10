@@ -213,7 +213,7 @@ func TestAWindowReappendRacingForgetsLivenessIsCovered(t *testing.T) {
 
 	park := make(chan struct{})
 	release := make(chan struct{})
-	j.core.SetBeforeReappendAppend(func(tag core.ShareTag) {
+	j.core.Durability().SetBeforeReappendAppend(func(tag core.ShareTag) {
 		if tag != tagT {
 			return
 		}
@@ -221,7 +221,7 @@ func TestAWindowReappendRacingForgetsLivenessIsCovered(t *testing.T) {
 		<-release
 	})
 	racedCh := make(chan core.SegmentID, 4)
-	j.core.SetAfterReappend(func(tag core.ShareTag, seg core.SegmentID) {
+	j.core.Durability().SetAfterReappend(func(tag core.ShareTag, seg core.SegmentID) {
 		if tag == tagT {
 			racedCh <- seg
 		}
