@@ -49,6 +49,11 @@ func (d *Durability) Enter(cause error) {
 			break
 		}
 	}
+	// Closed after the swap, so Admit already refuses by the time a waiter
+	// wakes; only the call that won the swap gets here, so once. It MUST stay
+	// after the swap: a caller reads Admit right after it wakes on this
+	// channel, and a nil there loses ErrJournalReadOnly.
+	close(d.readOnlyCh)
 	d.startProbe()
 	// Loaded after the swap, while Start stores the workers before it reads
 	// the state, so a worker started meanwhile is woken by one of the two.
@@ -58,6 +63,11 @@ func (d *Durability) Enter(cause error) {
 		}
 	}
 }
+
+// ReadOnlyCh returns a channel closed when the journal turns read-only, and
+// open until then. It stays closed, so a caller that looks after the switch
+// sees it as well as one already waiting.
+func (d *Durability) ReadOnlyCh() <-chan struct{} { return d.readOnlyCh }
 
 // raiseOnce raises the loss generation for the read-only entry, once however
 // many streams and passes fail records under it. A concurrent caller waits

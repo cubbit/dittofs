@@ -125,3 +125,37 @@ func TestAStreamStopReachesTheReadOnlyState(t *testing.T) {
 		t.Errorf("Admit = %v, want ErrJournalReadOnly wrapping the stop's cause", err)
 	}
 }
+
+// TestEnterClosesTheReadOnlyChannelOnce covers the channel a parked caller
+// waits on: open while the journal writes, closed by the entry, and left
+// alone by a later entry that would otherwise close it twice.
+func TestEnterClosesTheReadOnlyChannelOnce(t *testing.T) {
+	r := newRig(t, 1)
+
+	ch := r.d.ReadOnlyCh()
+	select {
+	case <-ch:
+		t.Fatalf("ReadOnlyCh is closed on a journal that has not turned read-only")
+	default:
+	}
+
+	r.d.Enter(errors.New("first"))
+
+	select {
+	case <-ch:
+	default:
+		t.Fatalf("ReadOnlyCh is still open after Enter")
+	}
+
+	if err := r.d.Admit(); err == nil {
+		t.Fatalf("Admit = nil after the channel closed, want the refusal a woken waiter returns")
+	}
+
+	r.d.Enter(errors.New("other"))
+
+	select {
+	case <-r.d.ReadOnlyCh():
+	default:
+		t.Fatalf("ReadOnlyCh is open again after a second Enter")
+	}
+}
