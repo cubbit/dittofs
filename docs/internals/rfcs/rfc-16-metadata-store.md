@@ -824,7 +824,7 @@ type ProvisionSource struct {
 // record, which outlives any declaration.
 type Retired struct {
 	Kind      ResourceKind
-	Name      []byte      // the declaring name: a user's, group's or share's name; a grant's or a quota's share name and its principal's name, empty for a share's own quota; a setting's scope tag, its scope's declaring name and its key; for a namespace or a remote store, which have no name of their own, the name the file gives it
+	Name      []byte      // the declaring name: a user's, group's or share's name; a grant's or a quota's share name and its principal's kind (user or group) and name, empty for a share's own quota; a setting's scope tag, its scope's declaring name and its key; for a namespace or a remote store, which have no name of their own, the name the file gives it
 	Source    string      // the source that managed the record
 	Operation OperationID // the operation that deleted it, which the apply's report names; zero when none
 }
