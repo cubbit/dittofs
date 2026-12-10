@@ -137,7 +137,7 @@ Every obligation RFC 13 §2.4, RFC 23 §3.6 and the sections they cite place on 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R7 | At start and on every reload, the node validates the whole file with the API's validator before writing anything | MUST | RFC 13 §2.4, §6 | T9.4b |
-| R40 | The apply resolves every name to its record inside its own transaction; a name that resolves to no record the store holds or the file declares refuses the file, a directory principal not yet resolved among them; a reference to a declared record that is retired is reported with it and the referring item not applied | MUST | RFC 13 §2.4 | T9.4b |
+| R40 | The apply resolves every name to its record inside its own transaction; a name that resolves to no record the store holds or the file declares refuses the file, a directory principal not yet resolved among them; a reference to a declared record that is retired is reported with it and the referring item not applied; a reference to a record the file does not declare that an API call has since deleted or renamed refuses the whole file, the start or reload naming the missing record | MUST | RFC 13 §2.4 | T9.4b |
 | R8 | Each declared record is written as the API would: created if absent, replaced if it differs (a record already in the store under the declaring name included, which the write then marks); records the file does not declare are left alone | MUST | RFC 13 §2.4 | T9.4b |
 | R9 | A file that fails validation, or whose change the API would refuse (a bound setting with content behind it, for one), is refused whole: at start the node refuses to start; on reload the running records stay as they were and the node reports a health condition naming the record and the reason. Nothing is half-applied | MUST | RFC 13 §2.4 | T9.4b, T9.6, T9.7 |
 | R10 | Three cases are reported and the rest applied: a refused prune, a declared record the control plane retired, and a create-only field whose value differs | MUST | RFC 13 §2.4 | T9.4b, T9.5 |
@@ -456,6 +456,9 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   - a grant naming a directory group not yet resolved is refused `unresolved`, nothing written;
   - with a user and a group both named `staff`, a grant to `group: staff` reaches the group;
   - a share naming a declared namespace that is retired is reported and not created;
+  - a grant naming a user the file does not declare, applied, then the user deleted through the
+    API: the unchanged file's reload is refused `unresolved`, naming the user, and a restart over
+    the same store refuses the start naming it;
   - a file applied twice writes nothing the second time and raises no generation;
   - a record already in the store under a declared name is replaced and marked;
   - the next revision of the same source replaces the records the last one wrote;
@@ -568,7 +571,8 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 - **Deliverables:** `internal/node/provision_test.go`: the five rows, each through the API against
   the node `node.New` builds, signed in as an admin, with E7's harness; the guide's section in
   `docs/guide/configuration.md`, with an example file declaring a remote store, a namespace, a
-  share, a grant and a setting, and how to reload it.
+  share, a grant and a setting, how to reload it, and that a file declares every record it refers
+  to (O10).
 - **Acceptance criteria:**
   - the five rows pass in `unit`, in their single-node parts (§1.2);
   - the guide's example file is decoded by a test, so the guide cannot drift from the shape.
@@ -641,12 +645,9 @@ PRs 1 and 2 can be open together. A suggestion only: one pull request per subtas
 - **O9. What a start cannot apply yet — decided.** RFC 23 §2.2 step 4 now says such an item refuses
   the whole file and the start stops naming the item and the component it waits for (R41, D7's
   `unavailable`).
-- **O10. A referent removed through the API — to answer.** A file may name a record it does not
-  declare, such as an API-created user a grant names. If the API then deletes or renames that
-  record, the unchanged file no longer resolves and, by RFC 13 §2.4, is refused, at every later
-  start too, until the operator edits the file. The proposal: keep the refusal (the file is wrong,
-  and the start's reason names the name), and say in the guide that a file should declare what it
-  refers to; the alternative is to report and skip such an item, as a retired record is. RFC 13
-  §2.4 would need the sentence either way.
+- **O10. A referent removed through the API — decided (the user, 2026-12-10).** A reference to a
+  record the file does not declare that no longer resolves, deleted or renamed through the API,
+  refuses the whole file, and the start or reload names the missing record; RFC 13 §2.4 says so and
+  that an operator declares what the file refers to (R40). The guide in T9.8 says it too.
 - **The figure least certain** is T9.4a's, since how much of each kind's handler splits cleanly
   from its `request` is not known until it is tried.
