@@ -372,11 +372,17 @@ func TestWriteAt_LaterPieceFails(t *testing.T) {
 			if !ok {
 				panic("the stream has no open segment after an append")
 			}
-			// Only the segment the next piece lands in: a roll the journal
-			// makes for itself behind the write (the seal behind the roll,
-			// the ended segment's roll) must not consume the fault.
-			rules := []kit.Rule{kit.Failing(kit.OpWrite, format.SegmentName(seg+1), 0, boom)}
-			if err := seam.Schedule(rules...); err != nil {
+			// Only the segment the next piece lands in, and only the writes
+			// this WriteAt makes itself: a roll the journal makes for itself
+			// behind the write (the seal behind the roll, the ended segment's
+			// roll) must not consume the fault. The seal behind the roll
+			// writes the successor's header off the writer, and it can reach
+			// the segment before the next piece is reserved there; a fault it
+			// took would end the empty successor, the piece would roll past it
+			// into a later segment, and the write would succeed.
+			fail := kit.Failing(kit.OpWrite, format.SegmentName(seg+1), 0, boom)
+			fail.Caller = "*datapath.(*Core).WriteAt*"
+			if err := seam.Schedule(fail); err != nil {
 				panic(err)
 			}
 		}
