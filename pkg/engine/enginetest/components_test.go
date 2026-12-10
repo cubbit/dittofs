@@ -2,38 +2,66 @@ package enginetest
 
 import "testing"
 
-// TestMissingIsInOrder checks missing names the first component asked and not
-// built in the order carver, chain, syncer, Refs, whatever order the options
-// asked in, since every row's message names only that first one.
+// TestMissingIsInOrder checks, over every subset asked and every subset built,
+// that New's refusal names the first component asked and not built in the
+// order carver, chain, syncer, Refs, whatever order the options asked in,
+// with D1's exact text: every row's known failure matches on that text.
 func TestMissingIsInOrder(t *testing.T) {
-	all := []component{carver, chain, syncer, refs}
-	cases := []struct {
-		name   string
-		asked  []component
-		built  []component
-		want   component
-		wantOK bool
-	}{
-		{name: "nothing asked", asked: nil, built: nil},
-		{name: "nothing asked, all built", asked: nil, built: all},
-		{name: "all asked, all built", asked: all, built: all},
-		{name: "all asked, none built", asked: all, want: carver, wantOK: true},
-		{name: "all asked in reverse", asked: []component{refs, syncer, chain, carver}, want: carver, wantOK: true},
-		{name: "carver built", asked: all, built: []component{carver}, want: chain, wantOK: true},
-		{name: "carver and chain built", asked: all, built: []component{carver, chain}, want: syncer, wantOK: true},
-		{name: "all but Refs built", asked: all, built: []component{carver, chain, syncer}, want: refs, wantOK: true},
-		{name: "Refs and syncer asked", asked: []component{refs, syncer}, want: syncer, wantOK: true},
-		{name: "Refs and chain asked", asked: []component{refs, chain}, want: chain, wantOK: true},
-		{name: "chain asked, chain built", asked: []component{chain}, built: []component{chain}},
-		{name: "syncer asked, others built", asked: []component{syncer}, built: []component{carver, chain, refs}, want: syncer, wantOK: true},
-		{name: "Refs asked twice", asked: []component{refs, refs}, want: refs, wantOK: true},
+	order := []component{carver, chain, syncer, refs}
+	wantMsg := map[component]string{
+		carver: "fixture: the carver is not composed",
+		chain:  "fixture: the chain is not composed",
+		syncer: "fixture: the syncer is not composed",
+		refs:   "fixture: the Refs is not composed",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, ok := missing(tc.asked, tc.built)
-			if ok != tc.wantOK || (ok && got != tc.want) {
-				t.Errorf("missing(%v, %v) = %v, %v; want %v, %v", tc.asked, tc.built, got, ok, tc.want, tc.wantOK)
+	if len(order) != int(nComponents) {
+		t.Fatalf("the test's order holds %d components, want %d", len(order), nComponents)
+	}
+
+	// subset is the components whose bits mask sets, listed last first, so
+	// the order asked never matches the order checked.
+	subset := func(mask int) []component {
+		var out []component
+		for i := len(order) - 1; i >= 0; i-- {
+			if mask&(1<<i) != 0 {
+				out = append(out, order[i])
 			}
-		})
+		}
+		return out
+	}
+
+	for a := range 1 << len(order) {
+		for b := range 1 << len(order) {
+			asked, built := subset(a), subset(b)
+			// The first component in order asked and not built, by its bit.
+			want, wantOK := component(0), false
+			for i, c := range order {
+				if a&(1<<i) != 0 && b&(1<<i) == 0 {
+					want, wantOK = c, true
+					break
+				}
+			}
+
+			got, ok := missing(asked, built)
+			if ok != wantOK || (ok && got != want) {
+				t.Errorf("missing(%v, %v) = %v, %v; want %v, %v", asked, built, got, ok, want, wantOK)
+			}
+			wantText := ""
+			if wantOK {
+				wantText = wantMsg[want]
+			}
+			msg, ok := refusal(asked, built)
+			if ok != wantOK || msg != wantText {
+				t.Errorf("refusal(%v, %v) = %q, %v; want %q, %v", asked, built, msg, ok, wantText, wantOK)
+			}
+		}
+	}
+}
+
+// TestRefuseControlText checks a control's refusal carries D1's exact text.
+func TestRefuseControlText(t *testing.T) {
+	const want = "fixture: the gates' switch is not built"
+	if got := refuseControl("the gates' switch"); got != want {
+		t.Errorf("refuseControl(%q) = %q, want %q", "the gates' switch", got, want)
 	}
 }

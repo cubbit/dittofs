@@ -934,6 +934,7 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	for _, o := range opts {
 		o(f)
 	}
+	// Before journal.Init, so a refused fixture opens no journal and no store.
 	f.refuseMissing()
 
 	if f.Journal, err = journal.Init(t.Context(), dir, fixtureInstall, f.journalOptions()...); err != nil {
