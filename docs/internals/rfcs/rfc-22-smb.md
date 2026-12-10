@@ -651,6 +651,28 @@ one gateway node's memory; a client that loses the node signs in again.
   `LOGOFF`, `CLOSE`, an unlocking `LOCK` and an oplock or lease break
   acknowledgement is refused `STATUS_NETWORK_SESSION_EXPIRED`, so a client can
   release what it holds while it renews its ticket.
+- **A request names a session it holds.** Every request but `NEGOTIATE`,
+  `ECHO` and `SESSION_SETUP` names a session this connection set up
+  (MS-SMB2 3.3.5.2.9): `SessionId` 0, or any other the connection does not
+  hold, is `STATUS_USER_SESSION_DELETED`, so no command reaches a share before
+  a sign-in.
+- **A session in setup is bounded.** A new session whose `SESSION_SETUP` was
+  answered `STATUS_MORE_PROCESSING_REQUIRED` keeps its sign-in's state, an NTLM
+  challenge or a Kerberos exchange, on the connection that set it up and
+  nowhere else. A connection holds at most **64** sessions in setup: a first
+  `SESSION_SETUP` that would start one more is answered
+  `STATUS_INSUFFICIENT_RESOURCES`. A session in setup whose next leg does not
+  arrive within **60 s** of the last is removed, and so is every one on a
+  connection that closes; a later leg naming it is
+  `STATUS_USER_SESSION_DELETED`.
+
+> decision: sessions in setup are capped per connection and timed out, since
+> each holds sign-in state that a client can start and never finish. 64,
+> because one connection carries the sessions of every user of a multi-user
+> host (§2), whose sign-ins arrive together when its users log on; 60 s,
+> because a leg waits on at most one round trip to the directory
+> ([RFC 18 §3](rfc-18-identity.md#3.%20Authentication)). Raise the cap if a
+> host is shown to sign in more users at once on one connection.
 - **The NTLM MIC is identity's to check**
   ([RFC 18 §3.5](rfc-18-identity.md#3.5%20NTLMv2)), so the adapter keeps the
   `NEGOTIATE`, `CHALLENGE` and `AUTHENTICATE` bytes exactly as they crossed
@@ -2980,6 +3002,8 @@ service, before any wire suite runs:
 | §16.5 a failure an `IOCTL` shares | Mark a file sparse (`FSCTL_SET_SPARSE`) and write two data ranges with a hole between of at least 64 KiB, aligned to 64 KiB, as a Windows reference needs to report a hole. Send `CREATE`, then a related `IOCTL` `FSCTL_QUERY_ALLOCATED_RANGES` over the file with a 16-byte output buffer, then a related `CLOSE`: the `CLOSE` answers the `IOCTL`'s status with no call, and the open stays (a `READ` on its `FileId` succeeds). The file is marked sparse so the row holds against a server that reports a file not marked so as one range, which would fit. | a `NotFailure` row keyed by a sentinel other FSCTLs share, which runs the related members after a failure |
 | §16.5 a copychunk failure in a chain | Open a file and take its resume key (`FSCTL_SRV_REQUEST_RESUME_KEY`). Send `FSCTL_SRV_COPYCHUNK` on that open with a `MaxOutputResponse` of 8 bytes, below the 12-byte `SRV_COPYCHUNK_RESPONSE`, then a related `CLOSE`: the `IOCTL` is a plain `STATUS_INVALID_PARAMETER` failure (MS-SMB2 3.3.5.15.6), the status of copychunk's `NotFailure` pair, and the `CLOSE` answers it with no call, and the open stays. | a `NotFailure` row for copychunk keyed on its status or a shared error rather than its own value, which would run the related members after a plain failure |
 | §16.5 a session in setup | Send a `SESSION_SETUP` for a new session that the server answers `STATUS_MORE_PROCESSING_REQUIRED`, then a related `TREE_CONNECT`: it is refused at `Unwrap` with `STATUS_USER_SESSION_DELETED`, in a record of its own, its response's `SessionId` the new session's, and no tree is connected; a related `CLOSE` in its place is refused, and no open is closed. Then re-authenticate a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `TREE_CONNECT`: it runs as the identity the session already holds. Repeat on an expired session: the `TREE_CONNECT` is refused `STATUS_NETWORK_SESSION_EXPIRED`, §4.1's rule. Bind a second connection to a valid session with a leg answered `STATUS_MORE_PROCESSING_REQUIRED`, followed by a related `LOGOFF`: it is refused with `STATUS_USER_SESSION_DELETED`, and the session still serves its first connection. | a related member run on a new session that has not finished its setup, or on a connection not yet bound to its session, or one refused on a valid session mid re-authentication |
+| §4.1 a request with no session | On a connection that has negotiated and set up no session, send a `TREE_CONNECT` to a share with `SessionId` 0, then one with a `SessionId` the server never issued: both are `STATUS_USER_SESSION_DELETED`, and no tree is connected. | a command that reaches a share without a sign-in |
+| §4.1 sessions in setup | On one connection, send 65 first `SESSION_SETUP`s, each an NTLM `NEGOTIATE` leg, and no `AUTHENTICATE`: the first 64 answer `STATUS_MORE_PROCESSING_REQUIRED` and the 65th `STATUS_INSUFFICIENT_RESOURCES`. Past 60 s on the injected clock, the `AUTHENTICATE` for the first is `STATUS_USER_SESSION_DELETED` and a new first leg is answered `STATUS_MORE_PROCESSING_REQUIRED`. After the connection closes, the adapter holds no session in setup. | sign-in state that piles up when clients never finish |
 | §16.4 end to end | smbtorture, the Windows Protocol Test Suites, the platform clients and fsfuzz run through `dt` ([RFC 29](rfc-29-test-harness.md)) as the end-to-end layer above the vectors and fuzz targets, green at §18's release goal. | a translation correct in vectors but wrong against a real client |
 
 ### 16.7 Monitoring
