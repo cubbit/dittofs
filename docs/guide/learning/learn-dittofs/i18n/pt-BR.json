@@ -38,10 +38,11 @@
     },
     "adapters": {
       "name": "Os adapters",
-      "blurb": "Como NFS e SMB conversam com o sistema de arquivos: um só caminho para cada requisição e as mesmas regras para todo protocolo — depois o que é próprio do SMB, e o que um cliente Windows vê quando um nó some.",
+      "blurb": "Como o NFS e o SMB conversam com o sistema de arquivos, com um só caminho para cada requisição e as mesmas regras para todo protocolo. Depois vem o que é próprio do SMB e do NFS, e o que um cliente vê quando um nó some.",
       "parts": [
         "O modelo",
-        "SMB"
+        "SMB",
+        "NFS"
       ]
     },
     "open-state": {

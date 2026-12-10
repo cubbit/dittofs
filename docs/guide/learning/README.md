@@ -11,11 +11,11 @@ that generates decks will be distilled from it once the first deck exists.
 
 > Status: the shared runtime, a home page, an introduction and eleven sections,
 > ordered from the client down to the disk: the filesystem service (RFC 17),
-> adapters (RFC 20, then RFC 22 for SMB), open state and locks (RFC 14), the
-> metadata store (RFC 16), the engine (RFC 8), the journal (RFC 1), the carver
-> (RFC 2), the syncer (RFC 3), the remote block store (RFC 4), transforms
-> (RFC 5) and the test harness (RFC 29), in English, Italian and Brazilian
-> Portuguese.
+> adapters (RFC 20, then RFC 22 for SMB and RFC 21 for NFS), open state and
+> locks (RFC 14), the metadata store (RFC 16), the engine (RFC 8), the journal
+> (RFC 1), the carver (RFC 2), the syncer (RFC 3), the remote block store
+> (RFC 4), transforms (RFC 5) and the test harness (RFC 29), in English,
+> Italian and Brazilian Portuguese.
 
 ## Publishing
 
@@ -493,7 +493,7 @@ stand between the two.
    new section a `name` and a one-sentence `blurb` under `sections.<id>` in
    `learn-dittofs/i18n/<lang>.json`. A section may hold several decks, shown
    as numbered parts; `sections.<id>.parts` names them (adapters: the model,
-   then SMB). A later part links the earlier one's terms instead of
+   then SMB, then NFS). A later part links the earlier one's terms instead of
    re-explaining them. A section is named for what it explains
    ("The journal"), not for its RFC; the RFC number is only the card's
    footnote.
