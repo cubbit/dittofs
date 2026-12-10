@@ -121,7 +121,7 @@ func uncovered(r kv.Reader, share entity.ShareID, file entity.FileID, f entity.F
 		return nil, err
 	}
 	var cut []entity.Extent
-	for _, h := range hs {
+	for _, h := range dataHoles(hs) {
 		cut = append(cut, ms.visible(h.Version, h.Extent)...)
 	}
 	for _, c := range refs {
