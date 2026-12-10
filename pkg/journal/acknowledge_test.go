@@ -326,6 +326,37 @@ func (p *ackPlant) open(t *testing.T) (*Journal, *Handle) {
 	return j, shareOf(t, j, 1)
 }
 
+// openSettled opens the planted journal as open does, once the pool has made
+// every spare, and returns settle: it waits for the pool to write nothing,
+// so a fault set after it meets only the retirement's own sync. Call it again
+// once an Acknowledge is parked, so a make that Acknowledge kicked, rolling a
+// record onto a spare, lands before the fault.
+func (p *ackPlant) openSettled(t *testing.T) (*Journal, func()) {
+	t.Helper()
+	var spares core.SparesWait
+	opts := append(p.opts(nil), WithSparesReady(func(w core.SparesWait) { spares = w }))
+	j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
+	if err != nil {
+		t.Fatalf("open the planted journal: %v", err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	if spares == nil {
+		t.Fatal("Open handed no spare-pool wait")
+	}
+	withLimit(t, j)
+	shareOf(t, j, 1)
+	wait := func(what string, f func(context.Context) error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute) // a backstop bound
+		defer cancel()
+		if err := f(ctx); err != nil {
+			t.Fatalf("wait for the pool's %s: %v", what, err)
+		}
+	}
+	wait("spares", spares.WaitSpares)
+	return j, func() { wait("idle", spares.WaitIdle) }
+}
+
 // segmentTwoGone fails unless segment 2 has been retired.
 func (p *ackPlant) segmentTwoGone(t *testing.T) {
 	t.Helper()
@@ -611,26 +642,16 @@ func TestAcknowledgeWaitingOnAClaimIsWokenByClose(t *testing.T) {
 // An acknowledgement whose retirement's directory sync fails answers the
 // failure, never success: the unlink is not durable, and a crash could bring
 // the unread record's segment back. Both retirements the call can meet are
-// held to it: its own, run once the pool has made every spare so the fault
-// meets the retirement's sync alone, and another path's it waited on.
+// held to it, each run once the pool has made every spare so the fault meets
+// the retirement's sync alone: its own, and another path's it waited on.
 func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 	const want = "directory sync failed"
 	t.Run("its own retirement", func(t *testing.T) {
 		p := truncatePlant(t)
-		var spares core.SparesWait
-		opts := append(p.opts(nil), WithSparesReady(func(w core.SparesWait) { spares = w }))
-		j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-		t.Cleanup(func() { _ = j.Close() })
-		withLimit(t, j)
-		shareOf(t, j, 1)
-		if err := spares.WaitSpares(t.Context()); err != nil {
-			t.Fatalf("wait for the pool's spares: %v", err)
-		}
+		j, settle := p.openSettled(t)
+		settle()
 		p.syncDir.Store(true)
-		_, err = j.Acknowledge(t.Context(), segmentTwo)
+		_, err := j.Acknowledge(t.Context(), segmentTwo)
 		p.syncDir.Store(false)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Acknowledge over its own retirement whose directory sync failed answered %v, want %q", err, want)
@@ -638,23 +659,7 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 	})
 	t.Run("another path's retirement it waited on", func(t *testing.T) {
 		p := truncatePlant(t)
-
-		var spares core.SparesWait
-
-		opts := append(p.opts(nil), WithSparesReady(func(w core.SparesWait) { spares = w }))
-
-		j, err := Open(context.Background(), p.fixture.dir, Version{}, p.fixture.id, nil, opts...)
-		if err != nil {
-			t.Fatalf("open: %v", err)
-		}
-
-		t.Cleanup(func() { _ = j.Close() })
-		withLimit(t, j)
-		shareOf(t, j, 1)
-
-		if err := spares.WaitSpares(t.Context()); err != nil {
-			t.Fatalf("wait for the pool's spares: %v", err)
-		}
+		j, settle := p.openSettled(t)
 		complete := claimRetirement(t, j)
 		parked := make(chan struct{})
 		var once sync.Once
@@ -671,6 +676,9 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 		case <-time.After(time.Minute):
 			t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
 		}
+		// The ack's own appends may have kicked a make: let it land first,
+		// so the fault meets the retirement's sync alone.
+		settle()
 		// The fault stands until the call answers: whichever path's
 		// retirement takes the released claim — this one's, or the worker's
 		// — must meet it.
