@@ -474,7 +474,8 @@ test/harness/bin/dt known grade SUITE TEST MESSAGE    # one failure's grade, as 
    passes by chance, mark the entry `intermittent: true` and say how often it passes.
 6. **"Unexpected skip" (exit 2):** a test skipped that the known file doesn't expect. Either
    something in the environment is missing, or the skip is real and needs an entry with its reason.
-7. **A flaky test:** fix it. Don't add a retry, a sleep or a longer timeout. If the fix has to
+7. **A flaky test:** fix it (the shapes flakes take here and their fixes are in
+   [testing-flaky.md](testing-flaky.md)). Don't add a retry, a sleep or a longer timeout. If the fix has to
    wait, quarantine it with an issue.
 
 To run what CI ran, download the cell's artifact (`dt-run-<cell>-<attempt>`) and run
@@ -643,7 +644,8 @@ injected clock, not slept.
 up with `t.Cleanup`.
 
 **Fix a flake, never retry it.** A flaky test is a race in the code or in the test. Quarantine
-one you can't fix yet, with an issue.
+one you can't fix yet, with an issue. [`testing-flaky.md`](testing-flaky.md) lists the shapes
+flakes take here, how to find each one and the fix the repo accepts.
 
 **Assertions name what they check:** `got %v, want %v`, naming the field or operation.
 Table-driven cases suit several inputs to one rule.
@@ -1242,6 +1244,28 @@ dt run e2e
 dt e2e [ARGS...]
 ```
 
+### `dt flaky`
+
+Find the shapes that make a test flaky
+
+```text
+dt flaky
+```
+
+### `dt flaky scan`
+
+List the lines of Go tests that look like a flaky shape, as FILE:LINE: SCENARIO: why, the scenarios of docs/internals/testing-flaky.md; with no PATH, the test files the branch adds or changes since --base. Suspects to read, not verdicts: exit 0 when every file was scanned, whether or not there are hits
+
+```text
+dt flaky scan [PATH...] [--base REF] [flags]
+```
+
+Flags:
+
+```text
+      --base string   with no PATH, scan the test files changed since the merge base with REF (default "origin/develop")
+```
+
 ### `dt history`
 
 Pass, fail, skip and flaky counts over past runs, with p50 and p90 durations: per suite, per test of SUITE, and each result of TEST
@@ -1524,6 +1548,7 @@ dt unit [ARGS...]
 - [RFC 29: the test harness](rfcs/rfc-29-test-harness.md), the design and its reasons.
 - [`testing-windows.md`](testing-windows.md): the manual checklists for real Windows applications, over SMB and NFS.
 - [`testing-parallel.md`](testing-parallel.md): when a suite may run beside others.
+- [`testing-flaky.md`](testing-flaky.md): the flaky test catalogue, from the repo's closed flaky issues.
 - [`test/suites.yaml`](../../test/suites.yaml): the registry itself.
 - [`test/harness/demo/`](../../test/harness/demo/README.md): a ten-step terminal demo of `dt`,
   and the player it runs on.
