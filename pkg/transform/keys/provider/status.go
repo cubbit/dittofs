@@ -20,18 +20,22 @@ import (
 // namespace whose records Open or Current could not load is in Unavailable
 // by its namespace alone, with no kind or ID.
 type Status struct {
-	Unavailable  []keys.MaterialID                // material_unavailable; encryption_keys_unavailable is its length
+	Unavailable  []keys.MaterialID                // material_unavailable; encryption_keys_unavailable counts its keys
 	Unknown      []keys.MaterialID                // material_unknown
 	CurrentSince map[entity.NamespaceID]time.Time // encryption_current_key_age_seconds
 	// MasterKeysUnavailable are the master keys, by their IDs as the
 	// custody reports them, that the provider cannot use now: last read in a
-	// state but active or destroyed, named by a live record with no state
-	// read yet, read destroyed with their records' marking under way, or, after a failed primary-version read, the primary
-	// last read. material_unavailable.
+	// state but active or destroyed while a live record names them or they
+	// are the primary, named by a live record with no state read yet, read
+	// destroyed with their records' marking under way, or, after a failed
+	// primary-version read, the primary last read. material_unavailable, and
+	// counted in encryption_keys_unavailable.
 	MasterKeysUnavailable [][]byte
 	// MasterKeyNamespaces maps each of MasterKeysUnavailable, by its ID as a
-	// string, to the loaded namespaces a live record of which it wraps, in
-	// order; a key no loaded record names maps to none.
+	// string, to the namespaces a live record of which it wraps, in order,
+	// among those whose records the provider has read: every namespace of
+	// the configuration at open, and each one loaded since. A key no such
+	// record names maps to none.
 	MasterKeyNamespaces map[string][]entity.NamespaceID
 	// MasterKeysDestroyed are the master keys read destroyed whose records
 	// are all marked destroyed. material_destroyed.
@@ -103,8 +107,10 @@ func (p *Provider) Calls() uint64 { return p.calls.Load() }
 //
 // ponytail: walks every cached record of every namespace under the cache's
 // read lock, decoding each current data key's record, so a load or a first
-// serve waits for the walk. Keep each namespace's current data-key time
-// beside its set when one node serves about 10⁶ namespaces.
+// serve waits for the walk, and a health source reading Status for its
+// conditions pays it at every evaluation, once a second. Keep each
+// namespace's current data-key time beside its set when one node serves
+// about 10⁶ namespaces.
 func (p *Provider) Status() Status {
 	st := Status{CurrentSince: make(map[entity.NamespaceID]time.Time)}
 	st.MasterKeysUnavailable, st.MasterKeyNamespaces, st.MasterKeysDestroyed = p.masterKeysStatus()

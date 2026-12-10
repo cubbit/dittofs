@@ -515,7 +515,10 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 // a live record names that the custody does not own, which is never read,
 // an owned one a live record names whose state read got no answer yet, which
 // Pin refuses, and, after a failed primary-version read, the last primary read or, before
-// any answered, every owned master key a live record names. named maps each key it cannot use to the namespaces whose live records name it.
+// any answered, every owned master key a live record names. A key read
+// unavailable is listed only while a live record names it or it is the
+// primary. named maps each key it cannot use to the namespaces whose live
+// records name it, and is nil when there is none.
 func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]entity.NamespaceID, destroyed [][]byte) {
 	c := &p.check
 	c.mu.Lock()
@@ -541,8 +544,19 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 			}
 		}
 	}
+	// A key read unavailable counts only while a live record names it or it
+	// is the primary: a period re-reads no other, so its last state would
+	// otherwise stay listed after a rotation away from it.
+	live := make(map[string]bool)
+	for _, refs := range c.refs {
+		for _, r := range refs {
+			if r.state != stateDestroyed {
+				live[r.id] = true
+			}
+		}
+	}
 	for id, st := range c.states {
-		if st == masterUnavailable {
+		if st == masterUnavailable && (live[id] || id == string(c.primary)) {
 			un[id] = struct{}{}
 		}
 	}
@@ -555,14 +569,16 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	for _, id := range slices.Sorted(maps.Keys(un)) {
 		unavailable = append(unavailable, []byte(id))
 	}
-	named = make(map[string][]entity.NamespaceID)
-	for ns, refs := range c.refs {
-		for _, id := range namedLive(refs, un) {
-			named[id] = append(named[id], ns)
+	if len(un) > 0 {
+		named = make(map[string][]entity.NamespaceID)
+		for ns, refs := range c.refs {
+			for _, id := range namedLive(refs, un) {
+				named[id] = append(named[id], ns)
+			}
 		}
-	}
-	for _, nss := range named {
-		slices.SortFunc(nss, func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
+		for _, nss := range named {
+			slices.SortFunc(nss, func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(c.destroyed)) {
 		destroyed = append(destroyed, []byte(id))

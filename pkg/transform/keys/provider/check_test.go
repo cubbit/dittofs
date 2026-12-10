@@ -545,6 +545,57 @@ func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
 	}
 }
 
+// The primary A read unavailable before any record names it is listed; A,
+// wrapping a namespace and read unavailable at a period, then rotated away
+// from and answered
+// active again: after three periods Status no longer lists A, since no live
+// record names it and it is not the primary, and a period re-reads only the
+// primary and a current data key's master key. A key's last unavailable
+// state kept after nothing depends on it latches the store's
+// material_unavailable and fails here.
+func TestAStaleUnavailableMasterKeyLeavesStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	r := newCheckRig(t, keystest.NewRecords())
+	a, b := newMasterKey(t), newMasterKey(t)
+	p, oc := r.open(t, configOf(a, nil, a.pass), nil)
+	g := r.run(t, p)
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	if st := r.leaks.status(p); !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Errorf("Status().MasterKeysUnavailable with the primary A read unavailable and no record = %x, want A %x: the primary is listed though nothing names it", st.MasterKeysUnavailable, a.id)
+	}
+	oc.answer(a.id, nil)
+	g.period()
+	r.create(t, p, entity.NewNamespaceID(), true)
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	if st := r.leaks.status(p); !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Fatalf("control: Status().MasterKeysUnavailable with A read unavailable = %x, want A %x", st.MasterKeysUnavailable, a.id)
+	}
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure with B retired: %v", err)
+	}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure to B: %v", err)
+	}
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
+		t.Fatalf("RotateMasterKey to B: %v", err)
+	}
+	oc.answer(a.id, nil)
+	for range 3 {
+		g.period()
+	}
+	if st := r.leaks.status(p); len(st.MasterKeysUnavailable) != 0 || len(st.MasterKeyNamespaces) != 0 {
+		t.Errorf("Status() after rotating away from A = unavailable %x on %d keys, want none: A wraps nothing and is not the primary", st.MasterKeysUnavailable, len(st.MasterKeyNamespaces))
+	}
+}
+
 // The primary-version read failing, then failing as ambiguous, two periods
 // each: nothing is reported, a Pin still pins, and
 // Status.MasterKeysUnavailable names the primary last read each period. A
