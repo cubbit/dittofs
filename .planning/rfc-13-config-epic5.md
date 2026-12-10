@@ -689,7 +689,7 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
 - **Acceptance criteria:**
   - The benchmark fails itself when the pass reports a refused section or a position below the
     commit's, so its run in the `pr` tier can fail on code.
-  - Every RFC 13 §8 series but `config_provisioning_applied` and
+  - Every RFC 13 §8 series but `config_provisioning_applied_timestamp_seconds` and
     `config_provisioning_refused_total` is registered, and none has a label outside its closed
     set.
   - A refused write through the settings route raises `config_refused_total` on the node's

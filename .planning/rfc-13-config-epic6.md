@@ -63,7 +63,8 @@ images and the packages.
 - "§5.1 bound"'s "no content, accepted" half at a namespace and a share scope (R17), and "§5.5 dead
   node"'s single-node sentence as written, an older binary starting on the store (D6): two rows of
   RFC 13's plan's §6.1 ledger, added in this document's pull request.
-- Every row RFC 13's plan names as out: the provisioning file's and the backup location's rows,
+- Every row RFC 13's plan names as out: the provisioning file's rows (RFC 23's plan's epic 9), the
+  backup location's rows,
   the cluster rows, "§2.2 scratch paths", "§5.2 same content", "§5 adapter port", "§7 rotation"
   (E5 runs its credential half), and the namespace key rows.
 - Each component's own settings and validator rows: "§5.3 recorded" and "§6 block target range" are

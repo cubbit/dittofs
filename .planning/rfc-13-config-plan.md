@@ -27,8 +27,8 @@ RFC 23's and RFC 18's plans consume it. Related RFCs, with how far each is in sc
     follows;
   - [RFC 25](../docs/internals/rfcs/rfc-25-observability.md): RFC 13 §8's series.
 - **Out:**
-  - the provisioning file (RFC 13 §2.4) and the backup location's record (RFC 13 §2.5, with
-    RFC 26);
+  - the provisioning file (RFC 13 §2.4), which RFC 23's plan builds as its epic 9, and the
+    backup location's record (RFC 13 §2.5, with RFC 26);
   - the scratch paths of RFC 13 §2.2, whose readers are not built yet;
   - the namespace key table (RFC 13 §7's material bullets, RFC 5's);
   - a change of a store's endpoint or credential, refused until it can be proven (D9);
@@ -158,7 +158,7 @@ There is no test-foundations epic (see the header).
 
 **The catalogue.** RFC 13 §9's rows, each landing in the epic named under its **Done when:** line.
 Out of scope, each named in O1:
-- the provisioning file's and the backup location's rows;
+- the provisioning file's rows, which RFC 23's plan's epic 9 runs, and the backup location's rows;
 - the cluster rows;
 - "§2.2 scratch paths";
 - "§5.2 same content" and "§5.2 backup location credential";
@@ -247,7 +247,7 @@ Out of scope, each named in O1:
      which versions this node holds;
    - versions: `format_active_version`, `format_supported_min`, `format_supported_max`.
 
-   The provisioning series are out with the file. No label carries a record or a secret (RFC 13
+   The provisioning series are RFC 23's plan's epic 9's, with the file. No label carries a record or a secret (RFC 13
    §8). No exception applies.
 4. **Profiling.** Every test runs under the leak check, and fails on a goroutine, descriptor or heap
    growth left behind. RFC 13 names no allocation budget, so there is no allocations-per-operation
@@ -1500,7 +1500,8 @@ and its §6.1 row naming this epic). No `dt` suite builds the image, so it is ch
 ## 6. Risks and open points
 
 - **O1. Deferred scope.**
-  - The provisioning file (RFC 13 §2.4) waits for its plan; RFC 23's plan defers it too.
+  - The provisioning file (RFC 13 §2.4) is RFC 23's plan's epic 9, which adds its bootstrap key
+    to `pkg/bootstrap` too.
   - The backup location's record (RFC 13 §2.5) and "§5.2 backup location credential" wait for
     RFC 26.
   - The scratch paths of RFC 13 §2.2 and "§2.2 scratch paths" wait for their first reader: RFC 26's
@@ -1560,7 +1561,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
-| The provisioning file (RFC 13 §2.4) and its series (header, O1, §1.4) | no plan takes it; RFC 23's plan defers it too | unowned | a plan takes RFC 13 §2.4 |
 | The backup location's record (RFC 13 §2.5); "§5.2 backup location credential" (header, O1, §1.4) | it needs backups | RFC 26 | RFC 26's plan |
 | The scratch paths of RFC 13 §2.2; "§2.2 scratch paths" (header, O1, §1.4) | their readers are not built yet | RFC 26, RFC 1 and RFC 25 plans | the first reader: backups' spill, salvage export or the event spool |
 | A remote store's endpoint, bucket, prefix or credential change, refused, the bucket and prefix even with no content, past RFC 13 §5.1's "no content, accepted"; "§5.2 same content" (D9, O1, §1.4) | needs the capability check (RFC 4 §4.11) and the claim (RFC 27 §2.1) | RFC 4 and RFC 27; RFC 23 plan (#4050) for its credential rotation and proven endpoint | both pieces built |
@@ -1601,7 +1601,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 13 §2.1 | E3 |
 | RFC 13 §2.2 | E1 (surface), E2; wrapping keys E4; initialise-if-empty E6; scratch paths O1 |
 | RFC 13 §2.3 | E3 |
-| RFC 13 §2.4 | out, O1 |
+| RFC 13 §2.4 | RFC 23's plan, epic 9 (O1) |
 | RFC 13 §2.5 | out, O1 |
 | RFC 13 §3 | E3; D3 (E5) |
 | RFC 13 §4, §4.1 | — (a rule for components, no code) |
@@ -1614,7 +1614,7 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | RFC 13 §5.5 | E2 (single node); the raise call and cluster O1 |
 | RFC 13 §6 | E3; E5 (the port rule, at write); E6 (rows); the port rule at start O1; cross-component rule §4.3 above |
 | RFC 13 §7 | E4; E5 (the credential rotation, the reconcile's prune and revocation report); material bullets RFC 5's, O1; reseal and wrapping-key rotation §4.3 above, O1 |
-| RFC 13 §8 | E2, E3 (series); E5 (as a whole, `config_secrets_behind` among them); provisioning series O1 |
+| RFC 13 §8 | E2, E3 (series); E5 (as a whole, `config_secrets_behind` among them); provisioning series RFC 23's plan's epic 9 (O1) |
 | RFC 13 §9 | E2, E3, E4, E5, E6 (rows); out rows §1.4, O1 |
 | RFC 13 §10 | — (edits already applied) |
 | RFC 13 §11 | — (open in their own RFCs) |

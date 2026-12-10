@@ -325,7 +325,28 @@ kept under version control. Its path is a bootstrap fact, which joins
 [Appendix C](#Appendix%20C%3A%20the%20bootstrap%20file) with this file's first reader. The file declares
 records by their API names — settings at any scope, remote stores, namespaces,
 shares, users, groups, grants, quotas, snapshot policies — in the same shape
-the management API accepts.
+the management API accepts. Each record kind is a map keyed by the record's
+**declaring name**: a user's, group's or share's own name, and for a record the
+API addresses only by an ID it mints, such as a namespace or a remote store, a
+name the file gives it. A record with no name of its own is keyed by the names
+it joins, as [RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)'s
+`Retired` spells them: a grant or a quota by its share's name and its
+principal's kind and name, and a setting by its key, nested under the item of the scope it
+sits at. An item refers to another by that name — a share to its namespace, a
+namespace to its remote store, a grant or a quota to its principal — never by
+an ID, which a file cannot know before the record exists. A principal is named
+with its kind, a user or a group, since a user and a group may share a name.
+The apply resolves every name to its record inside its own transaction, so a
+name and the record it names are read together. A name that resolves to no
+record the store holds or the file declares refuses the file, a directory
+principal not yet resolved ([RFC 23 §3.5](rfc-23-control-plane.md#3.5%20Users%2C%20groups%2C%20grants%20and%20netgroups))
+among them, since its resolution is an operation that cannot run inside the
+apply. A name the file declares whose record is retired (below) resolves to
+nothing: the item that refers to it is reported with the retired record and
+not applied. A reference to a record the file does not declare, which an API
+call has since deleted or renamed, no longer resolves and refuses the whole
+file, the refused start or reload naming the missing record; so an operator
+declares in the file every record it refers to.
 
 **Applying is a merge through the API.** At start, and on every reload, the node
 validates the whole file with the API's validator ([§6](#6.%20Validation)) and then writes
@@ -344,7 +365,8 @@ the whole file over it would stop a start or a reload that has nothing wrong.
 
 **A declared record has one source, the file.** A file declares a **source
 name**, stable across edits, and a **revision**, a number its author raises with
-every edit. Each record the file writes is marked **managed**, with the source
+every edit, as its top-level `source` and `revision` keys, beside `prune` and
+`prune_snapshots` (below). Each record the file writes is marked **managed**, with the source
 name, the revision and the content hash that wrote it. Ownership follows the
 source name, never the hash: a hash changes with every edit, and a record owned
 by a hash would refuse the next version of its own file. The API **MUST** refuse
@@ -987,7 +1009,7 @@ Metric names are shown without the deployment's prefix, which the exporter adds.
 | each format's active version, and the lowest and highest version each node registers | `format_active_version`, `format_supported_min`, `format_supported_max` | gauges, labelled by format |
 | records refused, by component and reason | `config_refused_total` | counter |
 | changes refused because a setting is bound | `config_bound_refusals_total` | counter |
-| the provisioning file hash each node applied, and applies refused by reason | `config_provisioning_applied`, `config_provisioning_refused_total` | gauge, counter |
+| when each node last applied its provisioning file, and applies refused by reason | `config_provisioning_applied_timestamp_seconds`, `config_provisioning_refused_total` | gauge, counter; the hash is in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)), since a hash is no gauge value |
 
 A node whose reconciled position stays behind a live record's own for longer
 than the 5 s propagation bound ([§5](#5.%20Binding%20classes)) is a health condition of that node,
@@ -1018,7 +1040,7 @@ Conventions and tiers are the index's ([Test tiers](rfc-index.md#Test%20tiers)).
 | [§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap) scratch paths | Each path runs this once its first reader adds its key to [Appendix C](#Appendix%20C%3A%20the%20bootstrap%20file), since a key not listed there is refused as unknown. Start a node with `backups.spill_path` on a journal's filesystem, then on a second subvolume of the journal's pool, then on a separate filesystem and add a journal on it before the next start; assert each is refused at start, the node serves, nothing spills, and a stranded tag's export with `salvage.path` refused the same way is a failed export reported as a health condition. Set either path as a record field: refused.  Start one with `events.path` on a journal's filesystem: assert the start is refused. |
 | [§2.2](#2.2%20A%20host%20holds%20only%20its%20bootstrap) no host override | Set a record field in the host's environment. Assert it is refused at start, not applied. |
 | [§2.3](#2.3%20A%20record%20is%20versioned) schema | Present a record with a newer schema version. Assert refused. |
-| [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) provisioning | Start a node with a file declaring a namespace, a share and a setting. Assert all three exist and are marked managed. Edit the share through the API; assert refused, naming the file. Change the file and reload; assert applied. Remove the share from the file; assert it stays, unmanaged; add `prune: true`; assert deleted. |
+| [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) provisioning | Start a node with a file declaring a namespace and two shares and a setting. Assert all four exist and are marked managed. Edit a share through the API; assert refused, naming the file. Change the file and reload; assert applied. Remove the first share from the file without `prune`; assert it stays, unmanaged. Remove the second share and set `prune: true` in the same edit; wait for its removal to end and assert it gone. |
 | [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) all or nothing | Reload a file with one valid change and one invalid record, then one changing a bound setting with content behind it. Assert nothing changed, the health condition names the record, and at start the node refuses to start. Move a declared namespace away and reload the unchanged file with one valid change: assert the change applied and the retired record reported, not re-created and not refusing the file. |
 | [§2.4](#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file) secrets | Declare a remote store whose credential is an environment variable. Assert the file holds no value, the record references a sealed `Secret`, and no API or log shows the value. |
 | [§5.4](#5.4%20A%20format%20version%20is%20written%20only%20once%20every%20reader%20reads%20it) format version | Run two nodes, one reading one format version fewer. Advance the namespace's version to write; assert refused. Upgrade the second node; assert accepted, and every block either node writes afterwards reads on both. |
