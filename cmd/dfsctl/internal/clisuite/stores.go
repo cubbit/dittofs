@@ -72,6 +72,12 @@ func storeRows() []row {
 					got.Spec.Store, got.Spec.Settings["remote.prefix"], got.Spec.Settings["encrypts"], err, store)
 			}
 		}},
+		{name: "namespace create with both --encrypts and --setting encrypts is refused before any call", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
+			_, errOut, status := run(t.Context(), "namespace", "create", "--store", apiStore(t, c), "--setting", "remote.prefix=builds/", "--setting", "encrypts=false", "--encrypts")
+			if status == 0 || !strings.Contains(errOut, "--encrypts and --setting encrypts both given") {
+				t.Errorf("namespace create with both: status %d, stderr %q; want it refused naming both", status, errOut)
+			}
+		}},
 		{name: "namespace create without --encrypts is refused naming encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
 			_, errOut, status := run(t.Context(), "namespace", "create", "--store", apiStore(t, c), "--setting", "remote.prefix=builds/")
 			if status == 0 {

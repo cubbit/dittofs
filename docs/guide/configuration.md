@@ -589,8 +589,9 @@ clamped or replaced by its default:
 - `encrypts` is stated when the namespace is created and never changes. It must
   be `true` on a store whose `remote.transforms` hold `aes-gcm` (or another
   encryption transform), and `false` otherwise; a namespace created without it,
-  or with the other value, is refused naming `spec.settings.encrypts`. A
-  namespace that encrypts refuses any block written without encryption.
+  or with the other value, is refused naming `spec.settings.encrypts`. Once the
+  node reads blocks from the remote store, which it does not yet, a namespace
+  that encrypts will refuse any block written without encryption.
   Namespaces made before the key existed are given it when the node starts,
   from their store's chain.
 

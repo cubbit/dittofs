@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/transform"
 	"github.com/cubbit/dittofs/pkg/transform/chain"
@@ -169,5 +171,24 @@ func TestNamespaceEncryptsHoldsAcrossChainChanges(t *testing.T) {
 	}
 	if out, err := storeChain(t, s, plainSt, mem, lookup.Lookup).Decode(t.Context(), plainNS, nil, sha256.Sum256(data), plainBody, len(data), plainCensus); err != nil || !bytes.Equal(out, data) {
 		t.Errorf("a body written before compression, through the compressing chain: %d bytes, %v; want the data", len(out), err)
+	}
+}
+
+// A node that hands in no Encrypting answers a namespace's create 503
+// unavailable, writing nothing, rather than creating it unchecked.
+func TestNamespaceCreateWithoutEncryptingIsUnavailable(t *testing.T) {
+	k := &content.Keys{}
+	s := serve(t, as(entity.RoleOperator, false), func(d *api.Deps) {
+		d.Settings = settings.Table(content.Sections(k))
+		d.Sealer = storeSealer(t, d)
+		d.Encrypting = nil
+	})
+	k.Records = s.db.KeyRecords()
+	st := s.createStore(t, storeBody(`"remote.materials":`+keyFileMaterials))
+	before := s.written(t)
+	refusedAs(t, "a create with no Encrypting", createNS(s, t, st, `{"remote.prefix":"p/","encrypts":false}`),
+		http.StatusServiceUnavailable, "unavailable", "")
+	if after := s.written(t); after != before {
+		t.Errorf("the refused create wrote:\n got %s\nwant %s", after, before)
 	}
 }

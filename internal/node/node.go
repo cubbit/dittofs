@@ -285,8 +285,9 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	// Set before anything that judges a setting runs.
 	keys.Records = n.meta.KeyRecords()
 	// Before any settings walk, which refuses a namespace without its
-	// required encrypts.
-	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), n.rec.table); err != nil {
+	// required encrypts. Under no context a signal can cut, as New takes
+	// none: see the storage key's decision below.
+	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane()); err != nil {
 		return nil, fmt.Errorf("node: %w", err)
 	}
 	// decision: the storage key opens under no context a signal can cut,

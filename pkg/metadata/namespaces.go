@@ -3,7 +3,6 @@ package metadata
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"iter"
 	"slices"
@@ -75,8 +74,7 @@ func (c ControlPlane) Namespace(ctx context.Context, id entity.NamespaceID) (n e
 // in the store index are written together. A namespace naming no remote
 // store is refused, and so is a change to an existing one's store or bound
 // fields: both are fixed at its creation, and moving a namespace to another
-// store is a move, never a put. A bound key the record lacks may be added,
-// with its first value, never one it holds changed.
+// store is a move, never a put.
 //
 // decision: the remote store's existence is not read here, since no record
 // of a remote store exists for it to read; the caller creating a namespace
@@ -107,7 +105,7 @@ func (c controlTx) PutNamespace(n entity.Namespace, expect uint64) (uint64, erro
 	// created again with the new fields. Refuse it only while content exists,
 	// as RFC 23's bound_setting does, once the namespace's content can be read
 	// in this transaction.
-	if existed && (old.Store != n.Store || !boundWidens(old.Bound, n.Bound)) {
+	if existed && (old.Store != n.Store || !bytes.Equal(old.Bound, n.Bound)) {
 		return 0, merrs.NewInvalidArgumentError("namespace " + n.ID.String() + "'s store and bound fields never change")
 	}
 	n.Generation = old.Generation + 1
@@ -115,37 +113,6 @@ func (c controlTx) PutNamespace(n entity.Namespace, expect uint64) (uint64, erro
 		return 0, err
 	}
 	return n.Generation, c.tx.Set(storeIndexKey(n.Store, n.ID), nil)
-}
-
-// boundWidens reports whether next keeps every bound field of old, each at
-// its value and under the same schema, adding none or more: a key the table
-// declared after the namespace was created, given its first value. A record
-// that is not one the settings table writes changes only to itself.
-//
-// decision: the store reads the settings table's encoding of a Bound record,
-// its schema and its map of keys to values, though it otherwise keeps the
-// record opaque, so a namespace created before a bound key was declared can
-// be given that key's value once and never again. Withdrawn once no
-// installation holds such a namespace, with the backfill that writes it.
-func boundWidens(old, next []byte) bool {
-	if bytes.Equal(old, next) {
-		return true
-	}
-	type record struct {
-		Schema   uint32                     `json:"schema"`
-		Settings map[string]json.RawMessage `json:"settings"`
-	}
-	var o, n record
-	if json.Unmarshal(old, &o) != nil || json.Unmarshal(next, &n) != nil ||
-		o.Settings == nil || o.Schema != n.Schema {
-		return false
-	}
-	for k, v := range o.Settings {
-		if w, ok := n.Settings[k]; !ok || !bytes.Equal(v, w) {
-			return false
-		}
-	}
-	return true
 }
 
 // DeleteNamespace deletes the namespace whose generation expect names,

@@ -2,7 +2,13 @@ package content
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,20 +18,24 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/metadata/metadatatest"
-	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/transform"
+	"github.com/cubbit/dittofs/pkg/transform/chain"
+	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
 // errRead is the control plane's read failing, as faultyReader injects it.
 var errRead = errors.New("control plane unreachable")
 
 // faultyReader is the control plane with its setting reads failing while
-// fail is set, and waiting on hold while it is non-nil, after closing held.
+// fail is set, or only those at failNS's scope when it is set, and waiting on
+// hold while it is non-nil, after closing held.
 type faultyReader struct {
 	NamespaceReader
-	fail atomic.Bool
-	hold chan struct{}
-	held chan struct{}
+	fail   atomic.Bool
+	failNS entity.NamespaceID
+	hold   chan struct{}
+	held   chan struct{}
 }
 
 func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
@@ -33,7 +43,7 @@ func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, k
 		close(f.held)
 		<-f.hold
 	}
-	if f.fail.Load() {
+	if f.fail.Load() || (!f.failNS.IsZero() && scope.ID == [16]byte(f.failNS)) {
 		return entity.Setting{}, false, errRead
 	}
 	return f.NamespaceReader.Setting(ctx, scope, key)
@@ -137,7 +147,7 @@ func TestEncryptsFillStoreAnswersNamespacesNotYetOpened(t *testing.T) {
 // open or create: once the fault is lifted, the clock's backoff brings the
 // namespace's own answer.
 func TestEncryptsFailedFillRetriedOnTheClock(t *testing.T) {
-	cp, a, _, off, _ := encryptsStore(t)
+	cp, a, on, off, _ := encryptsStore(t)
 	f := &faultyReader{NamespaceReader: cp}
 	clock := sim.NewTestClock(time.Unix(0, 0))
 	e := NewEncrypts(f, clock)
@@ -158,8 +168,10 @@ func TestEncryptsFailedFillRetriedOnTheClock(t *testing.T) {
 	go func() { defer close(done); e.Run(ctx) }()
 	t.Cleanup(func() { stop(); <-done })
 	waitFor(t, "Run waiting out its doubled backoff", armed)
-	if _, ok := e.knownOf(off); ok {
-		t.Fatalf("a failed read was cached: the namespace is in the map")
+	for _, ns := range []entity.NamespaceID{on, off} {
+		if v, ok := e.knownOf(ns); ok {
+			t.Fatalf("a failed read was cached: namespace %s is in the map as %v", ns, v)
+		}
 	}
 
 	f.fail.Store(false)
@@ -241,9 +253,8 @@ func TestEncrypting(t *testing.T) {
 }
 
 // The backfill gives a namespace holding no encrypts whether its store's
-// chain encrypts, and the key to its record's Bound with its other bound
-// keys as they were; one holding the key is left alone, and a second run
-// writes nothing.
+// chain encrypts, and leaves its Bound record as it was; one holding the key
+// is left alone, and a second run writes nothing.
 func TestBackfillEncrypts(t *testing.T) {
 	cp, a, on, _, _ := encryptsStore(t)
 	b := [16]byte{15: 0xB}
@@ -254,29 +265,222 @@ func TestBackfillEncrypts(t *testing.T) {
 		Key: keyTransforms, Value: []byte(`[{"name":"aes-gcm"}]`)}, 0); err != nil {
 		t.Fatal(err)
 	}
-	table := settings.Table(Sections(nil))
-	before, _, _ := cp.Namespace(t.Context(), on)
+	namespace := func(ns entity.NamespaceID) entity.Namespace {
+		t.Helper()
+		n, found, err := cp.Namespace(t.Context(), ns)
+		if err != nil || !found {
+			t.Fatalf("read namespace %s: found %v, %v", ns, found, err)
+		}
+		return n
+	}
+	encrypts := func(ns entity.NamespaceID) entity.Setting {
+		t.Helper()
+		row, found, err := cp.Setting(t.Context(), entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
+		if err != nil || !found {
+			t.Fatalf("read namespace %s's encrypts: found %v, %v", ns, found, err)
+		}
+		return row
+	}
+	before := map[entity.NamespaceID]entity.Namespace{plain: namespace(plain), enc: namespace(enc), on: namespace(on)}
+	onRow := encrypts(on)
 
+	var first map[entity.NamespaceID]uint64
 	for run := range 2 {
-		if err := BackfillEncrypts(t.Context(), cp, table); err != nil {
+		if err := BackfillEncrypts(t.Context(), cp); err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
+		gens := map[entity.NamespaceID]uint64{}
 		for ns, want := range map[entity.NamespaceID]string{plain: "false", enc: "true"} {
-			row, ok, err := cp.Setting(t.Context(), entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, KeyEncrypts)
-			if err != nil || !ok || string(row.Value) != want {
-				t.Errorf("run %d: namespace's encrypts %s (found %v, %v), want %s", run, row.Value, ok, err, want)
+			row := encrypts(ns)
+			if string(row.Value) != want {
+				t.Errorf("run %d: namespace's encrypts %s, want %s", run, row.Value, want)
 			}
-			n, _, _ := cp.Namespace(t.Context(), ns)
-			got, err := table.DecodeBound(n.Bound)
-			if err != nil || string(got[KeyEncrypts]) != want || string(got["remote.prefix"]) != `"p/"` {
-				t.Errorf("run %d: namespace's Bound %s (%v), want encrypts %s beside its prefix", run, n.Bound, err, want)
-			}
-			if n.Generation != 2 {
-				t.Errorf("run %d: namespace's generation %d, want 2: written once", run, n.Generation)
+			gens[ns] = row.Generation
+		}
+		if first == nil {
+			first = gens
+		} else if !maps.Equal(first, gens) {
+			t.Errorf("run %d rewrote encrypts: generations %v, want %v", run, gens, first)
+		}
+		for ns, was := range before {
+			if now := namespace(ns); !reflect.DeepEqual(now, was) {
+				t.Errorf("run %d changed namespace %s's record: %+v, want %+v", run, ns, now, was)
 			}
 		}
+		if row := encrypts(on); row.Generation != onRow.Generation || string(row.Value) != string(onRow.Value) {
+			t.Errorf("run %d rewrote a namespace holding encrypts: %+v, want %+v", run, row, onRow)
+		}
 	}
-	if after, _, _ := cp.Namespace(t.Context(), on); after.Generation != before.Generation {
-		t.Errorf("a namespace holding encrypts was rewritten: generation %d, want %d", after.Generation, before.Generation)
+}
+
+// One namespace whose read fails does not hold back the others of its
+// store: they are filled, and it alone waits for a retry, answered true.
+func TestEncryptsFillStoreGoesPastAFailedNamespace(t *testing.T) {
+	cp, a, on, off, _ := encryptsStore(t)
+	for _, bad := range []entity.NamespaceID{on, off} {
+		f := &faultyReader{NamespaceReader: cp, failNS: bad}
+		e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)))
+		if err := e.FillStore(t.Context(), a); !errors.Is(err, errRead) {
+			t.Errorf("FillStore with %s's read failing: %v, want %v", bad, err, errRead)
+		}
+		good, want := on, true
+		if bad == on {
+			good, want = off, false
+		}
+		if v, ok := e.knownOf(good); !ok || v != want {
+			t.Errorf("with %s's read failing, the other namespace: %v (known %v), want %v", bad, v, ok, want)
+		}
+		if _, ok := e.knownOf(bad); ok || !e.Lookup(bad) {
+			t.Errorf("the namespace whose read failed: known %v, answered %v; want absent and true", ok, e.Lookup(bad))
+		}
+		e.mu.Lock()
+		_, waits := e.namespaces[bad]
+		e.mu.Unlock()
+		if !waits {
+			t.Errorf("the namespace whose read failed does not wait for a retry")
+		}
+	}
+}
+
+// A namespace waiting for a retry and then deleted leaves the retry set at
+// the next round; one that exists but holds no encrypts stays in it.
+func TestEncryptsDeletedNamespaceLeavesTheRetry(t *testing.T) {
+	cp, a, _, off, _ := encryptsStore(t)
+	bare := entity.NewNamespaceID()
+	putNamespace(t, cp, bare, a, "")
+	f := &faultyReader{NamespaceReader: cp}
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	e := NewEncrypts(f, clock)
+
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	f.fail.Store(false)
+	if err := e.Fill(t.Context(), bare); err == nil {
+		t.Errorf("Fill of a namespace holding no encrypts: nil, want an error")
+	}
+	err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		scope := entity.SettingScope{Kind: entity.ScopeNamespace, ID: off}
+		row, _, err := tx.Setting(scope, KeyEncrypts)
+		if err != nil {
+			return err
+		}
+		if err := tx.DeleteSetting(scope, KeyEncrypts, row.Generation); err != nil {
+			return err
+		}
+		return tx.DeleteNamespace(off, 1)
+	})
+	if err != nil {
+		t.Fatalf("delete the waiting namespace: %v", err)
+	}
+
+	if e.retry(t.Context()) {
+		t.Errorf("a round over a namespace holding no encrypts: reported every fill succeeded")
+	}
+	e.mu.Lock()
+	_, offWaits := e.namespaces[off]
+	_, bareWaits := e.namespaces[bare]
+	e.mu.Unlock()
+	if offWaits || !bareWaits {
+		t.Errorf("after a round: deleted namespace waits %v, bare one %v; want false, true", offWaits, bareWaits)
+	}
+	if _, ok := e.knownOf(off); ok {
+		t.Errorf("the deleted namespace was given an answer")
+	}
+}
+
+// Run's backoff doubles after each failed round up to its cap, and resets
+// after a round that succeeds.
+func TestEncryptsRunBackoffCapsAndResets(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	e := NewEncrypts(f, clock)
+
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	armed := clock.Armed(2 * encryptsRetryMin)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	waitFor(t, "the first doubled backoff", armed)
+
+	for d := 2 * encryptsRetryMin; d < encryptsRetryMax; {
+		next := min(2*d, encryptsRetryMax)
+		armed := clock.Armed(next)
+		clock.Advance(d)
+		waitFor(t, fmt.Sprintf("the backoff after %v: %v", d, next), armed)
+		d = next
+	}
+	armed = clock.Armed(encryptsRetryMax)
+	clock.Advance(encryptsRetryMax)
+	waitFor(t, "the backoff held at its cap", armed)
+
+	f.fail.Store(false)
+	clock.Advance(encryptsRetryMax)
+	until(t, "the round that succeeds", func() bool { _, ok := e.knownOf(off); return ok })
+
+	f.fail.Store(true)
+	armed = clock.Armed(2 * encryptsRetryMin)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault again: %v, want %v", err, errRead)
+	}
+	waitFor(t, "the backoff reset after a round that succeeded", armed)
+}
+
+// A chain decode whose Encrypts is the lookup returns at once while the
+// namespace's fill is held on the control plane, refusing a body without the
+// encrypt stage as malformed.
+func TestEncryptsChainDecodeReadsNoControlPlane(t *testing.T) {
+	cp, _, _, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp, hold: make(chan struct{}), held: make(chan struct{})}
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)))
+	deps := func(enc func(entity.NamespaceID) bool) chain.Deps {
+		return chain.Deps{Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Recorder: noRecorder{}, Encrypts: enc}
+	}
+	plainChain, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), deps(func(entity.NamespaceID) bool { return false }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("a body no transform touched")
+	pin, err := plainChain.Pin(t.Context(), off)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, census, err := pin.Encode(t.Context(), nil, sha256.Sum256(data), data)
+	pin.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	looked, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), deps(e.Lookup))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	filled := make(chan error, 1)
+	go func() { filled <- e.Fill(context.Background(), off) }()
+	waitFor(t, "the fill's read held", f.held)
+
+	decoded := make(chan error, 1)
+	go func() {
+		_, err := looked.Decode(context.Background(), off, nil, sha256.Sum256(data), body, len(data), census)
+		decoded <- err
+	}()
+	select {
+	case err := <-decoded:
+		if !errors.Is(err, transform.ErrMalformed) {
+			t.Errorf("a decode while the fill is held: %v, want %v", err, transform.ErrMalformed)
+		}
+	case <-time.After(10 * time.Second):
+		// The bound is the assertion: the decode waited on the held read.
+		t.Fatalf("the decode did not return while the fill's read was held")
+	}
+	close(f.hold)
+	if err := <-filled; err != nil {
+		t.Errorf("the fill after its read was released: %v", err)
 	}
 }

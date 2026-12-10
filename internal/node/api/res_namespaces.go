@@ -106,7 +106,9 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 }
 
 // keyEncrypts and keyTransforms are the namespace's bound encrypts and the
-// store's chain, the two keys encryptsMatches compares.
+// store's chain, the two keys encryptsMatches compares. They copy the content
+// wiring's names because the API may not import content, which the node's
+// import rules hold.
 const (
 	keyEncrypts   = "encrypts"
 	keyTransforms = "remote.transforms"

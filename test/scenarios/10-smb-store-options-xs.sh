@@ -57,7 +57,10 @@ if grep -q unknown_key /tmp/o1.out /tmp/o2.out /tmp/o3.out /tmp/b1.out /tmp/b2.o
 jq -e 'any(.[]; .spec.settings["remote.compression"] == "zstd")' /tmp/stores.json || { test -e /tmp/o1.rc; grep -q remote.compression /tmp/o1.out; }
 # A successful write prints the key too, so its name counts only in a refusal
 jq -e '.spec.value == 4' /tmp/workers.json || { test -e /tmp/o2.rc; grep -q upload_workers /tmp/o2.out; }
-jq -e 'any(.[]; .spec.settings["namespace.encrypts"] == true)' /tmp/namespaces.json || { test -e /tmp/o3.rc; grep -q namespace.encrypts /tmp/o3.out; }
+# o3 states encrypts on a store whose chain does not encrypt: refused, naming the field
+test -e /tmp/o3.rc
+grep -q spec.settings.encrypts /tmp/o3.out
+jq -e 'all(.[]; .spec.settings.encrypts != true)' /tmp/namespaces.json
 test -e /tmp/b1.rc
 test -e /tmp/b2.rc
 test -e /tmp/b3.rc
