@@ -1020,7 +1020,8 @@ internal/vfs/
 - **Covers:** R12, R13, R46, R47, R48, R50, R61.
 - **Deliverables:** `teststateid.go` (`TestState` over every stateid, the session's client, one
   status each, no filehandle read); `freestateid.go` (`FreeState`, the session's client, its drain
-  role a release); both NFSv4.1 and NFSv4.2 only, each row's `Cacheable` false (D12). Consumed by T9.11, E10's revoked-delegation rows
+  role a release, then the session's kept status dropped when it shows a revoked flag or none is
+  kept, E8's D10, tested by E10's T10.7); both NFSv4.1 and NFSv4.2 only, each row's `Cacheable` false (D12). Consumed by T9.11, E10's revoked-delegation rows
   and E16.
 - **Acceptance criteria:**
   - `TEST_STATEID` of a live, an old, a never-issued and a revoked stateid answers each its own
