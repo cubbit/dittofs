@@ -9,4 +9,3 @@
 
 - { suite: engine-soak, test: TestSoak/seed=1, issue: "#7982", expires: 2027-02-15 }
 - { suite: engine-soak, test: TestSoak/seed=2, issue: "#7982", expires: 2027-02-15 }
-- { suite: unit, test: TestLoopbackUnansweredRecallRevokesTheDelegation, issue: "#7612", expires: 2026-12-31 }
