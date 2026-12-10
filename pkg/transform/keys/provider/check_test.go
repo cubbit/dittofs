@@ -599,6 +599,7 @@ func TestAStaleUnavailableMasterKeyLeavesStatus(t *testing.T) {
 // namespace, since a live record still names it though it is not the
 // primary. A filter that keeps only the primary fails here.
 func TestARetiredMasterKeyInUseStaysInStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
 	ctx := context.Background()
 	r := newCheckRig(t, keystest.NewRecords())
 	a, b := newMasterKey(t), newMasterKey(t)

@@ -518,8 +518,10 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	live := make(map[string][]entity.NamespaceID)
 	for ns, refs := range c.refs {
 		for _, r := range refs {
-			if r.state != stateDestroyed && !slices.Contains(live[r.id], ns) {
-				live[r.id] = append(live[r.id], ns)
+			// A namespace's records all come in one pass, so it is listed
+			// already only if it is the last one listed.
+			if l := live[r.id]; r.state != stateDestroyed && (len(l) == 0 || l[len(l)-1] != ns) {
+				live[r.id] = append(l, ns)
 			}
 		}
 	}
