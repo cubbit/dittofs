@@ -147,12 +147,16 @@ func (c controlTx) SetQuota(share entity.ShareID, q entity.Quota, expect uint64)
 	}
 	ref := q.Share[:]
 	if q.Principal != (entity.Principal{}) {
-		ref = append(ref, q.Principal.ID[:]...)
+		ref = pairRef(q.Share, q.Principal.ID)
 	}
 	now := q.Managed
 	if q.Unlimited() {
 		now = entity.Managed{}
 	}
+	// decision: a project quota is refused a mark, since a provisioning file
+	// declares a quota only on a user, a group or the share, and a mark needs
+	// a reference ID, which no form gives a project. Withdraw it when a file
+	// can declare a project quota.
 	if q.Project != 0 && !now.IsZero() {
 		return 0, merrs.NewInvalidArgumentError("a project quota is never provisioned")
 	}

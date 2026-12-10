@@ -139,6 +139,18 @@ func (c controlTx) DeleteShare(share entity.ShareID, snapshots entity.SnapshotDi
 	if err := c.tx.Delete(pathKey(info.Path)); err != nil {
 		return err
 	}
+	// The mark goes with the name, so a file can declare the name again
+	// while the removal runs.
+	if !info.Managed.IsZero() {
+		infoKey := shareKey(share, keys.SInfo)
+		if err := remark(c.tx, entity.ResourceShare, share[:], infoKey, info.Managed, entity.Managed{}); err != nil {
+			return err
+		}
+		info.Managed = entity.Managed{}
+		if err := c.tx.Set(infoKey, encodeShareInfo(info)); err != nil {
+			return err
+		}
+	}
 	_, err = raise(c.tx, shareListKey)
 	return err
 }

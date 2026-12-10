@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -28,7 +29,7 @@ const idempotencyLife = 24 * time.Hour
 // as they were passed in. An error from fn, entity.ErrGenerationMismatch
 // among them, commits nothing and is not retried.
 func (c ControlPlane) Write(ctx context.Context, meta entity.WriteMeta, fn func(entity.ControlPlaneTx) error) error {
-	audit, more, idem := reset(meta.Audit), reset(meta.More), reset(meta.Idempotency)
+	audit, more, idem := reset(meta.Audit), resetEach(meta.More), reset(meta.Idempotency)
 	return c.s.kv.Update(ctx, func(tx kv.Txn) error {
 		audit()
 		more()
@@ -46,9 +47,9 @@ func (c ControlPlane) Write(ctx context.Context, meta entity.WriteMeta, fn func(
 				return err
 			}
 		}
-		if meta.More != nil {
-			for i := range *meta.More {
-				if err := putAudit(tx, &(*meta.More)[i]); err != nil {
+		if more := meta.More; more != nil {
+			for i := range *more {
+				if err := putAudit(tx, &(*more)[i]); err != nil {
 					return err
 				}
 			}
@@ -72,6 +73,16 @@ func reset[T any](p *T) func() {
 	}
 	v := *p
 	return func() { *p = v }
+}
+
+// resetEach returns a function that puts *p back as it is now, each record
+// in it included; a nil p has nothing to put back.
+func resetEach[T any](p *[]T) func() {
+	if p == nil {
+		return func() {}
+	}
+	v := slices.Clone(*p)
+	return func() { *p = slices.Clone(v) }
 }
 
 // update runs fn as one Write recording nothing: the view's own writes.

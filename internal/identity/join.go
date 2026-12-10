@@ -707,7 +707,7 @@ func (j *joining) confirm(ctx context.Context, round int) (step.StepResult, erro
 		if err != nil {
 			return err
 		}
-		_, err = tx.PutSetting(entity.Setting{Scope: scope, Key: KeyNetBIOSName, Value: name}, old.Generation)
+		_, err = tx.PutSetting(entity.Setting{Scope: scope, Key: KeyNetBIOSName, Value: name, Managed: old.Managed}, old.Generation)
 		return err
 	}}, nil
 }

@@ -13,9 +13,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 )
 
-// Every control-plane codec is at version 1, but the records a provisioning
-// file may declare, at markedV2, and the node status. A field the key carries
-// is not repeated in the value: the decoders take it from the caller.
+// Control-plane codecs are at version 1 unless one names another (markedV2,
+// nodeStatusV4). A field the key carries is not repeated in the value: the
+// decoders take it from the caller.
 const v1 = 1
 
 // markedV2 is the layout of a record a provisioning file may declare with its
@@ -35,7 +35,8 @@ func openMarked(b []byte) (*codec.Reader, byte, error) { return codec.NewReader(
 // putManaged writes m after a presence flag, so an unmanaged record costs one
 // byte.
 func putManaged(w *codec.Writer, m entity.Managed) *codec.Writer {
-	if w.Bool(!m.IsZero()); m.IsZero() {
+	w.Bool(!m.IsZero())
+	if m.IsZero() {
 		return w
 	}
 	return w.String(m.Source).String(m.Name).Uint64(m.Revision).Fixed(m.Hash[:])

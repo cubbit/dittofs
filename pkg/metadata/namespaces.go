@@ -147,9 +147,6 @@ func (c controlTx) DeleteNamespace(id entity.NamespaceID, expect uint64) error {
 		}
 		return err
 	}
-	if err := remark(c.tx, entity.ResourceNamespace, id[:], namespaceInfoKey(id), old.Managed, entity.Managed{}); err != nil {
-		return err
-	}
 	if err := c.tx.Delete(namespaceInfoKey(id)); err != nil {
 		return err
 	}

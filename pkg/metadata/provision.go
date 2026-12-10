@@ -35,14 +35,20 @@ func remark(tx kv.Txn, kind entity.ResourceKind, id, key []byte, was, now entity
 	if was.Source == now.Source && was.Name == now.Name {
 		return nil
 	}
-	if was.Source != "" {
-		if err := tx.Delete(managedKey(kind, was)); err != nil {
+	if now.Source != "" {
+		if err := claimManaged(tx, kind, id, key, now); err != nil {
 			return err
 		}
 	}
-	if now.Source == "" {
+	if was.Source == "" {
 		return nil
 	}
+	return tx.Delete(managedKey(kind, was))
+}
+
+// claimManaged writes now's index row for the record at key, refusing a
+// declaring name the source gives another record that is still there.
+func claimManaged(tx kv.Txn, kind entity.ResourceKind, id, key []byte, now entity.Managed) error {
 	row := managedKey(kind, now)
 	b, ok, err := get(tx, row)
 	if err != nil {
@@ -53,11 +59,14 @@ func remark(tx kv.Txn, kind entity.ResourceKind, id, key []byte, was, now entity
 		if err != nil {
 			return err
 		}
-		if _, held, err := get(tx, other); err != nil || held && !bytes.Equal(other, key) {
-			if err == nil {
-				err = merrs.NewConflictError("mark record", "source "+now.Source+" already declares "+now.Name+" as another record")
+		if !bytes.Equal(other, key) {
+			_, held, err := get(tx, other)
+			if err != nil {
+				return err
 			}
-			return err
+			if held {
+				return merrs.NewConflictError("mark record", "source "+now.Source+" already declares "+now.Name+" as another record")
+			}
 		}
 	}
 	return tx.Set(row, encodeManagedRow(id, key))
@@ -85,13 +94,16 @@ func (c controlTx) PutProvisionSource(p entity.ProvisionSource) error {
 //
 // decision: a row whose record is gone is dropped here, not by every path
 // that deletes a record: a share's removal and a principal's deletion delete
-// grants, quotas and settings in batches that never decode them. The puts
-// and the direct deletes move the row with the mark, and a user or group is
-// unmarked at its deletion's mark, so neither is named while its rows are
-// dropped; a share being removed is, until its info goes. The ceiling: a key
-// such a batch freed and a later write reused before this ran is named as
-// the source's, so a caller reads each record's own mark. Delete the row in
-// those batches if a caller ever trusts the index without the record.
+// grants, quotas and settings in batches that never decode them, and a
+// namespace, whose ID is never given again, leaves its row to this. The puts
+// and the grant, quota and setting deletes, whose keys a write can take
+// again, move the row with the mark, and a user, group or share is unmarked
+// at its deletion's mark, so none is named while its rows are dropped. The
+// ceiling: a key such a batch freed and a later write reused before this ran
+// is named as the source's, so a caller reads each record's own mark. Delete
+// the row in those batches if a caller ever trusts the index without the
+// record. A row holds its record's store key, so a change of that key's
+// layout rewrites the rows.
 func (c controlTx) ManagedBy(source string) ([]entity.ResourceRef, error) {
 	prefix := provisionKey(source)
 	if err := c.tx.GuardRange(prefix); err != nil {
