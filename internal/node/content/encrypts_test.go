@@ -31,18 +31,20 @@ var errRead = errors.New("control plane unreachable")
 
 // faultyReader is the control plane with its setting reads failing while
 // fail is set, or only those at failNS's scope when it is set, and waiting on
-// hold while it is non-nil, after closing held.
+// hold while it is non-nil, after closing held: every read, or only those at
+// holdNS's scope when it is set.
 type faultyReader struct {
 	NamespaceReader
 	fail   atomic.Bool
 	failNS entity.NamespaceID
 	hold   chan struct{}
 	held   chan struct{}
+	holdNS entity.NamespaceID
 	once   sync.Once
 }
 
 func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
-	if f.hold != nil {
+	if f.hold != nil && (f.holdNS.IsZero() || scope.ID == [16]byte(f.holdNS)) {
 		f.once.Do(func() { close(f.held) })
 		<-f.hold
 	}
@@ -416,6 +418,46 @@ func TestEncryptsDeletedNamespaceLeavesTheRetry(t *testing.T) {
 	}
 	if _, ok := e.knownOf(off); ok {
 		t.Errorf("the deleted namespace was given an answer")
+	}
+}
+
+// A retry round's own failures leave no wake pending, so Run waits out its
+// backoff after them; a fill of another caller failing during the round
+// leaves one, so Run retries at once.
+func TestEncryptsRetryWakesOnlyForAConcurrentFailure(t *testing.T) {
+	cp, _, on, off, _ := encryptsStore(t)
+	f := &faultyReader{NamespaceReader: cp}
+	e := NewEncrypts(f, sim.NewTestClock(time.Unix(0, 0)))
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	select {
+	case <-e.wake:
+	default:
+		t.Fatalf("a failed Fill left no wake pending")
+	}
+
+	if e.retry(t.Context()) {
+		t.Errorf("a round under the fault: reported every fill succeeded")
+	}
+	if n := len(e.wake); n != 0 {
+		t.Errorf("after a round whose own fill failed: %d wakes pending, want 0", n)
+	}
+
+	f.hold, f.held, f.holdNS = make(chan struct{}), make(chan struct{}), off
+	round := make(chan bool, 1)
+	go func() { round <- e.retry(context.Background()) }()
+	waitFor(t, "the round's read of the waiting namespace", f.held)
+	if err := e.Fill(t.Context(), on); !errors.Is(err, errRead) {
+		t.Fatalf("another caller's Fill during the round: %v, want %v", err, errRead)
+	}
+	close(f.hold)
+	if <-round {
+		t.Errorf("a round under the fault: reported every fill succeeded")
+	}
+	if n := len(e.wake); n != 1 {
+		t.Errorf("after a round during which another caller's fill failed: %d wakes pending, want 1", n)
 	}
 }
 

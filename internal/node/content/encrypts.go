@@ -127,6 +127,11 @@ func (e *Encrypts) Lookup(ns entity.NamespaceID) bool {
 // retry, and the fill goes on to the next; a listing that fails records the
 // store. It keeps what it read and returns the failures joined.
 func (e *Encrypts) FillStore(ctx context.Context, store [16]byte) error {
+	return e.fillStore(ctx, store, true)
+}
+
+// fillStore is FillStore, waking Run on a failure only when wake is set.
+func (e *Encrypts) fillStore(ctx context.Context, store [16]byte, wake bool) error {
 	got := map[entity.NamespaceID]bool{}
 	failed := map[entity.NamespaceID]error{}
 	var listErr error
@@ -167,7 +172,9 @@ func (e *Encrypts) FillStore(ctx context.Context, store [16]byte) error {
 	if len(errs) == 0 {
 		return nil
 	}
-	e.signal()
+	if wake {
+		e.signal()
+	}
 	return fmt.Errorf("encrypts: fill the namespaces of store %x: %w", store, errors.Join(errs...))
 }
 
@@ -175,13 +182,20 @@ func (e *Encrypts) FillStore(ctx context.Context, store [16]byte) error {
 // binding serves it. On a failure it records ns for Run to retry and returns
 // the error. A namespace whose record is gone is no longer retried.
 func (e *Encrypts) Fill(ctx context.Context, ns entity.NamespaceID) error {
+	return e.fill(ctx, ns, true)
+}
+
+// fill is Fill, waking Run on a failure only when wake is set.
+func (e *Encrypts) fill(ctx context.Context, ns entity.NamespaceID, wake bool) error {
 	v, gone, err := e.read(ctx, ns)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
 	case err != nil:
 		e.namespaces[ns] = struct{}{}
-		e.signal()
+		if wake {
+			e.signal()
+		}
 		return fmt.Errorf("encrypts: fill namespace %s: %w", ns, err)
 	case !gone:
 		e.add(map[entity.NamespaceID]bool{ns: v})
@@ -221,23 +235,20 @@ func (e *Encrypts) Run(ctx context.Context) {
 	}
 }
 
-// retry runs each failed fill again, and reports whether all succeeded.
+// retry runs each failed fill again, and reports whether all succeeded. The
+// round's own failures do not wake Run, so the next round waits out the
+// backoff; a fill of another caller failing during the round still does, and
+// Run retries at once.
 func (e *Encrypts) retry(ctx context.Context) bool {
 	e.mu.Lock()
 	stores, namespaces := maps.Clone(e.stores), maps.Clone(e.namespaces)
 	e.mu.Unlock()
 	ok := true
 	for st := range stores {
-		ok = e.FillStore(ctx, st) == nil && ok
+		ok = e.fillStore(ctx, st, false) == nil && ok
 	}
 	for ns := range namespaces {
-		ok = e.Fill(ctx, ns) == nil && ok
-	}
-	// The failures above signalled wake for themselves; drain it, so the
-	// next round waits out its backoff.
-	select {
-	case <-e.wake:
-	default:
+		ok = e.fill(ctx, ns, false) == nil && ok
 	}
 	return ok
 }
