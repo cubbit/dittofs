@@ -676,8 +676,11 @@ func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func
 // ends leaves it to the next start's recovery (RFC 17 §5.3), which frees f's
 // content then; a client's flush has nothing to wait on in a file with no
 // name. Until the release marks f, a call by f's handle is served as on any
-// orphan, an open of it then holding f until its last close. Overturned if a
-// client must see such a handle stale as soon as the removal is answered.
+// orphan, an open of it then holding f until its last close. f's bytes stay
+// charged to its share's usage, quota and the store's free-space floor until
+// the release's phase 1, so a write just after the reply may still find the
+// share full. Overturned if a client must see such a handle stale as soon as
+// the removal is answered, or must find the space freed by then.
 func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan metadata.Orphaned) {
 	if orphan.File.IsZero() {
 		return
