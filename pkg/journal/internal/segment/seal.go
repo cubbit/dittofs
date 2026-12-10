@@ -331,10 +331,11 @@ func writeWhole(ref Ref, p []byte, off int64) error {
 // in the sorted case: the caller clones it before the successor's appends can
 // refill it, for the seal may run behind the stream.
 //
-// ponytail: the permutation is rebuilt per seal from a fresh slice, one
-// allocation of the entries' own size, as the clone it replaces was. Pool
-// the destination in the record-buffer pool once a profile shows the
-// allocation itself in a roll's window.
+// ponytail: the permutation is rebuilt per seal from fresh slices, as the
+// clone it replaces was. The caller clones only the ascending case, where
+// this hands back the stream's own slice. Pool the destination in the
+// record-buffer pool once a profile shows the allocation itself in a roll's
+// window.
 func sealSortedEntries(src []format.CatalogEntry) []format.CatalogEntry {
 	if slices.IsSortedFunc(src, func(a, b format.CatalogEntry) int {
 		return cmp.Compare(a.RecordOffset, b.RecordOffset)

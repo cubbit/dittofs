@@ -2172,13 +2172,16 @@ func (s *Stream) sealDrainLocked(early bool) (job sealJob, ok bool, res SealResu
 	// The marker sits at the stream's next free slot: every record below it
 	// has completed. The entries are ordered for the footer's reader — it
 	// takes them ascending by offset while the stream kept them in
-	// completion order — by sealSortedEntries. The slice is cloned because
-	// the seal may run behind the stream: the successor's appends refill
-	// the stream's own slice while the seal reads this one. The id and the
-	// ref are the pair the seal read before the drain's park — the same
-	// segment it took, whose ref the close racing the park may already
-	// have cleared from the stream.
-	entries := slices.Clone(sealSortedEntries(s.entries))
+	// completion order — by sealSortedEntries. The seal may run behind the
+	// stream, so the slice is cloned when the sort hands back the stream's
+	// own: the successor's appends refill that one while the seal reads.
+	// The id and the ref are the pair the seal read before the drain's
+	// park — the same segment it took, whose ref the close racing the
+	// park may already have cleared from the stream.
+	entries := sealSortedEntries(s.entries)
+	if len(entries) > 0 && &entries[0] == &s.entries[0] {
+		entries = slices.Clone(entries)
+	}
 	job = sealJob{
 		id: sealedID, ref: sealedRef, marker: s.next, entries: entries, early: early,
 		synced: s.tracker.synced, leftFailed: s.leftFailed, syncedOnce: s.syncedOnce,
