@@ -521,11 +521,18 @@ func TestImagesUseTheModuleToolchain(t *testing.T) {
 	}
 	want := regexp.MustCompile(`golangci-lint@(v[0-9.]+)`).FindSubmatch(files["test/harness/docker/dev.Dockerfile"])[1]
 	for f, pin := range map[string]string{
-		".github/workflows/tests.yml":   `(?m)^\s+repo: golangci/golangci-lint\r?\n\s+tag: (v[0-9.]+)\r?$`,
-		"k8s/dittofs-operator/Makefile": `(?m)^GOLANGCI_LINT_VERSION \?= (v[0-9.]+)\r?$`,
+		".github/workflows/tests.yml":          `(?m)^\s+repo: golangci/golangci-lint\r?\n\s+tag: (v[0-9.]+)\r?$`,
+		"k8s/dittofs-operator/Makefile":        `(?m)^GOLANGCI_LINT_VERSION \?= (v[0-9.]+)\r?$`,
+		"test/lint-extra/generate-baseline.sh": `(?m)^go run github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@(v[0-9.]+) \\`,
 	} {
-		if m := regexp.MustCompile(pin).FindSubmatch(read(f)); m == nil || !bytes.Equal(m[1], want) {
-			t.Errorf("%s does not pin golangci-lint %s", f, want)
+		ms := regexp.MustCompile(pin).FindAllSubmatch(read(f), -1)
+		if len(ms) == 0 {
+			t.Errorf("%s pins no golangci-lint", f)
+		}
+		for _, m := range ms {
+			if !bytes.Equal(m[1], want) {
+				t.Errorf("%s pins golangci-lint %s, want %s", f, m[1], want)
+			}
 		}
 	}
 }
