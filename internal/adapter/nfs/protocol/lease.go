@@ -152,15 +152,24 @@ func (s *Sessions) ForgetClient(cl vfs.ClientID) {
 	}
 }
 
-// ForgetRevoked is ForgetStatus of the session's client only when its kept
-// status shows a revoked flag, or is none yet, which a renewal in flight may
-// be about to settle from before the free: after a FREE_STATEID, which may
-// have freed the last revoked state, the next SEQUENCE renews and reads
-// whether any is left (RFC 8881 section 18.46.3), while a FREE_STATEID with
-// no flag to clear costs no renewal.
-func (s *Sessions) ForgetRevoked(sess *Session) {
-	if k := sess.lim.kept.Load(); k == nil || k.RecallableRevoked || k.AdminRevoked {
-		s.forget(sess.lim)
+// ForgetRevoked is ForgetClient of cl only when its kept status shows a
+// revoked flag, or is none yet, which a renewal in flight may be about to
+// settle from before the free: after a FREE_STATEID, which may have freed the
+// last revoked state, the next SEQUENCE renews and reads whether any is left
+// (RFC 8881 section 18.46.3), while a FREE_STATEID with no flag to clear
+// costs no renewal. It is keyed by the client, not its session, which may
+// have ended since the free.
+func (s *Sessions) ForgetRevoked(cl vfs.ClientID) {
+	s.mu.Lock()
+	lim := s.limits[cl]
+	s.mu.Unlock()
+
+	if lim == nil {
+		return
+	}
+
+	if k := lim.kept.Load(); k == nil || k.RecallableRevoked || k.AdminRevoked {
+		s.forget(lim)
 	}
 }
 

@@ -1047,12 +1047,110 @@ func TestForgetRevokedDuringARenewalInFlight(t *testing.T) {
 		t.Fatal("the first claim owes no renewal, want one")
 	}
 
-	s.ForgetRevoked(a)
+	s.ForgetRevoked(a.Client)
 	s.Settled(a, at, &vfs.ClientStatus{RecallableRevoked: true})
 
 	if owed, _, kept := s.Claim(a); !owed {
 		t.Errorf("the next claim owes no renewal and serves %+v, "+
 			"want a renewal after the free", kept)
+	}
+}
+
+// A FREE_STATEID with no revoked flag to clear costs no renewal: the kept
+// status stays, and so does the interval's reading. A status showing either
+// revoked flag is dropped.
+// Catches ForgetRevoked dropping whatever status is kept.
+func TestForgetRevokedKeepsAStatusWithNoRevokedFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		st   vfs.ClientStatus
+		drop bool
+	}{
+		{"no flag", vfs.ClientStatus{}, false},
+		{"a recallable state revoked", vfs.ClientStatus{RecallableRevoked: true}, true},
+		{"an administrator's revoke", vfs.ClientStatus{AdminRevoked: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := registry(t, 8<<20)
+			a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+			owed, at, _ := s.Claim(a)
+			if !owed {
+				t.Fatal("the first claim owes no renewal, want one")
+			}
+
+			st := tc.st
+			s.Settled(a, at, &st)
+			s.ForgetRevoked(a.Client)
+
+			owed, _, kept := s.Claim(a)
+			if owed != tc.drop {
+				t.Errorf("the next claim owes a renewal: %v, want %v (kept %+v)", owed, tc.drop, kept)
+			}
+
+			if !tc.drop && kept != &st {
+				t.Errorf("the next claim serves %+v, want the status kept, %+v", kept, st)
+			}
+		})
+	}
+}
+
+// A FREE_STATEID whose session ended before the client's limiter was reached
+// still drops the kept status: the limiter is the client's and outlives the
+// session, so the client's next session would serve the revoked flag for an
+// interval.
+// Catches ForgetRevoked reached only through a live session.
+func TestForgetRevokedAfterItsSessionEnded(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim owes no renewal, want one")
+	}
+
+	s.Settled(a, at, &vfs.ClientStatus{RecallableRevoked: true})
+	s.End(a.ID)
+	s.ForgetRevoked(a.Client)
+
+	b := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	if owed, _, kept := s.Claim(b); !owed {
+		t.Errorf("the client's next session serves %+v, want a renewal after the free", kept)
+	}
+}
+
+// A revocation not yet reported to the callbacks leaves the kept status with
+// no flag while a renewal reads the revoked state, and a FREE_STATEID of it in
+// that window drops nothing; the report that follows drops the kept status
+// and the generation it raises keeps that renewal from storing what it read
+// before the free.
+// Catches a renewal claimed before the report settling after it.
+func TestRevokedAfterAFreeDiscardsARenewalInFlight(t *testing.T) {
+	s, _ := registry(t, 8<<20)
+	a := mustCreate(t, s, 1, Spec{Fore: ask(2, 4096, 8<<10, 8)})
+
+	owed, at, _ := s.Claim(a)
+	if !owed {
+		t.Fatal("the first claim owes no renewal, want one")
+	}
+
+	s.Settled(a, at, &vfs.ClientStatus{})
+	s.clk.(*fakeClock).advance(renewalInterval)
+
+	// the claim's renewal reads the revoked state, the revocation not yet
+	// reported, and the free finds a clean status kept.
+	owed, at, _ = s.Claim(a)
+	if !owed {
+		t.Fatal("the claim past the interval owes no renewal, want one")
+	}
+
+	s.ForgetRevoked(a.Client)
+	s.ForgetClient(1)
+	s.Settled(a, at, &vfs.ClientStatus{RecallableRevoked: true})
+
+	if owed, _, kept := s.Claim(a); !owed {
+		t.Errorf("the next claim serves %+v, want a renewal after the report", kept)
 	}
 }
 
