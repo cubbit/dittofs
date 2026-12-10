@@ -1,6 +1,10 @@
 package apiv1
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+)
 
 // Store is one remote store as a resource: its settings at its own scope,
 // and its credential's reference.
@@ -25,13 +29,17 @@ type StoreSpec struct {
 	Credential *StoreCredential           `json:"credential,omitempty"`
 }
 
-// VerifyEscrow is POST /stores/{id}:verify-escrow's body and answer. Its
-// request holds Copy, an off-host copy of the store's key file, base64, which
-// the node checks and never keeps or answers; its answer holds Escrowed, the
-// store's passed escrow checks, which a request never states.
+// VerifyEscrowRequest is POST /stores/{id}:verify-escrow's body: Copy, an
+// off-host copy of the store's key file, base64, which the node checks and
+// never keeps or answers.
+type VerifyEscrowRequest struct {
+	Copy []byte `json:"copy"`
+}
+
+// VerifyEscrow is POST /stores/{id}:verify-escrow's answer: the store's
+// passed escrow checks.
 type VerifyEscrow struct {
-	Copy     []byte       `json:"copy,omitempty"`
-	Escrowed []EscrowPass `json:"escrowed,omitempty"`
+	Escrowed []EscrowPass `json:"escrowed"`
 }
 
 // EscrowPass is one passed escrow check of a store's key-file master key:
@@ -40,3 +48,7 @@ type EscrowPass struct {
 	MasterKeyID string `json:"master_key_id"`
 	Fingerprint string `json:"fingerprint"`
 }
+
+func (VerifyEscrowRequest) LogValue() slog.Value { return redacted }
+
+func (v VerifyEscrowRequest) Format(f fmt.State, _ rune) { show(f, v.LogValue()) }

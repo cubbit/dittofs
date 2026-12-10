@@ -124,7 +124,6 @@ func TestProblemCodeIsTheComponentsName(t *testing.T) {
 		{fmt.Errorf("x: %w", vfserr.ErrUnknownPrincipal), http.StatusBadRequest, "unknown_principal"},
 		{fmt.Errorf("delete setting: %w", errors.ErrUnsupported), http.StatusServiceUnavailable, "unavailable"},
 		{fmt.Errorf("remote.materials: read the key records: %w: %w", keys.ErrMaterialUnavailable, &merrs.StoreError{Code: merrs.ErrIOError}), http.StatusServiceUnavailable, "material_unavailable"},
-		{fmt.Errorf("master key: %w", keys.ErrNotEscrowed), http.StatusConflict, "not_escrowed"},
 	} {
 		p, _ := problemOf(tc.err)
 		if p.Status != tc.status || string(p.Code) != tc.code {
@@ -411,29 +410,4 @@ func snake(name string) string {
 		b.WriteRune(unicode.ToLower(c))
 	}
 	return b.String()
-}
-
-// Material the provider cannot reach now, or was never given, answers 503
-// retryable, a remote unavailable: the same request succeeds once the
-// material arrives, so the client is never told its request is wrong. Each
-// material error reaches the body by its name.
-func TestMaterialErrorsAnswerByName(t *testing.T) {
-	for _, tc := range []struct {
-		err       error
-		status    int
-		code      apiv1.Code
-		retryable bool
-	}{
-		{keys.ErrUnknownMaterial, http.StatusServiceUnavailable, "unknown_material", true},
-		{keys.ErrMaterialUnavailable, http.StatusServiceUnavailable, "material_unavailable", true},
-		{keys.ErrMaterialDestroyed, http.StatusConflict, "material_destroyed", false},
-		{keys.ErrNotEscrowed, http.StatusConflict, "not_escrowed", false},
-		{keys.ErrWrapLimit, http.StatusConflict, "wrap_limit", false},
-	} {
-		p, ok := problemOf(fmt.Errorf("namespace %x: %w", 1, tc.err))
-		if !ok || p.Status != tc.status || p.Code != tc.code || p.Retryable != tc.retryable {
-			t.Errorf("%v: answered %d %q retryable %v, named %v; want %d %q retryable %v",
-				tc.err, p.Status, p.Code, p.Retryable, ok, tc.status, tc.code, tc.retryable)
-		}
-	}
 }

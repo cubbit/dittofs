@@ -1,13 +1,20 @@
 package content
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"slices"
 	"sync"
 
+	"github.com/google/uuid"
+
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
@@ -21,60 +28,168 @@ import (
 // metadata store, and a call that needs them then refuses as unavailable.
 type Keys struct {
 	Records provider.KeyRecords
-	// Settings reads a store's committed settings, its remote.materials.
+	// Settings reads a store's committed settings.
 	Settings interface {
 		Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
 	}
 	// Passphrase opens the stores' key files (RFC 13 Appendix C).
 	Passphrase string
+	// StorageKeys are the node's storage wrapping keys, which no store's key
+	// file may hold.
+	StorageKeys []provider.StorageKey
 
-	// escrow runs one escrow check at a time, each of which runs the key
-	// file's KDF twice, so a burst of checks cannot take the node's CPU.
-	escrow sync.Mutex
+	// slot holds one escrow check at a time; once makes it.
+	once sync.Once
+	slot chan struct{}
 }
 
-// VerifyEscrow runs the escrow check of store's key-file master key on copy,
-// an off-host copy of its key file the operator hands back (RFC 5 Appendix
-// B.2), and returns the pass: the master key's ID as its key file records it,
-// its fingerprint, and the proof the provider's gate reads. It records
-// nothing: the caller commits the pass to remote.escrowed, and a provider
-// opens its gate only from that committed row. A copy that fails is
-// keys.ErrNotEscrowed; a key file this node cannot open is
-// keys.ErrMaterialUnavailable; a store whose master key a key service holds
-// has no key file to check, and is refused settings.ErrInvalid.
+// ProviderConfig is the provider's Config of store's committed remote
+// section, its key files opened under Passphrase, and the remote.materials
+// row it was read from.
 //
-// ponytail: builds a provider over the store's committed remote.materials
-// for each call, opening its key files again, because the node composes no
-// provider yet. Ask the store's running provider once the node holds one.
-func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (masterKeyID string, fingerprint, proof [32]byte, err error) {
-	if k == nil || k.Records == nil || k.Settings == nil {
-		return "", fingerprint, proof, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
+// decision: only VerifyEscrow and the tests call it until the node composes
+// a provider per store, which builds from it; the tests build their gate
+// through it so the row verify-escrow writes is read by the decoder the
+// provider's gate is.
+func (k *Keys) ProviderConfig(ctx context.Context, store [16]byte) (provider.Config, []byte, error) {
+	if k.Records == nil || k.Settings == nil {
+		return provider.Config{}, nil, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
 	}
-	row, found, err := k.Settings.Setting(ctx, entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, keyMaterials)
-	if err != nil {
-		return "", fingerprint, proof, fmt.Errorf("content: read %s: %w", keyMaterials, err)
-	}
-	var m storedMaterials
-	if found {
-		if err := json.Unmarshal(row.Value, &m); err != nil {
-			return "", fingerprint, proof, fmt.Errorf("content: the stored %s does not decode: %w", keyMaterials, err)
+	scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: store}
+	var t transformSettings
+	var materials []byte
+	for _, key := range []string{keyMaterials, keyEscrowed} {
+		row, found, err := k.Settings.Setting(ctx, scope, key)
+		if err != nil {
+			return provider.Config{}, nil, fmt.Errorf("content: read %s: %w: %w", key, keys.ErrMaterialUnavailable, err)
+		}
+		if !found {
+			continue
+		}
+		v := any(&t.Materials)
+		if key == keyMaterials {
+			materials = row.Value
+		} else {
+			v = &t.Escrowed
+		}
+		if err := json.Unmarshal(row.Value, v); err != nil {
+			return provider.Config{}, nil, fmt.Errorf("content: the stored %s does not decode: %w", key, err)
 		}
 	}
-	if m.KeyFile == "" {
-		return "", fingerprint, proof, fmt.Errorf("content: the store's master key is held by no key file, so it has no escrow to check: %w", settings.ErrInvalid)
+	cfg, err := t.providerConfig(k.Passphrase, nil)
+	return cfg, materials, err
+}
+
+// VerifyEscrow runs the escrow check of store's current key-file master key
+// on copy, an off-host copy of its key file the operator hands back (RFC 5
+// Appendix B.2), and returns the remote.materials row it judged and the
+// pass, encoded as remote.escrowed holds one. It records nothing: the caller
+// commits the pass with AppendEscrow, while remote.materials still holds the
+// row returned, and a provider opens its gate only from that committed row.
+//
+// A copy that fails, or holds a retired master key, is keys.ErrNotEscrowed.
+// A read of the key records or of a key file that fails is
+// keys.ErrMaterialUnavailable, which may pass on a retry. A store whose
+// master key no key file holds, a key file that is corrupt or does not open
+// under the passphrase, and one holding a storage key are
+// settings.ErrInvalid, which no retry passes. An unset passphrase is a plain
+// error naming its variable.
+//
+// ponytail: builds a provider over the store's committed remote.materials
+// for each call, as the node composes none yet: one KDF for the key file and
+// one for each retired file, a walk of every namespace's key records, then
+// the copy's KDF, and the provider keeps the unwrapped master key until the
+// GC frees it. One check runs at a time, a caller whose context ends while
+// it waits giving up. Ask the store's running provider once the node holds
+// one.
+func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, err error) {
+	cfg, materials, err := k.ProviderConfig(ctx, store)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.KeyFile == "" {
+		return nil, nil, fmt.Errorf("%w: the store's master key is held by no key file, so it has no escrow to check", settings.ErrInvalid)
+	}
+	if k.Passphrase == "" {
+		return nil, nil, errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
+	}
+	var current []byte
+	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
+		id, err := keyFileID(f)
+		if err != nil {
+			return nil, nil, openFailed(f, err)
+		}
+		if slices.ContainsFunc(k.StorageKeys, func(s provider.StorageKey) bool {
+			u, err := uuid.Parse(s.ID)
+			return err == nil && bytes.Equal(u[:], id)
+		}) {
+			return nil, nil, fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)
+		}
+		if i == 0 {
+			current = id
+		}
 	}
 
-	k.escrow.Lock()
-	defer k.escrow.Unlock()
-	p, err := provider.New(ctx, provider.Config{KeyFile: m.KeyFile, RetiredKeyFiles: m.RetiredFiles, Passphrase: k.Passphrase}, provider.Deps{
-		Records: k.Records, Rand: rand.Reader, Store: store,
+	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
+	select {
+	case k.slot <- struct{}{}:
+		defer func() { <-k.slot }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	p, err := provider.New(ctx, cfg, provider.Deps{
+		Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys,
 		KeysObjects: func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
 			return nil, errors.New("content: an escrow check writes no keys object")
 		},
 	})
 	if err != nil {
-		return "", fingerprint, proof, fmt.Errorf("content: open the store's key files: %w: %w", keys.ErrMaterialUnavailable, err)
+		return nil, nil, openFailed(cfg.KeyFile, err)
 	}
 	e, err := p.VerifyEscrow(ctx, copy)
-	return e.MasterKeyID, e.Fingerprint, e.Proof, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if u, err := uuid.Parse(e.MasterKeyID); err != nil || !bytes.Equal(u[:], current) {
+		return nil, nil, fmt.Errorf("%w: the copy holds master key %s, a retired key, not the store's current one", keys.ErrNotEscrowed, e.MasterKeyID)
+	}
+	pass, err = json.Marshal(escrowSetting{MasterKeyID: e.MasterKeyID, Fingerprint: hex.EncodeToString(e.Fingerprint[:]), Proof: hex.EncodeToString(e.Proof[:])})
+	return materials, pass, err
+}
+
+// openFailed is a failure to open the key file at path: one that may pass on
+// a retry, a read of the file or of the key records, as
+// keys.ErrMaterialUnavailable; one that will not, a file that is corrupt or
+// does not open under the passphrase, as settings.ErrInvalid. Neither names
+// a byte of the file.
+func openFailed(path string, err error) error {
+	var pe *fs.PathError
+	switch {
+	case errors.As(err, &pe), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("content: key file %s cannot be read now: %w", path, keys.ErrMaterialUnavailable)
+	case errors.Is(err, keyfile.ErrCorrupt), errors.Is(err, keyfile.ErrUnwrap), errors.Is(err, keyfile.ErrPassphrase):
+		return fmt.Errorf("%w: key file %s is corrupt or does not open under the node's passphrase", settings.ErrInvalid, path)
+	}
+	// The rest is the records' walk, or a provider refusal no read
+	// repairs, such as a storage key matched by fingerprint alone.
+	return fmt.Errorf("content: open the store's key files: %w: %w", keys.ErrMaterialUnavailable, err)
+}
+
+// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
+// added unless it holds it already, when it is row unchanged.
+func (k *Keys) AppendEscrow(row, pass []byte) ([]byte, error) {
+	var passes []escrowSetting
+	if row != nil {
+		if err := json.Unmarshal(row, &passes); err != nil {
+			return nil, fmt.Errorf("content: the stored %s does not decode: %w", keyEscrowed, err)
+		}
+	}
+	var e escrowSetting
+	if err := json.Unmarshal(pass, &e); err != nil {
+		return nil, fmt.Errorf("content: an escrow pass does not decode: %w", err)
+	}
+	if slices.Contains(passes, e) {
+		return row, nil
+	}
+	return json.Marshal(append(passes, e))
 }

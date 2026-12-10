@@ -160,12 +160,15 @@ type Deps struct {
 }
 
 // storeKeys is what the API asks of a remote store's material provider, in
-// plain values, so the API imports no provider.
+// plain values, so the API imports no provider and never decodes a pass.
 type storeKeys interface {
-	// VerifyEscrow checks copy, an off-host copy of store's key file, and
-	// returns the pass: the master key's ID, its fingerprint and the proof
-	// a provider's gate reads. It records nothing.
-	VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (masterKeyID string, fingerprint, proof [32]byte, err error)
+	// VerifyEscrow checks copy, an off-host copy of store's current key
+	// file, and returns the remote.materials row it judged and the pass,
+	// encoded as remote.escrowed holds one. It records nothing.
+	VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, err error)
+	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
+	// added once.
+	AppendEscrow(row, pass []byte) ([]byte, error)
 }
 
 // controlPlane is the metadata store's control plane as the API reaches it:

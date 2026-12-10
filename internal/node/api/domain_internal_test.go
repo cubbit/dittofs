@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/identity"
+	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 	pkgidentity "github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/keyprovider"
@@ -470,28 +473,70 @@ func TestAccountHolds(t *testing.T) {
 	}
 }
 
-// A write refused before its step clears the body it read, and what it
-// decoded, when the body carries a credential or a secret: a join refused
-// for its Idempotency-Key, whose body holds the administrator's password,
-// and a keytab put refused for a precondition it does not carry, whose body
-// holds the keytab.
+// A write clears the body it read, and what it decoded, when the body
+// carries a credential or a secret: a join refused for its Idempotency-Key,
+// whose body holds the administrator's password, a keytab put refused for a
+// precondition it does not carry, whose body holds the keytab, and a
+// verify-escrow, refused in its step or passing, whose body holds a key
+// file's copy.
 func TestRefusedWriteClearsItsBody(t *testing.T) {
-	s := newServer(Deps{Store: ntlmStore(t), Metrics: metrics.New("test", "test"), Logger: slog.New(slog.DiscardHandler), Ready: func() string { return "ready" },
+	db, err := badgerkv.Open(badgerkv.Options{NodeID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := metadata.Init(t.Context(), db, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	st, err := metadata.Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pass = "escrow body test passphrase"
+	keyFile, err := keyfile.Generate(pass, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(path, keyFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := uuid.New()
+	if err := st.ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		for k, v := range map[string]string{storeEndpoint: `"https://s3.example"`, storeMaterials: `{"key_file":"` + path + `"}`} {
+			if _, err := tx.PutSetting(entity.Setting{Scope: storeScope(store), Key: k, Value: []byte(v)}, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(Deps{Store: st.ControlPlane(), Metrics: metrics.New("test", "test"), Logger: slog.New(slog.DiscardHandler), Ready: func() string { return "ready" },
+		Keys: &content.Keys{Records: st.KeyRecords(), Settings: st.ControlPlane(), Passphrase: pass},
 		Authenticate: func(*http.Request) (auth.Caller, error) {
 			return auth.Caller{Principal: entity.Principal{Kind: entity.PrincipalUser, ID: entity.NewPrincipalID()}, Role: entity.RoleAdmin}, nil
 		}}, routes)
 	var seen []any
 	s.seen = func(v any) { seen = append(seen, v) }
+	copyBody := `{"copy":"` + base64.StdEncoding.EncodeToString(keyFile) + `"}`
+	escrowCopy := func(v any) []byte { return v.(*apiv1.VerifyEscrowRequest).Copy }
 	for _, tc := range []struct {
 		name, method, path, body, header string
 		decoded                          func(any) []byte
+		secret                           []byte
+		passes                           bool
 	}{
 		{"a join carrying an Idempotency-Key", http.MethodPost, "/api/v1/installation:join-domain",
-			`{"spec":{"mode":"offline","account":"DFS$"},"credential":{"password":"czNjcmV0"}}`, "Idempotency-Key", nil},
+			`{"spec":{"mode":"offline","account":"DFS$"},"credential":{"password":"czNjcmV0"}}`, "Idempotency-Key", nil, nil, false},
 		{"a :set-password carrying an Idempotency-Key", http.MethodPost, "/api/v1/users/" + uuid.NewString() + ":set-password",
-			`{"password":"s3cret"}`, "Idempotency-Key", nil},
+			`{"password":"s3cret"}`, "Idempotency-Key", nil, nil, false},
 		{"a keytab put carrying no precondition", http.MethodPut, "/api/v1/installation/keytab", `{"spec":{"value":"czNjcmV0"}}`, "",
-			func(v any) []byte { return v.(*apiv1.Credential).Spec.Value }},
+			func(v any) []byte { return v.(*apiv1.Credential).Spec.Value }, []byte("s3cret"), false},
+		{"a verify-escrow of a store that does not exist", http.MethodPost, "/api/v1/stores/" + uuid.NewString() + ":verify-escrow",
+			copyBody, "", escrowCopy, keyFile, false},
+		{"a verify-escrow that passes", http.MethodPost, "/api/v1/stores/" + store.String() + ":verify-escrow",
+			copyBody, "", escrowCopy, keyFile, true},
 	} {
 		seen = nil
 		r := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
@@ -500,14 +545,14 @@ func TestRefusedWriteClearsItsBody(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		s.api.Handler.ServeHTTP(w, r)
-		if w.Code < 400 {
-			t.Fatalf("%s: answered %d %s, want refused", tc.name, w.Code, w.Body)
+		if passed := w.Code < 400; passed != tc.passes {
+			t.Fatalf("%s: answered %d %s, want passed %v", tc.name, w.Code, w.Body, tc.passes)
 		}
 		if len(seen) == 0 {
 			t.Fatalf("%s: the write read no body", tc.name)
 		}
 		if body := seen[0].([]byte); len(body) != len(tc.body) || !bytes.Equal(body, make([]byte, len(body))) {
-			t.Errorf("%s: the body after the refusal %q, want %d bytes zeroed", tc.name, body, len(tc.body))
+			t.Errorf("%s: the body after the write %.80q, want %d bytes zeroed", tc.name, body, len(tc.body))
 		}
 		if tc.decoded == nil {
 			continue
@@ -515,8 +560,8 @@ func TestRefusedWriteClearsItsBody(t *testing.T) {
 		if len(seen) < 2 {
 			t.Fatalf("%s: the write decoded no body", tc.name)
 		}
-		if v := tc.decoded(seen[1]); len(v) != len("s3cret") || !bytes.Equal(v, make([]byte, len(v))) {
-			t.Errorf("%s: the decoded value after the refusal %q, want s3cret's 6 bytes zeroed", tc.name, v)
+		if v := tc.decoded(seen[1]); len(v) != len(tc.secret) || !bytes.Equal(v, make([]byte, len(v))) {
+			t.Errorf("%s: the decoded value after the write %.80q, want its %d bytes zeroed", tc.name, v, len(tc.secret))
 		}
 	}
 }

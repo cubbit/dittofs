@@ -494,18 +494,6 @@
         ],
         "type": "object"
       },
-      "EscrowPassRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "fingerprint": {
-            "type": "string"
-          },
-          "master_key_id": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "ExportPolicySpec": {
         "properties": {
           "clients": {
@@ -1755,10 +1743,6 @@
       },
       "VerifyEscrow": {
         "properties": {
-          "copy": {
-            "contentEncoding": "base64",
-            "type": "string"
-          },
           "escrowed": {
             "items": {
               "$ref": "#/components/schemas/EscrowPass"
@@ -1766,20 +1750,17 @@
             "type": "array"
           }
         },
+        "required": [
+          "escrowed"
+        ],
         "type": "object"
       },
-      "VerifyEscrowRequest": {
+      "VerifyEscrowRequestRequest": {
         "additionalProperties": false,
         "properties": {
           "copy": {
             "contentEncoding": "base64",
             "type": "string"
-          },
-          "escrowed": {
-            "items": {
-              "$ref": "#/components/schemas/EscrowPassRequest"
-            },
-            "type": "array"
           }
         },
         "type": "object"
@@ -9406,7 +9387,7 @@
     },
     "/api/v1/stores/{id}:verify-escrow": {
       "post": {
-        "description": "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy that is not the key file is refused 409 not_escrowed.",
+        "description": "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy that is not the store's current key file is refused 409 not_escrowed.",
         "operationId": "stores_verify_escrow",
         "parameters": [
           {
@@ -9424,7 +9405,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/VerifyEscrowRequest"
+                "$ref": "#/components/schemas/VerifyEscrowRequestRequest"
               }
             }
           },

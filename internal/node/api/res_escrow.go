@@ -1,102 +1,82 @@
 package api
 
 import (
+	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
-// escrowEntry is one passed escrow check as remote.escrowed holds it: the
-// master key's ID, and its fingerprint and proof in hex, the shape the remote
-// section decodes.
-type escrowEntry struct {
-	MasterKeyID string `json:"master_key_id"`
-	Fingerprint string `json:"fingerprint"`
-	Proof       string `json:"proof"`
-}
-
-// escrowsIn is the passes remote.escrowed holds at scope, read tracked
-// through tx, with the row's generation, zero when there is none.
-func escrowsIn(tx entity.ControlPlaneTx, scope entity.SettingScope) ([]escrowEntry, uint64, error) {
-	row, ok, err := tx.Setting(scope, storeEscrowed)
+// escrowedIn is the store's passes as verify-escrow answers and audits
+// them, each by its master key's ID and fingerprint, read tracked through
+// tx. The row's encoding is the remote section's; the API reads only these
+// two members of it, and never its proofs.
+func escrowedIn(tx entity.ControlPlaneTx, id [16]byte) (apiv1.VerifyEscrow, error) {
+	doc := apiv1.VerifyEscrow{Escrowed: []apiv1.EscrowPass{}}
+	row, ok, err := tx.Setting(storeScope(id), storeEscrowed)
 	if err != nil || !ok {
-		return nil, 0, err
+		return doc, err
 	}
-	var out []escrowEntry
-	if err := json.Unmarshal(row.Value, &out); err != nil {
-		return nil, 0, fmt.Errorf("api: the stored %s does not decode: %w", storeEscrowed, err)
+	if err := json.Unmarshal(row.Value, &doc.Escrowed); err != nil {
+		return doc, fmt.Errorf("api: the stored %s does not decode: %w", storeEscrowed, err)
 	}
-	return out, row.Generation, nil
+	return doc, nil
 }
 
-// escrowDoc is the store's passes as verify-escrow answers them, each by its
-// master key's ID and fingerprint, never its proof.
-func escrowDoc(passes []escrowEntry) apiv1.VerifyEscrow {
-	var doc apiv1.VerifyEscrow
-	for _, e := range passes {
-		doc.Escrowed = append(doc.Escrowed, apiv1.EscrowPass{MasterKeyID: e.MasterKeyID, Fingerprint: e.Fingerprint})
-	}
-	return doc
-}
-
-// escrows is what the write adapter knows of a store's escrow passes: the
-// passes, by master key ID and fingerprint, which its audit record names,
-// tagged by the store's endpoint setting as the store is. The copy a request
-// carries is a secret, which the record never holds.
-var escrows = writing[apiv1.VerifyEscrow]{
+// escrows is what the write adapter knows of a store's escrow check: the
+// store, tagged by its endpoint setting as the store is, and its passes,
+// which its audit record names by master key ID and fingerprint. The copy a
+// request carries reaches no record: the route is keyless, so its body is
+// cleared on every path out.
+var escrows = writing[apiv1.VerifyEscrowRequest]{
 	kind: entity.ResourceRemoteStore, raises: true,
-	secret: func(p string) bool { return p == "copy" },
-	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.VerifyEscrow, uint64, bool, error) {
+	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.VerifyEscrowRequest, uint64, bool, error) {
 		s, ok, err := tx.Setting(storeScope(id), storeEndpoint)
-		if err != nil || !ok {
-			return apiv1.VerifyEscrow{}, 0, false, err
-		}
-		passes, _, err := escrowsIn(tx, storeScope(id))
-		return escrowDoc(passes), s.Generation, true, err
+		return apiv1.VerifyEscrowRequest{}, s.Generation, ok, err
 	},
+	audited: func(tx entity.ControlPlaneTx, id [16]byte) (any, error) { return escrowedIn(tx, id) },
 }
 
-// escrowPass is verify-escrow's pre-write step's result: the pass the check
-// made.
-type escrowPass struct {
-	id          string
-	fingerprint [32]byte
-	proof       [32]byte
-}
+// escrowCheck is verify-escrow's pre-write step's result: the
+// remote.materials row the check judged, and the pass it made, encoded.
+type escrowCheck struct{ materials, pass []byte }
 
 // checkEscrow is POST /stores/{id}:verify-escrow's pre-write step: the copy
 // the body carries checked by the store's material provider, cleared once
-// read. A body stating escrowed, or no copy, is 400, a store with no
-// endpoint 404, and a copy that is not the store's key file 409
-// not_escrowed, each before anything is written.
-func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowPass, error) {
+// read. No copy is 400, a store with no endpoint 404, a copy that is not
+// the store's current key file 409 not_escrowed, and a key file the node
+// cannot use for good 400 naming it, each before anything is written.
+func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrowRequest]) (escrowCheck, error) {
 	defer clear(rq.Body.Copy)
 	switch {
-	case rq.Body.Escrowed != nil:
-		return escrowPass{}, &fieldError{field: "escrowed", detail: "answered by the check, never stated"}
 	case len(rq.Body.Copy) == 0:
-		return escrowPass{}, &fieldError{field: "copy", detail: "required: the off-host copy of the store's key file, base64"}
+		return escrowCheck{}, &fieldError{field: "copy", detail: "required: the off-host copy of the store's key file, base64"}
 	case rq.d.Keys == nil:
-		return escrowPass{}, &refusal{code: apiv1.CodeUnavailable, detail: "the node reaches no material provider"}
+		return escrowCheck{}, &refusal{code: apiv1.CodeUnavailable, detail: "the node reaches no material provider"}
 	}
 	if _, ok, err := rq.d.Store.Setting(ctx, storeScope(rq.ID), storeEndpoint); err != nil || !ok {
 		if err == nil {
 			err = errNotFound
 		}
-		return escrowPass{}, err
+		return escrowCheck{}, err
 	}
-	id, fp, proof, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
-	return escrowPass{id: id, fingerprint: fp, proof: proof}, err
+	materials, pass, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
+	if errors.Is(err, settings.ErrInvalid) {
+		return escrowCheck{}, &componentError{field: storeMaterials + ".key_file", detail: err.Error(), err: err}
+	}
+	return escrowCheck{materials, pass}, err
 }
 
 // recordEscrow is POST /stores/{id}:verify-escrow: the pass the step made
-// appended to remote.escrowed with a raw put, once: a pass the row already
-// holds writes nothing. Its answer is the store's passes.
+// added to remote.escrowed with a raw put, once, while remote.materials,
+// read tracked, still holds the row the check judged: a rotation committed
+// since is refused 409 record_changed, retryable, so a 200 always names a
+// pass of the store's current master key. Its answer is the store's passes.
 //
 // decision: the pass is written with tx.PutSetting, which no section's check
 // judges, since the remote section refuses every other write that changes
@@ -104,7 +84,7 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowPas
 // type a pass the provider never made, and a provider opens its gate only
 // from the committed row. Withdraw it if RFC 16 gains a record of its own for
 // the pass.
-func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrow], in escrowPass, tx entity.ControlPlaneTx) (apiv1.VerifyEscrow, [16]byte, error) {
+func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrowRequest], in escrowCheck, tx entity.ControlPlaneTx) (apiv1.VerifyEscrow, [16]byte, error) {
 	scope := storeScope(rq.ID)
 	if _, ok, err := tx.Setting(scope, storeEndpoint); err != nil || !ok {
 		if err == nil {
@@ -112,20 +92,30 @@ func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrow], in escrowPa
 		}
 		return apiv1.VerifyEscrow{}, rq.ID, err
 	}
-	passes, gen, err := escrowsIn(tx, scope)
+	m, _, err := tx.Setting(scope, storeMaterials)
 	if err != nil {
 		return apiv1.VerifyEscrow{}, rq.ID, err
 	}
-	e := escrowEntry{MasterKeyID: in.id, Fingerprint: hex.EncodeToString(in.fingerprint[:]), Proof: hex.EncodeToString(in.proof[:])}
-	if !slices.Contains(passes, e) {
-		passes = append(passes, e)
-		v, err := json.Marshal(passes)
-		if err != nil {
-			return apiv1.VerifyEscrow{}, rq.ID, err
-		}
-		if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: storeEscrowed, Value: v}, gen); err != nil {
+	if !bytes.Equal(m.Value, in.materials) {
+		return apiv1.VerifyEscrow{}, rq.ID, fmt.Errorf("api: %s changed since the escrow check: %w", storeMaterials, entity.ErrRecordChanged)
+	}
+	row, ok, err := tx.Setting(scope, storeEscrowed)
+	if err != nil {
+		return apiv1.VerifyEscrow{}, rq.ID, err
+	}
+	var old []byte
+	if ok {
+		old = row.Value
+	}
+	v, err := rq.d.Keys.AppendEscrow(old, in.pass)
+	if err != nil {
+		return apiv1.VerifyEscrow{}, rq.ID, err
+	}
+	if !bytes.Equal(v, old) {
+		if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: storeEscrowed, Value: v}, row.Generation); err != nil {
 			return apiv1.VerifyEscrow{}, rq.ID, err
 		}
 	}
-	return escrowDoc(passes), rq.ID, nil
+	doc, err := escrowedIn(tx, rq.ID)
+	return doc, rq.ID, err
 }

@@ -69,7 +69,7 @@ func TestNewProviderWithPassphraseEmpty(t *testing.T) {
 func TestNewProviderPassphraseSource(t *testing.T) {
 	path := writeKeyFile(t, testPassphrase)
 
-	t.Setenv(localPassphraseEnv, testPassphrase)
+	t.Setenv(PassphraseEnv, testPassphrase)
 
 	p, err := NewProvider(context.Background(), Config{Kind: KindLocal, File: path})
 	if err != nil {

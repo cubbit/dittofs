@@ -649,14 +649,17 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     from the section's `Validate`, so `pkg/transform`'s errors take no row.
   - `internal/node/content/keys.go`: `Keys`, one per node over its stores' providers, which T9.1
     declares with `MasterKeysNamed` and `KeyFileID` and the API reaches through an interface it declares (`Deps.Keys`), now with
-    `VerifyEscrow(ctx, store [16]byte, copy []byte) (masterKeyID string, fingerprint [32]byte, err
-    error)`, plain values, so the API imports no `provider`; the section decodes the entry into
-    `provider.Escrow`.
+    `VerifyEscrow(ctx, store [16]byte, copy []byte) (materials, pass []byte, err error)` and
+    `AppendEscrow(row, pass []byte) ([]byte, error)`, plain values, so the API imports no `provider`
+    and never decodes a pass: `pass` is the entry as `remote.escrowed` holds it (the master key's ID,
+    fingerprint and proof, the proof being what `provider.Escrow` needs to open the gate), and
+    `materials` the `remote.materials` row the check judged. Only a copy of the store's current
+    master key passes; the section decodes the entry into `provider.Escrow`.
   - The route `POST /stores/{id}:verify-escrow`, `admin`'s, body `{"copy": <base64>}`: its pre-write
-    step calls `Keys.VerifyEscrow`, and on a pass the transaction appends the master key's ID and
-    fingerprint to
-    `remote.escrowed` with `tx.PutSetting`, with its audit record naming the master key's ID and
-    fingerprint and never the copy (D4).
+    step calls `Keys.VerifyEscrow`, and on a pass the transaction, re-reading `remote.materials`
+    tracked and refusing `409 record_changed` if a rotation changed it since the check, appends the
+    pass to `remote.escrowed` with `tx.PutSetting`, with its audit record naming the master key's ID
+    and fingerprint and never the copy (D4).
   - `dfsctl store verify-escrow <store> --copy <file>`, its `clisuite` row, and `go run
     ./cmd/gendocs`.
 - **Acceptance criteria:**

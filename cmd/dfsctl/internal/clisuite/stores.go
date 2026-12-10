@@ -86,9 +86,9 @@ func storeRows() []row {
 			if err != nil || !strings.Contains(string(got.Spec.Settings["remote.escrowed"]), id) {
 				t.Errorf("store verify-escrow: remote.escrowed read back %s (%v), want a pass of master key %s", got.Spec.Settings["remote.escrowed"], err, id)
 			}
-			other := secretFile(t, "not a key file")
+			other, _ := s.Harness.MasterKeyFile(t)
 			if _, errOut, status := run(t.Context(), "store", "verify-escrow", st.ID, "--copy", other); status == 0 || !strings.Contains(errOut, "409 not_escrowed") {
-				t.Errorf("store verify-escrow of another file: status %d, stderr %q, want non-zero and 409 not_escrowed", status, errOut)
+				t.Errorf("store verify-escrow of another key file's copy: status %d, stderr %q, want non-zero and 409 not_escrowed", status, errOut)
 			}
 		}},
 		{name: "namespace create writes the namespace, its prefix and whether it encrypts", run: func(t *testing.T, run Runner, _ Server, c *client.Client) {
