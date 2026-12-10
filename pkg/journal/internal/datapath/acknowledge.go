@@ -596,23 +596,13 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			if c.ackParked != nil {
 				c.ackParked(seg)
 			}
-			select {
-			case r := <-gone:
-				switch r {
-				case retiredDurable:
-					return nil
-				case retiredNotDurable:
-					return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
-				case retiredReleased:
-					// The state may have changed: look again. A release
-					// spends no step of the close/repack/retire budget.
-					continue
-				}
-				return core.ErrClosed
-			case <-ctx.Done():
-				c.ackWaits.cancel(seg, gone)
-				return ctx.Err()
+			again, werr := c.waitRetired(ctx, seg, gone)
+			if again {
+				// The state may have changed: look again. A release
+				// spends no step of the close/repack/retire budget.
+				continue
 			}
+			return werr
 		default:
 			c.ackWaits.cancel(seg, gone)
 			return rerr
@@ -622,6 +612,31 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		return nil
 	}
 	return fmt.Errorf("journal: the acknowledged segment %d still stands: a record in it is still held", seg)
+}
+
+// waitRetired parks the call on gone, the wait registered for seg's
+// retirement, until that retirement answers, the core closes or ctx ends.
+// again reports a claim released without a retirement: the caller looks at
+// the segment again.
+func (c *Core) waitRetired(ctx context.Context, seg core.SegmentID, gone chan retiredAnswer) (again bool, err error) {
+	select {
+	case r := <-gone:
+		return r == retiredReleased, retiredResult(seg, r)
+	case <-ctx.Done():
+		c.ackWaits.cancel(seg, gone)
+		return false, ctx.Err()
+	}
+}
+
+// retiredResult is what the call answers for a retirement's answer r.
+func retiredResult(seg core.SegmentID, r retiredAnswer) error {
+	switch r {
+	case retiredDurable:
+		return nil
+	case retiredNotDurable:
+		return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
+	}
+	return core.ErrClosed
 }
 
 // RetireAcknowledged retires seg as the acknowledgement's step 3 does: its
