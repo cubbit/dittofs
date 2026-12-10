@@ -96,6 +96,9 @@ func (c *Core) SetReconcileOwed(owed bool, ranges []core.NamedRange) {
 	if owed || len(ranges) > 0 {
 		c.reconcile.owed = true
 	}
+	// A new debt starts its own walk: an earlier debt's steps say nothing
+	// about it, so an ending may not settle it on their word.
+	c.reconcile.stepsDone = false
 	c.reconcile.ranges = append(c.reconcile.ranges, ranges...)
 }
 
@@ -524,6 +527,42 @@ func (c *Core) Reconciled(ctx context.Context) error {
 		return err
 	}
 	return c.settle(ctx)
+}
+
+// NameCountedRanges writes the per-range records of ranges the open has
+// fully accounted, so a later open reads its reconcile record as followed
+// even if the engine never settles. The caller passes only ranges no
+// per-range record names and none whose effect is unaccounted.
+func (c *Core) NameCountedRanges(ctx context.Context, ranges []core.NamedRange) error {
+	if len(ranges) == 0 {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed() {
+		return core.ErrClosed
+	}
+	if ro := c.dur.Admit(); ro != nil {
+		return ro
+	}
+	type placed struct {
+		at segment.Location
+	}
+	appended := make([]placed, 0, len(ranges))
+	for _, r := range ranges {
+		at, _, err := c.placeReconciled(ctx, r)
+		if err != nil {
+			return err
+		}
+		appended = append(appended, placed{at: at})
+	}
+	for _, p := range appended {
+		if err := c.dur.WaitDurable(p.at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // settle is step 3, the settle both settle points share: a reconciled

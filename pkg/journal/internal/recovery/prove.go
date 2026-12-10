@@ -223,7 +223,7 @@ func runTailProof(ctx context.Context, deps Deps, rd *reader, st *State, expect 
 		// withdrawn only when an unread record can be held instead of
 		// refusing, as read.go's read refusals are.
 		unseal := func() {
-			unsealByProof(&st.Tails, fate, sc, unverified)
+			unsealByProof(&st.Tails, fate, sc, unverified, st.Marks.set)
 			unsealed = append(unsealed, fate.ID)
 		}
 

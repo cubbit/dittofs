@@ -66,10 +66,12 @@ type FakeJournal struct {
 	synced        entity.SyncMark         // the mark of the stream's last sync; zero before one
 	recorded      []entity.SyncMark       // the marks MarksRecorded was last handed
 
-	readOnly journal.ReadOnlyState   // ReadOnly's state, reported by Stats
-	owed     bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
-	refusal  error                   // what a write answers once read-only
-	undone   map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
+	readOnly    journal.ReadOnlyState   // ReadOnly's state, reported by Stats
+	owed        bool                    // OweReconcile's: Stats reports the debt, which a reopen keeps
+	unnamed     bool                    // OweReconcile's: the debt names no record the journal can account for
+	unaccounted bool                    // OweUnaccounted's: this open found a corrupt record whose effect it cannot account for
+	refusal     error                   // what a write answers once read-only
+	undone      map[journal.FileID]bool // ReadOnly's files: every Sync naming one answers the refusal
 
 	afterRefusal func()         // AfterRefusal's action, run inside a refused WriteAt
 	pauseClone   func()         // PauseClone's wait, which the next CloneTarget takes
@@ -287,7 +289,7 @@ func (j *FakeJournal) Stats() journal.Stats {
 		NextVersion:    journal.Version{Counter: j.last + 1},
 		ReadOnly:       j.readOnly,
 		ReservedBytes:  j.reservedBytes,
-		Recovery:       journal.RecoveryStats{Owed: j.owed},
+		Recovery:       journal.RecoveryStats{Owed: j.owed, Unaccounted: j.unaccounted, UnnamedDebt: j.unnamed},
 	}
 
 	for tag, n := range j.held {
@@ -345,14 +347,46 @@ func (j *FakeJournal) Close() error {
 	return nil
 }
 
-// OweReconcile makes the journal report the metadata reconcile as owed, as a
-// journal does that opened over a damaged range. The debt is on disk, so a
-// Reopen does not clear it.
-func (j *FakeJournal) OweReconcile() {
+// OweReconcile makes the journal report the metadata reconcile as owed over
+// a range that names no record, as a journal does that opened over a damaged
+// range. The debt is on disk, so a Reopen does not clear it.
+func (j *FakeJournal) OweReconcile() { j.owe(true, false) }
+
+// OweNamedReconcile makes the journal report the metadata reconcile as owed
+// over ranges the open named: a debt of lost writes alone, whose records the
+// journal's own Reconciled settles.
+func (j *FakeJournal) OweNamedReconcile() { j.owe(false, false) }
+
+// OweUnaccounted makes the journal report the metadata reconcile as owed over
+// a corrupt record this open found whose effect its replacement loss does not
+// carry: the debt the open appends for unaccounted corruption.
+func (j *FakeJournal) OweUnaccounted() { j.owe(true, true) }
+
+// owe sets the debt the Owe calls report.
+func (j *FakeJournal) owe(unnamed, unaccounted bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	j.owed = true
+	j.unnamed = unnamed
+	j.unaccounted = unaccounted
+}
+
+// Reconciled settles whatever the journal owes, as the real journal's
+// does: the caller decides which debt may be settled. A refusal armed with
+// Refuse(CallReconciled, err) is the settle's own.
+func (j *FakeJournal) Reconciled(ctx context.Context) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if j.closed {
+		return journal.ErrClosed
+	}
+	if err := j.refused[CallReconciled]; err != nil {
+		return err
+	}
+	j.owed = false
+	return nil
 }
 
 // Reopen models the journal after a restart. It first closes what the
@@ -1357,6 +1391,7 @@ const (
 	CallDelete
 	CallCloneTarget
 	CallReserve
+	CallReconciled
 )
 
 // Refuse arms every call of kind c to answer err until Refuse is called with a
@@ -1404,6 +1439,9 @@ var refusalLimits = map[Call][]journal.Limit{
 		journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
 		journal.LimitVersion, journal.LimitSpare,
 	},
+	// Reconciled draws only the journal's own headroom class, so the one
+	// capacity refusal it can answer is that limit's.
+	CallReconciled: {journal.LimitHeadroom},
 }
 
 // refusalAllowed reports whether the journal can answer err to call c: a

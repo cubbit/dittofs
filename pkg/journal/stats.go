@@ -39,7 +39,8 @@ func (j *Journal) Stats() Stats {
 	r := j.opened.reporting
 	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
 		Ranges: slices.Clone(r.Ranges), Owed: j.core.ReconcileOwed(),
-		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed()}
+		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed(),
+		Unaccounted: r.Unaccounted, UnnamedDebt: r.UnnamedDebt}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -493,9 +494,25 @@ type RecoveryStats struct {
 	// record on disk, this open's own or an earlier one's, or the running
 	// journal's own steps keeping it. It stands until the settling record
 	// is durable. Nothing gates serves on it in this package; the engine
-	// refuses the shares of a journal that owes it until it runs the
-	// reconcile at start (RFC 8 section 2.5).
+	// refuses the shares of a journal whose debt is unnamed, or whose
+	// start-time settle did not finish, until it runs the reconcile at
+	// start (RFC 8 section 2.5).
 	Owed bool
+
+	// Unaccounted says this open's recovery leaves something the metadata
+	// reconcile must judge: a corrupt record whose effect its replacement
+	// loss does not carry — a removal, a loss, a clone, a hold — or bytes
+	// no verifying header covers.
+	Unaccounted bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: this open's unaccounted findings, or a debt an
+	// earlier open left that no per-range reconciled record follows. The
+	// engine reads it with Owed to decide whether the journal's own
+	// Reconciled can settle the debt before the shares are served. A debt
+	// of lost writes alone, whose headers name their extents, is named:
+	// the journal's own Reconciled settles it.
+	UnnamedDebt bool
 
 	// Counted says every range the debt covers is counted: each has its
 	// per-range `reconciled` record on disk, so the debt is cleared by a

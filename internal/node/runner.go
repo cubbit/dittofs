@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/node/step"
@@ -63,6 +64,9 @@ type runner struct {
 	// one was, and turned may read it.
 	turned func(ctx context.Context)
 	waits  bool
+	// turns and waiting let tests wait for the runner's own schedule.
+	turns   atomic.Uint64
+	waiting atomic.Bool
 
 	mu      sync.Mutex
 	refused map[string]bool // the kinds found with no step
@@ -111,6 +115,7 @@ func (r *runner) run(ctx context.Context, loop *monitor.Loop) {
 			full = r.clock.Elapsed()
 		}
 		next := (<-chan struct{})(now)
+		r.waiting.Store(false)
 		if r.waits = !r.turn(ctx, all); r.waits {
 			next = r.clock.After(full + runInterval - r.clock.Elapsed())
 		}
@@ -118,6 +123,8 @@ func (r *runner) run(ctx context.Context, loop *monitor.Loop) {
 		if r.turned != nil {
 			r.turned(ctx)
 		}
+		r.turns.Add(1)
+		r.waiting.Store(r.waits)
 		select {
 		case <-ctx.Done():
 			return
