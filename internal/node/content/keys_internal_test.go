@@ -71,3 +71,18 @@ func TestVerifyEscrowGivesUpWaitingForTheSlotWhenItsContextEnds(t *testing.T) {
 		t.Fatal("VerifyEscrow waiting for a held slot did not return once its context was cancelled")
 	}
 }
+
+// A stored kmip block's timeout, text with a unit as the section writes it,
+// decodes to its duration beside the block's other fields.
+func TestDecodeMaterialsReadsTheTimeoutAsWritten(t *testing.T) {
+	m, err := decodeMaterials([]byte(`{"kmip":{"endpoint":"kms:5696","key":"master","timeout":"5s"}}`))
+	if err != nil {
+		t.Fatalf("decode a kmip block with a timeout: %v", err)
+	}
+	if m.KMIP == nil || m.KMIP.Timeout != 5*time.Second || m.KMIP.Endpoint != "kms:5696" || m.KMIP.Key != "master" {
+		t.Errorf("decoded kmip block %+v, want endpoint kms:5696, key master and timeout 5s", m.KMIP)
+	}
+	if _, err := decodeMaterials([]byte(`{"kmip":{"timeout":"5"}}`)); err == nil {
+		t.Errorf("decode a timeout with no unit: nil error, want a refusal")
+	}
+}

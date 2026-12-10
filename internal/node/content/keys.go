@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/configunits"
 	"github.com/cubbit/dittofs/internal/keyfile"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
@@ -66,18 +67,47 @@ func (k *Keys) ProviderConfig(ctx context.Context, store [16]byte) (provider.Con
 		if !found {
 			continue
 		}
-		v := any(&t.Materials)
 		if key == keyMaterials {
 			materials = row.Value
-		} else {
-			v = &t.Escrowed
-		}
-		if err := json.Unmarshal(row.Value, v); err != nil {
+			m, err := decodeMaterials(row.Value)
+			if err != nil {
+				return provider.Config{}, nil, fmt.Errorf("content: the stored %s does not decode: %w", key, err)
+			}
+			t.Materials = m
+		} else if err := json.Unmarshal(row.Value, &t.Escrowed); err != nil {
 			return provider.Config{}, nil, fmt.Errorf("content: the stored %s does not decode: %w", key, err)
 		}
 	}
 	cfg, err := t.providerConfig(k.Passphrase, nil)
 	return cfg, materials, err
+}
+
+// decodeMaterials reads a stored remote.materials row, its kmip block's
+// timeout as the section writes it, text with a unit, which the standard
+// decode of a time.Duration refuses.
+func decodeMaterials(row []byte) (materialsSetting, error) {
+	var m struct {
+		materialsSetting
+		KMIP *struct {
+			kmipSetting
+			Timeout string `json:"timeout"`
+		} `json:"kmip"`
+	}
+	if err := json.Unmarshal(row, &m); err != nil {
+		return materialsSetting{}, err
+	}
+	if m.KMIP != nil {
+		k := m.KMIP.kmipSetting
+		if m.KMIP.Timeout != "" {
+			d, err := configunits.ParseDuration(m.KMIP.Timeout)
+			if err != nil {
+				return materialsSetting{}, fmt.Errorf("kmip.timeout: %w", err)
+			}
+			k.Timeout = d
+		}
+		m.materialsSetting.KMIP = &k
+	}
+	return m.materialsSetting, nil
 }
 
 // VerifyEscrow runs the escrow check of store's current key-file master key

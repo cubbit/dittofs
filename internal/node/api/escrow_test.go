@@ -301,6 +301,8 @@ func TestVerifyEscrowRefusedByCause(t *testing.T) {
 			k.StorageKeys = []keyprov.StorageKey{{ID: uuid.UUID(storageID).String()}}
 		}, http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"a key service", kmip, nil, http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
+		{"a key service with a timeout", `{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca","timeout":"5s"}}`, nil,
+			http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"no remote.materials", "", nil, http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"no passphrase", `{"key_file":"` + storage + `"}`, func(k *content.Keys, _ *api.Deps) { k.Passphrase = "" },
 			http.StatusInternalServerError, "", "", false},
