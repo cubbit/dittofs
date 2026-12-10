@@ -310,6 +310,13 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: LOCK24
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'A LOCK naming its lock owner new while that owner holds lock state is NFS4ERR_BAD_SEQID: RFC 21 §13, Tests expected to fail, the LOCK24 row (§4.2, RFC 7530 §16.10.4).'
+  where: {minor: ["0"]}
+  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
   status: fail
   fix: planned
@@ -1045,6 +1052,13 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'Try to unlock file after timed out should return NFS4ERR_EXPIRED or NFS4_OK, instead got NFS4ERR_BAD_STATEID'
+- test: LOCK24
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'A LOCK naming its lock owner new while that owner holds lock state is NFS4ERR_BAD_SEQID: RFC 21 §13, Tests expected to fail, the LOCK24 row (§4.2, RFC 7530 §16.10.4).'
+  where: {option: [kerberos]}
+  message: 'OP_LOCK should return NFS4_OK, instead got NFS4ERR_BAD_SEQID'
 - test: CR14
   status: fail
   fix: planned
