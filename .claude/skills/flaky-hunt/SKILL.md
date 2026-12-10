@@ -19,10 +19,11 @@ opens an issue on its own: it reports, and the person or the skill that called i
 
 Input: a branch (or a worktree) about to become a pull request.
 
-1. **Check for uncommitted tests, then list what to check.** First run `git status --short --
-   '*_test.go'`: a test file with changes that are not committed (`dt flaky scan` names it too) is
-   not read by what follows, so answer `VERDICT: NOT RUN` naming the files and stop; commit
-   first. Then the test files the branch adds or changes, and the tests in them:
+1. **Check for uncommitted tests, then list what to check.** First run
+   `test/harness/bin/dt flaky scan` and read its stderr. If it has the line `test files with
+   changes that are not committed are not scanned`, the files it names are not read by the steps
+   below (a deletion, `testdata` and hidden folders are not named): answer `VERDICT: NOT RUN`
+   naming them and stop; commit first. Then the test files the branch adds or changes, and the tests in them:
    ```bash
    git diff --name-only --diff-filter=AMR origin/develop...HEAD -- '*_test.go'
    git diff -U0 origin/develop...HEAD -- '*_test.go' | rg -o '^(\+|@@ .*)func (\([^)]*\) )?((Test|Fuzz)\w+)' -r '$3' | sort -u
@@ -48,7 +49,7 @@ Input: a branch (or a worktree) about to become a pull request.
    - R3, `-cpu 1,4`, and with CPU load on your own machine or VM when step 3 found a worker or a
      clock;
    - R4, disk load on your own machine or VM, when the test syncs, reopens a store or waits on a
-     deadline. `fio` writes 12 GB (`--size=1G --numjobs=2 --time_based --runtime=120 --unlink=1`) writes at most 2 GB and deletes its files as it ends.
+     deadline. `fio` (`--size=1G --numjobs=2 --time_based --runtime=120 --unlink=1`) uses at most 2 GB of disk and deletes its files as it ends; set `--runtime` to cover the whole test run.
 
    A test that skips under `-race` runs once more without it. Never put load runs (R3 with load,
    R4) on the shared queue.

@@ -84,6 +84,11 @@ func TestFlakyScanPathEdges(t *testing.T) {
 	if _, err := dt(t, "flaky", "scan", filepath.Join(dir, "real", "c.go")); err == nil {
 		t.Error("a path that is not a _test.go file: want an error")
 	}
+	if err := os.Symlink(filepath.Join(dir, "real", "a_test.go"), filepath.Join(dir, "l_test.go")); err == nil {
+		if _, err := dt(t, "flaky", "scan", filepath.Join(dir, "l_test.go")); err == nil {
+			t.Error("a named test file that is a link: want an error, not an empty scan")
+		}
+	}
 }
 
 // A path that cannot be read is an error, not a file left out; and a scan with
@@ -123,6 +128,26 @@ func TestFlakyScanErrorsAndWarning(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "not committed") || !strings.Contains(errOut.String(), "a_test.go") {
 		t.Errorf("dt flaky scan with an uncommitted test change, stderr:\n%s\nwant the warning naming a_test.go", errOut.String())
+	}
+
+	// A path git would quote (a space, a non-ASCII byte) is still named.
+	writeFile(t, filepath.Join(root, "sp ace", "s_test.go"), sleepyTest)
+	writeFile(t, filepath.Join(root, "unicod\u00e9", "u_test.go"), sleepyTest)
+	errOut.Reset()
+	cmd = newRoot(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs([]string{"flaky", "scan", "--base", "HEAD"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if w := errOut.String(); !strings.Contains(w, "sp ace") || !strings.Contains(w, "unicod\u00e9") {
+		t.Errorf("stderr:\n%s\nwant the warning to name the files with a space and a non-ASCII byte", w)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "sp ace")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "unicod\u00e9")); err != nil {
+		t.Fatal(err)
 	}
 
 	// Files the scan would skip anyway, a deletion, and a clean tree are silent.

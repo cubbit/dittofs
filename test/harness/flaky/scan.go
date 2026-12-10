@@ -107,9 +107,10 @@ func Scan(name string, src []byte) ([]Hit, error) {
 	})
 	ast.Inspect(f, s.visit)
 	slices.SortStableFunc(s.hits, func(a, b Hit) int {
-		return cmp.Or(a.Line-b.Line, strings.Compare(a.Scenario, b.Scenario))
+		return cmp.Or(a.Line-b.Line, strings.Compare(a.Scenario, b.Scenario), strings.Compare(a.Why, b.Why))
 	})
-	// Two calls of one shape on one line, as a nested call, are one suspect.
+	// Two calls of one shape and reason on one line, as a nested call, are one
+	// suspect; the reason is a sort key so another hit between them does not part them.
 	return slices.Compact(s.hits), nil
 }
 
@@ -243,9 +244,11 @@ func (s *scanner) inCleanup(n ast.Node) bool {
 
 // setByTest says whether the function around the os.Unsetenv call c also
 // calls t.Setenv on the same name before it: the other order loses the
-// variable's first value for the tests that follow. Only the receivers that
-// are a parameter of type testing.T, B or TB of a function around c count, and
-// a function literal that does not hold c (a sibling subtest) is not read.
+// variable's first value for the tests that follow. Only a receiver named like
+// a parameter of type testing.T, B or TB of a function around c counts, and a
+// function literal that does not hold c (a sibling subtest) is not read. The
+// match is by name: a local that shadows the parameter with another type is
+// not told apart, so its Setenv still exempts the Unsetenv (a missed hit).
 func (s *scanner) setByTest(c *ast.CallExpr) bool {
 	if len(c.Args) != 1 {
 		return false

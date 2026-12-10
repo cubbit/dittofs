@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -109,19 +110,28 @@ func testFiles(warn io.Writer, paths []string, base string) ([]string, error) {
 		}
 		// A deleted file hides no suspect, and a file the scan skips (testdata,
 		// a hidden folder) is not one it would read once committed.
-		if out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", "*_test.go").Output(); err == nil {
+		// -z keeps a path with a space or a non-ASCII byte unquoted, so the name is
+		// quoted here: a name with a newline cannot forge a line of the output.
+		if out, err := exec.Command("git", "-C", root, "status", "--porcelain", "-z", "--", "*_test.go").Output(); err == nil {
 			var open []string
-			for _, line := range strings.Split(string(out), "\n") {
-				if len(line) < 4 || strings.Contains(line[:2], "D") {
+			entries := strings.Split(string(out), "\x00")
+			for i := 0; i < len(entries); i++ {
+				line := entries[i]
+				if len(line) < 4 {
 					continue
 				}
-				p := line[3:]
-				if i := strings.LastIndex(p, " -> "); i >= 0 {
-					p = p[i+len(" -> "):]
+				xy, p := line[:2], line[3:]
+				if xy[0] == 'R' || xy[0] == 'C' || xy[1] == 'R' || xy[1] == 'C' {
+					i++ // the next field is the old name
+				}
+				// An unmerged entry (UD, DU, AA, ...) is still in the tree, except DD.
+				unmerged := xy[0] == 'U' || xy[1] == 'U' || xy == "AA" || xy == "DD"
+				if xy == "DD" || (!unmerged && strings.Contains(xy, "D")) {
+					continue
 				}
 				dir := strings.Split(filepath.ToSlash(filepath.Dir(p)), "/")
 				if isTest(p) && !slices.ContainsFunc(dir, func(c string) bool { return c != "." && hidden(c) }) {
-					open = append(open, p)
+					open = append(open, strconv.Quote(p))
 				}
 			}
 			if len(open) > 0 {
@@ -144,9 +154,10 @@ func testFiles(warn io.Writer, paths []string, base string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			if ok {
-				files = append(files, p)
+			if !ok {
+				return nil, fmt.Errorf("%s is not a regular file (a link is not followed)", p)
 			}
+			files = append(files, p)
 			continue
 		}
 		// A trailing separator makes the walk follow a folder that is a link.

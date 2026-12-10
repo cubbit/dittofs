@@ -77,6 +77,7 @@ func TestScan(t *testing.T) {
 		{"unset beside os.Setenv", "os.Setenv(k, \"\")\nos.Unsetenv(k)", []string{"S9@1", "S9@2"}},
 		{"unset beside a sibling subtest's t.Setenv", "t.Run(\"a\", func(t *testing.T) {\n\tt.Setenv(k, \"\")\n})\nt.Run(\"b\", func(t *testing.T) {\n\tos.Unsetenv(k)\n})", []string{"S9@5"}},
 		{"unset after t.Setenv of the parent", "t.Setenv(k, \"\")\nt.Run(\"a\", func(t *testing.T) {\n\tos.Unsetenv(k)\n})", nil},
+		{"same call twice around another hit", "os.Setenv(\"A\", \"1\"); os.Stdout = w; os.Setenv(\"B\", \"2\")", []string{"S9@1", "S9@1"}},
 		{"two shapes on one line", "os.Setenv(\"A\", \"b\"); time.Sleep(1)", []string{"S1@1", "S9@1"}},
 		{"wall time held in a duration", "d := time.Since(s)\nif d.Milliseconds() > 100 {}", []string{"S2@2"}},
 		{"unset in a cleanup", "t.Cleanup(func() { os.Unsetenv(\"K\") })", nil},

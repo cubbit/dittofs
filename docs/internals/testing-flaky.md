@@ -54,7 +54,7 @@ same load once fixed (#7803). Use more than plain repeats:
 | R1 repeat | `-count=100` (or `ditto-run ... -- -run TestX -count=100`) | most shapes, given enough runs |
 | R2 order | `-shuffle=on`; reproduce with `-shuffle=<seed>` | S9 shared state |
 | R3 few CPUs | `-cpu 1,4`, then CPU load (`taskset -c 0,1`, one busy loop per CPU) | S5, S6, S7, S20, S23 |
-| R4 slow disk | `fio --name=load --rw=write --bs=1M --size=1G --numjobs=2 --time_based --runtime=120 --unlink=1 --fsync=256 --directory=DIR` beside the run, with DIR on the disk the test's `t.TempDir()` uses (not a tmpfs) | S3, S10, S24 |
+| R4 slow disk | `fio --name=load --rw=write --bs=1M --size=1G --numjobs=2 --time_based --runtime=120 --unlink=1 --fsync=256 --directory=DIR` beside the run (set `--runtime` to cover it), with DIR on the disk the test's `t.TempDir()` uses (not a tmpfs) | S3, S10, S24 |
 | R5 base | the same run on the base branch | tells a new flake from an old one |
 
 - Run `-race` too, and without `-race` for a test that skips under it (allocation counts): a
