@@ -69,7 +69,7 @@ such as aes-gcm. It never changes after the namespace is created.`,
 			}
 			if cmd.Flags().Changed("encrypts") {
 				if _, dup := settings[encryptsKey]; dup {
-					return fmt.Errorf("%s: --encrypts and --setting %s both given: give one", cmd.CommandPath(), encryptsKey)
+					return fmt.Errorf("%s: --setting %s is not taken: state it with --encrypts alone", cmd.CommandPath(), encryptsKey)
 				}
 				enc, _ := cmd.Flags().GetBool("encrypts")
 				settings[encryptsKey] = json.RawMessage(strconv.FormatBool(enc))
