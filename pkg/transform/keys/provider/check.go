@@ -54,17 +54,6 @@ type check struct {
 	repairs map[entity.NamespaceID]bool
 }
 
-// namedLive is each master key of ids a live record of refs names, once.
-func namedLive(refs []masterRef, ids map[string]struct{}) []string {
-	var out []string
-	for _, r := range refs {
-		if _, ok := ids[r.id]; ok && r.state != stateDestroyed && !slices.Contains(out, r.id) {
-			out = append(out, r.id)
-		}
-	}
-	return out
-}
-
 // refsOf is the master key each record of rows names; a record held in the
 // clear, one that does not decode and a destroyed one that kept no ID name
 // none.
@@ -95,7 +84,8 @@ func (c *check) index(ns entity.NamespaceID, rows []Row) {
 // toRead is the master keys a check reads the state of: the primary, and at
 // open every master key a record names, a destroyed record's kept ID
 // included, so a marking cut short under a key that is not the primary
-// resumes; on each period, every master key wrapping a current data key and
+// resumes; on each period, every master key a live record names, so a key
+// read unavailable is read again for as long as a record still names it, and
 // every one whose marking has not completed. c.mu must be held.
 func (c *check) toRead(atOpen bool) []string {
 	ids := make(map[string]struct{})
@@ -104,7 +94,7 @@ func (c *check) toRead(atOpen bool) []string {
 	}
 	for _, refs := range c.refs {
 		for _, r := range refs {
-			if atOpen || r.kind == keys.KindDataKey && r.state == stateCurrent {
+			if atOpen || r.state != stateDestroyed {
 				ids[r.id] = struct{}{}
 			}
 		}
@@ -523,6 +513,16 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	c := &p.check
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// One walk of the records: the namespaces each master key a live record
+	// names wraps, once each.
+	live := make(map[string][]entity.NamespaceID)
+	for ns, refs := range c.refs {
+		for _, r := range refs {
+			if r.state != stateDestroyed && !slices.Contains(live[r.id], ns) {
+				live[r.id] = append(live[r.id], ns)
+			}
+		}
+	}
 	un := make(map[string]struct{})
 	// decision: a failed primary-version read lists the primary, so each
 	// namespace its records name carries material_unavailable, though every
@@ -530,39 +530,20 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	// this read is the main sign that the key service is down, and the
 	// namespaces it would stop serving are the ones to raise. Keep the key on
 	// the store alone if a separate signal of the key service's reach is built.
-	if c.primaryFailed {
-		if c.primary != nil {
-			un[string(c.primary)] = struct{}{}
-		} else {
-			for _, refs := range c.refs {
-				for _, r := range refs {
-					if r.state != stateDestroyed && p.custody.owns([]byte(r.id)) {
-						un[r.id] = struct{}{}
-					}
-				}
-			}
-		}
+	if c.primaryFailed && c.primary != nil {
+		un[string(c.primary)] = struct{}{}
 	}
-	for _, refs := range c.refs {
-		for _, r := range refs {
-			if r.state != stateDestroyed && (!p.custody.owns([]byte(r.id)) || c.states[r.id] == masterUnread) {
-				un[r.id] = struct{}{}
-			}
+	for id := range live {
+		owned := p.custody.owns([]byte(id))
+		if !owned || c.states[id] == masterUnread || c.primaryFailed && c.primary == nil {
+			un[id] = struct{}{}
 		}
 	}
 	// A key read unavailable counts only while a live record names it or it
-	// is the primary: a period re-reads no other, so its last state would
+	// is the primary: a period reads no other, so its last state would
 	// otherwise stay listed after a rotation away from it.
-	live := make(map[string]bool)
-	for _, refs := range c.refs {
-		for _, r := range refs {
-			if r.state != stateDestroyed {
-				live[r.id] = true
-			}
-		}
-	}
 	for id, st := range c.states {
-		if st == masterUnavailable && (live[id] || id == string(c.primary)) {
+		if _, named := live[id]; st == masterUnavailable && (named || id == string(c.primary)) {
 			un[id] = struct{}{}
 		}
 	}
@@ -574,16 +555,11 @@ func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]
 	}
 	for _, id := range slices.Sorted(maps.Keys(un)) {
 		unavailable = append(unavailable, []byte(id))
-	}
-	if len(un) > 0 {
-		named = make(map[string][]entity.NamespaceID)
-		for ns, refs := range c.refs {
-			for _, id := range namedLive(refs, un) {
-				named[id] = append(named[id], ns)
+		if nss := live[id]; len(nss) > 0 {
+			if named == nil {
+				named = make(map[string][]entity.NamespaceID)
 			}
-		}
-		for _, nss := range named {
-			slices.SortFunc(nss, func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
+			named[id] = slices.SortedFunc(slices.Values(nss), func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(c.destroyed)) {
