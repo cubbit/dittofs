@@ -46,7 +46,6 @@ const (
 	nfs4ErrAccess       = 13
 	nfs4ErrDenied       = 10010
 	nfs4ErrBadStateid   = 10025
-	nfs4ErrBadSeqid     = 10026
 	nfs4ErrClientIDBusy = 10074
 )
 
@@ -77,7 +76,6 @@ const (
 	delegateNoneExt  = 3 // OPEN_DELEGATE_NONE_EXT
 	wndContention    = 1 // WND4_CONTENTION
 	wndResource      = 2 // WND4_RESOURCE
-	readLock         = 1 // READ_LT
 	writeLock        = 2 // WRITE_LT
 	fileSync4        = 2 // FILE_SYNC4
 	fattr4Size       = 4 // FATTR4_SIZE
@@ -1763,32 +1761,4 @@ func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
 	b := n.client40(aliceUID, "holding", 1)
 	b.opened("f", "oo", shareAccessBoth)
 	m.do(setClientID4("holding", 1)).want(t, "mallory's SETCLIENTID of a name whose client holds an open", statusInUse)
-}
-
-// A LOCK that names its lock owner new while the owner already holds lock
-// state under the open, at the lock seqid the owner's sequence expects next,
-// is NFS4_OK under the owner's lock state, as pynfs's LOCK24 sends it after a
-// LOCK and a LOCKU; at a lock seqid the owner already used it is
-// NFS4ERR_BAD_SEQID, and the open owner's seqid does not move (RFC 7530
-// sections 9.1.7 and 16.10.4).
-func TestNFSv40LockNamingItsOwnerNewAgainOverLoopback(t *testing.T) {
-	n := newStateNode(t, only4)
-	file := putFH(n.file("f", []byte("held")))
-	a := n.client40(plainUID, "relock", 1)
-	open := a.opened("f", "oo", shareAccessBoth)
-
-	first := a.do(file, lockNew4(readLock, 0, lengthToEnd, 3, open, 0, a.id, "lo"))
-	first.want(t, "the LOCK introducing the lock owner at its seqid 0", nfs4OK, nfs4OK)
-	a.do(file, locku4(readLock, 1, first.stateid(t, 1), 0, lengthToEnd)).
-		want(t, "the lock owner's LOCKU at its seqid 1", nfs4OK, nfs4OK)
-
-	a.do(file, lockNew4(writeLock, 0, lengthToEnd, 4, open, 0, a.id, "lo")).
-		want(t, "the LOCK naming the lock owner new at its used seqid 0", nfs4OK, nfs4ErrBadSeqid)
-
-	again := a.do(file, lockNew4(writeLock, 0, lengthToEnd, 4, open, 2, a.id, "lo"))
-	again.want(t, "the LOCK naming the lock owner new at its next seqid 2", nfs4OK, nfs4OK)
-
-	if got, want := again.stateid(t, 1)[wire.XDRUnit:], first.stateid(t, 1)[wire.XDRUnit:]; !bytes.Equal(got, want) {
-		t.Errorf("the second LOCK's stateid names %x, want the lock owner's lock state %x", got, want)
-	}
 }

@@ -765,10 +765,8 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 			}
 			// A numbered owner (NFSv4.0) named new that already holds lock
 			// state under op is out of sequence (RFC 7530 §16.10.5), and moves
-			// no number, unless its lock seqid is the one the owner's sequence
-			// expects next: that continues the owner, as knfsd serves it, and
-			// takes the lock under its lock state. NFSv4.1 names its owner
-			// new whenever it lacks the lock stateid (RFC 8881 §18.10.3).
+			// no number; NFSv4.1 names its owner new whenever it lacks the
+			// lock stateid (RFC 8881 §18.10.3).
 			//
 			// decision: a reclaim is exempt. A reclaiming client counts its
 			// lock state lost, but in a shard that lost nothing it survives,
@@ -781,12 +779,7 @@ func (v locks) Lock(ctx context.Context, who Caller, f FileKey, r LockReq) (Lock
 			// §16.10.5 keys the rule on lock state the client created), so
 			// its poll names the owner new and is served.
 			if ls := e.lockState(r.Owner, openToken(op)); introduces && r.Seqs.Owner != nil && !r.Reclaim && ls != nil && !ls.unnamed {
-				t.smu.Lock()
-				next := t.seqs.Check(locksOwner(r.Owner), r.Seqs.NewOwner)
-				t.smu.Unlock()
-				if !next {
-					return ErrBadSeqID
-				}
+				return ErrBadSeqID
 			}
 			if i, v, ok := lockSeq(op, r.Replay); ok {
 				if op.Durable.LockSeq[i] == v {
