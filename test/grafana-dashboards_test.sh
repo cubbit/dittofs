@@ -13,7 +13,7 @@ ASSERTIONS=0
 ok()   { ASSERTIONS=$((ASSERTIONS + 1)); echo "ok: $1"; }
 fail() { FAILURES=$((FAILURES + 1));     echo "FAIL: $1"; }
 
-WORK=$(mktemp -d)
+WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 cat >"$WORK/stats.go" <<'GO'
@@ -136,6 +136,36 @@ expect "a histogram's bare name is refused" 1 "dittofs_engine_read_seconds is no
 
 reset; dash a 3 "what" 'sum(rate(dittofs_engine_read_seconds_bucket[1m]))' >"$WORK/d/engine.json"
 expect "a histogram's _bucket is accepted" 0 "ok:"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_total' >"$WORK/d/engine.json"
+expect "a counter declared with _total is accepted" 0 "ok:"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_total2' >"$WORK/d/engine.json"
+expect "a series name with a digit is read whole and refused" 1 "dittofs_engine_self_fences_total2 is not a series"
+
+reset; printf '%s' '{"uid":"a","panels":[{"id":2,"type":"stat","title":""}]}' >"$WORK/d/a.json"
+expect "a panel with an empty title and no description is refused" 1 'panel "id 2" has no description'
+
+reset; printf '%s' '{"uid":"a","panels":[{"id":2,"type":"stat","title":"P","description":"d","targets":[{"expr":5},{"expr":"up{i=\"$nope\"}"}]}]}' >"$WORK/d/a.json"
+expect "a malformed query is a failure, not a pass" 1 "a.json: could not read the queries"
+
+reset; printf '%s' '"str"' >"$WORK/d/a.json"; dash b 2 "what" 'up' >"$WORK/d/b.json"
+expect "a JSON file that is not an object is refused" 1 "a.json: not valid JSON"
+
+reset; dash '' 2 "what" 'up' >"$WORK/d/a.json"
+expect "a dashboard with no uid is refused" 1 "a.json: has no uid"
+
+reset; dash 'a b' 2 "what" 'up' >"$WORK/d/a.json"; dash 'a b' 2 "what" 'up' >"$WORK/d/b.json"
+expect "a repeated uid with a space is named whole" 1 "uid a b is used by two dashboards"
+
+reset; dash '*' 2 "what" 'up' >"$WORK/d/a.json"; dash '*' 2 "what" 'up' >"$WORK/d/b.json"
+expect "a repeated uid that is a glob is named as it is" 1 "uid * is used by two dashboards"
+
+reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(up{instance=\"$inst\"}, class)"}]' >"$WORK/d/a.json"
+expect "an undefined variable in a template variable's query is refused" 1 'a query uses $inst, which the dashboard does not define'
+
+reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(dittofs_engine_bogus_total, class)"}]' >"$WORK/d/engine.json"
+expect "an undeclared series in a template variable's query is refused" 1 "dittofs_engine_bogus_total is not a series"
 
 echo
 echo "$ASSERTIONS passed, $FAILURES failed"

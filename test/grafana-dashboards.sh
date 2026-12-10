@@ -2,11 +2,11 @@
 # Checks the Grafana dashboards the local monitoring stack provisions.
 #
 # Every file in the dashboards directory:
-#   1. is valid JSON;
-#   2. has a uid no other file has, and panel ids that are unique in the file (rows
+#   1. is a valid JSON object;
+#   2. has a uid no other file has (and has one), and panel ids that are unique in the file (rows
 #      and the panels inside a collapsed row included);
-#   3. uses in a query only template variables the dashboard defines, or the
-#      built-ins Grafana fills in;
+#   3. uses in a query, and in a template variable's query, only template variables
+#      the dashboard defines, or the built-ins Grafana fills in;
 #   4. has a description on every panel that is not a row.
 # engine.json also names, in its queries, only series the node exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
@@ -21,7 +21,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${1:-$ROOT/scripts/monitoring/grafana/dashboards}"
 STATS="${2:-$ROOT/internal/node/stats.go}"
-BUILTINS='["__rate_interval","__interval","__interval_ms","__range","__range_s","__range_ms","__from","__to","__dashboard","__user","__org"]'
+BUILTINS='["__rate_interval","__rate_interval_ms","__interval","__interval_ms","__range","__range_s","__range_ms","__from","__to","__dashboard","__user","__org"]'
+QUERIES='def queries: [(.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty),
+	(.templating.list[]? | (.query, .definition) | strings)];
+'
 FAILURES=0
 
 bad() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
@@ -34,7 +37,7 @@ bad() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
 declared() {
 	local vars kinds
 	vars=$(sed -n 's/^[[:space:]]*\([A-Za-z]*\)[[:space:]]*=[[:space:]]*engineDesc("\([a-z_]*\)".*/\1 \2/p' "$STATS")
-	kinds=$(sed -n 's/^[[:space:]]*\(counter\|histogram\)(\([A-Za-z]*\),.*/\2 \1/p' "$STATS")
+	kinds=$(sed -nE 's/^[[:space:]]*(counter|histogram)\(([A-Za-z]*),.*/\2 \1/p' "$STATS")
 	{
 		awk 'NR == FNR { kind[$1] = $2; next }
 			($1 in kind) {
@@ -53,39 +56,54 @@ files=("$DIR"/*.json)
 uids=""
 for f in "${files[@]}"; do
 	name=$(basename "$f")
-	if ! jq -e . "$f" >/dev/null 2>&1; then
-		bad "$name: not valid JSON"
+	if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
+		bad "$name: not valid JSON, or not a JSON object"
 		continue
 	fi
-	uids+="$(jq -r '.uid // empty' "$f")"$'\n'
+	uid=$(jq -r '.uid // empty' "$f")
+	[ -n "$uid" ] || bad "$name: has no uid"
+	uids+="$uid"$'\n'
 
-	dup=$(jq -r '[.panels[]? | recurse(.panels[]?) | .id] | group_by(.) | map(select(length > 1) | .[0]) | .[]' "$f")
-	for id in $dup; do bad "$name: panel id $id is used twice"; done
+	dup=$(jq -r '[.panels[]? | recurse(.panels[]?) | .id] | group_by(.) | map(select(length > 1) | .[0]) | .[]' "$f") ||
+		{ bad "$name: could not read the panel ids"; continue; }
+	while IFS= read -r id; do
+		[ -n "$id" ] && bad "$name: panel id $id is used twice"
+	done <<<"$dup"
 
+	# QUERIES: every query of the file, the panels' targets and the template variables' queries.
+	# A jq failure on a malformed query is a FAIL, since a process substitution would hide it.
+	vars=$(jq -r --argjson b "$BUILTINS" "$QUERIES"'
+		([.templating.list[]?.name] + $b) as $ok
+		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)") | .[0])
+		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f") ||
+		{ bad "$name: could not read the queries"; continue; }
 	while IFS= read -r v; do
 		[ -n "$v" ] && bad "$name: a query uses \$$v, which the dashboard does not define"
-	done < <(jq -r --argjson b "$BUILTINS" '
-		([.templating.list[]?.name] + $b) as $ok
-		| [.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty
-		   | scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)") | .[0]]
-		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f")
+	done <<<"$vars"
 
+	titles=$(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
+		| select((.description // "") == "")
+		| ((.title | select(. != "")) // ("id " + (.id | tostring)))' "$f") ||
+		{ bad "$name: could not read the panels"; continue; }
 	while IFS= read -r t; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
-	done < <(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
-		| select((.description // "") == "") | (.title // ("id " + (.id | tostring)))' "$f")
+	done <<<"$titles"
 
 	if [ "$name" = engine.json ]; then
 		known=$(declared)
+		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-z0-9_]+")) | unique | .[]' "$f") ||
+			{ bad "$name: could not read the queries"; continue; }
 		while IFS= read -r m; do
+			[ -n "$m" ] || continue
 			grep -qxF -e "$m" <<<"$known" ||
 				bad "$name: $m is not a series internal/node/stats.go declares, as the stack ingests it"
-		done < <(jq -r '[.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty
-			| scan("dittofs_(?:engine|health)_[a-z_]+")] | unique | .[]' "$f")
+		done <<<"$names"
 	fi
 done
 
-for u in $(printf '%s' "$uids" | sort | uniq -d); do bad "uid $u is used by two dashboards"; done
+while IFS= read -r u; do
+	[ -n "$u" ] && bad "uid $u is used by two dashboards"
+done < <(printf '%s' "$uids" | sort | uniq -d)
 
 [ "$FAILURES" -eq 0 ] && echo "ok: ${#files[@]} dashboards"
 [ "$FAILURES" -eq 0 ]
