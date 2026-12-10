@@ -56,6 +56,16 @@ func (j *Journal) Stats() Stats {
 	return s
 }
 
+// LossGeneration returns the journal's loss generation without building the
+// rest of Stats: the engine's write verifier samples it on every write and
+// commit. After Close it returns zero, as Stats returns its zero Stats.
+func (j *Journal) LossGeneration() uint64 {
+	if j.closed.Load() || j.core == nil {
+		return 0
+	}
+	return j.core.LossGeneration()
+}
+
 // SparesReady reports whether the journal's spare pool has reached every
 // target at least once since it started. It stays true afterwards, so a
 // caller gating startup on it does not see a later take as unready. After

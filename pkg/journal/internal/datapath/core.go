@@ -1338,6 +1338,11 @@ func deferredLossOf(l durability.Loss) reclaim.DeferredLoss {
 // Durability returns the durability layer.
 func (c *Core) Durability() *durability.Durability { return c.dur }
 
+// LossGeneration reads the directory's loss generation without collecting
+// the rest of the statistics: the engine's write verifier samples it on
+// every write and commit.
+func (c *Core) LossGeneration() uint64 { return c.dur.Generation() }
+
 // ReadOnlyRefusal is the refusal a call that would append a record answers
 // at once on a read-only journal (RFC 1 section 5.4), or nil: the durability
 // layer's own read-only check, the one the headroom's and the content
