@@ -640,7 +640,7 @@ cmd_start() {
     runt run -d --name "$METRICS_CONTAINER" \
         --network host "${selinux_args[@]}" \
         --user 65534:65534 --cap-drop ALL --security-opt no-new-privileges \
-        --read-only --memory 900m \
+        --read-only --memory 900m -e GOMEMLIMIT=700MiB \
         "${log_args[@]}" \
         --label "$LABEL" \
         --label "io.dittofs.monitoring.metrics_port=$METRICS_PORT" \

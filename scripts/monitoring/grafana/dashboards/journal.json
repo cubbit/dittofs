@@ -290,7 +290,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Per-share journal usage against the share's journal_limit. A share whose limit series is present and zero shows 'unbounded'; a missing limit sample shows 'no data'. Only the worst shares are labelled; the unlabelled total is deliberately excluded.",
+      "description": "Per-share journal usage against the share's journal_limit. A share whose limit series is present and zero shows 'unbounded'; a missing limit sample shows 'no data'. Only the 20 largest shares per figure are labelled, so a small share near its own limit can have no row; the unlabelled total is deliberately excluded.",
       "fieldConfig": {
         "defaults": {
           "unit": "bytes"
@@ -370,7 +370,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace(label_replace(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_held_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\") or label_join(label_replace(label_replace((dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"share\")",
+          "expr": "label_join(label_replace(label_replace(dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_held_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace((dittofs_journal_share_used_bytes{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -412,7 +412,7 @@
               "stream": true
             },
             "renameByName": {
-              "row\\metric": "Share"
+              "row\\metric": "Share / journal"
             }
           }
         }
@@ -1469,7 +1469,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace(label_replace(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"journal\", \"stream\")",
+          "expr": "label_join(label_replace(label_replace(dittofs_journal_sync_mark_through{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1513,7 +1513,7 @@
               "row": false
             },
             "renameByName": {
-              "row\\metric": "Journal / stream"
+              "row\\metric": "Stream / journal"
             }
           }
         }
@@ -1927,6 +1927,81 @@
       ],
       "title": "Export omissions",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Whether the host-side collector can scrape the node's metrics listener. If this is down, every journal panel is empty; check the node's metrics.listen and MONITORING_NODE_METRICS_PORT.",
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "DOWN",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "UP",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 83
+      },
+      "id": 24,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "up{job=\"dittofs\",instance=\"$instance\"}",
+          "instant": true,
+          "legendFormat": "scrape",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Metrics scrape",
+      "type": "stat"
     }
   ],
   "refresh": "30s",
