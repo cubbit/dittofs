@@ -475,8 +475,8 @@ class CompetitorComparisons(unittest.TestCase):
             self.assertFalse([k for k in band if k.startswith("juicefs")],
                              "a competitor entity entered the banded nightly set")
             title = out.splitlines()[0]
-            self.assertIn("of knfsd over NFSv4.1", title)
-            self.assertNotIn("JuiceFS", title, "a competitor must not be the headline when a core figure is complete")
+            self.assertTrue(title.startswith("DittoFS at 100% of knfsd over NFS"), title)
+            self.assertIn("vs JuiceFS over NFS vs JuiceFS", title)
         finally:
             shutil.rmtree(work)
 
@@ -606,7 +606,8 @@ class NFSNight(unittest.TestCase):
                 with self.subTest(point=point):
                     work = tempfile.mkdtemp()
                     try:
-                        _, extra = score(write_nfs_night(work, "2026-11-11", drop=point))
+                        out, extra = score(write_nfs_night(work, "2026-11-11", drop=point))
+                        self.assertIn("incomplete, no figure tonight", out.splitlines()[0])
                         fig = extra["figures"]["nfs-night"]
                         self.assertIsNone(fig["areas"][area])
                         self.assertIsNone(fig["score"])

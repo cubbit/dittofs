@@ -965,6 +965,9 @@ def main():
         title = f"{mark}DittoFS at {pct(figures[c]['score'])} of {cmp['against']} over {cmp['label']}"
         for x in shown[1:]:
             title += f", and at {pct(figures[x]['score'])} of {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']}"
+        for x in complete:
+            if x not in shown:
+                title += f"; vs {COMPARISONS[x]['against']} over {COMPARISONS[x]['label']} {pct(figures[x]['score'])}"
         if missing:
             title += f"; the {' and '.join(missing)} comparison incomplete tonight"
     else:
@@ -975,7 +978,8 @@ def main():
             # and the count, carry all a reader needs to go look.
             picked = [p.strip() for p in why.split(";")[:3]]
             why = "; ".join(picked) + f"; and {why.count(';') + 1 - len(picked)} more"
-        title = f":x: Nightly performance: incomplete, no core figure tonight ({why or 'no points'})"
+        core = "core " if any(c in ran for c in AGGREGATE + ("nfs-v41",)) else ""
+        title = f":x: Nightly performance: incomplete, no {core}figure tonight ({why or 'no points'})"
         for c in complete:
             if c not in AGGREGATE and c != "nfs-v41":
                 title += f"; vs {COMPARISONS[c]['against']} over {COMPARISONS[c]['label']} {pct(figures[c]['score'])}"
