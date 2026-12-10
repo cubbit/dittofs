@@ -46,8 +46,9 @@ var (
 	ErrNoBackChannel = errors.New("nfs: no connection is bound to the back channel")
 	// ErrNoSlot: no usable slot freed before the caller's context ended.
 	ErrNoSlot = errors.New("nfs: no back channel slot freed before the context ended")
-	// ErrChannelSilent: no slot was granted, every slot is retired, or the
-	// last two calls were refused at the RPC level with no answer between.
+	// ErrChannelSilent: no slot was granted, every slot is retired, the
+	// client answered a call with a session error, or the last two calls
+	// were refused at the RPC level with no answer between.
 	ErrChannelSilent = errors.New("nfs: the client answers no call on the back channel")
 	// ErrBindClosed: the connection's list was taken by its close, or the
 	// channel's session has ended, so a bind binds nothing.
@@ -714,6 +715,15 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 		// keeping its first sending's reading, for the client's next back
 		// channel (RFC 8881 sections 2.10.6.2 and 18.46.3). The fault comes
 		// before the slot is freed, so the slot takes no carried call here.
+		//
+		// decision: NFS4ERR_CONN_NOT_BOUND_TO_SESSION faults the channel as
+		// NFS4ERR_BADSESSION does, though a rebind of the connection could
+		// answer it, and a faulted channel is never revived: a Bind to it
+		// answers ErrChannelSilent, and the client makes a new session, as
+		// the flag asks. Its ceiling is a client with another connection
+		// still bound, which loses its back channel for one stale
+		// connection. Overturned if a client is seen answering it and then
+		// rebinding.
 		e.w.forget(e.xid)
 
 		b.faulted = true
