@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -34,15 +35,23 @@ var errRead = errors.New("control plane unreachable")
 // faultyReader is the control plane with its setting reads failing while
 // fail is set, or only those at failNS's scope when it is set, and waiting on
 // hold while it is non-nil, after closing held: every read, or only those at
-// holdNS's scope when it is set.
+// holdNS's scope when it is set. Its listing fails while failList is set.
 type faultyReader struct {
 	NamespaceReader
-	fail   atomic.Bool
-	failNS entity.NamespaceID
-	hold   chan struct{}
-	held   chan struct{}
-	holdNS entity.NamespaceID
-	once   sync.Once
+	fail     atomic.Bool
+	failList atomic.Bool
+	failNS   entity.NamespaceID
+	hold     chan struct{}
+	held     chan struct{}
+	holdNS   entity.NamespaceID
+	once     sync.Once
+}
+
+func (f *faultyReader) Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error] {
+	if f.failList.Load() {
+		return func(yield func(entity.Namespace, error) bool) { yield(entity.Namespace{}, errRead) }
+	}
+	return f.NamespaceReader.Namespaces(ctx, after)
 }
 
 func (f *faultyReader) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
@@ -238,6 +247,59 @@ func TestEncryptsWakeAfterAFailedRoundWaitsTheBackoff(t *testing.T) {
 	}
 	if n := len(e.wake); n != 1 {
 		t.Errorf("the lookup's wake after the backoff's round: %d pending, want 1, untaken", n)
+	}
+}
+
+// A round that fails, its failed fill then filled by another caller before
+// Run waits again, leaves nothing to retry: Run then listens for a wake, or a
+// later failed fill would never be retried.
+func TestEncryptsWakeHeardOnceNothingWaits(t *testing.T) {
+	cp, _, _, off, other := encryptsStore(t)
+	b := [16]byte{15: 0xB}
+	f := &faultyReader{NamespaceReader: cp}
+	clock := sim.NewTestClock(time.Unix(0, 0))
+	e := NewEncrypts(f, clock, nil)
+	parks := make(chan bool, 8)
+	e.parked = func(wake bool) { parks <- wake }
+	next := func(what string) bool {
+		t.Helper()
+		select {
+		case w := <-parks:
+			return w
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: Run did not wait in 10s", what)
+			return false
+		}
+	}
+
+	// Store b's listing and namespace off's read fail, so the round retries
+	// store b first, failing on its namespace other, then off, held.
+	f.failList.Store(true)
+	if err := e.FillStore(t.Context(), b); !errors.Is(err, errRead) {
+		t.Fatalf("FillStore under the listing's fault: %v, want %v", err, errRead)
+	}
+	f.failList.Store(false)
+	f.fail.Store(true)
+	if err := e.Fill(t.Context(), off); !errors.Is(err, errRead) {
+		t.Fatalf("Fill under the fault: %v, want %v", err, errRead)
+	}
+	f.hold, f.held, f.holdNS = make(chan struct{}), make(chan struct{}), off
+
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	t.Cleanup(func() { stop(); <-done })
+	if !next("the first wait") {
+		t.Errorf("Run's first wait: not listening for a wake, want listening")
+	}
+	waitFor(t, "the round's read of off held", f.held)
+	f.fail.Store(false)
+	if err := e.Fill(t.Context(), other); err != nil {
+		t.Fatalf("another caller's Fill of the round's failed namespace: %v", err)
+	}
+	close(f.hold)
+	if !next("the wait after the failed round, nothing left to retry") {
+		t.Errorf("Run's wait after a failed round with nothing to retry: not listening for a wake, want listening")
 	}
 }
 
