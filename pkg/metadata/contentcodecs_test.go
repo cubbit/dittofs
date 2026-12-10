@@ -44,10 +44,14 @@ func contentCodecCases() []codecCase {
 			"01" + hex.EncodeToString(hash[:]) + "00000001" + hexU64(512) + hexU64(1<<20) + v16(1) + v16(2) + hexU64(3),
 			func(b []byte) (any, error) { return decodeRef(fid, 4096, b) }},
 		{"hole", hole{entity.ExtentOf(10, 20), entity.VersionOf(5), 7, false}, encodeHole(hole{entity.ExtentOf(10, 20), entity.VersionOf(5), 7, false}),
-			"01" + hexU64(20) + v16(5) + hexU64(7) + "00",
+			"02" + hexU64(20) + v16(5) + hexU64(7) + "00",
+			func(b []byte) (any, error) { return decodeHole(10, b) }},
+		// A hole as written before lost runs were recorded: v1, no lost byte.
+		{"hole before lost runs", hole{entity.ExtentOf(10, 20), entity.VersionOf(5), 7, false},
+			mustHex("01" + hexU64(20) + v16(5) + hexU64(7)), "01" + hexU64(20) + v16(5) + hexU64(7),
 			func(b []byte) (any, error) { return decodeHole(10, b) }},
 		{"lost run", hole{entity.ExtentOf(10, 20), entity.VersionOf(5), 7, true}, encodeHole(hole{entity.ExtentOf(10, 20), entity.VersionOf(5), 7, true}),
-			"01" + hexU64(20) + v16(5) + hexU64(7) + "01",
+			"02" + hexU64(20) + v16(5) + hexU64(7) + "01",
 			func(b []byte) (any, error) { return decodeHole(10, b) }},
 		{"overwrite", overwrite{Extent: entity.ExtentOf(1<<20, 2<<20), Version: entity.VersionOf(3), Born: 1},
 			encodeOverwrite(overwrite{Extent: entity.ExtentOf(1<<20, 2<<20), Version: entity.VersionOf(3), Born: 1}),
@@ -80,6 +84,9 @@ func contentCodecCases() []codecCase {
 	}
 }
 
+// unknownVersion is a value version no content codec has reached.
+const unknownVersion = 0xff
+
 func TestContentCodecs(t *testing.T) {
 	for _, c := range contentCodecCases() {
 		t.Run(c.name, func(t *testing.T) {
@@ -90,7 +97,7 @@ func TestContentCodecs(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(got, c.value) {
 				t.Fatalf("round trip:\n got %+v, %v\nwant %+v", got, err, c.value)
 			}
-			if _, err := c.dec(append([]byte{2}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
+			if _, err := c.dec(append([]byte{unknownVersion}, c.enc[1:]...)); !errors.Is(err, codec.ErrVersion) {
 				t.Errorf("unknown version: %v", err)
 			}
 			if _, err := c.dec(append(c.enc, 0)); !errors.Is(err, codec.ErrTrailing) {

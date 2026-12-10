@@ -67,8 +67,12 @@ type hole struct {
 	Lost    bool
 }
 
+// holeV2 adds Lost after born. A hole written at v1, before lost runs were
+// recorded, has no such byte and decodes as not lost.
+const holeV2 = 2
+
 func encodeHole(h hole) []byte {
-	return codec.NewWriter(v1).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Bool(h.Lost).Encode()
+	return codec.NewWriter(holeV2).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Bool(h.Lost).Encode()
 }
 
 // dataHoles is hs less its lost runs: the holes that read as zeros.
@@ -77,14 +81,16 @@ func dataHoles(hs []hole) []hole {
 }
 
 func decodeHole(start int64, b []byte) (hole, error) {
-	r, err := open(b)
+	r, ver, err := codec.NewReader(b, v1, holeV2)
 	if err != nil {
 		return hole{}, fileRecord(err)
 	}
 	h := hole{Extent: entity.ExtentOf(start, int64(r.Uint64()))}
 	h.Version = readVersion(r)
 	h.Born = entity.SnapshotCut(r.Uint64())
-	h.Lost = r.Bool()
+	if ver >= holeV2 {
+		h.Lost = r.Bool()
+	}
 	return h, fileRecord(checkEpochs(r, h.Version))
 }
 
