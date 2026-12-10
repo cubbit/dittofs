@@ -45,9 +45,7 @@ func (h *Handlers) freeStateid(
 		return void{}, nil
 	}
 
-	if sess := h.Sessions.ByRef(r.Call.Client, r.Call.Session); sess != nil {
-		h.Sessions.ForgetRevoked(sess)
-	}
+	h.Sessions.ForgetRevoked(r.Call.Client)
 
 	return void{}, nil
 }
