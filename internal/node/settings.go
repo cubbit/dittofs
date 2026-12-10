@@ -316,7 +316,7 @@ func (n *Node) applyJournalLimits(ctx context.Context, snap *settings.Snapshot, 
 
 // checkPortsFor is an adapter section's write check over the port rule: the
 // section CheckTx runs it with the section's effective value at the write's
-// scope, on the node serving the API (RFC 13 section 6).
+// scope, node naming the node serving the API (RFC 13 section 6).
 func checkPortsFor[T asettings.Settings](
 	node entity.NodeID,
 ) func(entity.ControlPlaneTx, settings.Write, T) error {
@@ -329,7 +329,7 @@ func checkPortsFor[T asettings.Settings](
 // which reconcile reads and the API's write check judges a write by. Each
 // component's section joins it with the component; the adapters' sections
 // carry the port rule, which judges a written port against the other
-// adapter's on the node serving the API (RFC 13 section 6).
+// adapter's on every node the write reaches (RFC 13 section 6).
 //
 // decision: the remote tier's sections (content.Sections) join ahead of the
 // remote store, which no node composes yet, so a store's and a namespace's

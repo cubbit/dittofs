@@ -286,7 +286,7 @@ func (n Nodes) NodeRecords(ctx context.Context, after entity.NodeID) iter.Seq2[e
 	}
 	// A node's status, lease and clock rows share its record's prefix.
 	rows := pages(ctx, n.s.kv, []byte{keys.KindN}, cursor, func(_ kv.Reader, kvp kv.KeyValue) (row, error) {
-		if len(kvp.Key) != 1+keys.IDLen {
+		if len(kvp.Key) != nodeRecordKeyLen {
 			return row{}, nil
 		}
 		rec, err := decodeNode(entity.NodeID(kvp.Key[1:]), kvp.Value)
@@ -486,6 +486,11 @@ func settingAt(k []byte) (entity.SettingScope, string, error) {
 }
 
 func nodeKey(id entity.NodeID) []byte { return keys.ID([]byte{keys.KindN}, id[:]) }
+
+// nodeRecordKeyLen is the length of a node record's key: the kind byte, then
+// the node's ID. A node's status, lease and clock rows share the prefix and
+// are longer.
+const nodeRecordKeyLen = 1 + keys.IDLen
 
 func nodeStatusKey(id entity.NodeID) []byte { return append(nodeKey(id), keys.NSt) }
 

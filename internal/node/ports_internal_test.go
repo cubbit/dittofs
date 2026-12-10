@@ -66,6 +66,7 @@ func portTable() settings.Table {
 // portStore is a control plane over an in-memory Badger, and that Badger,
 // which TestCheckPortsOtherOverrideReadTracked writes beneath the store.
 type portStore struct {
+	st *metadata.Store
 	cp metadata.ControlPlane
 	db kv.KV
 }
@@ -96,6 +97,7 @@ func openPorts(t *testing.T) portStore {
 	}
 
 	return portStore{
+		st: st,
 		cp: st.ControlPlane(),
 		db: db,
 	}
@@ -398,6 +400,39 @@ func TestCheckPortsNewerSchemaRowRefused(t *testing.T) {
 	if !errors.Is(err, settings.ErrNewerSchema) {
 		t.Fatalf("node X put smb 7001 over a newer nfs row: err = %v, want settings.ErrNewerSchema", err)
 	}
+}
+
+// register gives node a record, as a node's start does.
+func (s portStore) register(t *testing.T, node entity.NodeID) {
+	t.Helper()
+
+	if _, err := s.st.RaiseNodeEpoch(context.Background(), node); err != nil {
+		t.Fatalf("register node: %v", err)
+	}
+}
+
+// An installation write reaches every node with a record: one whose override
+// of the other port equals the written value refuses it, naming that node,
+// though this node runs apart from it. An override stored for a node with no
+// record is not judged.
+func TestCheckPortsInstallationWriteReachesEveryNode(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := openPorts(t)
+	s.put(t, at(nodeY), "adapters.nfs.port", "5000")
+
+	accepted(t, "installation put smb 5000 over node Y's nfs 5000, Y with no record",
+		s.check(settings.Put(portRow(installation, "adapters.smb.port", "5000"))))
+
+	s.register(t, nodeX)
+	s.put(t, at(nodeX), "adapters.nfs.port", "6000")
+
+	refusedLine(
+		t,
+		"installation put smb 6000 over node X's nfs 6000",
+		s.check(settings.Put(portRow(installation, "adapters.smb.port", "6000"))),
+		portLine("installation", "adapters.smb.port", nodeXHex, 6000),
+	)
 }
 
 // Two different ports pass.
