@@ -163,8 +163,11 @@ func (fs *Filesystem) openLocked(ctx context.Context, a *admitted, c vfs.Call, r
 	// right withdrawn between that lookup and the locks does not refuse this
 	// open, as a path walk's search checks are not repeated at the open that
 	// follows it. Every right on the file itself is still decided under the
-	// locks, by grant. Look the name up again here if a client is found to
-	// rely on a withdrawn traverse right refusing an open already under way.
+	// locks, by grant. Nor is req.Dir read: an open that creates nothing,
+	// finding no name before or after req.Dir is removed in between, answers
+	// ErrNotFound where the lookup answered ErrStale. Look the name up again
+	// here if a client is found to rely on a withdrawn traverse right
+	// refusing an open already under way, or on that ErrStale.
 	f, err := fs.named(ctx, req.Dir, req.Name)
 	if err != nil || (f == nil) != (seen == nil) || f != nil && f.ID != seen.ID {
 		return vfs.OpenResult{}, err == nil, err

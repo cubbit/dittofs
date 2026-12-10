@@ -107,7 +107,7 @@ func oracleACLAllows(id entity.Identity, f entity.File, acl entity.ACL, want ent
 // per-right decision did for every caller, file, ACL and want a seeded sweep
 // draws: special and named principals, deny-only holds, privilege, admin,
 // narrowing, every grant level, the flags and the marker, inherit-only
-// entries and owner rights.
+// entries, owner rights and a torn ACL record.
 func TestGrantedMatchesPerRightDecision(t *testing.T) {
 	const draws = 20000
 	s := openStore(t)
@@ -166,7 +166,11 @@ func TestGrantedMatchesPerRightDecision(t *testing.T) {
 				}
 				acl.Entries = append(acl.Entries, entity.ACE{Type: typ, Flags: aceFlags[rng.IntN(len(aceFlags))], Mask: mask(), Who: pick(pool)})
 			}
-			rows(t, s, aclKey(share, f.ID), encodeACL(acl))
+			rec := encodeACL(acl)
+			if rng.IntN(50) == 0 {
+				rec = rec[:len(rec)/2] // a torn record: both sides must refuse it alike
+			}
+			rows(t, s, aclKey(share, f.ID), rec)
 		}
 		id := entity.Identity{Principal: pick(users), Group: pick(append(groups, entity.Principal{})), Groups: some(groups),
 			DenyOnly: some(pool[:4]), Privileged: rng.IntN(5) == 0, Authenticated: rng.IntN(2) == 0, Admin: rng.IntN(4) == 0,
