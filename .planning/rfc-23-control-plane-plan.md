@@ -1798,7 +1798,6 @@ What this plan knowingly does not build. Each row indexes the section that defer
 | The alert rules for rule 3's conditions (RFC 25 §7) (O2, §7) | the repository has no alert rules | RFC 25's plan | that plan |
 | The health registry beyond this plan's conditions, and the watchdog beyond the node's loops (§4.3's `ponytail:`) | only what this plan raises | RFC 25's plan | that plan |
 | Leaving the domain's runner kind, the identity steps of RFC 18 §3.5's leave; its route and `dfsctl` command are this plan's, as the RFC 18 plan's ledger records (#4515) | A5: RFC 18 §3.5 defined the leave after this plan was broken down | the RFC 18 plan's epic 7, as the join's runner kind is | #4515 is scheduled |
-| The node's adapter rows (D12) | RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | S2; a settings generation reaches them once X3 is in |
 | The Kubernetes operator on the new wire shapes (O4, D9) | it mirrors v1's wire shapes; its envtest cell stays on | RFC 30's plan | that plan |
 | The bootstrap's key names for the API's TLS certificate and key and its local socket's path (RFC 23 §5.3, epic 4's T4.3) | epic 4 takes them as `api.Deps.TLS` and `Socket`, and `pkg/bootstrap` names no key for them | the RFC 13 plan (`pkg/bootstrap`) | `dfs start` serves the API |
 | `GET /nodes/{id}/connections`, the node-local connection listing (RFC 23 §4.2, epic 4) | its producer, each adapter's `Connections()`, is wired into the node by RFC 20's plan's epic 7 | RFC 20's plan, epic 7 | its producer is wired into the node |
