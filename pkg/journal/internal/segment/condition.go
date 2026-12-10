@@ -42,15 +42,20 @@ var condZeros [condChunk]byte
 // ctx before each chunk and returns its error once it is done, so a cancelled
 // open stops within one chunk's write.
 func WriteZeros(ctx context.Context, f storage.File, size int64) error {
-	for off := int64(0); off < size; {
+	return writeZerosAt(ctx, f, 0, size)
+}
+
+// writeZerosAt is WriteZeros over the n bytes of f from off.
+func writeZerosAt(ctx context.Context, f storage.File, off, n int64) error {
+	for end := off + n; off < end; {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		n, err := f.WriteAt(condZeros[:min(size-off, condChunk)], off)
+		w, err := f.WriteAt(condZeros[:min(end-off, condChunk)], off)
 		if err != nil {
 			return err
 		}
-		off += int64(n)
+		off += int64(w)
 	}
 	return nil
 }
@@ -333,6 +338,12 @@ func (p *Pool) condition(id core.SegmentID) bool {
 	p.releaseLocked()
 	p.mu.Unlock()
 
+	// ponytail: one sync over the whole cap, so a Stop that lands while it
+	// runs waits for every zero the conditioning wrote to reach the device,
+	// where the pool's conditioned make waits for one fillPiece. Syncing here
+	// piece by piece would hold a take that claims the spare for a piece's
+	// sync rather than a chunk's write. Sync in pieces released to a take, or
+	// start each piece's writeback early, once a stop is seen to wait here.
 	if whole {
 		err = f.Sync()
 	}

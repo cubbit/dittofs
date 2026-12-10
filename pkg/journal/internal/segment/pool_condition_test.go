@@ -454,3 +454,77 @@ func TestWaitIdleWaitsOutAMake(t *testing.T) {
 		t.Errorf("Spares when WaitIdle answered = %d, want 1: it answered before the make landed", got)
 	}
 }
+
+// TestStopAbandonsTheConditionedMakeInFlight holds the refill's first
+// conditioned make at one storage call of its fill and stops the pool: once
+// the call is let go the make writes, syncs and names nothing more, and Stop
+// returns with no spare made, so a stop waits for the piece under way and not
+// for a whole cap of zeros to reach the device. Each case reaches one of the
+// fill's halt points: the check before a chunk's write, the check after a
+// piece, and the check before the next piece once a piece's sync returns.
+func TestStopAbandonsTheConditionedMakeInFlight(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	const pieceWrites = segment.FillPiece / segment.CondChunk // the writes of one whole piece
+	for _, c := range []struct {
+		name       string
+		cap        int64
+		hold       string // the first call of this op on the spare is held
+		wantWrites int
+		wantSyncs  int
+	}{
+		// Two chunks in one piece: the halt lands before the second chunk's
+		// write.
+		{"before a chunk's write", 2 * segment.CondChunk, kit.OpWrite, 1, 0},
+		// One chunk, one piece: the held write is the piece's last, so only
+		// the check after the piece stands between it and the make's own
+		// sync.
+		{"after a piece", segment.CondChunk, kit.OpWrite, 1, 0},
+		// A whole piece and one chunk more: the held call is the sync after
+		// the first piece, and the halt lands before the second piece.
+		{"after a piece's sync", segment.FillPiece + segment.CondChunk, kit.OpSync, pieceWrites, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			const id = core.SegmentID(11) // the first id a Maker seeded with 10 draws
+			seam, p, _ := conditioningPool(t, segment.Targets{Content: 1}, c.cap, id-1)
+			spare := format.SpareName(id)
+			held := seam.HoldFirst(t, c.hold, spare)
+			p.Start()
+			awaitHold(t, "the conditioned make's first "+c.hold, held)
+
+			stopped := make(chan struct{})
+			go func() {
+				p.Stop()
+				close(stopped)
+			}()
+			// WaitSpares answers ErrClosed only once Stop has marked the pool
+			// stopped, which halts the fill in the same step: the call is let
+			// go after the halt, never before it.
+			if err := p.WaitSpares(t.Context()); !errors.Is(err, core.ErrClosed) {
+				t.Fatalf("WaitSpares during Stop = %v, want core.ErrClosed", err)
+			}
+			held.Release()
+			select {
+			case <-stopped:
+			case <-time.After(30 * time.Second):
+				t.Fatal("Stop did not return once the held call was let go")
+			}
+
+			if n := seam.CallsFor(kit.OpWrite, spare); n != c.wantWrites {
+				t.Errorf("writes into the spare = %d, want %d: none after the stop", n, c.wantWrites)
+			}
+			if n := seam.CallsFor(kit.OpSync, spare); n != c.wantSyncs {
+				t.Errorf("syncs of the spare = %d, want %d: a stopped fill is abandoned, not synced", n, c.wantSyncs)
+			}
+			names, err := seam.List()
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			for _, name := range names {
+				if name == spare || name == format.SegmentName(id) {
+					t.Errorf("the abandoned make left %s on disk, want it unlinked", name)
+				}
+			}
+		})
+	}
+}
