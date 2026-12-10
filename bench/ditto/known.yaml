@@ -5,7 +5,7 @@
 # summary's every failure is DittoFS's SMB start refused at the mount's ENOTSUP, until RFC 22's
 # negotiation lands, with both baselines measured in every area; any other failure, DittoFS's
 # NFS start or its store create included, exits 1 and is new.
-# None today: the perf-night cell runs the NFS comparison alone (COMPARISONS: nfs in
-# test/suites.yaml) until RFC 22's negotiation and data path land, so no night of it exits 3,
+# None today: the perf-night cell runs the NFS comparisons
+# (test/suites.yaml) until RFC 22's negotiation and data path land, so no night of it exits 3,
 # and an entry for that exit would grade each passing night an unexpected pass. A cell that
 # runs the SMB comparison before then takes the entry back, matching `exited 3`.

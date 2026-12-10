@@ -864,8 +864,9 @@ func takeClass(t *testing.T, p *segment.Pool, c segment.Class) core.SegmentID {
 	return id
 }
 
-// TestPoolStopJoinsWorkerAndKeepsSpares: Stop joins the worker — a make in
-// flight when Stop is called completes first, and Stop returns only after
+// TestPoolStopJoinsWorkerAndKeepsSpares: Stop joins the worker — an
+// allocated make in flight when Stop is called completes first (this pool
+// conditions nothing, so no make is abandoned), and Stop returns only after
 // the worker has exited — and removes nothing: the untaken spares stay on
 // disk and in the ledger for the next open to re-adopt, the take after Stop
 // answers ErrClosed, and no remove call was ever made. It catches a Stop

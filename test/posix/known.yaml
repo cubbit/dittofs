@@ -71,14 +71,6 @@
   issue: '#7171'
   where: {nfs: ["3", "4", "4.1"]}
   message: 'expected 0, got EINVAL'
-- test: chmod/00.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A chmod to 02755 by the owner outside the file''s group keeps setgid, which POSIX clears.'
-  issue: '#7794'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: "mode', expected 0755, got 02755"
 - test: utimensat/07.t
   status: fail
   fix: planned

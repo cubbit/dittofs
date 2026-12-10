@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RFC 21 — NFS</title>
+  <link rel="stylesheet" href="../../third-party/reveal.js-5.2.1/reset.css">
+  <link rel="stylesheet" href="../../third-party/reveal.js-5.2.1/reveal.css">
+  <link rel="stylesheet" href="../../shared/deck.css">
+</head>
+<body>
+<div class="reveal">
+<div class="slides">
+
+  <!-- Structure only: every sentence lives in i18n/<lang>.json. -->
+
+  <section id="cover" class="center">
+    <div class="kicker" data-i18n="cover.kicker"></div>
+    <h1 data-i18n="cover.title"></h1>
+    <p class="lead" data-i18n="cover.lead"></p>
+    <div class="badges">
+      <span class="badge" data-i18n="cover.built"></span>
+    </div>
+    <aside class="notes" data-i18n="cover.notes"></aside>
+  </section>
+
+  <section id="two" class="center">
+    <div class="kicker" data-i18n="intro.kicker"></div>
+    <h2 data-i18n="intro.twoTitle"></h2>
+    <p class="lead" data-i18n="intro.two"></p>
+    <p class="muted" data-i18n="intro.partOne"></p>
+    <aside class="notes" data-i18n="intro.twoNotes"></aside>
+  </section>
+
+  <section id="known" data-term-list="known" data-style="chips">
+    <div class="kicker" data-i18n="intro.kicker"></div>
+    <h2><span data-i18n="intro.knownTitle"></span><span data-page-counter></span></h2>
+    <p class="muted" data-i18n="intro.knownLead"></p>
+    <div data-term-host></div>
+    <aside class="notes" data-i18n="intro.knownNotes"></aside>
+  </section>
+
+  <section id="new" data-term-list="new" data-per-slide="4">
+    <div class="kicker" data-i18n="intro.kicker"></div>
+    <h2><span data-i18n="intro.newTitle"></span><span data-page-counter></span></h2>
+    <div data-term-host></div>
+    <aside class="notes" data-i18n="intro.newNotes"></aside>
+  </section>
+
+  <section id="clash" data-term-list="conflicts" data-per-slide="3">
+    <div class="kicker" data-i18n="intro.kicker"></div>
+    <h2><span data-i18n="intro.clashTitle"></span><span data-page-counter></span></h2>
+    <div data-term-host></div>
+    <aside class="notes" data-i18n="intro.clashNotes"></aside>
+  </section>
+
+  <section id="problem">
+    <div class="kicker" data-i18n="problem.kicker"></div>
+    <h2 data-i18n="problem.title"></h2>
+    <div class="cols">
+      <div class="card"><h3 data-i18n="problem.clusterTitle"></h3><p class="small" data-i18n="problem.cluster"></p></div>
+      <div class="card accent"><h3 data-i18n="problem.untarTitle"></h3><p class="small" data-i18n="problem.untar"></p></div>
+    </div>
+    <p data-i18n="problem.stake"></p>
+    <p class="muted small" data-i18n="problem.single"></p>
+    <aside class="notes" data-i18n="problem.notes"></aside>
+  </section>
+
+  <section id="placement">
+    <div class="kicker" data-i18n="problem.kicker"></div>
+    <h2 data-i18n="placement.title"></h2>
+    <div class="scene one" data-scene="placement">
+      <ol class="captions" data-i18n-list="scenes.placement.steps"></ol>
+    </div>
+    <aside class="notes" data-i18n="placement.notes"></aside>
+  </section>
+
+  <section id="promises">
+    <div class="kicker" data-i18n="problem.kicker"></div>
+    <h2 data-i18n="promises.title"></h2>
+    <ul data-i18n-list="promises.items" data-fragments></ul>
+    <aside class="notes" data-i18n="promises.notes"></aside>
+  </section>
+
+  <section id="versions">
+    <div class="kicker" data-i18n="serve.kicker"></div>
+    <h2 data-i18n="versions.title"></h2>
+    <table data-i18n-table="versions.table"></table>
+    <p class="muted small" data-i18n="versions.footer"></p>
+    <aside class="notes" data-i18n="versions.notes"></aside>
+  </section>
+
+  <section id="transport">
+    <div class="kicker" data-i18n="serve.kicker"></div>
+    <h2 data-i18n="transport.title"></h2>
+    <ul data-i18n-list="transport.items"></ul>
+    <p class="muted small" data-i18n="transport.footer"></p>
+    <aside class="notes" data-i18n="transport.notes"></aside>
+  </section>
+
+  <section id="sizes">
+    <div class="kicker" data-i18n="serve.kicker"></div>
+    <h2 data-i18n="sizes.title"></h2>
+    <ul data-i18n-list="sizes.items"></ul>
+    <aside class="notes" data-i18n="sizes.notes"></aside>
+  </section>
+
+  <section id="sessions">
+    <div class="kicker" data-i18n="once.kicker"></div>
+    <h2 data-i18n="sessions.title"></h2>
+    <p class="muted" data-i18n="sessions.lead"></p>
+    <ul data-i18n-list="sessions.items"></ul>
+    <aside class="notes" data-i18n="sessions.notes"></aside>
+  </section>
+
+  <section id="memory">
+    <div class="kicker" data-i18n="once.kicker"></div>
+    <h2 data-i18n="memory.title"></h2>
+    <ul data-i18n-list="memory.items"></ul>
+    <div class="card accent"><p class="small" data-i18n="memory.why"></p></div>
+    <aside class="notes" data-i18n="memory.notes"></aside>
+  </section>
+
+  <section id="v40">
+    <div class="kicker" data-i18n="once.kicker"></div>
+    <h2 data-i18n="v40.title"></h2>
+    <ul data-i18n-list="v40.items"></ul>
+    <aside class="notes" data-i18n="v40.notes"></aside>
+  </section>
+
+  <section id="quiz-session" data-quiz="quizSession" data-answer="b">
+    <aside class="notes" data-i18n="quizSession.notes"></aside>
+  </section>
+
+  <section id="lease">
+    <div class="kicker" data-i18n="state.kicker"></div>
+    <h2 data-i18n="lease.title"></h2>
+    <ul data-i18n-list="lease.items"></ul>
+    <div class="card warn-card"><p class="small" data-i18n="lease.example"></p></div>
+    <aside class="notes" data-i18n="lease.notes"></aside>
+  </section>
+
+  <section id="stateid">
+    <div class="kicker" data-i18n="state.kicker"></div>
+    <h2 data-i18n="stateid.title"></h2>
+    <ul data-i18n-list="stateid.items"></ul>
+    <aside class="notes" data-i18n="stateid.notes"></aside>
+  </section>
+
+  <section id="delegations">
+    <div class="kicker" data-i18n="state.kicker"></div>
+    <h2 data-i18n="delegations.title"></h2>
+    <ul data-i18n-list="delegations.items"></ul>
+    <aside class="notes" data-i18n="delegations.notes"></aside>
+  </section>
+
+  <section id="recall">
+    <div class="kicker" data-i18n="state.kicker"></div>
+    <h2 data-i18n="recall.title"></h2>
+    <div class="scene one" data-scene="recall">
+      <ol class="captions" data-i18n-list="scenes.recall.steps"></ol>
+    </div>
+    <aside class="notes" data-i18n="recall.notes"></aside>
+  </section>
+
+  <section id="backchannel">
+    <div class="kicker" data-i18n="state.kicker"></div>
+    <h2 data-i18n="backchannel.title"></h2>
+    <ul data-i18n-list="backchannel.items"></ul>
+    <aside class="notes" data-i18n="backchannel.notes"></aside>
+  </section>
+
+  <section id="quiz-lock" data-quiz="quizLock" data-answer="c">
+    <aside class="notes" data-i18n="quizLock.notes"></aside>
+  </section>
+
+  <section id="nlm">
+    <div class="kicker" data-i18n="v3.kicker"></div>
+    <h2 data-i18n="nlm.title"></h2>
+    <p class="muted" data-i18n="nlm.lead"></p>
+    <ul data-i18n-list="nlm.items"></ul>
+    <aside class="notes" data-i18n="nlm.notes"></aside>
+  </section>
+
+  <section id="notify">
+    <div class="kicker" data-i18n="v3.kicker"></div>
+    <h2 data-i18n="notify.title"></h2>
+    <p class="muted" data-i18n="notify.lead"></p>
+    <ol data-i18n-list="notify.steps" data-fragments></ol>
+    <div class="card good"><p class="small" data-i18n="notify.outcome"></p></div>
+    <aside class="notes" data-i18n="notify.notes"></aside>
+  </section>
+
+  <section id="mount">
+    <div class="kicker" data-i18n="v3.kicker"></div>
+    <h2 data-i18n="mount.title"></h2>
+    <ul data-i18n-list="mount.items"></ul>
+    <aside class="notes" data-i18n="mount.notes"></aside>
+  </section>
+
+  <section id="handles">
+    <div class="kicker" data-i18n="data.kicker"></div>
+    <h2 data-i18n="handles.title"></h2>
+    <div class="cols3">
+      <div class="card"><h3 data-i18n="handles.handleTitle"></h3><p class="small" data-i18n="handles.handle"></p></div>
+      <div class="card"><h3 data-i18n="handles.cookieTitle"></h3><p class="small" data-i18n="handles.cookie"></p></div>
+      <div class="card"><h3 data-i18n="handles.changeTitle"></h3><p class="small" data-i18n="handles.change"></p></div>
+    </div>
+    <p class="muted small" data-i18n="handles.footer"></p>
+    <aside class="notes" data-i18n="handles.notes"></aside>
+  </section>
+
+  <section id="close-to-open">
+    <div class="kicker" data-i18n="data.kicker"></div>
+    <h2 data-i18n="closeToOpen.title"></h2>
+    <p class="muted" data-i18n="closeToOpen.lead"></p>
+    <ul data-i18n-list="closeToOpen.items"></ul>
+    <aside class="notes" data-i18n="closeToOpen.notes"></aside>
+  </section>
+
+  <section id="stability">
+    <div class="kicker" data-i18n="data.kicker"></div>
+    <h2 data-i18n="stability.title"></h2>
+    <table data-i18n-table="stability.table"></table>
+    <ul class="small" data-i18n-list="stability.items"></ul>
+    <aside class="notes" data-i18n="stability.notes"></aside>
+  </section>
+
+  <section id="v42">
+    <div class="kicker" data-i18n="data.kicker"></div>
+    <h2 data-i18n="v42.title"></h2>
+    <ul data-i18n-list="v42.items"></ul>
+    <aside class="notes" data-i18n="v42.notes"></aside>
+  </section>
+
+  <section id="quiz-verifier" data-quiz="quizVerifier" data-answer="a">
+    <aside class="notes" data-i18n="quizVerifier.notes"></aside>
+  </section>
+
+  <section id="failover">
+    <div class="kicker" data-i18n="fail.kicker"></div>
+    <h2 data-i18n="failover.title"></h2>
+    <div class="scene one" data-scene="failover">
+      <ol class="captions" data-i18n-list="scenes.failover.steps"></ol>
+    </div>
+    <aside class="notes" data-i18n="failover.notes"></aside>
+  </section>
+
+  <section id="resend">
+    <div class="kicker" data-i18n="fail.kicker"></div>
+    <h2 data-i18n="resend.title"></h2>
+    <p class="muted" data-i18n="resend.lead"></p>
+    <table data-i18n-table="resend.table"></table>
+    <p class="muted small" data-i18n="resend.footer"></p>
+    <aside class="notes" data-i18n="resend.notes"></aside>
+  </section>
+
+  <section id="grace">
+    <div class="kicker" data-i18n="fail.kicker"></div>
+    <h2 data-i18n="grace.title"></h2>
+    <ul data-i18n-list="grace.items"></ul>
+    <aside class="notes" data-i18n="grace.notes"></aside>
+  </section>
+
+  <section id="gss">
+    <div class="kicker" data-i18n="security.kicker"></div>
+    <h2 data-i18n="gss.title"></h2>
+    <ul data-i18n-list="gss.items"></ul>
+    <aside class="notes" data-i18n="gss.notes"></aside>
+  </section>
+
+  <section id="translate">
+    <div class="kicker" data-i18n="inside.kicker"></div>
+    <h2 data-i18n="translate.title"></h2>
+    <ul data-i18n-list="translate.items"></ul>
+    <aside class="notes" data-i18n="translate.notes"></aside>
+  </section>
+
+  <section id="tests">
+    <div class="kicker" data-i18n="inside.kicker"></div>
+    <h2 data-i18n="tests.title"></h2>
+    <div class="cols wide-left">
+      <ul class="small" data-i18n-list="tests.layers"></ul>
+      <div class="card warn-card"><h3 data-i18n="tests.clusterTitle"></h3><p class="small" data-i18n="tests.cluster"></p></div>
+    </div>
+    <p class="muted small" data-i18n="tests.footer"></p>
+    <aside class="notes" data-i18n="tests.notes"></aside>
+  </section>
+
+  <section id="whom">
+    <div class="kicker" data-i18n="whom.kicker"></div>
+    <h2 data-i18n="whom.title"></h2>
+    <div class="cols3">
+      <div class="card"><h3 data-i18n="whom.usersTitle"></h3><p class="small" data-i18n="whom.users"></p></div>
+      <div class="card"><h3 data-i18n="whom.devTitle"></h3><p class="small" data-i18n="whom.dev"></p></div>
+      <div class="card"><h3 data-i18n="whom.othersTitle"></h3><p class="small" data-i18n="whom.others"></p></div>
+    </div>
+    <aside class="notes" data-i18n="whom.notes"></aside>
+  </section>
+
+  <section id="rules">
+    <div class="kicker" data-i18n="rules.kicker"></div>
+    <h2 data-i18n="rules.title"></h2>
+    <div class="cols wide-left">
+      <div class="card good"><h3 data-i18n="rules.rulesTitle"></h3><ul class="small" data-i18n-list="rules.items"></ul></div>
+      <div class="card"><h3 data-i18n="rules.notTitle"></h3><ul class="small" data-i18n-list="rules.not"></ul></div>
+    </div>
+    <p class="muted small" data-i18n="rules.footer"></p>
+    <aside class="notes" data-i18n="rules.notes"></aside>
+  </section>
+
+  <section id="numbers">
+    <div class="kicker" data-i18n="numbers.kicker"></div>
+    <h2 data-i18n="numbers.title"></h2>
+    <div class="stats">
+      <div class="stat"><div class="num" data-i18n="numbers.n1"></div><div class="what" data-i18n="numbers.w1"></div></div>
+      <div class="stat"><div class="num" data-i18n="numbers.n2"></div><div class="what" data-i18n="numbers.w2"></div></div>
+      <div class="stat"><div class="num" data-i18n="numbers.n3"></div><div class="what" data-i18n="numbers.w3"></div></div>
+      <div class="stat"><div class="num" data-i18n="numbers.n4"></div><div class="what" data-i18n="numbers.w4"></div></div>
+      <div class="stat"><div class="num" data-i18n="numbers.n5"></div><div class="what" data-i18n="numbers.w5"></div></div>
+      <div class="stat"><div class="num" data-i18n="numbers.n6"></div><div class="what" data-i18n="numbers.w6"></div></div>
+    </div>
+    <aside class="notes" data-i18n="numbers.notes"></aside>
+  </section>
+
+  <section id="open">
+    <div class="kicker" data-i18n="openQuestions.kicker"></div>
+    <h2 data-i18n="openQuestions.title"></h2>
+    <ol data-i18n-list="openQuestions.questions"></ol>
+    <aside class="notes" data-i18n="openQuestions.notes"></aside>
+  </section>
+
+  <section id="glossary" data-glossary data-per-slide="3">
+    <div class="kicker" data-i18n="glossaryKicker"></div>
+    <h2><span data-i18n="glossaryTitle"></span><span data-page-counter></span></h2>
+    <div data-term-host></div>
+  </section>
+
+</div>
+</div>
+<script type="module">
+  import { boot } from '../../shared/deck.js';
+  import scenes from './scenes/index.js';
+  boot({ scenes }).catch((err) => {
+    document.body.insertAdjacentHTML('afterbegin', `<pre style="color:#b8322a;padding:16px">${String(err).replace(/</g, '&lt;')}</pre>`);
+    throw err;
+  });
+</script>
+</body>
+</html>

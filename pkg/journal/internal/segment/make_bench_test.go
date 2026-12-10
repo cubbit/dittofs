@@ -76,3 +76,41 @@ func BenchmarkMakeSpare(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkMakeConditionedSpare measures one conditioned make, as the pool
+// makes its initial stock: create, allocate, zeros over the whole cap synced
+// a fill piece at a time, rename, directory sync. It shows what the syncs
+// between the fill's pieces cost over the one sync a whole cap of zeros
+// would take. It runs where BenchmarkMakeSpare does, and each made spare is
+// removed untimed. No suite runs it; run it with:
+//
+//	DITTOFS_BENCH_DIR=<dir> go test -tags=journal_bench -run '^$' -bench BenchmarkMakeConditionedSpare ./pkg/journal/internal/segment/
+func BenchmarkMakeConditionedSpare(b *testing.B) {
+	dir := b.TempDir()
+	if d := os.Getenv("DITTOFS_BENCH_DIR"); d != "" {
+		var err error
+		if dir, err = os.MkdirTemp(d, "makeconditioned"); err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { _ = os.RemoveAll(dir) })
+	}
+	set := segment.NewSet(benchCap, nil)
+	m := segment.NewMaker(platform.NewOS(dir), set, benchCap, 0, nil)
+
+	b.SetBytes(benchCap)
+	b.ResetTimer()
+	for range b.N {
+		id, err := m.MakeConditioned(b.Context())
+		b.StopTimer()
+		if err != nil {
+			b.Fatalf("MakeConditioned: %v", err)
+		}
+		if err := os.Remove(filepath.Join(dir, format.SegmentName(id))); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := set.DropSpare(id); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+	}
+}

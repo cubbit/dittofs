@@ -1984,6 +1984,251 @@
         }
       ],
       "id": 29
+    },
+    {
+      "type": "row",
+      "title": "Badger: the embedded backend",
+      "collapsed": false,
+      "id": 30,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 91
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "LSM size against the store filesystem",
+      "description": "Bytes of the store's LSM tables (dittofs_metadata_badger_lsm_bytes) beside the store filesystem's used bytes and size. Every metadata value lives in the LSM tree, so this line is the store's data; the value log holds none (Open caps every value below Badger's value threshold) and is not shown. The gap between the LSM line and used is everything else on the filesystem, the memtable logs included.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 92
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_lsm_bytes{instance=\"$instance\"}",
+          "legendFormat": "lsm",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "filesystem used",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "filesystem size",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 31
+    },
+    {
+      "type": "timeseries",
+      "title": "LSM level shape",
+      "description": "Bytes in each level of the LSM tree (dittofs_metadata_badger_level_bytes) against the size compaction aims it at (dittofs_metadata_badger_level_bytes_limit), with level 0's table count on the right axis (dittofs_metadata_badger_level_tables). A level that stays above its target, or level 0 piling up tables, means compaction is falling behind the writes, and Badger stalls writes once level 0 holds too many tables.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 92
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "L0 tables"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_bytes{instance=\"$instance\"} > 0",
+          "legendFormat": "L{{level}} bytes",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=\"$instance\"} and on(level) dittofs_metadata_badger_level_bytes{instance=\"$instance\"} > 0",
+          "legendFormat": "L{{level}} target",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_tables{instance=\"$instance\",level=\"0\"}",
+          "legendFormat": "L0 tables",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 32
+    },
+    {
+      "type": "timeseries",
+      "title": "Cache hit ratio",
+      "description": "Share of Badger's cache lookups the cache answered, by cache (dittofs_metadata_badger_cache_hits_total over hits plus dittofs_metadata_badger_cache_misses_total): block, and index only when Badger keeps an index cache. A ratio falling while reads hold steady means the working set has outgrown the block cache, and reads go to disk.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 92
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=\"$instance\"}[$__rate_interval])) / (sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=\"$instance\"}[$__rate_interval]) + rate(dittofs_metadata_badger_cache_misses_total{instance=\"$instance\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{cache}}",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 33
     }
   ]
 }

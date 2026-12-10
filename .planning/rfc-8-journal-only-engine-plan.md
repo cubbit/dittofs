@@ -359,10 +359,9 @@ harness (`journaltest/prof`) wired to the fixture.
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
-   allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
-   worktree of its own, never on `develop`.
+   engine and journal left `develop` with #3645. The walk checks every package on its
+   own, so its allowlist names each package an exception applies to, test packages
+   included. v1 is not touched.
 8. **Real dependencies for properties of those dependencies.** No fake stands in for a
    check about what the real thing does: the real journal on a real directory, with its crash
    seam, for durability, recovery and loss; the real `kvstore` for what a transaction
@@ -1099,7 +1098,7 @@ follows the journal's, not this part's (§6 point 7).
   name a closed issue are re-pointed to epic 10's as soon as it has an issue (T10.3), not at
   S3. At S4 it drops the rows' runs over the in-memory journal that rule 8 allows until then,
   T9.3's start order and T9.4's rows among them.
-- T10.5 The baselines, profiling baselines and the comparison of B5 and B9 with v1.
+- T10.5 The baselines and the profiling baselines.
 
 ## 6. Risks and open points
 
