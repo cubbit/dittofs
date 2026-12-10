@@ -20,7 +20,8 @@ import (
 // outcome, for the time the filesystem's clock moved while it ran: a GetAttr
 // over NFSv3 whose admission takes 30ms lands in the 50ms bucket and not the
 // 25ms one, a Lookup of a missing name with no label is an error under none,
-// and a chmod under another client's lease is a delay.
+// a chmod under another client's lease is a delay, and a series no call
+// reached is not exported.
 func TestEachCallIsTimedByOpProtocolAndOutcome(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	clock := sim.NewTestClock(time.Unix(0, 0))
@@ -81,6 +82,11 @@ func TestEachCallIsTimedByOpProtocolAndOutcome(t *testing.T) {
 			}
 		}
 	}
+	// Each series is resolved on first use, so one no call reached is not
+	// exported at all.
+	if h := opSeconds(t, reg, "get_attr", "smb", "ok"); h != nil {
+		t.Errorf("vfs_op_seconds{op=get_attr,protocol=smb,outcome=ok} is exported with no SMB call, want no series")
+	}
 	if h := opSeconds(t, reg, "get_attr", "nfs3", "ok"); h != nil && h.GetSampleSum() != took.Seconds() {
 		t.Errorf("vfs_op_seconds{op=\"get_attr\"} sum = %g, want %g", h.GetSampleSum(), took.Seconds())
 	}
@@ -118,5 +124,31 @@ func opSeconds(t *testing.T, reg *prometheus.Registry, op, protocol, outcome str
 func TestOpTableHoldsEveryProtocol(t *testing.T) {
 	if got := entity.Protocol(protocolSlots).Label(); got != "none" {
 		t.Errorf("protocol kind %d is labelled %q past the table's %d slots, want none", protocolSlots, got, protocolSlots)
+	}
+}
+
+// A call that panics is counted as an error, the class of the fault the
+// adapter answers it, and the panic still reaches the caller: a GetAttr
+// whose admission panics leaves get_attr's error series at one call and no
+// ok series.
+func TestACallThatPanicsIsTimedAsAnError(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	s := startShares(t, newFixtureOf(t, Deps{Metrics: reg}), nil)
+	ctx := vfs.WithProtocol(t.Context(), vfs.ProtocolNFSv3)
+	s.beforeShareRead = func() { panic("admission") }
+	func() {
+		defer func() {
+			if r := recover(); r != "admission" {
+				t.Errorf("the GetAttr's panic reached the caller as %v, want admission", r)
+			}
+		}()
+		_, _ = s.Timed().GetAttr(ctx, proven(s.fs.Admin.Principal, inLab), s.fs.Root)
+	}()
+	s.beforeShareRead = nil
+	if h := opSeconds(t, reg, "get_attr", "nfs3", "error"); h.GetSampleCount() != 1 {
+		t.Errorf("vfs_op_seconds{op=get_attr,protocol=nfs3,outcome=error} counted %d calls for one that panicked, want 1", h.GetSampleCount())
+	}
+	if h := opSeconds(t, reg, "get_attr", "nfs3", "ok"); h != nil {
+		t.Errorf("vfs_op_seconds{op=get_attr,protocol=nfs3,outcome=ok} counted %d calls, want no series", h.GetSampleCount())
 	}
 }

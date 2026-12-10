@@ -194,7 +194,7 @@ type Filesystem struct {
 	callbackErrors *prometheus.CounterVec
 	refusals       prometheus.Counter
 	opSeconds      *prometheus.HistogramVec
-	opObs          opTable // opSeconds' series, resolved once
+	opObs          *opTable // opSeconds' series, each resolved on first use
 
 	clock Clock
 	retry time.Duration // grantRetry but in tests
