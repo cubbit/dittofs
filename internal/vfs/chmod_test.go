@@ -130,3 +130,57 @@ func TestTheOwnerClearsSetIDAfterChmodZero(t *testing.T) {
 		t.Errorf("another caller's v3 write to the setuid file: %v; want ErrAccess", err)
 	}
 }
+
+// chmod(2)'s setgid rule for the owner of a file whose group is gid 65534,
+// which uid 65534 maps to as well: claiming uid 65534 with gid 65534 it is in
+// the file's group and keeps setgid; claiming uid 65534 with gid 65533 it is
+// not, and the bit is cleared while the rest of the mode is set.
+func TestChmodByAnOwnerOutsideNogroupClearsSetgid(t *testing.T) {
+	c := newClaimedShare(t)
+	ctx := t.Context()
+	h := c.file(t, "f", entity.AnonymousPrincipal, 0o755)
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal), nil, nil)
+	c.must(t, err)
+	for _, row := range []struct {
+		name string
+		gid  uint32
+		want uint32
+	}{
+		{"gid 65534, in the file's group", 65534, 0o2755},
+		{"gid 65533, outside the file's group", 65533, 0o755},
+	} {
+		c.must(t, errOf(c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, h, entity.Attrs{}.WithMode(0o755), nil, nil)))
+		if _, err := c.SetAttr(ctx, claimed(inLab, 65534, row.gid), vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithMode(0o2755)}); err != nil {
+			t.Fatalf("%s: chmod 02755 by the owner: %v", row.name, err)
+		}
+		if got := c.record(t, h).Mode; got != row.want {
+			t.Errorf("%s: mode after the owner's chmod 02755 = %o, want %o", row.name, got, row.want)
+		}
+	}
+}
+
+// open(2)'s setgid rule in a setgid directory whose group is gid 65534: a
+// file uid 65534 creates there with setgid takes the directory's group, and
+// keeps the bit claiming gid 65534, a member, but not claiming gid 65533.
+func TestCreateByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
+	c := newClaimedShare(t)
+	ctx := t.Context()
+	_, err := c.fs.Store.Files().SetAttrs(ctx, c.fs.Admin, c.dir, entity.Attrs{}.WithGroup(entity.AnonymousPrincipal).WithMode(0o2777), nil, nil)
+	c.must(t, err)
+	for _, row := range []struct {
+		name string
+		gid  uint32
+		want uint32
+	}{
+		{"gid 65534, in the directory's group", 65534, 0o2755},
+		{"gid 65533, outside the directory's group", 65533, 0o755},
+	} {
+		r, err := c.Create(ctx, claimed(inLab, 65534, row.gid), c.dir, []byte(row.name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o2755)})
+		if err != nil {
+			t.Fatalf("%s: create 02755: %v", row.name, err)
+		}
+		if got := c.record(t, r.Handle); got.Mode != row.want || got.Group != entity.AnonymousPrincipal {
+			t.Errorf("%s: created file's mode %o, group %v; want %o, anonymous", row.name, got.Mode, got.Group, row.want)
+		}
+	}
+}

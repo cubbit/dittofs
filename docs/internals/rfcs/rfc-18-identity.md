@@ -2118,6 +2118,9 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
   `Anonymous` principal's own (§6.3), its flags all false. A squash that
   replaced the uid and kept the SIDs would leave every SID-keyed ACL entry
   matching.
+- **Only a squash replaces the whole principal; a claimed uid 65534 alone does
+  not.** It maps to anonymous (§2.1) and, unsquashed, keeps its claimed gids as
+  any claimed uid does, as the Linux kernel NFS server passes it through.
 - **Anonymous is a principal, not a number.** It defaults to the well-known
   anonymous principal (§2.1). An operator who wants the effect of
   `anonuid=1000,anongid=1000` names the user whose uid is 1000. A deleted

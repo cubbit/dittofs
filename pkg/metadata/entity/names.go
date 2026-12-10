@@ -187,12 +187,15 @@ var narrowings = []string{NotNarrowed: "none", NarrowedByShare: "share", Narrowe
 func (n ReadOnlyCause) String() string { return enumString(narrowings, n) }
 
 // InGroup reports whether the caller is in g, through its credential group
-// or its memberships.
+// or its memberships, or g is the caller itself, a group of one. The
+// well-known anonymous is no group of one: it is the group of every caller
+// claiming gid 65534, so only a credential group or a membership puts a
+// caller in it.
 func (id Identity) InGroup(g Principal) bool {
 	if g.IsZero() {
 		return false
 	}
-	if id.Group == g || id.Principal == g {
+	if id.Group == g || id.Principal == g && g != AnonymousPrincipal {
 		return true
 	}
 	for _, m := range id.Groups {

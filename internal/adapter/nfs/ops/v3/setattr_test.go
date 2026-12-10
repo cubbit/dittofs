@@ -246,3 +246,38 @@ func TestSetattrByAnotherUser(t *testing.T) {
 		})
 	}
 }
+
+// A SETATTR of mode 02755 by the owner of a file whose owner and group are
+// uid and gid 65534, under AUTH_SYS: claiming gid 65534 it is in the file's
+// group and the file keeps setgid; claiming gid 65533 it is not, and the bit
+// is cleared while the rest of the mode is set, as chmod(2) does.
+func TestSetattrByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
+	g := newRig(t)
+	g.rn.Mem.OpenToEveryone(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o755)})
+	if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithOwner(vfs.AnonymousPrincipal).WithGroup(vfs.AnonymousPrincipal)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		gid  uint32
+		want uint32
+	}{
+		{"gid 65534, in the file's group", 65534, 0o2755},
+		{"gid 65533, outside the file's group", 65533, 0o755},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o755)}); err != nil {
+				t.Fatal(err)
+			}
+			nobody := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofClaimed, Claims: vfs.Claims{UID: 65534, GID: c.gid}}, Caps: vfs.NFSv3Caps}
+			got := g.callAs(t, nobody, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{Mode: &setUint32{Value: 0o2755}}}, setattr)
+			if status := got[:4]; !bytes.Equal(status, words(0)) {
+				t.Fatalf("the owner's SETATTR of mode 02755 answered status %x, want NFS3_OK", status)
+			}
+			if mode := g.file(t, h).Mode; mode != c.want {
+				t.Errorf("mode after the owner's SETATTR of 02755 = %o, want %o", mode, c.want)
+			}
+		})
+	}
+}
