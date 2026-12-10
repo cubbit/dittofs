@@ -62,14 +62,11 @@ func (f faultFile) ReadAt(p []byte, off int64) (int, error) {
 	return f.File.ReadAt(p, off)
 }
 
-// TestReadBodyAnswersGoneAndBudgetAsThemselves holds the hold rule's edge
-// (RFC 28 section 3.3, on the fold's own scale): a body read the open holds
-// unread belongs to a device fault alone, so a segment gone — the
-// reclamation beside a running journal — and a descriptor the budget
-// refused answer as themselves, never held, never a range the reader
-// collects. A fold reading either then fails its caller's own rule rather
-// than silently losing the record's cancellation.
-func TestReadBodyAnswersGoneAndBudgetAsThemselves(t *testing.T) {
+// TestReadBodyAnswersGoneAsItself holds the hold rule's edge (RFC 28 §3.3,
+// on the fold's own scale): a body read the open holds unread belongs to a
+// device fault alone, so a segment gone answers as itself, never held, never
+// a range the reader collects.
+func TestReadBodyAnswersGoneAsItself(t *testing.T) {
 	r := newRig(t)
 	r.writeFormat()
 	b2, _ := buildSealed(2, tailRec(200, 0))
@@ -77,45 +74,35 @@ func TestReadBodyAnswersGoneAndBudgetAsThemselves(t *testing.T) {
 	name2 := format.SegmentName(2)
 
 	ctx := context.Background()
-	for _, c := range []struct {
-		name  string
-		fault error
-	}{
-		{"a segment gone", segment.ErrSegmentGone},
-		{"a descriptor refused", segment.ErrNoDescriptor},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			rd := newReader(ctx, faultOpenFS{faultBodyFS{
-				inner: r.seam.FS(), name: name2, off: format.SegmentHeaderSize, err: c.fault,
-			}}, r.clk, nil)
-			defer func() { _ = rd.Close() }()
+	rd := newReader(ctx, faultOpenFS{faultBodyFS{
+		inner: r.seam.FS(), name: name2, off: format.SegmentHeaderSize, err: segment.ErrSegmentGone,
+	}}, r.clk, nil)
+	defer func() { _ = rd.Close() }()
 
-			body := make([]byte, 16)
-			_, err := rd.readBody(name2, body, format.SegmentHeaderSize)
-			if !errors.Is(err, c.fault) {
-				t.Fatalf("readBody under %v answered %v, want the refusal as itself", c.fault, err)
-			}
-			_, err = rd.ReadAt(name2, body, format.SegmentHeaderSize)
-			if !errors.Is(err, c.fault) {
-				t.Fatalf("ReadAt under %v answered %v, want the refusal as itself", c.fault, err)
-			}
-			if got := rd.Unreadable(); len(got) != 0 {
-				t.Fatalf("the reader collected %+v over a caller-side refusal, want no range: no byte of it is the device's answer", got)
-			}
-			// The hold sites pass a caller-side refusal through — held by
-			// nobody, exactly what the carve-out collects nothing of —
-			// while a device fault holds the record and the caller's
-			// withholder (Fold answering Held) reads that hold.
-			_, aerr := asideBody(rd, journalID, format.RecordHeader{
-				Kind: format.KindLoss, Segment: 2, Offset: format.SegmentHeaderSize - format.RecordHeaderSize,
-			})
-			if !errors.Is(aerr, c.fault) {
-				t.Fatalf("asideBody under %v answered %v, want the refusal as itself, held by nobody", c.fault, aerr)
-			}
-			if got := rd.Held(); len(got) != 0 {
-				t.Fatalf("the reader held %+v over a caller-side refusal, want the hold sites to pass it through", got)
-			}
-		})
+	body := make([]byte, 16)
+	_, err := rd.readBody(name2, body, format.SegmentHeaderSize)
+	if !errors.Is(err, segment.ErrSegmentGone) {
+		t.Fatalf("readBody under a segment gone answered %v, want the refusal as itself", err)
+	}
+	_, err = rd.ReadAt(name2, body, format.SegmentHeaderSize)
+	if !errors.Is(err, segment.ErrSegmentGone) {
+		t.Fatalf("ReadAt under a segment gone answered %v, want the refusal as itself", err)
+	}
+	if got := rd.Unreadable(); len(got) != 0 {
+		t.Fatalf("the reader collected %+v over a caller-side refusal, want no range: no byte of it is the device's answer", got)
+	}
+	// The hold sites pass a caller-side refusal through — held by nobody,
+	// exactly what the carve-out collects nothing of — while a device fault
+	// holds the record and the caller's withholder (Fold answering Held)
+	// reads that hold.
+	_, aerr := asideBody(rd, journalID, format.RecordHeader{
+		Kind: format.KindLoss, Segment: 2, Offset: format.SegmentHeaderSize - format.RecordHeaderSize,
+	})
+	if !errors.Is(aerr, segment.ErrSegmentGone) {
+		t.Fatalf("asideBody under a segment gone answered %v, want the refusal as itself, held by nobody", aerr)
+	}
+	if got := rd.Held(); len(got) != 0 {
+		t.Fatalf("the reader held %+v over a caller-side refusal, want the hold sites to pass it through", got)
 	}
 }
 

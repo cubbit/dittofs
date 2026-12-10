@@ -105,6 +105,12 @@ func answeredBy(t *testing.T) map[string]string {
 	// as for any other figure.
 	add("Counters.CorruptExtentsDataLoss", corruptExtentsSeries)
 	add("Counters.CorruptExtentsRepairable", corruptExtentsSeries)
+	// The descriptor counters are two fields under one series each, split by
+	// the kind label, as the corrupt pair is by outcome.
+	add("Counters.DescriptorOverrunsRead", descriptorOverrunsName)
+	add("Counters.DescriptorOverrunsWrite", descriptorOverrunsName)
+	add("Counters.DescriptorOpenFailuresRead", descriptorOpenFailuresName)
+	add("Counters.DescriptorOpenFailuresWrite", descriptorOpenFailuresName)
 	for _, g := range journalGauges {
 		add(g.field, "dittofs_journal_"+g.name)
 	}
@@ -251,6 +257,8 @@ func statsSnapshot() *journal.Stats {
 			HeadroomDraws: 213, CorruptExtentsDataLoss: 214, CorruptExtentsRepairable: 215,
 			StaleExtents: 216, SupersededExtents: 217, TornTails: 218, ScanResyncs: 219,
 			IndexRefusals: 220, SegmentReopens: 221, SpareRefusals: 222, DoubleRetires: 223,
+			DescriptorOverrunsRead: 224, DescriptorOverrunsWrite: 225,
+			DescriptorOpenFailuresRead: 226, DescriptorOpenFailuresWrite: 227,
 		},
 		RejectedSegments: 126, ReadOnly: journal.ReadOnlyState{ReadOnly: true},
 		Recovery:       journal.RecoveryStats{CatalogSegments: 127, ScannedSegments: 128, Duration: 129 * time.Second},
@@ -324,7 +332,10 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 	answered := answeredBy(t)
 
 	for key, series := range answered {
-		if key == "Counters.CorruptExtentsDataLoss" || key == "Counters.CorruptExtentsRepairable" {
+		switch key {
+		case "Counters.CorruptExtentsDataLoss", "Counters.CorruptExtentsRepairable",
+			"Counters.DescriptorOverrunsRead", "Counters.DescriptorOverrunsWrite",
+			"Counters.DescriptorOpenFailuresRead", "Counters.DescriptorOpenFailuresWrite":
 			continue
 		}
 		vals, ok := scr[series]
@@ -395,6 +406,29 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 	} {
 		if got, ok := corrupt[labels]; !ok || got != want {
 			t.Errorf("corrupt_extents_total %q = %v (sample present %v), want %v", labels, got, ok, want)
+		}
+	}
+
+	// The descriptor counters are one series each, labelled by the kind of
+	// open; no other label distinguishes their two sources.
+	for series, want := range map[string]map[string]float64{
+		descriptorOverrunsName: {
+			"journal=" + journalHex + ",kind=read,":  224,
+			"journal=" + journalHex + ",kind=write,": 225,
+		},
+		descriptorOpenFailuresName: {
+			"journal=" + journalHex + ",kind=read,":  226,
+			"journal=" + journalHex + ",kind=write,": 227,
+		},
+	} {
+		got := scr[series]
+		if len(got) != 2 {
+			t.Fatalf("%s holds %d samples, want one per kind: %v", series, len(got), got)
+		}
+		for labels, want := range want {
+			if v, ok := got[labels]; !ok || v != want {
+				t.Errorf("%s %q = %v (sample present %v), want %v", series, labels, v, ok, want)
+			}
 		}
 	}
 

@@ -223,7 +223,8 @@ func (st *stream) releaseLocked(set *segment.Set, seg core.SegmentID, h *segHold
 	}
 	delete(st.holds, seg)
 	if h.claimed {
-		set.Release(seg)
+		// The hold ends without a retirement: wake its waiter to look again.
+		set.ReleaseAbandoned(seg)
 	}
 	return (h.landed || h.withheld) && !st.pendingLocked(seg)
 }

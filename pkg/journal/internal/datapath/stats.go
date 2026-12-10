@@ -26,6 +26,8 @@ type Counters struct {
 	CorruptExtentsDataLoss, CorruptExtentsRepairable            uint64
 	StaleExtents, SupersededExtents, TornTails, ScanResyncs     uint64
 	IndexRefusals, SegmentReopens, SpareRefusals, DoubleRetires uint64
+	DescriptorOverrunsRead, DescriptorOverrunsWrite             uint64
+	DescriptorOpenFailuresRead, DescriptorOpenFailuresWrite     uint64
 }
 
 // Stats is the core's statistics, in the journal package's Stats shape. Every
@@ -192,6 +194,8 @@ func (c *Core) Stats() Stats {
 		StaleExtents: d.StaleExtents, SupersededExtents: d.SupersededExtents,
 		IndexRefusals: ix.Refused(), SegmentReopens: ds.Reopens,
 		SpareRefusals: uint64(pc.SpareRefusals), DoubleRetires: sc.DoubleRetires,
+		DescriptorOverrunsRead: ds.OverrunsRead, DescriptorOverrunsWrite: ds.OverrunsWrite,
+		DescriptorOpenFailuresRead: ds.OpenFailuresRead, DescriptorOpenFailuresWrite: ds.OpenFailuresWrite,
 	}
 
 	// One entry per tag with an open handle or a record on disk, tag 0 (the
