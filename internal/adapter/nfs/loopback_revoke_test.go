@@ -115,6 +115,10 @@ func TestLoopbackUnansweredRecallRevokesTheDelegation(t *testing.T) {
 
 	sweeps(t, n.mem, recallDeadlineSweeps, a, b)
 
+	// The revocation reaches the adapter on a goroutine of the service's, so
+	// wait for the flag before the operations that read what it raised.
+	flagged(t, a, seqRecallable, "after the delegation's revoke")
+
 	for _, op := range []struct {
 		name string
 		args []byte
@@ -197,6 +201,7 @@ func TestLoopbackAdminRevokeKeepsTheSession(t *testing.T) {
 	lock := r.stateid(t, 1)
 
 	n.mem.Revoke(t, vfs.ClientID(a.id))
+	flagged(t, a, seqAdminRevoked, "after the administrator's revoke")
 	sweeps(t, n.mem, 1)
 
 	r = a.do(putFH(h), read4(open, 0, 4))
@@ -271,14 +276,15 @@ func flagged(t *testing.T, c *v4client, flag uint32, name string) {
 	}
 }
 
-// A delegation revoked at its recall deadline is reported on A's next
-// SEQUENCE, though A renewed its lease less than one renewal interval before:
-// A renews at every sweep up to two before the deadline's and skips the one
+// A delegation revoked at its recall deadline is reported on A's SEQUENCEs
+// once the revocation reaches the adapter, with no clock step after it,
+// though A renewed its lease less than one renewal interval before: A renews
+// at every sweep up to two before the deadline's and skips the one
 // after the next, so its SEQUENCE halfway to the deadline's sweep is a real
 // renewal, 15 s after its last, and keeps a status with nothing revoked; the
 // sweep that revokes runs 5 s later (RFC 8881 section 10.4.5). Catches the
 // flag served one renewal interval late from the status A kept.
-func TestLoopbackRevokedFlagOnTheNextSequence(t *testing.T) {
+func TestLoopbackRevokedFlagWithoutAClockStep(t *testing.T) {
 	n := newCallbackNode(t)
 	a, b, _, _ := recallUnacted(t, n)
 
@@ -304,11 +310,12 @@ func TestLoopbackRevokedFlagOnTheNextSequence(t *testing.T) {
 	flagged(t, a, seqRecallable, "after the delegation's revoke")
 }
 
-// An administrator's revoke of a client is reported on its next SEQUENCE,
-// though the status it kept is from its session's first SEQUENCE, a real
-// renewal, with the clock not moved since (RFC 21 section 5.1). Catches the
-// kept status dropped for a grant's revocation alone.
-func TestLoopbackAdminRevokeFlagOnTheNextSequence(t *testing.T) {
+// An administrator's revoke of a client is reported on its SEQUENCEs once the
+// revoke reaches the adapter, with no clock step after it, though the status
+// it kept is from its session's first SEQUENCE, a real renewal (RFC 21
+// section 5.1). Catches the kept status dropped for a grant's revocation
+// alone.
+func TestLoopbackAdminRevokeFlagWithoutAClockStep(t *testing.T) {
 	n := newCallbackNode(t)
 	n.user("alice", aliceUID)
 	n.file("f", []byte("held"))
