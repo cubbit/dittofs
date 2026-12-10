@@ -51,6 +51,9 @@ type Journal interface {
 	Forget(ctx context.Context, tag journal.ShareTag) error
 	Strand(tag journal.ShareTag) error
 	Stats() journal.Stats
+	// LossGeneration is the journal's loss generation without the rest of
+	// Stats: the write verifier samples it on every write and commit.
+	LossGeneration() uint64
 	// SparesReady reports whether the journal's spare pool has reached every
 	// target at least once since it started.
 	SparesReady() bool
