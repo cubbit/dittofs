@@ -916,6 +916,37 @@ suites:
     tier: nightly
     needs: [linux]
 
+  # fsfuzz (test/fsfuzz/DESIGN.md): random 12-step plans of system calls as several users on a
+  # reference server's share and on DittoFS's, compared errno by errno. The base is SMB against
+  # DittoFS; the samba option runs the reference against itself, which is the fixture's and
+  # comparer's control.
+  # dt builds {bin}/fsfuzz as the user, and root copies it to /var/tmp: the workers run
+  # under the domain users' uids, which may not reach {bin} inside the user's results.
+  # `fixture down` runs after a failed command too, and removes the containers, network,
+  # mounts and state it left.
+  # decision: manual until a round's cost is measured.
+  # decision: the base has no fixture, since an option cannot drop one it inherits.
+  # decision: 200 rounds unminimised while known-smb.yaml is untriaged; raise both once the
+  # known set is in.
+  fs-fuzz:
+    tier: manual
+    format: junit
+    cmd:
+      - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+      - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
+      - /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+      - /var/tmp/fsfuzz-bin fixture down
+    needs: [linux, root, docker, smb-client]
+    timeout: { test: 60m, cell: 120m }
+    options:
+      samba:
+        cmd:
+          - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+          - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
+          - /var/tmp/fsfuzz-bin run --proto smb --dut ref --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - /var/tmp/fsfuzz-bin fixture down
+        blocking: false
+
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.
   clients:
