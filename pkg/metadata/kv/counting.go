@@ -4,6 +4,7 @@ import (
 	"context"
 	"iter"
 	"sync"
+	"time"
 )
 
 // Counts is what transactions read and wrote: keys asked for by Get, Guard and
@@ -41,9 +42,48 @@ type UpdateCounts struct {
 type tally struct {
 	Counts
 	reads int
+	// bytes is what the transaction counts toward TxnLimits.TxnBytes.
+	bytes int
+	// readKind and writeKind are the first byte of the first key read and of
+	// the first key written, plus one; zero is none.
+	readKind, writeKind int
+	// obs, when set, is handed each read call's duration.
+	obs Observer
 }
 
-func (t *tally) read() { t.reads++ }
+// read counts one read call whose first key, or prefix, is key.
+func (t *tally) read(key []byte) {
+	t.reads++
+	if t.readKind == 0 && len(key) > 0 {
+		t.readKind = int(key[0]) + 1
+	}
+}
+
+// track counts a tracked key, or prefix, toward TxnBytes.
+func (t *tally) track(key []byte) { t.bytes += len(key) }
+
+// write counts a Set or a Delete toward TxnBytes.
+func (t *tally) write(key, value []byte) {
+	t.bytes += len(key) + len(value)
+	if t.writeKind == 0 && len(key) > 0 {
+		t.writeKind = int(key[0]) + 1
+	}
+}
+
+// start is when a timed call starts: the zero time when nothing observes.
+func (t *tally) start() time.Time {
+	if t.obs == nil {
+		return time.Time{}
+	}
+	return time.Now()
+}
+
+// timed hands the observer, when set, the duration of call since start.
+func (t *tally) timed(call Call, start time.Time) {
+	if t.obs != nil {
+		t.obs.Call(call, time.Since(start))
+	}
+}
 
 // Counting wraps a KV and counts the keys each transaction touches, so a test
 // can assert an operation's cost. Only an Update's final attempt counts:
@@ -129,7 +169,8 @@ type countingReader struct {
 
 func (r *countingReader) Get(key []byte) ([]byte, error) {
 	r.c.Gets++
-	r.c.read()
+	r.c.read(key)
+	defer r.c.timed(CallGet, r.c.start())
 	return r.Reader.Get(key)
 }
 
@@ -137,24 +178,27 @@ func (r *countingReader) Get(key []byte) ([]byte, error) {
 // the same whichever way the store reads.
 func (r *countingReader) GetMany(keys [][]byte) ([][]byte, error) {
 	r.c.Gets += len(keys)
-	r.c.read()
+	r.c.read(first(keys))
+	defer r.c.timed(CallGetMany, r.c.start())
 	return r.Reader.GetMany(keys)
 }
 
 func (r *countingReader) Versions(keys [][]byte) ([]uint64, error) {
 	r.c.Versions += len(keys)
-	r.c.read()
+	r.c.read(first(keys))
+	defer r.c.timed(CallVersions, r.c.start())
 	return r.Reader.Versions(keys)
 }
 
 func (r *countingReader) Scan(prefix, after []byte) iter.Seq2[KeyValue, error] {
-	r.c.read()
+	r.c.read(prefix)
 	return countScan(r.Reader.Scan(prefix, after), r.c)
 }
 
 func (r *countingReader) Before(prefix, key []byte) (KeyValue, bool, error) {
 	r.c.Befores++
-	r.c.read()
+	r.c.read(prefix)
+	defer r.c.timed(CallBefore, r.c.start())
 	return r.Reader.Before(prefix, key)
 }
 
@@ -165,60 +209,96 @@ type countingTxn struct {
 
 func (t *countingTxn) Get(key []byte) ([]byte, error) {
 	t.c.Gets++
-	t.c.read()
+	t.c.read(key)
+	t.c.track(key)
+	defer t.c.timed(CallGet, t.c.start())
 	return t.Txn.Get(key)
 }
 
 func (t *countingTxn) GetMany(keys [][]byte) ([][]byte, error) {
 	t.c.Gets += len(keys)
-	t.c.read()
+	t.c.read(first(keys))
+	for _, k := range keys {
+		t.c.track(k)
+	}
+	defer t.c.timed(CallGetMany, t.c.start())
 	return t.Txn.GetMany(keys)
 }
 
 func (t *countingTxn) Scan(prefix, after []byte) iter.Seq2[KeyValue, error] {
-	t.c.read()
+	t.c.read(prefix)
 	return countScan(t.Txn.Scan(prefix, after), t.c)
 }
 
 func (t *countingTxn) Before(prefix, key []byte) (KeyValue, bool, error) {
 	t.c.Befores++
-	t.c.read()
+	t.c.read(prefix)
+	defer t.c.timed(CallBefore, t.c.start())
 	return t.Txn.Before(prefix, key)
 }
 
 func (t *countingTxn) Versions(keys [][]byte) ([]uint64, error) {
 	t.c.Versions += len(keys)
-	t.c.read()
+	t.c.read(first(keys))
+	defer t.c.timed(CallVersions, t.c.start())
 	return t.Txn.Versions(keys)
 }
 
 func (t *countingTxn) Guard(key []byte) error {
 	t.c.Guards++
+	t.c.track(key)
 	return t.Txn.Guard(key)
 }
 
 func (t *countingTxn) GuardRange(prefix []byte) error {
 	t.c.RangeGuards++
+	t.c.track(prefix)
 	return t.Txn.GuardRange(prefix)
 }
 
 func (t *countingTxn) Set(key, value []byte) error {
 	t.c.Sets++
+	t.c.write(key, value)
 	return t.Txn.Set(key, value)
 }
 
 func (t *countingTxn) Delete(key []byte) error {
 	t.c.Deletes++
+	t.c.write(key, nil)
 	return t.Txn.Delete(key)
 }
 
+func first(keys [][]byte) []byte {
+	if len(keys) == 0 {
+		return nil
+	}
+	return keys[0]
+}
+
+// countScan counts the records s yields and, when observed, times the scan:
+// the time spent in the backend, not in the caller's loop body.
 func countScan(s iter.Seq2[KeyValue, error], c *tally) iter.Seq2[KeyValue, error] {
 	return func(yield func(KeyValue, error) bool) {
+		start := c.start()
+		var inCaller time.Duration
+		defer func() {
+			if c.obs != nil {
+				c.obs.Call(CallScan, time.Since(start)-inCaller)
+			}
+		}()
 		for kv, err := range s {
 			if err == nil {
 				c.Scanned++
 			}
-			if !yield(kv, err) {
+			var t time.Time
+			if c.obs != nil {
+				t = time.Now()
+			}
+			more := yield(kv, err)
+			if c.obs != nil {
+				inCaller += time.Since(t)
+			}
+			if !more {
 				return
 			}
 		}

@@ -7,8 +7,12 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/metadata"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/prometheus/client_golang/prometheus"
 )
+
+var foldSecondsSpec = metrics.Spec{Name: "metadata_fold_seconds", Buckets: metrics.Background,
+	Help: "Time one fold turn took to fold every delta it found, its FoldDeltas calls until one answered no more."}
 
 const (
 	// foldInterval is the fold's wait between turns, counted from the start
@@ -29,6 +33,8 @@ type folder struct {
 	// unfolded is the deltas the last turn that finished its work left, by
 	// kind: dirtime, a directory's time deltas, and usage.
 	unfolded *prometheus.GaugeVec
+	// seconds is the time of each turn that folded everything it found.
+	seconds prometheus.Observer
 	// running, when set, answers a FoldDeltas call a turn stopped waiting on
 	// past storeBound, which may still commit.
 	running <-chan error
@@ -96,6 +102,7 @@ func (n *Node) foldTurn(ctx context.Context, loop *monitor.Loop) {
 			return
 		}
 	}
+	start := n.cfg.Clock.Elapsed()
 	for ctx.Err() == nil {
 		var fd metadata.Folded
 		running, err := n.bounded(ctx, func(ctx context.Context) error {
@@ -121,6 +128,7 @@ func (n *Node) foldTurn(ctx context.Context, loop *monitor.Loop) {
 			n.cfg.Logger.Warn("fold: repaired directories whose subdirectory count fell below zero", "directories", fd.Recounted)
 		}
 		if !fd.More {
+			w.seconds.Observe((n.cfg.Clock.Elapsed() - start).Seconds())
 			w.fault.observed(ctx, n, stepFold, nil, slog.Attr{})
 			return
 		}

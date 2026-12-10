@@ -119,3 +119,17 @@ func TestRegistryRefusesALabelOrderPermutation(t *testing.T) {
 	}()
 	m.Counter(Spec{Name: "t_permuted_total", Help: "h", Labels: []string{"stage", "protocol"}})
 }
+
+// A histogram registered again over another bucket set panics, naming it:
+// the library's descriptor holds no buckets, so it would hand back the first
+// set's vector.
+func TestRegistryRefusesAnotherBucketSet(t *testing.T) {
+	m := New("v", "c")
+	m.Histogram(Spec{Name: "t_sized", Help: "h", Buckets: Size})
+	defer func() {
+		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "t_sized") {
+			t.Errorf("t_sized registered again over Count: panic %v, want one naming it", p)
+		}
+	}()
+	m.Histogram(Spec{Name: "t_sized", Help: "h", Buckets: Count})
+}
