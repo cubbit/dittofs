@@ -1933,7 +1933,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Whether the host-side collector can scrape the node's metrics listener. If this is down, every journal panel is empty; check the node's metrics.listen and MONITORING_NODE_METRICS_PORT.",
+      "description": "Whether the host-side collector can scrape the node's metrics listener. No data means the collector is not running; after it stops, the last UP can linger for a few minutes. If it is down, every journal panel is empty; check the node's metrics.listen and MONITORING_NODE_METRICS_PORT.",
       "fieldConfig": {
         "defaults": {
           "mappings": [
@@ -1993,7 +1993,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "up{job=\"dittofs\",instance=\"$instance\"}",
+          "expr": "up{job=\"dittofs\"}",
           "instant": true,
           "legendFormat": "scrape",
           "range": false,
