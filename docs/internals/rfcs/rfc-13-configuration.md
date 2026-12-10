@@ -343,7 +343,10 @@ principal not yet resolved ([RFC 23 §3.5](rfc-23-control-plane.md#3.5%20Users%2
 among them, since its resolution is an operation that cannot run inside the
 apply. A name the file declares whose record is retired (below) resolves to
 nothing: the item that refers to it is reported with the retired record and
-not applied.
+not applied. A reference to a record the file does not declare, which an API
+call has since deleted or renamed, no longer resolves and refuses the whole
+file, the refused start or reload naming the missing record; so an operator
+declares in the file every record it refers to.
 
 **Applying is a merge through the API.** At start, and on every reload, the node
 validates the whole file with the API's validator ([§6](#6.%20Validation)) and then writes
