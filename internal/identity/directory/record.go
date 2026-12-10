@@ -179,32 +179,19 @@ func checkPEM(s string) error {
 	return nil
 }
 
-// withoutUserinfo is address with any userinfo in its authority replaced by
-// "redacted", so a refusal quoting it never carries a password, whether or
-// not the address parses as a URL or names a scheme.
+// withoutUserinfo is address with everything between its scheme and its
+// last @ replaced by "redacted", so a refusal quoting it never carries a
+// password, whatever the password holds (a '#', '/' or '?' included) and
+// whether or not the address parses or names a scheme. An @ in a path or a
+// query over-redacts, which is the safe side.
 func withoutUserinfo(address string) string {
-	scheme, rest, ok := strings.Cut(address, "://")
-	if !ok {
-		// No scheme, or a mistyped one ("ldaps:/user:pw@host"): with no
-		// authority to find, everything before the last @ ahead of any query
-		// or fragment is redacted.
-		end := len(address)
-		if i := strings.IndexAny(address, "?#"); i >= 0 {
-			end = i
-		}
-		at := strings.LastIndex(address[:end], "@")
-		if at < 0 {
-			return address
-		}
-		return "redacted@" + address[at+1:]
-	}
-	authority, tail := rest, ""
-	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
-		authority, tail = rest[:i], rest[i:]
-	}
-	at := strings.LastIndex(authority, "@")
+	at := strings.LastIndex(address, "@")
 	if at < 0 {
 		return address
 	}
-	return scheme + "://redacted@" + authority[at+1:] + tail
+	scheme, _, ok := strings.Cut(address[:at], "://")
+	if !ok {
+		return "redacted@" + address[at+1:]
+	}
+	return scheme + "://redacted@" + address[at+1:]
 }
