@@ -114,10 +114,11 @@ func decodeMaterials(row []byte) (materialsSetting, error) {
 // its key file's or a retired file's, on copy, an off-host copy of that file
 // the operator hands back (RFC 5 Appendix B.2), so the next key file's pass
 // is recorded while it is retired, before the rotation that makes it
-// current. It returns the remote.materials row it judged and the
-// pass, encoded as remote.escrowed holds one. It records nothing: the caller
-// commits the pass with AppendEscrow, while remote.materials still holds the
-// row returned, and a provider opens its gate only from that committed row.
+// current. It returns the remote.materials row it judged, the pass, encoded
+// as remote.escrowed holds one, and the master key IDs of the files that row
+// holds, the key file's first, then each retired file's. It records nothing:
+// the caller commits the pass with AppendEscrow, while remote.materials
+// still holds the row returned, and a provider opens its gate only from that committed row.
 //
 // A copy that fails, or holds a master key no file of the store holds, is
 // keys.ErrNotEscrowed.
@@ -135,16 +136,16 @@ func decodeMaterials(row []byte) (materialsSetting, error) {
 // GC frees it. One check runs at a time, a caller whose context ends while
 // it waits giving up. Ask the store's running provider once the node holds
 // one.
-func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, err error) {
+func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, held []string, err error) {
 	cfg, materials, err := k.ProviderConfig(ctx, store)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if cfg.KeyFile == "" {
-		return nil, nil, fmt.Errorf("%w: the store's master key is held by no key file, so it has no escrow to check", settings.ErrInvalid)
+		return nil, nil, nil, fmt.Errorf("%w: the store's master key is held by no key file, so it has no escrow to check", settings.ErrInvalid)
 	}
 	if k.Passphrase == "" {
-		return nil, nil, errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
+		return nil, nil, nil, errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
 	}
 	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
 		field := "key_file"
@@ -153,14 +154,15 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		}
 		id, err := keyFileID(f)
 		if err != nil {
-			return nil, nil, openFailed(field, f, err)
+			return nil, nil, nil, openFailed(field, f, err)
 		}
 		if slices.ContainsFunc(k.StorageKeys, func(s provider.StorageKey) bool {
 			u, err := uuid.Parse(s.ID)
 			return err == nil && bytes.Equal(u[:], id)
 		}) {
-			return nil, nil, &invalidFile{field: field, err: fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)}
+			return nil, nil, nil, &invalidFile{field: field, err: fmt.Errorf("%w: key file %s holds a storage wrapping key", settings.ErrInvalid, f)}
 		}
+		held = append(held, uuid.UUID(id).String())
 	}
 
 	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
@@ -168,7 +170,7 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	case k.slot <- struct{}{}:
 		defer func() { <-k.slot }()
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return nil, nil, nil, ctx.Err()
 	}
 	p, err := provider.New(ctx, cfg, provider.Deps{
 		Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys,
@@ -180,16 +182,16 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		// The provider opens every held file and its error names the one that
 		// failed, which is the key file's only when no retired file is held.
 		if len(cfg.RetiredKeyFiles) == 0 {
-			return nil, nil, openFailed("key_file", cfg.KeyFile, err)
+			return nil, nil, nil, openFailed("key_file", cfg.KeyFile, err)
 		}
-		return nil, nil, openFailed("", "", err)
+		return nil, nil, nil, openFailed("", "", err)
 	}
 	e, err := p.VerifyEscrow(ctx, copy)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	pass, err = json.Marshal(escrowSetting{MasterKeyID: e.MasterKeyID, Fingerprint: hex.EncodeToString(e.Fingerprint[:]), Proof: hex.EncodeToString(e.Proof[:])})
-	return materials, pass, err
+	return materials, pass, held, err
 }
 
 // openFailed is a failure to open the key file at path, held in

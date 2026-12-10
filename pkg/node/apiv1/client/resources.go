@@ -202,8 +202,10 @@ func (c *Client) SetStoreCredential(ctx context.Context, id string, value []byte
 
 // VerifyEscrow is POST /stores/{id}:verify-escrow: the node checks copy, an
 // off-host copy of a key file the remote store id names holds, its key file
-// or a retired one, and records the pass, returning the store's passes. A
-// copy of no key file the store holds is refused 409 not_escrowed. It is sent with no idempotency key, which the
+// or a retired one, and records the pass, returning the store's passes, each
+// naming the key it is of, and whether the current key has one: a pass of a
+// retired or next key answers with CurrentEscrowed false. A copy of no key
+// file the store holds is refused 409 not_escrowed. It is sent with no idempotency key, which the
 // server refuses on it.
 func (c *Client) VerifyEscrow(ctx context.Context, id string, copy []byte) (apiv1.EscrowPasses, error) {
 	// The body holds the copy, so it is marshalled here and cleared once sent.

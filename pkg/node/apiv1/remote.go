@@ -37,16 +37,34 @@ type VerifyEscrow struct {
 }
 
 // EscrowPasses is POST /stores/{id}:verify-escrow's answer: the store's
-// passed escrow checks.
+// passed escrow checks, and CurrentEscrowed, whether one is of the store's
+// current master key, the key file's, which an encrypting namespace's
+// create needs. A pass of a retired or next key alone leaves it false.
 type EscrowPasses struct {
-	Escrowed []EscrowPass `json:"escrowed"`
+	Escrowed        []EscrowPass `json:"escrowed"`
+	CurrentEscrowed bool         `json:"current_escrowed"`
 }
+
+// The key an escrow pass is of, as verify-escrow answers it.
+const (
+	// EscrowKeyCurrent is the store's key file's master key.
+	EscrowKeyCurrent = "current"
+	// EscrowKeyRetired is a file in remote.materials.retired_files: a key
+	// a rotation retired, or the next key, listed before the rotation that
+	// makes it current. The stored row does not tell the two apart.
+	EscrowKeyRetired = "retired"
+	// EscrowKeyNotHeld is a key no file of the store holds any longer.
+	EscrowKeyNotHeld = "not_held"
+)
 
 // EscrowPass is one passed escrow check of a store's key-file master key:
 // the key's ID, as its key file records it, and its fingerprint, in hex.
 type EscrowPass struct {
 	MasterKeyID string `json:"master_key_id"`
 	Fingerprint string `json:"fingerprint"`
+	// Key is which of the store's key files holds the master key, an
+	// EscrowKey value; verify-escrow's answer always sets it.
+	Key string `json:"key,omitempty"`
 }
 
 func (VerifyEscrow) LogValue() slog.Value { return redacted }

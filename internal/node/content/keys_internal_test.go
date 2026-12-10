@@ -58,7 +58,7 @@ func TestVerifyEscrowGivesUpWaitingForTheSlotWhenItsContextEnds(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := k.VerifyEscrow(ctx, store, raw)
+		_, _, _, err := k.VerifyEscrow(ctx, store, raw)
 		done <- err
 	}()
 	cancel()

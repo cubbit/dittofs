@@ -262,8 +262,10 @@ encrypts is created on it. A copy of a retired file the store holds passes too,
 so the next key file, added to retired_files, is checked before the rotation
 that makes it current. Only an admin may run it. The copy is sent once and
 never kept; a copy of no key file the store holds is refused 409
-not_escrowed. It prints the store's passes, each by master key ID and
-fingerprint.`,
+not_escrowed. It prints the store's passes, each by master key ID, the key it
+is (current, retired for a file in retired_files, which may be the next key,
+or not_held) and fingerprint, and warns on stderr while the current key has no
+pass, since an encrypting namespace's create needs that one.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			path, _ := cmd.Flags().GetString("copy")
@@ -280,9 +282,12 @@ fingerprint.`,
 			if err != nil {
 				return fmt.Errorf("%s: store %s: %w", cmd.CommandPath(), args[0], err)
 			}
-			t := cmdutil.Table{{"MASTER KEY", "FINGERPRINT"}}
+			t := cmdutil.Table{{"MASTER KEY", "KEY", "FINGERPRINT"}}
 			for _, p := range got.Escrowed {
-				t = append(t, []string{p.MasterKeyID, p.Fingerprint})
+				t = append(t, []string{p.MasterKeyID, p.Key, p.Fingerprint})
+			}
+			if !got.CurrentEscrowed {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: the store's current master key has no escrow pass; an encrypting namespace cannot be created on it until its key file's copy passes")
 			}
 			return cmdutil.PrintOutput(cmd, got, false, "", t)
 		},

@@ -2881,8 +2881,10 @@ encrypts is created on it. A copy of a retired file the store holds passes too,
 so the next key file, added to retired_files, is checked before the rotation
 that makes it current. Only an admin may run it. The copy is sent once and
 never kept; a copy of no key file the store holds is refused 409
-not_escrowed. It prints the store's passes, each by master key ID and
-fingerprint.
+not_escrowed. It prints the store's passes, each by master key ID, the key it
+is (current, retired for a file in retired_files, which may be the next key,
+or not_held) and fingerprint, and warns on stderr while the current key has no
+pass, since an encrypting namespace's create needs that one.
 
 ```
 dfsctl store verify-escrow <id> [flags]

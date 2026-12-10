@@ -241,7 +241,7 @@ var baseRoutes = []route{
 	},
 	{
 		method: http.MethodPost, pattern: "/api/v1/stores/{id}", verb: "verify-escrow", kind: entity.ResourceRemoteStore, right: auth.Installation, keyless: true,
-		desc:  "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy of any key file the store holds passes, its key file or a retired one, so the next key file is checked before the rotation that makes it current; any other copy is refused 409 not_escrowed.",
+		desc:  "Checks an off-host copy of the store's key file, base64, and records the pass, which a store needs before an encrypting namespace is created on it; a copy of any key file the store holds passes, its key file or a retired one, so the next key file is checked before the rotation that makes it current; any other copy is refused 409 not_escrowed. The answer names the key each pass is of and whether the current key has one, which the create needs.",
 		serve: write(escrows, checkEscrow, recordEscrow),
 	},
 	{method: http.MethodDelete, pattern: "/api/v1/stores/{id}/credential", kind: entity.ResourceRemoteStore, right: auth.Stores, serve: write(tagsOf(credentials), nil, storeCredentials.remove)},

@@ -72,6 +72,21 @@ func verifyEscrow(t *testing.T, s *served, st string, copy []byte) reply {
 	return s.do(t, http.MethodPost, "/api/v1/stores/"+st+":verify-escrow", `{"copy":"`+base64.StdEncoding.EncodeToString(copy)+`"}`)
 }
 
+// passKeys is verify-escrow's answer r as each pass's master key ID mapped
+// to the key it names, and whether the current key is escrowed.
+func passKeys(t *testing.T, r reply) (map[string]string, bool) {
+	t.Helper()
+	var got apiv1.EscrowPasses
+	if err := json.Unmarshal(r.body, &got); err != nil {
+		t.Fatalf("verify-escrow's answer %s does not decode: %v", r.body, err)
+	}
+	m := map[string]string{}
+	for _, p := range got.Escrowed {
+		m[p.MasterKeyID] = p.Key
+	}
+	return m, got.CurrentEscrowed
+}
+
 // escrowGate is what the escrow gate of a provider built now, from the
 // store's committed section as content decodes it, answers an encrypting
 // namespace's key creation: nil once a pass for the current key is
@@ -114,6 +129,9 @@ func TestVerifyEscrowPassOpensTheGateFromTheCommit(t *testing.T) {
 	var got apiv1.EscrowPasses
 	if err := json.Unmarshal(r.body, &got); err != nil || len(got.Escrowed) != 1 || got.Escrowed[0].MasterKeyID != id || len(got.Escrowed[0].Fingerprint) != 64 {
 		t.Fatalf("verify-escrow's answer %s (%v), want one pass naming master key %s with a 64-digit fingerprint", r.body, err, id)
+	}
+	if m, cur := passKeys(t, r); m[id] != apiv1.EscrowKeyCurrent || !cur {
+		t.Errorf("verify-escrow's answer %s: pass key %q, current_escrowed %v; want %q and true", r.body, m[id], cur, apiv1.EscrowKeyCurrent)
 	}
 	if err := escrowGate(t, s, k, st); err != nil {
 		t.Errorf("the gate of a provider built after the commit: %v, want open", err)
@@ -246,6 +264,8 @@ func TestVerifyEscrowHeldKeysAndRace(t *testing.T) {
 	}
 	if r := verifyEscrow(t, s, st, copyA); r.status != http.StatusOK {
 		t.Errorf("the retired key's copy: answered %d %s, want 200", r.status, r.body)
+	} else if m, cur := passKeys(t, r); m[idA] != apiv1.EscrowKeyRetired || cur {
+		t.Errorf("the retired key's pass answered %s: key %q, current_escrowed %v; want %q and false", r.body, m[idA], cur, apiv1.EscrowKeyRetired)
 	}
 	if row, ok := s.settingRow(t, storeAt(idOf(t, st)), "remote.escrowed"); !ok || !strings.Contains(row, idA) {
 		t.Errorf("remote.escrowed after the retired key's pass %q, want a pass of %s", row, idA)
@@ -253,17 +273,26 @@ func TestVerifyEscrowHeldKeysAndRace(t *testing.T) {
 	if err := escrowGate(t, s, k, st); !errors.Is(err, keys.ErrNotEscrowed) {
 		t.Errorf("the new key's gate after the retired copy: %v, want ErrNotEscrowed", err)
 	}
-	if r := verifyEscrow(t, s, st, readFile(t, b)); r.status != http.StatusOK {
+	copyB := readFile(t, b)
+	idB, err := keyfile.MasterKeyID(copyB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := verifyEscrow(t, s, st, copyB); r.status != http.StatusOK {
 		t.Errorf("the current key's copy after the rotation: answered %d %s, want 200", r.status, r.body)
+	} else if m, cur := passKeys(t, r); m[idB] != apiv1.EscrowKeyCurrent || m[idA] != apiv1.EscrowKeyRetired || !cur {
+		t.Errorf("the current key's pass answered %s: want B %s %q, A %s %q, current_escrowed true", r.body, idB, apiv1.EscrowKeyCurrent, idA, apiv1.EscrowKeyRetired)
 	}
 }
 
 // The next key file, added to retired_files, passes its escrow check
 // before the rotation that makes it current, and its pass is recorded, as
-// the swap requires.
+// the swap requires, the answer naming it a retired_files key and the
+// current key unescrowed; once the file leaves retired_files, the answer
+// names its pass a key not held.
 func TestVerifyEscrowNextKeyBeforeRotation(t *testing.T) {
 	s, _ := escrowServe(t, entity.RoleAdmin)
-	st, _, _ := escrowStore(t, s)
+	st, _, copyA := escrowStore(t, s)
 	b, _ := writeKeyFile(t, t.TempDir(), "next.key", keyPass)
 	if r := s.patch(t, st, `"remote.materials":{"retired_files":["`+b+`"]}`); r.status != http.StatusOK {
 		t.Fatalf("adding the next key file as retired: answered %d %s, want 200", r.status, r.body)
@@ -275,9 +304,25 @@ func TestVerifyEscrowNextKeyBeforeRotation(t *testing.T) {
 	}
 	if r := verifyEscrow(t, s, st, copyB); r.status != http.StatusOK {
 		t.Errorf("verify-escrow of the next key file's copy before the swap: answered %d %s, want 200", r.status, r.body)
+	} else if m, cur := passKeys(t, r); m[id] != apiv1.EscrowKeyRetired || cur {
+		t.Errorf("the next key's pass answered %s: key %q, current_escrowed %v; want %q and false, the current key unescrowed", r.body, m[id], cur, apiv1.EscrowKeyRetired)
 	}
 	if row, ok := s.settingRow(t, storeAt(idOf(t, st)), "remote.escrowed"); !ok || !strings.Contains(row, id) {
 		t.Errorf("remote.escrowed %q, want a pass of the next master key %s, which the swap needs", row, id)
+	}
+
+	// Once the file leaves retired_files, its pass names a key not held.
+	if r := s.patch(t, st, `"remote.materials":{"retired_files":[]}`); r.status != http.StatusOK {
+		t.Fatalf("removing the next key file: answered %d %s, want 200", r.status, r.body)
+	}
+	idA, err := keyfile.MasterKeyID(copyA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := verifyEscrow(t, s, st, copyA); r.status != http.StatusOK {
+		t.Errorf("verify-escrow of the key file's copy: answered %d %s, want 200", r.status, r.body)
+	} else if m, cur := passKeys(t, r); m[id] != apiv1.EscrowKeyNotHeld || m[idA] != apiv1.EscrowKeyCurrent || !cur {
+		t.Errorf("answered %s: want %s %q, %s %q, current_escrowed true", r.body, id, apiv1.EscrowKeyNotHeld, idA, apiv1.EscrowKeyCurrent)
 	}
 }
 
@@ -450,7 +495,7 @@ func TestVerifyEscrowKeepsTheKeyOut(t *testing.T) {
 		copy  []byte
 	}{{st, copy}, {st, otherCopy}, {st, copy}, {gone, copy}, {wrong, copy}} {
 		seen = append(seen, verifyEscrow(t, s, c.store, c.copy).body)
-		if _, _, err := k.VerifyEscrow(t.Context(), idOf(t, c.store), c.copy); err != nil {
+		if _, _, _, err := k.VerifyEscrow(t.Context(), idOf(t, c.store), c.copy); err != nil {
 			seen = append(seen, []byte(err.Error()))
 		}
 	}

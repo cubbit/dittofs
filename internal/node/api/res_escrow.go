@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -40,12 +41,19 @@ var escrows = writing[apiv1.VerifyEscrow]{
 		s, ok, err := tx.Setting(storeScope(id), storeEndpoint)
 		return apiv1.VerifyEscrow{}, s.Generation, ok, err
 	},
-	audited: func(tx entity.ControlPlaneTx, id [16]byte) (any, error) { return escrowedIn(tx, id) },
+	audited: func(tx entity.ControlPlaneTx, id [16]byte) (any, error) {
+		doc, err := escrowedIn(tx, id)
+		return doc.Escrowed, err
+	},
 }
 
 // escrowCheck is verify-escrow's pre-write step's result: the
-// remote.materials row the check judged, and the pass it made, encoded.
-type escrowCheck struct{ materials, pass []byte }
+// remote.materials row the check judged, the pass it made, encoded, and the
+// master key IDs of the files that row holds, the key file's first.
+type escrowCheck struct {
+	materials, pass []byte
+	held            []string
+}
 
 // checkEscrow is POST /stores/{id}:verify-escrow's pre-write step: the copy
 // the body carries checked by the store's material provider, cleared once
@@ -66,7 +74,7 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowChe
 		}
 		return escrowCheck{}, err
 	}
-	materials, pass, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
+	materials, pass, held, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
 	if errors.Is(err, settings.ErrInvalid) {
 		field := storeMaterials + ".key_file"
 		// A refused file names the member of remote.materials holding it.
@@ -76,14 +84,15 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowChe
 		}
 		return escrowCheck{}, &componentError{field: field, detail: err.Error(), err: err}
 	}
-	return escrowCheck{materials, pass}, err
+	return escrowCheck{materials, pass, held}, err
 }
 
 // recordEscrow is POST /stores/{id}:verify-escrow: the pass the step made
 // added to remote.escrowed with a raw put, once, while remote.materials,
 // read tracked, still holds the row the check judged: a rotation committed
 // since is refused 409 record_changed, retryable, so a 200 always names a
-// pass of a master key the store holds as the commit leaves it. Its answer is the store's passes.
+// pass of a master key the store holds as the commit leaves it. Its answer is the store's passes, each naming which of the store's
+// key files holds its master key, and whether the key file's is among them.
 //
 // decision: the pass is written with tx.PutSetting, which no section's check
 // judges, since the remote section refuses every other write that changes
@@ -124,5 +133,19 @@ func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrow], in escrowCh
 		}
 	}
 	doc, err := escrowedIn(tx, rq.ID)
-	return doc, rq.ID, err
+	if err != nil {
+		return doc, rq.ID, err
+	}
+	for i, p := range doc.Escrowed {
+		switch at := slices.Index(in.held, p.MasterKeyID); {
+		case at == 0:
+			doc.Escrowed[i].Key = apiv1.EscrowKeyCurrent
+			doc.CurrentEscrowed = true
+		case at > 0:
+			doc.Escrowed[i].Key = apiv1.EscrowKeyRetired
+		default:
+			doc.Escrowed[i].Key = apiv1.EscrowKeyNotHeld
+		}
+	}
+	return doc, rq.ID, nil
 }
