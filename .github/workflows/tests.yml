@@ -171,6 +171,7 @@ jobs:
                 or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
+                or .suite == "fuzz-engine"
                 or .suite == "fs-fuzz"
                 or .suite == "lint-extra"
                 or .suite == "settings-scan-smoke"

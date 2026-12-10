@@ -1303,12 +1303,12 @@ part way still reports the rounds it finished. One test per corpus plan
 
 The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
 logged with the range and commit, so a failure replays with
-`fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan;
-the report records both its generator version and its commit. The block's size is the measured
-round cost fitted into the cell's budget. With `--stop`, the rounds after the first divergence
-are not reported as not run, because the run exits 1 on that divergence rather than finishing
-the block. The DittoFS base cell stays not run, and off the workflow's schedule, until the node
-serves SMB.
+`fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan
+when minimisation completed; `original.plan` is written before it, and the report records both
+its generator version and its commit. The block's size is the measured round cost fitted into
+the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
+run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
+base cell stays not run, and off the workflow's schedule, until the node serves SMB.
 
 ### 12.4 Opening an issue for a divergence
 
@@ -1407,8 +1407,9 @@ until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. ~~**The cost of a round**~~ Settled: a hosted runner ran 800 rounds in 585 s (0.73 s a
-   round), so the nightly block is 1300 rounds within the cell's 30-minute test limit (§12.3).
+1. ~~**The cost of a round**~~ Settled: two hosted samples measured 1.13 s and 0.73 s a round;
+   the nightly block is 900 rounds, sized from the slower one within the 30-minute test limit
+   (§12.3).
 2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
    control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
    hand, and a scheduled krb5 or posix combination is still open (§12.3).

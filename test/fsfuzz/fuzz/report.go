@@ -93,8 +93,10 @@ func (rp *Report) Write(dir string) (string, error) {
 	fmt.Fprintf(&sum, "signature: %s\n", rp.Original.Signature())
 	if rp.Stable {
 		fmt.Fprintf(&sum, "stable over %d runs\n", Replays)
-	} else {
+	} else if len(rp.Sigs) > 0 {
 		fmt.Fprintf(&sum, "UNSTABLE: %s\n", strings.Join(rp.Sigs, " | "))
+	} else {
+		fmt.Fprintf(&sum, "stability not checked (run interrupted)\n")
 	}
 	if rp.Original.DutLog != "" {
 		fmt.Fprintf(&sum, "\nDittoFS was not running; log tail:\n%s\n", rp.Original.DutLog)

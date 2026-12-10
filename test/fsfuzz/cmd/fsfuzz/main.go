@@ -183,7 +183,7 @@ func runCmd(args []string) (int, error) {
 	planFile := fs.String("plan", "", "run this plan file instead of generated rounds")
 	minimize := fs.Bool("minimise", true, "minimise stable failures")
 	reports := fs.String("reports", "fsfuzz-reports", "where failure reports go")
-	knownFile := fs.String("known", "", "known divergences (default test/fsfuzz/known-<proto>.yaml)")
+	knownFile := fs.String("known", "", "known divergences (default test/fsfuzz/known-<proto>.yaml, except for a ref control)")
 	stopFirst := fs.Bool("stop", false, "stop at the first new divergence")
 	noProbe := fs.Bool("no-probe", false, "skip the fixture probes")
 	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
@@ -207,12 +207,18 @@ func runCmd(args []string) (int, error) {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil
 	}
-	if *knownFile == "" {
-		*knownFile = filepath.Join(c.Repo, "test/fsfuzz/known-"+env.Proto+".yaml")
-	}
-	known, err := fuzz.LoadKnown(*knownFile)
-	if err != nil {
-		return 2, err
+	// A reference-vs-reference control compares Samba with itself, so DittoFS's
+	// accepted divergences must not mask a control failure. Load the protocol's
+	// known list only for a DittoFS side, or when the caller names one.
+	var known *fuzz.Known
+	if env.Dut != "ref" || *knownFile != "" {
+		if *knownFile == "" {
+			*knownFile = filepath.Join(c.Repo, "test/fsfuzz/known-"+env.Proto+".yaml")
+		}
+		known, err = fuzz.LoadKnown(*knownFile)
+		if err != nil {
+			return 2, err
+		}
 	}
 	r, err := fuzz.NewRunner(*env, b.Hooks(), os.Stderr)
 	if err != nil {
@@ -278,25 +284,40 @@ func runCmd(args []string) (int, error) {
 			failed++
 			fmt.Printf("round %d: DIVERGES at step %s: %s\n", p.Round, res.Diverge.Step, res.Signature())
 			tc.Failure = &junitMessage{Message: fmt.Sprintf("%s at step %s", res.Signature(), res.Diverge.Step)}
+			// Put the failing case on disk before anything else: dt grades a cell
+			// with a JUnit reader from that file, so a later report error must not
+			// turn a found divergence into a green one.
+			if *junitFile != "" {
+				early := append(append([]junitCase(nil), cases...), tc)
+				if err := writeJUnit(*junitFile, early); err != nil {
+					return 2, err
+				}
+			}
 			rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: env.Profile, Auth: env.Auth,
 				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)), Original: res}
-			stable, sigs := fuzz.Stability(r, res)
-			rp.Stable, rp.Sigs = stable, sigs
-			// Write the original plan and trace before minimising: Minimize has no
-			// budget of its own, so a cell timeout during it must not lose the report.
+			// Persist and report the original plan and trace before the stability
+			// replays and the unbounded minimiser: a cell timeout on either path
+			// must still leave the round replayable.
 			dir, err := rp.Write(*reports)
 			if err != nil {
 				return 2, err
 			}
-			if stable && *minimize {
-				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
-				dir, err = rp.Write(*reports)
-				if err != nil {
+			fmt.Printf("  report: %s\n", dir)
+			tc.Failure.Message += "; report " + dir
+			if *junitFile != "" {
+				early := append(append([]junitCase(nil), cases...), tc)
+				if err := writeJUnit(*junitFile, early); err != nil {
 					return 2, err
 				}
 			}
-			fmt.Printf("  report: %s\n", dir)
-			tc.Failure.Message += "; report " + dir
+			stable, sigs := fuzz.Stability(r, res)
+			rp.Stable, rp.Sigs = stable, sigs
+			if stable && *minimize {
+				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
+			}
+			if _, err := rp.Write(*reports); err != nil {
+				return 2, err
+			}
 		}
 		// Rewritten after every round, so a run stopped part way still
 		// reports the rounds it finished.
