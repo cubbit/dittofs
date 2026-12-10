@@ -740,9 +740,14 @@ func TestDescriptorsFailedOpenRetries(t *testing.T) {
 	e.seam.SetFault(nil)
 	e.read(t, 1) // retries the open and succeeds
 
-	// A file that is not there is not retried: the segment is gone.
+	// A file that is not there is not retried: the segment is gone. It is a
+	// read that raced a retirement, not a refusal for want of a descriptor,
+	// so it counts no open failure.
 	if _, err := e.c.Acquire(7); !errors.Is(err, segment.ErrSegmentGone) {
 		t.Fatalf("acquiring a segment with no file = %v, want ErrSegmentGone", err)
+	}
+	if st := e.c.Stats(); st.OpenFailuresRead != 1 || st.OpenFailuresWrite != 1 {
+		t.Fatalf("open failures after a missing file = %d read, %d write, want still 1 and 1", st.OpenFailuresRead, st.OpenFailuresWrite)
 	}
 }
 
@@ -2578,6 +2583,56 @@ func TestDescriptorsSyncDoesNotCoverAWriteInFlight(t *testing.T) {
 	e.read(t, 3)
 	if got := e.openCount(1); got != 0 {
 		t.Fatalf("segment 1's descriptor count is %d after a covering sync and reads past the bound, want it evicted", got)
+	}
+}
+
+// TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen checks that an
+// idle descriptor opened past the bound is closed by the next open, so the
+// bound holds again: at a limit of two, pin 1 and 2, overrun-open 3, release
+// 3 and 2, close 2, and acquire 4.
+func TestDescriptorsAnOverrunDescriptorClosesBeforeTheNextOpen(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	e := newCache(t, 2)
+	e.stock(t, 4)
+	shutRegister(t, e.c)
+
+	r1, err := e.c.Acquire(1)
+	if err != nil {
+		t.Fatalf("acquiring segment 1 failed: %v", err)
+	}
+	defer r1.Release()
+	r2, err := e.c.Acquire(2)
+	if err != nil {
+		t.Fatalf("acquiring segment 2 failed: %v", err)
+	}
+	r3, err := e.c.Acquire(3)
+	if err != nil {
+		t.Fatalf("acquiring segment 3 with both slots pinned = %v, want an overrun open", err)
+	}
+	if st := e.c.Stats(); st.OverrunsRead != 1 {
+		t.Fatalf("overruns read = %d, want 1", st.OverrunsRead)
+	}
+	r3.Release()
+	r2.Release()
+	if err := e.c.Close(2); err != nil {
+		t.Fatalf("Close(2) = %v, want nil", err)
+	}
+
+	r4, err := e.c.Acquire(4)
+	if err != nil {
+		t.Fatalf("acquiring segment 4 = %v, want it to succeed", err)
+	}
+	defer r4.Release()
+
+	if got := e.openCount(3); got != 0 {
+		t.Errorf("segment 3's descriptor count = %d after the next open, want 0: the idle overrun descriptor is closed before the open", got)
+	}
+	if got := e.c.Stats().Open; got != 2 {
+		t.Errorf("open descriptors = %d after the next open, want the bound of 2", got)
+	}
+	if got := e.budget.Open(); got != 2 {
+		t.Errorf("the budget holds %d slots after the next open, want 2", got)
 	}
 }
 

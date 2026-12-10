@@ -9,14 +9,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-// shortPool is a journal whose spare pool is still making its first spares.
-type shortPool struct{ engine.Journal }
-
-func (shortPool) SparesReady() bool { return false }
-
 // A journal the retried open attaches after Start is waited for as one Start
 // opened: SparesReady stays false until its pool settles.
 func TestSparesReadyWaitsForTheJournalALateAttachOpens(t *testing.T) {
+	var held *unsettledJournal
 	s := newStarter(t, withOpens(unsuitable()), withStartDeps(func(d *engine.Deps) {
 		inner := d.Open
 		d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
@@ -24,7 +20,8 @@ func TestSparesReadyWaitsForTheJournalALateAttachOpens(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return shortPool{j}, nil
+			held = &unsettledJournal{Journal: j}
+			return held, nil
 		}
 	}))
 	s.closeAtEnd(t)
@@ -40,5 +37,9 @@ func TestSparesReadyWaitsForTheJournalALateAttachOpens(t *testing.T) {
 
 	if s.e.SparesReady() {
 		t.Errorf("SparesReady once the retried open attached a journal whose pool made no spare: got true, want false until that pool settles")
+	}
+	held.settled.Store(true)
+	if !s.e.SparesReady() {
+		t.Errorf("SparesReady once the late-attached journal's pool settled: got false, want true")
 	}
 }

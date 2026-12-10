@@ -82,6 +82,9 @@ type Descriptors struct {
 	// By descKind: opens made past the bound, and opens the system refused.
 	overruns     [2]atomic.Uint64
 	openFailures [2]atomic.Uint64
+	// slotless counts the open descriptors that hold no budget slot, so a
+	// miss closes one before it opens another (RFC 1 §7.4).
+	slotless atomic.Int64
 }
 
 // descEntry is one segment's descriptor state: the file, nil when the
@@ -302,7 +305,11 @@ func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 	// mutex, and a fault installed for the leaf-lock check must never see it.
 	//
 	// RFC 1 §7.4: no descriptor under the bound to close means the open
-	// goes one past it, counted by kind.
+	// goes one past it, counted by kind. An idle overrun descriptor is
+	// closed first, so the open does not add to the overrun.
+	if c.slotless.Load() > 0 {
+		c.reclaimSlotless()
+	}
 	slot := c.takeSlot()
 	f, err := c.fs.Open(c.name(id))
 	notExist := errors.Is(err, fs.ErrNotExist)
@@ -312,7 +319,9 @@ func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 
 	c.mu.Lock()
 	if err != nil {
-		c.openFailures[kind].Add(1)
+		if !notExist {
+			c.openFailures[kind].Add(1)
+		}
 		op.err = err
 		if notExist {
 			// The file is gone, which no retry undoes: an id is never reused,
@@ -360,6 +369,9 @@ func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 
 	e.file = f
 	e.slot = slot
+	if !slot {
+		c.slotless.Add(1)
+	}
 	c.open.Add(1)
 	if e.everOpen {
 		c.reopens.Add(1)
@@ -664,6 +676,9 @@ func (c *Descriptors) reclaimOne() bool {
 	victim.file = nil
 	slot := victim.slot
 	victim.slot = false
+	if !slot {
+		c.slotless.Add(-1)
+	}
 	c.idleRemove(victim)
 	c.open.Add(-1)
 	// The close runs with no lock held, so a Close of this very segment can
@@ -680,6 +695,40 @@ func (c *Descriptors) reclaimOne() bool {
 	if slot {
 		c.budget.Give()
 	}
+	c.dropRef(victim)
+	return true
+}
+
+// reclaimSlotless closes one idle descriptor opened past the bound, so the
+// open that follows does not add to the overrun. It reports whether it
+// closed one. A dirty overrun is a pinned writer and stays until a sync
+// covers it.
+func (c *Descriptors) reclaimSlotless() bool {
+	c.mu.Lock()
+	var victim *descEntry
+	for el := c.idle.Back(); el != nil; el = el.Prev() {
+		e := el.Value.(*descEntry)
+		if e.refs == 0 && e.file != nil && !e.slot && !e.dirty() {
+			victim = e
+			break
+		}
+	}
+	if victim == nil {
+		c.mu.Unlock()
+		return false
+	}
+	file := victim.file
+	victim.file = nil
+	c.slotless.Add(-1)
+	c.idleRemove(victim)
+	c.open.Add(-1)
+	victim.refs++
+	c.totalRefs++
+	c.mu.Unlock()
+
+	// As in reclaimOne, the close's error is ignored: the descriptor is
+	// gone from this process either way.
+	_ = file.Close()
 	c.dropRef(victim)
 	return true
 }
@@ -772,6 +821,9 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 		e.file = nil
 		slot = e.slot
 		e.slot = false
+		if !slot {
+			c.slotless.Add(-1)
+		}
 		c.open.Add(-1)
 		// The reference held across the close is what makes a second
 		// Close of this segment — or the cache's Shutdown — wait it out:
@@ -905,6 +957,9 @@ func (c *Descriptors) Shutdown() error {
 		files = append(files, e.file)
 		entries = append(entries, e)
 		slots = append(slots, e.slot)
+		if !e.slot {
+			c.slotless.Add(-1)
+		}
 		e.file = nil
 		e.slot = false
 		c.open.Add(-1)
