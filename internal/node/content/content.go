@@ -173,7 +173,10 @@ func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 		}
 		kvs = append(kvs, attribute.Bool(journalRootAttribute, !nested))
 		c, s := t.Start(ctx, "journal."+string(op), trace.WithAttributes(kvs...))
-		return context.WithValue(c, journalRootContextKey{}, &journalLineage{id: id, parent: lineage}), func(err error) {
+		if !nested {
+			c = context.WithValue(c, journalRootContextKey{}, &journalLineage{id: id, parent: lineage})
+		}
+		return c, func(err error) {
 			if err != nil {
 				s.RecordError(err)
 				s.SetStatus(codes.Error, err.Error())

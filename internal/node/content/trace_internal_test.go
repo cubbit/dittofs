@@ -155,6 +155,35 @@ func TestJournalTracerKeepsAnOuterJournalAcrossAnotherJournal(t *testing.T) {
 	}
 }
 
+func TestJournalTracerMarksOverlappingSameJournalSpansAsRoots(t *testing.T) {
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	tracer := tp.Tracer("test")
+	id := journal.JournalID{1}
+	tr := journalTracer(tracer, id)
+
+	parentCtx, parent := tracer.Start(context.Background(), "request")
+	_, endFirst := tr(parentCtx, journal.SpanSync)
+	_, endSecond := tr(parentCtx, journal.SpanSync)
+	endFirst(nil)
+	endSecond(nil)
+	parent.End()
+
+	spans := sr.Ended()
+	if len(spans) != 3 {
+		t.Fatalf("spans = %v, want two journal spans and the request", spans)
+	}
+	for _, s := range spans[:2] {
+		if got := spanAttr(s, "journal.root"); got != true {
+			t.Errorf("%s journal.root = %v, want true", s.Name(), got)
+		}
+		if got, want := s.Parent().SpanID(), parent.SpanContext().SpanID(); got != want {
+			t.Errorf("%s parent = %s, want the request span %s", s.Name(), got, want)
+		}
+	}
+}
+
 func spanAttr(s sdktrace.ReadOnlySpan, key attribute.Key) any {
 	for _, a := range s.Attributes() {
 		if a.Key == key {
