@@ -320,13 +320,22 @@ func refuses(rec entity.ClientRecord, p entity.Principal) bool {
 }
 
 // taken reports whether rec's name is refused to a proposal or confirm from
-// p: another principal's, while the record is protected, or its client holds
-// state or still owes a reclaim in grace. A name whose client holds none is
-// p's to take (RFC 7530 §9.1.2); a lapsed lease is expired before this is
-// asked.
+// p: another principal's, while the record is protected, its client holds
+// state or still owes a reclaim in grace, or the record is not an NFSv4.0
+// client's. A name whose NFSv4.0 client holds none is p's to take (RFC 7530
+// §9.1.2); a lapsed lease is expired before this is asked.
+//
+// decision: the exemption is the NFSv4.0 client ID's alone, the record
+// SETCLIENTID made (RecoverRefusal). SETCLIENTID and EXCHANGE_ID share one
+// name space, and an NFSv4.1 client can hold sessions with no open, so
+// taking its name would end it while its own EXCHANGE_ID still refuses
+// another principal. RFC 7530 §9.1.2 speaks of the NFSv4.0 client ID only.
 func (t *Table) taken(rec entity.ClientRecord, p entity.Principal) bool {
 	if !refuses(rec, p) {
 		return false
+	}
+	if rec.Recovery != entity.RecoverRefusal {
+		return true
 	}
 	t.cmu.Lock()
 	owes := t.owesLocked(rec.ID)

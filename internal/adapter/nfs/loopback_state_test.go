@@ -1742,6 +1742,20 @@ func TestTheReadOnlyMarkerOverLoopback(t *testing.T) {
 // and its confirm takes the name: the old client ID ends, so its RENEW is
 // NFS4ERR_STALE_CLIENTID. Once a name's client holds an open, the same
 // SETCLIENTID is NFS4ERR_CLID_INUSE (RFC 7530 sections 9.1.2 and 16.33.5).
+// An NFSv4.1 client's name is never another principal's to take through
+// SETCLIENTID, even with no open: SETCLIENTID and EXCHANGE_ID share one name
+// space, and RFC 7530 §9.1.2's exemption is an NFSv4.0 client ID's alone.
+func TestNFSv40CannotTakeAnNFSv41ClientsNameOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	a := n.client41(aliceUID, "shared", 1, fewOps)
+	m := n.conn(malloryUID, 0)
+
+	m.do(setClientID4("shared", 1)).want(t, "mallory's SETCLIENTID of alice's NFSv4.1 name", statusInUse)
+	a.do() // alice's session still answers its SEQUENCE
+}
+
 func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
 	n := newStateNode(t, only4)
 	n.user("alice", aliceUID)
