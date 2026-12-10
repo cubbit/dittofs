@@ -211,7 +211,7 @@ so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, or the client silent, every slot of its back channel outstanding past the callback deadline | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
+| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, or the client silent, every slot of its back channel outstanding past the callback deadline, or the client answering a call `NFS4ERR_BADSESSION` or `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (D3) | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
 | R29 | `ChannelDown` sets the record's `Reach.Down` only while `Reach.Callback` names the calling node, and changes nothing otherwise; it is `StateError` `StaleClient` once the record is released | MUST | RFC 17 §3.1, §3.2 | T10.5 |
 | R30 | A `Connect` that re-registers a back channel clears `Reach.Down` through `Rebind`, on the node that marked it down as on any other, a single node included | MUST | RFC 17 §3.2; RFC 21 §3.4 | T10.5 |
 | R31 | While `Reach.Down` is set, the client's next `SEQUENCE` reply sets `SEQ4_STATUS_CB_PATH_DOWN` | MUST | RFC 21 §3.4, §11.4 | T10.6 |
@@ -272,6 +272,13 @@ so that subtasks and tests can cite them.
     (D4, D15), and a new session's back channel starts with fresh slots. `Send` uses only slots up
     to the last `csr_target_highest_slotid` the client answered (RFC 8881 §20.9), so a client that
     shrank its table is not sent a slot it dropped and answers no `NFS4ERR_BADSLOT` for it;
+  - `NFS4ERR_BADSESSION` and `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (the client holds no such session,
+    or no binding of it to this connection) fault the back channel: the slot is freed, nothing more
+    is sent on the channel, its session's next `SEQUENCE` reports `SEQ4_STATUS_BACKCHANNEL_FAULT`
+    (RFC 8881 §18.46.3), and the call is carried to the client's next back channel with its deadline
+    still counted from its first send (RFC 14 §5.3); the carried list keeps at most the slot count,
+    the oldest dropped. The fault is set before the slot is freed, so the freed slot takes no carried
+    call on the same channel;
   - any other `CB_SEQUENCE` error, and an RPC-level refusal (`PROG_UNAVAIL`, `MSG_DENIED` and the
     like) where `CB_SEQUENCE` never ran, frees the slot with its sequence ID unchanged and fails
     that callback; two RPC-level refusals in a row, with no answer between, make the back channel
@@ -325,7 +332,8 @@ so that subtasks and tests can cite them.
   `Connect` and so is another route. A `decision:` marker at `BackChannel.Send`, overturned if a
   caller is seen passing `Send` a context with no deadline. A client that never answers on a live
   connection keeps its slots busy until each call's callback deadline drops it and retires its slot
-  (D3); a back channel whose slots are all retired, granted none (R7), or whose last two calls were
+  (D3); a back channel whose slots are all retired, granted none (R7), whose client answered a call
+  with `NFS4ERR_BADSESSION` or `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (D3), or whose last two calls were
   refused at the RPC level (D3) is silent: `Send` fails `ErrChannelSilent`, and the registry's
   sweep, not a `Send`, notices it and makes R28's `ChannelDown` (D15, T10.6), so recalls are revoked
   at their deadline, the outcome RFC 21 §3.4 gives a callback with nowhere to go, and no delegation
@@ -340,9 +348,11 @@ so that subtasks and tests can cite them.
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
   at most once per renewal interval, keeps it with the cached `ClientStatus`; this node's own
-  `ChannelDown` and its re-registration through `Connect` drop the cache, and a renewal that began
+  `ChannelDown`, its re-registration through `Connect`, a revocation reaching the client's callbacks,
+  and a successful `FREE_STATEID` while the cache shows a revoked flag or none is kept drop the cache
+  (epic 8's D10 has the revocation rules), and a renewal that began
   before the drop does not store its result (a generation the drop raises), so on one node the next
-  `SEQUENCE` is exact. Another node's report is never seen here, not merely late: `known[c].down`
+  `SEQUENCE` after the drop is exact. Another node's report is never seen here, not merely late: `known[c].down`
   is loaded when the client becomes known on this node (`pkg/openstate/clients.go`'s `know`) and
   changed only by this node's `setReach`. On one node every report is this node's, so nothing is
   missed; the cluster's part, refreshing the copy from the record, joins gap 4's widening of the

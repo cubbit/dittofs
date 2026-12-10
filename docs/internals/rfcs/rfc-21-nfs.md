@@ -694,8 +694,15 @@ the call travels primary → that node → the client's connection.
   this node's own `ChannelDown` and the client's rebinding `Connect` drop, so
   on a single node the next `SEQUENCE` after either is exact. The flag is this
   node's own knowledge, an exception to §11.4's rule that the adapter never
-  answers from a copy it holds. **(cluster)** Another node's report of the channel never
-  reaches this copy; refreshing it from the record is the cluster's part.
+  answers from a copy it holds. The revoked-state flags (§5.1) are read from
+  the same copy: a revocation reaching the client's callbacks, and a successful
+  `FREE_STATEID` while the copy shows a revoked flag or none is kept, drop it,
+  so on a single node the next `SEQUENCE` after the drop renews and reads them.
+  A revocation reaches the callbacks on a goroutine of the service's, so a
+  `SEQUENCE` before it does is served the copy from before the revocation.
+  **(cluster)** Another node's report of the channel never reaches this copy;
+  refreshing it from the record is the cluster's part. Another node's
+  revocation reaches it at the next renewal, up to one interval later.
 - The back channel's security is `AUTH_NONE` or `AUTH_SYS` (no credential, or
   plain user and group IDs), as the client asked in `CREATE_SESSION`
   (`csa_sec_parms`); Kerberos (`RPCSEC_GSS`, §10) on the back channel is not
@@ -705,9 +712,10 @@ the call travels primary → that node → the client's connection.
   rule NFSv4.2 keeps, RFC 7862 §2): 1 for an NFSv4.1 client, 2 for an NFSv4.2
   one. A client may look the session `CB_SEQUENCE` names up only among its
   clients of that minor version, so a callback naming another is answered
-  `NFS4ERR_BADSESSION` and a recall is lost. The node takes the minor version
-  of the session's `CREATE_SESSION` and keeps it with the session, not with the
-  client (§2.1).
+  `NFS4ERR_BADSESSION`, which faults the back channel and carries the recall to
+  the client's next one, revoked at its deadline if none answers it. The node
+  takes the minor version of the session's `CREATE_SESSION` and keeps it with
+  the session, not with the client (§2.1).
 
 Example: build01 holds a delegation on `builds/Makefile` from S1, and P1 dies.
 Until build01 opens a session with a back channel on P2, S1's recall cannot reach
@@ -1022,8 +1030,9 @@ only for a delegation or layout revoked at its recall deadline (§5.3). Until
 `SEQ4_STATUS_ADMIN_STATE_REVOKED` while any state an administrator revoked is
 in the set, and `SEQ4_STATUS_RECALLABLE_STATE_REVOKED` while a grant revoked at
 its recall deadline is; the adapter reads which from the causes `Renew`'s
-`ClientStatus` reports, so any node answering the `SEQUENCE` sets the right
-flag. The session stays usable, so the client frees what was revoked and opens
+`ClientStatus` reports, kept between renewals as §3.4 says, so any node answering
+the `SEQUENCE` sets the right flag, up to one renewal interval late for a
+revocation made on another node (§3.4). The session stays usable, so the client frees what was revoked and opens
 again under the same client ID. An NFSv4.0 client has neither the flag nor
 `FREE_STATEID`: its stateid is answered `NFS4ERR_ADMIN_REVOKED` once, and the
 adapter then calls `FreeState` for it on the client's behalf, so a later use is
@@ -2999,8 +3008,8 @@ neutral calls and the opaque `Adapter` bytes. Slot tables, reply caches and GSS
 contexts stay volatile on the gateway (§3.2, §10). The bytes' first byte is the
 adapter's own version, so a node that cannot read a version refuses the request
 rather than misreading it; the adapter reads the record through the service on
-every decision that needs it and never answers from a copy it holds but §3.4's
-back-channel flag.
+every decision that needs it and never answers from a copy it holds, but the
+`SEQUENCE` flags §3.4, §5.1 and §5.4 serve from the `ClientStatus` kept between renewals.
 
 ### 11.5 Errors
 
@@ -3697,7 +3706,7 @@ method then calls below is
 | `SETCLIENTID`, `EXCHANGE_ID` | `ClientByName` first, then `Propose` | an unconfirmed proposal, no state; no `Propose` under `UPD_CONFIRMED_REC_A` ([§3.5](#3.5%20Confirming%20a%20client)) |
 | `SETCLIENTID_CONFIRM` | `Connect`, naming the `Proposal` | |
 | `CREATE_SESSION` | `Record`; the first `Connect`, naming the `Proposal`, then `AddSession` (§3.5) | a replay is answered from the record's adapter bytes and calls nothing more, except `Connect` when this node holds the client's own session the stored reply names (§3.5) |
-| `SEQUENCE` | `Renew`, at most once per renewal interval | the slot table is the adapter's |
+| `SEQUENCE` | `Renew`, at most once per renewal interval, unless §3.4's drop of the status kept sends the next one early | the slot table is the adapter's |
 | `RENEW` | `Renew` | over NFSv4.0, `Record` first: a client `EXCHANGE_ID` confirmed is `NFS4ERR_STALE_CLIENTID` ([§5.2](#5.2%20Stateids)) |
 | `DESTROY_SESSION` | `Disconnect` with `Last` at the node's last session of the client; otherwise none (adapter only) | |
 | `DESTROY_CLIENTID` | `Destroy` | |
