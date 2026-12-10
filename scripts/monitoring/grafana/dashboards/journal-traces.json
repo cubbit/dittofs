@@ -138,7 +138,7 @@
             {
               "targetBlank": false,
               "title": "Open journal trace",
-              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=$journal&var-journal_filter=${__data.fields.journal}&var-op=$op"
+              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=${journal:percentencode}&var-journal_filter=${__data.fields.journal:percentencode}&var-op=$op"
             }
           ]
         },
@@ -262,7 +262,7 @@
     "list": [
       {
         "name": "journal",
-        "label": "Journal (regex)",
+        "label": "Journal (regex; [0-9] not \\d)",
         "type": "textbox",
         "query": ".*",
         "current": {
@@ -280,9 +280,9 @@
       },
       {
         "name": "journal_filter",
-        "label": "Journal filter",
+        "label": "Waterfall journal (empty = all)",
         "type": "textbox",
-        "hide": 2,
+        "hide": 0,
         "query": "",
         "current": {
           "text": "",
@@ -306,7 +306,7 @@
         "multi": false,
         "name": "op",
         "options": [],
-        "query": ".*,sync,reserve_refused,repack_pass,open,fill,offload_pass",
+        "query": ".*,sync,reserve_refused,repack_pass,open,open.emptying,fill,offload_pass",
         "type": "custom"
       },
       {
@@ -329,7 +329,7 @@
     ]
   },
   "time": {
-    "from": "now-1h",
+    "from": "now-15m",
     "to": "now"
   },
   "timezone": "browser",

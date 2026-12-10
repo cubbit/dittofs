@@ -157,7 +157,8 @@ func (l *journalLineage) has(id journal.JournalID) bool {
 // virtual root even when a caller's span is its OTel parent. The marker is an
 // attribute alone: the trace ID and parentage stay unchanged, so a trace can
 // be read as if it started at the journal without detaching it from the
-// request it belongs to.
+// request it belongs to. Withdraw it if a backend can select the journal's
+// outer span from span names and parentage alone.
 func journalTracer(t trace.Tracer, id journal.JournalID) journal.Tracer {
 	ident := attribute.String("journal", hex.EncodeToString(id[:]))
 	return func(ctx context.Context, op journal.SpanOp, attrs ...slog.Attr) (context.Context, func(err error)) {

@@ -407,12 +407,9 @@
               "__name__": true,
               "instance": true,
               "job": true,
-              "journal": true,
               "service_instance_id": true,
               "service_name": true,
-              "stream": true,
-              "share": true,
-              "row": false
+              "stream": true
             },
             "renameByName": {
               "row\\metric": "Share"
@@ -674,13 +671,25 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} loss generation"
+              "id": "byRegexp",
+              "options": ".* loss generation"
             },
             "properties": [
               {
                 "id": "mappings",
-                "value": []
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
               },
               {
                 "id": "thresholds",
@@ -698,37 +707,73 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} damaged segments"
+              "id": "byRegexp",
+              "options": ".* damaged segments"
             },
             "properties": [
               {
                 "id": "mappings",
-                "value": []
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} rejected segments"
+              "id": "byRegexp",
+              "options": ".* rejected segments"
             },
             "properties": [
               {
                 "id": "mappings",
-                "value": []
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} tag conflicts"
+              "id": "byRegexp",
+              "options": ".* tag conflicts"
             },
             "properties": [
               {
                 "id": "mappings",
-                "value": []
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1103,8 +1148,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} segment reopens"
+              "id": "byRegexp",
+              "options": ".* segment reopens"
             },
             "properties": [
               {
@@ -1308,8 +1353,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} catalog segments"
+              "id": "byRegexp",
+              "options": ".* catalog segments"
             },
             "properties": [
               {
@@ -1320,8 +1365,8 @@
           },
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} scanned segments"
+              "id": "byRegexp",
+              "options": ".* scanned segments"
             },
             "properties": [
               {
@@ -1611,8 +1656,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "{{journal}} re-appended bytes"
+              "id": "byRegexp",
+              "options": ".* re-appended bytes"
             },
             "properties": [
               {
@@ -1875,7 +1920,7 @@
           "expr": "sum(rate(dittofs_health_export_partial_total{component=\"journal\",instance=\"$instance\"}[$__rate_interval])) or (vector(0) and on() (sum(dittofs_journal_max_bytes{instance=\"$instance\",journal=~\"$journal\"}) >= bool 0))",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{journal}} partial exports",
+          "legendFormat": "partial exports",
           "range": true,
           "refId": "A"
         }
@@ -1934,7 +1979,8 @@
         "refresh": 1,
         "regex": "",
         "sort": 1,
-        "type": "query"
+        "type": "query",
+        "allValue": ".*"
       },
       {
         "name": "stream",
@@ -1960,7 +2006,8 @@
           "value": [
             "$__all"
           ]
-        }
+        },
+        "allValue": ".*"
       },
       {
         "current": {
@@ -1986,7 +2033,8 @@
         "refresh": 1,
         "regex": "",
         "sort": 1,
-        "type": "query"
+        "type": "query",
+        "allValue": ".*"
       }
     ]
   },
