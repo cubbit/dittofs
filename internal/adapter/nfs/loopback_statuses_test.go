@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // The operations, attributes, argument values and statuses the status rows
@@ -73,6 +74,20 @@ func TestLoopbackSecInfoJudgesItsName(t *testing.T) {
 		cl.do(file, secInfo4("foo")).want(t, "SECINFO in a file", nfs4OK, nfs4ErrNotDir)
 		cl.do(dir, secInfo4("vapor")).want(t, "SECINFO of a missing name", nfs4OK, nfs4ErrNoEnt)
 	}
+}
+
+// On a share whose minimum is a Kerberos ticket, an AUTH_SYS caller's SECINFO
+// is answered the share's flavours whatever the name, a missing one and one
+// in a file alike: the name is looked up only for a caller that meets the
+// share's minimum (RFC 21 section 7.4).
+func TestLoopbackSecInfoBelowTheMinimumAnswersTheFlavours(t *testing.T) {
+	n := newStateNode(t, only4)
+	file := putFH(n.file("f", nil))
+	dir := putFH(n.dir("d"))
+	n.mem.Admit(t, n.mem.Store.Share.ID, memory.Policy{MinProof: "ticket"})
+	cl := n.conn(plainUID, 0)
+	cl.do(file, secInfo4("foo")).want(t, "SECINFO in a file below the minimum", nfs4OK, nfs4OK)
+	cl.do(dir, secInfo4("vapor")).want(t, "SECINFO of a missing name below the minimum", nfs4OK, nfs4OK)
 }
 
 // OPEN_DOWNGRADE to a mode no OPEN of the owner asked is NFS4ERR_INVAL,

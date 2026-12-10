@@ -1875,6 +1875,9 @@ and adds no export of its own:
 - `SECINFO` on a pseudo directory answers every flavour admitted by a share at
   or below it whose state and client rules admit the caller, whatever its
   `MinProof` and `MinProtection`; on a share's path, the share's `Flavors`.
+  Of a name in a share, a caller meeting the share's minimum gets the
+  lookup's answer (`NFS4ERR_NOENT`, `NFS4ERR_NOTDIR`, or the flavours); one
+  below it gets the share's flavours only.
 
 `fs_locations` — the attribute telling a client where else a filesystem can be
 reached — is returned only for a drain
