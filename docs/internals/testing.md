@@ -357,6 +357,7 @@ run can exit 0 having skipped most of what you asked for. Read the table it prin
 | `GITHUB_TOKEN` | Lets `dt history --ci`, `dt plan --estimate --ci`, `dt known prune --ci` and `dt score --ci` read CI's results |
 | `DITTOFS_REPO` | Points `dtc` and the environment commands at another checkout |
 | `DITTOFS_E2E_*`, `DT_*` | Passed through into dtc |
+| `DT_METRICS_TARGETS` | A directory where each DittoFS fixture names its node's metrics listener, in `dt-<cell>.json`, while the node runs, for a Prometheus agent's file service discovery ([RFC 29 §4.2](rfcs/rfc-29-test-harness.md#42-fixtures-the-dittofs-a-suite-runs-against)) |
 | `NO_COLOR` | Set to anything but empty, turns `dt run`'s colors off, as `--no-color` does; passed through into dtc |
 | `DITTOFS_SKIP_PREPUSH`, `DITTOFS_SKIP_*`, `DITTOFS_PREPUSH_BASE` | Git hook switches (see [Git hooks](#git-hooks)) |
 

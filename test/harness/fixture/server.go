@@ -91,7 +91,7 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 		}
 	}
 	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: []string{strings.TrimPrefix(Share, "/")},
-		out: w, bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
+		out: w, cell: filepath.Base(out), bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
 	var err error
 	if s.log, err = os.Create(filepath.Join(out, "dfs.log")); err != nil {
 		return nil, err
@@ -258,6 +258,7 @@ func (s *Server) run(ctx context.Context) error {
 		return ctx.Err()
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs started, pid %d, API at %s, output in %s\n", cmd.Process.Pid, s.api, s.log.Name())
+	s.publishMetrics()
 	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
@@ -839,6 +840,7 @@ func (s *Server) Stop() error {
 			if s.clients != nil {
 				s.clients.down() // after the unmount, which runs in the first client
 			}
+			s.withdrawMetrics()
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
 			_ = os.RemoveAll(s.home)
