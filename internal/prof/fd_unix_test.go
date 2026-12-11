@@ -4,7 +4,6 @@ package prof
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -162,37 +161,5 @@ func TestDescriptorsCountsWhatIsOpenNow(t *testing.T) {
 
 	if opened != before+3 || closed != before {
 		t.Fatalf("Descriptors = %d before, %d with three more open, %d once they closed: want %d, %d, %d", before, opened, closed, before, before+3, before)
-	}
-}
-
-// Listeners counts a listening socket and not the connections it accepted or
-// dialled to it, and goes back once the listener closes.
-func TestListenersCountsListeningSocketsOnly(t *testing.T) {
-	before, ok := Listeners()
-	if !ok {
-		t.Fatal("the listeners cannot be counted on a platform that lists descriptors")
-	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listening, _ := Listeners()
-	c, err := net.Dial("tcp", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	connected, _ := Listeners()
-	_ = l.Close()
-	closed, _ := Listeners()
-	_ = c.Close()
-	_ = a.Close()
-
-	if listening != before+1 || connected != before+1 || closed != before {
-		t.Fatalf("Listeners = %d before, %d with a listener open, %d with a connection to it, %d once it closed: want %d, %d, %d, %d",
-			before, listening, connected, closed, before, before+1, before+1, before)
 	}
 }

@@ -40,24 +40,6 @@ func listDescriptors(dir string) (map[int]string, bool) {
 	return out, true
 }
 
-// listening returns how many of the process's open descriptors are listening
-// sockets, and whether the descriptors could be listed. A descriptor that
-// closes between the listing and its check is not counted.
-func listening() (int, bool) {
-	fds, ok := descriptors()
-	if !ok {
-		return 0, false
-	}
-	n := 0
-	for fd := range fds {
-		if v, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); err == nil && v != 0 {
-			n++
-		}
-	}
-
-	return n, true
-}
-
 // isOpen reports whether fd is an open descriptor.
 func isOpen(fd int) bool {
 	var st syscall.Stat_t

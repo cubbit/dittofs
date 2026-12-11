@@ -226,7 +226,7 @@ func Descriptors() (int, bool) {
 }
 
 // Listeners returns how many of the process's open descriptors are listening
-// sockets now, and whether they could be listed here, so a check can bound
+// sockets now, and whether they could be counted here, so a check can bound
 // the listeners the code under test leaves open without counting the
 // connections a peer is still closing.
 func Listeners() (int, bool) {

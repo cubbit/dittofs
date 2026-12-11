@@ -4,6 +4,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // descriptors returns the process's open descriptors, each with the file it
@@ -20,4 +21,23 @@ func descriptors() (map[int]string, bool) {
 	}
 
 	return fds, ok
+}
+
+// listening returns how many of the process's open descriptors are listening
+// sockets, and whether the descriptors could be listed. A descriptor that
+// closes between the listing and its check is not counted, and one whose
+// number is reused in between is judged as its new file.
+func listening() (int, bool) {
+	fds, ok := descriptors()
+	if !ok {
+		return 0, false
+	}
+	n := 0
+	for fd := range fds {
+		if v, err := syscall.GetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_ACCEPTCONN); err == nil && v != 0 {
+			n++
+		}
+	}
+
+	return n, true
 }

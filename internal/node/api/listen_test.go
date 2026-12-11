@@ -218,20 +218,22 @@ func TestLocalSocket(t *testing.T) {
 // descriptors, because a refused Start can dial a live node's socket, and
 // that node closes the connection it accepted at a moment of its own. Only a
 // rise fails, so a listener an earlier test closes meanwhile can hide a leak
-// but never report one. Where the platform lists no descriptors the count is
-// not checked, and the test logs that.
+// but never report one; a listener opened meanwhile would fail it, so the
+// count holds only while the package's tests run one at a time. Where the
+// platform cannot count listeners the count is not checked, and the test
+// logs that.
 func refusedStart(t *testing.T, s *api.Server) error {
 	t.Helper()
-	before, listed := prof.Listeners()
+	before, counted := prof.Listeners()
 	_, _, err := s.Start()
-	if !listed {
-		t.Log("the process's descriptors cannot be listed here; the listeners a refused Start left open are not counted")
+	if !counted {
+		t.Log("the process's listeners cannot be counted here; those a refused Start left open go unchecked")
 		return err
 	}
-	after, listed := prof.Listeners()
+	after, counted := prof.Listeners()
 	switch {
-	case !listed:
-		t.Error("the process's descriptors could not be listed after the refused Start")
+	case !counted:
+		t.Error("the process's listeners could not be counted after the refused Start")
 	case after > before:
 		t.Errorf("listening sockets after the refused Start: got %d, want at most the %d before it; a listener it opened is still open", after, before)
 	}
@@ -241,7 +243,7 @@ func refusedStart(t *testing.T, s *api.Server) error {
 // A socket a node that did not stop left at the path is replaced; a socket
 // whose dial fails other than refused, here one its mode forbids connecting
 // through, and any other file there refuse the start, leave the file in
-// place, and leave neither TCP address bound. The sockets' files are named
+// place, and leave no listener open. The sockets' files are named
 // briefly because a socket path is bounded at 104 bytes on some hosts, and
 // t.TempDir() holds it.
 func TestStaleSocket(t *testing.T) {
@@ -411,7 +413,7 @@ func TestNeverReadyRefusesCalls(t *testing.T) {
 
 // A live node's socket at the path refuses a second node's start, and the
 // second's Stop leaves the first serving on it. The refused start leaves
-// neither of its TCP addresses bound.
+// no listener of its own open.
 func TestLiveSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s")
 	serve(t, as(entity.RoleViewer, false), func(d *api.Deps) { d.Socket = path })
