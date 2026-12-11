@@ -133,7 +133,7 @@ than any before it for that file.
 - **Refcount**: the number of refs naming a chunk, live or kept for a snapshot;
   an index of those refs is the authority it is checked against
   ([§6.1](#6.1%20A%20refcount%20is%20exactly%20its%20refs)).
-- **Removal**: a truncate, deallocate, delete or clone target, recorded in one
+- **Removal**: a truncate down, deallocate, delete or clone target, recorded in one
   small transaction and then applied to refs in batches bounded by a key budget
   ([§6.2](#6.2%20Truncation%20and%20deallocation)).
 
@@ -152,7 +152,7 @@ than any before it for that file.
   holds.
 - Uploads and client writes never write the same record, and a commit costs what
   it changed, not the size of the file, so a 30 GB disk rewritten all day stays
-  cheap to commit; a truncate or delete returns after one small transaction.
+  cheap to commit; a truncate down or delete returns after one small transaction.
 
 ### Scenarios
 
