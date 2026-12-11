@@ -87,7 +87,7 @@ func putGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.Con
 // operation the row starts drops the rest.
 //
 // decision: the delete is accepted when a record a provisioning file
-// declares names this one, such as a declared membership or grant naming a
+// declares names this one, such as a declared grant or quota naming a
 // group the API created: the provisioning file's specification lets a file name a
 // record it does not declare, and the next reload is refused unresolved,
 // naming the missing record, so the loss shows. Refusing the delete would
