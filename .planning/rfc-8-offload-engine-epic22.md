@@ -368,7 +368,7 @@ the emulator, by hand, which §1.2 records.
 
 ```text
 test/engine/
-  known.yaml                         T22.6          entries re-pointed (D2), then removed (R11)
+  offload-known.yaml                 T22.6          entries re-pointed (D2), then removed (R11)
   soak-known.yaml                    T22.4          none kept; a flaky seed is quarantined
 test/suites.yaml                     T22.1, T22.5   engine-bench: service:localstack, the endpoint guard,
                                                     the ran-every-benchmark check (D6); engine-soak: the

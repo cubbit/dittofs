@@ -400,7 +400,7 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
 | 11 | **Interfaces** ⛔ | `Settings` keys, `WaitOffloaded`, `pkg/workqueue`'s surface; the component signatures agreed at S1a to S1d | 5 | 9.5 | team | **everything** |
-| 12 | **Red rows and test foundations** ⛔ | 50 rows in `engine-conformance`, red; the fixture's component options | 7 | 24 | team | **all testing** in 13 to 22 |
+| 12 | **Red rows and test foundations** ⛔ | 50 rows in `engine-offload`, red; the fixture's component options | 7 | 24 | team | **all testing** in 13 to 22 |
 | 13 | **The shared work scheduler** ⛔ | `pkg/workqueue`: keys and states, batches, backoff, reservations, fairness, watchdog turns | 7 | 20 | A | 14 |
 | 14 | **The work queue** ⛔ | the offload and removal sources, the four events, the age tick, the rescan, the first part's removal loop moved onto the scheduler; the rebuild's decoders fuzzed | 6 | 15 | A | 16, 18, 19, 20 |
 | 15 | **The offload pipeline** ⛔ | `offload/`: Capture to Mark over the store's existing calls; the chain pin; `encodings` at commit; O1 to O8 but O7, O1's crash leg over the real journal | 8 | 33.5 | B | 16 |
@@ -611,7 +611,7 @@ pkg/engine/                             the first part's package
 pkg/metadata/kvstore/                   E19: Inspect.Refs, Existence.Versions
 internal/node/                          E21: build and stop order, keys, alert rules
   content/                              the node's content wiring, moved from pkg/engine/enginewire by #5775; E15, E16: the carver, the transforms and the syncer built for the fixture; E21: stores, a codec.Store per store (D5), clients per store configuration
-test/engine/known.yaml                  E12
+test/engine/offload-known.yaml          E12
 ```
 
 ### 4.2 Decisions
@@ -721,9 +721,9 @@ S1d, and RFC 8 §15.3's "§2.1 declared interfaces" row stays green.
 
 **Epic 12 estimate: 7 subtasks, 24 man-days.**
 
-§1.4 whole: 50 rows written red over the fixture and listed in `known.yaml`, #5757's four entries
+§1.4 whole: 50 rows written red over the fixture and listed in `offload-known.yaml`, #5757's four entries
 left as they are, and the fixture's options for the new components. **Owns:** RFC 8 §15.1 to §15.3 for the
-rows §1.4 lists, and §15's composition rule. **Done when:** S2: `engine-conformance` runs them all,
+rows §1.4 lists, and §15's composition rule. **Done when:** S2: `engine-offload` runs them all,
 each red at its named check.
 
 **Expected content:**

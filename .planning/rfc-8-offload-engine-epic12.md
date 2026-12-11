@@ -47,8 +47,9 @@ from the first pull request and the epic that turns it green removes the entry.
 **At the end of the epic:**
 
 - `engine-offload` runs 51 new top-level tests (48 rows, §10.4's split in two, D6, and the red
-  halves of `TestRFC8C_Settings` and `TestV20` as tests of their own, D5), 51 entries in all, each
-  graded known at its named check, and `engine-conformance` runs as it did;
+  halves of `TestRFC8C_Settings` and `TestV20` as tests of their own, D5), each graded known at its
+  named check through one entry per test, or one per subtest of a test whose legs are subtests (D9),
+  and `engine-conformance` runs as it did;
 - `enginetest` takes `WithCarver`, `WithChain`, `WithSyncer` and `WithRefs`, each refusing by name
   while its component cannot be composed, in an order a table test pins, and the fixture controls
   the rows call, each refusing by name the same way until the epic that needs it builds it;
@@ -432,7 +433,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   | --- | --- | --- | --- | --- |
   | §6.8 per-block reporting | `TestRFC8A_PerBlockReporting` | c, ch, s | carver | 16 |
   | §6.4 guard across a removal | `TestRFC8A_GuardAcrossARemoval` | c, ch, s | carver | 16 |
-  | §6.4 guard is not a fence | `TestRFC8A_GuardIsNotAFence` | c, ch, s; `PrimaryPair` | carver | 16 |
+  | §6.4 guard is not a fence | `TestRFC8A_GuardIsNotAFence` | c, ch, s; `PrimaryPair` | carver | cluster stage (#6580) |
   | §6.6 minted names and intents | `TestRFC8A_MintedNamesAndIntents` | c, ch, s | carver | 16 |
   | §6.7 widening | `TestRFC8A_Widening` | c, ch, s | carver | 16 |
   | §6.7 stretch ends | `TestRFC8A_StretchEnds` | c, ch, s | carver | 16 |

@@ -497,7 +497,7 @@ pkg/engine/
 internal/node/content/
   content.go               T15.5  Carver, Chain, Puts in Deps (D2)
   carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor
-test/engine/known.yaml     T15.5  41 messages rewritten; T15.10 O1's crash leg
+test/engine/offload-known.yaml  T15.5  41 messages rewritten; T15.10 O1's crash leg
 test/suites.yaml           T15.8  unit/engine-allocs; T15.3 the fuzz target's line
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.1's three rows, §3.1, §6.3, §6.7 (D12)
 docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content gains Budget, Abandon (D12)
@@ -712,7 +712,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
     configuration's provider), and, for D2, `Puts` (refusing a store outside the namespace's
     configuration, D16); `enginetest`'s `WithCarver` and
     `WithChain` composed through it, over one `keystest` provider per store configuration; every entry of
-    `test/engine/known.yaml` whose message is `fixture: the carver is not composed`, 41 of them,
+    `test/engine/offload-known.yaml` whose message is `fixture: the carver is not composed`, 41 of them,
     rewritten to `fixture: the syncer is not composed`, the refusal they now meet.
   - Epic 12's D8 controls for RFC 5's engine rows, made real with `WithChain`:
     `RestartWithFreshKeys()`, a restart over the same metadata store, journal directory and remote

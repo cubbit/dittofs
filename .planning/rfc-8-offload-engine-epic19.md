@@ -421,7 +421,7 @@ pkg/engine/
   enginetest/             T19.2  WithRefs; T19.3 HoldNextVisit; T19.6 WithDevices(n); T19.8 AcknowledgeLoss; T19.10 ReopenOwingReconcile, ImportRef; T19.12 the two reconcile holds
   enginetest/journal.go   T19.3  MarkOffloaded; T19.10 DropOlder, Reconciled, each after its suite row
   conformance/            the rows' entries removed, each with the subtask that turns it green
-test/engine/known.yaml    T19.2  messages rewritten; T19.4 to T19.12 entries removed
+test/engine/offload-known.yaml  T19.2  messages rewritten; T19.4 to T19.12 entries removed
 .planning/rfc-8-offload-engine-plan.md  the two §6.1 rows of D5 and D9; the census row over relocation and import (D1)
 docs/internals/rfcs/rfc-8-engine.md     T19.8  §15.1's "§2.5 journal gone" row wording (D6)
 ```

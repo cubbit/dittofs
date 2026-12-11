@@ -406,7 +406,7 @@ internal/node/
   content/content.go      T16.1  the syncer built over the stores (pool.New, Register); T16.9 Params.Settings, Settings(ns) compares the recorded Target
   content/content_test.go T16.9  the comparison's table
 docs/internals/rfcs/rfc-8-engine.md  T16.6  §2.6's Deps gains Gates (D6); T16.7 §8.3's rule, E16 and §15.1's row clip a straddler (D4); §2.4 and §15.3's row are amended by this document's pull request (D11)
-test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
+test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
 ```
 
 ## 6. Subtasks
@@ -445,7 +445,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   - In `enginetest`: every engine composes the syncer (D9); `Remote()` made real, the share's store
     under RFC 4's fault wrapper, and `RemoteOf(store string) *memory.Wrapper` added for the second
     store (epic 12's D2 amendment). In-package tests that build `Deps` by hand get one from
-    `export_test.go`. Every `known.yaml` entry whose message is `fixture: the syncer is not composed`
+    `export_test.go`. Every `offload-known.yaml` entry whose message is `fixture: the syncer is not composed`
     rewritten, in the same change, to the first refusal its row meets now: `WithRefs`'s for a row
     that asks for it, since `New` checks it right after the syncer (epic 12 D1); `PrimaryPair`'s for
     a row that calls it before its first pass; otherwise the first unbuilt control it calls,
@@ -524,7 +524,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
     map[entity.NamespaceID]CarverStats` (epic 15 D14).
   - In `enginetest`: `RunPass(ctx, share)` made real, posting every dirty file of the share and
     waiting until their runs return; `BlockNextRun("offload", shard)` made real, a hold on the
-    in-memory store's next put for that shard (kind 3); every `known.yaml` entry whose message is
+    in-memory store's next put for that shard (kind 3); every `offload-known.yaml` entry whose message is
     `fixture: the offload pass is not built` rewritten to the failure it meets now, over the real journal the
     journal's `stub: Offload`; epic 15's O1 crash test (`TestRFC8A_OffloadSurvivesACrashInEachState`)
     rewritten to the same.
@@ -764,11 +764,15 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   corrected where it meets a detail its RFC row did not foresee, a correction that weakens the RFC
   row being an RFC amendment in the same pull request; each one's `known.yaml` entry removed, with
   its §3.2 rerun subtest's: `TestRFC8A_PerBlockReporting`, `TestRFC8A_GuardAcrossARemoval`,
-  `TestRFC8A_GuardIsNotAFence`, `TestRFC8A_MintedNamesAndIntents`, `TestRFC8A_Widening`,
+  `TestRFC8A_MintedNamesAndIntents`, `TestRFC8A_Widening`,
   `TestRFC8A_StretchEnds`, `TestRFC8A_TransferSurvivesARemoval`,
   `TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence`, `TestRFC8B_JoinWaitsForAPassInAStalledPut`.
   `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains §15.2's "§2.3 unbind and drop" leg with a
   pass in flight, green. Every other row's message checked against the failure it meets now.
+  `TestRFC8A_GuardIsNotAFence` stays red, its message rewritten to the failure it meets with the pair
+  real: a single node skips the comparison of the fenced epoch in both commits (RFC 6 §5.4), so
+  nothing refuses the stale primary until the cluster stage brings that comparison, and its entry
+  names #6580.
 - **Acceptance criteria:**
   - Each listed row and its rerun subtest pass in `engine-offload`, their entries gone; no
     remaining entry's message is stale.
