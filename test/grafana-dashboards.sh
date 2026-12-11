@@ -103,7 +103,9 @@ for f in "${files[@]}"; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
 	done <<<"$titles"
 
-	if [ "$uid" = dittofs-engine ]; then
+	# The engine dashboard is found by uid, not by file name: its folder and
+	# numeric prefix change, its uid does not.
+	if [ "${uid:-}" = dittofs-engine ]; then
 		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||

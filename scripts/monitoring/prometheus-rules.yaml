@@ -8,8 +8,15 @@
 # not change; the dashboards query the copied names.
 #
 # Keep this file beside prometheus.yaml, which names it in rule_files.
+#
+# interval matches the scrape interval: a recording rule produces one sample
+# per evaluation, and a panel's rate() over two samples needs them closer
+# together than its window. At Prometheus's default one minute the copied
+# series would be too sparse to rate, and the panels reading them would go
+# empty between samples.
 groups:
   - name: node-exporter-counter-names
+    interval: 5s
     rules:
       - record: node_vmstat_pswpin_total
         expr: node_vmstat_pswpin

@@ -114,7 +114,7 @@ expect "a histogram's _sum and _count are accepted" 0 "ok:"
 reset; dash dittofs-engine 3 "what" 'dittofs_engine_pending_existence_ops_total' >"$WORK/d/engine.json"
 expect "an ingested _total is accepted" 0 "ok:"
 
-reset; dash a 3 "what" 'dittofs_health_export_partial_total{component="engine"}' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_health_export_partial_total{component="engine"}' >"$WORK/d/engine.json"
 expect "a declared health series is accepted" 0 "ok:"
 
 reset; cdash a 2 "what" 'up' top >"$WORK/d/a.json"
