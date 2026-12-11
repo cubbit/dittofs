@@ -11,7 +11,25 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cubbit/dittofs/test/fsfuzz/sd"
 )
+
+func mustMarshalSD(t *testing.T, d *sd.SD) []byte {
+	t.Helper()
+	b, err := d.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
+}
+
+func TestSetACLRefusesOversizedACL(t *testing.T) {
+	d := &sd.SD{DACL: &sd.ACL{ACEs: []sd.ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}
+	if err := setACL(filepath.Join(t.TempDir(), "f0"), "user.x", d); err != unix.E2BIG {
+		t.Fatalf("setACL error = %v, want E2BIG", err)
+	}
+}
 
 // A worker serves a sequence of requests against a local directory, and a
 // read returns the hash of exactly the bytes the pattern wrote.
@@ -80,7 +98,7 @@ func TestCompareSignatures(t *testing.T) {
 	a, _ := r.Parse("O:aliceG:DUD:(A;;FA;;;WD)")
 	b, _ := r.Parse("O:bobG:DUD:(A;;FA;;;WD)")
 	g := Step{User: "bob", Op: "getacl", Args: map[string]string{"path": "f0", "part": "ntsd"}}
-	d, _ = c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}})
+	d, _ = c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}})
 	if d == nil || d.Sig != "getacl:owner:alice/bob" {
 		t.Fatalf("got %+v", d)
 	}
@@ -96,7 +114,7 @@ func TestCompareSignatures(t *testing.T) {
 	} {
 		a, _ := r.Parse("O:aliceG:DU" + x.ref)
 		b, _ := r.Parse("O:aliceG:DU" + x.dut)
-		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}}); d == nil || d.Sig != x.sig {
+		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}}); d == nil || d.Sig != x.sig {
 			t.Errorf("%s vs %s: got %+v, want %s", x.ref, x.dut, d, x.sig)
 		}
 	}

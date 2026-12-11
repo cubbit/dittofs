@@ -81,7 +81,11 @@ func (r *Runner) probeOnce() error {
 		if err != nil {
 			panic(err)
 		}
-		return d.Marshal()
+		b, err := d.Marshal()
+		if err != nil {
+			panic(err)
+		}
+		return b
 	}
 	expect := func(what, user string, req Request, want int) error {
 		on := sides
