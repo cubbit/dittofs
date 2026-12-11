@@ -1004,7 +1004,12 @@ func (s *Sched) rebucket(sc *storeClass) {
 // rounds. Revisit the forgiveness when a profile shows flows whose queues
 // empty between overruns taking more than their share of worker-time, and the
 // parking quantum when one shows fast flows waiting out rounds they had paid
-// beside a slow store.
+// beside a slow store. The quanta a flow or store was given are a difference
+// of two wrapping sums, compared against what it owes; that difference is
+// exact only while the true sum of up to 63 rounds stays below 2^64, which
+// holds while the largest estimate is under about 2^58 ns (a 64 MiB block at
+// 1 B/s is under 2^56). Past that a wrap under-credits, delaying a flow, and
+// never over-credits it.
 //
 // ponytail: two cases cost more than O(1) per Next. First, a debt over 63
 // rounds re-parks once per 63 rounds, and a Next where every flow of the

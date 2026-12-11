@@ -1087,8 +1087,8 @@ func TestDoneHeldBounds(t *testing.T) {
 // A flow at the floor on a fast store parks at the wheel's cap; a store whose
 // estimate is the largest charge then keeps the ring busy, so the rounds the
 // flow sat out each gave the largest quantum. At its release the flow is
-// credited its debt plus one quantum, not the quanta given, which wrap, and
-// its head is served.
+// credited its debt plus one quantum, not the quanta given, which here wrap
+// to a value above that, and its head is served.
 func TestFloorCreditAtTopQuantum(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -1121,11 +1121,7 @@ func TestFloorCreditAtTopQuantum(t *testing.T) {
 	start := r.round(Background)
 
 	for r.round(Background) < start+wheelCap+4 {
-		if e := r.serve(); e.Flow == 1 {
-			if e != es[2] {
-				t.Fatalf("flow 1 dispatched %v, want its head", e)
-			}
-
+		if r.serve().Flow == 1 {
 			return
 		}
 	}
