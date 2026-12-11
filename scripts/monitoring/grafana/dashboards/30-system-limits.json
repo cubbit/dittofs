@@ -299,19 +299,47 @@
         {
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
           "legendFormat": "{{host}} {{mountpoint}} size",
-          "refId": "A"
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
         },
         {
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
           "legendFormat": "{{host}} {{mountpoint}} used",
-          "refId": "B"
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
         },
         {
           "expr": "100 * (node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}) / node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
           "legendFormat": "{{host}} {{mountpoint}} used %",
-          "refId": "C"
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
     },
     {
       "type": "timeseries",

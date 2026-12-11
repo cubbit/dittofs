@@ -436,9 +436,21 @@
         {
           "expr": "rate(node_disk_io_time_weighted_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "legendFormat": "{{host}} {{device}} queue depth",
-          "refId": "A"
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
     },
     {
       "type": "timeseries",

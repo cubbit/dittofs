@@ -41,7 +41,8 @@ dash() {
 		panels: [
 			{id: 1, type: "row", title: "Row", panels: []},
 			{id: $id, type: "stat", title: "P", description: $desc,
-			 targets: [{expr: $expr}]}
+			 datasource: {type: "prometheus", uid: "prometheus"},
+			 targets: [{expr: $expr, datasource: {type: "prometheus", uid: "prometheus"}}]}
 		]}'
 }
 
@@ -54,8 +55,10 @@ cdash() {
 		panels: ([
 			{id: 1, type: "row", title: "Row", collapsed: true,
 			 panels: [{id: $id, type: "stat", title: "Nested", description: $desc,
-			           targets: [{expr: $expr}]}]}
-		] + (if $top == "top" then [{id: 2, type: "stat", title: "Top", description: "d"}] else [] end))}'
+			           datasource: {type: "prometheus", uid: "prometheus"},
+			           targets: [{expr: $expr, datasource: {type: "prometheus", uid: "prometheus"}}]}]}
+		] + (if $top == "top" then [{id: 2, type: "stat", title: "Top", description: "d",
+		         datasource: {type: "prometheus", uid: "prometheus"}}] else [] end))}'
 }
 
 # expect NAME WANT_EXIT WANT_TEXT [STATS]: runs the check on $WORK/d and checks the exit
@@ -95,6 +98,12 @@ expect "a built-in variable is accepted" 0 "ok:"
 
 reset; dash a 2 "" 'up' >"$WORK/d/a.json"
 expect "a panel without a description is refused" 1 'panel "P" has no description'
+
+reset; dash a 2 "what" 'up' | jq 'del(.panels[1].datasource)' >"$WORK/d/a.json"
+expect "a panel without a datasource is refused" 1 'panel "P" does not name its datasource'
+
+reset; dash a 2 "what" 'up' | jq 'del(.panels[1].targets[0].datasource)' >"$WORK/d/a.json"
+expect "a query without a datasource is refused" 1 'a query in panel "P" does not name its datasource'
 
 reset; dash dittofs-engine 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
 expect "an undeclared engine series is refused" 1 "dittofs_engine_bogus_total is not a series"

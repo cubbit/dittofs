@@ -7,10 +7,13 @@
 #      and the panels inside a collapsed row included);
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
-#   4. has a description on every panel that is not a row.
+#   4. has a description on every panel that is not a row;
+#   5. names its datasource on every panel that runs a query, and on every query: a panel
+#      without one is drawn from the default datasource and its series fall back to
+#      "A-series"/"B-series" names, so its legendFormat is lost.
 # The engine dashboard (uid dittofs-engine) also names, in its queries, only
 # series the node exports:
-#   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
+#   6. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
 #      declared name lacks it), a histogram as name_sum, name_count or name_bucket.
 #
@@ -94,6 +97,25 @@ for f in "${files[@]}"; do
 	while IFS= read -r t; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
 	done <<<"$titles"
+
+	# Rule 5: a panel that runs a query, and every one of its queries, names the
+	# datasource it is drawn from.
+	missing=$(jq -r '.panels[]? | recurse(.panels[]?)
+		| select(.type != "row" and .type != "text")
+		| select(((.targets // []) | length) > 0)
+		| ((.title | select(. != "")) // ("id " + (.id | tostring))) as $t
+		| if ((.datasource // {}).type // "") == "" then "panel\t" + $t
+		  else (.targets[] | select(((.datasource // {}).type // "") == "") | "query\t" + $t)
+		  end' "$f") ||
+		{ bad "$name: could not read the datasources"; continue; }
+	while IFS=$'\t' read -r what t; do
+		[ -n "$what" ] || continue
+		if [ "$what" = panel ]; then
+			bad "$name: panel \"$t\" does not name its datasource"
+		else
+			bad "$name: a query in panel \"$t\" does not name its datasource"
+		fi
+	done <<<"$missing"
 
 	# The engine dashboard is found by uid, not by file name: its folder and
 	# numeric prefix change, its uid does not.
