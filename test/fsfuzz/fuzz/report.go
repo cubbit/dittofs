@@ -61,16 +61,17 @@ func replySummary(r Reply) string {
 
 // Report is what a failing round leaves behind (DESIGN.md §11.4).
 type Report struct {
-	Round     uint64
-	Gen       int
-	Profile   string
-	Auth      string
-	Kernel    string
-	Commit    string
-	Stable    bool
-	Sigs      []string
-	Original  *Result
-	Minimized *Minimized
+	Round        uint64
+	Gen          int
+	Profile      string
+	Auth         string
+	Kernel       string
+	Commit       string
+	Stable       bool
+	Sigs         []string
+	MountOptions map[string]string
+	Original     *Result
+	Minimized    *Minimized
 }
 
 // SummaryLine is the report's first line, which an issue opened from it
@@ -78,8 +79,12 @@ type Report struct {
 // plan, the commit fixes the comparator, the fixture and the DittoFS that
 // gave the verdict, and the rest are the run's dimensions.
 func (rp *Report) SummaryLine() string {
-	return fmt.Sprintf("round %d, gen %d, commit %s, profile %s, auth %s, kernel %s",
+	line := fmt.Sprintf("round %d, gen %d, commit %s, profile %s, auth %s, kernel %s",
 		rp.Round, rp.Gen, rp.Commit, rp.Profile, rp.Auth, rp.Kernel)
+	if len(rp.MountOptions) > 0 {
+		line += ", mount-options=" + FormatMountOptions(rp.MountOptions)
+	}
+	return line
 }
 
 // Write saves the report under dir/round-<N>/.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"os/exec"
@@ -71,9 +72,12 @@ func (c UserCred) validate(name string, allowRoot bool) error {
 
 // Env is everything a run needs from the fixture.
 type Env struct {
-	Proto     string              `json:"proto"`          // smb | nfs
-	Dut       string              `json:"dut"`            // dfs | ref
-	Vers      string              `json:"vers,omitempty"` // nfs: 3, 4.0 or 4.1
+	Proto     string              `json:"proto"`            // smb | nfs
+	Dut       string              `json:"dut"`              // dfs | ref
+	Vers      string              `json:"vers,omitempty"`   // nfs: 3, 4.0 or 4.1
+	Server    string              `json:"server,omitempty"` // nfs --dut dfs: export's server
+	Port      string              `json:"port,omitempty"`   // nfs --dut dfs: its port
+	Export    string              `json:"export,omitempty"` // nfs --dut dfs: its export path
 	NotRun    string              `json:"not_run,omitempty"`
 	RefRoot   string              `json:"ref_root"` // mountpoint of the reference share
 	DutRoot   string              `json:"dut_root"`
@@ -104,15 +108,16 @@ type Hooks interface {
 	// CleanDut removes a round directory on the Dut server's disk, out of
 	// band, when that server exposes one.
 	CleanDut(dir string) error
-	// ResetDut removes and recreates the DittoFS share.
-	ResetDut() error
+	// ResetDut removes and recreates the DittoFS share under opts.
+	ResetDut(opts map[string]string) error
 	// DutAlive reports whether the DittoFS process is running, and a log
 	// tail when it is not.
 	DutAlive() (bool, string)
 	// Ticket writes a Kerberos credential cache for account at path.
 	Ticket(account, path string) error
-	// Remount mounts both shares again, with the fixture's options.
-	Remount() error
+	// Remount mounts both shares again with opts over the fixture's fixed
+	// set. nil means the fixed set alone.
+	Remount(opts map[string]string) error
 }
 
 // Runner executes plans.
@@ -123,16 +128,60 @@ type Runner struct {
 	self     string
 	log      io.Writer
 
-	mu      sync.Mutex
-	workers map[string]*workerProc
-	attempt int
-	rounds  int // rounds since the last DittoFS share reset
-	known   *Known
+	mu         sync.Mutex
+	workers    map[string]*workerProc
+	attempt    int
+	rounds     int // rounds since the last DittoFS share reset
+	known      *Known
+	mounted    map[string]string // options both shares are mounted with
+	mountedSet bool              // false until the first mount this process made
 }
 
 // SetKnown makes the runner record a known divergence instead of failing the
 // round on it (DESIGN.md §9.1, §12.2); ends says when the round goes on.
 func (r *Runner) SetKnown(k *Known) { r.known = k }
+
+// EnsureMount mounts both shares with opts if they are not already mounted
+// with that set. It closes the workers first: their handles and session
+// keyrings name the old mount, so they cannot survive a remount.
+func (r *Runner) EnsureMount(opts map[string]string) error {
+	if r.hooks == nil {
+		return nil
+	}
+	r.mu.Lock()
+	same := r.mountedSet && maps.Equal(r.mounted, opts)
+	r.mu.Unlock()
+	if same {
+		return nil
+	}
+	r.Close()
+	if err := r.hooks.Remount(opts); err != nil {
+		// Put the fixed set back so the next round starts from a known mount.
+		_ = r.hooks.Remount(nil)
+		r.mu.Lock()
+		r.mounted, r.mountedSet = nil, true
+		r.mu.Unlock()
+		return err
+	}
+	r.mu.Lock()
+	r.mounted = maps.Clone(opts)
+	r.mountedSet = true
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *Runner) ensureMount(opts map[string]string) error { return r.EnsureMount(opts) }
+
+// mountedOpts returns the option set the shares are mounted with.
+func (r *Runner) mountedOpts() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.mounted)
+}
+
+// MountedOptions is mountedOpts for the command, so it can restore the fixed
+// set on exit only when a round changed it.
+func (r *Runner) MountedOptions() map[string]string { return r.mountedOpts() }
 
 // NewRunner builds a runner; workers start on first use.
 func NewRunner(env Env, hooks Hooks, log io.Writer) (*Runner, error) {
@@ -664,6 +713,10 @@ func (r *Runner) Run(p *Plan) *Result {
 	dir := fmt.Sprintf("r%d-a%d", p.Round, r.attempt)
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
+	if err := r.ensureMount(p.MountOptions); err != nil {
+		res.Err = err
+		return res
+	}
 	defer func() {
 		if r.env.Proto != "nfs" {
 			if b, err := os.ReadFile("/proc/mounts"); err == nil {
@@ -676,7 +729,7 @@ func (r *Runner) Run(p *Plan) *Result {
 		res.Err = err
 		return res
 	}
-	cmp := newComparer(r.env.Proto, r.env.Profile, r.resolver)
+	cmp := newComparer(r.env.Proto, r.env.Profile, r.resolver, p.MountOptions)
 	// The tree is built as admin steps, compared like plan steps: a server
 	// that cannot build it the same way diverges at a step numbered T.
 	for _, ts := range p.Tree.SetupSteps(r.env.Proto) {
@@ -757,7 +810,7 @@ func (r *Runner) checkServerino(res *Result, mounts string) {
 		res.Diverge = nil
 	}
 	if r.hooks != nil {
-		if err := r.hooks.Remount(); err != nil {
+		if err := r.hooks.Remount(r.mountedOpts()); err != nil {
 			_, _ = fmt.Fprintf(r.log, "remount after %s lost server inode numbers: %v\n", strings.Join(off, " and "), err)
 		}
 	}
@@ -903,7 +956,7 @@ func (r *Runner) cleanup(dir string) {
 	}
 	r.mu.Unlock()
 	if reset && r.hooks != nil {
-		if err := r.hooks.ResetDut(); err != nil {
+		if err := r.hooks.ResetDut(r.mountedOpts()); err != nil {
 			_, _ = fmt.Fprintf(r.log, "reset DittoFS share: %v\n", err)
 		}
 		// The reset remounted the share. A worker's session keyring names the
@@ -1057,7 +1110,11 @@ var unchanging = map[string]bool{
 // trees may differ, and every later step would report that again under
 // another signature.
 func (r *Runner) ends(res *Result, s Step, d *Divergence) bool {
-	if r.known == nil || !r.known.Has(d.Sig) {
+	eff := map[string]string{}
+	if pr, err := ProtocolFor(r.env.Proto); err == nil && res.Plan != nil {
+		eff = pr.Effective(res.Plan.MountOptions)
+	}
+	if r.known == nil || !r.known.Match(d.Sig, eff) {
 		res.Diverge = d
 		r.checkDut(res)
 		return true

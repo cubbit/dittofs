@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -27,6 +29,10 @@ type KnownEntry struct {
 	Reason    string `yaml:"reason"`
 	Issue     string `yaml:"issue,omitempty"` // "#123", "123" or a URL
 	Spec      string `yaml:"spec,omitempty"`  // the rule a by-design difference follows, "RFC 22 §12.2"
+	// Where narrows the entry to a mount-option set, as RFC 29 scopes a known
+	// entry by its cell. Empty matches every set; every listed option and
+	// value must match, or the entry does not excuse the signature.
+	Where map[string]string `yaml:"where,omitempty"`
 }
 
 // issueRef is what an issue field holds: a number or a URL.
@@ -56,18 +62,38 @@ func LoadKnown(path string) (*Known, error) {
 			return nil, fmt.Errorf("%s: %s: needs an issue, or a spec citing the rule DittoFS follows by design", path, e.Signature)
 		case e.Issue != "" && !issueRef.MatchString(e.Issue):
 			return nil, fmt.Errorf("%s: %s: issue %q is neither a number nor a URL", path, e.Signature, e.Issue)
-		case seen[e.Signature]:
+		case seen[entryKey(e)]:
 			return nil, fmt.Errorf("%s: %s: listed twice", path, e.Signature)
 		}
-		seen[e.Signature] = true
+		seen[entryKey(e)] = true
 	}
 	return &k, nil
 }
 
-// Has reports whether a signature is known.
+// entryKey identifies an entry: a signature may be accepted under one mount
+// option set and be a finding under another.
+func entryKey(e KnownEntry) string {
+	if len(e.Where) == 0 {
+		return e.Signature
+	}
+	keys := make([]string, 0, len(e.Where))
+	for k := range e.Where {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString(e.Signature)
+	for _, k := range keys {
+		b.WriteString("\x00" + k + "=" + e.Where[k])
+	}
+	return b.String()
+}
+
+// Has reports whether a signature is known under any option set.
 func (k *Known) Has(sig string) bool { return k.Reason(sig) != "" }
 
-// Reason returns the reason a signature is accepted, or "".
+// Reason returns the reason a signature is accepted under any option set, or
+// "".
 func (k *Known) Reason(sig string) string {
 	for _, e := range k.Entries {
 		if e.Signature == sig {
@@ -75,4 +101,31 @@ func (k *Known) Reason(sig string) string {
 		}
 	}
 	return ""
+}
+
+// Match reports whether sig is accepted under the effective option set.
+func (k *Known) Match(sig string, effective map[string]string) bool {
+	return k.ReasonFor(sig, effective) != ""
+}
+
+// ReasonFor returns the reason sig is accepted under effective, or "".
+func (k *Known) ReasonFor(sig string, effective map[string]string) string {
+	for _, e := range k.Entries {
+		if e.Signature != sig {
+			continue
+		}
+		if whereMatches(e.Where, effective) {
+			return e.Reason
+		}
+	}
+	return ""
+}
+
+func whereMatches(where, effective map[string]string) bool {
+	for k, v := range where {
+		if effective[k] != v {
+			return false
+		}
+	}
+	return true
 }

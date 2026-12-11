@@ -333,6 +333,18 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 with Administrator's credentials, so the mount's own session — the one the passthrough ioctl
 uses (§7.2) — is admin's.
 
+**Generator version 2 draws deviations from this set.** A round may change up to three of
+the options above that the client alone decides — `vers`, `cache`, `actimeo`, `nobrl`,
+`nolease`, `nohandlecache`, `noperm`, `rsize`, `wsize`, `seal` for SMB; `ac`, `actimeo`,
+`lookupcache`, `local_lock`, `sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS —
+and the plan's header prints them (`mount-options=...`). Both shares **MUST** still mount
+with the same set, so a divergence is the server's and not the client's; a combination the
+reference refuses is not run and is reported as such. Options fixed by the fixture rather
+than drawn are named with a `decision:` in `fuzz/protocol.go`: `multiuser`, `sec`, `cifsacl`,
+`serverino`, `soft`, NFS `vers` (the suite's matrix axis) and NFS `sec`. A run remounts only
+when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§12.3), so
+the nightly pays a remount per epoch rather than per round.
+
 **Two profiles**, chosen per run:
 
 - **`sd`** (default): no `cifsacl`. Ownership and permissions are read and written only as
@@ -496,6 +508,13 @@ one plan forever, and a report always states both numbers.
 > code when a third version would make the copies a maintenance cost; until then a copy is
 > the cheapest way to be sure a released version cannot drift.
 
+**Version 2** draws the steps and tree through version 1's code unchanged and adds the
+client mount options (§3.4). The options come from their own PCG stream, seeded with
+`(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
+epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it: a
+remount costs about as much as a round, and an epoch of 10 keeps the nightly budget while
+still changing options from night to night.
+
 ### 5.2 Shape
 
 - A plan has **12 steps**.
@@ -514,7 +533,8 @@ one plan forever, and a report always states both numbers.
 A plan is a text file, one step per line, so a human can read, edit and replay it:
 
 ```
-# fsfuzz plan gen=1 round=4242 profile=sd root=open
+# fsfuzz plan gen=2 round=4242 root=open mount-options=cache=strict,vers=2.1
+# tree dir d0
 <nn> <user> <op> <positional args...> [key=value ...] [-> <slot>]
 ```
 
@@ -1255,9 +1275,9 @@ under the same rule.
 - the original plan file and the minimised one, both runnable with `fsfuzz run --plan`;
 - for the minimised plan, both sides' trace: every step's request, errno and output;
 - the summary line: the round number, the generator version, the commit, the profile, the
-  authentication and the client's kernel version
-  (`round 4242, gen 1, commit 1a2b3c4, profile sd, auth ntlm, kernel 6.8.0`), then the
-  signature;
+  authentication, the client's kernel version and, when the round drew any, its mount options
+  (`round 4242, gen 2, commit 1a2b3c4, profile sd, auth ntlm, kernel 6.8.0,
+  mount-options=cache=strict,vers=2.1`), then the signature;
 - the leads of §11.2;
 - for a crash or hang, the DittoFS log tail (§9.5).
 
@@ -1330,6 +1350,13 @@ its generator version and its commit. The block's size is the measured round cos
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
 base cell stays not run, and off the workflow's schedule, until the node serves SMB.
+
+At the end of a `run`, a mount-option coverage table is written to
+`{reports}/mount-options.txt` and its path is printed: for every option and value in the
+domain, the rounds whose effective set had it and how they ended, so a nightly says what it
+explored and marks a value it never drew. Rounds are drawn in `MountEpoch` groups, so a run
+aligned to an epoch boundary puts every round of a set under one value; a run that starts
+mid-epoch counts only the rounds it ran.
 
 ### 12.4 Opening an issue for a divergence
 

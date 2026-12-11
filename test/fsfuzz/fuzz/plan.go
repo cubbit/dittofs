@@ -142,9 +142,8 @@ type Plan struct {
 	Gen   int
 	Round uint64
 	// MountOptions are the client mount options a round draws, from the
-	// protocol's domain. Empty means the fixture's fixed set. The fixture
-	// does not apply them yet; the option fuzzing that will is a later
-	// change.
+	// protocol's domain. Empty means the fixture's fixed set; a drawn value
+	// replaces the fixed one, and both shares mount with the same set.
 	MountOptions map[string]string
 	Root         string // the round root's descriptor, by name (DESIGN.md §10)
 	Tree         Tree   // what exists before step 1 (DESIGN.md §6.3)
@@ -198,6 +197,16 @@ func FormatStep(n int, s Step) string {
 	return b.String()
 }
 
+// FormatMountOptions writes a drawn set as the plan's header value, sorted so
+// the same set always formats the same way.
+func FormatMountOptions(opts map[string]string) string {
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		parts = append(parts, k+"="+opts[k])
+	}
+	return strings.Join(parts, ",")
+}
+
 // Format writes the whole plan.
 func (p *Plan) Format() string {
 	var b strings.Builder
@@ -207,11 +216,7 @@ func (p *Plan) Format() string {
 		fmt.Fprintf(&b, "# fsfuzz plan gen=%d round=%d root=%s", p.Gen, p.Round, p.Root)
 	}
 	if len(p.MountOptions) > 0 {
-		var opts []string
-		for _, k := range slices.Sorted(maps.Keys(p.MountOptions)) {
-			opts = append(opts, k+"="+p.MountOptions[k])
-		}
-		b.WriteString(" mount-options=" + strings.Join(opts, ","))
+		b.WriteString(" mount-options=" + FormatMountOptions(p.MountOptions))
 	}
 	b.WriteString("\n")
 	for _, o := range p.Tree {
@@ -335,8 +340,7 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		}
 	}
 	for k, v := range p.MountOptions {
-		values, ok := pr.MountOptionDomain[k]
-		if !ok || !slices.Contains(values, v) {
+		if !pr.HasMountValue(k, v) {
 			return nil, fmt.Errorf("mount-option %s=%s is not in the %s domain", k, v, p.Proto)
 		}
 	}

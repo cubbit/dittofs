@@ -29,14 +29,16 @@ type Divergence struct {
 type comparer struct {
 	profile   string
 	ownerBits bool // compare uid, gid and permissions
+	cached    bool // the drawn mount options let the client cache attributes
+	opts      map[string]string
 	res       *sd.Resolver
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
 	slotPath  map[string]string
 }
 
-func newComparer(proto, profile string, res *sd.Resolver) *comparer {
-	return &comparer{
+func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
+	c := &comparer{
 		profile:   profile,
 		ownerBits: proto == "nfs" || profile == "posix",
 		res:       res,
@@ -44,6 +46,34 @@ func newComparer(proto, profile string, res *sd.Resolver) *comparer {
 		ino:       [2]map[string]uint64{{}, {}},
 		slotPath:  map[string]string{},
 	}
+	if len(opts) > 0 {
+		c.opts = opts[0]
+		if pr, err := ProtocolFor(proto); err == nil {
+			c.cached = pr.CachesAttributes(opts[0])
+		}
+	}
+	return c
+}
+
+// cachingNote downgrades the one mtime relation a caching client makes
+// time-dependent: a look at a file with no write in the step may see
+// "unchanged" or "advanced" depending on when the client flushed, and that
+// is the client's cache, not a server difference. Size, type and errno are
+// still compared exactly, and a go-back is never excused.
+func (c *comparer) cachingNote(s Step, dv *Divergence) (string, bool) {
+	if !c.cached || dv == nil || dv.Field != "mtime" {
+		return "", false
+	}
+	switch s.Op {
+	case "stat", "lstat", "fstat":
+	default:
+		return "", false
+	}
+	rel := strings.TrimPrefix(dv.Sig, s.Op+":mtime:")
+	if rel != "advanced/unchanged" && rel != "unchanged/advanced" {
+		return "", false
+	}
+	return fmt.Sprintf("mtime relation %s under attribute caching: %s", rel, dv.Sig), true
 }
 
 func (c *comparer) pathOf(s Step) string {
@@ -355,6 +385,7 @@ func seekDataNote(s Step, ref, dut Reply) string {
 }
 
 func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence, []string) {
+	var notes []string
 	if r.Type != d.Type {
 		return div(s, "type", r.Type, d.Type), nil
 	}
@@ -375,7 +406,11 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		}
 	}
 	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
-		return dv, nil
+		if note, ok := c.cachingNote(s, dv); ok {
+			notes = append(notes, note)
+		} else {
+			return dv, nil
+		}
 	}
 	// decision: ctime is not compared. Samba reports a file's ChangeTime as
 	// its modification time, while DittoFS reports when the file last
@@ -415,7 +450,6 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 				fmt.Sprintf("same as %s: %v", other, di == d.Ino)), nil
 		}
 	}
-	var notes []string
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
 		notes = append(notes, fmt.Sprintf("blocks: ref %d, dut %d (allocation-dependent)", r.Blocks, d.Blocks))
 	}

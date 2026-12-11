@@ -228,3 +228,29 @@ func TestFixtureDefaultsPerProtocol(t *testing.T) {
 		}
 	}
 }
+
+// The coverage table lists every domain value, including the ones a run
+// never drew.
+func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
+	c := newCoverage("smb")
+	c.record(nil, &fuzz.Result{})
+	c.record(map[string]string{"cache": "strict"}, &fuzz.Result{})
+	dir := t.TempDir()
+	if err := c.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !bytes.Contains(b, []byte("cache")) || !bytes.Contains(b, []byte("strict")) {
+		t.Fatalf("drawn value missing:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("(never drawn)")) {
+		t.Fatalf("no never-drawn marker:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("2 rounds")) {
+		t.Fatalf("round count missing:\n%s", s)
+	}
+}

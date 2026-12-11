@@ -13,7 +13,7 @@ import (
 // authentication change only their own options.
 func TestMountOptions(t *testing.T) {
 	c := Config{Auth: "ntlm", Profile: "sd"}
-	o := c.mountOpts(445)
+	o := c.mountOpts(445, nil)
 	for _, want := range []string{"vers=3.1.1", "multiuser", "sec=ntlmssp", "noperm", "cache=none", "actimeo=0",
 		"nolease", "nohandlecache", "rsize=1048576", "wsize=1048576", "serverino", "soft"} {
 		if !strings.Contains(","+o+",", ","+want+",") {
@@ -24,7 +24,7 @@ func TestMountOptions(t *testing.T) {
 		t.Errorf("unexpected option in %s", o)
 	}
 	c = Config{Auth: "krb5", Profile: "posix"}
-	o = c.mountOpts(12445)
+	o = c.mountOpts(12445, nil)
 	for _, want := range []string{"sec=krb5", "cifsacl", "port=12445"} {
 		if !strings.Contains(o, want) {
 			t.Errorf("missing %s in %s", want, o)
@@ -145,5 +145,21 @@ func TestStateDirRefusesForeignParent(t *testing.T) {
 	err := stateDir(filepath.Join(parent, "state"), true)
 	if err == nil || !strings.Contains(err.Error(), "parent") {
 		t.Errorf("foreign parent: %v, want it refused for its parent", err)
+	}
+}
+
+// A drawn option replaces the fixed one on both shares' common string.
+func TestMountOptionsDrawOverFixedSet(t *testing.T) {
+	c := Config{Auth: "ntlm", Profile: "sd"}
+	o := c.mountOpts(445, map[string]string{"cache": "strict", "vers": "2.1", "nolease": "no"})
+	for _, want := range []string{"cache=strict", "vers=2.1"} {
+		if !strings.Contains(","+o+",", ","+want+",") {
+			t.Errorf("missing %s in %s", want, o)
+		}
+	}
+	for _, gone := range []string{"cache=none", "vers=3.1.1", "nolease"} {
+		if strings.Contains(","+o+",", ","+gone+",") {
+			t.Errorf("%s survived in %s", gone, o)
+		}
 	}
 }

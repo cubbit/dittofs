@@ -147,6 +147,22 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 			}
 		}
 	}
+	// Mount options shrink towards the fixed set: each drawn deviation goes,
+	// one at a time, when the round diverges the same way without it.
+	for changed := true; changed; {
+		changed = false
+		for k := range m.Plan.MountOptions {
+			cand := m.Plan.Clone()
+			delete(cand.MountOptions, k)
+			if try(cand) {
+				_, _ = fmt.Fprintf(log, "  minimise: mount option %s back to default\n", k)
+				changed = true
+			}
+		}
+		if len(m.Plan.MountOptions) == 0 {
+			m.Plan.MountOptions = nil
+		}
+	}
 	if m.Plan.Root != "open" {
 		cand := m.Plan.Clone()
 		cand.Root = "open"

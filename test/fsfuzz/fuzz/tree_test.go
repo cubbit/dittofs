@@ -167,12 +167,12 @@ func TestOtherUserReadsWrittenACL(t *testing.T) {
 
 type remountHooks struct{ remounts *int }
 
-func (remountHooks) CleanRef(string) error       { return nil }
-func (remountHooks) CleanDut(string) error       { return nil }
-func (remountHooks) ResetDut() error             { return nil }
-func (remountHooks) DutAlive() (bool, string)    { return true, "" }
-func (remountHooks) Ticket(string, string) error { return nil }
-func (h remountHooks) Remount() error            { *h.remounts++; return nil }
+func (remountHooks) CleanRef(string) error             { return nil }
+func (remountHooks) CleanDut(string) error             { return nil }
+func (remountHooks) ResetDut(map[string]string) error  { return nil }
+func (remountHooks) DutAlive() (bool, string)          { return true, "" }
+func (remountHooks) Ticket(string, string) error       { return nil }
+func (h remountHooks) Remount(map[string]string) error { *h.remounts++; return nil }
 
 // A mount that lost server inode numbers cannot fail the inode relation: the
 // round's inode divergence is not run, and both shares are mounted again.

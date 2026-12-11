@@ -14,14 +14,14 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 1
+const LatestGen = 2
 
 // Generate returns round's plan for a protocol and generator version.
 //
-// ponytail: a released version is frozen by keeping its code and tables
-// untouched, so version 2 will start as a copy of genV1 and the tables it
-// reads. Upgrade to versioned tables under one shared drawing code when a
-// third version makes the copies a maintenance cost.
+// A released version is frozen by keeping its code and tables untouched.
+// Version 2 draws the same steps and tree as version 1 and adds the client
+// mount options, so a difference between the two is attributable to the
+// mount.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -30,8 +30,96 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	switch gen {
 	case 1:
 		return genV1(pr, round), nil
+	case 2:
+		return genV2(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
+}
+
+// mountSalt is the second word of the mount-option stream. It never changes:
+// changing it would renumber every test's mount.
+const mountSalt = 0x4D4F554E54535A32 // "MOUNTSZ2"
+
+// MountEpoch is how many consecutive rounds share one drawn option set, so a
+// night remounts once per epoch instead of once per round. It is part of
+// generator 2 and so is frozen with it; the value is the trade-off DESIGN.md
+// §12.3 records: a remount costs as much as a round, and an epoch of 10 keeps
+// the nightly inside its budget while still changing options night to night.
+const MountEpoch = 10
+
+// genV2 is genV1's plan plus the mount options the round drew. The steps and
+// tree come from genV1 unchanged, on its own stream, so the same round has
+// the same plan in both versions.
+func genV2(pr *Protocol, round uint64) *Plan {
+	p := genV1(pr, round)
+	p.Gen = 2
+	p.MountOptions = drawMountOptions(pr, round)
+	return p
+}
+
+// drawMountOptions draws 0 to 3 deviations from the fixed set, from a stream
+// separate from the plan's, so drawing them never moves a step. A quarter of
+// the epochs keep the fixed set, which keeps the baseline exercised.
+func drawMountOptions(pr *Protocol, round uint64) map[string]string {
+	r := newRNG2(round/MountEpoch, mountSalt)
+	if r.Chance(0.25) {
+		return nil
+	}
+	drawn := map[string]string{}
+	want := 1 + int(r.Below(3)) // 1..3
+	// The eligible set is recomputed after each draw: an option whose Needs
+	// fails with what is drawn so far is dropped by rule, not redrawn.
+	for len(drawn) < want {
+		var names []string
+		for i := range pr.MountOptions {
+			o := &pr.MountOptions[i]
+			if _, ok := drawn[o.Name]; ok {
+				continue
+			}
+			if o.Needs != nil && !o.Needs(pr.Effective(drawn)) {
+				continue
+			}
+			if len(o.Values) < 2 {
+				continue
+			}
+			names = append(names, o.Name)
+		}
+		if len(names) == 0 {
+			break
+		}
+		name := names[r.Below(uint64(len(names)))]
+		o := pr.MountOption(name)
+		var vals []MountValue
+		var ws []float64
+		for _, mv := range o.Values {
+			if mv.V == o.Default {
+				continue
+			}
+			vals = append(vals, mv)
+			ws = append(ws, mv.W)
+		}
+		if len(vals) == 0 {
+			break
+		}
+		drawn[name] = vals[r.Weighted(ws)].V
+	}
+	// A Needs rule may depend on an option drawn later, so re-check the whole
+	// set once the draws are in and drop what no longer holds; dropping can
+	// free another, so repeat until stable.
+	for changed := true; changed; {
+		changed = false
+		eff := pr.Effective(drawn)
+		for k := range drawn {
+			if o := pr.MountOption(k); o != nil && o.Needs != nil && !o.Needs(eff) {
+				delete(drawn, k)
+				changed = true
+			}
+		}
+	}
+	if len(drawn) == 0 {
+		return nil
+	}
+	return drawn
 }
 
 // RoundRoots are the descriptors a round directory starts with (DESIGN.md §10).
