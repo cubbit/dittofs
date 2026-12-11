@@ -61,7 +61,11 @@ func (fs *Filesystem) whoFor(ctx context.Context, c vfs.Call, cl vfs.ClientID, r
 // place a refusal becomes an answer, and only for a ReleaseOnly. Such a
 // caller acts with no groups, no grant and no flag, and open state still
 // refuses it any state its principal and client do not hold; Close and
-// Unlock read the file as system or not at all. A claimed caller whose user
+// Unlock read the file as system or not at all. An AckRecall may keep a
+// smaller grant than the one recalled, never more than it held. A release
+// that serves a queued waiter grants that waiter's owner its lock, the gone
+// principal's own included, as another client's release already would:
+// waiters are not resolved again at their grant. A claimed caller whose user
 // is deleted maps to no one, so it acts as anonymous and releases nothing of
 // the user's: its lease's end does. Withdraw a call from the set if it is
 // ever made to return data or create state.
