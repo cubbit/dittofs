@@ -138,7 +138,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		if cache == nil {
 			cache = segment.NewDescriptors(deps.FS, format.SegmentName, core.NewDescriptorBudget(1))
 		}
-		ref, aerr := cache.Acquire(fate.ID)
+		ref, aerr := cache.AcquireWrite(fate.ID)
 		if aerr != nil {
 			return aerr
 		}

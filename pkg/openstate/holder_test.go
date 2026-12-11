@@ -163,7 +163,7 @@ func TestACallRefusedForItsReferenceRenewsNothing(t *testing.T) {
 			return s.f.Checks().CheckIO(ctx, holderOf(s.c), s.file, at(s.held, 1), br(0, 1), rd)
 		}, ErrOldState},
 		"a downgrade": {func(s state) error {
-			_, err := s.f.Opens().Downgrade(ctx, holderOf(s.c), s.opened, num(4), rd, 0)
+			_, err := s.f.Opens().Downgrade(ctx, holderOf(s.c), s.opened, num(4), rd|wr, 0)
 			return err
 		}, nil},
 		"a downgrade at a newer sequence": {func(s state) error {

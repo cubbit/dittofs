@@ -53,8 +53,8 @@ regenerated reference.
   [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger) (OpenID Connect sign-in).
 - A command importing a keytab as a `Secret` version of `identity.keytab`, and a `user update` flag
   writing a user's Kerberos name: RFC 23 §7 names neither, and the routes they would call are E4's
-  T4.11 keytab secret route and `krb` link, settled with the RFC 18 plan's epic 5; a row of
-  [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger) (the keytab import command).
+  T4.11 keytab secret route and `krb` link, settled with the RFC 18 plan's epic 5; built after
+  this epic as `dfsctl domain import-keytab`, `domain delete-keytab` and `user update --kerberos`.
 - The client's transport, its version check, its idempotency key, its retry on `401` and its
   credential calls: E4's client, with the edits §9 lists.
 - The success paths of every settings-backed write (settings, adapters, remote stores,
@@ -419,7 +419,7 @@ docs/guide/cli.md                          T6.1, T6.4–T6.6  regenerated
   membership and an API token have no read route, so `remove-member` and `token revoke` send the
   one tag each ever has, `"1"`, with a `decision:` marker each. Consumed by E7.
 - **Acceptance criteria:**
-  - `user update --email ""` clears the address.
+  - `user update --no-email` clears the address; an empty `--email` is refused.
   - A token from `token create` signs a context in through `login --token-file`.
 - **Tests:** the `clisuite` rows over the harness; `--email` set, read back, cleared and read back
   absent (R15); `user set-password` and `token create` succeeding with no key (R12); `token create`,

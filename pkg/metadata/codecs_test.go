@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,11 @@ var (
 	gid   = entity.PrincipalID{0: 0xBB, 15: 0x02}
 	sid   = entity.ShareID{0: 0xCC, 15: 0x03}
 	group = entity.Principal{Kind: entity.PrincipalGroup, ID: gid}
+	// mark is a provisioning mark, and markHex its encoding after a
+	// record's other fields: present, source "s", declaring name "staff",
+	// revision 3 and the hash.
+	mark    = entity.Managed{Source: "s", Name: "staff", Revision: 3, Hash: [32]byte{31: 7}}
+	markHex = "01" + "0173" + "057374616666" + "0000000000000003" + strings.Repeat("00", 31) + "07"
 )
 
 // sidBytes is the binary form of the SID s spells.
@@ -67,14 +73,29 @@ func codecCases() []codecCase {
 		Position:   11,
 		Deleted:    true,
 	}
+	userHex := "01" + "05616c696365" + "01" + "0104" + "31303030" + "02" + "bb000000000000000000000000000002" + "01" +
+		"00000000000000000000000000000009" + "00000000000000000000000000000008" +
+		"03614078" + "03" + "000000006b49d200" + "01" + "0000000000000005" + "000000000000000b" + "01"
+	managedUser := user
+	managedUser.Managed = mark
 	gidID := entity.ProtocolID{Scheme: entity.SchemeGID, Value: "100"}
 	linkedKrb := entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: "a@R", Linked: sidBytes("S-1-5-21-1-2-3-1104")}
 	unlinkedKrb := entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: "a@R"}
 	linkedUser := entity.User{Principal: entity.Principal{Kind: entity.PrincipalUser, ID: pid}, Name: "b", IDs: entity.ProtocolIDs{linkedKrb}}
 	grp := entity.Group{Principal: group, Name: "staff", Generation: 2, Position: 12, Deleted: true}
+	groupHex := "057374616666" + "00" + "0000000000000002" + "000000000000000c" + "01"
+	managedGrp := grp
+	managedGrp.Managed = mark
 	share := entity.Share{ID: sid, Name: "Photos", Path: "/photos", Root: entity.FileID{15: 7}, Tag: 9,
 		Fold: entity.FoldUpcase, Names: entity.NamesWindows, DigestKey: [32]byte{31: 0x5A}, Generation: 4, Position: 13}
+	shareHex := "0650686f746f73" + "072f70686f746f73" + "00000000000000000000000000000007" +
+		"00000002" + "02" + "000000000000000000000000000000000000000000000000000000000000005a" + "00000009" + "0000000000000004" + "000000000000000d"
+	managedShare := share
+	managedShare.Managed = mark
 	grant := entity.ShareGrant{Share: sid, Principal: group, Access: entity.AccessReadWrite, Version: 3}
+	grantHex := "02" + "02" + "0000000000000003"
+	managedGrant := grant
+	managedGrant.Managed = mark
 	policy := entity.ExportPolicy{
 		Share:         sid,
 		Flavors:       []entity.AuthFlavor{entity.FlavorKerberos, entity.FlavorSys},
@@ -128,21 +149,36 @@ func codecCases() []codecCase {
 		RestartPending: []entity.ResourceRef{{Kind: entity.ResourceSetting, ID: []byte{8}}},
 		Secrets:        []entity.SecretVersion{{Secret: entity.SecretRef{15: 7}, Version: 6}}, Conditions: []byte("c"),
 		Adapters: []entity.AdapterStatus{{Protocol: "smb", State: entity.AdapterServing, Generation: 8, Port: 12445}}}
-	portless := status
+	unprovisioned := status
+	status.Provisioned = entity.ProvisionSource{Name: "s", Revision: 3, Hash: [32]byte{31: 7}}
+	portless := unprovisioned
 	portless.Adapters = []entity.AdapterStatus{{Protocol: "smb", State: entity.AdapterServing, Generation: 8}}
-	oldStatus := status
+	oldStatus := unprovisioned
 	oldStatus.Adapters = nil
 	oldStatusHex := "01" + "0000000000000001" + "0000000000000002" + "0000000000000003" + "0000000000000004" +
 		"01" + "05" + "0109" + "0000000000000005" + "0165" + "01" + "0c" + "0108" +
 		"01" + "00000000000000000000000000000007" + "0000000000000006" + "0163"
 	set := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeInstallation}, Key: "k", Value: []byte("v"), Generation: 6, Schema: 1, Position: 14}
+	setHex := "0176" + "0000000000000006" + "00000001" + "000000000000000e"
+	managedSet := set
+	managedSet.Managed = mark
+	nsrHex := "5e000000000000000000000000000000" + "0162" + "0000000000000003"
+	managedNsr := nsr
+	managedNsr.Managed = mark
+	src := entity.ProvisionSource{Name: "s", Revision: 3, Hash: [32]byte{31: 7}}
+	row := [2][]byte{{9}, []byte("key")}
 	return []codecCase{
-		{"user", user, encodeUser(user),
-			"01" + "01" + "05616c696365" + "01" + "0104" + "31303030" + "02" + "bb000000000000000000000000000002" + "01" +
-				"00000000000000000000000000000009" + "00000000000000000000000000000008" +
-				"03614078" + "03" + "000000006b49d200" + "01" + "0000000000000005" + "000000000000000b" + "01",
+		{"user", user, encodeUser(user), "02" + userHex + "00",
 			func(b []byte) (any, error) { return decodeUser(pid, b) }},
-		{"group", grp, encodeGroup(grp), "01" + "057374616666" + "00" + "0000000000000002" + "000000000000000c" + "01",
+		{"user managed", managedUser, encodeUser(managedUser), "02" + userHex + markHex,
+			func(b []byte) (any, error) { return decodeUser(pid, b) }},
+		{"user before marks", user, mustHex("01" + userHex), "01" + userHex,
+			func(b []byte) (any, error) { return decodeUser(pid, b) }},
+		{"group", grp, encodeGroup(grp), "02" + groupHex + "00",
+			func(b []byte) (any, error) { return decodeGroup(gid, b) }},
+		{"group managed", managedGrp, encodeGroup(managedGrp), "02" + groupHex + markHex,
+			func(b []byte) (any, error) { return decodeGroup(gid, b) }},
+		{"group before marks", grp, mustHex("01" + groupHex), "01" + groupHex,
 			func(b []byte) (any, error) { return decodeGroup(gid, b) }},
 		{"kind", entity.PrincipalGroup, encodeKind(entity.PrincipalGroup), "0102",
 			func(b []byte) (any, error) { return decodeKind(b) }},
@@ -151,10 +187,10 @@ func codecCases() []codecCase {
 		{"principal", group, encodeProtocolRow(group, gidID), "01" + "02" + "bb000000000000000000000000000002",
 			func(b []byte) (any, error) { p, _, err := decodeProtocolRow(gidID.Scheme, b); return p, err }},
 		{"user linked", linkedUser, encodeUser(linkedUser),
-			"01" + "01" + "0162" + "01" + "04" + "03614052" + "1c" + "0105000000000005" + "15000000" + "01000000" + "02000000" + "03000000" + "50040000" +
+			"02" + "01" + "0162" + "01" + "04" + "03614052" + "1c" + "0105000000000005" + "15000000" + "01000000" + "02000000" + "03000000" + "50040000" +
 				"00" + "00000000000000000000000000000000" + "00" + "00000000000000000000000000000000" +
 				"00000000000000000000000000000000" + "00" + "00" +
-				"0000000000000000" + "00" + "0000000000000000" + "0000000000000000" + "00",
+				"0000000000000000" + "00" + "0000000000000000" + "0000000000000000" + "00" + "00",
 			func(b []byte) (any, error) { return decodeUser(pid, b) }},
 		{"krb row", krbRow{alice, linkedKrb.Linked}, encodeProtocolRow(alice, linkedKrb),
 			"01" + "01" + "aa000000000000000000000000000001" + "1c" + "0105000000000005" + "15000000" + "01000000" + "02000000" + "03000000" + "50040000",
@@ -168,9 +204,11 @@ func codecCases() []codecCase {
 				p, linked, err := decodeProtocolRow(unlinkedKrb.Scheme, b)
 				return krbRow{p, linked}, err
 			}},
-		{"share", share, encodeShareInfo(share),
-			"01" + "0650686f746f73" + "072f70686f746f73" + "00000000000000000000000000000007" +
-				"00000002" + "02" + "000000000000000000000000000000000000000000000000000000000000005a" + "00000009" + "0000000000000004" + "000000000000000d",
+		{"share", share, encodeShareInfo(share), "02" + shareHex + "00",
+			func(b []byte) (any, error) { return decodeShareInfo(sid, b) }},
+		{"share managed", managedShare, encodeShareInfo(managedShare), "02" + shareHex + markHex,
+			func(b []byte) (any, error) { return decodeShareInfo(sid, b) }},
+		{"share before marks", share, mustHex("01" + shareHex), "01" + shareHex,
 			func(b []byte) (any, error) { return decodeShareInfo(sid, b) }},
 		{"state", shareState{State: entity.ShareRemoving, Step: 1, Snapshots: entity.SnapshotsDetach},
 			encodeState(shareState{State: entity.ShareRemoving, Step: 1, Snapshots: entity.SnapshotsDetach}), "01" + "03" + "01" + "02" + "00",
@@ -181,7 +219,11 @@ func codecCases() []codecCase {
 			func(b []byte) (any, error) { return decodeState(b) }},
 		{"rm row", stepForgotten, encodeRemovalStep(stepForgotten), "01" + "03",
 			func(b []byte) (any, error) { return decodeRemovalStep(b) }},
-		{"grant", grant, encodeGrant(grant), "01" + "02" + "02" + "0000000000000003",
+		{"grant", grant, encodeGrant(grant), "02" + grantHex + "00",
+			func(b []byte) (any, error) { return decodeGrant(sid, gid, b) }},
+		{"grant managed", managedGrant, encodeGrant(managedGrant), "02" + grantHex + markHex,
+			func(b []byte) (any, error) { return decodeGrant(sid, gid, b) }},
+		{"grant before marks", grant, mustHex("01" + grantHex), "01" + grantHex,
 			func(b []byte) (any, error) { return decodeGrant(sid, gid, b) }},
 		{"policy", policy, encodePolicy(policy),
 			"01" + "02" + "0302" + "03" + "01" + "01" + "02" +
@@ -220,6 +262,10 @@ func codecCases() []codecCase {
 				"01" + "00000001" + "00000001" + "02" + "00000003" + "00000004" + "01",
 			func(b []byte) (any, error) { return decodeNode(node.ID, b) }},
 		{"node status", status, encodeNodeStatus(status),
+			"04" + oldStatusHex[2:] + "01" + "03736d62" + "02" + "0000000000000008" + "0000309d" +
+				"0173" + "0000000000000003" + strings.Repeat("00", 31) + "07",
+			func(b []byte) (any, error) { return decodeNodeStatus(node.ID, b) }},
+		{"node status before provisioning", unprovisioned, mustHex("03" + oldStatusHex[2:] + "01" + "03736d62" + "02" + "0000000000000008" + "0000309d"),
 			"03" + oldStatusHex[2:] + "01" + "03736d62" + "02" + "0000000000000008" + "0000309d",
 			func(b []byte) (any, error) { return decodeNodeStatus(node.ID, b) }},
 		{"node status before ports", portless, mustHex("02" + oldStatusHex[2:] + "01" + "03736d62" + "02" + "0000000000000008"),
@@ -229,8 +275,16 @@ func codecCases() []codecCase {
 			func(b []byte) (any, error) { return decodeNodeStatus(node.ID, b) }},
 		{"counter", uint64(7), encodeCounter(7), "01" + "0000000000000007",
 			func(b []byte) (any, error) { return decodeCounter(b) }},
-		{"setting", set, encodeSetting(set), "01" + "0176" + "0000000000000006" + "00000001" + "000000000000000e",
+		{"setting", set, encodeSetting(set), "02" + setHex + "00",
 			func(b []byte) (any, error) { return decodeSetting(set.Scope, "k", b) }},
+		{"setting managed", managedSet, encodeSetting(managedSet), "02" + setHex + markHex,
+			func(b []byte) (any, error) { return decodeSetting(set.Scope, "k", b) }},
+		{"setting before marks", set, mustHex("01" + setHex), "01" + setHex,
+			func(b []byte) (any, error) { return decodeSetting(set.Scope, "k", b) }},
+		{"provision source", src, encodeProvisionSource(src), "01" + "0000000000000003" + strings.Repeat("00", 31) + "07",
+			func(b []byte) (any, error) { return decodeProvisionSource("s", b) }},
+		{"managed row", row, encodeManagedRow(row[0], row[1]), "01" + "0109" + "036b6579",
+			func(b []byte) (any, error) { id, key, err := decodeManagedRow(b); return [2][]byte{id, key}, err }},
 		{"journal index", jid, encodeJournalIndex(jid), "01" + "dd00000000000000000000000000000e",
 			func(b []byte) (any, error) {
 				return decodeJournalIndex(b)
@@ -239,8 +293,11 @@ func codecCases() []codecCase {
 			func(b []byte) (any, error) {
 				return decodeJournal(b)
 			}},
-		{"namespace", nsr, encodeNamespace(nsr),
-			"01" + "5e000000000000000000000000000000" + "0162" + "0000000000000003",
+		{"namespace", nsr, encodeNamespace(nsr), "02" + nsrHex + "00",
+			func(b []byte) (any, error) { return decodeNamespace(nsr.ID, b) }},
+		{"namespace managed", managedNsr, encodeNamespace(managedNsr), "02" + nsrHex + markHex,
+			func(b []byte) (any, error) { return decodeNamespace(nsr.ID, b) }},
+		{"namespace before marks", nsr, mustHex("01" + nsrHex), "01" + nsrHex,
 			func(b []byte) (any, error) { return decodeNamespace(nsr.ID, b) }},
 		{"session", sess, encodeSession(sess),
 			"01" + "01" + "aa000000000000000000000000000001" +
@@ -346,7 +403,9 @@ func FuzzControlPlaneValues(f *testing.F) {
 	for _, c := range append(codecCases(), fileCodecCases()...) {
 		switch c.name {
 		case "user", "user linked", "group", "share", "setting", "quota", "installation", "audit", "idempotency", "namespace",
-			"session", "api token", "sign-in failures", "operation", "node", "node status", "node status before adapters", "node status before ports", "state":
+			"session", "api token", "sign-in failures", "operation", "node", "node status", "node status before adapters", "node status before ports", "state",
+			"user managed", "group managed", "share managed", "grant", "grant managed", "setting managed", "quota managed",
+			"namespace managed", "provision source", "managed row", "node status before provisioning":
 			decoders[c.name] = c.dec
 			f.Add(c.enc)
 			f.Add(c.enc[:len(c.enc)/2])
@@ -354,25 +413,36 @@ func FuzzControlPlaneValues(f *testing.F) {
 		}
 	}
 	encoders := map[string]func(any) []byte{
-		"user":                        func(v any) []byte { return encodeUser(v.(entity.User)) },
-		"user linked":                 func(v any) []byte { return encodeUser(v.(entity.User)) },
-		"group":                       func(v any) []byte { return encodeGroup(v.(entity.Group)) },
-		"share":                       func(v any) []byte { return encodeShareInfo(v.(entity.Share)) },
-		"setting":                     func(v any) []byte { return encodeSetting(v.(entity.Setting)) },
-		"operation":                   func(v any) []byte { return encodeOperation(v.(entity.Operation)) },
-		"node":                        func(v any) []byte { return encodeNode(v.(entity.Node)) },
-		"node status":                 func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
-		"node status before adapters": func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
-		"node status before ports":    func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
-		"quota":                       func(v any) []byte { return encodeQuota(v.(entity.Quota)) },
-		"installation":                func(v any) []byte { return encodeInstallation(v.(entity.Installation)) },
-		"audit":                       func(v any) []byte { return encodeAudit(v.(entity.AuditRecord)) },
-		"idempotency":                 func(v any) []byte { return encodeIdempotency(v.(entity.IdempotencyRecord)) },
-		"namespace":                   func(v any) []byte { return encodeNamespace(v.(entity.Namespace)) },
-		"session":                     func(v any) []byte { return encodeSession(v.(entity.Session)) },
-		"api token":                   func(v any) []byte { return encodeToken(v.(entity.APIToken)) },
-		"sign-in failures":            func(v any) []byte { return encodeSignIn(v.(entity.SignInFailures)) },
-		"state":                       func(v any) []byte { return encodeState(v.(shareState)) },
+		"user":                            func(v any) []byte { return encodeUser(v.(entity.User)) },
+		"user linked":                     func(v any) []byte { return encodeUser(v.(entity.User)) },
+		"user managed":                    func(v any) []byte { return encodeUser(v.(entity.User)) },
+		"group managed":                   func(v any) []byte { return encodeGroup(v.(entity.Group)) },
+		"share managed":                   func(v any) []byte { return encodeShareInfo(v.(entity.Share)) },
+		"grant":                           func(v any) []byte { return encodeGrant(v.(entity.ShareGrant)) },
+		"grant managed":                   func(v any) []byte { return encodeGrant(v.(entity.ShareGrant)) },
+		"setting managed":                 func(v any) []byte { return encodeSetting(v.(entity.Setting)) },
+		"quota managed":                   func(v any) []byte { return encodeQuota(v.(entity.Quota)) },
+		"namespace managed":               func(v any) []byte { return encodeNamespace(v.(entity.Namespace)) },
+		"provision source":                func(v any) []byte { return encodeProvisionSource(v.(entity.ProvisionSource)) },
+		"managed row":                     func(v any) []byte { r := v.([2][]byte); return encodeManagedRow(r[0], r[1]) },
+		"group":                           func(v any) []byte { return encodeGroup(v.(entity.Group)) },
+		"share":                           func(v any) []byte { return encodeShareInfo(v.(entity.Share)) },
+		"setting":                         func(v any) []byte { return encodeSetting(v.(entity.Setting)) },
+		"operation":                       func(v any) []byte { return encodeOperation(v.(entity.Operation)) },
+		"node":                            func(v any) []byte { return encodeNode(v.(entity.Node)) },
+		"node status":                     func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
+		"node status before adapters":     func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
+		"node status before ports":        func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
+		"node status before provisioning": func(v any) []byte { return encodeNodeStatus(v.(entity.NodeStatus)) },
+		"quota":                           func(v any) []byte { return encodeQuota(v.(entity.Quota)) },
+		"installation":                    func(v any) []byte { return encodeInstallation(v.(entity.Installation)) },
+		"audit":                           func(v any) []byte { return encodeAudit(v.(entity.AuditRecord)) },
+		"idempotency":                     func(v any) []byte { return encodeIdempotency(v.(entity.IdempotencyRecord)) },
+		"namespace":                       func(v any) []byte { return encodeNamespace(v.(entity.Namespace)) },
+		"session":                         func(v any) []byte { return encodeSession(v.(entity.Session)) },
+		"api token":                       func(v any) []byte { return encodeToken(v.(entity.APIToken)) },
+		"sign-in failures":                func(v any) []byte { return encodeSignIn(v.(entity.SignInFailures)) },
+		"state":                           func(v any) []byte { return encodeState(v.(shareState)) },
 	}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		for name, dec := range decoders {
@@ -414,7 +484,9 @@ func TestNodeStatusUnknownAdapterState(t *testing.T) {
 // as the port its low 16 bits name.
 func TestNodeStatusPortOutOfRange(t *testing.T) {
 	b := encodeNodeStatus(entity.NodeStatus{Adapters: []entity.AdapterStatus{{Protocol: "nfs", State: entity.AdapterServing, Port: 1}}})
-	binary.BigEndian.PutUint32(b[len(b)-4:], 1<<16+1)
+	// The port's four bytes are the last that read 1: the zero provisioning
+	// source after them is all zeros.
+	binary.BigEndian.PutUint32(b[bytes.LastIndex(b, binary.BigEndian.AppendUint32(nil, 1)):], 1<<16+1)
 	if _, err := decodeNodeStatus(entity.NodeID{}, b); !errors.Is(err, errMalformed) {
 		t.Errorf("adapter port %d: %v, want %v", 1<<16+1, err, errMalformed)
 	}

@@ -425,7 +425,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 
 - **Track:** B. **Depends on:** none.
 - **Covers:** R2, R3, R4, R5.
-- **Deliverables:** `provision.go`: `decodeProvisioning([]byte) (provisioningFile, error)` reading
+- **Deliverables:** `provision.go`: `decodeProvisioning([]byte, secretKinds) (provisioningFile, error)`, the settings table answering which keys name a secret, reading
   D3's shape strictly, each item decoded with its kind's own request decoder, so the file and the
   API accept one shape; a reference between items kept as a declaring name, a principal with its
   `user:` or `group:` kind, for T9.5 to resolve; a secret field accepted only as a reference

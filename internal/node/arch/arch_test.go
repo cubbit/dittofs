@@ -914,15 +914,17 @@ func otherUses(f *ast.File, imp *ast.ImportSpec, p string, admit func(string) bo
 }
 
 // libraries are the third-party packages a package under internal/node may
-// import: the metrics and tracing APIs and the JWT library the API signs its
-// access tokens with, none of them a component. Only internal/node/api/auth
-// is expected to import the JWT library.
+// import: the metrics and tracing APIs, the JWT library the API signs its
+// access tokens with, and the YAML parser the API reads a provisioning file
+// with, none of them a component. Only internal/node/api/auth is expected to
+// import the JWT library.
 var libraries = []string{
 	"github.com/golang-jwt/jwt/v5",
 	"github.com/prometheus/client_golang/prometheus",
 	"go.opentelemetry.io/otel/attribute",
 	"go.opentelemetry.io/otel/trace",
 	"go.opentelemetry.io/otel/trace/noop",
+	"gopkg.in/yaml.v3",
 }
 
 // componentImports returns, for every package below root but root itself,

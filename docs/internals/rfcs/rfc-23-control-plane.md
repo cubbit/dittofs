@@ -2026,8 +2026,13 @@ The CLI is a client of the management API and of nothing else:
 - for an operation it prints the operation's ID and, with `--wait`, follows it
   to its end with `?wait=`; interrupted, it can be resumed with
   `operation wait <id>` from any machine;
-- `user create` and `user update` take `--email`, and an empty value clears it
-  (§3.5);
+- `user create` and `user update` take `--email` and `--kerberos`, and
+  `user update` clears each with `--no-email` and `--no-kerberos`; an empty
+  value is refused (§3.5). A write that moves a Kerberos name a machine holds
+  starts the machine's `user.delete`, which `--wait` follows;
+- `domain import-keytab` sets the installation's keytab (§3.5) from a file, and
+  `domain delete-keytab` removes it, naming in `If-Match` the version it read;
+  neither prints the keytab's bytes;
 - `login --oidc <issuer>` signs in through §5.5's device grant: it prints the
   verification URI and user code, polls the API, and stores the API's refresh
   token as a password sign-in's; it needs no browser on the machine it runs on;

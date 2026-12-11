@@ -33,8 +33,16 @@ import (
 // directory: every call reaches the real files.
 func seamed(t *testing.T, maxBytes int64) (*nodetest.Harness, *kit.Seam) {
 	t.Helper()
+	return seamedWith(t, maxBytes)
+}
+
+// seamedWith is seamed over extra harness options, for a check whose subject
+// is the journal's metrics rather than the metadata store: an in-memory store
+// keeps a parallel suite's disk for the journals.
+func seamedWith(t *testing.T, maxBytes int64, opts ...nodetest.Option) (*nodetest.Harness, *kit.Seam) {
+	t.Helper()
 	var seam *kit.Seam
-	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+	opts = append(opts, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		s, err := kit.NewSeam(cfg.Bootstrap.Journals[0].Path)
 		if err != nil {
 			return nil, err
@@ -43,6 +51,7 @@ func seamed(t *testing.T, maxBytes int64) (*nodetest.Harness, *kit.Seam) {
 		cfg.Journal = append(cfg.Journal, journal.WithStorage(s.FS()), journal.WithSettings(fillSettings(maxBytes)))
 		return node.New(cfg)
 	}))
+	h := nodetest.New(t, opts...)
 	if seam == nil {
 		t.Fatal("the harness built no node, so the seam was never made")
 	}
@@ -335,9 +344,37 @@ func TestJournalSeriesMoveWithEachCondition(t *testing.T) {
 		t.Parallel()
 		t.Skip("needs the offload pass that marks an extent offloaded, which the node never runs: the synced-side share of this counter reaches a node test with the syncer and offload work")
 	})
-	t.Run("descriptor overruns", func(t *testing.T) {
+	t.Run("descriptor counters", func(t *testing.T) {
 		t.Parallel()
-		t.Skip("the journal maintains no descriptor_overruns or descriptor_open_failures counters yet, so no drive exists: the series lands with its source")
+		h, _ := seamed(t, 8<<20)
+		started(t, h)
+
+		// A node's descriptor budget is the process default, so the overrun
+		// behaviour is driven at the journal tier. This tier proves both
+		// counters reach the listener, one sample per kind.
+		scr := jscrape(t, h)
+		for _, series := range []string{
+			"dittofs_journal_descriptor_overruns_total",
+			"dittofs_journal_descriptor_open_failures_total",
+		} {
+			vals, ok := scr[series]
+			if !ok {
+				t.Errorf("the scrape has no series %s", series)
+				continue
+			}
+			if len(vals) != 2 {
+				t.Errorf("%s holds %d samples, want one per kind: %v", series, len(vals), vals)
+			}
+			for _, kind := range []string{"read", "write"} {
+				found := false
+				for labels := range vals {
+					found = found || strings.Contains(labels, "kind="+kind+",")
+				}
+				if !found {
+					t.Errorf("%s has no kind=%s sample: %v", series, kind, vals)
+				}
+			}
+		}
 	})
 	t.Run("fill", func(t *testing.T) {
 		t.Parallel()
@@ -579,7 +616,7 @@ func TestJournalSeriesClosedJournalAbsent(t *testing.T) {
 // a path, a slash.
 func TestJournalSeriesLabelAllowList(t *testing.T) {
 	t.Parallel()
-	h, _ := seamed(t, 8<<20)
+	h, _ := seamedWith(t, 8<<20, nodetest.InMemory())
 	started(t, h)
 	sh := addShare(t, h)
 	file := createFiles(t, h, sh, 1)[0]

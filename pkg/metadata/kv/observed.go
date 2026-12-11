@@ -1,0 +1,123 @@
+package kv
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Call is a backend call a transaction waits on, as Observed times it. Set,
+// Delete, Guard and GuardRange are not calls: a backend buffers them until
+// the commit, which is.
+type Call uint8
+
+const (
+	CallGet Call = iota
+	CallGetMany
+	CallScan
+	CallBefore
+	CallVersions
+	CallCommit
+	NumCalls // the number of calls, not a call
+)
+
+var callNames = [NumCalls]string{"get", "get_many", "scan", "before", "versions", "commit"}
+
+// String is the call's metric label.
+func (c Call) String() string { return callNames[c] }
+
+// Observer is told what an Observed KV's transactions did. Both methods are
+// called from the transaction's goroutine, so they must not block.
+type Observer interface {
+	// Call is one backend call's duration. A Scan's excludes the time the
+	// caller spent between records.
+	Call(c Call, d time.Duration)
+	// Done is one View or Update, once it returns.
+	Done(d Done)
+}
+
+// Done is what one View or Update did. Counts, Bytes and Kind are its last
+// attempt's.
+type Done struct {
+	Update bool
+	Counts Counts
+	// Bytes is what the last attempt counted toward TxnLimits.TxnBytes: zero
+	// for a View, which has no such limit.
+	Bytes int
+	// Kind is the first byte of the first key the last attempt wrote, or read
+	// when it wrote none, plus one; zero when it touched none.
+	Kind int
+	// Attempts is how many times fn ran, and Conflicts how many of those
+	// ended in a conflict: each attempt that was retried, and the last when
+	// the call returned one.
+	Attempts, Conflicts int
+	// Err is what the call returned.
+	Err error
+}
+
+// Observed wraps a KV and reports each transaction to Observer: the time of
+// each read call and of the commit, and once the call returns, what its last
+// attempt touched and how often it conflicted.
+//
+// ponytail: an attempt is counted when fn runs. A backend that retries
+// before running fn, as fdbkv does when its read version is too old or when
+// it reads back the mark of a commit whose outcome was unknown, retries
+// uncounted, and the commit's time then spans those attempts. Have the
+// backend report its attempts when a FoundationDB deployment needs its
+// conflict rate exact.
+type Observed struct {
+	KV
+	Observer Observer
+}
+
+// observedTxn is one observed call's state, in one allocation: the tally,
+// the wrapper fn sees, and the attempts.
+type observedTxn struct {
+	last     tally
+	txn      countingTxn
+	reader   countingReader
+	fn       func(Txn) error
+	attempts int
+	ended    time.Time // when the last attempt's fn returned nil, so its commit began
+}
+
+func (x *observedTxn) attempt(t Txn) error {
+	x.attempts++
+	x.last, x.ended = tally{obs: x.last.obs}, time.Time{}
+	x.txn = countingTxn{Txn: t, c: &x.last}
+	err := x.fn(&x.txn)
+	if err == nil {
+		x.ended = time.Now()
+	}
+	return err
+}
+
+func (o *Observed) Update(ctx context.Context, fn func(Txn) error) error {
+	x := &observedTxn{last: tally{obs: o.Observer}, fn: fn}
+	err := o.KV.Update(ctx, x.attempt)
+	if !x.ended.IsZero() {
+		o.Observer.Call(CallCommit, time.Since(x.ended))
+	}
+	conflicts := max(x.attempts-1, 0)
+	if errors.Is(err, ErrConflict) {
+		conflicts++
+	}
+	kind := x.last.writeKind
+	if kind == 0 {
+		kind = x.last.readKind
+	}
+	o.Observer.Done(Done{Update: true, Counts: x.last.Counts, Bytes: x.last.bytes, Kind: kind,
+		Attempts: x.attempts, Conflicts: conflicts, Err: err})
+	return err
+}
+
+func (o *Observed) View(ctx context.Context, fn func(Reader) error) error {
+	x := &observedTxn{last: tally{obs: o.Observer}}
+	err := o.KV.View(ctx, func(r Reader) error {
+		x.attempts++
+		x.reader = countingReader{Reader: r, c: &x.last}
+		return fn(&x.reader)
+	})
+	o.Observer.Done(Done{Counts: x.last.Counts, Kind: x.last.readKind, Attempts: x.attempts, Err: err})
+	return err
+}

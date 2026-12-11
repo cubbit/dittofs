@@ -107,6 +107,9 @@ type NodeStatus struct {
 	Secrets        []SecretVersion
 	Conditions     []byte // its health conditions
 	Adapters       []AdapterStatus
+	// Provisioned is the source name, revision and content hash of the last
+	// provisioning file this node applied; zero when its bootstrap names none.
+	Provisioned ProvisionSource
 }
 
 // AdapterStatus is one of a node's adapters as the node reports it: its

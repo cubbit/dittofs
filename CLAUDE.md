@@ -273,6 +273,8 @@ that passes on retry lets the cell through as flaky: it gets a `flaky` issue and
 counts it, but develop stays green.
 A flake you can't fix now is quarantined in
 `test/harness/quarantine.yaml` with an issue and an expiry date, and the issue fixes it.
+`docs/internals/testing-flaky.md` catalogues the shapes flakes take here and their fixes; the
+`flaky-hunt` skill checks a branch against it before its pull request.
 
 **Assertions name what they check.** A failure message says which value was wrong and what was
 expected (`got %v, want %v`, naming the field or the operation). Prefer table-driven cases when

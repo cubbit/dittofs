@@ -487,12 +487,10 @@ func (e *Engine) Stats() Stats {
 
 // SparesReady reports whether every open journal's spare pool has reached its
 // targets at least once since it started. Before Start, and after Close, it is
-// false. A started engine with no open journal, because no share is bound or
-// its device was refused, has no pool to wait for, so it is true. The node's
-// readiness stays starting until it is true, so a write is not refused for
-// want of a spare. Once true it stays true until Close: a journal attached
-// after it, its device's retry succeeding, does not take a ready node back to
-// starting, and a write on it meets its pool as any later take does.
+// false. A started engine with no open journal because no share is bound has
+// no pool to wait for, so it is true. A refused device's retried open is
+// answered true without latching, so the journal it attaches is waited for as
+// one Start opened. Once true it stays true until Close.
 func (e *Engine) SparesReady() bool {
 	if e.closed.Load() {
 		return false
@@ -502,6 +500,7 @@ func (e *Engine) SparesReady() bool {
 	}
 	e.mu.Lock()
 	started := e.started
+	unsuitable := e.unsuitable
 	js := slices.Clone(e.journals)
 	e.mu.Unlock()
 	if !started {
@@ -511,6 +510,12 @@ func (e *Engine) SparesReady() bool {
 		if !j.j.SparesReady() {
 			return false
 		}
+	}
+	if unsuitable {
+		// The retried open has not attached its journal yet: answer for the
+		// refused device without latching, or the node reads ready over a
+		// pool that has made no spare.
+		return true
 	}
 	e.sparesReady.Store(true)
 	return true

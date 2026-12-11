@@ -39,6 +39,7 @@ vfs: sign-in credential wrong, or its account cannot sign in -> SYSTEM_ERR
 vfs: no principal holds the spelling, or none in the scheme asked -> NLM4_FAILED
 vfs: access denied: read-only -> NLM4_FAILED
 vfs: arguments cannot be honoured as given: too big -> NLM4_FAILED
+vfs: arguments cannot be honoured as given: bad name -> NLM4_FAILED
 vfs: quota exceeded: share -> NLM4_FAILED
 vfs: quota exceeded: project -> NLM4_FAILED
 vfs: quota exceeded: user -> NLM4_FAILED

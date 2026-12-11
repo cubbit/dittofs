@@ -414,7 +414,8 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// can race back, so Held is re-checked under the claim and a segment
 	// held again is let go until the next crossing.
 	if w.tr.Held(id) {
-		w.segs.Release(id)
+		// Let go until the next crossing, with no retirement scheduled.
+		w.segs.ReleaseAbandoned(id)
 		w.drop(id)
 		return
 	}
@@ -437,7 +438,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	case err != nil:
 		// The segment left the set since the offer: someone else retired
 		// it, and there is nothing to hand over.
-		w.segs.Release(id)
+		w.segs.ReleaseAbandoned(id)
 		w.drop(id)
 		return
 	case st == segment.Sealed:
@@ -455,7 +456,7 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 		// Neither of the two states a retirement serves: the offer named
 		// a segment a stream still appends to, and the entry is wrong to
 		// carry it further.
-		w.segs.Release(id)
+		w.segs.ReleaseAbandoned(id)
 		w.drop(id)
 		return
 	}
@@ -616,7 +617,8 @@ func (w *Worker) handle(id core.SegmentID, locs []segment.Location, first time.T
 	// the entry is dropped, never handed over.
 	if w.tr.Held(id) {
 		w.tr.unmarkClassesInFlight(id)
-		w.segs.Release(id)
+		// Dropped, never handed over: no retirement is coming.
+		w.segs.ReleaseAbandoned(id)
 		w.drop(id)
 		return
 	}

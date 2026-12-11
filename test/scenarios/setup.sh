@@ -131,18 +131,7 @@ dfs-server start
 
 # Share test (path /test, namespace prefix test/ on bucket dittofs) for user tester (uid and group
 # 1000), SMB on 445 and NFS on 2049. smbclient defaults to SMB3 and, through USER, to tester.
-# decision: setup exits 3 only here, when the first store create is refused unknown_key on one of
-# its remote.* keys, as it is while the node's settings table does not declare the remote store's
-# section. Any other refusal of it (its https endpoint's, say) exits 1, and a step before or after
-# it fails with its own status, never 3 (dfsctl's is 1), so the known entries that match "exited 3"
-# excuse that one refusal alone and the batch exits 1 for any other. Tracing stops before the
-# refusal is printed, so the store create stays the trace's last line, with the refusal under it.
-if ! S="$(dfs-store dittofs 2>/tmp/store-create.err)"; then
-    { set +x; } 2>/dev/null
-    cat /tmp/store-create.err >&2
-    grep -q 'unknown_key: .*(field remote\.' /tmp/store-create.err && exit 3
-    exit 1
-fi
+S="$(dfs-store dittofs)"
 N="$(dfsctl namespace create --store "$S" --setting remote.prefix=test/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create test --path /test --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl user create tester --uid 1000
@@ -176,12 +165,9 @@ fi
 exec 9<"$CACHE"
 flock -n 9 || { echo "not run: another run holds $CACHE" >&2; exit 75; }
 
-# A scenario runs after the same setup, which exits 3 when its store create is refused unknown_key,
-# so such a run is told apart from a scenario's own failure. Tracing is off before the run line,
-# so a failure's last trace line is its own check. Each of the scenario's commands is traced as
-# "+ <epoch seconds> <line> <command>".
-# decision: the run line maps every scenario exit to 1, so no code from 30 to 39 reaches the
-# batch and "exited 3" matches only setup's 3. Keep the "|| exit 1" while the entries match it.
+# A scenario runs after the same setup. Tracing is off before the run line, so a failure's last
+# trace line is its own check. Each of the scenario's commands is traced as
+# "+ <epoch seconds> <line> <command>", and every scenario failure exits 1.
 NODE="$SETUP
 { set +x; } 2>/dev/null
 $(cat <<'RUN'
@@ -190,7 +176,6 @@ RUN
 )"
 
 FAILED=0
-SETUP_FAILED=0
 for SCENARIO in "${SCENARIOS[@]}"; do
     rm -rf "$CACHE/run"
     mkdir -p "$CACHE/run/logs"
@@ -201,8 +186,6 @@ for SCENARIO in "${SCENARIOS[@]}"; do
     if test "$CODE" -eq 0; then RESULT=pass; else RESULT=fail; fi
     report "$SCENARIO" "$RESULT"
     test "$RESULT" = pass || FAILED=$((FAILED + 1))
-    test "$CODE" -ne 3 || SETUP_FAILED=$((SETUP_FAILED + 1))
 done
-# 0 when every scenario passed, 3 when every failure stopped at setup's store create, refused
-# unknown_key, 1 otherwise.
-test "$FAILED" -eq 0 || { test "$SETUP_FAILED" -eq "$FAILED" && exit 3; exit 1; }
+# 0 when every scenario passed, 1 otherwise.
+test "$FAILED" -eq 0 || exit 1

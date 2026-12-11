@@ -11,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	dto "github.com/prometheus/client_model/go"
 )
 
 const unfoldedDeltas = "dittofs_metadata_unfolded_deltas"
@@ -89,5 +90,40 @@ func TestNodeFoldsTheDeltas(t *testing.T) {
 		if got := series(t, h, unfoldedDeltas, kind); got != 0 {
 			t.Errorf("%s{kind=%q} after the fold turn: got %v, want 0", unfoldedDeltas, kind, got)
 		}
+	}
+}
+
+// A fold turn that folds everything it found is timed, and the node opens
+// its store exporting the store's series: its format, and the transactions
+// the node's start ran.
+func TestNodeExportsTheStoreSeries(t *testing.T) {
+	h := nodetest.New(t, nodetest.Watch())
+	ch := make(chan []metadata.Folded, 1024)
+	h.Node().OnFold(func(calls []metadata.Folded) { ch <- calls })
+	started(t, h)
+	awaitFold(t, ch)
+
+	mfs, err := h.Metrics().Registry().Gather()
+	if err != nil {
+		t.Fatalf("Gather: %v", err)
+	}
+	got := map[string]*dto.MetricFamily{}
+	for _, mf := range mfs {
+		got[mf.GetName()] = mf
+	}
+	first := func(name string) *dto.Metric {
+		if mf := got[name]; mf != nil && len(mf.GetMetric()) > 0 {
+			return mf.GetMetric()[0]
+		}
+		return nil
+	}
+	if n := first("dittofs_metadata_fold_seconds").GetHistogram().GetSampleCount(); n == 0 {
+		t.Errorf("dittofs_metadata_fold_seconds after a fold turn: %d samples, want at least 1", n)
+	}
+	if v := first("dittofs_metadata_format_version").GetGauge().GetValue(); v != metadata.MaxFormat {
+		t.Errorf("dittofs_metadata_format_version = %v, want %d", v, metadata.MaxFormat)
+	}
+	if mf := got["dittofs_metadata_txn_keys"]; mf == nil || len(mf.GetMetric()) == 0 {
+		t.Error("dittofs_metadata_txn_keys after the node's start: no series, want the start's transactions")
 	}
 }

@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"net/netip"
+	"unicode"
 )
 
 // Service is the filesystem service: every operation any protocol needs, one
@@ -376,6 +377,36 @@ func (op Op) String() string {
 		return "Op(?)"
 	}
 	return opNames[op]
+}
+
+// Label is op's metric label: its name in snake case, as RFC 25 §2.4 spells
+// a label value, so ReadDir is read_dir and SetACL set_acl.
+func (op Op) Label() string {
+	if op == 0 || op >= opEnd {
+		return "unknown"
+	}
+	return opLabels[op]
+}
+
+var opLabels = func() (l [opEnd]string) {
+	for op := Op(1); op < opEnd; op++ {
+		l[op] = snake(opNames[op])
+	}
+	return l
+}()
+
+// snake spells a Go name in snake case: a run of capitals is one word, its
+// last capital starting the next word where a lower-case letter follows.
+func snake(name string) string {
+	r := []rune(name)
+	out := make([]rune, 0, 2*len(r))
+	for i, c := range r {
+		if unicode.IsUpper(c) && i > 0 && (!unicode.IsUpper(r[i-1]) || i+1 < len(r) && unicode.IsLower(r[i+1])) {
+			out = append(out, '_')
+		}
+		out = append(out, unicode.ToLower(c))
+	}
+	return string(out)
 }
 
 // Mutates reports whether op may change state: a file, open state, a client

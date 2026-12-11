@@ -754,8 +754,8 @@ listener's port, which are the host's bootstrap facts, refuses that adapter on
 that node, as a port conflict does (Appendix B), or fails the port mapper alone
 ([RFC 20 §3.5](rfc-20-adapters.md#3.5%20Sidecars)). The nodes a write reaches are
 listed untracked, since a guard over the node records would also cover each
-node's status, written every second; a node that registers meanwhile meets the
-clash at its own start, as a port conflict does (Appendix B).
+node's status, rewritten up to once a second; a node that registers meanwhile
+meets the clash at its own start, as a port conflict does (Appendix B).
 
 **A write check may read store state beyond settings.** A section's check
 **MAY** read a record that is not a setting, as a tracked read in the write's
@@ -1367,6 +1367,7 @@ host's file, so a value valid in one place is valid in all:
 | `eviction.repack_threshold`: unreclaimed fraction of a journal's capacity that requests a repack | [RFC 8 §10.3](rfc-8-engine.md#10.3%20Repack%20is%20triggered%20here) | node, per journal | live | proposed: 10 %; settled by: repack bytes copied per byte freed, and write refusals, under the profile workload across thresholds |
 | eviction occupancy target: allocated occupancy, under the journal's maximum, that eviction frees down to | [RFC 8 §10.1](rfc-8-engine.md#10.1%20Eviction%20is%20chosen%20here%2C%20and%20needs%20no%20new%20record) | node, per journal | live | proposed: 85% of the maximum footprint; settled by: repack bytes copied per byte freed under the profile workload ([RFC 8 §10.1](rfc-8-engine.md#10.1%20Eviction%20is%20chosen%20here%2C%20and%20needs%20no%20new%20record)), across targets |
 | fill low-water mark: free journal capacity, reserved for writes, below which a demanded extent is not filled and pre-warm pauses | [RFC 8 §7.3](rfc-8-engine.md#7.3%20Filling%20is%20a%20decision) | node, per journal | live | proposed: 10% of the maximum footprint; settled by: [RFC 8 §16](rfc-8-engine.md#16.%20Open%20questions) item 1, hit rate and write refusals for fill-always, this rule and fill-never on a large-file workload |
+| fills in flight: bytes of fills one share's binding holds at once, taken without waiting; a fill that does not fit is declined | [RFC 8 §7.3](rfc-8-engine.md#7.3%20Filling%20is%20a%20decision) | — | fixed | proposed: 4 MiB, or one chunk when a chunk is larger; settled by: [RFC 8 §16](rfc-8-engine.md#16.%20Open%20questions) item 1, hit rate and write refusals across bounds |
 | write pacing: soft threshold *S*, rate window, rate floor *r*₀ | [RFC 8 §10.2.1](rfc-8-engine.md#10.2.1%20Writes%20are%20paced%20before%20the%20limit%2C%20not%20stopped%20at%20it) | — | fixed | proposed: half of the limit *L*; 10 s; 1 MiB/s; settled by: E3's submission latency and offloaded throughput across thresholds and floors |
 | **(cluster)** quota reservation slack `S`, per principal, project or share per primary, applied only where a quota's writers span primaries | [RFC 17 §5.6](rfc-17-vfs.md#5.6%20Quota) | installation | live | proposed: 1 GiB; settled by: one principal's write throughput over `existence_age` on the reference box, below which its writes wait for a commit ([RFC 17 §5.6](rfc-17-vfs.md#5.6%20Quota)) |
 | **(cluster)** quota slack fraction `f`: a quota's slack is `min(S, f × Hard.Bytes)` | [RFC 17 §5.6](rfc-17-vfs.md#5.6%20Quota) | installation | live | proposed: 1 %; settled by: the overshoot of a 1 GiB quota written through two primaries against its write latency, across fractions |

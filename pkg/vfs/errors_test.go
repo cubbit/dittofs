@@ -26,6 +26,7 @@ var wantErrors = append(slices.Clone(sentinels),
 	&vfs.AccessError{Cause: vfs.AccessReadOnly},
 
 	&vfs.InvalidError{Cause: vfs.TooBig},
+	&vfs.InvalidError{Cause: vfs.BadName},
 
 	&vfs.QuotaError{Scope: vfs.QuotaShare},
 	&vfs.QuotaError{Scope: vfs.QuotaProject},

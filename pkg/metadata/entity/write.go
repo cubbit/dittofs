@@ -111,7 +111,12 @@ type Renaming struct {
 // records through these pointers: the audit record's After and Outcome, the
 // idempotency record's Answer.
 type WriteMeta struct {
-	Audit       *AuditRecord       // nil for a write nothing audits
+	Audit *AuditRecord // nil for a write nothing audits
+	// More is a provisioning apply's further audit records, one per record
+	// it writes beyond Audit's, committed with them; nil for every other
+	// caller. It is a pointer so the write's function can append the records
+	// it learns it writes, as it completes Audit's.
+	More        *[]AuditRecord
 	Idempotency *IdempotencyRecord // nil for a request that carries no key
 }
 
@@ -264,4 +269,14 @@ type ControlPlaneTx interface {
 	// PruneSecret deletes every version below the one named, never the
 	// current one.
 	PruneSecret(id SecretRef, below uint64) error
+
+	// ProvisionSource is the record of what the source name last applied;
+	// false when it never applied.
+	ProvisionSource(name string) (ProvisionSource, bool, error)
+	// PutProvisionSource writes the source's record. It is never deleted.
+	PutProvisionSource(p ProvisionSource) error
+	// ManagedBy is every record the source's mark is on, read tracked over
+	// the source's whole index, so a record marked or unmarked concurrently
+	// conflicts.
+	ManagedBy(source string) ([]ResourceRef, error)
 }

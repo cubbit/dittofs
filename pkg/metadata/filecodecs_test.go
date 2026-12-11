@@ -47,6 +47,9 @@ func fileCodecCases() []codecCase {
 	uq := entity.Quota{Share: sid, Principal: entity.Principal{Kind: entity.PrincipalUser, ID: pid},
 		Hard: entity.Limit{Bytes: 10}, Soft: entity.Limit{Bytes: 8}, Advisory: entity.Limit{Files: 5000}, Grace: time.Hour, Version: 3}
 	pq := entity.Quota{Share: sid, Project: 7, Hard: entity.Limit{Files: 1000}}
+	uqHex := "01" + hexU64(10) + hexU64(0) + hexU64(8) + hexU64(0) + hexU64(0) + hexU64(5000) + hexU64(uint64(time.Hour)) + hexU64(3)
+	mq := uq
+	mq.Managed = mark
 	return []codecCase{
 		{"file", f, encodeFile(f),
 			"01" + "03" + "01aa000000000000000000000000000001" + "02bb000000000000000000000000000002" +
@@ -58,11 +61,14 @@ func fileCodecCases() []codecCase {
 				"00000000000000000000000000000000" + "0000000000000003" + "0000000000000004" + "000000000000002a" +
 				"087665726966696572" + "022f61" + "00000000" + "00000000" + "00000000000000000000000000000000",
 			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
-		{"quota", uq, encodeQuota(uq),
-			"01" + "01" + hexU64(10) + hexU64(0) + hexU64(8) + hexU64(0) + hexU64(0) + hexU64(5000) + hexU64(uint64(time.Hour)) + hexU64(3),
+		{"quota", uq, encodeQuota(uq), "02" + uqHex + "00",
+			func(b []byte) (any, error) { return decodeQuota(sid, append([]byte{quotaPrincipal}, pid[:]...), b) }},
+		{"quota managed", mq, encodeQuota(mq), "02" + uqHex + markHex,
+			func(b []byte) (any, error) { return decodeQuota(sid, append([]byte{quotaPrincipal}, pid[:]...), b) }},
+		{"quota before marks", uq, mustHex("01" + uqHex), "01" + uqHex,
 			func(b []byte) (any, error) { return decodeQuota(sid, append([]byte{quotaPrincipal}, pid[:]...), b) }},
 		{"project quota", pq, encodeQuota(pq),
-			"01" + "00" + hexU64(0) + hexU64(1000) + strings.Repeat(hexU64(0), 4) + hexU64(0) + hexU64(0),
+			"02" + "00" + hexU64(0) + hexU64(1000) + strings.Repeat(hexU64(0), 4) + hexU64(0) + hexU64(0) + "00",
 			func(b []byte) (any, error) { return decodeQuota(sid, keys.Uint64([]byte{quotaProject}, 7), b) }},
 		{"soft exceeded since", t0, encodeSince(t0), "01" + "000000006b49d200" + "0000007b",
 			func(b []byte) (any, error) { return decodeSince(b) }},

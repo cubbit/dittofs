@@ -727,12 +727,17 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			seg := r.orig.Segment
 			st := cr.d.made[0]
 			oc := ownedCopy{File: f, Seq: r.c.Seq, Record: r.c.Record, Copy: r.orig, Share: r.c.Share, Version: r.c.Version, Extent: r.c.Extent}
+			released := make(chan core.SegmentID, 1)
+			cr.set.OnClaimRelease(func(id core.SegmentID) { released <- id })
 
 			unlock := cr.domains.Lock(f)
 			v, added := cr.d.holdCopy(st, oc)
 			unlock()
 			if v != holdRepoint || !added {
 				t.Fatalf("holdCopy = %v, %v, want a repoint and the record added", v, added)
+			}
+			if h := cr.holdOf(seg); !h.claimed {
+				t.Fatalf("hold = %+v, want the hold to hold the segment's claim", h)
 			}
 			if withheld {
 				cr.d.resolve(st, &window{id: 1 << 40, seg: seg})
@@ -747,6 +752,14 @@ func TestUnholdReturnsSegmentToPriorResolvedState(t *testing.T) {
 			unlock()
 			if h := cr.holdOf(seg); h.held {
 				t.Fatalf("hold after unhold = %+v, want none", h)
+			}
+			select {
+			case got := <-released:
+				if got != seg {
+					t.Fatalf("the claim-release observer named segment %d, want %d", got, seg)
+				}
+			default:
+				t.Fatal("unholdCopy released the claim without reporting it to the claim-release observer")
 			}
 			cr.wantRetirable(t, seg)
 			if withheld {

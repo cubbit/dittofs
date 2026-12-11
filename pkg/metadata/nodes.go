@@ -529,19 +529,22 @@ func decodeNode(id entity.NodeID, b []byte) (entity.Node, error) {
 // nodeStatusV2 is the node status's layout with its adapters' list after
 // its conditions; a version 1 status ends at its conditions and reports no
 // adapter. nodeStatusV3 adds each adapter's bound port after its
-// generation; a version 2 status reports none.
+// generation; a version 2 status reports none. nodeStatusV4 adds the
+// provisioning source last applied after the adapters; a version 3 status
+// reports none.
 const (
 	nodeStatusV2 = 2
 	nodeStatusV3 = 3
+	nodeStatusV4 = 4
 )
 
 func encodeNodeStatus(s entity.NodeStatus) []byte {
-	// decision: version 3 is written, and versions 1 and 2 only read, under
+	// decision: version 4 is written, and versions 1 to 3 only read, under
 	// store format 1, which is not raised, since no release has written
-	// format 1 and so no older reader of it can meet version 3. Once a release
+	// format 1 and so no older reader of it can meet version 4. Once a release
 	// ships, a new codec version is written only under a store format that
 	// names it (RFC 16 §4.6), which needs the format gate.
-	w := codec.NewWriter(nodeStatusV3).Uint64(s.Settings).Uint64(s.ShareList).Uint64(s.Principals).Uint64(s.Claims)
+	w := codec.NewWriter(nodeStatusV4).Uint64(s.Settings).Uint64(s.ShareList).Uint64(s.Principals).Uint64(s.Claims)
 	w.Len(len(s.Refused))
 	for _, rr := range s.Refused {
 		putResource(w, rr.Record).Uint64(rr.Generation).Bytes(rr.Error)
@@ -558,11 +561,12 @@ func encodeNodeStatus(s entity.NodeStatus) []byte {
 	for _, a := range s.Adapters {
 		w.String(a.Protocol).Uint8(uint8(a.State)).Uint64(a.Generation).Uint32(uint32(a.Port))
 	}
-	return w.Encode()
+	p := s.Provisioned
+	return w.String(p.Name).Uint64(p.Revision).Fixed(p.Hash[:]).Encode()
 }
 
 func decodeNodeStatus(node entity.NodeID, b []byte) (entity.NodeStatus, error) {
-	r, ver, err := codec.NewReader(b, v1, nodeStatusV2, nodeStatusV3)
+	r, ver, err := codec.NewReader(b, v1, nodeStatusV2, nodeStatusV3, nodeStatusV4)
 	if err != nil {
 		return entity.NodeStatus{}, err
 	}
@@ -602,6 +606,11 @@ func decodeNodeStatus(node entity.NodeID, b []byte) (entity.NodeStatus, error) {
 			known = known && a.State.String() != ""
 			s.Adapters[i] = a
 		}
+	}
+	if ver >= nodeStatusV4 {
+		p := &s.Provisioned
+		p.Name, p.Revision = r.String(), r.Uint64()
+		copy(p.Hash[:], r.Fixed(len(p.Hash)))
 	}
 	if err := r.Done(); err != nil {
 		return s, err

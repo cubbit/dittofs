@@ -36,7 +36,10 @@ const allocsBytesAllowance = 1 << 10
 // grow now and then; one more object every call is a whole one. Every call also admits its caller and reads
 // the store, which allocate per call, so the gate compares the two sizes
 // rather than asking for zero; the per-operation benchmarks report the
-// absolute figures. It runs over contenttest.Memory, which overwrites a
+// absolute figures. The calls go through Timed, as the node's adapters make
+// them, and a small call through it allocates as many objects as one made on
+// the filesystem directly, within the same half, so recording vfs_op_seconds
+// allocates nothing. It runs over contenttest.Memory, which overwrites a
 // range it holds in place, so the allocations measured are the service's.
 // Withdraw this reading if RFC 17 §8's data-path bound is amended otherwise.
 func TestAllocsOfThePayloadPath(t *testing.T) {
@@ -67,22 +70,32 @@ func TestAllocsOfThePayloadPath(t *testing.T) {
 	// Each round starts with no write pending: Memory keeps every staged
 	// write until it is committed, and what a call costs grows with them.
 	land := func() { s.must(t, s.content.CommitExistence(ctx, s.fs.Share.ID, attr.ID)) }
-	measure := func(size int) (write, read allocs) {
+	measure := func(svc vfs.Service, size int) (write, read allocs) {
 		buf := make([]byte, size)
 		write = allocsOf(t, land, func() {
-			if res, err := s.Write(ctx, alice, ref, 0, p[:size], vfs.Unstable); err != nil || res.N != size {
+			if res, err := svc.Write(ctx, alice, ref, 0, p[:size], vfs.Unstable); err != nil || res.N != size {
 				t.Fatalf("Write of %d bytes: %d written, %v", size, res.N, err)
 			}
 		})
 		read = allocsOf(t, land, func() {
-			if n, _, err := s.Read(ctx, alice, ref, 0, buf); err != nil || n != size {
+			if n, _, err := svc.Read(ctx, alice, ref, 0, buf); err != nil || n != size {
 				t.Fatalf("Read of %d bytes: %d read, %v", size, n, err)
 			}
 		})
 		return write, read
 	}
-	sw, sr := measure(allocsSmall)
-	lw, lr := measure(allocsLarge)
+	timed := s.Timed()
+	sw, sr := measure(timed, allocsSmall)
+	lw, lr := measure(timed, allocsLarge)
+	uw, ur := measure(s.Filesystem, allocsSmall)
+	for _, c := range []struct {
+		op             string
+		timed, untimed allocs
+	}{{"Write", sw, uw}, {"Read", sr, ur}} {
+		if c.timed.objects > c.untimed.objects+allocsRuns/2 {
+			t.Errorf("%s: %.2f objects a call through Timed, %.2f on the filesystem; want as many", c.op, c.timed.perCall(), c.untimed.perCall())
+		}
+	}
 	for _, c := range []struct {
 		op           string
 		small, large allocs

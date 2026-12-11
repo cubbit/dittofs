@@ -70,8 +70,9 @@ type setClientIDResOk struct {
 
 // SetClientID answers SETCLIENTID (RFC 7530 section 16.33; RFC 21 section
 // 3.5): it proposes the client and writes nothing. The owner is read with
-// ClientByName first; a name another principal holds is NFS4ERR_CLID_INUSE
-// and holds no proposal, and otherwise the proposal waits in the adapter's
+// ClientByName first; a name another principal holds while its client holds
+// state, as the service judges it, is NFS4ERR_CLID_INUSE and holds no
+// proposal (RFC 7530 section 9.1.2), and otherwise the proposal waits in the adapter's
 // table, with the confirm the reply carries, for SETCLIENTID_CONFIRM to
 // connect. A confirmed owner that asks again keeps its record, callback
 // included, until its confirm comes.
@@ -99,7 +100,9 @@ func (h *Handlers) SetClientID(
 		sameOwner = false
 	}
 
-	if found && !sameOwner {
+	// Another principal is judged by Propose, which alone sees whether the
+	// name's client holds state.
+	if found && !sameOwner && cur.Protect {
 		return inUse(cur), &vfs.StateError{Kind: vfs.StateClientInUse}
 	}
 
@@ -136,6 +139,10 @@ func (h *Handlers) SetClientID(
 	// the first pending until open state's sweep, and a resend replaces it.
 	proposal, err := h.VFS.Propose(ctx, r.Call, info)
 	if errors.Is(err, &vfs.StateError{Kind: vfs.StateClientInUse}) {
+		if found && !sameOwner {
+			return inUse(cur), err
+		}
+
 		// The owner changed hands since the read: the reply still carries
 		// the union's arm, with no address, as a protected owner's does.
 		return setClientIDRes{InUse: &clientAddr{}}, err

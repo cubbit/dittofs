@@ -575,6 +575,50 @@ func TestAcknowledgeWaitsForARetirementAnotherPathClaimed(t *testing.T) {
 	p.segmentTwoGone(t)
 }
 
+// An acknowledgement parked on a claim is woken when the holder gives the
+// claim up without retiring the segment: it looks again and retires the
+// segment itself, instead of waiting for a retirement that is not coming.
+func TestAcknowledgeWakesWhenAClaimIsReleasedWithoutRetirement(t *testing.T) {
+	p := truncatePlant(t)
+	j, _ := p.open(t)
+	if _, _, err := j.core.Set().ClaimRetirement(2); err != nil {
+		t.Fatalf("take the claim on segment 2: %v", err)
+	}
+	// Hold the worker off: this row is about the give-up alone.
+	j.core.HoldRetirements()
+	parked := make(chan struct{})
+	var once sync.Once
+	j.core.SetAckParked(func(core.SegmentID) { once.Do(func() { close(parked) }) })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := j.Acknowledge(ctx, segmentTwo)
+		done <- err
+	}()
+	select {
+	case <-parked:
+	case err := <-done:
+		t.Fatalf("Acknowledge answered %v while another path held segment 2's claim, want it to wait", err)
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+	}
+
+	// The holder gives the claim up without retiring the segment.
+	j.core.Set().ReleaseAbandoned(2)
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Acknowledge after the claim was released without a retirement answered %v, want nil", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge did not answer within a minute of the claim being released without a retirement") // a backstop bound
+	}
+	p.segmentTwoGone(t)
+}
+
 // An acknowledgement waiting on another path's retirement is woken by the
 // journal's close, even under a context that never ends.
 func TestAcknowledgeWaitingOnAClaimIsWokenByClose(t *testing.T) {

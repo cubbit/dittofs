@@ -471,34 +471,25 @@ refuses a keytab that holds them.
 3. Copy the keytab to the DittoFS host. It is a secret: anyone holding it can
    act as the service.
 
-4. Import it on the DittoFS host. `dfsctl` has no keytab command, so call the
-   API with a token:
+4. Import it on the DittoFS host:
 
    ```bash
-   TOKEN=$(dfsctl token create --expires-in 1h)
-   curl -s -X PUT http://127.0.0.1:8080/api/v1/installation/keytab \
-     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     -H 'If-None-Match: *' \
-     -d '{"spec": {"value": "'"$(base64 < dittofs.keytab | tr -d '\n')"'"}}'
+   dfsctl domain import-keytab --keytab-file dittofs.keytab
    ```
 
-   **Success:** the API answers the stored keytab's reference:
+   **Success:** the command prints the stored keytab's reference and version:
 
-   ```json
-   {"ref":"4863a4d8-8106-48e3-bcd1-67ea9e427140","version":1}
+   ```
+   REF                                   VERSION
+   4863a4d8-8106-48e3-bcd1-67ea9e427140  1
    ```
 
-   To replace a keytab later, delete the stored one, then import the new one
-   with the same `PUT`. The delete names the stored keytab's `version` (from
-   the answer above) in `If-Match`, and carries a fresh `Idempotency-Key`:
+   To replace a keytab later, delete the stored one, then import the new one:
 
    ```bash
-   curl -s -X DELETE http://127.0.0.1:8080/api/v1/installation/keytab \
-     -H "Authorization: Bearer $TOKEN" \
-     -H 'If-Match: "1"' -H "Idempotency-Key: $(uuidgen)"
+   dfsctl domain delete-keytab
+   dfsctl domain import-keytab --keytab-file new.keytab
    ```
-
-   **Success:** the API answers `{}`.
 
 ---
 
