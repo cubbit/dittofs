@@ -100,6 +100,7 @@ type Harness struct {
 	seam    *kit.Seam       // the journal device's seam under Faults, else nil
 	kv      *kvtest.FaultKV // the node's KV under Faults, else nil
 	fence   *crashFence     // over kv, what the node is handed under Faults
+	updates *countedKV      // over db, what the node is handed under Device
 }
 
 // Option changes how New builds the harness.
@@ -502,6 +503,28 @@ func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
 	h.build(t)
 }
 
+// countedKV is the node's KV under Device: Badger, its write transactions
+// counted as they reach it.
+type countedKV struct {
+	kv.KV
+	n atomic.Int64
+}
+
+func (c *countedKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	c.n.Add(1)
+	return c.KV.Update(ctx, fn)
+}
+
+// Updates is the write transactions the node built last has run in its
+// store under Device, each of which waits for a Badger sync, alone or shared
+// with the transactions committing beside it; 0 without Device.
+func (h *Harness) Updates() int64 {
+	if h.updates == nil {
+		return 0
+	}
+	return h.updates.n.Load()
+}
+
 // Seam is the journal device's seam under Faults, nil without: a test
 // schedules failed, held or torn file calls on it.
 func (h *Harness) Seam() *kit.Seam { return h.seam }
@@ -584,6 +607,10 @@ func (h *Harness) openKV(t testing.TB, faulted bool) {
 		}
 	})
 	h.db, h.cfg.KV = db, db
+	if h.synced {
+		h.updates = &countedKV{KV: db}
+		h.cfg.KV = h.updates
+	}
 	if faulted {
 		h.kv = kvtest.NewFaultKV(db)
 		h.fence = &crashFence{KV: h.kv, now: h.now.Now}
