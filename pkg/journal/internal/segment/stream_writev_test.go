@@ -27,10 +27,24 @@ func (l *writevLogFS) Create(name string) (storage.File, error) { return l.wrap(
 func (l *writevLogFS) Open(name string) (storage.File, error)   { return l.wrap(l.FS.Open(name)) }
 
 func (l *writevLogFS) wrap(f storage.File, err error) (storage.File, error) {
-	if f == nil {
-		return nil, err
+	vw, ok := f.(storage.VectorWriter)
+	if !ok {
+		return f, err
 	}
-	return writevLogFile{File: f, vw: f.(storage.VectorWriter), log: l}, err
+	return writevLogFile{File: f, vw: vw, log: l}, err
+}
+
+// takesVectoredWrites reports whether fs's files offer a vectored write,
+// probing a file it creates. fs is a throwaway, so the probe meets no stream.
+func takesVectoredWrites(t *testing.T, fs storage.FS) bool {
+	t.Helper()
+	f, err := fs.Create("probe")
+	if err != nil {
+		t.Fatalf("Create of the probe file: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	_, ok := f.(storage.VectorWriter)
+	return ok
 }
 
 // taken returns the buffers of every vectored write so far.
@@ -54,8 +68,8 @@ func (f writevLogFile) WritevAt(bufs [][]byte, off int64) (int, error) {
 }
 
 // TestStreamWritesAContentRecordWithoutCopyingItsPayload checks a content
-// record's write on a file that takes vectored writes, on the platform's
-// storage and on the seam: each append makes one vectored write whose
+// record's write on a file that takes vectored writes, on the seam and on the
+// platform's storage where its file offers one (not on Windows): each append makes one vectored write whose
 // payload buffer is the caller's own bytes, not a copy, and the record reads
 // back whole, its payload and its zero padding raw on the segment, its
 // header and body verified, for writes and fills of every padding remainder.
@@ -66,13 +80,17 @@ func TestStreamWritesAContentRecordWithoutCopyingItsPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the seam could not be made: %v", err)
 	}
-	for _, store := range []struct {
+	type store struct {
 		name string
 		fs   storage.FS
-	}{
-		{"platform", platform.NewOS(t.TempDir())},
-		{"seam", seam.FS()},
-	} {
+	}
+	stores := []store{{"seam", seam.FS()}}
+	if takesVectoredWrites(t, platform.NewOS(t.TempDir())) {
+		stores = append(stores, store{"platform", platform.NewOS(t.TempDir())})
+	} else {
+		t.Log("the platform's file offers no vectored write: only the seam runs")
+	}
+	for _, store := range stores {
 		log := &writevLogFS{FS: store.fs}
 		e := streamOverFS(t, streamCap, log, func(streamEnv) {}).built(t)
 		// Registered after built's cache Shutdown, so it runs first, on a
