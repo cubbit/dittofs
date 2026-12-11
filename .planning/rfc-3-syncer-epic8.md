@@ -11,7 +11,7 @@ Cited, not owned: [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §4.12, w
 `syncer_retries_total`. Every citation is `develop`'s text. The code lands on `develop`,
 and the paths below are paths there.
 **Track:** C.
-**Epic 8 estimate: 2 subtasks, 4 man-days.**
+**Epic 8 estimate: 2 subtasks, 3.5 man-days.**
 **Depends on:** **S1**, the syncer's interface agreed. **E1's T1.1**, `syncer.Stats` with a field
 for every RFC 3 §2.12 series (open as #5973 on `feat/storage-v2`), for T8.1. **E1's T1.3**,
 `pool.New` and `pool.Config`, for T8.2's tests. Nothing waits on S2: no subtask runs a transfer.
@@ -255,9 +255,9 @@ internal/node/content/
                                   (E5's StoreHealth beside them, T5.3)
   syncer_series_test.go     T8.1  the series table, the field walk, histograms, the budget
   syncer_section.go         T8.2  SyncerSections, SyncerWorkers, the workers type
-  syncer_section_test.go    T8.2  defaults, one rule with pool.New (the guide's text deferred)
+  syncer_section_test.go    T8.2  defaults, a stored bad count, one rule with pool.New (the guide's text deferred)
 internal/node/
-  appendixb_test.go         T8.2  one test over the two sections, and a stored bad count
+  appendixb_test.go         T8.2  one test over the two sections
 pkg/settings/
   section.go                T8.2  SelfKey's decision: marker names its second user
 docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row "Epic 8's guide work")
@@ -314,7 +314,7 @@ docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row 
 
 ### T8.2 The two settings (the guide deferred)
 
-**Subtask T8.2 estimate: 1.75 man-days.**
+**Subtask T8.2 estimate: 1.25 man-days** (0.5 of the original 1.75 left with the deferred guide work).
 
 - **Track:** C. **Depends on:** none (E1's T1.3).
 - **Covers:** R14 to R18 (R19 and R20 deferred with the guide work).
@@ -355,7 +355,7 @@ docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row 
     text as the branch holds it (catches a key prefixed, a scope of installation, a class of live,
     an admin-only role, a third key declared, R14, R15). Its drift cases are already the node's
     `TestAppendixBDriftFails`.
-  - The stored bad count, written with the node's `putBeneathCheck` and read through
+  - The stored bad count, in `syncer_section_test.go`, written beneath the check by its own `put` and read through
     `SyncerWorkers` (catches a bad record replaced by the default when the component reads it,
     R17).
   - The defaults and the written count, read through `SyncerWorkers` (catches a default derived from
@@ -387,7 +387,7 @@ Checkpoint after both: everything epic 21 registers exists.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T8.1 | 2.25 | — | the collector, which RFC 4 plan epic 7 waits on |
-| 2 | T8.2 | 1.75 | — | the settings, unregistered; the guide that documents them is deferred to RFC 8 offload plan epic 21; open beside PR 1 |
+| 2 | T8.2 | 1.25 | — | the settings, unregistered; the guide that documents them is deferred to RFC 8 offload plan epic 21; open beside PR 1 |
 
 A suggestion only: one pull request for both works as well, once E1's T1.3 has landed.
 
@@ -409,4 +409,4 @@ A suggestion only: one pull request for both works as well, once E1's T1.3 has l
 - **The least certain estimate is T8.2.** `settings.SelfKey` has one production user on
   `feat/storage-v2`, and the node's `tableKeys` probe has never read a node-scoped section; either
   may need a fix in `pkg/settings` or in the probe.
-- **The RFC 3 plan's figure for this epic is 2 subtasks, 5 man-days**; this document finds 4 man-days.
+- **The RFC 3 plan's figure for this epic is 2 subtasks, 5 man-days**; this document finds 3.5 man-days, the guide work deferred.

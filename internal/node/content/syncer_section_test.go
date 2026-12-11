@@ -3,6 +3,7 @@ package content_test
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
@@ -157,11 +159,14 @@ func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
 	for _, tc := range []struct {
 		key, field string
 		set        func(*pool.Config, int)
+		workers    func(syncer.Stats) int
 	}{
-		{"upload_workers", "Config.UploadWorkers", func(c *pool.Config, n int) { c.UploadWorkers = n }},
-		{"fetch_workers", "Config.FetchWorkers", func(c *pool.Config, n int) { c.FetchWorkers = n }},
+		{"upload_workers", "Config.UploadWorkers",
+			func(c *pool.Config, n int) { c.UploadWorkers = n }, func(s syncer.Stats) int { return s.Upload.Workers }},
+		{"fetch_workers", "Config.FetchWorkers",
+			func(c *pool.Config, n int) { c.FetchWorkers = n }, func(s syncer.Stats) int { return s.Fetch.Workers }},
 	} {
-		for _, n := range []int{-1, 0, 1, 128, 10_000} {
+		for _, n := range []int{-1, 0, 1, 128, 10_000, math.MaxInt32} {
 			t.Run(tc.key+"/"+strconv.Itoa(n), func(t *testing.T) {
 				t.Parallel()
 				st := workersStore(t)
@@ -179,12 +184,19 @@ func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
 					Logger:        slog.New(slog.DiscardHandler),
 				}
 				tc.set(&cfg, n)
-				_, poolErr := pool.New(cfg)
+				s, poolErr := pool.New(cfg)
+				if poolErr == nil {
+					// Close's answer is not under test here.
+					t.Cleanup(func() { _ = s.Close() })
+				}
 
 				if (checkErr == nil) != (poolErr == nil) {
 					t.Fatalf("%s %d: check error %v, pool.New error %v; want both nil or both set", tc.key, n, checkErr, poolErr)
 				}
 				if checkErr == nil {
+					if got := tc.workers(s.Stats()); got != n {
+						t.Errorf("%s %d: the syncer runs %d workers, want %d", tc.key, n, got, n)
+					}
 					return
 				}
 				if !errors.Is(checkErr, settings.ErrInvalid) {

@@ -708,8 +708,10 @@ func TestAppendixBMatchesTheTable(t *testing.T) {
 	}
 }
 
-// The syncer's two sections agree with Appendix B: each key bare, at node
-// scope, class restart, written by an operator. The node's table leaves them
+// The syncer's two sections agree with Appendix B on each key's name, scope,
+// class and write role: bare, at node scope, class restart, written by an
+// operator. The default cell is not compared; the content package's tests
+// hold the default. The node's table leaves them
 // out until the offload flag registers them, when TestAppendixBMatchesTheTable
 // covers them and this test goes.
 func TestAppendixBSyncerSections(t *testing.T) {
@@ -733,9 +735,10 @@ func TestAppendixBSyncerSections(t *testing.T) {
 		t.Errorf("declared keys %v, want %v", got, want)
 	}
 
-	for _, k := range tableKeys(t, tableStore(t), newTable(probeNode, nil)) {
-		if k.Key == "upload_workers" || k.Key == "fetch_workers" {
-			t.Errorf("the node's table holds %s; withdraw this check when the offload flag registers these sections, and register them only under that flag", k.Key)
+	node := newTable(probeNode, nil)
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		if p := node.PrefixOf(key); p != "" {
+			t.Errorf("the node's table holds %s; withdraw this check when the offload flag registers these sections, and register them only under that flag (section %q)", key, p)
 		}
 	}
 }

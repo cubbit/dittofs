@@ -32,7 +32,7 @@ type workers struct {
 // lands, the fit of both pools into the transfers pool (RFC 3 §2.10).
 func (w workers) Validate() error {
 	if w.Count < 1 {
-		return fmt.Errorf("count is %d, want at least 1", w.Count)
+		return fmt.Errorf("is %d, want at least 1", w.Count)
 	}
 	return nil
 }
