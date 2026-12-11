@@ -102,6 +102,7 @@ func (f *Fixture) Evict(id entity.FileID) error {
 		extents = append(extents, journal.Extent{Off: x.Offset, Len: x.Length})
 	}
 
+	// Not Handle, which fails the test: Evict runs off the test goroutine.
 	v, ok := f.handles.Load(f.Share.Tag)
 	if !ok {
 		return fmt.Errorf("fixture: the engine opened no handle on tag %d", f.Share.Tag)

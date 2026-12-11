@@ -34,7 +34,8 @@ func WithChain() Option { return asking(chain) }
 
 // WithSyncer asks for the syncer over an in-memory remote store, through the
 // codec's store, under the store's fault wrapper; New refuses it by name until
-// the fixture composes it.
+// the fixture composes it. The fixture's syncer runs no pass on its own: a row
+// drives every pass through RunPass or RunPassUpTo.
 func WithSyncer() Option { return asking(syncer) }
 
 // WithRefs asks for the block reference records over the fixture's store; New

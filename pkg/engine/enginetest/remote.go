@@ -9,8 +9,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 )
 
-// Remote is the remote store the syncer option composes: RFC 4's in-memory
-// store under its fault wrapper, so a row injects a rule and an effect (Fail,
+// Remote is the remote store the fixture's share names, as the syncer option
+// composes it: RFC 4's in-memory store under its fault wrapper, so a row injects a rule and an effect (Fail,
 // Lose, Cut, Flip, Hold) on a put or a get by name, deletes through the
 // store's own Delete, and reads what it holds through List and Get. It
 // refuses by name until the fixture composes the remote store.

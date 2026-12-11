@@ -56,7 +56,8 @@ var allowed = map[string][]string{
 	module + "pkg/sim":                     {"enginetest", "conformance", unitTests, internalTests},
 	// The remote tier's contract and RFC 4's in-memory store under its fault
 	// wrapper, which the fixture composes for the offload rows and the rows
-	// inject faults into.
+	// inject faults into. "conformance" is the whole conformance package,
+	// every build tag's files together.
 	module + "pkg/remote":        {"enginetest", "conformance"},
 	module + "pkg/remote/memory": {"enginetest", "conformance"},
 	module + "internal/archtest": {internalTests},
