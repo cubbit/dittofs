@@ -142,10 +142,10 @@ What the queue does not do is your part:
 - **Order, when it matters.** The queue lands PRs in the order they become ready;
   where one must land before another, the PRs are stacked.
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
-  removed from it. Hand it back to that issue's agent through the supervisor
-  channel — it has the context you do not — and disarm it before the fix is pushed
-  (`gh pr merge <PR> --disable-auto`) if it is still armed. Once fixed, arm it again as above,
-  once the fixed head is approved with no open thread.
+  removed from it. First disarm it if it is still armed (`gh pr merge <PR> --disable-auto`),
+  so no push the fix makes can re-enter the queue unreviewed. Then hand it back to that
+  issue's agent through the supervisor channel — it has the context you do not. Once fixed,
+  arm it again as above, once the fixed head is approved with no open thread.
 
 Once everything is landed, in the MAIN checkout on merged code:
 
