@@ -417,10 +417,8 @@ var enums = map[reflect.Type][]string{
 }
 
 func (sc *schemas) of(t reflect.Type, m mode) (map[string]any, error) {
-	// ponytail: a pointer is described as what it points to, so a nil one
-	// without omitempty, which encodes as null, is not admitted in an
-	// answer; every pointer on the wire is omitempty today. Add null to the
-	// type when one is not.
+	// A pointer is described as what it points to; object admits null for
+	// a field holding one that is never left out.
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -507,6 +505,9 @@ func (sc *schemas) object(t reflect.Type, m mode) (map[string]any, error) {
 		s, err := sc.of(f.typ, m)
 		if err != nil {
 			return nil, err
+		}
+		if f.typ.Kind() == reflect.Pointer && !f.optional && m != modePatch {
+			s = map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}} // a nil one encodes as null
 		}
 		props[f.name] = s
 		if m == modeOut && !f.optional {

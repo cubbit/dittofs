@@ -57,7 +57,7 @@ func specOf(sh entity.Share) apiv1.ShareSpec {
 // shareOf is sh as a write answers it: with no applied, which no node can
 // have reached before the answer.
 func shareOf(sh entity.Share) apiv1.Share {
-	return apiv1.Share{ID: idString(sh.ID), Generation: sh.Generation, Spec: specOf(sh), Status: apiv1.ShareStatus{State: sh.State.String()}}
+	return apiv1.Share{ID: idString(sh.ID), Generation: sh.Generation, Spec: specOf(sh), Status: apiv1.ShareStatus{State: sh.State.String()}, Managed: managedOf(sh.Managed)}
 }
 
 // shareSpecs is what the write adapter knows of a share's spec: its tag is
@@ -67,7 +67,13 @@ func shareOf(sh entity.Share) apiv1.Share {
 var shareSpecs = writing[shareDoc]{kind: entity.ResourceShare, read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (shareDoc, uint64, bool, error) {
 	sh, ok, err := tx.Share(entity.ShareID(id))
 	return shareDoc{specOf(sh)}, sh.Generation, ok, err
-}}
+}, managed: shareMark}
+
+// shareMark is a share's provisioning mark.
+func shareMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	sh, _, err := tx.Share(entity.ShareID(id))
+	return sh.Managed, err
+}
 
 // shareTags is shareSpecs for a call that carries no body: quiesce, resume
 // and delete.
@@ -82,7 +88,7 @@ var newShares = writing[apiv1.NewShare]{kind: entity.ResourceShare, read: func(t
 	}
 	p, err := tx.ExportPolicy(sh.ID)
 	return apiv1.NewShare{Spec: specOf(sh), ExportPolicy: policyOf(p)}, sh.Generation, err == nil, err
-}}
+}, managed: shareMark}
 
 // createShare is POST /shares: in one transaction, the share in the one
 // existing namespace its spec names, enabled, bound to the case sensitivity

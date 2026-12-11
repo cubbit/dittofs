@@ -77,6 +77,10 @@ type writing[B any] struct {
 	// reaches, such as the installation's, which its audit records and its
 	// handler's request name.
 	self func(context.Context, Deps) ([16]byte, error)
+	// managed reads the provisioning mark of the record the write reaches,
+	// so a spec write of a managed record is refused; every row writing a
+	// kind a provisioning file declares has one.
+	managed markReader
 }
 
 // sealingStep is a pre-write step's result that can say it sealed a secret:
@@ -109,11 +113,13 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // row does not take is refused, 400 naming it; the body is decoded;
 // the request's idempotency key is looked up, a recorded one answering its
 // replay or 422; the headers its method requires are required, 428, or
-// refused when they contradict each other, 400; prepare runs; then, inside
+// refused when they contradict each other, 400; a spec write of a managed
+// record is refused 409 managed; prepare runs; then, inside
 // the store's Write, the key is looked up again, the record's tag is
-// compared, read tracked, 412, and h runs. So a key recorded for another
-// request answers 422 before a missing If-Match answers 428, a replay or a
-// refused key never runs prepare, and two writes naming one tag cannot both
+// compared, read tracked, 412, a spec write of a managed record is refused
+// 409 managed, and h runs. So a key recorded for another request answers
+// 422 before a missing If-Match answers 428, a replay or a refused key
+// never runs prepare, and two writes naming one tag cannot both
 // commit. prepare, when not nil, runs once before Write, never on a conflict
 // retry, and its result is h's in; for a PATCH it sees the patch, decoded as
 // the body. A PATCH body is a merge patch of the document read returns, and
@@ -156,7 +162,7 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // operation the row starts: its ID, its params and the release of what the
 // step holds under it.
 func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) (I, error), h func(context.Context, request[B], I, entity.ControlPlaneTx) (R, [16]byte, error)) adapter {
-	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, replays: true, raises: w.raises, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
+	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, replays: true, raises: w.raises, managed: w.managed != nil, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
 		if s.d.Store == nil {
 			return answer{}, &refusal{code: apiv1.CodeUnavailable, detail: "the node holds no control-plane store"}
 		}
@@ -270,6 +276,9 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 		// the commit, so h re-reads in the transaction the record the step
 		// depended on. Overturned if a step's answer must be fresher than
 		// one request.
+		if err := s.precheckManaged(ctx, rt, w.managed, w.hidden, id, sub); err != nil {
+			return answer{}, err
+		}
 		var in I
 		prepared = true
 		if prepare != nil {
@@ -305,6 +314,9 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 				return err
 			}
 			if err := cond.check(tag, ok); err != nil {
+				return err
+			}
+			if err := refuseManaged(rt, w.managed, tx, id, sub); err != nil {
 				return err
 			}
 			rq.Expect = tag

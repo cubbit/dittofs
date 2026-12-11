@@ -15,7 +15,7 @@ type groupDoc struct {
 
 func groupOf(g entity.Group) apiv1.Group {
 	return apiv1.Group{ID: idString(g.Principal.ID), Generation: g.Generation,
-		Spec: apiv1.GroupSpec{Name: g.Name, GID: numberOf(g.IDs, entity.SchemeGID)}}
+		Spec: apiv1.GroupSpec{Name: g.Name, GID: numberOf(g.IDs, entity.SchemeGID)}, Managed: managedOf(g.Managed)}
 }
 
 // groupAt is the group principal a path's ID names.
@@ -27,6 +27,9 @@ func groupAt(id [16]byte) entity.Principal {
 var groups = writing[groupDoc]{kind: entity.ResourceGroup, raises: true, read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (groupDoc, uint64, bool, error) {
 	g, ok, err := tx.Group(groupAt(id))
 	return groupDoc{groupOf(g).Spec}, g.Generation, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	g, _, err := tx.Group(groupAt(id))
+	return g.Managed, err
 }}
 
 // createGroup is POST /groups: a group of the spec's name, its gid the one

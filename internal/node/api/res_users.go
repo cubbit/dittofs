@@ -117,7 +117,7 @@ func roleWrite(ctx context.Context, before, after entity.APIRole) error {
 }
 
 func userOf(u entity.User) apiv1.User {
-	return apiv1.User{ID: idString(u.Principal.ID), Generation: u.Generation, Spec: userSpecOf(u)}
+	return apiv1.User{ID: idString(u.Principal.ID), Generation: u.Generation, Spec: userSpecOf(u), Managed: managedOf(u.Managed)}
 }
 
 // userAt is the user principal a path's ID names.
@@ -137,7 +137,13 @@ var users = writing[userDoc]{kind: entity.ResourceUser, raises: true, read: func
 		return false, errNotFound
 	}
 	return hiddenFrom(ctx, u), err
-}}
+}, managed: userMark}
+
+// userMark is a user's provisioning mark.
+func userMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	u, _, err := tx.User(userAt(id))
+	return u.Managed, err
+}
 
 // createUser is POST /users: a user of the spec's name and role, its uid
 // the one the spec names or, when it names none, one allocated from
@@ -482,7 +488,7 @@ func withKerberos(tx entity.ControlPlaneTx, start func(apiv1.OpKind, entity.Reso
 // document read stands for the password by the record's generation, which
 // the set moves, so its audit change is password: set and holds nothing of
 // the password.
-var passwords = writing[apiv1.SetPassword]{kind: entity.ResourceUser, raises: true, hidden: users.hidden,
+var passwords = writing[apiv1.SetPassword]{kind: entity.ResourceUser, raises: true, hidden: users.hidden, managed: userMark,
 	secret: func(path string) bool { return path == "password" },
 	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.SetPassword, uint64, bool, error) {
 		u, ok, err := tx.User(userAt(id))

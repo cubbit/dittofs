@@ -32,6 +32,9 @@ type namespaceDoc struct {
 var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: true, read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (namespaceDoc, uint64, bool, error) {
 	n, ok, err := tx.Namespace(entity.NamespaceID(id))
 	return namespaceDoc{apiv1.NamespaceSpec{Store: idString(n.Store)}}, n.Generation, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	n, _, err := tx.Namespace(entity.NamespaceID(id))
+	return n.Managed, err
 }}
 
 // createNamespace is POST /namespaces: a new namespace on the remote store
@@ -336,7 +339,7 @@ func deleteNamespace(ctx context.Context, rq request[none], keys []string, tx en
 // namespaceOn is n on the wire, with its settings.
 func namespaceOn(ctx context.Context, d Deps, n entity.Namespace) (apiv1.Namespace, error) {
 	all, err := scopeSettings(ctx, d.Store, namespaceScope(n.ID))
-	v := apiv1.Namespace{ID: idString(n.ID), Generation: n.Generation, Spec: apiv1.NamespaceSpec{Store: idString(n.Store), Settings: map[string]json.RawMessage{}}}
+	v := apiv1.Namespace{ID: idString(n.ID), Generation: n.Generation, Spec: apiv1.NamespaceSpec{Store: idString(n.Store), Settings: map[string]json.RawMessage{}}, Managed: managedOf(n.Managed)}
 	for k, s := range all {
 		v.Spec.Settings[k] = s.Value
 	}

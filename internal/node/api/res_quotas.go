@@ -30,7 +30,7 @@ func quotaOf(q entity.Quota) apiv1.Quota {
 	if q.Principal.IsZero() {
 		id = q.Share
 	}
-	return apiv1.Quota{ID: idString(id), Generation: q.Version, Spec: quotaSpecOf(q)}
+	return apiv1.Quota{ID: idString(id), Generation: q.Version, Spec: quotaSpecOf(q), Managed: managedOf(q.Managed)}
 }
 
 // quotaTarget is the user or group sub names, read tracked in tx, the zero
@@ -58,6 +58,13 @@ var quotas = writing[quotaDoc]{kind: entity.ResourceQuota, read: func(tx entity.
 	}
 	q, ok, err := tx.Quota(entity.ShareID(id), p)
 	return quotaDoc{quotaSpecOf(q)}, q.Version, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, sub string) (entity.Managed, error) {
+	p, ok, err := quotaTarget(tx, sub)
+	if err != nil || !ok {
+		return entity.Managed{}, err
+	}
+	q, _, err := tx.Quota(entity.ShareID(id), p)
+	return q.Managed, err
 }}
 
 // maxGrace is the longest grace a quota's time.Duration holds, in seconds.

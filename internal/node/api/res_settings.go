@@ -436,6 +436,18 @@ func settingRoutes() []route {
 				s, ok, err := tx.Setting(sc.scope(id), key)
 				return settingDoc{apiv1.SettingSpec{Value: s.Value}}, s.Generation, ok, err
 			},
+			// A setting is managed by its own mark, and one at a managed
+			// store's scope by the store's: a provisioning file declares a
+			// store's whole spec, its settings included, so a key it leaves
+			// out holds its default.
+			managed: func(tx entity.ControlPlaneTx, id [16]byte, key string) (entity.Managed, error) {
+				scope := sc.scope(id)
+				s, _, err := tx.Setting(scope, key)
+				if err != nil || !s.Managed.IsZero() || scope.Kind != entity.ScopeRemote {
+					return s.Managed, err
+				}
+				return storeMark(tx, id, key)
+			},
 		}
 		path := sc.path + "/{sub}"
 		out = append(out,
@@ -701,7 +713,7 @@ func settingRead(scope func([16]byte) entity.SettingScope) watching[apiv1.Settin
 
 			return apiv1.Setting{
 				ID: s.Key, Generation: s.Generation, Spec: apiv1.SettingSpec{Value: value},
-				Status: apiv1.SettingStatus{Applied: &a},
+				Status: apiv1.SettingStatus{Applied: &a}, Managed: managedOf(s.Managed),
 			}, nil
 		},
 		tag: func(s apiv1.Setting) uint64 { return s.Generation },

@@ -291,8 +291,12 @@ func capabilityCheck(context.Context, Deps, []byte) (func(entity.ControlPlaneTx)
 }
 
 // credentials is what the write adapter knows of a remote store's
-// credential.
-var credentials = storeCredentials.writing(entity.ResourceRemoteStore)
+// credential, which a provisioning file declares with its store.
+var credentials = func() writing[apiv1.Credential] {
+	w := storeCredentials.writing(entity.ResourceRemoteStore)
+	w.managed = storeMark
+	return w
+}()
 
 // keytabKey is the installation setting naming the keytab, and its secret's
 // owner key, identity's, which the node opens the keytab by.
@@ -404,5 +408,11 @@ func lowerASCII(c byte) byte {
 var keytabWrites = func() writing[apiv1.Credential] {
 	w := keytabs.writing(entity.ResourceInstallation)
 	w.self = installationID
+	// A provisioning file may declare the keytab as a setting naming its
+	// secret by reference, so its own writes read that setting's mark.
+	w.managed = func(tx entity.ControlPlaneTx, _ [16]byte, _ string) (entity.Managed, error) {
+		s, _, err := tx.Setting(installation, keytabKey)
+		return s.Managed, err
+	}
 	return w
 }()
