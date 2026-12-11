@@ -881,3 +881,30 @@ func TestADropNotedWhileTheSettleSyncsKeepsTheDebt(t *testing.T) {
 		t.Fatal("the debt stands after the second settle")
 	}
 }
+
+// TestANewDebtIsNotSettledByAPreviousWalksSteps holds the ending gate
+// against a debt that arrives after a completed Reconciled: the earlier
+// walk's stepsDone belongs to the debt it settled, so a forget or unhold
+// after an acknowledgement's new reconcile record leaves the new debt
+// standing for its own Reconciled.
+func TestANewDebtIsNotSettledByAPreviousWalksSteps(t *testing.T) {
+	c, _ := newTestCore(t)
+	ctx := context.Background()
+
+	c.SetReconcileOwed(true, nil)
+	if err := c.Reconciled(ctx); err != nil {
+		t.Fatalf("Reconciled over the first debt: %v", err)
+	}
+	if c.ReconcileOwed() {
+		t.Fatalf("the first debt is still owed after its walk")
+	}
+
+	// A new debt, as Acknowledge's appendReconcile seeds it.
+	c.SetReconcileOwed(true, nil)
+	if err := c.settleAfterEnding(ctx); err != nil {
+		t.Fatalf("settleAfterEnding over the new debt: %v", err)
+	}
+	if !c.ReconcileOwed() {
+		t.Fatalf("a forget/unhold settled a debt whose own walk never ran")
+	}
+}

@@ -239,6 +239,11 @@ type Set struct {
 	// it. Withdraw this if a callback ever calls a set mutator that
 	// delivers, which would wait on the delivery its own call holds.
 	obs sync.Mutex
+
+	// decision: claimReleaseMu is unranked: it guards the observer field
+	// alone, and the callback runs after it is released.
+	claimReleaseMu sync.RWMutex
+	onClaimRelease func(core.SegmentID)
 }
 
 // entry is one segment of the set: its state, the size it is accounted at,
@@ -1104,6 +1109,44 @@ func (s *Set) Release(id core.SegmentID) {
 
 	if e, ok := s.segs[id]; ok {
 		e.claimed = false
+	}
+}
+
+// OnClaimRelease registers fn, called with the id of a segment whose claim
+// was released without a retirement, once the claim is cleared and with no
+// ledger lock held. A hand-over or a requeue reports nothing: that
+// retirement is still to come. A nil fn registers nothing; a second call
+// replaces the first. The observer is registered before the set serves any
+// caller.
+func (s *Set) OnClaimRelease(fn func(core.SegmentID)) {
+	s.claimReleaseMu.Lock()
+	defer s.claimReleaseMu.Unlock()
+	s.onClaimRelease = fn
+}
+
+func (s *Set) claimReleased(id core.SegmentID) {
+	s.claimReleaseMu.RLock()
+	fn := s.onClaimRelease
+	s.claimReleaseMu.RUnlock()
+	if fn != nil {
+		fn(id)
+	}
+}
+
+// ReleaseAbandoned clears a claim given up without a retirement and reports
+// it, so a waiter for the retirement looks again instead of waiting for one
+// that is no longer coming. Releasing what is not claimed, or a segment
+// already retired, reports nothing.
+func (s *Set) ReleaseAbandoned(id core.SegmentID) {
+	s.mu.Lock()
+	e, ok := s.segs[id]
+	released := ok && e.claimed
+	if released {
+		e.claimed = false
+	}
+	s.mu.Unlock()
+	if released {
+		s.claimReleased(id)
 	}
 }
 

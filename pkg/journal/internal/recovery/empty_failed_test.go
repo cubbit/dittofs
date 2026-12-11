@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -15,6 +16,10 @@ import (
 
 // noPiece names no piece: the planner sees no record on disk naming a drop.
 func noPiece(core.Seq, core.Extent) bool { return false }
+
+func noDeferred(core.SegmentID, core.Seq, core.Extent) (durability.Loss, bool) {
+	return durability.Loss{}, false
+}
 
 // failedFixture plants one sealed segment 5 holding a survivor and two
 // records the directory's failed list names, and answers the deps that carry
@@ -55,7 +60,7 @@ func (f *failedFixture) open(t *testing.T) (*State, *emptyingHarness) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	_, past := planOpenLosses(st, noPiece, noPiece, 0)
+	_, past := planOpenLosses(st, noPiece, noPiece, noDeferred, 0)
 	// The failed records are found while the source stands; one a durable
 	// unlink already took leaves nothing for a reopen to find.
 	want := 0
@@ -277,7 +282,7 @@ func TestAnAsideDuplicateInASealedHolderThisRunEmptiesStillSurvives(t *testing.T
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			_, past := planOpenLosses(st, noPiece, noPiece, 0)
+			_, past := planOpenLosses(st, noPiece, noPiece, noDeferred, 0)
 			if len(past) != 1 {
 				t.Fatalf("the planner left %d failed records past the reserve, want 1: the fixture no longer plants the case", len(past))
 			}

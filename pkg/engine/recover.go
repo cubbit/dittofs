@@ -37,8 +37,9 @@ var (
 	// errNotRaised fails a Start whose raise answered no incarnation for a
 	// shard it serves (RFC 8 §2.5, step 2).
 	errNotRaised = errors.New("engine: the start raise answered no incarnation for a served shard")
-	// errReconcileOwed refuses the shares of a journal that opened owing the
-	// metadata reconcile, which this version does not run (RFC 8 §2.5).
+	// errReconcileOwed refuses the shares of a journal whose metadata
+	// reconcile is still owed at start: a debt the journal cannot settle
+	// itself, or one whose start-time settle did not finish (RFC 8 §2.5).
 	errReconcileOwed = errors.New(
 		"engine: the journal owes a metadata reconcile, which this version does not run",
 	)
@@ -71,9 +72,9 @@ type opened struct {
 	// retried.
 	unsuitable bool
 
-	// owed is set when the journal opened owing the metadata reconcile: it
-	// stays open and its shares are refused for good, as no retry clears the
-	// debt.
+	// owed is set when the journal opened owing a metadata reconcile that
+	// is still owed after the start-time settle: it stays open and its
+	// shares are refused for good, as no retry clears the debt.
 	owed bool
 
 	// tags is what the store records for each share's tag, read at step 1.
@@ -155,14 +156,35 @@ func (e *Engine) openJournal(ctx context.Context, shares []Share, u *undo) (open
 
 	vl := newVersionLimit(j, marks{journal: id, gen: gen})
 
-	// decision: RFC 8 §2.5 gates each file until the reconcile visits it. No
-	// reconcile runs yet, so the whole journal is refused, kept open so a
-	// removed share's tag can still be forgotten and Close closes it, and
-	// with the tags kept, or the unclaimed-tag step would strand every
-	// share's. Withdraw it when the engine runs the reconcile at start.
-	if rec := j.Stats().Recovery; rec.Owed {
+	// decision: RFC 8 §2.5 gates each file until the reconcile visits it. A
+	// debt of lost writes alone is settled here: the open recovered their
+	// extents, so the replay applies them and the shares serve. A debt the
+	// journal cannot account for — a corrupt record whose replacement loss
+	// does not carry its effect, a range no verifying header covers, or one
+	// an earlier open left unfollowed — refuses the whole journal, kept open
+	// so a removed share's tag can still be forgotten and Close closes it,
+	// and with the tags kept, or the unclaimed-tag step would strand every
+	// share's. Withdraw the refusal when the engine runs the reconcile at
+	// start.
+	rec := j.Stats().Recovery
+	if rec.Owed && !rec.UnnamedDebt {
+		// The open proved every lost record's identity: the reconcile owes
+		// only its bookkeeping. Settle it before any share is served, so a
+		// restart does not count the ranges again; a settle that cannot
+		// finish leaves the debt and falls through to the refusal.
+		if err := j.Reconciled(ctx); err != nil {
+			e.d.Logger.Debug("settle the journal's reconcile", "device", dir, "err", err)
+		}
+		rec = j.Stats().Recovery
+		// decision: a settle held back by a snapshot hold, headroom or
+		// a device error fails closed until the next restart re-offers
+		// the steps. Start has no bounded event to wait for; overturned
+		// by a runtime retry that can wait on the hold or the headroom.
+	}
+	if rec.Owed {
 		o := e.refuse(
-			dir, shares, tags, errReconcileOwed, unreconciledCondition(dir, expect, rec.Ranges),
+			dir, shares, tags, errReconcileOwed,
+			unreconciledCondition(dir, expect, rec.Ranges, rec.UnnamedDebt, rec.Unaccounted),
 		)
 		o.journal, o.id, o.tags, o.owed = vl, expect, tags, true
 
@@ -790,21 +812,33 @@ func unsuitableCondition(dir string, id journal.JournalID, cause error) *Conditi
 }
 
 // unreconciledCondition is journal_unreconciled for the device dir, whose
-// journal opened owing a metadata reconcile this version does not run, and
-// names why: the lost synced tails or ranges this open counted, or an earlier
-// open's debt when it counted none. No retry is armed: the debt is on disk.
+// journal opened owing a metadata reconcile that is still owed after the
+// start-time settle, and names why: the lost removals or ranges this open
+// counted, a corrupt record whose effect the journal cannot account for,
+// the lost synced tails of a named debt whose settle did not finish, or an
+// earlier open's debt when it counted none. No retry is armed: the debt is
+// on disk.
 func unreconciledCondition(
 	dir string,
 	id journal.JournalID,
 	ranges []journal.NamedRange,
+	unnamed bool,
+	unaccounted bool,
 ) *Condition {
 	cause := "the debt comes from an earlier open"
-	if len(ranges) > 0 {
+	switch {
+	case len(ranges) > 0:
 		r := ranges[0]
+		what := "range(s) whose loss the journal accounts for"
+		if unnamed {
+			what = "lost synced tail(s) or range(s) that name no record"
+		}
 		cause = fmt.Sprintf(
-			"this open counted %d lost synced tail(s) or range(s) that name no record, the first in segment %v at bytes %d to %d",
-			len(ranges), r.Segment, r.Start, r.End,
+			"this open counted %d %s, the first in segment %v at bytes %d to %d",
+			len(ranges), what, r.Segment, r.Start, r.End,
 		)
+	case unaccounted:
+		cause = "this open found a corrupt record whose effect the journal cannot account for"
 	}
 
 	return &Condition{

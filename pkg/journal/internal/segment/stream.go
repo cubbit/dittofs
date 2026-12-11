@@ -298,6 +298,9 @@ type Stream struct {
 	// rollerFirstHook runs, with no lock held, when an append parks behind a
 	// roller whose segment awaits its record. Nil outside the check that sets it.
 	rollerFirstHook func()
+	// afterSealBroadcast runs in sealBehind right after the broadcast that
+	// releases the successor's syncs. Nil outside the check that sets it.
+	afterSealBroadcast func()
 	// rollStartHook runs as a roll begins, before its spare take, holding no
 	// lock; leaveParkHook runs, with no lock held, when LeaveEnded parks on
 	// another caller's roll. Nil outside the check that sets them.
@@ -1491,7 +1494,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 	// The new segment, opened and named: the header is written once, at
 	// offset 0, and a failure past the take ends the taken segment in the
 	// ledger and releases the ref, leaving the stream on its old segment.
-	ref, err := s.cache.Acquire(id)
+	ref, err := s.cache.AcquireWrite(id)
 	if err != nil {
 		return unwind(Ref{}, err)
 	}
@@ -2321,10 +2324,18 @@ func (s *Stream) sealBehind(job *sealJob) {
 		if herr != nil && !s.closed && s.sealState == sealOpen {
 			succ, notify = s.endLocked(EndSeal, fmt.Errorf("%w: its header: %w", ErrSegmentEnded, herr))
 		}
-		s.appendMu.Unlock()
-		s.drained.Broadcast() // the successor's syncs, seals and the next roll may pass
+		// The ledger's end precedes the broadcast: a Sync the broadcast
+		// releases must find the successor already ended, not still sealed.
+		// Set.mu is a leaf: endLocked already takes it under appendMu.
 		if notify {
 			_ = s.set.End(succ)
+		}
+		s.appendMu.Unlock()
+		s.drained.Broadcast() // the successor's syncs, seals and the next roll may pass
+		if s.afterSealBroadcast != nil {
+			s.afterSealBroadcast()
+		}
+		if notify {
 			go s.notifyEnd()
 		}
 		job.ref.Release()
@@ -2364,8 +2375,17 @@ func (s *Stream) sealBehind(job *sealJob) {
 	if !s.closed && s.sealState == sealOpen {
 		succ, notify = s.endLocked(EndSeal, fmt.Errorf("%w: its predecessor %d's seal failed: %w", ErrSegmentEnded, job.id, err))
 	}
+	// The ledger's end precedes the broadcast: a Sync the broadcast
+	// releases must find the successor already ended, not still sealed.
+	// Set.mu is a leaf: endLocked already takes it under appendMu.
+	if notify {
+		_ = s.set.End(succ)
+	}
 	s.appendMu.Unlock()
 	s.drained.Broadcast()
+	if s.afterSealBroadcast != nil {
+		s.afterSealBroadcast()
+	}
 
 	if fn != nil {
 		fn(ev)
@@ -2374,7 +2394,6 @@ func (s *Stream) sealBehind(job *sealJob) {
 		// The notifier starts whatever the ledger said, as the seal's own
 		// ended path does: the end is already named to the in-flight group
 		// Close waits on, and the ledger's refusal has no caller to reach.
-		_ = s.set.End(succ)
 		go s.notifyEnd()
 	}
 	job.ref.Release()

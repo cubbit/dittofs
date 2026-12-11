@@ -129,8 +129,9 @@ func NewNamespace(t *testing.T) string {
 		t.Fatal(err)
 	}
 	ns, err := c.Namespaces().Create(ctx, apiv1.NamespaceSpec{
-		Store:    cur.Spec.Store,
-		Settings: map[string]json.RawMessage{"remote.prefix": prefix},
+		Store: cur.Spec.Store,
+		// The store's chain is the fixture namespace's, so is whether it encrypts.
+		Settings: map[string]json.RawMessage{"remote.prefix": prefix, "encrypts": cur.Spec.Settings["encrypts"]},
 	})
 	if err != nil {
 		t.Fatalf("creating a namespace on the store %s: %v", cur.Spec.Store, err)

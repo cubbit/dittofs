@@ -125,7 +125,7 @@ cited by number and title and not copied.
 | --- | --- | --- |
 | rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T16.1 to T16.9 | the engine over the first part's in-memory journal (with epic 15's `OffloadMany`), RFC 3's real syncer over RFC 4's in-memory store through `codec.Store` under RFC 4's fault wrapper (kinds 2 and 3), the real carver and chain over `keystest`'s provider, `kvstore` over the in-memory `kv.KV`, and the test clock (kind 1); no engine-side double |
 | rule 2, **Fuzz the key and ref decoders the queue's rebuild reads** | T16.8 | the prune kind's key joins epic 14's queue-key table, checked by table under RFC 8 §15.3's `ponytail:`; the recorded chunking settings are decoded by `pkg/settings`' `DecodeBound`, which `FuzzBound` already fuzzes, so no target is added |
-| rule 3, **Observability follows RFC 25** | T16.1, T16.3, T16.7 | `engine_offload_passes_total` gains `result="skipped"` and `"aborted"` (D12), `engine_passes_aborted_total` is filled, `offload.Stats` is copied into epic 11's fields and `Stats.Carver` (epic 15 D14), `engine_lock_wait_seconds{area}` records the storage binding table; none share-labelled per operation |
+| rule 3, **Observability follows RFC 25** | T16.1, T16.3, T16.7 | `engine_offload_passes_total` gains `result="skipped"` and `"aborted"` (D12), `engine_passes_aborted_total` is filled, `offload.Stats` is copied into epic 11's fields and `Stats.Carver` (epic 15 D14), `engine_lock_wait_seconds{area}` records the share table (`area="share_table"`); none share-labelled per operation |
 | rule 4, **Profiling** | all | every test runs under the fixture's `prof.Watch`; T16.5's join and close tests fail on a pass goroutine or a flow left open |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | a flow's close at the syncer's open-flow count, which RFC 3's suite covers; a paused tenant at the scheduler's `Stats`; a dropped ref at `kvstore`'s covering lookup; an offloaded bit at the journal's held extents; a refused share at `Bind`'s error and the binding read back |
 | rule 6, **Known failures shrink** | T16.1, T16.3, T16.6, T16.9, T16.10 | each change that moves a red row past a refusal rewrites its `message:` in the same change; each row turned green leaves `known.yaml` there |
@@ -241,7 +241,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R48 | `engine_offload_passes_total` by `result`, `engine_passes_aborted_total`, the pipeline's other series and `engine_lock_wait_seconds` for the storage binding table, never labelled by share | MUST | RFC 8 §14; RFC 25 §2.1, §2.5 | T16.1, T16.3, T16.7 |
+| R48 | `engine_offload_passes_total` by `result`, `engine_passes_aborted_total`, the pipeline's other series and `engine_lock_wait_seconds` for the share table (`area="share_table"`), never labelled by share | MUST | RFC 8 §14; RFC 25 §2.1, §2.5 | T16.1, T16.3, T16.7 |
 
 ## 4. Decisions this epic takes
 

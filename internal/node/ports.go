@@ -3,6 +3,7 @@ package node
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	adaptersettings "github.com/cubbit/dittofs/pkg/adapter/settings"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -18,24 +19,25 @@ const (
 // checkPorts is the adapters' sections' write check, run by their CheckTx
 // with port, the written key's effective value at the write's scope, and
 // node, the node serving the API. It refuses a write of either adapter's
-// port that leaves the two effective ports of the target node equal and not
-// 0, so the API does not accept, on the target node, a value whose restart
-// fails one adapter's bind (RFC 13 §6). The target node is the one a
-// node-scope write names, else node. Every row it reads is read through tx,
-// tracked, so a concurrent write of one makes the write retry; a missing row
-// is the adapter's default.
+// port that leaves the two effective ports of a node it reaches equal and not
+// 0, so the API does not accept a value whose restart fails one adapter's
+// bind (RFC 13 §6). A node-scope write reaches the node it names; an
+// installation write reaches every node with a record, and node. Every
+// setting row it reads is read through tx, tracked, so a concurrent write of
+// one makes the write retry; a missing row is the adapter's default.
 //
-// decision: two narrowings of RFC 13 §6's rule. The port mapper's port is
-// not compared, since its section is not declared and so has no value; it
-// joins the rule once its section is. And only the target node is judged,
-// since ControlPlaneTx reads one node's record by its ID and lists none:
-// with one node that is every node the write reaches. Judge every
-// registered node's override once a second node can register. The claim that
-// with one node that is every node the write reaches holds for running
-// nodes, not for stored overrides: nothing checks that a node-scope ID is
-// registered, so an override stored for a node that has not joined yet
-// escapes a later installation write, and that node fails to bind when it
-// joins.
+// decision: two narrowings of RFC 13 §6. The port mapper's port is not
+// compared until its section is declared. And the nodes an installation write
+// reaches are listed untracked: a node that registers concurrently or later
+// meets the clash at its own start, where the adapter that fails to bind is
+// refused, and a guard over the node records would also conflict with every
+// node's status write. Overturned if a join must refuse a clash before it
+// serves.
+//
+// ponytail: an installation write reads about three rows per node with a
+// record in its one transaction, so its size grows with the node count.
+// Read the installation's row of the other key once, or check per node in
+// its own transaction, once node counts near the transaction's limit.
 func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, port uint16) error {
 	var other string
 
@@ -48,11 +50,38 @@ func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, 
 		return nil
 	}
 
-	target := node
 	if w.Scope.Kind == entity.ScopeNode {
-		target = w.Scope.ID
+		return checkNodePorts(tx, w, w.Scope.ID, port, other)
 	}
 
+	targets, err := tx.NodeIDs()
+	if err != nil {
+		return err
+	}
+
+	// The serving node is judged even before its record is written.
+	if !slices.Contains(targets, node) {
+		targets = append(targets, node)
+	}
+
+	for _, target := range targets {
+		if err := checkNodePorts(tx, w, target, port, other); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// checkNodePorts is checkPorts on one node, target: port, the written key's
+// value at the write's scope, against other, the other adapter's port key.
+func checkNodePorts(
+	tx entity.ControlPlaneTx,
+	w settings.Write,
+	target entity.NodeID,
+	port uint16,
+	other string,
+) error {
 	override := entity.SettingScope{
 		Kind: entity.ScopeNode,
 		ID:   target,
@@ -61,13 +90,9 @@ func checkPorts(tx entity.ControlPlaneTx, w settings.Write, node entity.NodeID, 
 	// An installation write reaches the target node only where no override
 	// of the written key shadows it.
 	if w.Scope.Kind == entity.ScopeInstallation {
-		own, found, err := readPort(tx, override, w.Key)
-		if err != nil {
+		_, found, err := readPort(tx, override, w.Key)
+		if err != nil || found {
 			return err
-		}
-
-		if found {
-			port = own
 		}
 	}
 

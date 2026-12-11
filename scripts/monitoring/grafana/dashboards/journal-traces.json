@@ -1,0 +1,339 @@
+{
+  "editable": false,
+  "panels": [
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "description": "Distribution of journal-root span durations over time, from Tempo's TraceQL metrics. Each tile is an aggregate of spans, so it has no single trace; click a pink exemplar dot to open that span's trace, or select a row in the root-span table below.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "calculate": false,
+        "cellGap": 1,
+        "cellValues": {
+          "unit": "short"
+        },
+        "color": {
+          "mode": "scheme",
+          "reverse": false,
+          "scheme": "Oranges",
+          "steps": 64
+        },
+        "filterValues": {
+          "le": 0
+        },
+        "legend": {
+          "show": true
+        },
+        "rowsFrame": {
+          "layout": "auto"
+        },
+        "tooltip": {
+          "mode": "single",
+          "yHistogram": true
+        },
+        "yAxis": {
+          "unit": "s"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "filters": [],
+          "metricsQueryType": "range",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | histogram_over_time(span:duration)",
+          "queryType": "traceql",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal-root duration heatmap",
+      "type": "heatmap"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "description": "p50, p95 and p99 duration of the journal's virtual-root spans, grouped by operation. Use it to see which journal operation is slow.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 10
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "filters": [],
+          "legendFormat": "{{name}} p{{p}}",
+          "metricsQueryType": "range",
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
+          "queryType": "traceql",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal-root duration quantiles",
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^\\{name=\"([^\"]+)\", p=([^}]+)\\}$",
+            "renamePattern": "$1 p$2"
+          }
+        }
+      ],
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "description": "The journal's virtual-root spans. Select a row to open its trace below, filtered to the journal's spans.",
+      "fieldConfig": {
+        "defaults": {
+          "links": [
+            {
+              "targetBlank": false,
+              "title": "Open journal trace",
+              "url": "/d/dittofs-journal-traces?from=${__from}&to=${__to}&var-traceId=${__data.fields.traceIdHidden}&var-journal=${journal:percentencode}&var-journal_filter=${__data.fields.journal:percentencode}&var-op=${op:percentencode}"
+            }
+          ]
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "traceIdHidden"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": false
+              },
+              {
+                "id": "displayName",
+                "value": "Trace ID"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 19
+      },
+      "id": 3,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "filters": [],
+          "limit": 50,
+          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | select(span:name, span:duration, span.journal)",
+          "queryType": "traceql",
+          "refId": "A",
+          "tableType": "spans"
+        }
+      ],
+      "title": "Journal-root spans",
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "nested": true
+            },
+            "renameByName": {}
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "tempo",
+        "uid": "tempo"
+      },
+      "description": "The trace selected in the root-span table, filtered to that row's journal and to spans whose name contains journal. Select a row above; the stored trace is not modified.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 14,
+        "w": 24,
+        "x": 0,
+        "y": 29
+      },
+      "id": 4,
+      "options": {
+        "spanFilters": {
+          "adhocFilters": [
+            {
+              "key": "span.name",
+              "operator": "=~",
+              "value": "journal."
+            },
+            {
+              "key": "journal",
+              "operator": "=~",
+              "value": "$journal_filter"
+            }
+          ],
+          "criticalPathOnly": false,
+          "matchesOnly": true
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "tempo"
+          },
+          "filters": [],
+          "query": "${traceId}",
+          "queryType": "traceId",
+          "refId": "A"
+        }
+      ],
+      "title": "Journal trace",
+      "type": "traces"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 41,
+  "tags": [
+    "dittofs",
+    "journal",
+    "traces"
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "journal",
+        "label": "Journal (regex; [0-9] not \\d)",
+        "type": "textbox",
+        "query": ".*",
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": ".*",
+            "value": ".*"
+          }
+        ],
+        "hide": 0
+      },
+      {
+        "name": "journal_filter",
+        "label": "Waterfall journal (empty = all)",
+        "type": "textbox",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "current": {
+          "text": ".*",
+          "value": ".*"
+        },
+        "includeAll": false,
+        "label": "Operation",
+        "multi": false,
+        "name": "op",
+        "options": [],
+        "query": ".*,sync,reserve_refused,repack_pass,open,open[.]emptying,fill,offload_pass",
+        "type": "custom"
+      },
+      {
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "label": "Trace ID",
+        "name": "traceId",
+        "options": [
+          {
+            "selected": true,
+            "text": "",
+            "value": ""
+          }
+        ],
+        "query": "",
+        "type": "textbox"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "title": "Journal Traces",
+  "uid": "dittofs-journal-traces",
+  "version": 1
+}

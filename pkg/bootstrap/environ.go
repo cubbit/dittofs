@@ -14,9 +14,9 @@ const envPrefix = "DITTOFS_"
 // (RFC 13 Appendix C, "Names read outside the file"), each by the tool that
 // reads it. A name is its own, never a prefix.
 var allowedEnvNames = []string{
-	// decision: the start reads the config path, the local key provider a
-	// key file's passphrase, and dfsctl a shell's password, so a start
-	// cannot refuse these three.
+	// decision: the start reads the config path, the local key provider and
+	// the node's remote store key files their key-file passphrase, and dfsctl
+	// a shell's password, so a start cannot refuse these three.
 	"DITTOFS_CONFIG",
 	"DITTOFS_ENCRYPTION_PASSPHRASE",
 	"DITTOFS_PASSWORD",

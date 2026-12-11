@@ -51,16 +51,15 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // ship first, by a check here against the prefixes of the bucket's other
 // namespaces.
 //
-// decision: the create requires only the keys the table declares, the
-// prefix, though RFC 13 section 4.2 also requires whether the namespace's
-// chain encrypts: that key joins the table with the transform chain that
-// reads it. A namespace created before then holds no value of it. When the
-// key joins, required and bound, such a namespace's section is refused at
-// each settings walk until the key is written, and its first write is
-// taken, a required key's first value being no change to the bound gate.
-// Withdrawn when the key is declared: the change that declares it gives
-// every namespace created before it its value, or the create here is closed
-// until then if a namespace may by then hold content.
+// decision: encrypts is stated by the operator and checked here against the
+// store's chain, read tracked in the write's transaction, since only the
+// create knows the store: the section's own check sees the namespace's scope
+// alone. Its later change needs no code of its own: the bound gate refuses it,
+// every namespace holding content to the API. On the store's side the encrypt
+// stage is held while any namespace names the store, so a create and a chain
+// change racing each other read each other's row, and one of the two retries.
+// Withdrawn if the store's chain is ever read from a record the namespace's
+// own section can reach.
 func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Namespace, [16]byte, error) {
 	id := entity.NewNamespaceID()
 	spec := rq.Body.Spec
@@ -83,6 +82,9 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 	if err := createSettings(ctx, rq.d, tx, namespaceScope(id), spec.Settings); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
+	if err := encryptsMatches(rq.d, tx, st, spec.Settings[keyEncrypts]); err != nil {
+		return apiv1.Namespace{}, id, err
+	}
 
 	rows := make([]entity.Setting, 0, len(spec.Settings))
 	for _, k := range slices.Sorted(maps.Keys(spec.Settings)) {
@@ -101,6 +103,61 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 	gen, err := tx.PutNamespace(entity.Namespace{ID: id, Store: st, Bound: b}, 0)
 
 	return apiv1.Namespace{ID: idString(id), Generation: gen, Spec: spec}, id, err
+}
+
+// keyEncrypts and keyTransforms are the namespace's bound encrypts and the
+// store's chain, the two keys encryptsMatches compares. They copy the content
+// wiring's names because the API may not import content, which the node's
+// import rules hold.
+const (
+	keyEncrypts   = "encrypts"
+	keyTransforms = "remote.transforms"
+)
+
+// encryptsMatches refuses a stated encrypts that differs from whether store's
+// chain, read tracked, holds a transform of the encrypt stage, naming
+// spec.settings.encrypts.
+//
+// decision: an absent value is read as false rather than refused here, since
+// the node's table declares the key required and refuses its absence first;
+// only a table without the key, a test's, reaches this with none, and its
+// store can then hold no chain that encrypts. Refuse an absent value here if a
+// table without the key ever serves a node.
+func encryptsMatches(d Deps, tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
+	if d.Encrypting == nil {
+		return errNoEncrypting
+	}
+	var want bool
+	if len(stated) > 0 {
+		switch string(stated) {
+		case "true":
+			want = true
+		case "false":
+		default:
+			return &fieldError{field: "spec.settings." + keyEncrypts, detail: "not true or false"}
+		}
+	}
+	row, _, err := tx.Setting(storeScope(store), keyTransforms)
+	if err != nil {
+		return err
+	}
+	has, err := d.Encrypting(row.Value)
+	if err != nil {
+		return err
+	}
+	if has != want {
+		return &fieldError{field: "spec.settings." + keyEncrypts, detail: fmt.Sprintf(
+			"is %t, where the store's remote.transforms say %t: a namespace states whether its store's chain encrypts (RFC 5 §3.2)",
+			want, has)}
+	}
+	return nil
+}
+
+// errNoEncrypting refuses a namespace's create on a node that hands in no
+// Encrypting.
+var errNoEncrypting = &refusal{
+	code:   apiv1.CodeUnavailable,
+	detail: "the node holds no check of a store's chain to judge the namespace's encrypts with",
 }
 
 // deleteNamespace is DELETE /namespaces/{id}: refused 409 not_empty while a

@@ -624,7 +624,7 @@ A suggestion only: one pull request per subtask works as well.
   keeps each source's departed tenants' last counts so the series stay monotonic.
 - **For epic 14:** each source's `Total` must hold a reservation for every shard the journal
   serves, or `SetTenant` refuses a shard (D13), and the two sources' `Total`s sum to RFC 13's fixed
-  262,144 entries per instance. `engine_lock_wait_seconds{area="work queue"}` has no scheduler
+  262,144 entries per instance. `engine_lock_wait_seconds{area="work_queue"}` has no scheduler
   figure: epic 14 times its `Post` calls, or asks for a `Stats` field in its own pull request. A lost
   wakeup over the engine's instances needs no scheduler hook:
   the engine fixture's clock wrapped as T13.4's is loses the dispatcher's wait. Epic 14 (#5992)

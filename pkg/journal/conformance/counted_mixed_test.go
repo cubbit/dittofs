@@ -590,7 +590,9 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 			// the next round reads the stream's state — an append still in
 			// flight would move the env's counters under a protocol that
 			// believes the stream is quiescent. The disarm freed whatever
-			// held it.
+			// held it. The bound is callWait's, not mixedWait's: the append
+			// may still be finishing a roll's I/O on a loaded runner, which
+			// is not the protocol's own doing.
 			select {
 			case <-appended:
 				interval++
@@ -598,8 +600,8 @@ func runMixedRounds(t mixedTB, env mixedEnv) []int {
 				// The fed write closed the stream: it ran the last file's
 				// closing sync and returned no more, without a
 				// confirmation to send.
-			case <-time.After(mixedWait):
-				t.Fatalf("the fed write was not confirmed within %v after the window was freed: an append is left in flight", mixedWait)
+			case <-time.After(callWait):
+				t.Fatalf("the fed write was not confirmed within %v after the window was freed: an append is left in flight", callWait)
 			}
 			fedInFlight = false
 		}

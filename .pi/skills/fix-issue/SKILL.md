@@ -211,7 +211,9 @@ list on a hunch — CI is the authority on what actually fails there. There are
 several, one per suite: the `known` file `test/suites.yaml` names for each,
 and, until their scripts go, cthon04's and nfstest's
 `test/nfs-mount/*/KNOWN_FAILURES*.md` beside theirs. Flakes get fixed, never
-retried.
+retried. `docs/internals/testing-flaky.md` lists the shapes
+flakes take here, with the fix for each; `test/harness/bin/dt flaky scan` lists the
+lines of the changed tests that look like one.
 
 ## 7. Simplify and review before the PR
 

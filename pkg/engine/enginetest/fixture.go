@@ -146,6 +146,9 @@ type Fixture struct {
 	// opens in place of the one in Dir.
 	fake *FakeJournal
 
+	// asked is every component the options asked for: see refuseMissing.
+	asked []component
+
 	// watch, the seam's one fault for the fixture's life, records the
 	// segment written last, so FailNextWindow fails one segment alone.
 	watch *seamFaults
@@ -931,6 +934,8 @@ func newFixture(t *testing.T, wrap func(kv.KV) kv.KV, opts ...Option) *Fixture {
 	for _, o := range opts {
 		o(f)
 	}
+	// Before journal.Init, so a refused fixture opens no journal and no store.
+	f.refuseMissing()
 
 	if f.Journal, err = journal.Init(t.Context(), dir, fixtureInstall, f.journalOptions()...); err != nil {
 		t.Fatalf("fixture: journal init: %v", err)

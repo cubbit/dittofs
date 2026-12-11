@@ -185,7 +185,9 @@ func (s *Selector) Done(ids ...core.SegmentID) {
 		delete(s.mine, id)
 		s.mu.Unlock()
 		if ok {
-			s.segs.Release(id)
+			// The pass is done with the id: whatever it did not retire
+			// is given up without a retirement.
+			s.segs.ReleaseAbandoned(id)
 		}
 	}
 }

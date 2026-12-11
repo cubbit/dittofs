@@ -74,6 +74,12 @@ const (
 	fakeSlowPostRoll = 5 * time.Millisecond
 
 	fakeSlowArrival = 2500 * time.Millisecond
+
+	// fakeSlowConfirm is a correct append that outlasts the protocol's own
+	// mixedWait but not mixedIOWait: a loaded runner's scheduling or a
+	// roll's I/O between the window freeing a fed write and its
+	// confirmation. The fed-wait must ride it out.
+	fakeSlowConfirm = 3 * time.Second
 )
 
 // fakeSegCap is the fakes' segment capacity: three stream intervals. A
@@ -154,6 +160,13 @@ const (
 	// next landed interval against it instead is the false red the parked
 	// handover exists to prevent.
 	designSlowArrival mixedDesign = "slow arrival"
+
+	// designSlowConfirm is a correct design whose Sync answers at once —
+	// it has nothing to wait for — and whose second interval, the one the
+	// first window feeds, takes fakeSlowConfirm to land: longer than the
+	// protocol's own mixedWait, shorter than mixedIOWait. The window's
+	// fed-wait must wait it out rather than call a correct append stuck.
+	designSlowConfirm mixedDesign = "slow confirmation"
 
 	// designNeverSyncs returns success from every sync and flushes nothing.
 	designNeverSyncs mixedDesign = "never syncs"
@@ -441,6 +454,13 @@ func (f *fakeMixed) Append() (more bool, err error) {
 	}
 
 	f.intervals++
+	if f.design == designSlowConfirm && f.intervals == 2 {
+		// The first window's fed interval: the measured sync answers at
+		// once, so the window closes with this append still in flight.
+		f.mu.Unlock()
+		time.Sleep(fakeSlowConfirm)
+		f.mu.Lock()
+	}
 	f.landed += fakeRecordBytes(fakeIntervalBytes)
 	roll := f.opts.renameEvery || (f.filled+fakeRecordBytes(fakeIntervalBytes) > f.segCap && f.design != designNeverSyncs)
 	if roll {
@@ -604,6 +624,11 @@ func (f *fakeMixed) SyncSmall() error {
 	}
 
 	switch f.design {
+	case designSlowConfirm:
+		// A sync with nothing to wait for: everything written so far is
+		// durable at once, and the call returns while the fed append lands.
+		f.flush()
+		return nil
 	case designStarve:
 		// Flush while anything of the segment is dirty. Each pass parks at
 		// the gate, so each is fed one interval and covers it, waiting for
@@ -800,6 +825,7 @@ func TestCounted_MixedChoreography(t *testing.T) {
 		{design: designSlowRoll},
 		{design: designWaitInFlight},
 		{design: designSlowArrival},
+		{design: designSlowConfirm},
 	}
 	for _, tc := range correct {
 		t.Run(string(tc.design)+" passes", func(t *testing.T) {

@@ -490,3 +490,64 @@ func crashUnder(t *testing.T, f *assembledJournal, j *Journal) {
 	}
 	_ = j.Close()
 }
+
+// TestANamedRangeStaysNamedAcrossAReopen holds the retry the engine needs:
+// an open that counts a range a corrupt write fully covers names it on disk
+// itself, so the reconcile record it appends is followed by a per-range
+// record. A crash before the engine's own settle leaves the next open the
+// same named debt, and its Reconciled settles it — never the permanent
+// refusal an unfollowed reconcile would make of it.
+func TestANamedRangeStaysNamedAcrossAReopen(t *testing.T) {
+	f := seededJournal(t)
+	file := fileOf(4)
+	id := core.SegmentID(944)
+
+	a := plantRecord(1, ownerTag, file, 199, 9, 0, 32)
+	c := plantRecord(1, ownerTag, file, 200, 10, 0x100, 32)
+	a.Identity, a.Segment, a.RecordOffset = f.id, uint64(id), format.SegmentHeaderSize
+	endA := int64(format.SegmentHeaderSize + len(a.Bytes()))
+	c.Identity, c.Segment, c.RecordOffset = f.id, uint64(id), uint32(endA)
+	endC := endA + int64(len(c.Bytes()))
+	a.SyncedThrough = uint64(endA)
+	c.SyncedThrough = uint64(endA)
+	offs := plantSegment(t, f.seam, id, a, c)
+	rotPayload(t, f, format.SegmentName(id), int64(offs[1])+format.RecordHeaderSize+8+2)
+
+	// The caller's durable mark proves C synced, so its rotted payload is a
+	// synced corrupt drop and the mark's range is counted.
+	marks := []SyncMark{{Stream: 1, Segment: uint64(id), Through: endC, Offset: endC, Sequence: 200}}
+	j, err := Open(t.Context(), f.dir, Version{}, f.id, marks, f.opts(nil)...)
+	if err != nil {
+		t.Fatalf("the open over the mark-proven corrupt record: %v", err)
+	}
+	rec := j.Stats().Recovery
+	if !rec.Owed || rec.Unaccounted || rec.UnnamedDebt {
+		t.Fatalf("Recovery = %+v, want a named debt: the corrupt write's loss covers the range", rec)
+	}
+	if !slices.Contains(f.reconciledRecords(t), format.Reconciled{Segment: id, Start: uint32(endA), End: uint32(endC)}) {
+		t.Fatalf("per-range reconciled records = %+v, want the open to name [%d,%d) of segment %d",
+			f.reconciledRecords(t), endA, endC, id)
+	}
+
+	// A crash before any engine settle: the next open reads the same debt,
+	// still named, and its own Reconciled clears it.
+	f.crash(t, j)
+	j2, err := Open(t.Context(), f.dir, Version{}, f.id, marks, f.opts(nil)...)
+	if err != nil {
+		t.Fatalf("the reopen over the named debt: %v", err)
+	}
+	defer func() {
+		if err := j2.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the reopened journal: %v", err)
+		}
+	}()
+	if rec := j2.Stats().Recovery; !rec.Owed || rec.UnnamedDebt {
+		t.Fatalf("the reopened Recovery = %+v, want the named debt still owed and retryable", rec)
+	}
+	if err := j2.Reconciled(t.Context()); err != nil {
+		t.Fatalf("Reconciled of the reopened named debt: %v", err)
+	}
+	if j2.Stats().Recovery.Owed {
+		t.Fatalf("the named debt is still owed after the reopened journal's Reconciled")
+	}
+}

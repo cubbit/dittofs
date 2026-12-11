@@ -328,6 +328,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			}, names)}
 	}
 	s := resolveDefaults(cfg.Settings)
+	if err := checkStockFits(cfg.Storage, s); err != nil {
+		return nil, err
+	}
 	if hasSegment {
 		// The recovery runs over the directory: the attach pass's bounded
 		// reads and .spare.tmp unlinks, the rebuild, the marks, the tail's
@@ -466,24 +469,24 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// the generation once each inside the append, before anything is
 			// written.
 			borrowed := false
-			if err := recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
-				Set: c.Set(),
-				FS:  cfg.Storage,
-				RaiseCounted: func(n int) {
-					if n > 0 {
-						c.Durability().RaiseCounted(n)
-					}
-				},
-				Identity: ff.Identity,
-				NextSeq:  c.NextSeq,
-				TakeSpare: func(ctx context.Context) (core.SegmentID, error) {
-					id, took, err := c.TakeReconcileSpare(ctx)
-					borrowed = borrowed || took
-					return id, err
-				},
-				Register: c.Liveness().Register,
-			}); err != nil {
-				return err
+			appendReconcile := func() error {
+				return recovery.AppendReconcile(ctx, &st, recovery.ReconcileAppend{
+					Set: c.Set(),
+					FS:  cfg.Storage,
+					RaiseCounted: func(n int) {
+						if n > 0 {
+							c.Durability().RaiseCounted(n)
+						}
+					},
+					Identity: ff.Identity,
+					NextSeq:  c.NextSeq,
+					TakeSpare: func(ctx context.Context) (core.SegmentID, error) {
+						id, took, err := c.TakeReconcileSpare(ctx)
+						borrowed = borrowed || took
+						return id, err
+					},
+					Register: c.Liveness().Register,
+				})
 			}
 			// A headroom spare the reconcile record took is remade before
 			// the open serves — the capacity rules' own clause — waiting on
@@ -495,7 +498,11 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 			// and HeadroomSparesShort carries the one-a-spare-short state
 			// the engine raises its condition on — a failing open here
 			// would leave every full-device retry serving nothing at all.
-			if borrowed {
+			remakeBorrowed := func() error {
+				if !borrowed {
+					return nil
+				}
+				borrowed = false
 				// decision: the remake wait's spare refusal serves short
 				// rather than failing the open, for the record is already
 				// durable, every later retirement retries the remake, and
@@ -507,6 +514,13 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				if err := c.WaitHeadroomSpares(ctx); err != nil && !errors.Is(err, core.ErrNoSpace) {
 					return err
 				}
+				return nil
+			}
+			if err := appendReconcile(); err != nil {
+				return err
+			}
+			if err := remakeBorrowed(); err != nil {
+				return err
 			}
 			// The open's own loss records, appended and synced after the
 			// reconcile record and before the open retires anything.
@@ -514,6 +528,25 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 				return c.WaitRecordSpares(ctx, n)
 			}); err != nil {
 				return err
+			}
+			if st.Unaccounted && !st.Kinds.Owed {
+				// A loss the reserve deferred made the debt unaccounted
+				// after the first append: record it before the emptying.
+				if err := appendReconcile(); err != nil {
+					return err
+				}
+				if err := remakeBorrowed(); err != nil {
+					return err
+				}
+			}
+			if !st.Unaccounted && !st.UnnamedDebt && len(st.Tails.Ranges) > 0 {
+				// The loss records cover every counted range: name them so
+				// the reconcile record is followed before the engine settles.
+				// A mixed or unaccounted debt writes none.
+				if err := c.NameCountedRanges(ctx, st.Tails.Ranges); err != nil {
+					return err
+				}
+				st.RangesNamed = true
 			}
 			c.SetOpenReserveLeft(capacity.OpenReserveRecords(s.HeadroomRecords) - st.Kinds.ReserveDrawn)
 			// The emptying: every attached segment the journal's liveness
@@ -566,10 +599,18 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		// the settle's steps read the owed flag and the counted ranges the
 		// same open handed, and Stats reports the debt however it moves
 		// while the journal runs.
-		c.SetReconcileOwed(st.Kinds.Owed, st.Tails.Ranges)
+		settleRanges := st.Tails.Ranges
+		if st.RangesNamed {
+			// The open already wrote their per-range records.
+			settleRanges = nil
+		}
+		c.SetReconcileOwed(st.Kinds.Owed, settleRanges)
 		found.reporting = st.Reporting()
 		if cfg.SparesReady != nil {
 			cfg.SparesReady(c)
+		}
+		if cfg.IdlePassReady != nil {
+			cfg.IdlePassReady(c)
 		}
 		return newRecoveredJournal(c, found), nil
 	}
@@ -618,6 +659,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	// every production call.
 	if cfg.SparesReady != nil {
 		cfg.SparesReady(c)
+	}
+	if cfg.IdlePassReady != nil {
+		cfg.IdlePassReady(c)
 	}
 	return newJournal(c), nil
 }
@@ -720,6 +764,31 @@ func classifyListing(names []string) (hasFormat, hasSegment bool) {
 // a segment-shaped one, so the open fails closed on it.
 func looksSegmental(name string) bool {
 	return strings.HasSuffix(name, ".seg") || strings.HasSuffix(name, ".spare.tmp")
+}
+
+// checkStockFits refuses an open whose configured first spare stock cannot
+// fit the device holding the journal. Storage that reports no device size, as
+// a test's seam, is not checked: the rule is about a real device.
+func checkStockFits(fs storage.FS, s core.Settings) error {
+	sizer, ok := fs.(storage.DeviceSizer)
+	if !ok {
+		return nil
+	}
+
+	device, err := sizer.DeviceSize()
+	if err != nil {
+		return fmt.Errorf("journal: measuring the device: %w", err)
+	}
+
+	targets := buildTargets(s)
+	segments := int64(targets.Content + targets.Headroom + targets.Reserve + targets.Reconcile)
+	stock := segments * core.SegmentCapOf(s)
+	if stock > device {
+		return fmt.Errorf("%w: the first stock is %d segments of %d bytes (%d bytes), the device holds %d",
+			ErrStockExceedsDevice, segments, core.SegmentCapOf(s), stock, device)
+	}
+
+	return nil
 }
 
 // buildTargets returns the spare pool's targets from the settings, which

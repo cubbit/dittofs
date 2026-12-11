@@ -344,12 +344,12 @@ func TestCorruptCopyIOErrorDropsNothing(t *testing.T) {
 			},
 			want: io.ErrUnexpectedEOF,
 		},
-		"no descriptor": {
+		"an open the system refused": {
 			arrange: func(cr *corruptRig, r reappended) segment.Location {
-				cr.d.readCopyAt = func(core.SegmentID, []byte, int64) (int, error) { return 0, segment.ErrNoDescriptor }
+				cr.d.readCopyAt = func(core.SegmentID, []byte, int64) (int, error) { return 0, syscall.EMFILE }
 				return r.orig
 			},
-			want: segment.ErrNoDescriptor,
+			want: syscall.EMFILE,
 		},
 	}
 	for name, c := range cases {
