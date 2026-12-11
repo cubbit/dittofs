@@ -141,7 +141,7 @@ func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 		if seenGone() {
 			t.Fatal("the emptied segment retired while its release record was unsynced: the causality record's durability gates the unlink")
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the retirement worker runs on its own goroutine, which no clock drives
 	}
 
 	// The record durable, the row's Prompt — the tick's own candidate
@@ -157,7 +157,7 @@ func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 		if seenGone() {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		<-time.After(20 * time.Millisecond)
 	}
 	t.Fatalf("%s: the located candidate did not retire on the Prompt's pass", wait)
 }

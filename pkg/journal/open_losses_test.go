@@ -1215,7 +1215,7 @@ func TestRetiringHoldsUntilTheOpenLossRecordLands(t *testing.T) {
 		if !slices.Contains(f.segmentFileNames(t), name) {
 			t.Fatalf("the corrupt-drop segment 949 was unlinked while its loss record's append was held: the retirement ran ahead of the open's loss record, want it held until the pass lands the mask")
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the retirement worker runs on its own goroutine, which no clock drives
 	}
 	hold.Release()
 	if err := <-opened; err != nil {

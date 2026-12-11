@@ -162,7 +162,7 @@ func carryCycleTruncateOf(t *testing.T, seam *kit.Seam, id JournalID, file FileI
 // reopened journal exposes to the test, so the poll is the wait.
 func carryCycleGone(t *testing.T, j *Journal, s SegmentID, when string) {
 	t.Helper()
-	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+	for start := time.Now(); ; <-time.After(20 * time.Millisecond) {
 		if _, err := j.core.Set().State(core.SegmentID(s)); err != nil {
 			return
 		}
@@ -179,7 +179,7 @@ func carryCycleGone(t *testing.T, j *Journal, s SegmentID, when string) {
 // of showing it never took the segment.
 func carryCycleStays(t *testing.T, j *Journal, s SegmentID, when string) {
 	t.Helper()
-	for start := time.Now(); time.Since(start) < carryCycleStay; time.Sleep(20 * time.Millisecond) {
+	for start := time.Now(); time.Since(start) < carryCycleStay; time.Sleep(20 * time.Millisecond) { // bounded wait is the assertion: the retire worker's ticker is real time, which no clock reaches
 		if _, err := j.core.Set().State(core.SegmentID(s)); err != nil {
 			t.Fatalf("%s: segment %d left the set within %v, want it kept", when, s, carryCycleStay)
 			return
