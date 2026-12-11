@@ -163,7 +163,7 @@ jobs:
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
                 or .suite == "journal-conformance" or .suite == "journal-model" or .suite == "journal-soak"
-                or .suite == "engine-conformance" or .suite == "engine-soak"
+                or .suite == "engine-conformance" or .suite == "engine-soak" or .suite == "engine-offload"
                 or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"

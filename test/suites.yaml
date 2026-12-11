@@ -14,7 +14,7 @@ groups:              # `dt run GROUP` runs every suite in it
   conformance: [pjdfstest, pynfs, wpts, smbtorture]
   perf: [fio-verify, bench-smoke, perf-night, nfs-night]
   journal: [journal-conformance]
-  engine: [engine-conformance, engine-soak]
+  engine: [engine-conformance, engine-soak, engine-offload]
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
@@ -33,7 +33,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_offload,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -344,6 +344,14 @@ suites:
     format: go-json
     cmd: go test -tags=engine_conformance,engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
     known: test/engine/soak-known.yaml
+    tier: pr
+  # The engine's offload rows (RFC 8 §15), behind their own tag so they never join
+  # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
+  # until the epic its known entry names turns it green.
+  engine-offload:
+    format: go-json
+    cmd: go test -race -tags=engine_offload -timeout=30m ./pkg/engine/conformance/...
+    known: test/engine/offload-known.yaml
     tier: pr
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
