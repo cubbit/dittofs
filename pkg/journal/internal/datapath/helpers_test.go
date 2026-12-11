@@ -155,7 +155,7 @@ func awaitSpares(t testing.TB, c *Core, maxBytes int64) {
 	if maxBytes > 0 && maxBytes < want*testSegmentCap {
 		want = max(maxBytes/testSegmentCap, 1)
 	}
-	for deadline := time.Now().Add(5 * time.Second); c.pool.Counters().Spares < want; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); c.pool.Counters().Spares < want; <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never readied its spares: %+v", c.pool.Counters())
 		}

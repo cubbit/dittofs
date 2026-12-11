@@ -548,7 +548,7 @@ func TestRegisteredWorkerJoinsBeforeSetCloses(t *testing.T) {
 	// and the real condition is that the counts stay at what Close left them:
 	// any late goroutine reaching storage shows up as a changed count.
 	before := seamCounts(seam)
-	for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(250 * time.Millisecond); time.Now().Before(deadline); <-time.After(2 * time.Millisecond) {
 		if cur := seamCounts(seam); !slices.Equal(cur, before) {
 			t.Fatalf("storage changed after Close returned: counts %v became %v, want unchanged", before, cur)
 		}

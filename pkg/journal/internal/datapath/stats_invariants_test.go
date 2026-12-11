@@ -408,7 +408,7 @@ func wantStatsMatchIndex(t *testing.T, c *Core, when string, tag core.ShareTag) 
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: %s", when, diff)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 

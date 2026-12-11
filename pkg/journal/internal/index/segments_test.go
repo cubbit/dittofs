@@ -513,7 +513,7 @@ func TestSegmentBytesNeverDropsBelowWalkWhileAMutationRuns(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(100 * time.Millisecond)
+	<-time.After(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
 	// The churn is over; the counters must be exactly the walk again.
@@ -564,7 +564,7 @@ func TestFailWindowNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(100 * time.Millisecond)
+	<-time.After(100 * time.Millisecond)
 	close(stop)
 	wg.Wait()
 	checkSegments(t, -1, &fs, 1, 2)
@@ -614,7 +614,7 @@ func TestFailWindowSettleNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(300 * time.Millisecond)
+	<-time.After(300 * time.Millisecond)
 	close(stop)
 	wg.Wait()
 	if l := low.Load(); l < 8 {

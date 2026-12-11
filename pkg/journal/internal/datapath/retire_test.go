@@ -95,7 +95,7 @@ func retiredTo(t *testing.T, c *Core, what string, want uint64, segs ...core.Seg
 // inside them.
 func notWithin(t *testing.T, d time.Duration, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(d); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(d); ; <-time.After(time.Millisecond) {
 		if cond() {
 			t.Fatalf("%s happened inside the bounded window, want none", what)
 		}
@@ -1078,7 +1078,7 @@ func TestSteadyWritesOnAnotherStreamDoNotStarveRetirement(t *testing.T) {
 			if _, err := c.WriteAt(ctx, s, g, off, make([]byte, 4<<10), 1); err != nil {
 				var ns *core.NoSpaceError
 				if errors.As(err, &ns) && ns.Limit == core.LimitSpare && time.Now().Before(spareDeadline) {
-					time.Sleep(time.Millisecond)
+					<-time.After(time.Millisecond)
 					continue
 				}
 				select {

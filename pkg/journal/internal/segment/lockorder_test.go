@@ -71,7 +71,7 @@ func awaitGone(t *testing.T, c *segment.Descriptors, id core.SegmentID) {
 			t.Errorf("Close of segment %d never started within %v", id, recordedBound)
 			return
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 
@@ -86,7 +86,7 @@ func awaitReadyContent(p *segment.Pool, n int) bool {
 		if time.Now().After(deadline) {
 			return false
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	return true
 }
@@ -102,7 +102,7 @@ func awaitRefs(t *testing.T, c *segment.Descriptors, id core.SegmentID, n int) {
 			t.Errorf("segment %d never held %d references within %v", id, n, recordedBound)
 			return
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 

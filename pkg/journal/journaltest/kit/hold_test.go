@@ -43,7 +43,7 @@ func waitingReaches(t *testing.T, h *Hold, n int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("Waiting stayed at %d, want %d", h.Waiting(), n)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 

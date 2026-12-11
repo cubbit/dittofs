@@ -70,7 +70,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	wantExtentMissing(t, h, id, e, "the corrupted read")
 	deadline := time.Now().Add(backgroundWait)
 	for len(f.J.Stats().Losses) == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	if len(f.J.Stats().Losses) == 0 {
 		t.Fatal("the corrupted read published no loss event, want the one for the record it dropped")
@@ -94,7 +94,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 		if s, ok := segmentInfo(f, loc.Segment); ok && s.Sealed {
 			break
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	if s, ok := segmentInfo(f, loc.Segment); !ok || !s.Sealed {
 		t.Fatalf("the segment %d the loss record holds is %v, want it sealed idle for a pass to take", loc.Segment, s)
@@ -120,7 +120,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 		if s, ok := segmentInfo(f, loc.Segment); ok && s.Retired {
 			break
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	if s, ok := segmentInfo(f, loc.Segment); !ok || !s.Retired {
 		t.Fatalf("the damaged source segment %d is %v after the carrying pass (in the snapshot: %v), want its row retired with the damage still counted", loc.Segment, s, ok)
@@ -145,7 +145,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	deadline = time.Now().Add(backgroundWait)
 	regsBefore := f.J.Inspect().LiveRecords()
 	for regsBefore != 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 
 		regsBefore = f.J.Inspect().LiveRecords()
 	}
@@ -154,7 +154,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	}
 	h.Settle(id, v)
 	deadline = time.Now().Add(backgroundWait)
-	for regs := f.J.Inspect().LiveRecords(); regs != 0 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+	for regs := f.J.Inspect().LiveRecords(); regs != 0 && time.Now().Before(deadline); <-time.After(time.Millisecond) {
 	}
 	if regsAfter := f.J.Inspect().LiveRecords(); regsAfter != 0 {
 		t.Fatalf("the journal holds %d live registrations after the settle, want none: the copy's registration is the liveness the settle's relay was to spend, and a settle that spent nothing leaves it standing", regsAfter)

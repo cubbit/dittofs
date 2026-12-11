@@ -41,7 +41,7 @@ func (r *rig) quietAfterFailures(t testing.TB) func() {
 			if idle && entered.Load() == exited.Load() {
 				return
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 		t.Fatal("the worker did not finish failing its windows")
 	}

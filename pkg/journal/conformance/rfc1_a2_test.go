@@ -307,7 +307,7 @@ func TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy(t *testing.T) {
 		_, err := f.Seam.Durable(segmentName(seg))
 		return retired(f, seg) && errors.Is(err, fs.ErrNotExist)
 	}
-	for deadline := time.Now().Add(callWait); !gone(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(callWait); !gone(); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the truncation's source was not durably retired within %v of the pass that carried its record (freed %d, retired=%v)", callWait, freed, retired(f, seg))
 		}

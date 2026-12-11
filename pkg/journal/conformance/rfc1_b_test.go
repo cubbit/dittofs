@@ -57,7 +57,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 // settles reports whether cond holds within backgroundWait, polling it.
 func settles(cond func() bool) bool {
-	for deadline := time.Now().Add(backgroundWait); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(backgroundWait); !cond(); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			return false
 		}
@@ -365,7 +365,7 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 		case total > 0, time.Now().After(deadline):
 			return total
 		default:
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 	}
 	t.Fatal("repack at capacity bought no headroom: it kept freeing storage after 256 passes")

@@ -60,7 +60,7 @@ func retryRefused(op func() error, limits ...core.Limit) error {
 		if !errors.As(err, &ns) || !slices.Contains(limits, ns.Limit) || time.Now().After(deadline) {
 			return err
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 

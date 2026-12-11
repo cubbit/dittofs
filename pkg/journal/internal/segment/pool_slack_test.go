@@ -41,7 +41,7 @@ const refillPoll = time.Millisecond
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 
-	for deadline := time.Now().Add(hookDeadline); !cond(); time.Sleep(refillPoll) {
+	for deadline := time.Now().Add(hookDeadline); !cond(); <-time.After(refillPoll) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: the condition never held within %v", what, hookDeadline)
 		}

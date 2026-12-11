@@ -172,7 +172,7 @@ func newRigConfigured(t *testing.T, n int, cfg func(*Config)) *rig {
 	pool := segment.NewPool(maker, segment.Targets{Content: 2 * n}, nil, nil)
 	t.Cleanup(func() { pool.Stop() })
 	pool.Start()
-	for deadline := time.Now().Add(5 * time.Second); pool.Counters().Spares < int64(2*n); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); pool.Counters().Spares < int64(2*n); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never readied its spares: %+v", pool.Counters())
 		}
@@ -339,7 +339,7 @@ func (r *rig) settlePool(t *testing.T) {
 // deadline only, the worker's own goroutine being what it waits on.
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !cond(); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

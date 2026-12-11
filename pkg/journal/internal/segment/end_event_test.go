@@ -1235,7 +1235,7 @@ func TestEndTheRollDoesNotInstallBeforeTheEventsSnapshot(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the roll never wrote the successor's header")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	// Over a bounded wait, neither the event nor D's append returns: the

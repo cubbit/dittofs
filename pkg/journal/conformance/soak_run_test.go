@@ -713,7 +713,7 @@ func soakRepack(t *testing.T, f *journaltest.Fixture, log *soakLog) {
 // bare sleep to a deadline.
 func soakWaitReclaim(f *journaltest.Fixture, bound time.Duration) {
 	before := f.J.Stats().Counters.FreedBytes
-	for start := time.Now(); time.Since(start) < bound; time.Sleep(20 * time.Millisecond) {
+	for start := time.Now(); time.Since(start) < bound; <-time.After(20 * time.Millisecond) {
 		st := f.J.Stats()
 		if st.Counters.FreedBytes != before || st.RepackReserveBytes > 0 || st.Spares > 0 {
 			return

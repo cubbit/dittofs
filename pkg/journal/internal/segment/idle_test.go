@@ -111,7 +111,7 @@ func (r *idleRig) withUnread(unread func(core.SegmentID) bool) *idleRig {
 // refill that roll kicked before the counters are read.
 func waitSpares(t *testing.T, p *Pool, want int64) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
 		if c := p.Counters(); c.Spares >= want {
 			return
 		}
@@ -152,7 +152,7 @@ func (r *idleRig) advance(t *testing.T, d time.Duration) {
 // that died mid-seal, which the bound reports rather than a hang hides.
 func (r *idleRig) armed(t *testing.T) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
 		if r.clock.Pending() >= 1 {
 			return
 		}
@@ -173,7 +173,7 @@ func (r *idleRig) armed(t *testing.T) {
 // not waited for.
 func (r *idleRig) sealed(t *testing.T, n int64) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
 		if got := r.set.Counters().Sealed; got >= n {
 			r.armed(t)
 			return
@@ -538,7 +538,7 @@ func TestTheSealerStopsAndJoins(t *testing.T) {
 			if time.Now().After(deadline) {
 				return
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 	})
 
@@ -666,7 +666,7 @@ func TestAFailingSealDoesNotKillTheWorker(t *testing.T) {
 		t.Fatalf("the fault schedule: %v", err)
 	}
 	r.advance(t, 2*core.IdleSealAge)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
 		st0, st1 := idleState(s0), idleState(s1)
 		if st0 == sealEnded && st1 == sealSealed {
 			break

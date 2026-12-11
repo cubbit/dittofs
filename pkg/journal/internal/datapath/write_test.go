@@ -102,7 +102,7 @@ func warm(t *testing.T, c *Core, s *Share, files ...core.FileID) {
 			t.Fatalf("warm-up WriteAt: %v", err)
 		}
 	}
-	for deadline := time.Now().Add(5 * time.Second); c.pool.Counters().Spares < 2*testStreams; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); c.pool.Counters().Spares < 2*testStreams; <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never readied its spares: %+v", c.pool.Counters())
 		}
@@ -149,7 +149,7 @@ func (h recordHolds) waiting() int {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !cond(); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

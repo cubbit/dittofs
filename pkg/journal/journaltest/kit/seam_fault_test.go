@@ -55,7 +55,7 @@ func waitPending(t *testing.T, c *sim.TestClock) {
 		if time.Now().After(deadline) {
 			t.Fatal("nothing waited on the clock")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 

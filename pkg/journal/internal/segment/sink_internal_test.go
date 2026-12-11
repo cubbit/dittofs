@@ -34,7 +34,7 @@ func TestSinkCalledUnderAppendDomain(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the pool never readied a spare")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	h := format.RecordHeader{Kind: format.KindTruncate, File: core.NewFileID([16]byte{1}), Extent: core.Extent{Off: 10}, Version: core.Version{Counter: 1}, Tag: 7}

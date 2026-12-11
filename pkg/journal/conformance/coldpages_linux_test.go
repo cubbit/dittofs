@@ -78,7 +78,7 @@ func TestColdSpareReadAhead(t *testing.T) {
 	evicted := time.Now().Add(30 * time.Second)
 	evictPages(t, dir)
 	for in, all := residentPages(t, dir); in*100 > all && time.Now().Before(evicted); in, all = residentPages(t, dir) {
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 		evictPages(t, dir)
 	}
 	if in, all := residentPages(t, dir); in*100 > all {
@@ -108,7 +108,7 @@ func TestColdSpareReadAhead(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	in, all := residentPages(t, seg)
 	for in < all && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 		in, all = residentPages(t, seg)
 	}
 	if in < all {

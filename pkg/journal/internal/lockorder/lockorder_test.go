@@ -224,7 +224,7 @@ func TestLockRecordsBeforeItWaits(t *testing.T) {
 			wg.Wait()
 			t.Fatalf("no same-domain violation while a Lock was blocked on a held one: the attempt was recorded only after the wait")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	close(release)
 	joined := make(chan struct{})

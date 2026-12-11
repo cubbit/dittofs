@@ -68,7 +68,7 @@ func TestPassMovesAndFrees(t *testing.T) {
 		if time.Duration(n)*5*time.Millisecond >= copyWait {
 			t.Fatalf("sealed segments after the idle seal = 0, want the written one sealed within %v", copyWait)
 		}
-		time.Sleep(5 * time.Millisecond)
+		<-time.After(5 * time.Millisecond)
 	}
 	// A post-seal write rolls the file's stream a live active segment, so
 	// the pass's copies land in it and the freed storage — not a spare the
@@ -249,7 +249,7 @@ func TestPassDeferredLossHandover(t *testing.T) {
 	// durable — the worker is held off, so nothing else may have taken the
 	// claim — and the leaving of the set and the storage being counted are
 	// what the wait reads.
-	for deadline := time.Now().Add(copyWait); !p.setGone(src) || p.freedGain(freedBefore) == 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(copyWait); !p.setGone(src) || p.freedGain(freedBefore) == 0; <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the source gone=%v and freed %d after %v, want it retired once its record was durable", p.setGone(src), p.freedGain(freedBefore), copyWait)
 		}
@@ -1053,7 +1053,7 @@ func TestPassAReaderNeverMissesARepointedExtent(t *testing.T) {
 		if n > int(copyWait/time.Millisecond) {
 			t.Fatal("the reader did not read within the wait while the pass was parked, want at least one read before the release")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	hold.Release()
 	r := awaitRepack(t, done)
@@ -1177,7 +1177,7 @@ func (p *passFixture) requireGapOf(t *testing.T, tag core.ShareTag, when string,
 		if time.Now().After(deadline) {
 			t.Fatalf("%s: set less share figure = %d, want %d: the figure missed or over-took bytes landed outside a write", when, got, want)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 
@@ -1633,7 +1633,7 @@ func TestPassAHandOverRefusedForAnotherRetirementFreesNothing(t *testing.T) {
 		if time.Duration(n)*5*time.Millisecond >= copyWait {
 			t.Fatalf("the source's retirement freed %d, want the source's storage: the bytes belong to whoever retires the segment", gain)
 		}
-		time.Sleep(5 * time.Millisecond)
+		<-time.After(5 * time.Millisecond)
 	}
 	if !p.setGone(seg) {
 		t.Fatal("the holding retirement left the source in the set, want it unlinked where the pass could not")

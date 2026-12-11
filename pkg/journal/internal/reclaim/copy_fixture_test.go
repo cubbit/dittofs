@@ -640,7 +640,7 @@ func TestTheCopyFixtureCoreRunsItsRetirementWorker(t *testing.T) {
 	}
 	// Polling the set itself, a millisecond between reads, with the
 	// fixture's own wait as the backstop.
-	for deadline := time.Now().Add(copyWait); len(inSet()) != 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(copyWait); len(inSet()) != 0; <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the emptied sealed segments %v still in the set after %v, want them retired by the core's worker", inSet(), copyWait)
 		}

@@ -421,7 +421,7 @@ func stormOpen(b *testing.B, streams int, tr *stormTrace, joint bool) (*journal.
 			b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
 				st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 	if err != nil {

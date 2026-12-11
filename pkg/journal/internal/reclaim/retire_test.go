@@ -166,7 +166,7 @@ func (f *retireFixture) gate(t *testing.T) *durability.Durability {
 	t.Cleanup(func() { _ = streams.Close() })
 	t.Cleanup(d.Stop)
 	pool.Start()
-	for deadline := time.Now().Add(10 * time.Second); pool.Counters().Spares < 1; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); pool.Counters().Spares < 1; <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the rig's pool never readied a spare: %+v", pool.Counters())
 		}
@@ -218,7 +218,7 @@ func queuedEntry(w *Worker, seg core.SegmentID) (queued, located bool) {
 // inside the bounded window, failing the test when it never does.
 func waitCond(t *testing.T, d time.Duration, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(d); ; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(d); ; <-time.After(time.Millisecond) {
 		if cond() {
 			return
 		}

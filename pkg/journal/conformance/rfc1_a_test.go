@@ -564,7 +564,7 @@ func TestRFC1A_LostStampIsOffered(t *testing.T) {
 		syncFile(t, f.Share(k), journaltest.File(k))
 	}
 	f.Advance(journaltest.IdleSealAge)
-	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(2 * time.Second); ; <-time.After(10 * time.Millisecond) {
 		for {
 			freed, err := f.J.Repack(t.Context(), 2*journaltest.FixtureMaxBytes, journal.RepackScope{})
 			stub(t, "Repack", err)
@@ -963,7 +963,7 @@ func TestRFC1A_UnlinkUnderRead(t *testing.T) {
 
 		removed.Release()
 		renamed.Release()
-		for deadline := time.Now().Add(2 * time.Second); listed(t, f, name); time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(2 * time.Second); listed(t, f, name); <-time.After(time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("share %d: segment %d, left holding nothing, is still in the directory after the read", k, e.Location.Segment)
 			}

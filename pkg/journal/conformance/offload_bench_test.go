@@ -103,7 +103,7 @@ func jbOpenFull(b *testing.B, streams int, maxBytes int64) (dir string, j *journ
 				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
 					st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 	} else if wait := pool.WaitSpares(b.Context()); wait != nil {
 		b.Logf("bench: the capped pool's wait ended: %v", wait)
@@ -367,7 +367,7 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 			if w := j.Stats().Counters.WrittenBytes; w-written >= evictLimit {
 				written = w
 			} else {
-				time.Sleep(evictPollSleep)
+				<-time.After(evictPollSleep)
 				continue
 			}
 		}

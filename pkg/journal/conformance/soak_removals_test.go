@@ -149,7 +149,7 @@ func soakDrainWait(t *testing.T, f *journaltest.Fixture, log *soakLog) (stuck []
 	t.Helper()
 
 	next := time.Now().Add(soakDrainRepackGrace)
-	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+	for start := time.Now(); ; <-time.After(20 * time.Millisecond) {
 		got := soakStuckSegments(f)
 		st := f.J.Stats()
 		if len(got) == 0 && st.UnreclaimedEndedBytes < journaltest.SegmentCap {

@@ -65,7 +65,7 @@ func TestReadAheadMakesEvictedPagesResident(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	got := residentPages(t, fd, n)
 	for got < pages && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 		got = residentPages(t, fd, n)
 	}
 	if got < pages {
