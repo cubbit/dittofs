@@ -24,6 +24,13 @@ func mustMarshalSD(t *testing.T, d *sd.SD) []byte {
 	return b
 }
 
+func TestSetACLRefusesOversizedACL(t *testing.T) {
+	d := &sd.SD{DACL: &sd.ACL{ACEs: []sd.ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}
+	if err := setACL(filepath.Join(t.TempDir(), "f0"), "user.x", d); err != unix.E2BIG {
+		t.Fatalf("setACL error = %v, want E2BIG", err)
+	}
+}
+
 // A worker serves a sequence of requests against a local directory, and a
 // read returns the hash of exactly the bytes the pattern wrote.
 func TestWorkerLocal(t *testing.T) {

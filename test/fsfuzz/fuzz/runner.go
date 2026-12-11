@@ -42,9 +42,10 @@ type UserCred struct {
 	Keytab   string `json:"keytab,omitempty"`
 }
 
-// validate refuses a uid or gid that cannot name a fixture user: a negative
-// value or 0xFFFFFFFF is rejected when the worker starts, and 0 would leave
-// it running as root, where a domain user is expected (DESIGN.md §4.1).
+// validate refuses a uid or gid outside 1..0xFFFFFFFE. Such a value cannot
+// name a fixture user: a negative id or 0xFFFFFFFF would not set the worker's
+// credential as intended, and 0 would leave it running as root, where a domain
+// user is expected (DESIGN.md §4.1). The uint32 conversion happens after this.
 func (c UserCred) validate(name string) error {
 	const maxID = int64(math.MaxUint32)
 	if int64(c.UID) <= 0 || int64(c.UID) >= maxID {

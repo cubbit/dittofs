@@ -554,11 +554,18 @@ func editACL(r *Request) (*Output, error) {
 	if err := applyACEEdit(d, r); err != nil {
 		return out, err
 	}
+	return out, setACL(r.Path, name, d)
+}
+
+// setACL writes d as an ACL xattr. A descriptor whose ACL is too large for its
+// 16-bit size field is refused with E2BIG, the errno the kernel itself uses
+// for an xattr value over the limit.
+func setACL(path, name string, d *sd.SD) error {
 	b, err := d.Marshal()
 	if err != nil {
-		return out, unix.E2BIG
+		return unix.E2BIG
 	}
-	return out, unix.Setxattr(r.Path, name, b, 0)
+	return unix.Setxattr(path, name, b, 0)
 }
 
 // applyACEEdit inserts, removes or changes the one entry r names in d.

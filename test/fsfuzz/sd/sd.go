@@ -209,10 +209,9 @@ func (l *ACL) validate() error {
 	return nil
 }
 
-func (l *ACL) marshal(b []byte) error {
-	if err := l.validate(); err != nil {
-		return err
-	}
+// marshal writes an ACL that validate accepted; SD.Marshal validates before
+// allocating the buffer this writes into.
+func (l *ACL) marshal(b []byte) {
 	rev := l.Revision
 	if rev == 0 {
 		rev = 2
@@ -234,7 +233,6 @@ func (l *ACL) marshal(b []byte) error {
 		}
 		off += sz
 	}
-	return nil
 }
 
 func unmarshalACL(b []byte) (*ACL, error) {
@@ -331,14 +329,10 @@ func (d *SD) Marshal() ([]byte, error) {
 	binary.LittleEndian.PutUint32(b[12:], uint32(offSACL))
 	binary.LittleEndian.PutUint32(b[16:], uint32(offDACL))
 	if d.SACL != nil {
-		if err := d.SACL.marshal(b[offSACL:]); err != nil {
-			return nil, err
-		}
+		d.SACL.marshal(b[offSACL:])
 	}
 	if d.DACL != nil {
-		if err := d.DACL.marshal(b[offDACL:]); err != nil {
-			return nil, err
-		}
+		d.DACL.marshal(b[offDACL:])
 	}
 	if d.Owner != nil {
 		d.Owner.marshal(b[offOwner:])
