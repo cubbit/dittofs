@@ -46,8 +46,9 @@ from the first pull request and the epic that turns it green removes the entry.
 
 **At the end of the epic:**
 
-- `engine-conformance` runs 49 new tests (48 rows, §10.4's split in two, D6) and a red subtest in
-  two existing tests, 51 entries in all, each graded known at its named check;
+- `engine-offload` runs 51 new top-level tests (48 rows, §10.4's split in two, D6, and the red
+  halves of `TestRFC8C_Settings` and `TestV20` as tests of their own, D5), 51 entries in all, each
+  graded known at its named check, and `engine-conformance` runs as it did;
 - `enginetest` takes `WithCarver`, `WithChain`, `WithSyncer` and `WithRefs`, each refusing by name
   while its component cannot be composed, in an order a table test pins, and the fixture controls
   the rows call, each refusing by name the same way until the epic that needs it builds it;
@@ -143,7 +144,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | --- | --- | --- | --- | --- |
 | R5 | Each red row is one entry naming the test exactly, never a pattern, with `status` `fail`, `fix` `planned`, `category` `feature`, never `intermittent`, a `reason`, and `issue` quoted, naming the epic issue of the epic that turns it green | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind"; `test/engine/known.yaml`'s header | T12.2 to T12.8 |
 | R6 | Each entry's `message` is the text of the check that fails, specific enough that no other failure contains it | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind" | T12.1 to T12.8 |
-| R7 | A red half added to a test that passes is a subtest with its own entry only where the test's green half is itself in subtests, each graded on its own; a test that asserts in its own body gets a new test beside it, since a parent failing through known subtests is graded known whatever its body did | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
+| R7 | A red half of a test that passes is a new top-level test in an `engine_offload` file, with its own entry, never a subtest of the green test: a parent failing through known subtests is graded known whatever its body did, and the green test's file belongs to v1.0's suite (D9) | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
 | R8 | #5757's four entries and the two #5261 entries stay as they are, not re-pointed | MUST | plan §1.4 | T12.5 |
 
 **Group A rows, the offload path**
@@ -274,10 +275,12 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8A_RetryLaterAtTheShareLimit`: both assert in
   their own bodies, and the grader counts a parent failing through known subtests as known whatever
   its body did (`failedThroughSubtests`), so a red subtest would excuse any failure of the body
-  until epic 18, and #5757's message would pin nothing. The two extensions (`TestRFC8C_Settings`,
-  `TestV20`) gain one subtest each, named for the half it adds, with its own entry (R7): their other
-  legs are subtests, each still graded on its own. `TestV20`'s runs in
-  `TestV20` itself, not through `overBoth`, since the offload half has nothing to check over the
+  until epic 18, and #5757's message would pin nothing. The halves of the two extensions
+  (`TestRFC8C_Settings`, `TestV20`) are new tests beside them too, not subtests: their parents' files
+  carry `engine_conformance`, which a row of this epic never touches (D9, R7).
+  `TestRFC8C_SettingsPoolHalf` is a top-level test in `rfc8_halves_test.go`; `TestV20OffloadHalf` is
+  a top-level test in `internal/vfs/integration/offload_rows_test.go`, under `engine_offload`, run
+  on its own rather than through `overBoth`, since the offload half has nothing to check over the
   fake journal and would double its entries. Prior art: none found.
 - **D6, "§10.4 destroyed material" is two tests.** Its crash leg (a crash before `Unmark`, cleared
   by the reseed) turns green with the reseed, the rest with eviction, so the leg is its own test
@@ -306,7 +309,11 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   `test/engine/known.yaml`, which keeps v1.0's entries as they are. A row whose legs are subtests
   has an entry per subtest and none of its own. A row file cannot see the `engine_conformance`
   helpers, so it keeps its own copies of the four it needs. Wherever this plan's epics say
-  `known.yaml` of one of this epic's rows, they mean `offload-known.yaml`. The two suites fold into
+  `known.yaml` of one of this epic's rows, they mean `offload-known.yaml`. Every row is a top-level
+  test in an `engine_offload` file, never a subtest of a test in an `engine_conformance` file, the
+  halves D5 adds beside first-part tests included. The change that lands `TestV20OffloadHalf`
+  (T12.8) adds `./internal/vfs/integration/...` to the `engine-offload` suite's `cmd`, since the
+  suite runs only `./pkg/engine/conformance/...` until then. The two suites fold into
   one, the tag and the known file with them, once v1.0 has shipped and its suite may change again.
   Prior art: `engine-soak`, its own tag and known file beside `engine-conformance`.
 - **D2's amendment (user decision, 2026-12-11).** The remote store a row faults is RFC 4's in-memory
@@ -333,14 +340,14 @@ pkg/engine/conformance/
   rfc8_remote_test.go     T12.3  the read, clone and fill rows
   rfc8_restart_test.go    T12.4  the restart rows
   rfc8_material_test.go   T12.5  §10.4's two tests and the §3.2 row
-  rfc8_a_test.go, rfc8_cover_test.go  T12.5 the two remote-half tests, beside their #5757 parents
+  rfc8_halves_test.go     T12.5  the two remote-half tests; T12.8 TestRFC8C_SettingsPoolHalf
   rfc8_health_test.go     T12.6  the health, drain and scheduler rows, with the ref-record corruption they use
   rfc8_space_test.go      T12.7  the local-space and isolation rows
   rfc8_reseed_test.go     T12.8  §15.3's reseed row
-  rfc8_cover_test.go      T12.8  TestRFC8C_Settings's subtest
   rfc14_test.go           T12.8  L9
-internal/vfs/integration/rows_test.go  T12.8  TestV20's offload subtest
+internal/vfs/integration/offload_rows_test.go  T12.8  TestV20OffloadHalf, under engine_offload
 test/engine/offload-known.yaml  T12.2 to T12.8  one entry per red test or subtest (D9)
+test/suites.yaml        T12.8  ./internal/vfs/integration/... in engine-offload's cmd (D9)
 ```
 
 ## 6. Subtasks
@@ -635,22 +642,26 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 
 - **Track:** the team. **Depends on:** T12.4.
 - **Covers:** R5 to R7, R55 to R58.
-- **Deliverables:** `TestRFC8C_Reseed` in `rfc8_reseed_test.go`; a subtest `the pool half` of
-  `TestRFC8C_Settings` (D7); `TestRFC14_L9` in `rfc14_test.go`, through the fixture's open-state
-  table, evicting through epic 18's loop on occupancy, as `TestRFC8B_OccupancyTriggersEviction`
-  does, never through T12.3's `Evict`, so it needs nothing of T12.3; a subtest `the offload half` of
-  `TestV20`, run in `TestV20` itself rather than through `overBoth`, with `compose` passing the
-  options to `enginetest.New`; their entries.
+- **Deliverables:** `TestRFC8C_Reseed` in `rfc8_reseed_test.go`; `TestRFC8C_SettingsPoolHalf`, a
+  top-level test in `rfc8_halves_test.go` beside `TestRFC8C_Settings` (D5, D7); `TestRFC14_L9` in
+  `rfc14_test.go`, through the fixture's open-state table, evicting through epic 18's loop on
+  occupancy, as `TestRFC8B_OccupancyTriggersEviction` does, never through T12.3's `Evict`, so it
+  needs nothing of T12.3; `TestV20OffloadHalf`, a top-level test in
+  `internal/vfs/integration/offload_rows_test.go` under `engine_offload`, run on its own rather than
+  through `overBoth`, passing the options to `enginetest.New`, with `./internal/vfs/integration/...`
+  added to the `engine-offload` suite's `cmd` (D9); their entries. Every file this subtask writes
+  carries `engine_offload`, and none of them is an `engine_conformance` file.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
   | §2.5 reseed | `TestRFC8C_Reseed` | c, ch, s, `WithRefs` | carver | 19 |
-  | §2.4 settings, pool half | `TestRFC8C_Settings/the_pool_half` | c, ch, s | carver | 16 |
+  | §2.4 settings, pool half | `TestRFC8C_SettingsPoolHalf` | c, ch, s | carver | 16 |
   | L9 | `TestRFC14_L9` | c, ch, s | carver | 18 |
-  | V20, offload half | `TestV20/the_offload_half` | c, ch, s | carver | 18 |
+  | V20, offload half | `TestV20OffloadHalf` | c, ch, s | carver | 18 |
 - **Acceptance criteria:**
   - Each row is written whole as R55 to R58 state it and graded known at its message;
-    `TestRFC8C_Settings` and `TestV20`'s other subtests stay green.
+    `TestRFC8C_Settings` and `TestV20` are unchanged and stay green, and `engine-conformance` runs
+    as it did.
 - **Tests:** the four, red.
 - **Rules:** none beyond §2.
 

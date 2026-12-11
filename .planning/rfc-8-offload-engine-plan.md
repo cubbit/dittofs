@@ -168,13 +168,13 @@ first part's in-memory journal already holds the journal's two consumers.
 
 ### 1.4 What epic 12 must deliver
 
-**The suite and its registration.** The rows join the engine's conformance suite the first part
-registered, `engine-conformance` (`pkg/engine/conformance`, tag `engine_conformance`,
-`known: test/engine/known.yaml`, `tier: pr`, in group `engine`), so no new suite, tag or group is
-registered and RFC 8's suites paragraph needs no change. Each red row is one `known.yaml` entry as
-`CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue of the epic that turns it green;
-those issues exist before epic 12's pull request lands (§1.5's instruction). Four entries stay as
-they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
+**The suite and its registration.** The rows run in their own suite, `engine-offload`
+(`pkg/engine/conformance`, tag `engine_offload`, `known: test/engine/offload-known.yaml`,
+`tier: pr`), never in the first part's `engine-conformance`, whose tests and entries v1.0 keeps as
+they are (epic 12's D9); the two fold into one once v1.0 has shipped. Each red row is one
+`offload-known.yaml` entry as `CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue
+of the epic that turns it green; those issues exist before epic 12's pull request lands (§1.5's
+instruction). Four entries of `test/engine/known.yaml` stay as they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
 `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8B_SharedJournal` already name #5757 ("the share
 limit and clone rows pass with the offload", under roadmap epic #5487), as the first part's epic 10
 does. They are not re-pointed. Epic 18's settled answer for a put-healthy store turns them green,

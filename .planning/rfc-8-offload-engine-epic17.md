@@ -882,7 +882,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - Each row that turns green here was seen failing on its own assertion with this epic's change to
     its path reverted, as epic 12's §9 asks.
 - **Tests:** `fill`'s table run ungated, every row filling (catches a gate that ignores the
-  switch, R63). The thirteen rows, in `engine-conformance`. Doubles: RFC 4's in-memory store, kind 2,
+  switch, R63). The thirteen rows, in `engine-offload` (epic 12's D9). Doubles: RFC 4's in-memory store, kind 2,
   under its fault wrapper, kind 3; the fixture's fault `kv.KV`, kind 3. "§7.1 the order" is also run
   once over a build with the two steps swapped, which must fail it (R51).
 - **Rules:** rule 6, the entries; rule 8, the rows run over the real journal on a real directory.

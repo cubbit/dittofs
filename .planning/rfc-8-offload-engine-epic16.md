@@ -449,7 +449,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
     rewritten, in the same change, to the first refusal its row meets now: `WithRefs`'s for a row
     that asks for it, since `New` checks it right after the syncer (epic 12 D1); `PrimaryPair`'s for
     a row that calls it before its first pass; otherwise the first unbuilt control it calls,
-    `fixture: RunPass is not built` for most.
+    `fixture: the offload pass is not built` for most.
     `Recorder()`, epic 12's D8 control for RFC 5's engine rows, made real: what the codec under the
     syncer recorded (RFC 4's outputs, such as its verification failures), read after the fact.
   Consumed by T16.3 (the flow a pass puts through), T16.4 (`Healthy`), T16.5 (the close order),
@@ -525,7 +525,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   - In `enginetest`: `RunPass(ctx, share)` made real, posting every dirty file of the share and
     waiting until their runs return; `BlockNextRun("offload", shard)` made real, a hold on the
     in-memory store's next put for that shard (kind 3); every `known.yaml` entry whose message is
-    `fixture: RunPass is not built` rewritten to the failure it meets now, over the real journal the
+    `fixture: the offload pass is not built` rewritten to the failure it meets now, over the real journal the
     journal's `stub: Offload`; epic 15's O1 crash test (`TestRFC8A_OffloadSurvivesACrashInEachState`)
     rewritten to the same.
   Consumed by T16.4 to T16.10, epic 18 (the passes its refusal path's step 3 starts by posting
@@ -661,7 +661,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty
     bytes is due at each tick; a removing share is still paused.
-  - Every Group A row runs twice in `engine-conformance`, and every subtest is green or graded known
+  - Every Group A row runs twice in `engine-offload` (epic 12's D9), and every subtest is green or graded known
     at its own entry.
 - **Tests:** at `offloadDue`'s result and the scheduler's `Stats`: `Ungated()` with a put-unhealthy
   store, the tenant not paused and its passes dispatched (catches a gate that ignores the switch,
@@ -734,7 +734,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   namespace before the flow opens, refuse the share with its error, the binding as it was, `Start`
   whole (R40), and keep the settings on the binding for its passes (§9). In `internal/node/content`,
   `Params.Settings` and `Settings(ns)` as D7 says, with its `decision:`; the fixture's settings table
-  registers `pkg/carver/section`. `TestRFC8C_Settings/the_pool_half` corrected to the row D11 amends
+  registers `pkg/carver/section`. `TestRFC8C_SettingsPoolHalf` corrected to the row D11 amends
   if it differs, and its `known.yaml` entry removed. Consumed by T16.3, which hands each pass the
   binding's settings.
 - **Acceptance criteria:**
@@ -770,7 +770,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains §15.2's "§2.3 unbind and drop" leg with a
   pass in flight, green. Every other row's message checked against the failure it meets now.
 - **Acceptance criteria:**
-  - Each listed row and its rerun subtest pass in `engine-conformance`, their entries gone; no
+  - Each listed row and its rerun subtest pass in `engine-offload`, their entries gone; no
     remaining entry's message is stale.
 - **Tests:** the rows. Each one's assertion is broken once by reverting the code it guards (the
   straddler's drop, the registry's floor, the join, the report per block) and seen failing on it

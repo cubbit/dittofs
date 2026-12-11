@@ -481,7 +481,9 @@ boundary and cuts exactly as one long stretch would have.
 Two exceptions keep a tail from waiting forever:
 
 - **Age.** The caller **MAY** declare an artificial end real once the held tail's
-  oldest byte has reached the offload pass's maximum age ([RFC 8 §6.2](rfc-8-engine.md#6.2%20When%20a%20file%20is%20offered)). That is
+  oldest byte has reached the offload pass's maximum age ([RFC 8 §6.2](rfc-8-engine.md#6.2%20When%20a%20file%20is%20offered)),
+  for a tail held mid-file at a limit cut; at a file's end the settled-end rule
+  above decides, and the end is real. That is
   the only forced cut of a held tail, so a stream that stops writing is fully offloaded
   within that age.
 - **Widening back.** Where the chunk before the stretch is a ref shorter than
