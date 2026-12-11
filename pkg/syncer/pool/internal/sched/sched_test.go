@@ -1102,6 +1102,13 @@ func TestFloorCreditAtTopQuantum(t *testing.T) {
 
 	r.s.Done(a, math.MaxInt64)
 
+	// The release credits at most the debt plus one quantum; that sum must
+	// fit an int64 or the credit wraps into a deeper debt.
+	f, qu := r.fc(1, Background), ownQuantum(r.s.stores[1])
+	if debt := uint64(-f.deficit); qu != 1<<62 || debt+uint64(qu) > math.MaxInt64 {
+		t.Fatalf("after Done with the largest held: debt %d plus quantum %d; want the quantum 2^62 and a sum inside int64", debt, qu)
+	}
+
 	if e := r.s.Next(); e != es[2] {
 		t.Fatalf("Next after the jump released the flow at the floor = %v, want its head", e)
 	}
