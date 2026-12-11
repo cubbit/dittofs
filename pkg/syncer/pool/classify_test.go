@@ -34,6 +34,7 @@ var rfcTable = []struct {
 		verdict{retry: errorRetry, counts: true, cause: remote.ErrTransient},
 		verdict{retry: errorRetry, counts: true, cause: remote.ErrTransient}},
 	{"ErrCorrupt", remote.ErrCorrupt, remote.ErrCorrupt, verdict{retry: errorRetry, counts: true, cause: remote.ErrCorrupt}, verdict{}},
+	// ErrMalformed matches ErrCorrupt; its put verdict pins that it is matched first.
 	{"ErrMalformed", remote.ErrMalformed, remote.ErrMalformed, verdict{}, verdict{}},
 }
 
@@ -166,6 +167,9 @@ func TestTriesSlowTailAllowed(t *testing.T) {
 	if tr.slowTailAllowed() {
 		t.Errorf("slowTailAllowed after one slow tail = true, want false")
 	}
+	if !(tries{errors: 2}).slowTailAllowed() {
+		t.Errorf("slowTailAllowed with two error attempts made = false, want true")
+	}
 	if (tries{errors: 3}).slowTailAllowed() {
 		t.Errorf("slowTailAllowed with three error attempts made = true, want false")
 	}
@@ -195,8 +199,8 @@ func TestTriesRetriesASlowTailOnce(t *testing.T) {
 func TestBackoffIsBoundedAndRepeatable(t *testing.T) {
 	var name remote.Name
 	for _, k := range []retryKind{errorRetry, throttledRetry, slowTailRetry} {
-		for _, attempt := range []int{1, 2, 3, 4, 5, 6, 7, 64} {
-			ceiling := min(5*time.Second, 100*time.Millisecond<<min(attempt, 6))
+		for _, attempt := range []int{1, 2, 3, 4, 5, 6, 7, 40, 64} {
+			ceiling := min(5*time.Second, 100*time.Millisecond<<min(attempt, backoffMaxShift))
 			for i := range 200 {
 				name[0], name[1] = byte(i), byte(attempt)
 				got := backoff(7, name, k, attempt)

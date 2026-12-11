@@ -30,9 +30,12 @@ type verdict struct {
 
 // classify reads a try's error as RFC 3 §1.3's table does, over RFC 4's error
 // set. ErrThrottled is matched before ErrTransient, which it wraps, and
-// ErrMalformed before ErrCorrupt. Any other error, a context's ending, a local
-// failure or a transform's material error, is neither retried nor counted, and
-// the caller returns it as it is.
+// ErrMalformed before ErrCorrupt. Any other error, a local failure or a
+// transform's material error, is neither retried nor counted, and the caller
+// returns it as it is. So is a context's ending, which is right only for the
+// caller's ctx: a try the syncer ends itself, at the first-byte bound, the
+// floor or a slow tail, also returns ctx.Err(), and the caller gives that try
+// the verdict of the rule that ended it rather than classifying its error.
 func classify(err error, d remote.Direction) verdict {
 	switch {
 	case errors.Is(err, remote.ErrThrottled):
