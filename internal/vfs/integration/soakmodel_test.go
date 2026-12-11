@@ -35,9 +35,11 @@ type soakOp struct {
 	done     bool         // the call answered success
 	verifier vfs.Verifier // an unstable write's verifier, which a Commit must match to acknowledge it
 	// grow marks a truncate that sets the size at or above the one the file's
-	// operations leave. The engine answers it before any sync, and its group
-	// commit commits it lazily (pkg/engine/remove.go, Truncate), so it
-	// is acknowledged by a later Commit, as an unstable write is.
+	// operations leave. The engine answers it once its journal record is
+	// durable, and its group commit commits it lazily (pkg/engine/remove.go,
+	// Truncate). The model still acknowledges it only at a later Commit, as an
+	// unstable write is, which is weaker than the engine's promise; a
+	// follow-up will change the model.
 	grow bool
 	// acked is set once the client was told the op is durable: a stable
 	// write, a shrinking truncate or a deallocate answered success, or an
@@ -144,11 +146,11 @@ func (m *soakModel) file(name string, created time.Time) *fileModel {
 // write, a shrinking truncate or a deallocate with success.
 //
 // decision: a growing truncate is not acknowledged when it answers, only by a
-// later Commit of the same process, because the engine answers a grow before
-// any sync and its group commit commits it later (its remove.go), so a crash
-// before that may drop it. RFC 8 does not say whether a grow must be stable
-// on return; NFSv3 asks for SETATTR to be on stable storage before the reply.
-// Overturned if RFC 8 makes a grow stable on return, or the engine does.
+// later Commit of the same process. This is weaker than the engine's promise:
+// the engine answers a grow once its journal record is durable, so a crash
+// keeps it, and only its existence commit is lazy (RFC 8 section 8). The model
+// is kept as it is for now. A follow-up issue tracks making it acknowledge a
+// grow when it answers.
 func (f *fileModel) add(op *soakOp, stable bool) *soakOp {
 	op.acked = op.done && (stable || op.kind == opDeallocate || op.kind == opTruncate && !op.grow)
 	f.ops = append(f.ops, op)
