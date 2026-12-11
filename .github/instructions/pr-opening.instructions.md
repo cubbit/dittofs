@@ -168,18 +168,24 @@ cannot be armed unchecked. Do not arm with a bare `gh pr merge <PR> --auto`.
 
 The check counts each writer's latest verdict, so an approval from an account without write
 access does not count, and neither does one followed by a request for changes. It counts any
-thread it did not fetch as open. It is necessary, not sufficient: it matches only the exact tag,
-and reads no bot's review body and no Conversation-tab comment, so read those for a blocking
-point before you arm. Resolve each answered thread that is not an
+thread it did not fetch as open. It is necessary, not sufficient: it matches only the tag, in any
+case and with any white space between its two words, wherever it stands in a body, a quote or a
+code block too, and reads no bot's review body, none of the PR author's own review bodies, no body of an
+`APPROVED` review and no Conversation-tab comment, so read those for a blocking point before you
+arm. Resolve each answered thread that is not an
 `issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
 the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
 writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. An `objection (blocking)` thread is
 resolved by its objector (`REVIEW.md` §2a). The script reads the bodies too: it refuses while
 a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
-no later approval of theirs follows; a re-requested reviewer still counts, and a dismissed
-review does not. A bot never approves, so its blocking points reach the check as threads
+no later approval of theirs follows, a body edited after that approval counting from its edit; a
+re-requested reviewer still counts, and a dismissed review does not. A bot never approves, so its blocking points reach the check as threads
 instead. Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review
-body and thread yourself, and arm with `gh pr merge <PR> --auto --match-head-commit <head>`.
+body and thread yourself, check that a writer's latest review approves the current head and no
+writer's latest review requests changes, and arm with
+`gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
+printed. Taking it from that same answer, not from a later `gh pr view`, keeps a push made while you
+read from being armed unread.
 
 Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
 (`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new

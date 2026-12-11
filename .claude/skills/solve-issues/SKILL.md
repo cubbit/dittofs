@@ -234,10 +234,10 @@ What the queue does not do is your part:
   upper one is retargeted onto the target after the lower one merges. An agent that
   holds several issues on the same code (step 1) is the usual case.
 - **Ejections.** A PR that conflicts or turns a check red inside the queue is
-  removed from it. Hand it back to that issue's agent with the failure — it has the
-  context you do not — and disarm it before the fix is pushed
-  (`gh pr merge <PR> --disable-auto`) if it is still armed. Once fixed, it is armed again as above, once the
-  fixed head is approved with no open thread.
+  removed from it. First disarm it if it is still armed (`gh pr merge <PR> --disable-auto`),
+  so no push the fix makes can re-enter the queue unreviewed. Then hand it back to that
+  issue's agent with the failure — it has the context you do not. Once fixed, it is armed
+  again as above, once the fixed head is approved with no open thread.
 
 On `develop`, the default branch, the issues close themselves on merge; on
 any other target, close them by hand. To add verification notes use
