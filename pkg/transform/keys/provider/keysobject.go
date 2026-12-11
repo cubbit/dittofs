@@ -33,9 +33,10 @@ const (
 	// decision: a keys object is at most 256 KiB, the S3 profile's bound on
 	// a control object (RFC 4 §4.13 leaves the bound to the profile),
 	// checked here before any put; a profile with a lower bound needs it
-	// taken from the store. At about 150 bytes a record that is about 1,700
-	// records, and since no record is ever deleted, a namespace rotating its
-	// data key daily reaches it in about four years. The reader refuses past
+	// taken from the store. A data-key rotation grows the object by about
+	// 195 bytes, so it refuses at about the 1,340th rotation, and since no
+	// record is ever deleted, a namespace rotating its data key daily
+	// reaches it in about three years and eight months. The reader refuses past
 	// the same bound, so raising it is a version 2, or older binaries refuse
 	// genuine larger objects; so is splitting the object.
 	maxKeysObject = 256 << 10
