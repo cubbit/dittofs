@@ -34,6 +34,11 @@ syncer options made real) and on **S6** for the rows that evict through the real
 **Blocks:** epic 18, which calls T17.7's cancellation of queued speculation from `write.go` for
 every write it paces or refuses; epic 19, through track C's order only.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal

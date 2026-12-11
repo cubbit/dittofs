@@ -27,6 +27,11 @@ step 3 (T14.4); epic 19, whose late attach and reseed build on the tenants a lat
 removal source's rebuild (T14.1, T14.5); epic 20, which reads the scheduler's figures for `work_queue_stalled`
 and the drain (T14.1).
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal

@@ -53,6 +53,11 @@ gate on eviction, and whose reseed reads `Content.Materials` and unmarks through
 (T18.4); epic 21, which wires `Deps.Destroyed` from each store configuration's key provider (T18.4,
 D9); epic 22, which burns the rows down over the real journal once S6 lands.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal

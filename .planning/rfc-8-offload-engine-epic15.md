@@ -35,6 +35,11 @@ record to the transaction T15.4 shapes and Mark's destroyed-material check to T1
 whose reseed reads the `encodings` T15.3 persists; epic 20, which reads the pipeline's outcomes and
 failing-file counts.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal

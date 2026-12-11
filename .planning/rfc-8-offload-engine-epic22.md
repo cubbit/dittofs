@@ -36,6 +36,11 @@ row for the soak (RFC 3 §8.1) closes on the first scheduled nightly run of T22.
 changes of the settled defaults, and the first real-service run, are read against the series this
 epic starts on the reference box.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal

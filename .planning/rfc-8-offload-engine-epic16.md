@@ -38,6 +38,11 @@ reads the put health T16.4 keeps and makes its gates obey T16.6's switch; epic 1
 gates the re-offer T16.3's passes make; epic 20, which reads the pass outcomes and put health
 T16.3 and T16.4 keep; and S3, which this epic's end is.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal
