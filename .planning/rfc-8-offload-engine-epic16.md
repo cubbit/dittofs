@@ -384,10 +384,10 @@ pkg/engine/
   internal/policy/        T16.6  Gates, Ungated (D6)
   enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
-  enginetest/ungated_on.go, ungated_off.go  T16.6  engine_ungated and !engine_ungated: the fixture defaults to WithoutGates() under the tag
   enginetest/remote.go    T16.1  FaultRemote made real, over RFC 4's fault wrapper, two stores
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
   enginetest/work.go      T16.3  BlockNextRun("offload") made real
+  enginetest/ungated_on.go, ungated_off.go  T16.6  engine_ungated and !engine_ungated: the fixture defaults to WithoutGates() under the tag
   enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
   conformance/rfc8_*_test.go  T16.6  every TestRFC8A_* row of an engine_offload file a function of the fixture's options, rerun under the §3.2 row; T16.10 the rows' legs corrected; engine_conformance files unchanged
   flow_test.go, pass_test.go, pause_test.go, prune_test.go, settings_test.go  T16.1 to T16.9  the unit tests
@@ -399,10 +399,10 @@ internal/node/
   arch_test.go            T16.6  enginetest refused in production code
   content/content.go      T16.1  the syncer built over the stores (pool.New, Register); T16.9 Params.Settings, Settings(ns) compares the recorded Target
   content/content_test.go T16.9  the comparison's table
-docs/internals/rfcs/rfc-8-engine.md  T16.6  §2.6's Deps gains Gates (D6); T16.7 §8.3's rule, E16 and §15.1's row clip a straddler (D4); §2.4 and §15.3's row are amended by this document's pull request (D11)
-test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
 test/engine/ungated-known.yaml  T16.6  #5757's three Group A rows, for engine-offload/ungated
 test/suites.yaml          T16.6  engine-offload's option ungated; engine_ungated in lint-go's vet list
+docs/internals/rfcs/rfc-8-engine.md  T16.6  §2.6's Deps gains Gates (D6); T16.7 §8.3's rule, E16 and §15.1's row clip a straddler (D4); §2.4 and §15.3's row are amended by this document's pull request (D11)
+test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
 ```
 
 ## 6. Subtasks
@@ -673,9 +673,11 @@ test/suites.yaml          T16.6  engine-offload's option ungated; engine_ungated
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty
     bytes is due at each tick; a removing share is still paused.
-  - Every Group A row runs twice: the `engine_offload` rows in `engine-offload` under
-    `TestRFC8A_NoGateIsSafety`, the first part's in `engine-offload/ungated` (epic 12's D9); every
-    subtest and rerun is green or graded known at its own entry.
+  - Every Group A row runs twice in `engine-offload` (epic 12's D9), and every subtest is green or graded known
+    at its own entry.
+  - The first part's Group A rows run again in `engine-offload/ungated` (epic 12's D9), each green or
+    graded known in `test/engine/ungated-known.yaml`; the rerun above is of the `engine_offload` rows,
+    under `TestRFC8A_NoGateIsSafety` in `engine-offload`.
 - **Tests:** at `offloadDue`'s result and the scheduler's `Stats`: `Ungated()` with a put-unhealthy
   store, the tenant not paused and its passes dispatched (catches a gate that ignores the switch,
   R41); the node's import walk refusing a planted `enginetest` import (catches the route to the
