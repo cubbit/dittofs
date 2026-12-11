@@ -958,7 +958,16 @@ check of its own beside that one.
 A **remote store** is a store configuration ([RFC 13 §3](rfc-13-configuration.md#3.%20Scopes)): endpoint,
 bucket, credential reference, transform chain and the rest. A **namespace** is
 created on one, with its bound fields — prefix, chunking settings, whether it
-encrypts — fixed at creation. The API applies RFC 13's classes and nothing else:
+encrypts — fixed at creation. The API applies RFC 13's classes and one rule of
+its own, the first below:
+
+- a namespace's create is refused `400` `invalid`, naming
+  `spec.settings.remote.prefix`, when its prefix is, holds or is held by another
+  namespace's prefix on the same endpoint and bucket, compared as bytes, as S3
+  compares keys: two stores never share a namespace
+  ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
+  ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
+  may overlap, and a deleted namespace's prefix is free once its record goes;
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
