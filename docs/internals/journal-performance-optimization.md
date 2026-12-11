@@ -50,6 +50,15 @@ These came out of the 2026-11-26 round the hard way; they apply to every future 
   trims and drops the page cache before each job, not before each count, so the first count of
   a job runs on a fresh device and an empty cache and is the fastest of the job: compare count 1
   with count 1, or run one count per job.
+- **On the `ditto-run --bench` host, `J1_MixedDurability` and `J1_WriteSequential/1m-sync` are
+  bimodal.** `J1_MixedDurability` runs at about 95 ms or about 500 ms, `1m-sync` at about 8 or
+  about 22 ms, and the mode flips between jobs and within one, the same build in both (iteration
+  7). Read every sample's mode in the before and the after; a split that follows the job
+  boundaries is the host, not the change, until shown otherwise.
+- **A durability micro-benchmark runs at steady state.** Hold each arm for tens of seconds, with
+  the journal's own background syncs (the seals) running beside it: a 250 ms run measured the
+  page cache's start-up backlog and reported an 8× gain that a 30 s run turned into a loss
+  (iteration 7).
 
 ## Iteration 1 — 2026-11-26: page faults, seals, locks, spares
 
@@ -315,6 +324,11 @@ merged tip.
 *Later rounds:* iteration 6 found candidate 2 unavailable on the PM9A1 RAID 1 hosts, whose queue
 reports `write_zeroes_max_bytes` 0. At iteration 6's tip the one-writer large row refuses no spare
 at all, so the spare-bound picture below describes `7e3505d0e`, not the current code.
+Iteration 7 built candidate 5, direct placement with `pwritev`, and measured it on this host:
+the large row's throughput does not move, as predicted, but the rows that write into the page
+cache gain up to 56% at 1 MiB records, whose copy costs far more than the 65,640 B record
+measured here, and the large row's p99 falls 15–29%. The content-record pool stays, for a file
+with no vectored write.
 
 **Context.** This round read the dedicated Linux benchmark host (a Linux ext4 volume)
 instead of the MacBook. It used three runs: the small pre-merge run with
@@ -1464,3 +1478,117 @@ refuses no spare in any build.
 
 **Artifacts**: the three builds, the four-writer rows and both runs' raw outputs are not in the
 repository; the conclusions above are all they supported.
+
+## Iteration 7 — 2026-12-10: one write per record, and a sync of one file's blocks
+
+*The vectored write is built (#7993); io_uring, a linked write and sync, and a sync of one
+file's blocks are dead ends.*
+
+**Context.** Two questions. First, whether a record's header and payload can reach the file as
+one operation. They already do: `AppendRecord` copies the header, a write's modification time,
+the payload and the padding into one pooled buffer, and the stream writes it with one `pwrite`.
+What is left to remove is the copy of the payload. Second, whether a sync of a file sharing a
+segment with another can cover only its own blocks, rather than the `fdatasync` of the whole
+segment that `Stream.Sync` makes.
+
+Iteration 2b ranked the first as candidate 5, direct placement with `pwritev`, worth at most 2%
+of the large row's wall time.
+
+The journal could not answer the second question as it stands. Its durability is a prefix: a
+sync covers the segment through an offset, and the marks and recovery trust that offset. A
+sync of one file's blocks would either claim the other file's records durable or need that
+model redesigned, so the question was asked of the device first, with raw micro-benchmarks
+that run no journal code. The host is iteration 6's.
+
+The variants:
+
+- **1a, io_uring**: a content record written as one `IORING_OP_WRITEV` of three buffers (the
+  header and modification time, the caller's payload where it lies, the padding), through a
+  minimal io_uring client with a pool of rings.
+- **1a, pwritev**: the same three buffers through one `pwritev`.
+- **1b** (micro): a 4 KiB or 64 KiB `pwrite` and `fdatasync`, against a write linked to an
+  `fsync` (`IORING_FSYNC_DATASYNC`) in one io_uring submission. 1024 synced writes per run.
+- **2a and 2b** (micro): one writer streams 1 MiB blocks unsynced into a ring of eight 256 MiB
+  segments, a sealer `fdatasync`s each segment the stream leaves, off the writer's path, as a
+  seal does, and a second writer appends 4 KiB records into the current segment, syncing each.
+  The second writer's sync is an `fdatasync` of the segment (today's), or
+  `sync_file_range(WAIT_BEFORE|WRITE|WAIT_AFTER)` over its record followed by a device cache
+  flush, an `fdatasync` of a clean second file (2a), or the range alone, which flushes no cache
+  and is not durable (2b, the ceiling). Each arm runs 30 s, with the stream unpaced (saturated)
+  or paced at 400 MB/s, about half the device.
+
+### Results
+
+1a, benchstat, n=9 per build, each variant against the base run in the same session:
+
+| Row | pwritev | io_uring |
+| --- | --- | --- |
+| `J1_WriteSequential/1m-nosync` MiB/s | **+56%** | +56% |
+| `J1_WriteSequential/256k-nosync` MiB/s | +7% | +7% |
+| `J1_WriteSequential/64k-nosync` MiB/s | +4% | −6% |
+| `J1_WriteSequential/4k-nosync` MiB/s | ~ | **−23%** |
+| `J1_LargeSequential` MiB/s, one writer and four | ~ | ~ |
+| `J1_LargeSequential` p99-write-µs, one writer | −15% | −16% |
+| `J1_LargeSequential` p99-write-µs, four writers | **−29%** | −19% |
+| B/op, rows of 64 KiB and up | −50% to −99% | −50% to −99% |
+| allocs/op | +5% to +49% | +4% to +98% |
+
+The sync rows of `J1_WriteSequential` show no throughput change. `J1_MixedDurability` and
+`1m-sync` cannot be read (the measurement rule above): the afternoon's io_uring jobs all ran in
+the slow mode of `J1_MixedDurability` and its base jobs in the fast one, which read as a −81%
+regression, but the night's base jobs ran in the slow mode too.
+
+1b: no difference. p50 about 1.3–1.4 ms and p99 about 4.6 ms in both arms, at 4 KiB and at
+64 KiB (n=20).
+
+2a and 2b, benchstat, n=8, the synced writer's write and sync:
+
+| Stream paced at 400 MB/s | fdatasync (today) | range + flush (2a) | range alone (2b) |
+| --- | --- | --- | --- |
+| p50 | 4.4 ms | 3.1 ms (~, p=0.10) | 0.038 ms |
+| p99 | 9.2 ms | **30 ms (+229%)** | 0.30 ms |
+| p99.9 | 23 ms | **122 ms (+425%)** | 0.35 ms |
+| synced writes in 30 s | 6,600 | 6,600 | 618,000 |
+| a seal's p50 | 5 ms | 144 ms | 63 ms |
+| the flush alone, p50 / p99 | — | 2.8 / 13 ms | — |
+
+Saturated, 2a cut the p99 by 55% (355 to 158 ms) but the stream fell 41% (2.1 to 1.2 GiB/s),
+with the stream waiting on the sealer for 26–28 s of each 30 in every arm.
+
+### Discovered
+
+- **The copy costs CPU, which shows only where the device is not the limit.** The page-cache
+  rows gain up to 56%, and the large row's write tail shortens, but its throughput, the
+  device's, does not move.
+- **io_uring from Go costs more per write than the copy it saves below 64 KiB.** Reaching the
+  descriptor, filling the ring and entering the kernel cost more than `pwritev`, which gets
+  the same gain on large writes and loses nothing on small ones.
+- **A sync's floor is the device cache flush.** The range alone takes 38 µs; the flush that
+  makes it durable takes 2.8 ms at p50, most of today's 4.4 ms. A sync of one file's blocks
+  cannot go below it.
+- **Whole-segment syncs are cheap at steady state.** The synced writer's frequent `fdatasync`s
+  keep the segment nearly clean, so each one writes little besides the flush. A range sync
+  leaves the stream's pages dirty for the seal, whose p50 rises from 5 to 144 ms, and a flush
+  that meets a seal waits behind it: the tail triples.
+- **A 250 ms run of the same question reported p50 −88%.** It measured the first `fdatasync`
+  dragging the page cache's start-up backlog, not the steady state.
+
+### Built
+
+- **The vectored write**, through `pwritev` (#7993): a content record is written as its pooled
+  header prefix, the caller's payload and its padding, with no copy.
+
+### Dead ends added
+
+16. **io_uring for a record's write**: below 64 KiB it costs more than the copy it saves, and
+    `pwritev` gets the whole gain. Retry only with a ring the stream owns and batches into, and
+    a profile that shows the system call.
+17. **A write and its sync linked in one io_uring submission**: no difference, since the flush
+    is the cost. Retry only on a device whose flush is not the larger part of a synced write.
+18. **A sync of one file's blocks**, `sync_file_range` with a device cache flush: no gain at
+    p50, and the tail three to five times longer, at the price of a redesigned durability
+    model. Retry only with evidence that the flush, not the writeback, has become cheap, and
+    with an RFC ruling on per-file durability in a shared segment.
+
+**Artifacts**: the builds, the micro-benchmarks and the raw outputs are not in the repository;
+the conclusions above are all they supported.
