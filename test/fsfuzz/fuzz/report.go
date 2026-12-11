@@ -108,11 +108,18 @@ func (rp *Report) Write(dir string) (string, error) {
 	if m := rp.Minimized; m != nil {
 		files["minimized.plan"] = m.Plan.Format()
 		files["minimized.trace"] = Trace(m.Result)
-		fmt.Fprintf(&sum, "minimised to %d steps in %d runs\n", len(m.Plan.Steps), m.Runs)
+		if m.Incomplete {
+			fmt.Fprintf(&sum, "minimisation incomplete after %d runs (budget exhausted)\n", m.Runs)
+		} else {
+			fmt.Fprintf(&sum, "minimised to %d steps in %d runs\n", len(m.Plan.Steps), m.Runs)
+		}
 		if len(m.Leads) > 0 {
 			fmt.Fprintf(&sum, "leads (other divergences met while minimising): %s\n", strings.Join(m.Leads, ", "))
 		}
 		fmt.Fprintf(&sum, "\nreplay: fsfuzz run --plan %s\n\n%s", filepath.Join(d, "minimized.plan"), m.Plan.Format())
+	} else {
+		_ = os.Remove(filepath.Join(d, "minimized.plan"))
+		_ = os.Remove(filepath.Join(d, "minimized.trace"))
 	}
 	files["summary.txt"] = sum.String()
 	for name, content := range files {

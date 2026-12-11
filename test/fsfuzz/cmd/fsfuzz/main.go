@@ -210,15 +210,9 @@ func runCmd(args []string) (int, error) {
 	// A reference-vs-reference control compares Samba with itself, so DittoFS's
 	// accepted divergences must not mask a control failure. Load the protocol's
 	// known list only for a DittoFS side, or when the caller names one.
-	var known *fuzz.Known
-	if env.Dut != "ref" || *knownFile != "" {
-		if *knownFile == "" {
-			*knownFile = filepath.Join(c.Repo, "test/fsfuzz/known-"+env.Proto+".yaml")
-		}
-		known, err = fuzz.LoadKnown(*knownFile)
-		if err != nil {
-			return 2, err
-		}
+	known, err := loadKnown(env.Dut, env.Proto, *knownFile, c.Repo)
+	if err != nil {
+		return 2, err
 	}
 	r, err := fuzz.NewRunner(*env, b.Hooks(), os.Stderr)
 	if err != nil {
@@ -284,42 +278,13 @@ func runCmd(args []string) (int, error) {
 			failed++
 			fmt.Printf("round %d: DIVERGES at step %s: %s\n", p.Round, res.Diverge.Step, res.Signature())
 			tc.Failure = &junitMessage{Message: fmt.Sprintf("%s at step %s", res.Signature(), res.Diverge.Step)}
-			// Put the failing case on disk before anything else: dt grades a cell
-			// with a JUnit reader from that file, so a later report error must not
-			// turn a found divergence into a green one.
-			if *junitFile != "" {
-				early := append(append([]junitCase(nil), cases...), tc)
-				if err := writeJUnit(*junitFile, early); err != nil {
-					return 2, err
-				}
-			}
-			rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: env.Profile, Auth: env.Auth,
-				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)), Original: res}
-			// Persist and report the original plan and trace before the stability
-			// replays and the unbounded minimiser: a cell timeout on either path
-			// must still leave the round replayable.
-			dir, err := rp.Write(*reports)
+			var err error
+			tc, err = handleDivergence(r, res, p, tc, cases, *junitFile, *reports, *minimize, failureMeta{
+				Profile: env.Profile, Auth: env.Auth,
+				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)),
+			})
 			if err != nil {
 				return 2, err
-			}
-			fmt.Printf("  report: %s\n", dir)
-			tc.Failure.Message += "; report " + dir
-			if *junitFile != "" {
-				early := append(append([]junitCase(nil), cases...), tc)
-				if err := writeJUnit(*junitFile, early); err != nil {
-					return 2, err
-				}
-			}
-			stable, sigs := fuzz.Stability(r, res)
-			rp.Stable, rp.Sigs = stable, sigs
-			if _, err := rp.Write(*reports); err != nil {
-				return 2, err
-			}
-			if stable && *minimize {
-				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
-				if _, err := rp.Write(*reports); err != nil {
-					return 2, err
-				}
 			}
 		}
 		// Rewritten after every round, so a run stopped part way still
@@ -336,6 +301,65 @@ func runCmd(args []string) (int, error) {
 	}
 	fmt.Printf("\n%d passed, %d known, %d diverged, %d not run\n", passed, knownN, failed, notRun)
 	return exitCode(failed, notRun), nil
+}
+
+// failureMeta is the report header a divergence needs beyond the result itself.
+type failureMeta struct {
+	Profile, Auth, Kernel, Commit string
+}
+
+// handleDivergence persists a failing round and rewrites its report around the
+// stability replays and minimisation. The JUnit case and the original plan are
+// on disk before the first replay, so a timeout cannot hide the round or lose
+// what replays it.
+func handleDivergence(x fuzz.Executor, res *fuzz.Result, p *fuzz.Plan, tc junitCase, cases []junitCase, junitFile, reports string, minimize bool, meta failureMeta) (junitCase, error) {
+	if junitFile != "" {
+		early := append(append([]junitCase(nil), cases...), tc)
+		if err := writeJUnit(junitFile, early); err != nil {
+			return tc, err
+		}
+	}
+	rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: meta.Profile, Auth: meta.Auth,
+		Kernel: meta.Kernel, Commit: meta.Commit, Original: res}
+	dir, err := rp.Write(reports)
+	if err != nil {
+		return tc, err
+	}
+	fmt.Printf("  report: %s\n", dir)
+	tc.Failure.Message += "; report " + dir
+	if junitFile != "" {
+		early := append(append([]junitCase(nil), cases...), tc)
+		if err := writeJUnit(junitFile, early); err != nil {
+			return tc, err
+		}
+	}
+	stable, sigs := fuzz.Stability(x, res)
+	rp.Stable, rp.Sigs = stable, sigs
+	if _, err := rp.Write(reports); err != nil {
+		return tc, err
+	}
+	if stable && minimize {
+		rp.Minimized = fuzz.Minimize(x, res, os.Stderr)
+		if _, err := rp.Write(reports); err != nil {
+			return tc, err
+		}
+	}
+	return tc, nil
+}
+
+// loadKnown reads the accepted divergences for a run. A reference control
+// compares a server with itself, so it starts with no known list: DittoFS's
+// accepted differences must not hide a control failure. An explicit --known
+// still applies to either side.
+func loadKnown(dut, proto, explicit, repo string) (*fuzz.Known, error) {
+	if dut == "ref" && explicit == "" {
+		return nil, nil
+	}
+	path := explicit
+	if path == "" {
+		path = filepath.Join(repo, "test/fsfuzz/known-"+proto+".yaml")
+	}
+	return fuzz.LoadKnown(path)
 }
 
 // dutMismatch reports a DUT the caller asked for that the fixture is not.

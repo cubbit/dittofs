@@ -151,7 +151,7 @@ jobs:
           # unit/windows moves no file bytes but is skipped for its cost;
           # journal-platforms.yml covers the journal on Windows. fs-fuzz's base
           # cell compares DittoFS over SMB, which the node does not serve yet,
-          # so it is skipped until its first green round; its samba control
+          # so it is skipped while the node serves no SMB; its samba control
           # compares the reference against itself and runs. The select
           # after the skip keeps only the suites that have moved in (the
           # header), so a new suite runs only once it is named there.

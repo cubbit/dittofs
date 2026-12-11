@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"encoding/xml"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -128,5 +130,74 @@ func TestJUnitRounds(t *testing.T) {
 		c[1].Code != "round-2" || c[1].Failure == nil || c[1].Failure.Message != "stat:size:dir at step 03" ||
 		c[2].Code != "round-3" || c[2].Skipped == nil || c[2].Skipped.Message != "not run: tree setup" {
 		t.Fatalf("read back as %+v from:\n%s", c, b)
+	}
+}
+
+// A reference control starts with no known list, so a DittoFS divergence cannot
+// hide a control failure; an explicit file still applies, and a DittoFS side
+// reads its protocol's list.
+func TestLoadKnown(t *testing.T) {
+	repo := t.TempDir()
+	known := filepath.Join(repo, "known.yaml")
+	if err := os.WriteFile(known, []byte("divergences: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadKnown("ref", "smb", "", repo)
+	if err != nil || got != nil {
+		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
+	}
+	if _, err := loadKnown("dfs", "smb", known, repo); err != nil {
+		t.Errorf("dfs with an explicit file: %v", err)
+	}
+	if _, err := loadKnown("ref", "smb", known, repo); err != nil {
+		t.Errorf("ref with an explicit file: %v", err)
+	}
+	if _, err := loadKnown("dfs", "smb", "", repo); err != nil {
+		t.Errorf("dfs default path may be absent: %v", err)
+	}
+}
+
+// artifactExec checks, on every replay, that the failing round is already on disk.
+type artifactExec struct {
+	t       *testing.T
+	reports string
+	junit   string
+	round   uint64
+	res     *fuzz.Result
+	calls   int
+}
+
+func (e *artifactExec) Run(p *fuzz.Plan) *fuzz.Result {
+	e.calls++
+	dir := filepath.Join(e.reports, fmt.Sprintf("round-%d", e.round))
+	if _, err := os.Stat(filepath.Join(dir, "original.plan")); err != nil {
+		e.t.Errorf("replay %d: the report was not on disk: %v", e.calls, err)
+	}
+	if _, err := os.Stat(e.junit); err != nil {
+		e.t.Errorf("replay %d: the JUnit case was not on disk: %v", e.calls, err)
+	}
+	return e.res
+}
+
+// A failing round's JUnit case and original report exist before the first
+// stability replay, and the returned case names the report.
+func TestHandleDivergenceWritesBeforeReplay(t *testing.T) {
+	p, err := fuzz.Generate("smb", fuzz.LatestGen, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &fuzz.Result{Plan: p, Diverge: &fuzz.Divergence{Step: "03", Sig: "open:errno:EACCES/OK"}}
+	reports, junit := t.TempDir(), filepath.Join(t.TempDir(), "junit.xml")
+	x := &artifactExec{t: t, reports: reports, junit: junit, round: p.Round, res: res}
+	tc := junitCase{Code: "round-42", Name: "round-42", Failure: &junitMessage{Message: "diverges"}}
+	got, err := handleDivergence(x, res, p, tc, nil, junit, reports, false, failureMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.calls < 2 {
+		t.Errorf("stability replayed %d times, want at least 2", x.calls)
+	}
+	if !strings.Contains(got.Failure.Message, "report ") {
+		t.Errorf("junit message %q does not name the report", got.Failure.Message)
 	}
 }

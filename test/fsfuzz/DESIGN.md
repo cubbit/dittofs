@@ -1211,6 +1211,10 @@ At 12 steps that is at most 78 replays. Going from the last step down keeps the 
 removal would orphan (an `open` whose slot later steps use) alive longest, so fewer replays
 are wasted.
 
+Minimisation is capped at five minutes (`fuzz.MinimiseBudget`), so a divergence whose replays
+are slow cannot consume the cell's timeout. When the cap expires, the report keeps the best
+plan found and says `minimisation incomplete`; `original.plan` is always there.
+
 Each candidate must reproduce the **same signature**, not merely some divergence: removing the
 `open` of step 2 typically turns the failure into `pread:errno:EBADF/…` or into a different
 real bug, and a minimiser that accepted that would converge on the easiest divergence to hit,
