@@ -362,9 +362,15 @@ func TestRFC8A_Widening(t *testing.T) {
 	if got, w := extentsOf(t, f, id, n), extentsOf(t, f, whole, n); !slices.Equal(got, w) {
 		t.Errorf("after the widened pass the chunking is %v, want one pass's over the same bytes %v: the run re-tiled over its neighbours", got, w)
 	}
-	// Evicted whole, so the read reaches the new refs' blocks, the
-	// neighbours' bytes among them as the pass read them.
-	evictMarked(t, f, id, n)
+	// The neighbours were released mid-pass, so the journal holds only the
+	// overwrite, which the pass marked; evicting it leaves every byte to the
+	// new refs' blocks, the neighbours' bytes among them as the pass read them.
+	if got, want := f.Offloaded(id), []entity.Extent{{Offset: n / 2, Length: int64(len(over))}}; !slices.Equal(got, want) {
+		t.Fatalf("after the widened pass the journal marks %v, want the overwrite %v: the neighbours were released mid-pass", got, want)
+	}
+	if err := f.Evict(id); err != nil {
+		t.Fatalf("Evict the overwrite after the widened pass: %v", err)
+	}
 	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
 		t.Error("the re-tiled refs read other than the file's bytes")
 	}
