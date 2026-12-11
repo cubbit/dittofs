@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/health"
@@ -41,8 +42,10 @@ func TestEncodeConditionsCanonical(t *testing.T) {
 	}
 }
 
-// At most maxPerName conditions of one name are stored, those sorting
-// first, beside every condition of another name.
+// At most maxPerName conditions of one name are stored on namespaces,
+// journals and shares, those sorting first, beside every condition of another
+// name and the store's of the same name, which sorts after the namespaces. A
+// cap that drops the store's condition with the namespaces past it fails here.
 func TestEncodeConditionsCapsEachName(t *testing.T) {
 	t.Parallel()
 	var conds []health.Condition
@@ -53,6 +56,20 @@ func TestEncodeConditionsCapsEachName(t *testing.T) {
 	var stored []condition
 	if err := json.Unmarshal(encodeConditions(conds), &stored); err != nil {
 		t.Fatal(err)
+	}
+
+	var mk []health.Condition
+	for i := range maxPerName + 1 {
+		mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeNamespace, ID: fmt.Sprintf("n%03d", i)}})
+	}
+	mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeStore, ID: "store-1"}})
+	var mkStored []condition
+	if err := json.Unmarshal(encodeConditions(mk), &mkStored); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }) || len(mkStored) != maxPerName+1 {
+		t.Errorf("stored %d of %d material_unavailable on namespaces and one on store-1, store kept %v; want the first %d namespaces and the store",
+			len(mkStored), maxPerName+2, slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }), maxPerName)
 	}
 	if len(stored) != maxPerName+1 || stored[0].Name != "journal_full" || stored[maxPerName].ID != fmt.Sprintf("s%03d", maxPerName-1) {
 		t.Errorf("stored conditions of %d share_unhealthy and one journal_full: got %d, last %+v; want journal_full and the first %d shares",

@@ -192,7 +192,9 @@ const maxPerName = 32
 
 // encodeConditions is conds as the status stores them: a JSON array, sorted
 // so the same conditions encode to the same bytes whatever order their
-// sources listed them in, at most maxPerName of each name; nil when there
+// sources listed them in, at most maxPerName of each name on namespaces,
+// journals and shares, beside every one on a store, the node or the
+// installation, of which there are few and which say the most; nil when there
 // are none. A condition's cause and detail are left out, as their text
 // changes while the condition stands, journal_full's figures for one, and
 // each change would rewrite the status at every turn.
@@ -218,10 +220,16 @@ func encodeConditions(conds []health.Condition) []byte {
 	})
 	out = slices.Compact(out)
 	var kept []condition
-	for i, c := range out {
-		if i < maxPerName || out[i-maxPerName].Name != c.Name {
-			kept = append(kept, c)
+	per := make(map[string]int)
+	for _, c := range out {
+		switch c.Scope {
+		case health.ScopeNamespace.String(), health.ScopeJournal.String(), health.ScopeShare.String():
+			if per[c.Name] == maxPerName {
+				continue
+			}
+			per[c.Name]++
 		}
+		kept = append(kept, c)
 	}
 	b, _ := json.Marshal(kept) // strings always marshal
 	return b

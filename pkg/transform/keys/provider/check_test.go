@@ -545,6 +545,129 @@ func TestAnUnreadMasterKeyIsNamedInStatus(t *testing.T) {
 	}
 }
 
+// The primary A read unavailable before any record names it is listed; A,
+// wrapping a namespace and read unavailable at a period, then rotated away
+// from while still answering unavailable: after three periods Status no
+// longer lists A, since no live record names it and it is not the primary,
+// so a period reads it no more. A key's last unavailable state kept after
+// nothing depends on it latches the store's material_unavailable and fails
+// here.
+func TestAStaleUnavailableMasterKeyLeavesStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	r := newCheckRig(t, keystest.NewRecords())
+	a, b := newMasterKey(t), newMasterKey(t)
+	p, oc := r.open(t, configOf(a, nil, a.pass), nil)
+	g := r.run(t, p)
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	if st := r.leaks.status(p); !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Errorf("Status().MasterKeysUnavailable with the primary A read unavailable and no record = %x, want A %x: the primary is listed though nothing names it", st.MasterKeysUnavailable, a.id)
+	}
+	oc.answer(a.id, nil)
+	g.period()
+	r.create(t, p, entity.NewNamespaceID(), true)
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	if st := r.leaks.status(p); !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Fatalf("control: Status().MasterKeysUnavailable with A read unavailable = %x, want A %x", st.MasterKeysUnavailable, a.id)
+	}
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure with B retired: %v", err)
+	}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure to B: %v", err)
+	}
+	if err := r.leaks.err(p.RotateMasterKey(ctx)); err != nil {
+		t.Fatalf("RotateMasterKey to B: %v", err)
+	}
+	for range 3 {
+		g.period()
+	}
+	if st := r.leaks.status(p); len(st.MasterKeysUnavailable) != 0 || len(st.MasterKeyNamespaces) != 0 {
+		t.Errorf("Status() after rotating away from A = unavailable %x on %d keys, want none: A wraps nothing and is not the primary", st.MasterKeysUnavailable, len(st.MasterKeyNamespaces))
+	}
+}
+
+// A, wrapping a namespace's records, retired for B before any rotation and
+// read unavailable at a period: Status lists A and maps it to that
+// namespace, since a live record still names it though it is not the
+// primary. A filter that keeps only the primary fails here.
+func TestARetiredMasterKeyInUseStaysInStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+	r := newCheckRig(t, keystest.NewRecords())
+	a, b := newMasterKey(t), newMasterKey(t)
+	p, oc := r.open(t, configOf(a, nil, a.pass), nil)
+	ns := entity.NewNamespaceID()
+	r.create(t, p, ns, true)
+	g := r.run(t, p)
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure with B retired: %v", err)
+	}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure to B: %v", err)
+	}
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	st := p.Status()
+	if !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Errorf("Status().MasterKeysUnavailable with the retired A read unavailable and still wrapping a namespace = %x, want A %x", st.MasterKeysUnavailable, a.id)
+	}
+	if got := st.MasterKeyNamespaces[string(a.id[:])]; len(got) != 1 || got[0] != ns {
+		t.Errorf("Status().MasterKeyNamespaces[A] = %v, want [%v]", got, ns)
+	}
+}
+
+// A read unavailable while it wraps the current data key, the data key then
+// re-wrapped under B, A answered active, three periods: A leaves Status,
+// though it still wraps the chunk-ID, chunking and export keys. A period that
+// re-reads only the current data keys' master keys keeps A's last state, and
+// its conditions, for good and fails here.
+func TestARecoveredKeyNamedOnlyByOldRecordsLeavesStatus(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	ctx := context.Background()
+	r := newCheckRig(t, keystest.NewRecords())
+	a, b := newMasterKey(t), newMasterKey(t)
+	p, oc := r.open(t, configOf(a, nil, a.pass), nil)
+	ns := entity.NewNamespaceID()
+	r.create(t, p, ns, true)
+	g := r.run(t, p)
+	if err := p.Reconfigure(ctx, configOf(a, []masterKey{b}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure with B retired: %v", err)
+	}
+	pass, err := p.VerifyEscrow(ctx, readFile(t, b.path))
+	if err != nil {
+		t.Fatalf("VerifyEscrow of B: %v", err)
+	}
+	if err := p.Reconfigure(ctx, configOf(b, []masterKey{a}, a.pass, pass)); err != nil {
+		t.Fatalf("Reconfigure to B: %v", err)
+	}
+	oc.answer(a.id, keys.ErrMaterialUnavailable)
+	g.period()
+	if st := r.leaks.status(p); !sameIDs(st.MasterKeysUnavailable, a.id) {
+		t.Fatalf("control: Status().MasterKeysUnavailable with A read unavailable = %x, want A %x", st.MasterKeysUnavailable, a.id)
+	}
+	rewrapUnder(t, p, ns, keys.KindDataKey) // A still wraps the chunk-ID, chunking and export keys
+	oc.answer(a.id, nil)
+	for range 3 {
+		g.period()
+	}
+	if st := r.leaks.status(p); len(st.MasterKeysUnavailable) != 0 {
+		t.Errorf("Status().MasterKeysUnavailable after A answered active = %x, want none", st.MasterKeysUnavailable)
+	}
+}
+
 // The primary-version read failing, then failing as ambiguous, two periods
 // each: nothing is reported, a Pin still pins, and
 // Status.MasterKeysUnavailable names the primary last read each period. A
