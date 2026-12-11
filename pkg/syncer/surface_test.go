@@ -21,8 +21,8 @@ var exportImporter = archtest.ExportImporter("./...")
 // Fetch and Prefetch apart and every stream an iter.Seq2, and no error value
 // or method that lands with its first caller; and pool's constructor, its
 // configuration of two worker counts and derived figures, and its clock;
-// pool's scheduler, only what pool calls; and the Group A suite's frame,
-// which exports no store. A change to any is a change to this list.
+// pool's scheduler, only what the epic's deliverable names for pool; and the
+// Group A suite's frame, which exports no store. A change to any is a change to this list.
 var frozen = map[string][]string{
 	".": {
 		"type ByClass[T any] struct{Demand T; Background T; Speculation T}",

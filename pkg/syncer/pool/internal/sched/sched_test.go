@@ -2,6 +2,7 @@ package sched
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -233,22 +234,24 @@ func TestRemove(t *testing.T) {
 		t.Fatal("Remove after Next returned the entry = true, want false")
 	}
 
-	r.s.Done(e, 0)
+	if r.s.Done(e, 0); r.s.inflight != 0 {
+		t.Fatalf("workers held after Done(e, 0) of the entry Remove missed: %d, want 0", r.s.inflight)
+	}
 
 	closed := r.add(2, Background, block, 1)[0]
 	if got := r.s.CloseFlow(2); len(got) != 1 || got[0] != closed || closed.Refused != Closed {
 		t.Fatalf("CloseFlow returned %v, refused %v; want the one queued entry refused as closed", got, closed.Refused)
 	}
 
-	ops, n := r.s.ops, r.fc(1, Background).len
+	ops, n, held := r.s.ops, closed.fc.len, r.s.inflight
 	for range 2 {
 		if r.s.Remove(closed) {
 			t.Fatal("Remove of a refused entry = true, want false")
 		}
 	}
 
-	if r.s.ops != ops || r.fc(1, Background).len != n {
-		t.Fatalf("Remove of a refused entry changed operations %d to %d, queue %d to %d", ops, r.s.ops, n, r.fc(1, Background).len)
+	if r.s.ops != ops || closed.fc.len != n || r.s.inflight != held {
+		t.Fatalf("Remove of a refused entry changed operations %d to %d, its queue %d to %d, workers %d to %d", ops, r.s.ops, n, closed.fc.len, held, r.s.inflight)
 	}
 
 	if _, err := r.s.Add(&Entry{Flow: 2, Class: Background}); !errors.Is(err, Closed) {
@@ -328,6 +331,34 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 
 			return r.opsOf()
 		}},
+		{"fast stores parked behind a slow store that empties", func(r *rig, n int) uint64 {
+			r.s.AddStore(1<<20, rate/8)
+			r.s.AddFlow(1<<20, 1<<20)
+			slow := r.add(1<<20, Background, block, 2)
+			for i := range n {
+				r.store(StoreKey(i), FlowKey(i))
+				r.add(FlowKey(i), Background, block, 3)
+			}
+
+			// The slow store's quantum is 8q; each fast flow ends its first
+			// transfer 20 quanta over and parks, then the slow store drains.
+			for range n + 1 {
+				if e := r.next(); e.Flow != 1<<20 {
+					r.over(e, 20)
+				} else if e != slow[0] {
+					r.t.Fatalf("slow store dispatched %v, want its head", e)
+				}
+			}
+
+			r.s.Remove(slow[1])
+			r.s.Done(slow[0], time.Duration(slow[0].charge))
+
+			if !r.s.cls[Background].ring.empty() {
+				r.t.Fatal("a store is on the ring with every fast flow parked and the slow store drained")
+			}
+
+			return r.opsOf()
+		}},
 		{"stores in debt", func(r *rig, n int) uint64 {
 			for i := range n {
 				r.store(StoreKey(i), FlowKey(i))
@@ -393,8 +424,11 @@ func TestDebtPastCapParksAgain(t *testing.T) {
 	f := r.fc(1, Background)
 	sc := r.sc(1, Background)
 	start := sc.round
-	paid := uint64((block - f.deficit + q - 1) / q)
 	dues := []uint64{f.due - start}
+
+	// Its turn left 1 ns after its charge of q-1; held 200 quanta over, it
+	// owes 200q-1 and its head another q-1: 201q-2, paid at round 201.
+	const paid = 201
 
 	for range 300 {
 		e := r.next()
@@ -403,7 +437,11 @@ func TestDebtPastCapParksAgain(t *testing.T) {
 				t.Fatalf("flow 1 dispatched at round %d after parking, want %d", sc.round-start, paid)
 			}
 
-			break
+			if want := []uint64{63, 126, 189, paid}; !slices.Equal(dues, want) {
+				t.Fatalf("flow 1 parked to rounds %v, want %v", dues, want)
+			}
+
+			return
 		}
 
 		r.s.Done(e, time.Duration(e.charge))
@@ -413,10 +451,7 @@ func TestDebtPastCapParksAgain(t *testing.T) {
 		}
 	}
 
-	want := []uint64{63, 126, 189, paid}
-	if len(dues) != len(want) || dues[0] != want[0] || dues[1] != want[1] || dues[2] != want[2] || dues[3] != want[3] {
-		t.Fatalf("flow 1 parked to rounds %v, want %v", dues, want)
-	}
+	t.Fatalf("flow 1 never dispatched; parked to rounds %v", dues)
 }
 
 // Two stores of one flow each, one flow holding four times its charge: at
@@ -618,7 +653,7 @@ func TestSlowStorePaysInQuantaGiven(t *testing.T) {
 	for range 400 {
 		e := r.next()
 		if e.Flow == 1 {
-			qu := r.s.quantum(&r.s.cls[Background])
+			qu := r.s.cls[Background].quantum()
 			if d := held[1] - held[2]; d > qu || d < -qu {
 				t.Fatalf("at S's next dispatch: S held %v, F %v; want within one quantum, %v", time.Duration(held[1]), time.Duration(held[2]), time.Duration(qu))
 			}
@@ -655,7 +690,7 @@ func TestDoneZeroMovesParkedFlowEarlier(t *testing.T) {
 	for range 50 {
 		e := r.serve()
 		if e.Flow == 1 {
-			if got := r.round(Background) - start; got >= first || got != first-1 {
+			if got := r.round(Background) - start; got != first-1 {
 				t.Fatalf("flow 1 dispatched at round %d after parking to %d, want %d", got, first, first-1)
 			}
 
@@ -851,7 +886,7 @@ func TestQuantumBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if qu := s.quantum(&s.cls[Background]); qu < est || qu > 2*est {
+			if qu := s.cls[Background].quantum(); qu < est || qu > 2*est {
 				t.Fatalf("estimate %d: quantum %d, want in [%d, %d]", est, qu, est, 2*est)
 			}
 		}
@@ -870,7 +905,7 @@ func TestQuantumBucketSharedLeave(t *testing.T) {
 	b := r.add(2, Background, block, 1)[0]
 	r.add(3, Background, block, 1)
 
-	qu := func() int64 { return r.s.quantum(&r.s.cls[Background]) }
+	qu := func() int64 { return r.s.cls[Background].quantum() }
 	if qu() != q {
 		t.Fatalf("quantum %d, want %d", qu(), q)
 	}
@@ -885,6 +920,72 @@ func TestQuantumBucketSharedLeave(t *testing.T) {
 
 	if qu() != q/2 {
 		t.Fatalf("quantum after both left: %d, want %d", qu(), q/2)
+	}
+}
+
+// A store released from the store wheel enters its quantum bucket once: when
+// it leaves again, the quantum falls back to the other store's.
+func TestReleasedStoreEntersBucketOnce(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1)
+	r.s.AddStore(2, 2*rate)
+	r.s.AddFlow(2, 2)
+	es := r.add(1, Background, block, 2)
+	r.add(2, Background, block, 100)
+	r.over(r.next(), 3)
+
+	for e := r.serve(); e != es[1]; e = r.serve() {
+		if e.Flow != 2 {
+			t.Fatalf("dispatched %v, want store 2's flow or store 1's last entry", e)
+		}
+	}
+
+	if qu := r.s.cls[Background].quantum(); qu != q/2 {
+		t.Fatalf("quantum after the released store left again: %d, want store 2's %d", qu, q/2)
+	}
+}
+
+// A store cannot be removed while a flow on it is open, even an idle one.
+func TestRemoveStoreWithOpenFlowPanics(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+
+	defer func() {
+		if recover() == nil {
+			t.Fatal("RemoveStore with an open idle flow did not panic")
+		}
+	}()
+
+	r.s.RemoveStore(1)
+}
+
+// A store removed while one of its transfers holds a worker stays until that
+// transfer's Done; a call on its closed flow is refused and dispatches
+// nothing.
+func TestRemoveStoreWaitsForLastDone(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	e := r.add(1, Background, block, 1)[0]
+	r.next()
+	r.s.CloseFlow(1)
+	r.s.RemoveStore(1)
+
+	if _, ok := r.s.stores[1]; !ok {
+		t.Fatal("RemoveStore dropped a store whose transfer holds a worker")
+	}
+
+	if _, err := r.s.Add(&Entry{Flow: 1, Class: Background, Size: block}); !errors.Is(err, Closed) {
+		t.Fatalf("Add after RemoveStore = %v, want Closed", err)
+	}
+
+	if x := r.s.Next(); x != nil {
+		t.Fatalf("Next after RemoveStore = %v, want nil", x)
+	}
+
+	r.s.Done(e, time.Duration(e.charge))
+
+	if _, ok := r.s.stores[1]; ok {
+		t.Fatal("the removed store is still kept after its last Done")
 	}
 }
 
