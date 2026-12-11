@@ -1,10 +1,16 @@
 package nfs
 
 import (
+	"crypto/rand"
 	"testing"
+	"time"
 
+	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
+	"github.com/cubbit/dittofs/pkg/adapter"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
 // account is a node whose share holds a file f its one user may open, that
@@ -16,7 +22,13 @@ type account struct {
 	id   vfs.Identity                  // the identity the adapter forwards for the user
 	new  func(complete bool) *v4client // a client of the user; with complete, past its RECLAIM_COMPLETE
 	end  func()                        // the account deleted or disabled
+	due  func()                        // the sessions' clock moved past a renewal, so the next SEQUENCE renews
 }
+
+// pastRenewal is how far a session's clock moves for its next SEQUENCE to
+// renew the lease rather than read the renewal kept: past the adapter's
+// renewal interval, one sweep long.
+const pastRenewal = memory.SweepEvery + time.Second
 
 // accounts are the ways a client's account goes after the client acquired
 // state (RFC 18 section 3.7): a Kerberos user's record deleted or disabled,
@@ -66,8 +78,25 @@ func krbAccount(t *testing.T) *account {
 	t.Helper()
 
 	f := newGSSFixture(t, 1<<20)
-	reg, addr := f.serveSessions(t)
-	n := &stateNode{t: t, mem: f.svc, reg: reg, addr: addr}
+	d := adapter.Deps{VFS: f.faults, Budgets: f.b, Metrics: metrics.New("test", "test")}
+	h := handlers(d)
+	// The sessions read the fixture's clock, as the contexts do, so the test
+	// moves a lease's renewal with no sleep.
+	h.Sessions = protocol.NewSessions(d.Budgets, f.clock, rand.Reader)
+	h.Callbacks = newCallbacks(h.Sessions, h.Owners)
+	t.Cleanup(h.Owners.Close)
+	srv, err := core.NewServer(d, nfsSettings(allVersions), core.Listener{
+		Services: []string{"nfs"}, Network: "tcp",
+		Protocol: protocol.New(tables(d, h), f.b, h.Sessions, f.clock, protocol.SignIn(f.faults)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start(t, srv)
+	addr := serving(t, srv)
+	t.Cleanup(func() { f.sweep(t, &gssServer{b: f.b, addr: addr}) })
+
+	n := &stateNode{t: t, mem: f.svc, reg: h.Sessions, addr: addr}
 	t.Cleanup(func() {
 		for _, cl := range n.held {
 			dropHeld(n.reg, cl)
@@ -78,11 +107,12 @@ func krbAccount(t *testing.T) *account {
 	f.svc.OpenToEveryone(t)
 	krb := "carol@" + gssRealm
 	carol := f.svc.AddKerberosUser(t, "carol", krb)
-	h := n.file("f", []byte("held"))
+	file := n.file("f", []byte("held"))
 
 	return &account{
-		n: n, file: putFH(h), h: h,
-		id: vfs.Identity{Proof: vfs.ProofTicket, Evidence: vfs.Evidence{Principal: carol, Name: krb}},
+		n: n, file: putFH(file), h: file,
+		id:  vfs.Identity{Proof: vfs.ProofTicket, Evidence: vfs.Evidence{Principal: carol, Name: krb}},
+		due: func() { f.clock.advance(pastRenewal) },
 		new: func(complete bool) *v4client {
 			cl := n.conn(0, 1)
 			cl.gss = f.setUp(t, cl.c, "carol")
@@ -108,6 +138,7 @@ func sysAccount(t *testing.T) *account {
 			return n.conn(aliceUID, 1).session("alice", complete)
 		},
 		end: func() { n.mem.DisableUser(t, alice) },
+		due: func() { n.mem.Clock.Advance(pastRenewal) },
 	}
 }
 
@@ -229,11 +260,12 @@ func TestAGoneAccountCompletesItsReclaimOverLoopback(t *testing.T) {
 }
 
 // A delegation is returned over the wire after the account that holds it is
-// deleted or disabled: the COMPOUND's SEQUENCE renews the client's lease
-// resolving no one, and the DELEGRETURN behind it, on the holder's session,
-// is served, while a new OPEN is still NFS4ERR_ACCESS (RFC 18 section 3.7).
-// Catches a SEQUENCE, or a return, that starts resolving the principal: the
-// client could then never give the delegation back.
+// deleted or disabled: the COMPOUND's SEQUENCE, past the renewal interval,
+// renews the client's lease resolving no one, and the DELEGRETURN behind it,
+// on the holder's session, is served, while a new OPEN is still
+// NFS4ERR_ACCESS (RFC 18 section 3.7). Catches a renewal, or a return, that
+// starts resolving the principal: the client could then never give the
+// delegation back.
 func TestAGoneAccountReturnsItsDelegationOverLoopback(t *testing.T) {
 	for _, row := range accounts {
 		t.Run(row.name, func(t *testing.T) {
@@ -242,6 +274,7 @@ func TestAGoneAccountReturnsItsDelegationOverLoopback(t *testing.T) {
 			sid := a.n.delegateAs(c, a.h, a.id)
 
 			a.end()
+			a.due()
 
 			c.do(a.file, delegReturn4(sid)).want(t, "the DELEGRETURN by "+row.name, nfs4OK, nfs4OK)
 			a.openRefused(t, c, "ob")
