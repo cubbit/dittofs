@@ -16,28 +16,24 @@ import (
 
 // Namespaces lists the namespaces whose ID sorts after after, in ID order.
 //
-// ponytail: every page reads every namespace in one transaction, through
-// the store index, which holds one key per namespace where the namespace's
-// own prefix holds all its content records: a page costs O(N) reads in the
-// namespace count. Page the index by ID once that cost shows in production,
-// where an installation holds namespaces in the ten thousands.
+// ponytail: every page scans the whole store index and reads the record of
+// every namespace after after, in one transaction: a page costs O(N) reads
+// in the namespace count. Page the index by ID once that cost shows in
+// production, where an installation holds namespaces in the ten thousands.
 func (c ControlPlane) Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error] {
 	return func(yield func(entity.Namespace, error) bool) {
 		var list []entity.Namespace
 		err := c.s.kv.View(ctx, func(r kv.Reader) error {
 			list = list[:0]
-			for row, err := range r.Scan([]byte{keys.KindNSR}, nil) {
-				if err != nil {
-					return err
-				}
-				if len(row.Key) != nsrKeyLen {
-					return fmt.Errorf("%w: store index key %s", keys.ErrMalformed, keys.Describe(row.Key))
-				}
-				id := entity.NamespaceID(row.Key[len(row.Key)-keys.IDLen:])
-				if bytes.Compare(id[:], after[:]) <= 0 {
+			refs, err := namespacesIn(r)
+			if err != nil {
+				return err
+			}
+			for _, ref := range refs {
+				if bytes.Compare(ref.ID[:], after[:]) <= 0 {
 					continue
 				}
-				n, ok, err := namespaceIn(r, id)
+				n, ok, err := namespaceIn(r, ref.ID)
 				if err != nil {
 					return err
 				}
@@ -58,6 +54,26 @@ func (c ControlPlane) Namespaces(ctx context.Context, after entity.NamespaceID) 
 			}
 		}
 	}
+}
+
+// namespacesIn is every namespace in the store index, each with its ID and
+// store alone, read from the index key, not from its record. The index is
+// written and deleted with the record, so each names one that exists.
+func namespacesIn(r kv.Reader) ([]entity.Namespace, error) {
+	var refs []entity.Namespace
+	for row, err := range r.Scan([]byte{keys.KindNSR}, nil) {
+		if err != nil {
+			return nil, err
+		}
+		if len(row.Key) != nsrKeyLen {
+			return nil, fmt.Errorf("%w: store index key %s", keys.ErrMalformed, keys.Describe(row.Key))
+		}
+		var n entity.Namespace
+		copy(n.Store[:], row.Key[1:1+keys.IDLen])
+		copy(n.ID[:], row.Key[len(row.Key)-keys.IDLen:])
+		refs = append(refs, n)
+	}
+	return refs, nil
 }
 
 // Namespace reads one namespace's record.
@@ -182,6 +198,21 @@ func (c controlTx) NodeIDs() ([]entity.NodeID, error) {
 // concurrently conflicts with the caller.
 func (c controlTx) StoreNamed(store [16]byte) (bool, error) {
 	return guardedAny(c.tx, keys.ID([]byte{keys.KindNSR}, store[:]))
+}
+
+// EveryNamespace is every namespace's ID and store, read from the store
+// index, guarding the whole index, so a namespace created or deleted
+// concurrently conflicts with the caller.
+//
+// ponytail: one guard over the whole index serialises every namespace create
+// and delete in the installation against a caller, and the scan is O(N) in
+// the namespace count. Index the namespaces by their location (endpoint,
+// bucket, prefix) once creates contend or a create must not read them all.
+func (c controlTx) EveryNamespace() ([]entity.Namespace, error) {
+	if err := c.tx.GuardRange([]byte{keys.KindNSR}); err != nil {
+		return nil, err
+	}
+	return namespacesIn(c.tx)
 }
 
 // NamespaceNamed reports whether any share names the namespace, guarding
