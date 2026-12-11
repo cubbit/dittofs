@@ -13,7 +13,8 @@ and the paths below are paths there.
 **Track:** C.
 **Epic 8 estimate: 2 subtasks, 4 man-days.**
 **Depends on:** **S1**, the syncer's interface agreed. **E1's T1.1**, `syncer.Stats` with a field
-for every RFC 3 §2.12 series (open as #5973 on `feat/storage-v2`), for T8.1. **E1's T1.3**,
+for every RFC 3 §2.12 series but the four `_limit` ones, for T8.1. **E7's T7.1**, which adds those
+four fields to `syncer.Half` and their series to T8.1's collector. **E1's T1.3**,
 `pool.New` and `pool.Config`, for T8.2's tests. Nothing waits on S2: no subtask runs a transfer.
 **Blocks:** **RFC 8 offload plan epic 21**, which registers the collector, adds the two sections to
 the node's table, and moves the two keys out of the guide's "not available yet" note. **RFC 4 plan
@@ -270,8 +271,10 @@ docs/guide/
 
 **Subtask T8.1 estimate: 2.25 man-days.**
 
-- **Track:** C. **Depends on:** none (E1's T1.1).
-- **Covers:** R1 to R13.
+- **Track:** C. **Depends on:** none (E1's T1.1). The four `_limit` series land with E7's T7.1,
+  which adds their fields to `syncer.Half`; T8.1 exports the other 25 (the user's decision,
+  2026-12-11).
+- **Covers:** R1 to R13, R1 for 25 of the 29 names until T7.1.
 - **Deliverables:** `syncer_series.go` (D1 to D6, D10, D11): `SyncerSeries` as D1 gives it, one
   unexported collector type, its descriptors under `dittofs_syncer_` with the help text of RFC 3
   §2.12's "Answers" column, and one function turning a `syncer.Histogram` into a constant histogram
@@ -279,7 +282,8 @@ docs/guide/
   8 offload plan epic 21, which registers it in `internal/node` over the node's deadlined snapshot,
   and by RFC 4 plan epic 7's T7.5, whose test scrapes it beside the codec's recorder.
 - **Acceptance criteria:**
-  - A scrape over a `Stats` holding two stores in each half yields exactly RFC 3 §2.12's 29 names,
+  - A scrape over a `Stats` holding two stores in each half yields exactly RFC 3 §2.12's 29 names
+    (25 until E7's T7.1 adds the four `_limit` series),
     each with its type, and each store's series labelled by its `Name`.
   - Every leaf field of `syncer.StoreStats` but `Store` and `Name`, and every leaf of `syncer.Half`
     but `Stores` and `Flows`, set alone, moves the one metric and label set its comment names; a
