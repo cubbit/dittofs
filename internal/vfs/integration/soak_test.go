@@ -116,10 +116,15 @@ func TestSoak(t *testing.T) {
 	)
 
 	// A fixed seed run on its own, with -soak.seed, may fire none of a kind.
+	// The floor is a subtest of its own: a failure in TestSoak's own body is
+	// excused with its failed subtests when those are quarantined
+	// (failedThroughSubtests, test/harness/known/grade.go).
 	if *soakSeed == 0 {
-		if err := list.floor(); err != nil {
-			t.Error(err)
-		}
+		t.Run("list floor", func(t *testing.T) {
+			if err := list.floor(); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
@@ -757,12 +762,12 @@ func (r *soakRun) bounded() (context.Context, context.CancelFunc) {
 // slow records the longest call of the seed, from start to now, for the log.
 //
 // decision: a slow call that answers is not failed. The test seam of the
-// journal does disk work under its one mutex (an open, a rename, a close; the
-// unlink of a stashed file at a directory sync runs after it), and the journal's retire workers tick on real time
-// (segment/retire.go, reclaim/retire.go), so a call's wall time measures the
-// instrument, not the engine. The check for a wedge is soakCallBound, which
-// excuses no answer. Restore a per-call bound once the seam no longer does disk
-// work under its lock.
+// journal still reads, writes and syncs a file under its one mutex (kit's
+// file.go), and the journal's retire workers tick on real time
+// (segment/retire.go, reclaim/retire.go), so a call's wall time can measure
+// the instrument, not the engine. The check for a wedge is soakCallBound,
+// which excuses no answer. Restore a per-call bound once a measured run on the
+// machines the soak gates on shows calls well under it.
 func (r *soakRun) slow(desc string, start time.Time) {
 	if d := time.Since(start); d > r.slowest {
 		r.slowest, r.slowestDesc = d, desc
