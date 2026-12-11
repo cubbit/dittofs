@@ -59,6 +59,12 @@ cat > /etc/samba/smb.conf <<EOF
     ea support = yes
     store dos attributes = yes
     map acl inherit = yes
+    # Samba's case-insensitive real-name cache is keyed by the parent
+    # directory's file id and the upper-cased name, so an entry a round leaves
+    # behind survives the round directory's removal: when a later round's
+    # directory reuses the inode, a create of f0 answers F0, the old case. Off,
+    # Samba still resolves a name case-insensitively by scanning the directory.
+    stat cache = no
     log level = 1
     dedicated keytab file = /etc/krb5.keytab
     kerberos method = secrets and keytab
