@@ -211,7 +211,7 @@ so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, or the client silent, every slot of its back channel outstanding past the callback deadline | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
+| R28 | When a client is left with no working back channel on a node, for any reason, that node's adapter calls `ChannelDown`: its last bound back-channel connection closed, the session holding it destroyed, or the client silent, every slot of its back channel outstanding past the callback deadline, or the client answering a call `NFS4ERR_BADSESSION` or `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (D3) | MUST | RFC 17 §3.2; RFC 21 §3.4; RFC 14 §5.4 (no grant without a working callback path) | T10.6 |
 | R29 | `ChannelDown` sets the record's `Reach.Down` only while `Reach.Callback` names the calling node, and changes nothing otherwise; it is `StateError` `StaleClient` once the record is released | MUST | RFC 17 §3.1, §3.2 | T10.5 |
 | R30 | A `Connect` that re-registers a back channel clears `Reach.Down` through `Rebind`, on the node that marked it down as on any other, a single node included | MUST | RFC 17 §3.2; RFC 21 §3.4 | T10.5 |
 | R31 | While `Reach.Down` is set, the client's next `SEQUENCE` reply sets `SEQ4_STATUS_CB_PATH_DOWN` | MUST | RFC 21 §3.4, §11.4 | T10.6 |
@@ -272,6 +272,13 @@ so that subtasks and tests can cite them.
     (D4, D15), and a new session's back channel starts with fresh slots. `Send` uses only slots up
     to the last `csr_target_highest_slotid` the client answered (RFC 8881 §20.9), so a client that
     shrank its table is not sent a slot it dropped and answers no `NFS4ERR_BADSLOT` for it;
+  - `NFS4ERR_BADSESSION` and `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (the client holds no such session,
+    or no binding of it to this connection) fault the back channel: the slot is freed, nothing more
+    is sent on the channel, its session's next `SEQUENCE` reports `SEQ4_STATUS_BACKCHANNEL_FAULT`
+    (RFC 8881 §18.46.3), and the call is carried to the client's next back channel with its deadline
+    still counted from its first send (RFC 14 §5.3); the carried list keeps at most the slot count,
+    the oldest dropped. The fault is set before the slot is freed, so the freed slot takes no carried
+    call on the same channel;
   - any other `CB_SEQUENCE` error, and an RPC-level refusal (`PROG_UNAVAIL`, `MSG_DENIED` and the
     like) where `CB_SEQUENCE` never ran, frees the slot with its sequence ID unchanged and fails
     that callback; two RPC-level refusals in a row, with no answer between, make the back channel
@@ -325,7 +332,8 @@ so that subtasks and tests can cite them.
   `Connect` and so is another route. A `decision:` marker at `BackChannel.Send`, overturned if a
   caller is seen passing `Send` a context with no deadline. A client that never answers on a live
   connection keeps its slots busy until each call's callback deadline drops it and retires its slot
-  (D3); a back channel whose slots are all retired, granted none (R7), or whose last two calls were
+  (D3); a back channel whose slots are all retired, granted none (R7), whose client answered a call
+  with `NFS4ERR_BADSESSION` or `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` (D3), or whose last two calls were
   refused at the RPC level (D3) is silent: `Send` fails `ErrChannelSilent`, and the registry's
   sweep, not a `Send`, notices it and makes R28's `ChannelDown` (D15, T10.6), so recalls are revoked
   at their deadline, the outcome RFC 21 §3.4 gives a callback with nowhere to go, and no delegation
@@ -339,10 +347,13 @@ so that subtasks and tests can cite them.
   field for it, so `Renew` does not report it. Recommended: `ClientStatus` gains `ChannelDown`, which
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
-  at most once per renewal interval, keeps it with the cached `ClientStatus`; this node's own
-  `ChannelDown` and its re-registration through `Connect` drop the cache, and a renewal that began
+  at most once per renewal interval, except at the first `SEQUENCE` after a drop (epic 8's D10),
+  keeps it with the cached `ClientStatus`; this node's own
+  `ChannelDown`, its re-registration through `Connect`, a revocation reaching the client's callbacks,
+  and a successful `FREE_STATEID` while the cache shows a revoked flag or none is kept drop the cache
+  (epic 8's D10 has the revocation rules), and a renewal that began
   before the drop does not store its result (a generation the drop raises), so on one node the next
-  `SEQUENCE` is exact. Another node's report is never seen here, not merely late: `known[c].down`
+  `SEQUENCE` after the drop is exact. Another node's report is never seen here, not merely late: `known[c].down`
   is loaded when the client becomes known on this node (`pkg/openstate/clients.go`'s `know`) and
   changed only by this node's `setReach`. On one node every report is this node's, so nothing is
   missed; the cluster's part, refreshing the copy from the record, joins gap 4's widening of the
@@ -394,7 +405,10 @@ so that subtasks and tests can cite them.
 - **D11. `Revoked` ends nothing an NFS client still uses.** NFS holds no request pending on a grant
   or on state an administrator revoked: a recall's slot waits for its own answer, and the session,
   its back channel and the client's slots stay (R27). For `RevokedGrant` and `RevokedByAdmin` the
-  callbacks value therefore does nothing; E8's `Renew` carries the flags and E9's rows the errors. A
+  callbacks value therefore ends no session or back-channel state: it drops the cached `ClientStatus`
+  (D5) so the next renewal reads the flag; E8's `Renew` carries the flags and E9's rows the errors.
+  So does every other reason but a lease's expiry, `RevokedShardState` and `RevokedShare` included
+  (`callbacks.go`). A
   `decision:` marker at `Revoked`, overturned if NFS ever holds a request on a grant.
 - **D12. The call encoder and reply decoder move into `wire/call.go`** from `nfsclient`, as E3's D11
   foresees, when the back channel sends its first call; `nfsclient` keeps its surface and calls them.
@@ -825,7 +839,8 @@ internal/adapter/adaptertest/nfsclient/
     connection's close, from its `OnClose`; E8's `DESTROY_SESSION` of the session holding it, whose
     session end this subtask makes `Unbind` each of the session's back-channel connections; and a
     silent back channel, every slot outstanding past the 35 s callback
-    deadline on the server's clock or retired (D3), which the registry's sweep finds whether or not
+    deadline on the server's clock or retired, or the client's answer of `NFS4ERR_BADSESSION` or
+    `NFS4ERR_CONN_NOT_BOUND_TO_SESSION` to a call (D3), which the registry's sweep finds whether or not
     another `Send` comes, unbinding the session's connections from the back channel (without
     closing them, and releasing their `Keep`). The sweep also repeats a `ChannelDown` that failed
     until it succeeds or a `Bind` clears it (D15), runs the held calls' deadlines and resends (D3),
@@ -873,6 +888,10 @@ internal/adapter/adaptertest/nfsclient/
   `SEQ4_STATUS_CB_PATH_DOWN` and the next `OPEN` offered no delegation: the `DESTROY_SESSION`
   and the silent client, its clock advanced past the callback deadline and one
   sweep period with its slots unanswered and no further recall sent (catch a path left up with no working back channel, R28, RFC 14 §5.4).
+  A client answering a `CB_SEQUENCE` with `NFS4ERR_BADSESSION`, and another with
+  `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`: the next `SEQUENCE` carries `SEQ4_STATUS_CB_PATH_DOWN` and
+  `SEQ4_STATUS_BACKCHANNEL_FAULT`, the next `OPEN` is offered no delegation, and the sweep
+  unbinds the session's connections (catches a session-error answer left out of the silent causes, D3).
   The silent client then re-binding the same session with `BIND_CONN_TO_SESSION`: the next
   `SEQUENCE` carries `SEQ4_STATUS_BACKCHANNEL_FAULT` and `SEQ4_STATUS_CB_PATH_DOWN`, the next `OPEN`
   is offered no delegation, and after `DESTROY_SESSION` and a `CREATE_SESSION` with a back channel
@@ -1156,7 +1175,8 @@ What this epic takes from other epics, settled with their documents:
   through T10.6, which adds the call where E8's session end does not make it (R28). A
   `BIND_CONN_TO_SESSION` that demands the fore channel alone for a connection bound to the back
   channel is `NFS4ERR_INVAL` and changes nothing (RFC 8881 §18.34.3), so it is no cause of R28.
-  T8.6's renewal step caching `ClientStatus` once per renewal interval, which T10.6 extends (Q2).
+  T8.6's renewal step caching `ClientStatus` once per renewal interval, bar the first after a drop
+  of the cache (E8's D10), which T10.6 extends (Q2).
 - **E9:** T9.4's `OPEN` passing `OpenRequest.Want` and encoding T10.4's `open_delegation4`; T9.3's
   stateid codec giving a grant-typed stateid's `GrantID` and its `ErrState` (`Revoked`) row by
   cause; T9.9's I/O under a delegation stateid and its `FreeState` on an NFSv4.0 client's behalf;

@@ -65,9 +65,9 @@ budget in each compound.
   and never run twice; a session caches at most 64 × 8 KiB, charged to the connection-state pool;
 - a `CREATE_SESSION` replayed after the adapter restarts over the same service is answered from the
   record's bytes, with one session;
-- `SEQUENCE` renews at most once per renewal interval, sets the revocation and reclaim flags from
-  the service's `ClientStatus`, and `RECLAIM_COMPLETE` names the grace instances its session's
-  replies showed;
+- `SEQUENCE` renews at most once per renewal interval, except the first one after a drop of the
+  status kept (D10), sets the revocation and reclaim flags from the service's `ClientStatus`, and
+  `RECLAIM_COMPLETE` names the grace instances its session's replies showed;
 - an NFSv4.0 client confirms with `SETCLIENTID_CONFIRM`, renews with `RENEW`, and is told a lost
   shard by `NFS4ERR_STALE_CLIENTID`;
 - a `READ` in an NFSv4.1 compound is answered within the session's `ca_maxresponsesize`.
@@ -202,7 +202,7 @@ numbered so that subtasks and tests can cite them.
 | R1 | The adapter hands the service one callbacks value per client at `Connect`, a small per-client value that knows the client's connection and nothing about files, implemented once for NFS | MUST | RFC 20 §3.3 | T8.1, T8.4 |
 | R2 | The `Adapter` bytes start with the adapter's own version byte; a node that cannot read a version refuses the request rather than misreading it | MUST | RFC 21 §11.4 | T8.2 |
 | R3 | The `Adapter` bytes hold the minor version that confirmed the record, the one-slot `CREATE_SESSION` replay (the last `csa_sequence` applied and its reply), `SP4_MACH_CRED`'s `spo_must_enforce` and `spo_must_allow` as sent, for NFSv4.0 the callback address and program (`cb_client4`, `callback_ident`), and for an NLM host its `mon_name`, `priv` cookie and the address its restart notice goes to | MUST | RFC 21 §6.2, §11.4, §12 (N18, N27) | T8.2 |
-| R4 | The adapter's durable state lives only in the record's `Adapter` bytes, written in the step of the change it belongs to and over the bytes the adapter read; it reads the record through the service on every decision that needs it and never answers from a copy it holds | invariant | RFC 21 §11.4, §12 (N10, N27) | T8.2, T8.4 |
+| R4 | The adapter's durable state lives only in the record's `Adapter` bytes, written in the step of the change it belongs to and over the bytes the adapter read; it reads the record through the service on every decision that needs it and never answers from a copy it holds, but the `SEQUENCE` flags RFC 21 §3.4, §5.1 and §5.4 serve from the status kept between renewals | invariant | RFC 21 §11.4, §12 (N10, N27) | T8.2, T8.4 |
 | R5 | The `Adapter`-bytes decoder is fuzzed with truncated, corrupt, older- and newer-version bytes: no panic, and either a valid value or a refusal, never one that decodes to other state | MUST | RFC 21 §11.6 (every decoder is fuzzed), §13 (§11.4 decoders fuzzed *(1 node)*) | T8.2 |
 
 **Client IDs and their confirms**
@@ -270,7 +270,7 @@ numbered so that subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R44 | The lease is renewed by every `SEQUENCE` and NFSv4.0 `RENEW`, never by a write; `SEQUENCE` calls `Renew` at most once per renewal interval | MUST | RFC 21 §5.1, §11.4 (lease expiry), App. D (`SEQUENCE`); RFC 14 §4.1 | T8.6, T8.10 |
+| R44 | The lease is renewed by every `SEQUENCE` and NFSv4.0 `RENEW`, never by a write; `SEQUENCE` calls `Renew` at most once per renewal interval, except the first one after a drop of the status kept (D10) | MUST | RFC 21 §5.1, §11.4 (lease expiry), App. D (`SEQUENCE`); RFC 14 §4.1 | T8.6, T8.10 |
 | R45 | §13's "§3.3 renewal writes nothing": 10^4 `SEQUENCE`s with no other operation make no store write | test row | RFC 21 §13 | T8.6 |
 | R46 | Every `SEQUENCE` reply carries `SEQ4_STATUS_ADMIN_STATE_REVOKED` while state an administrator revoked is in the client's revoked set, `SEQ4_STATUS_RECALLABLE_STATE_REVOKED` while a grant revoked at its recall deadline is, and `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` while a shard the record names is in a grace instance the client has not completed, until the client sends `RECLAIM_COMPLETE` for it, each read from `Renew`'s `ClientStatus` | MUST | RFC 21 §5.1, §5.4, §11.4 (`ClientStatus`), §12 (N13) | T8.6 |
 | R47 | `RECLAIM_COMPLETE` maps to `ReclaimComplete`, naming the (shard, instance) pairs the session's `SEQUENCE` replies have shown, which the adapter keeps per session | MUST | RFC 21 §5.2, §5.4; RFC 14 §4.4 | T8.6 |
@@ -558,14 +558,18 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   time, client ID and a counter (from memory). No marker beyond `internal/vfs`'s.
 - **D10. Renewal and the status a `SEQUENCE` reports.** The registry keeps, per client on this
   node, the clock reading of its last `Renew` and the `ClientStatus` it answered; a `SEQUENCE` calls
-  `Renew` only when a renewal interval, 10 s, has passed, claiming the renewal under the registry's
+  `Renew` only when a renewal interval, 10 s, has passed, except the first one after a drop of the
+  status kept (below), claiming the renewal under the registry's
   lock first, so the 64 slots of a session crossing the interval together make one `Renew` (open
   state's takes its table-wide lock) and a failed one gives the claim back for the next, and otherwise sets its flags from the
-  status kept, which RFC 14 §4.1 lets be one interval stale. A `RECLAIM_COMPLETE` the service
+  status kept, which RFC 14 §4.1 lets be one interval stale on another node, and in the cases the
+  decision below names; on one node a revocation, or a successful `FREE_STATEID` while a revoked flag or none is kept, drops the status kept, as below. A `RECLAIM_COMPLETE` the service
   accepts clears the reclaim flag in the status kept, with no new `Renew` (R44), so the next
   `SEQUENCE` stops carrying `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` (R46): a stale flag after it would send a Linux client into
-  a second reclaim answered `NFS4ERR_NO_GRACE`. E9's `FREE_STATEID` may clear its flag the same way; a
-  revoked-state flag kept one interval after its cause is freed costs the client one `TEST_STATEID`.
+  a second reclaim answered `NFS4ERR_NO_GRACE`. A revocation that reaches the client's callbacks drops
+  the status kept, and so does E9's successful `FREE_STATEID` while the status kept shows a revoked flag or
+  none is kept yet, so the next `SEQUENCE` after the drop renews and shows exactly the revoked flags
+  left (RFC 8881 §10.4.5, §18.46.3); a `FREE_STATEID` with no revoked flag to clear costs no `Renew`.
   The status kept also marks the client's `RECLAIM_COMPLETE` accepted; a second one while the mark
   stands is `NFS4ERR_COMPLETE_ALREADY` with no call (R68), since open state answers a repeat nil
   (`pkg/openstate/recovery.go`). A `Renew` that reports a grace instance the client has not
@@ -575,8 +579,10 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   (#7083's `Sessions.Abort`) drops it too when no session used it and the undone session was the
   client's last. Each session accumulates the
   `GraceRef`s its replies showed, for `RECLAIM_COMPLETE`. Prior art: RFC 14 §4.1's renewal interval.
-  A `decision:` marker at the limiter: a revoke or a loss reaches the flags at most one interval
-  late.
+  A `decision:` marker at the limiter: on one node a revoke reaches the flags once its report reaches
+  the callbacks, which runs in the background, since it drops the status kept; the loss of a shard's
+  state, which an NFSv4.1 client learns only from the renewal's reclaim flag, a revoke made on another
+  node, and a revoke whose report is still on its way, reach them at most one interval late.
 - **D11. The back channel's attributes.** `csa_sec_parms`' first `AUTH_SYS` entry, else its first
   `AUTH_NONE`, is kept for E10; with neither, the connection is not bound as a back channel and the
   reply's `csr_flags` say so. `CREATE_SESSION4_FLAG_PERSIST` is never granted (RFC 21 §3.2), nor RDMA.
@@ -1143,9 +1149,10 @@ internal/adapter/nfs/
 
 - **Track:** A. **Depends on:** T8.5.
 - **Covers:** R44, R45, R46, R47, R48, R61, R68.
-- **Deliverables:** `sequence.go`: `Renew` at most once per renewal interval (D10), the
-  `SEQ4_STATUS` flags of R46 from the status, the `GraceRef`s shown kept on the session; a `Renew`
-  answered `StaleClient` ending the client's sessions here and answering `NFS4ERR_BADSESSION`;
+- **Deliverables:** `sequence.go`: `Renew` at most once per renewal interval, except the first one
+  after a drop of the status kept (D10), the `SEQ4_STATUS` flags of R46 from the status, the
+  `GraceRef`s shown kept on the session; a `Renew` answered `StaleClient` ending the client's
+  sessions here and answering `NFS4ERR_BADSESSION`;
   `reclaim_complete.go`: `ReclaimComplete` with the session's `GraceRef`s, its `ErrNotYours` (a
   protected record's other principal, `pkg/openstate/recovery.go`) answered `NFS4ERR_WRONG_CRED`,
   which RFC 8881's error table lists for it; drain role none.

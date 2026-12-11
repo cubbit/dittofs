@@ -115,6 +115,10 @@ func TestLoopbackUnansweredRecallRevokesTheDelegation(t *testing.T) {
 
 	sweeps(t, n.mem, recallDeadlineSweeps, a, b)
 
+	// The revocation reaches the adapter on a goroutine of the service's, so
+	// wait for the flag before the operations that read what it raised.
+	flagged(t, a, seqRecallable, "after the delegation's revoke")
+
 	for _, op := range []struct {
 		name string
 		args []byte
@@ -197,6 +201,7 @@ func TestLoopbackAdminRevokeKeepsTheSession(t *testing.T) {
 	lock := r.stateid(t, 1)
 
 	n.mem.Revoke(t, vfs.ClientID(a.id))
+	flagged(t, a, seqAdminRevoked, "after the administrator's revoke")
 	sweeps(t, n.mem, 1)
 
 	r = a.do(putFH(h), read4(open, 0, 4))
@@ -252,4 +257,138 @@ func TestLoopbackAdminRevokeV40(t *testing.T) {
 		want(t, "the next READ under the revoked open", nfs4OK, nfs4ErrBadStateid)
 
 	c.opened("f", "o2", shareAccessBoth)
+}
+
+// flagged sends SEQUENCEs of c, the clock left where it is, until one answers
+// flag, and fails t as name if none does within the guard: the revocation
+// reaches the adapter on a goroutine of the service's, which no hook reaches,
+// and a SEQUENCE before it reads the status its client kept.
+func flagged(t *testing.T, c *v4client, flag uint32, name string) {
+	t.Helper()
+
+	ctx := within(t)
+	for c.do().flags&flag == 0 {
+		if ctx.Err() != nil {
+			t.Fatalf("no SEQUENCE %s answered the flag %#x", name, flag)
+		}
+
+		runtime.Gosched()
+	}
+}
+
+// A delegation revoked at its recall deadline is reported on A's SEQUENCEs
+// once the revocation reaches the adapter, with no clock step after it,
+// though A renewed its lease less than one renewal interval before: A renews
+// at every sweep up to two before the deadline's and skips the one
+// after the next, so its SEQUENCE halfway to the deadline's sweep is a real
+// renewal, 15 s after its last, and keeps a status with nothing revoked; the
+// sweep that revokes runs 5 s later (RFC 8881 section 10.4.5). Catches the
+// flag served one renewal interval late from the status A kept.
+func TestLoopbackRevokedFlagWithoutAClockStep(t *testing.T) {
+	n := newCallbackNode(t)
+	a, b, _, _ := recallUnacted(t, n)
+
+	sweeps(t, n.mem, recallDeadlineSweeps-2, a, b)
+	sweeps(t, n.mem, 1, b)
+
+	n.mem.Clock.Advance(memory.SweepEvery / 2)
+
+	if r := a.do(); r.flags&seqRevoked != 0 {
+		t.Fatalf("A's SEQUENCE before the deadline set the flags %#x, want no revoked-state flag",
+			r.flags)
+	}
+
+	swept := n.mem.Clock.Armed(memory.SweepEvery)
+	n.mem.Clock.Advance(memory.SweepEvery / 2)
+
+	select {
+	case <-swept:
+	case <-time.After(time.Minute):
+		t.Fatal("no sweep ran at the recall deadline")
+	}
+
+	flagged(t, a, seqRecallable, "after the delegation's revoke")
+}
+
+// An administrator's revoke of a client is reported on its SEQUENCEs once the
+// revoke reaches the adapter, with no clock step after it, though the status
+// it kept is from its session's first SEQUENCE, a real renewal (RFC 21
+// section 5.1). Catches the kept status dropped for a grant's revocation
+// alone.
+func TestLoopbackAdminRevokeFlagWithoutAClockStep(t *testing.T) {
+	n := newCallbackNode(t)
+	n.user("alice", aliceUID)
+	n.file("f", []byte("held"))
+	a := n.delegated(t, aliceUID)
+
+	r := a.do(putFH(n.mem.Store.Root), open4(0, shareAccessBoth, a.id, "oa", false, "f"))
+	r.want(t, "A's OPEN", nfs4OK, nfs4OK)
+
+	if r.flags&seqRevoked != 0 {
+		t.Fatalf("A's SEQUENCE before the revoke set the flags %#x, want no revoked-state flag",
+			r.flags)
+	}
+
+	n.mem.Revoke(t, vfs.ClientID(a.id))
+
+	flagged(t, a, seqAdminRevoked, "after the administrator's revoke")
+}
+
+// A's SEQUENCE right after FREE_STATEID of its only revoked delegation,
+// with the clock not moved since the renewal that reported it, reports
+// nothing revoked (RFC 8881 section 18.46.3). Catches the flag served from
+// the status A kept until the next renewal interval.
+func TestLoopbackRevokedFlagClearsAfterFreeStateid(t *testing.T) {
+	n := newCallbackNode(t)
+	a, b, _, sid := recallUnacted(t, n)
+
+	sweeps(t, n.mem, recallDeadlineSweeps, a, b)
+	flagged(t, a, seqRecallable, "after the delegation's revoke")
+
+	a.do(freeStateid4(sid)).want(t, "FREE_STATEID of the revoked delegation", nfs4OK)
+
+	if r := a.do(); r.flags&seqRevoked != 0 {
+		t.Errorf("A's SEQUENCE right after FREE_STATEID set the flags %#x, "+
+			"want no revoked-state flag", r.flags)
+	}
+}
+
+// After an administrator's revoke of A, FREE_STATEID of its revoked
+// delegation leaves its revoked open, so A's next SEQUENCE still reports
+// SEQ4_STATUS_ADMIN_STATE_REVOKED; FREE_STATEID of the open then leaves
+// nothing revoked, and A's next SEQUENCE reports no revoked-state flag, the
+// clock not moved throughout (RFC 21 section 5.1, RFC 8881 section 18.46.3).
+// Catches the admin flag served from the status A kept after its last
+// revoked state is freed, and a flag cleared while revoked state is left.
+func TestLoopbackAdminRevokedFlagClearsAfterFreeStateid(t *testing.T) {
+	n := newCallbackNode(t)
+	n.user("alice", aliceUID)
+	n.file("f", []byte("held"))
+	a := n.delegated(t, aliceUID)
+
+	r := a.do(putFH(n.mem.Store.Root), open4(0, shareAccessBoth, a.id, "oa", false, "f"))
+	r.want(t, "A's OPEN", nfs4OK, nfs4OK)
+	open := r.stateid(t, 1)
+
+	typ, deleg, _ := offer(t, r.body(1))
+	if typ != delegateWrite {
+		t.Fatalf("A's OPEN offered delegation type %d, want a write one", typ)
+	}
+
+	n.mem.Revoke(t, vfs.ClientID(a.id))
+	flagged(t, a, seqAdminRevoked, "after the administrator's revoke")
+
+	a.do(freeStateid4(deleg)).want(t, "FREE_STATEID of the revoked delegation", nfs4OK)
+
+	if r := a.do(); r.flags&seqAdminRevoked == 0 {
+		t.Errorf("A's SEQUENCE with its revoked open left set the flags %#x, want %#x",
+			r.flags, seqAdminRevoked)
+	}
+
+	a.do(freeStateid4(open)).want(t, "FREE_STATEID of the revoked open", nfs4OK)
+
+	if r := a.do(); r.flags&seqRevoked != 0 {
+		t.Errorf("A's SEQUENCE right after FREE_STATEID of its last revoked state "+
+			"set the flags %#x, want no revoked-state flag", r.flags)
+	}
 }

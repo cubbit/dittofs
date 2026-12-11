@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -115,6 +116,23 @@ type carriedCall struct {
 type carryList struct {
 	mu    sync.Mutex
 	calls []carriedCall
+}
+
+// add carries calls beside those carried, oldest first, keeping at most limit
+// of them, the oldest dropped past it.
+func (l *carryList) add(limit int, calls ...carriedCall) {
+	l.mu.Lock()
+
+	defer l.mu.Unlock()
+
+	l.calls = append(l.calls, calls...)
+	slices.SortStableFunc(l.calls, func(x, y carriedCall) int {
+		return cmp.Compare(x.first, y.first)
+	})
+
+	if over := len(l.calls) - limit; over > 0 {
+		l.calls = slices.Delete(l.calls, 0, over)
+	}
 }
 
 // placedCall is one call recorded on a slot under the channel's mutex, for

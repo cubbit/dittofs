@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -780,5 +782,127 @@ func TestSilentChannelResendsNoHeldCall(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// A CB_SEQUENCE the client answers with a session error, NFS4ERR_BADSESSION
+// or NFS4ERR_CONN_NOT_BOUND_TO_SESSION, faults the back channel, which goes
+// silent, and carries the call, with its first sending's reading, for the
+// client's next back channel to send: nothing is sent on this one again, a
+// call already carried included (RFC 8881 sections 2.10.6.2 and 18.46.3).
+// The carried list keeps at most the channel's slot count, the oldest
+// dropped. Catches the recall freed and lost, a freed slot handing a carried
+// call to the faulted channel, the connection left routing the answered XID,
+// the carried list growing past the slot count, and the carried call's first
+// sending's reading replaced by the answer's.
+func TestSessionErrorCarriesTheCall(t *testing.T) {
+	answer := carriedCall{op: recallOf(1), first: 5 * time.Second}
+
+	for name, row := range map[string]struct {
+		status  uint32
+		carried []byte
+		want    []carriedCall
+	}{
+		"NFS4ERR_BADSESSION": {
+			wire.NFS4ErrBadSession,
+			[]byte{7},
+			[]carriedCall{{op: recallOf(7)}, answer},
+		},
+		"NFS4ERR_CONN_NOT_BOUND_TO_SESSION": {
+			wire.NFS4ErrConnNotBound,
+			[]byte{7},
+			[]carriedCall{{op: recallOf(7)}, answer},
+		},
+		"carried list already full": {
+			wire.NFS4ErrBadSession,
+			[]byte{7, 8},
+			[]carriedCall{{op: recallOf(8)}, answer},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clk := &fakeClock{mono: 5 * time.Second}
+			b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
+			b.carry = carrying(row.carried...)
+			on, bound := &core.Conn{}, new(Bound)
+
+			if b.Bind(on, bound) != nil {
+				t.Fatal("Bind of the connection's state said no")
+			}
+
+			if err := b.Send(context.Background(), []cb.Argop{recallOf(1)}); err != nil {
+				t.Fatalf("Send answered %v, want it sent", err)
+			}
+
+			clk.advance(time.Second)
+
+			if !b.Reply(on, answered(t, b, 1, 0, row.status, 1)) {
+				t.Fatal("Reply found no call under XID 1")
+			}
+
+			if bound.issued(1) != nil {
+				t.Error("the connection still routes XID 1 to the channel after its answer")
+			}
+
+			if !b.Silent() {
+				t.Error("the channel answered with a session error is not silent")
+			}
+
+			for idx := range 2 {
+				if got := onSlot(b, idx); got != 0 {
+					t.Errorf("slot %d holds recall %d, want nothing sent on the faulted channel",
+						idx, got)
+				}
+			}
+
+			b.carry.mu.Lock()
+			got := slices.Clone(b.carry.calls)
+			b.carry.mu.Unlock()
+
+			if !reflect.DeepEqual(got, row.want) {
+				t.Errorf("the carried calls are %+v, want %+v", got, row.want)
+			}
+		})
+	}
+}
+
+// A Send waiting for a slot when the client answers a session error on a
+// slot above the target it lowered since, which the answer parks, is told
+// at once that the channel is silent, not left to wait out its context.
+// Catches the faulted channel waking no waiter.
+func TestSessionErrorWakesAWaitingSend(t *testing.T) {
+	b := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, &fakeClock{})
+	on := &core.Conn{}
+
+	if b.Bind(on, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	for _, id := range []byte{1, 2} {
+		if err := b.Send(context.Background(), []cb.Argop{recallOf(id)}); err != nil {
+			t.Fatalf("Send of recall %d answered %v, want it sent", id, err)
+		}
+	}
+
+	if !b.Reply(on, answered(t, b, 1, 0, 0, 0)) {
+		t.Fatal("Reply found no call under XID 1")
+	}
+
+	if err := b.Send(context.Background(), []cb.Argop{recallOf(3)}); err != nil {
+		t.Fatalf("Send of recall 3 answered %v, want it sent on slot 0", err)
+	}
+
+	done, _ := waitingSend(t, b)
+
+	if !b.Reply(on, answered(t, b, 2, 1, wire.NFS4ErrBadSession, 0)) {
+		t.Fatal("Reply found no call under XID 2")
+	}
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrChannelSilent) {
+			t.Errorf("the waiting Send answered %v, want ErrChannelSilent", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting Send was never woken by the session error")
 	}
 }

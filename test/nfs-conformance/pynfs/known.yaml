@@ -26,14 +26,6 @@
   category: feature
   reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1", "2"]}
-- test: DELEG8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
-  issue: '#7612'
-  where: {minor: ["1"]}
-  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
 - test: EID50
   status: skip
   fix: wontfix
@@ -250,14 +242,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'CLOSE with a stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: DELEG8
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'A delegation whose recall the client never answers is revoked at the recall deadline, but the client''s next SEQUENCE does not carry SEQ4_STATUS_RECALLABLE_STATE_REVOKED: the status flags are served from a renewal kept up to one interval before the revocation.'
-  issue: '#7612'
-  where: {minor: ["2"]}
-  message: 'SEQ4_STATUS_RECALLABLE_STATE_REVOKED should be'
 - test: REBT*
   status: skip
   fix: wontfix

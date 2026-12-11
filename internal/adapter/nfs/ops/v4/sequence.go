@@ -209,14 +209,20 @@ func (h *Handlers) Sequence(
 	r.Level = r.Level&core.NeedsFH | core.NeedsSession
 
 	// The lease: the limiter claims the renewal at most once per interval,
-	// and the reply's flags read the status the claim kept, which may trail a
-	// revoke by as much as that interval (RFC 14 section 4.1).
+	// and the reply's flags read the status the claim kept (RFC 14 section
+	// 4.1). A revocation reaching the client's callbacks, and a FREE_STATEID
+	// while that status shows a revoked flag, drop it, so the next SEQUENCE
+	// renews and reads the flags current (RFC 8881 sections 10.4.5 and
+	// 18.46.3).
 	//
-	// decision: a revoke or a loss reaches the flags at most one renewal
-	// interval late, because only a claim past the interval reads a fresh
-	// status; a client is served the flags the last claim kept meanwhile.
-	// Overturned by a client shown to break state its lease's owner revoked
-	// within the interval.
+	// decision: a revocation on another node, or one whose report to the
+	// callbacks is still on its way, reaches the flags at most one renewal
+	// interval late; a client is served the flags the last claim kept
+	// meanwhile. Overturned by a client shown to break state its lease's
+	// owner revoked within the interval. A reply whose renewal was in
+	// flight across a drop, or that comes while the renewal after it is out,
+	// carries no status flags, or the newer renewal's once that one settled.
+	// The next SEQUENCE after the renewal settles shows them.
 	//
 	// decision: the client's back channel lost, SEQ4_STATUS_CB_PATH_DOWN, is
 	// read from the same renewal. On one node it is current in the common

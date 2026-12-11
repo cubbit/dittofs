@@ -46,8 +46,9 @@ var (
 	ErrNoBackChannel = errors.New("nfs: no connection is bound to the back channel")
 	// ErrNoSlot: no usable slot freed before the caller's context ended.
 	ErrNoSlot = errors.New("nfs: no back channel slot freed before the context ended")
-	// ErrChannelSilent: no slot was granted, every slot is retired, or the
-	// last two calls were refused at the RPC level with no answer between.
+	// ErrChannelSilent: no slot was granted, every slot is retired, the
+	// client answered a call with a session error, or the last two calls
+	// were refused at the RPC level with no answer between.
 	ErrChannelSilent = errors.New("nfs: the client answers no call on the back channel")
 	// ErrBindClosed: the connection's list was taken by its close, or the
 	// channel's session has ended, so a bind binds nothing.
@@ -264,10 +265,11 @@ type backSlot struct {
 }
 
 // silentLocked reports whether no call of the channel can reach the client:
-// nothing was granted, every slot is retired, or the last backRefusalLimit
-// calls came back refused at the RPC level with no answer between.
+// nothing was granted, every slot is retired, the client answered a call
+// with a session error, or the last backRefusalLimit calls came back refused
+// at the RPC level with no answer between.
 func (b *BackChannel) silentLocked() bool {
-	if b.refusals >= backRefusalLimit {
+	if b.faulted || b.refusals >= backRefusalLimit {
 		return true
 	}
 
@@ -706,10 +708,38 @@ func (b *BackChannel) replyLocked(c *core.Conn, r wire.Reply) (found bool, out [
 		b.giveLocked(idx, &out)
 
 		return true, out
+	case seq.Status == wire.NFS4ErrBadSession, seq.Status == wire.NFS4ErrConnNotBound:
+		// The client holds no such session, or no binding of it to this
+		// connection: the channel is faulted, so nothing more is sent on it
+		// and the client's next SEQUENCE is told so, and the call is carried,
+		// keeping its first sending's reading, for the client's next back
+		// channel (RFC 8881 sections 2.10.6.2 and 18.46.3). The fault comes
+		// before the slot is freed, so the slot takes no carried call here.
+		//
+		// decision: NFS4ERR_CONN_NOT_BOUND_TO_SESSION faults the channel as
+		// NFS4ERR_BADSESSION does, though a rebind of the connection could
+		// answer it, and a faulted channel is never revived: a Bind to it
+		// answers ErrChannelSilent, and the client makes a new session, as
+		// the flag asks. Its ceiling is a client with another connection
+		// still bound, which loses its back channel for one stale
+		// connection. Overturned if a client is seen answering it and then
+		// rebinding.
+		e.w.forget(e.xid)
+
+		b.faulted = true
+		b.tab[idx].busy, b.tab[idx].call = false, nil
+
+		if b.carry != nil {
+			b.carry.add(len(b.tab), carriedCall{op: e.op, first: e.first})
+		}
+
+		b.giveLocked(idx, &out)
+		b.wakeLocked()
+
+		return true, out
 	default:
 		// Any other status carries no result: the call is freed with its
-		// sequence ID unchanged, and the client's next use of the slot
-		// answers it again, answered as it was before
+		// sequence ID unchanged, for the slot's next call
 		// (RFC 8881 section 2.10.6.1.2).
 		e.w.forget(e.xid)
 
