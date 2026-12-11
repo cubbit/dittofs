@@ -985,6 +985,14 @@ func TestPanics(t *testing.T) {
 			_, _ = r.s.Add(&Entry{Flow: 1, Class: classes})
 		}, "sched: Add of an entry in state 0, class 3"},
 		{"AddFlow on a removed store", func(r *rig) { r.store(1); r.s.RemoveStore(1); r.s.AddFlow(1, 1) }, "sched: flow 1 added on store 1, which is not registered"},
+		{"AddFlow on a removed store kept for a held worker", func(r *rig) {
+			r.store(1, 1)
+			r.add(1, Background, block, 1)
+			r.next()
+			r.s.CloseFlow(1)
+			r.s.RemoveStore(1)
+			r.s.AddFlow(1, 2)
+		}, "sched: flow 2 added on store 1, which is not registered"},
 		{"AddFlow under an open key", func(r *rig) { r.store(1, 1); r.s.AddFlow(1, 1) }, "sched: flow 1 added while already open"},
 	}
 
@@ -1035,6 +1043,40 @@ func TestDoneHeldBounds(t *testing.T) {
 	// Past the wheel's 63-round cap: a wrapped deficit would be released there.
 	if got := order(math.MaxInt64, 200); slices.Contains(got, 1) {
 		t.Errorf("flow 1 served at dispatch %d after Done with the largest held, twice; want it parked", slices.Index(got, 1))
+	}
+
+	// A small entry ends with the largest held while a whole block is at the
+	// head with the deficit near zero: the debt it parks for must not wrap, or
+	// its slot comes due early, a CloseFlow then unlinks a flow on the ring as
+	// if it were still in the wheel, and the next visit reads its empty queue.
+	r := bareRig(t, 1<<20, 1<<20)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(1, Background, q/2, 1)
+	small := r.add(1, Background, q/2-1, 1)[0]
+	r.add(1, Background, block, 1)
+	r.add(2, Background, block, 200)
+
+	for range 3 {
+		r.next()
+	}
+
+	r.s.Done(small, math.MaxInt64)
+
+	sc := r.sc(1, Background)
+	for r.round(Background) < sc.due {
+		r.serve()
+	}
+
+	r.s.CloseFlow(1)
+
+	var flows []FlowKey
+	if p := panicOf(func() {
+		for range 5 {
+			flows = append(flows, r.serve().Flow)
+		}
+	}); p != "" || !slices.Equal(flows, []FlowKey{2, 2, 2, 2, 2}) {
+		t.Errorf("after the closed flow's store came due: served %v, panic %q; want flow 2 five times and no panic", flows, p)
 	}
 }
 

@@ -104,6 +104,9 @@ const wheelCap = 63
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
 const maxCharge = int64(1) << 61
 
+// minDeficit is the deepest debt a flow keeps.
+const minDeficit = math.MinInt64 / 2
+
 // Sched is one half's scheduler.
 type Sched struct {
 	cfg      Config
@@ -425,7 +428,9 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	s.settle(sc)
 
 	held = max(held, 0) // charge is bounded, so charge - held cannot overflow
-	fc.deficit = satAdd(fc.deficit, e.charge-int64(held))
+	// The floor keeps a charge or quantum less the deficit, and its negation,
+	// inside int64; a debt that deep parks at the wheel's cap either way.
+	fc.deficit = max(satAdd(fc.deficit, e.charge-int64(held)), minDeficit)
 	if fc.len == 0 {
 		if fc.running == 0 {
 			fc.deficit = 0
@@ -684,9 +689,7 @@ func (s *Sched) runnable(fc *flowClass) {
 }
 
 // parkIfShort parks fc when its deficit and one quantum of its own store's
-// bucket would not cover its head's charge, and reports whether it did. The
-// rounds it parks for assume that quantum a round, which a store sitting out
-// beside only faster stores is not given.
+// bucket would not cover its head's charge, and reports whether it did.
 func (s *Sched) parkIfShort(fc *flowClass) bool {
 	ch := s.charge(fc.sc.st, fc.head().Size)
 	if satAdd(fc.deficit, ownQuantum(fc.sc.st)) >= ch {
@@ -944,11 +947,8 @@ func quantumOf(mask uint64) int64 {
 
 func (k *class) quantum() int64 { return quantumOf(k.buckets) }
 
-// ownQuantum is the quantum of x's own bucket: a flow parks for the rounds
-// it covers. While x is on the ring each of its rounds gives at least that,
-// so a slower store leaving the ring never leaves a released flow short. While
-// x sits out it is credited the ring's quantum, so beside only faster stores
-// its flows can be released short and park again.
+// ownQuantum is the quantum of x's own bucket, the one a parked flow's rounds
+// are counted in (see the decision: at rounds).
 func ownQuantum(x *store) int64 { return quantumOf(1 << bitOf(x.est)) }
 
 func bitOf(est int64) int { return bits.Len64(uint64(est)) - 1 }
@@ -991,13 +991,14 @@ func (s *Sched) rebucket(sc *storeClass) {
 // store's bucket quantum covers. While its store is on the ring every round
 // gives at least that, so a slower store leaving the ring never releases it
 // short; a slower store on the ring makes each round give more, so it can stay
-// parked past the round its debt was paid, for most of the rounds it parked,
-// up to its parked rounds less those over the ratio of the two quanta, at most
-// 63, until its slot. While its store sits out it is credited the ring's
-// quantum, which beside only faster stores is less than its own, so it is
-// released short and parks again; see the second exception below. A store spliced back from its wheel enters its quantum bucket and the
-// count of waiting stores only at its first visit, so both can lag by up to
-// one round, in which a store can reach its cap; revisit that when a profile
+// parked past the round its debt was paid, by up to its parked rounds less
+// those over the ratio of the two quanta, at most 63, until its slot. While
+// its store sits out it is credited the ring's quantum, which beside only
+// faster stores is less than its own, so it is released short and parks
+// again; see the second exception below. A store spliced back from its wheel
+// enters its quantum bucket and the count of waiting stores only at its first
+// visit, so both can lag by up to one round, in which a store can reach its
+// cap; revisit that when a profile
 // shows a store above its fair share across rounds. Revisit the forgiveness
 // when a profile shows flows whose queues empty between overruns taking more
 // than their share of worker-time, and the parking quantum when one shows
@@ -1009,10 +1010,12 @@ func (s *Sched) rebucket(sc *storeClass) {
 // out to one slot beside only faster stores on the ring are credited the
 // ring's smaller quantum, released short and parked again: one Next re-parks
 // each of n such stores, O(n), and that repeats at each slot until the debt
-// is paid, about six times for a store eight times slower. Upgrade to a
-// hierarchical wheel when a profile of Next shows the first; for the second,
-// credit a sitting-out store at least its own quantum per round passed when a
-// profile shows those re-parks.
+// is paid: for a store eight times slower, about 6 times for a debt of one
+// own quantum, about 12 for three, up to about 37 at the 63-round cap. Upgrade
+// to a hierarchical wheel when a profile of Next shows the first. The second
+// is an open decision: crediting a sitting-out store at least its own quantum
+// per round passed would close it, and a profile showing those re-parks would
+// force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }
