@@ -116,6 +116,10 @@ type carriedCall struct {
 type carryList struct {
 	mu    sync.Mutex
 	calls []carriedCall
+
+	// room is the largest slot count of the channels whose end or silence
+	// put calls on the list while it held any: the room that admitted them.
+	room int
 }
 
 // placedCall is one call recorded on a slot under the channel's mutex, for

@@ -131,18 +131,29 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 // client's limiter, oldest first, then sends what lim carries. The caller
 // holds the client's back-channel lock.
 //
-// decision: the limiter carries at most as many calls as the ended channel
-// had slots, the bound on one channel's calls, or as many as it carried
-// already when that is more, dropping the oldest past it, and keeps them past
-// the session that held them, until each one's deadline or the client's end.
-// Overturned if a client is seen ending sessions faster than its calls'
-// deadline with more calls held than one channel's slots.
+// decision: the limiter carries at most as many calls as the largest slot
+// count of the channels that put calls on it while it held any, the bound on
+// one channel's calls, dropping the oldest past it, and keeps them past the
+// session that held them, until each one's deadline or the client's end. A
+// small channel's end so keeps the calls a larger one's admitted, but a
+// further call past that bound still drops the oldest, within its deadline,
+// and the service then revokes that recall's delegation despite a live back
+// channel. Overturned if a client is seen ending sessions faster than its
+// calls' deadline with more calls held than one channel's slots.
 func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel) {
 	held := ended.heldLocked()
 
 	lim.carried.mu.Lock()
 
-	bound := max(len(ended.tab), len(lim.carried.calls))
+	if len(lim.carried.calls) == 0 {
+		lim.carried.room = 0
+	}
+
+	if len(held) > 0 {
+		lim.carried.room = max(lim.carried.room, len(ended.tab))
+	}
+
+	bound := lim.carried.room
 
 	lim.carried.calls = append(lim.carried.calls, held...)
 	slices.SortStableFunc(lim.carried.calls, func(x, y carriedCall) int {

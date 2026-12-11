@@ -303,7 +303,9 @@ so that subtasks and tests can cite them.
   knfsd resends a callback over the same session the same way, and retries a recall answered
   `NFS4ERR_BAD_STATEID` once after a short delay (both from memory).
   The slot record holds the bytes, so the bound stays the slot count (R5, R7), and a session's held
-  calls survive its end on the callbacks value, at most its slot count. A `decision:` marker at the
+  calls survive its end on the callbacks value, at most the largest slot count of the channels that
+  put calls on it while it held any; a call past that drops the oldest, within its deadline, and
+  the service then revokes its delegation despite a live back channel. A `decision:` marker at the
   slot table on the empty referring-call lists, its ceiling the one resend of a `NFS4ERR_BAD_STATEID`
   recall, overturned if a client is seen misordering a recall against the `OPEN` reply that granted
   it past that resend. A `decision:` marker at the held calls names the case §2.10.6.2's flag does
