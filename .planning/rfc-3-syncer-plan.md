@@ -988,6 +988,7 @@ What this plan knowingly does not build. Each row names the section that defers 
 | Running epic 9's benchmarks in RFC 29 §4.10's after-merge step (epic 9's D5) | a run there means something only beside a baseline, which epic 9's T9.5 records | unowned | T9.5's reference-box baseline is recorded |
 | §4.3's slow-tail `ponytail:` upgrade | simple is enough until profiled | unowned | the marker's trigger |
 | Skipping a direction's probe while its transfers succeed (§4.3's probe-cost `ponytail:`, RFC 3 §2.8) | one rule fewer; probes cost about half a million requests a month per key and direction | unowned | a service's request bill or rate limit shows the probes |
+| Epic 8's guide work for `upload_workers` and `fetch_workers`: the `docs/guide/configuration.md` section on the two pools with D9's memory per worker, the `docs/guide/faq.md` line of R20 on bucket settings, and the test reading the guide's text | users run v1.0 only until the offload flag (user decision 2026-12-10); the sections stay out of the node's settings table, so no user can set either count | RFC 8 offload plan, epic 21 | the syncer sections join the node's settings table |
 
 ## 7. RFC coverage
 

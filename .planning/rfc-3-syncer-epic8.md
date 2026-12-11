@@ -328,7 +328,8 @@ docs/guide/
     (D7).
   - One test in `internal/node/appendixb_test.go` over a table of the two sections, which epic 21
     deletes when it adds them to `newTable`, since `TestAppendixBMatchesTheTable` then covers them.
-  - In `docs/guide/configuration.md`, a short section on the two pools: each setting, its default,
+  - **Deferred (user decision 2026-12-10; RFC 8 offload plan epic 21, see the RFC 3 plan's §6 ledger):**
+    in `docs/guide/configuration.md`, a short section on the two pools: each setting, its default,
     that it takes effect at the next start, and the memory per worker, `Max + MaxDecodeLen(Max) +
     header cap` in both directions, at the default `Max` (1 MiB) and the ceiling (16 MiB), with the
     pool's total at 128 workers and the fetcher's detached buffers, which can double it (D9); the two
@@ -345,7 +346,7 @@ docs/guide/
     key, never answer the default.
   - Each count of -1, 0, 1, 128 and 10,000 is accepted by both the section's check and `pool.New`,
     or refused by both; the section's refusal names `upload_workers` and the rule.
-  - The guide names both keys, the formula and a per-worker figure at each `Max`; the FAQ names the
+  - **Deferred with the guide work above:** the guide names both keys, the formula and a per-worker figure at each `Max`; the FAQ names the
     three bucket settings.
 - **Tests:** in `unit`, over a real in-memory control plane, `badgerkv` and `kvstore`, as the node's
   own Appendix B test opens one; `pool.New` with `pkg/sim`'s `TestClock`, kind 1. No double.
@@ -361,7 +362,7 @@ docs/guide/
   - The table of counts through the section's `Check` and through `pool.New`, the syncer's consumer
     of the value (catches the two rules drifting, a clamp to one, an upper bound or a fit added
     before the transfers pool is passed, R17, R18).
-  - The guide's text read as the branch holds it: every key `SyncerSections` declares, the formula,
+  - **Deferred with the guide work above:** the guide's text read as the branch holds it: every key `SyncerSections` declares, the formula,
     each per-worker figure, and the FAQ's three settings present (catches a key renamed in code and
     not in the guide, a figure or the warning dropped, R19, R20).
 

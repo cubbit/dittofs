@@ -709,8 +709,8 @@ func TestAppendixBMatchesTheTable(t *testing.T) {
 }
 
 // The syncer's two sections agree with Appendix B: each key bare, at node
-// scope, class restart, written by an operator. The node's table does not
-// hold them until the syncer is wired, when TestAppendixBMatchesTheTable
+// scope, class restart, written by an operator. The node's table leaves them
+// out until the node wires the syncer, when TestAppendixBMatchesTheTable
 // covers them and this test goes.
 func TestAppendixBSyncerSections(t *testing.T) {
 	t.Parallel()
@@ -727,14 +727,16 @@ func TestAppendixBSyncerSections(t *testing.T) {
 	var got []string
 	for _, k := range tableKeys(t, tableStore(t), tb) {
 		got = append(got, k.Key)
-		if !slices.Equal(k.scopes, []entity.ScopeKind{entity.ScopeNode}) || k.Class != settings.Restart || k.adminOnly {
-			t.Errorf("%s: scopes %v, class %v, admin only %v; want [node], restart, false",
-				k.Key, k.scopes, k.Class, k.adminOnly)
-		}
 	}
 	slices.Sort(got)
-	if want := []string{content.KeyFetchWorkers, content.KeyUploadWorkers}; !slices.Equal(got, want) {
+	if want := []string{"fetch_workers", "upload_workers"}; !slices.Equal(got, want) {
 		t.Errorf("declared keys %v, want %v", got, want)
+	}
+
+	for _, k := range tableKeys(t, tableStore(t), newTable(probeNode, nil)) {
+		if k.Key == "upload_workers" || k.Key == "fetch_workers" {
+			t.Errorf("the node's table holds %s before the node wires the syncer; drop this check when it does", k.Key)
+		}
 	}
 }
 

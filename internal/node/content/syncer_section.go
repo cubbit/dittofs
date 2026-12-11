@@ -1,6 +1,7 @@
 package content
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -10,8 +11,8 @@ import (
 // Keys of the syncer's two pools (RFC 3 §2.10, RFC 13 Appendix B), bare as
 // Appendix B writes them.
 const (
-	KeyUploadWorkers = "upload_workers"
-	KeyFetchWorkers  = "fetch_workers"
+	keyUploadWorkers = "upload_workers"
+	keyFetchWorkers  = "fetch_workers"
 )
 
 // defaultWorkers is each pool's size when no row sets it (RFC 3 §2.10).
@@ -38,22 +39,25 @@ func (w workers) Validate() error {
 
 // SyncerSections declares upload_workers and fetch_workers (RFC 3 §2.10, RFC
 // 13 Appendix B): each a section of its own key at node scope, class restart.
+//
+// decision: the node's settings table leaves these sections out until the
+// node builds the syncer, behind the offload flag, so no user can set a count
+// that nothing reads. Withdraw it when the node passes SyncerWorkers to
+// pool.New.
 func SyncerSections() []settings.Section {
 	return []settings.Section{
-		settings.Of(KeyUploadWorkers, settings.At(entity.ScopeNode), workers{Count: defaultWorkers}, settings.SelfKey()),
-		settings.Of(KeyFetchWorkers, settings.At(entity.ScopeNode), workers{Count: defaultWorkers}, settings.SelfKey()),
+		settings.Of(keyUploadWorkers, settings.At(entity.ScopeNode), workers{Count: defaultWorkers}, settings.SelfKey()),
+		settings.Of(keyFetchWorkers, settings.At(entity.ScopeNode), workers{Count: defaultWorkers}, settings.SelfKey()),
 	}
 }
 
 // SyncerWorkers reads the two counts from snap, as node runs them, or the
-// refusal of either; it never answers a default in place of a refused row.
+// refusals of both, joined, so an operator sees every bad key at once; it
+// never answers a default in place of a refused row.
 func SyncerWorkers(snap *settings.Snapshot, node entity.NodeID) (upload, fetch int, err error) {
-	u, err := settings.Get[workers](snap, KeyUploadWorkers, node)
-	if err != nil {
-		return 0, 0, err
-	}
-	f, err := settings.Get[workers](snap, KeyFetchWorkers, node)
-	if err != nil {
+	u, uErr := settings.Get[workers](snap, keyUploadWorkers, node)
+	f, fErr := settings.Get[workers](snap, keyFetchWorkers, node)
+	if err := errors.Join(uErr, fErr); err != nil {
 		return 0, 0, err
 	}
 	return u.Count, f.Count, nil

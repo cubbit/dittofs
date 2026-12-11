@@ -89,7 +89,7 @@ func TestSyncerWorkersDefaultsAndWritten(t *testing.T) {
 		t.Fatalf("no row: upload %d, fetch %d, err %v; want 128, 128, nil", u, f, err)
 	}
 
-	if err := put(t, st, workersRow(content.KeyUploadWorkers, "64"), true); err != nil {
+	if err := put(t, st, workersRow("upload_workers", "64"), true); err != nil {
 		t.Fatalf("write upload_workers 64: %v", err)
 	}
 	if u, f, err := read(t, st); err != nil || u != 64 || f != 128 {
@@ -97,61 +97,86 @@ func TestSyncerWorkersDefaultsAndWritten(t *testing.T) {
 	}
 }
 
-// A count of 0 stored beneath the check is refused when read, naming the key,
-// never replaced by the default.
+// A count of 0 stored beneath the check, under either key, is refused when
+// read, naming the key and the rule, never replaced by the default.
 func TestSyncerWorkersRefusesStoredBadCount(t *testing.T) {
 	t.Parallel()
-	st := workersStore(t)
 
-	if err := put(t, st, workersRow(content.KeyUploadWorkers, "0"), false); err != nil {
-		t.Fatalf("write upload_workers 0 beneath the check: %v", err)
-	}
-	u, f, err := read(t, st)
-	if err == nil {
-		t.Fatalf("upload_workers 0: got upload %d, fetch %d, nil error; want a refusal", u, f)
-	}
-	if !strings.Contains(err.Error(), content.KeyUploadWorkers) {
-		t.Errorf("upload_workers 0: refusal %q does not name %s", err, content.KeyUploadWorkers)
-	}
-}
-
-// Each count is accepted by both the section's check and pool.New, or
-// refused by both, so the copied rule cannot drift from the syncer's.
-func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
-	t.Parallel()
-
-	for _, n := range []int{-1, 0, 1, 128, 10_000} {
-		t.Run(strconv.Itoa(n), func(t *testing.T) {
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 			st := workersStore(t)
 
-			checkErr := put(t, st, workersRow(content.KeyUploadWorkers, strconv.Itoa(n)), true)
-
-			_, poolErr := pool.New(pool.Config{
-				UploadWorkers: n,
-				FetchWorkers:  128,
-				Max:           1 << 20,
-				MaxDecodeLen:  1 << 20,
-				HeaderCap:     1 << 20,
-				BlockTarget:   4 << 20,
-				Clock:         sim.NewTestClock(time.Unix(0, 0)),
-				Logger:        slog.New(slog.DiscardHandler),
-			})
-
-			if (checkErr == nil) != (poolErr == nil) {
-				t.Fatalf("count %d: check error %v, pool.New error %v; want both nil or both set", n, checkErr, poolErr)
+			if err := put(t, st, workersRow(key, "0"), false); err != nil {
+				t.Fatalf("write %s 0 beneath the check: %v", key, err)
 			}
-			if checkErr == nil {
-				return
+			u, f, err := read(t, st)
+			if err == nil {
+				t.Fatalf("%s 0: got upload %d, fetch %d, nil error; want a refusal", key, u, f)
 			}
-			if !errors.Is(checkErr, settings.ErrInvalid) {
-				t.Errorf("count %d: check error %v is not settings.ErrInvalid", n, checkErr)
+			if !errors.Is(err, settings.ErrInvalid) {
+				t.Errorf("%s 0: refusal %v is not settings.ErrInvalid", key, err)
 			}
-			for _, want := range []string{content.KeyUploadWorkers, "at least 1"} {
-				if !strings.Contains(checkErr.Error(), want) {
-					t.Errorf("count %d: check error %q does not name %q", n, checkErr, want)
+			for _, want := range []string{key, "at least 1"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%s 0: refusal %q does not name %q", key, err, want)
 				}
 			}
 		})
+	}
+}
+
+// Each count, under either key, is accepted by both the section's check and
+// pool.New at that key's own field, or refused by both, so the copied rule
+// cannot drift from the syncer's.
+func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		key, field string
+		set        func(*pool.Config, int)
+	}{
+		{"upload_workers", "Config.UploadWorkers", func(c *pool.Config, n int) { c.UploadWorkers = n }},
+		{"fetch_workers", "Config.FetchWorkers", func(c *pool.Config, n int) { c.FetchWorkers = n }},
+	} {
+		for _, n := range []int{-1, 0, 1, 128, 10_000} {
+			t.Run(tc.key+"/"+strconv.Itoa(n), func(t *testing.T) {
+				t.Parallel()
+				st := workersStore(t)
+
+				checkErr := put(t, st, workersRow(tc.key, strconv.Itoa(n)), true)
+
+				cfg := pool.Config{
+					UploadWorkers: 128,
+					FetchWorkers:  128,
+					Max:           1 << 20,
+					MaxDecodeLen:  1 << 20,
+					HeaderCap:     1 << 20,
+					BlockTarget:   4 << 20,
+					Clock:         sim.NewTestClock(time.Unix(0, 0)),
+					Logger:        slog.New(slog.DiscardHandler),
+				}
+				tc.set(&cfg, n)
+				_, poolErr := pool.New(cfg)
+
+				if (checkErr == nil) != (poolErr == nil) {
+					t.Fatalf("%s %d: check error %v, pool.New error %v; want both nil or both set", tc.key, n, checkErr, poolErr)
+				}
+				if checkErr == nil {
+					return
+				}
+				if !errors.Is(checkErr, settings.ErrInvalid) {
+					t.Errorf("%s %d: check error %v is not settings.ErrInvalid", tc.key, n, checkErr)
+				}
+				for _, want := range []string{tc.key, "at least 1"} {
+					if !strings.Contains(checkErr.Error(), want) {
+						t.Errorf("%s %d: check error %q does not name %q", tc.key, n, checkErr, want)
+					}
+				}
+				if !strings.Contains(poolErr.Error(), tc.field) {
+					t.Errorf("%s %d: pool.New error %q does not name %s", tc.key, n, poolErr, tc.field)
+				}
+			})
+		}
 	}
 }
