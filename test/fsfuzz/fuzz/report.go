@@ -122,6 +122,10 @@ func (rp *Report) Write(dir string) (string, error) {
 		_ = os.Remove(filepath.Join(d, "minimized.trace"))
 	}
 	files["summary.txt"] = sum.String()
+	// Write summary last: a kill between renames must not leave a summary that
+	// names a plan or trace the directory does not hold.
+	summary := files["summary.txt"]
+	delete(files, "summary.txt")
 	for name, content := range files {
 		// Write beside the target and rename, so a killed rewrite never leaves a
 		// truncated plan or trace where a complete earlier write had succeeded.
@@ -132,6 +136,13 @@ func (rp *Report) Write(dir string) (string, error) {
 		if err := os.Rename(tmp, filepath.Join(d, name)); err != nil {
 			return "", err
 		}
+	}
+	tmp := filepath.Join(d, ".summary.txt.tmp")
+	if err := os.WriteFile(tmp, []byte(summary), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, filepath.Join(d, "summary.txt")); err != nil {
+		return "", err
 	}
 	return d, nil
 }
