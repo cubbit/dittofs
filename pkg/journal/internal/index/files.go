@@ -57,6 +57,11 @@ const floorBuckets = 4096
 type files struct {
 	shards [fileShards]fileShard
 
+	// beforeFileLock is a test hook commit runs after it drops the shard
+	// lock and before it takes the file's lock, so a test can stage a
+	// waiter on the file's lock. Nil in production.
+	beforeFileLock func()
+
 	// rec is the recorder every lock of the index is Init'ed with — each
 	// shard's under SetRecorder, and each entry's under the newFile call
 	// that makes it, which reads this store — set once before the index is
@@ -569,6 +574,9 @@ func (fs *files) commit(id core.FileID, admitted int64, fn func(*file) error) (H
 			s.m[id] = f
 		}
 		s.mu.Unlock()
+		if fs.beforeFileLock != nil {
+			fs.beforeFileLock()
+		}
 		f.mu.Lock()
 		if f.gone {
 			f.mu.Unlock()
