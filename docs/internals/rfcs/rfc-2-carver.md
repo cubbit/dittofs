@@ -458,7 +458,9 @@ A stretch ends for one of two kinds of reason, and the caller **MUST** tell `Cut
 which (`realEnd`):
 
 - **Real**: the bytes stop there for good — a hole, the file's settled end, or a
-  neighbour already offloaded and committed as chunks — or the caller ends the
+  neighbour already offloaded and committed as chunks. A file's end is settled
+  once the tail's oldest byte has reached the offload pass's maximum age
+  ([RFC 8 §6.7](rfc-8-engine.md#6.7%20A%20run%20is%20what%20the%20journal%20offers%2C%20widened%20only%20to%20re-tile)); before that, a growing file's current end is artificial — or the caller ends the
   stretch so that no chunk's commit passes the key budget ([§5.2](#5.2%20Packing%20rules)'s P2). The last chunk is cut at whatever length is left
   ([§2.1](#2.1%20One%20unbroken%20stretch%20per%20call)).
 - **Artificial**: the caller stopped reading — the offer's byte limit, or its age

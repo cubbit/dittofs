@@ -2661,9 +2661,12 @@ shared copies dead weight.
   `born` is that of the ref they come from ([RFC 6 §6.5](rfc-6-block-metadata.md#6.5%20Who%20owns%20a%20ref)). A ref the re-tiling
   writes takes the highest `born` among the bytes it covers, as any ref does.
 - The engine tells `Cut` how each stretch ends, through `realEnd`
-  ([RFC 2 §2.4](rfc-2-carver.md#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)). The end is real at a hole, at the file's settled end or at a
+  ([RFC 2 §2.4](rfc-2-carver.md#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)). The end is real at a hole, at the file's settled end or at an
   offloaded neighbour; it is artificial where the offer's `limit` or age cut the
-  stretch short.
+  stretch short. A file's settled end is its current end once the tail's oldest
+  byte has reached the maximum age ([§6.2](#6.2%20When%20a%20file%20is%20offered)); before that, a growing file's current
+  end is artificial, so a pass does not cut a short last chunk that the next append
+  would re-cut.
 - The Carve state **MUST** also end a stretch, as real, before any extent of at
   most `Max` bytes in it would replace refs whose keys, with one chunk's own keys
   and a commit's per-block and per-file keys, pass the key budget `K`
