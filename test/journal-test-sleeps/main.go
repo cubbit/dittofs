@@ -159,10 +159,17 @@ func appendUnmarked(findings []finding, marked map[int]bool, fset *token.FileSet
 }
 
 // pollPause reports whether the node at the top of stack is a polling loop's
-// pause: a for statement around it.
+// pause inside its own function: a for statement around it, before the
+// function literal or declaration that encloses both.
+//
+// decision: a fixed-count loop is a poll by this test, though it may read no
+// condition at all. Telling the two apart needs data flow, not syntax; a
+// fixed wait hidden in a counting loop is a review matter, not a check one.
 func pollPause(stack []ast.Node) bool {
-	for _, n := range stack[:len(stack)-1] {
-		switch n.(type) {
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch stack[i].(type) {
+		case *ast.FuncLit, *ast.FuncDecl:
+			return false
 		case *ast.ForStmt, *ast.RangeStmt:
 			return true
 		}
@@ -171,15 +178,26 @@ func pollPause(stack []ast.Node) bool {
 }
 
 // fixedWait reports whether the receive at the top of stack stands on its
-// own: a poll's pause has a for statement around it, and a select's backstop
-// a comm clause.
+// own: a poll's pause has a for statement around it in the same function,
+// and a select's backstop a comm clause of a select with another case.
+//
+// decision: a timer reached through a variable (ch := time.After(d); <-ch)
+// is not followed. The check reads one expression, not data flow; a fixed
+// wait hidden through a variable is a review matter, not a check one.
 func fixedWait(stack []ast.Node) bool {
 	if pollPause(stack) {
 		return false
 	}
-	for _, n := range stack[:len(stack)-1] {
-		if _, ok := n.(*ast.CommClause); ok {
-			return false
+	for i := len(stack) - 2; i >= 0; i-- {
+		switch stack[i].(type) {
+		case *ast.FuncLit, *ast.FuncDecl:
+			return true
+		case *ast.CommClause:
+			if i >= 2 {
+				if sel, ok := stack[i-2].(*ast.SelectStmt); ok && len(sel.Body.List) > 1 {
+					return false
+				}
+			}
 		}
 	}
 	return true
@@ -191,7 +209,21 @@ func isSleep(fun ast.Expr, timeName string, dot bool) bool {
 
 func isTimeAfter(fun ast.Expr, timeName string, dot bool) bool {
 	call, ok := fun.(*ast.CallExpr)
-	return ok && isTimeFunc(call.Fun, "After", timeName, dot)
+	if ok && isTimeFunc(call.Fun, "After", timeName, dot) {
+		return true
+	}
+	// time.NewTimer(d).C and time.NewTicker(d).C are the same fixed wait
+	// behind a field, and time.Tick(d) the same wait behind a call.
+	if sel, ok := fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "C" {
+		if call, ok := sel.X.(*ast.CallExpr); ok {
+			return isTimeFunc(call.Fun, "NewTimer", timeName, dot) ||
+				isTimeFunc(call.Fun, "NewTicker", timeName, dot)
+		}
+	}
+	if call, ok := fun.(*ast.CallExpr); ok {
+		return isTimeFunc(call.Fun, "Tick", timeName, dot)
+	}
+	return false
 }
 
 func isTimeFunc(fun ast.Expr, name, timeName string, dot bool) bool {

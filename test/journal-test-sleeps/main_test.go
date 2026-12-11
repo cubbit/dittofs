@@ -89,7 +89,7 @@ func TestCheck(t *testing.T) {
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; <-time.After(time.Millisecond) {\n\t\ti++\n\t}\n}\n"},
 		}, {
 			name:  "a timer backstop in a select",
-			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tselect {\n\tcase <-time.After(time.Second):\n\t}\n}\n"},
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tdone := make(chan struct{})\n\tselect {\n\tcase <-done:\n\tcase <-time.After(time.Second):\n\t}\n}\n"},
 		}, {
 			name:  "an assigned timer wait",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\td := <-time.After(time.Second)\n\t_ = d\n}\n"},
@@ -106,8 +106,8 @@ func TestCheck(t *testing.T) {
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; time.Sleep(time.Millisecond) {\n\t\ti++\n\t}\n}\n"},
 		}, {
 			name:  "a sleep in a select case body",
-			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tselect {\n\tcase <-time.After(time.Second):\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
-			want:  "x_test.go:8",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tdone := make(chan struct{})\n\tselect {\n\tcase <-done:\n\tcase <-time.After(time.Second):\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
+			want:  "x_test.go:10",
 		}, {
 			name:  "a block comment's marker does not exempt the line it ends on",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\t/* bounded wait is the assertion\n\t*/ time.Sleep(time.Millisecond)\n}\n"},
@@ -118,6 +118,37 @@ func TestCheck(t *testing.T) {
 		}, {
 			name:  "a block comment opening on the call's line",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { time.Sleep(time.Millisecond) /* bounded wait is the assertion\n*/ }\n"},
+		},
+		{
+			name:  "a timer wait in a one-case select",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tselect {\n\tcase <-time.After(time.Second):\n\t}\n}\n"},
+			want:  "x_test.go:7",
+		}, {
+			name:  "a sleep inside a closure in a loop",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor range 3 {\n\t\tfunc() { time.Sleep(time.Second) }()\n\t}\n}\n"},
+			want:  "x_test.go:7",
+		}, {
+			name:  "a timer wait inside a closure in a loop",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor range 3 {\n\t\tfunc() { <-time.After(time.Second) }()\n\t}\n}\n"},
+			want:  "x_test.go:7",
+		}, {
+			name:  "a fixed-count loop's pause",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor range 3 {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
+		}, {
+			name:  "a NewTimer wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { <-time.NewTimer(time.Second).C }\n"},
+			want:  "x_test.go:5",
+		}, {
+			name:  "a NewTicker wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { <-time.NewTicker(time.Second).C }\n"},
+			want:  "x_test.go:5",
+		}, {
+			name:  "a Tick wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { <-time.Tick(time.Second) }\n"},
+			want:  "x_test.go:5",
+		}, {
+			name:  "a NewTimer pause in a loop",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor range 3 {\n\t\t<-time.NewTimer(time.Second).C\n\t}\n}\n"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
