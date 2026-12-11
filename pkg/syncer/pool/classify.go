@@ -100,14 +100,11 @@ func (t *tries) next(k retryKind) bool {
 	return false
 }
 
-// backoff is the wait before an error or throttled retry: a full-jitter draw
-// in [0, min(5 s, 100 ms × 2^attempt)], attempt counting the retry's own kind
-// from one; an attempt below zero is read as zero.
-//
-// decision: a slow-tail retry starts at once and draws no backoff: its try
-// already waited past the 90th percentile of its store's first-byte times, and
-// it follows no failure of the store. Give it a backoff if slow-tail retries
-// are seen arriving in a burst that slows the store further.
+// backoff is the wait before an error, throttled or slow-tail retry: a
+// full-jitter draw in [0, min(5 s, 100 ms × 2^attempt)], attempt counting from
+// one the error attempts for an error or slow-tail retry, which share them,
+// and the throttled attempts for a throttled one; an attempt below zero is
+// read as zero.
 //
 // decision: the draw is FNV-1a 64 over the store, the block name, the retry
 // kind and the attempt, with no random source, so the same inputs wait the
@@ -116,7 +113,7 @@ func (t *tries) next(k retryKind) bool {
 // delays until the fetch single flight joins concurrent gets.
 func backoff(store syncer.StoreID, name remote.Name, k retryKind, attempt int) time.Duration {
 	attempt = max(attempt, 0)
-	ceiling := min(backoffCap, backoffBase<<min(attempt, 6)) // 100 ms << 6 already passes the cap
+	ceiling := min(backoffCap, backoffBase<<min(attempt, backoffMaxShift))
 
 	var b [8]byte
 	h := fnv.New64a()

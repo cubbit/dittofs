@@ -194,7 +194,7 @@ func TestTriesRetriesASlowTailOnce(t *testing.T) {
 
 func TestBackoffIsBoundedAndRepeatable(t *testing.T) {
 	var name remote.Name
-	for _, k := range []retryKind{errorRetry, throttledRetry} {
+	for _, k := range []retryKind{errorRetry, throttledRetry, slowTailRetry} {
 		for _, attempt := range []int{1, 2, 3, 4, 5, 6, 7, 64} {
 			ceiling := min(5*time.Second, 100*time.Millisecond<<min(attempt, 6))
 			for i := range 200 {

@@ -21,4 +21,7 @@ const (
 const (
 	backoffBase = 100 * time.Millisecond
 	backoffCap  = 5 * time.Second
+
+	// backoffMaxShift is the shift that reaches the cap: 100 ms << 6 = 6.4 s > 5 s.
+	backoffMaxShift = 6
 )
