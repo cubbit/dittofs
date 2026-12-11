@@ -727,8 +727,8 @@ func changedPackages(root, base string, patterns []string) ([]string, error) {
 // output runs name with args in dir and returns its standard output, or an
 // error that carries its standard error.
 func output(dir, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
-	cmd.Dir = dir
+	cmd := needs.Command(context.Background(), append([]string{name}, args...)...)
+	cmd.Dir, cmd.Env = dir, append(cmd.Env, "PWD="+dir) // os/exec sets PWD from Dir only when Env is nil
 	out, err := cmd.Output()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

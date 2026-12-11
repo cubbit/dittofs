@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/registry"
 )
 
@@ -107,7 +108,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	}
 	times := []string{filepath.Join(nfsdDir, "nfsv4leasetime"), filepath.Join(nfsdDir, "nfsv4gracetime")}
 	cat := asRoot(append([]string{"cat"}, times...)...)
-	got, err := command(ctx, cat...).Output()
+	got, err := needs.Command(ctx, cat...).Output()
 	old := strings.Fields(string(got))
 	if err != nil || len(old) != len(times) {
 		return nil, fmt.Errorf("reading the server's lease and grace times: %q, %v", got, err)
@@ -115,7 +116,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	k.undo = append(k.undo, func() {
 		for i, file := range times {
 			tee := asRoot("tee", file)
-			cmd := command(context.Background(), tee...)
+			cmd := needs.Command(context.Background(), tee...)
 			cmd.Stdin = strings.NewReader(old[i])
 			_ = cmd.Run()
 		}
@@ -139,7 +140,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	}
 	argv := asRoot("rpc.mountd", "--foreground", "--no-nfs-version", "2", "--no-nfs-version", "3")
 	_, _ = fmt.Fprintf(w, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	mountd := command(context.Background(), argv...)
+	mountd := needs.Command(context.Background(), argv...)
 	mountd.Stdout, mountd.Stderr = log, log
 	ownGroup(mountd)
 	err = mountd.Start()
@@ -167,7 +168,7 @@ func StartKnfsd(ctx context.Context, f registry.Fixture, out string, w io.Writer
 	// is read: it gives 4.0 as -4.0 when it is off, and not at all when it
 	// is on.
 	cat = asRoot("cat", filepath.Join(nfsdDir, "versions"))
-	vers, err := command(ctx, cat...).Output()
+	vers, err := needs.Command(ctx, cat...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("reading the kernel's NFS versions: %w", err)
 	}
@@ -234,7 +235,7 @@ func (k *Knfsd) Stop() error {
 // run ends. A bound comes if a setup is ever seen hung there.
 func waitStep(ctx context.Context, w io.Writer, argv []string) error {
 	_, _ = fmt.Fprintf(w, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	cmd := command(ctx, argv...)
+	cmd := needs.Command(ctx, argv...)
 	ownGroup(cmd)
 	cmd.Cancel = func() error { stopGroup(cmd, false); return nil }
 	out, err := cmd.CombinedOutput()

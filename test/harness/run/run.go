@@ -138,7 +138,7 @@ func Run(ctx context.Context, cells []Cell, o Options) (Report, error) {
 		return Report{}, err
 	}
 	rep := Report{Dir: dir}
-	kernel, _ := exec.Command("uname", "-r").Output() // none where there is no uname
+	kernel, _ := needs.Command(context.Background(), "uname", "-r").Output() // none where there is no uname
 	sum := report.Run{Name: filepath.Base(dir), Start: start, Stop: start, Commit: commit, Branch: branch, Dirty: dirty, OS: runtime.GOOS,
 		Kernel: strings.TrimSpace(string(kernel)), In: "host", Tier: o.Tier, Place: o.Place, Exit: rep.Status()}
 	if os.Getenv("DT_IN_CONTAINER") == "1" {
@@ -1471,7 +1471,7 @@ func newRunDir(results, name string) (string, error) {
 // running beside it isn't held up.
 func gitState(root string) (commit, branch string, dirty bool) {
 	commit = "nocommit"
-	out, err := exec.Command("git", "--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch").Output()
+	out, err := needs.Command(context.Background(), "git", "--no-optional-locks", "-C", root, "status", "--porcelain=v2", "--branch").Output()
 	if err != nil {
 		return commit, "", false
 	}
