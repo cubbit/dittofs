@@ -341,7 +341,9 @@ func (m *Model) Report(tag shareTag, id fileID, reported []extent, err error) er
 	for _, p := range o.markable {
 		for _, r := range reported {
 			if e, ok := intersect(p.Extent, r); ok {
-				m.append(f, &record{kind: kindMark, ext: e, ver: p.Version})
+				// A read-only journal sets the bit in memory alone: no
+				// record reaches the disk.
+				m.append(f, &record{kind: kindMark, ext: e, ver: p.Version, unrecorded: m.readOnly})
 			}
 		}
 	}

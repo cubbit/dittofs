@@ -168,11 +168,9 @@ func (c candidate) derive(f *file) *fileState {
 
 // adopt makes the candidate the file's state: the records that did not
 // survive are gone, the markers that came back are unsettled again, and only
-// the records still live count in the change version. durableSurvivors says
-// the crash lost every unsynced write, so a record it kept is durable; a
-// reordering or torn crash keeps unsynced writes for that crash alone, and
-// the next one may lose them again.
-func (c candidate) adopt(f *file, durableSurvivors bool) {
+// the records still live count in the change version. A record the crash
+// kept is in the file image it wrote, so it is durable.
+func (c candidate) adopt(f *file) {
 	kept := f.recs[:0]
 	for _, r := range f.recs {
 		took := c.took(r)
@@ -181,7 +179,7 @@ func (c candidate) adopt(f *file, durableSurvivors bool) {
 			continue
 		case r.uncertain:
 			r.uncertain = false
-			r.durable = r.durable || durableSurvivors
+			r.durable = true
 		case r.markerOptional && took:
 			r.markerOptional, r.settled = false, false
 		case r.markerOptional:

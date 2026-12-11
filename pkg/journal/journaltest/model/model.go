@@ -75,9 +75,8 @@ type record struct {
 
 	// durable is set once a Sync covering the record returns, on return for
 	// a removal, when an offer captures the record's bytes, and when a crash
-	// that loses every unsynced write is resolved with it kept. A record that
-	// is not durable when the journal crashes may or may not survive it, and
-	// one a reordering or torn crash kept is still not durable.
+	// is resolved with it kept: the crash writes what it keeps into the file
+	// image, so every later crash keeps it too.
 	durable bool
 
 	// uncertain marks a record not durable at a crash, until Compare learns
@@ -89,7 +88,9 @@ type record struct {
 	// counts in the file's change version.
 	dropped bool
 
-	// unrecorded marks a DropOlder cut no loss record backs: a crash loses it.
+	// unrecorded marks a record the journal never wrote: a DropOlder cut no
+	// loss record backs, or an offload mark set in memory alone on a
+	// read-only journal. A crash loses it.
 	unrecorded bool
 
 	// settled, for a removal, records that Settle covered its marker.
@@ -182,14 +183,15 @@ type Model struct {
 	// crashKind is the kind of the crash that set crashed.
 	crashKind CrashKind
 
-	// readOnly is set once the journal refused a call as read-only, and
-	// cleared by Reopen: the journal enters that state for good, and only
-	// closing and opening it again leaves it.
+	// readOnly is set once the journal is known to be read-only, by a
+	// refusal or by the target's own report, and cleared by Reopen: the
+	// journal enters that state for good, and only closing and opening it
+	// again leaves it.
 	readOnly bool
 
 	// marksUnrecorded is set once the journal is known to be read-only: an
-	// offload report then appends no record and sets its bits in memory
-	// alone, so no Sync makes those marks durable. Cleared by Reopen.
+	// offload report that raced the transition may have set its bits in
+	// memory alone, so no Sync makes such a mark durable. Cleared by Reopen.
 	marksUnrecorded bool
 
 	// forgotten are, per file a forget dropped, the versions and extents of its

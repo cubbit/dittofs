@@ -231,8 +231,9 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 		}
 		for _, r := range f.recs {
 			// A later sync never covers a write a failed window dropped, a
-			// cut no loss record backs, or a mark an offload report made on a
-			// read-only journal, which set its bit in memory alone.
+			// record the journal never wrote, or a mark an offload report
+			// made while the journal was turning read-only, which may have
+			// set its bit in memory alone.
 			r.durable = r.durable || (!r.dropped && !r.unrecorded && (!m.marksUnrecorded || r.kind != kindMark))
 		}
 	}

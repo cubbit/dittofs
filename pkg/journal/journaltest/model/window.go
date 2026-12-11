@@ -266,14 +266,15 @@ func (m *Model) readOnlyUndone(ids []fileID) bool {
 }
 
 // hasUndoable reports whether f holds a header-only record the model has not
-// seen synced: a content record is failed, not undone, and a superseded cut's
-// records are loss records, which the transition leaves standing.
+// seen synced: a content record is failed, not undone, a superseded cut's
+// records are loss records, which the transition leaves standing, and an
+// unrecorded mark was never written.
 func hasUndoable(f *file) bool {
 	if f == nil {
 		return false
 	}
 	for _, r := range f.recs {
-		if r.durable || r.dropped {
+		if r.durable || r.dropped || r.unrecorded {
 			continue
 		}
 		switch r.kind {

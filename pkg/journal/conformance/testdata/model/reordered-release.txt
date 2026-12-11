@@ -1,6 +1,5 @@
-# A reordered crash keeps a release record for that crash alone: the next one
-# restores the durable image without it, and the released byte is held again.
-# A survivor of a reordering or torn crash is not durable.
+# A release a reordered crash keeps is in the file image: the next crash
+# keeps it too, and the released byte stays released.
 write s=1 f=3 off=154 len=2 b=122 pick=229
 offload s=1 f=3 off=63 len=1 b=140 pick=176
 write off=57 len=1 b=243 pick=175

@@ -516,6 +516,7 @@ func (r *Run) settleReadOnly() error {
 	// A read-only journal reports losses for every stream from now on, and
 	// its offload reports mark in memory alone.
 	r.armed = true
+	r.m.readOnly = true
 	r.m.marksUnrecorded = true
 	bound := cmp.Or(r.readOnlyBound, readOnlyWait)
 	deadline := time.Now().Add(bound)
