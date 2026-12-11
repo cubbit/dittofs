@@ -51,9 +51,9 @@ and `Durable`, the fixture's `FailNextSync` and `Stall`, and `newUnitOver`).
 - Rebuilding entries from `Since`, committing recovered existence before a file is served,
   the incarnation raise at start, `Close`'s join, `Forget`'s `Done` and `Drop`'s removal from
   the due set: epic 6, over this epic's per-file commit and `dropShare`. Epic 6 also owns
-  `Bind` filling T4.1's node, node epoch and incarnation (D1), a start past an acknowledged
-  device loss setting T4.5's floor of that journal to 1, and `Close` calling `commitAll`
-  then `closeGroupCommits` before it closes the journals.
+  `Bind` filling T4.1's node, node epoch and incarnation (D1), and `Close` calling `commitAll`
+  then `closeGroupCommits` before it closes the journals. A start past an acknowledged
+  device loss setting T4.5's floor of that journal to 1 is the offload plan's epic 19 (T19.8).
 - The capacity refusal table, the capacity sync, the self-fence and `Stats`'s fields: epic 7.
 - The cut (`PrepareCut`, `CommitCut`, `Deps.Gate`) and the stamp after a group commit
   (RFC 8 §5.1 step 5, RFC 12); an offer's capture, offload's commit and §15.1's "durable
@@ -244,7 +244,7 @@ row.
 | R27 | Each file has a loss sequence, in memory and monotonic for the life of the process, raised by each loss event that drops an acknowledged, unoffloaded write of the file (the metadata reconcile's raise at start: §9, point 6) | MUST | §5.1 "Each file has a loss sequence" | T4.5 |
 | R28 | `Commit` returns the loss sequence read after its sync; `LossSeq` returns it without one | MUST | §5.1, §12.1 | T4.2, T4.5 |
 | R29 | Every existence commit follows a drain of the loss ring past the last event applied, by the events' sequence numbers, never by the loss generation; events the ring missed raise every file of that journal | MUST | §5.1, RFC 1 §3.8 | T4.5 |
-| R30 | A journal device lost whole under the running process raises every attached file's sequence (a start past an acknowledged loss is epic 6's) | MUST | §5.1 | T4.5 |
+| R30 | A journal device lost whole under the running process raises every attached file's sequence (a start past an acknowledged loss is the offload plan's epic 19, T19.8) | MUST | §5.1 | T4.5 |
 | R31 | The sequence is a journal-wide floor plus per-file entries above it; a file's sequence is the larger | bound | §5.1's `ponytail:` | T4.5 |
 | R32 | A synced append or hole fill a loss event drops before its existence commit is committed from its loss event, reading **Lost** and charging nothing | MUST | §5.1, "Why an overwrite waits" | T4.5 |
 | R33 | A failed sync window is reported once per file, to its next `Sync`, waiting or later; a later `Sync` does not wait on the failed window | MUST | §5.1, E35, RFC 1 §5.3 | T4.6 |
