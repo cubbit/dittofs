@@ -149,8 +149,8 @@ func (m *soakModel) file(name string, created time.Time) *fileModel {
 // later Commit of the same process. This is weaker than the engine's promise:
 // the engine answers a grow once its journal record is durable, so a crash
 // keeps it, and only its existence commit is lazy (RFC 8 section 8). The model
-// is kept as it is for now. A follow-up issue tracks making it acknowledge a
-// grow when it answers.
+// is kept as it is for now. A follow-up issue will track making it
+// acknowledge a grow when it answers.
 func (f *fileModel) add(op *soakOp, stable bool) *soakOp {
 	op.acked = op.done && (stable || op.kind == opDeallocate || op.kind == opTruncate && !op.grow)
 	f.ops = append(f.ops, op)

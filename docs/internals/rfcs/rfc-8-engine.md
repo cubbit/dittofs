@@ -3028,7 +3028,7 @@ Truncate down, deallocate, release and a clone's destination are **removals**
 which calls the journal's `Delete`, never its `Release`, which evicts
 ([§10.1](#10.1%20Eviction%20is%20chosen%20here%2C%20and%20needs%20no%20new%20record)).
 
-A truncate at or above the file's committed size, a truncate up, is not a removal: it is a **grow**, one more pending operation like an
+A truncate at or above the file's current size, the size its pending operations leave over its committed size, a truncate up, is not a removal: it is a **grow**, one more pending operation like an
 append. It takes the file's guard for its journal step, as a removal does, and
 waits behind a removal that holds it or a group commit of the file in flight; it
 is refused with retry-later while the file's re-apply at start is skipped for an unread
