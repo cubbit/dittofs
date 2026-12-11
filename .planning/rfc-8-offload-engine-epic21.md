@@ -450,6 +450,16 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     constant and its D8 `ponytail:`; `engine.Settings` gains `UploadWorkers`, additive to epic 11's
     frozen set (§9 point 2).
   - `docs/guide/configuration.md`: the engine's keys with their scope and class.
+  - The syncer's two counts registered only under the offload flag, off by default (user decision
+    2026-12-10: users run v1.0 only until the flag), withdrawing the `decision:` at `SyncerSections`
+    and `TestAppendixBSyncerSections`' check that `newTable` holds neither key.
+  - The guide work the RFC 3 plan's epic 8 deferred here (the RFC 3 plan's §6 row "Epic 8's guide
+    work"): a `docs/guide/configuration.md` section on `upload_workers` and `fetch_workers`, each
+    setting, its default, that it takes effect at the next start, and the memory per worker,
+    `Max + MaxDecodeLen(Max) + header cap` in both directions at the default and the ceiling `Max`
+    (epic 8's D9); the `docs/guide/faq.md` line of epic 8's R20 (do not change versioning, object
+    lock or lifecycle rules on a live bucket); and the test reading the guide's text for both keys,
+    the formula, each figure and the FAQ's three settings.
   Consumed by T21.2 (the remote sections), T21.4 (the two counts), T21.7 (the alert bound).
 - **Acceptance criteria:**
   - `TestAppendixBMatchesTheTable` passes with every section.

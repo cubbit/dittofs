@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
@@ -703,6 +704,41 @@ func TestAppendixBMatchesTheTable(t *testing.T) {
 	for _, key := range []string{"api.oidc_role_map", "api.password_sign_in"} {
 		if !slices.Contains(reported, key) {
 			t.Errorf("%s: not among the reported keys %v", key, reported)
+		}
+	}
+}
+
+// The syncer's two sections agree with Appendix B on each key's name, scope,
+// class and write role: bare, at node scope, class restart, written by an
+// operator. The default cell is not compared; the content package's tests
+// hold the default. The node's table leaves them
+// out until the offload flag registers them, when TestAppendixBMatchesTheTable
+// covers them and this test goes.
+func TestAppendixBSyncerSections(t *testing.T) {
+	t.Parallel()
+	rows, err := parseAppendixB(readRFC13(t))
+	if err != nil {
+		t.Fatalf("parse Appendix B: %v", err)
+	}
+
+	tb := settings.Table(content.SyncerSections())
+	if failures, _ := compareAppendixB(t, rows, tb); len(failures) > 0 {
+		t.Errorf("the syncer's sections and Appendix B disagree:\n%s", strings.Join(failures, "\n"))
+	}
+
+	var got []string
+	for _, k := range tableKeys(t, tableStore(t), tb) {
+		got = append(got, k.Key)
+	}
+	slices.Sort(got)
+	if want := []string{"fetch_workers", "upload_workers"}; !slices.Equal(got, want) {
+		t.Errorf("declared keys %v, want %v", got, want)
+	}
+
+	node := newTable(probeNode, nil)
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		if p := node.PrefixOf(key); p != "" {
+			t.Errorf("the node's table holds %s; withdraw this check when the offload flag registers these sections, and register them only under that flag (section %q)", key, p)
 		}
 	}
 }

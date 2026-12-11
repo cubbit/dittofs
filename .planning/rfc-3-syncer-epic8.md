@@ -1,17 +1,17 @@
 # Epic 8: syncer v2 integration, the syncer's own
 
-**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.10's two settings and the
-documentation of the memory each implies, with §2.2's per-worker figure it states; §2.12's metrics,
+**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.10's two settings (the
+documentation of the memory each implies, with §2.2's per-worker figure, is deferred: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21); §2.12's metrics,
 exported, with the two sentences this pull request adds to it (the queue metrics, and the bounds
 exported as `_limit` series); §1.3's "What lands with its first caller" table, its `SetDrift` row, for the guide's
-warning. [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) Appendix B's `upload_workers`,
+warning (deferred with the guide work). [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) Appendix B's `upload_workers`,
 `fetch_workers` row, with §4.2, §5 and §6, which that row's cells mean.
 [RFC 25](../docs/internals/rfcs/rfc-25-observability.md) §2.1 to §2.8, for the collector.
 Cited, not owned: [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §4.12, whose alert reads
 `syncer_retries_total`. Every citation is `develop`'s text. The code lands on `develop`,
 and the paths below are paths there.
 **Track:** C.
-**Epic 8 estimate: 2 subtasks, 4 man-days.**
+**Epic 8 estimate: 2 subtasks, 3.5 man-days.**
 **Depends on:** **S1**, the syncer's interface agreed. **E1's T1.1**, `syncer.Stats` with a field
 for every RFC 3 §2.12 series but the four `_limit` ones, for T8.1. **E7's T7.1**, which adds those
 four fields to `syncer.Half` and their series to T8.1's collector. **E1's T1.3**,
@@ -38,13 +38,14 @@ amended RFC 0 §1.2 lets only a composer import it.
   counter at zero from the store's registration.
 - `SyncerSections` declares `upload_workers` and `fetch_workers` as RFC 13 Appendix B writes them,
   and `SyncerWorkers` reads both counts from a settings snapshot for `pool.Config`.
-- `docs/guide/configuration.md` states each setting's memory per worker at the default and the
-  ceiling `Max`, and `docs/guide/faq.md` warns of the bucket-setting gap until `SetDrift` lands.
+- Deferred (user decision 2026-12-10): `docs/guide/configuration.md` states each setting's memory
+  per worker at the default and the ceiling `Max`, and `docs/guide/faq.md` warns of the
+  bucket-setting gap until `SetDrift` lands; see the RFC 3 plan's §6 row "Epic 8's guide work".
 
 ### 1.1 In scope
 
 The collector, the two settings sections and their reader, the Appendix B check over the two
-sections, and the two guide pages.
+sections. The two guide pages are deferred (the RFC 3 plan's §6 row "Epic 8's guide work").
 
 ### 1.2 Out of scope
 
@@ -132,12 +133,12 @@ and tests can cite them.
 | R17 | A count out of range is refused with an error naming the key and the rule, never clamped or replaced by the default, at the write and again when the component is built, and "the control plane calls the component's validator, and has none of its own to drift" (D8 departs from the last clause) | MUST | RFC 13 §6 | T8.2 |
 | R18 | Until the node passes the syncer its transfers pool's size, neither count is reduced nor refused to fit it: a count the rule accepts reaches the syncer as written | invariant | RFC 3 §2.10; RFC 13 Appendix B | T8.2 |
 
-**The guide**
+**The guide** (deferred: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21)
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R19 | The documentation of each setting states the memory it implies per worker, `Max + MaxDecodeLen(Max) + header cap`, in both directions, at the default `Max`, 1 MiB, and at the ceiling `Max`, 16 MiB | MUST | RFC 3 §2.10, §2.2 | T8.2 |
-| R20 | Until `SetDrift` lands, the guide says that a bucket setting changed after the store opened is seen only at its next open, and that a put into the drifted store may be expired or kept as a version nothing deletes | invariant | RFC 3 §1.3, "What lands with its first caller" | T8.2 |
+| R19 | The documentation of each setting states the memory it implies per worker, `Max + MaxDecodeLen(Max) + header cap`, in both directions, at the default `Max`, 1 MiB, and at the ceiling `Max`, 16 MiB | MUST | RFC 3 §2.10, §2.2 | deferred, see the RFC 3 plan's §6 row "Epic 8's guide work" (RFC 8 offload plan epic 21) |
+| R20 | Until `SetDrift` lands, the guide says that a bucket setting changed after the store opened is seen only at its next open, and that a put into the drifted store may be expired or kept as a version nothing deletes | invariant | RFC 3 §1.3, "What lands with its first caller" | deferred, see the RFC 3 plan's §6 row "Epic 8's guide work" (RFC 8 offload plan epic 21) |
 
 ## 4. Decisions this epic takes
 
@@ -224,7 +225,7 @@ and tests can cite them.
   would amend E1's frozen surface for a one-line rule. A `decision:` marker at `Validate` names the
   departure and its ceiling: withdraw it, and export the validator, when a second rule on the counts
   lands (the transfers-pool fit, RFC 3 §2.10).
-- **D9, the guide's figures come from the code where it holds them.** RFC 3 §2.2 gives the
+- **D9, the guide's figures come from the code where it holds them** (deferred with the guide work: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21). RFC 3 §2.2 gives the
   per-worker figure as about 2 MiB at the default `Max` and about 32 MiB at the ceiling. T8.2
   computes both, and the pool's total at 128 workers, from the constants the code holds when it
   lands: RFC 5's `MaxDecodeLen` over the transforms the release registers and RFC 2's header cap. A
@@ -255,14 +256,14 @@ internal/node/content/
                                   (E5's StoreHealth beside them, T5.3)
   syncer_series_test.go     T8.1  the series table, the field walk, histograms, the budget
   syncer_section.go         T8.2  SyncerSections, SyncerWorkers, the workers type
-  syncer_section_test.go    T8.2  defaults, one rule with pool.New, the guide's text
+  syncer_section_test.go    T8.2  defaults, a stored bad count, one rule with pool.New (the guide's text deferred)
 internal/node/
-  appendixb_test.go         T8.2  one test over the two sections, and a stored bad count
+  appendixb_test.go         T8.2  one test over the two sections
 pkg/settings/
   section.go                T8.2  SelfKey's decision: marker names its second user
-docs/guide/
-  configuration.md          T8.2  the two settings and the memory they imply
-  faq.md                    T8.2  the bucket-setting line
+docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row "Epic 8's guide work")
+  configuration.md          epic 21  the two settings and the memory they imply (deferred)
+  faq.md                    epic 21  the bucket-setting line (deferred)
 ```
 
 ## 6. Subtasks
@@ -315,12 +316,12 @@ docs/guide/
   - R9, R10 and R11 are held by construction: the collector keeps no state, and its only input is
     `read`'s value.
 
-### T8.2 The two settings and the guide
+### T8.2 The two settings (the guide deferred)
 
-**Subtask T8.2 estimate: 1.75 man-days.**
+**Subtask T8.2 estimate: 1.25 man-days** (0.5 of the original 1.75 left with the deferred guide work).
 
 - **Track:** C. **Depends on:** none (E1's T1.3).
-- **Covers:** R14 to R20.
+- **Covers:** R14 to R18 (R19 and R20 deferred with the guide work).
 - **Deliverables:**
   - `syncer_section.go` (D7, D8): `SyncerSections` and `SyncerWorkers` as D7 gives them; an
     unexported `workers` struct, one field `Count int` with `json:"count" class:"restart"`, its
@@ -332,7 +333,8 @@ docs/guide/
     (D7).
   - One test in `internal/node/appendixb_test.go` over a table of the two sections, which epic 21
     deletes when it adds them to `newTable`, since `TestAppendixBMatchesTheTable` then covers them.
-  - In `docs/guide/configuration.md`, a short section on the two pools: each setting, its default,
+  - **Deferred (user decision 2026-12-10; RFC 8 offload plan epic 21, see the RFC 3 plan's §6 ledger):**
+    in `docs/guide/configuration.md`, a short section on the two pools: each setting, its default,
     that it takes effect at the next start, and the memory per worker, `Max + MaxDecodeLen(Max) +
     header cap` in both directions, at the default `Max` (1 MiB) and the ceiling (16 MiB), with the
     pool's total at 128 workers and the fetcher's detached buffers, which can double it (D9); the two
@@ -349,7 +351,7 @@ docs/guide/
     key, never answer the default.
   - Each count of -1, 0, 1, 128 and 10,000 is accepted by both the section's check and `pool.New`,
     or refused by both; the section's refusal names `upload_workers` and the rule.
-  - The guide names both keys, the formula and a per-worker figure at each `Max`; the FAQ names the
+  - **Deferred with the guide work above:** the guide names both keys, the formula and a per-worker figure at each `Max`; the FAQ names the
     three bucket settings.
 - **Tests:** in `unit`, over a real in-memory control plane, `badgerkv` and `kvstore`, as the node's
   own Appendix B test opens one; `pool.New` with `pkg/sim`'s `TestClock`, kind 1. No double.
@@ -357,7 +359,7 @@ docs/guide/
     text as the branch holds it (catches a key prefixed, a scope of installation, a class of live,
     an admin-only role, a third key declared, R14, R15). Its drift cases are already the node's
     `TestAppendixBDriftFails`.
-  - The stored bad count, written with the node's `putBeneathCheck` and read through
+  - The stored bad count, in `syncer_section_test.go`, written beneath the check by its own `put` and read through
     `SyncerWorkers` (catches a bad record replaced by the default when the component reads it,
     R17).
   - The defaults and the written count, read through `SyncerWorkers` (catches a default derived from
@@ -365,7 +367,7 @@ docs/guide/
   - The table of counts through the section's `Check` and through `pool.New`, the syncer's consumer
     of the value (catches the two rules drifting, a clamp to one, an upper bound or a fit added
     before the transfers pool is passed, R17, R18).
-  - The guide's text read as the branch holds it: every key `SyncerSections` declares, the formula,
+  - **Deferred with the guide work above:** the guide's text read as the branch holds it: every key `SyncerSections` declares, the formula,
     each per-worker figure, and the FAQ's three settings present (catches a key renamed in code and
     not in the guide, a figure or the warning dropped, R19, R20).
 
@@ -374,7 +376,7 @@ docs/guide/
 ```mermaid
 flowchart TD
   X1(["E1 T1.1: syncer.Stats"]):::sync -.-> T8_1["T8.1 The collector"]
-  X3(["E1 T1.3: pool.New, pool.Config"]):::sync -.-> T8_2["T8.2 The two settings and the guide"]
+  X3(["E1 T1.3: pool.New, pool.Config"]):::sync -.-> T8_2["T8.2 The two settings"]
   T8_1 -.-> C1(["after T8.1: RFC 4 plan epic 7's T7.5 can scrape it"]):::sync
   T8_1 & T8_2 --> C2(["after both: RFC 8 offload plan epic 21 can register them"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
@@ -389,7 +391,7 @@ Checkpoint after both: everything epic 21 registers exists.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T8.1 | 2.25 | — | the collector, which RFC 4 plan epic 7 waits on |
-| 2 | T8.2 | 1.75 | — | the settings and the guide that documents them, which name the same two keys; open beside PR 1 |
+| 2 | T8.2 | 1.25 | — | the settings, unregistered; the guide that documents them is deferred to RFC 8 offload plan epic 21; open beside PR 1 |
 
 A suggestion only: one pull request for both works as well, once E1's T1.3 has landed.
 
@@ -411,4 +413,4 @@ A suggestion only: one pull request for both works as well, once E1's T1.3 has l
 - **The least certain estimate is T8.2.** `settings.SelfKey` has one production user on
   `feat/storage-v2`, and the node's `tableKeys` probe has never read a node-scoped section; either
   may need a fix in `pkg/settings` or in the probe.
-- **The RFC 3 plan's figure for this epic is 2 subtasks, 5 man-days**; this document finds 4 man-days.
+- **The RFC 3 plan's figure for this epic is 2 subtasks, 5 man-days**; this document finds 3.5 man-days, the guide work deferred.

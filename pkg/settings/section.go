@@ -513,19 +513,19 @@ func FormatVersion(field string) Option {
 // field name after it, as RFC 13's Appendix B writes connection_limit. Of
 // panics on a section whose setting fields do not number one, since a second
 // would sit on the same key, and on SelfKey with a per-thing scope, whose
-// keys carry
-// the name of the thing between the prefix and the field.
+// keys carry the name of the thing between the prefix and the field.
 //
 // decision: built for the bare key connection_limit, and used as well to give
 // a dotted key a section of its own, remote.prefix and
 // remote.block_format_version, at another scope than the remote section
 // whose prefix they share, since a key belongs to the section with the
 // longest prefix, and for the namespace's bare key encrypts, its second
-// bare key. The other keys RFC 13's Appendix B writes without a prefix
-// do not fit it, atime being per share, upload_workers sharing a row with
-// fetch_workers, and the rest having no section yet. Withdraw the option only
-// once Of can declare both a bare key and a key of its own under another
-// section's prefix some cheaper way.
+// bare key, and for upload_workers and fetch_workers, two sections of one
+// key each although Appendix B writes them in one row, since its comparison
+// reads each key from that row. The other keys RFC 13's Appendix B writes
+// without a prefix do not fit it, atime being per share, and the rest having
+// no section yet. Withdraw the option only once Of can declare both a bare
+// key and a key of its own under another section's prefix some cheaper way.
 func SelfKey() Option {
 	return Option{kind: optSelfKey}
 }
