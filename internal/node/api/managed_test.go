@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,6 +64,21 @@ func (s *served) markScope(t *testing.T, scope entity.SettingScope, m entity.Man
 	})
 }
 
+// markSetting writes key at scope as value through the store, marked m.
+func (s *served) markSetting(t *testing.T, scope entity.SettingScope, key, value string, m entity.Managed) {
+	t.Helper()
+	s.putSetting(t, scope, key, value)
+	s.mark(t, func(tx entity.ControlPlaneTx) error {
+		st, _, err := tx.Setting(scope, key)
+		if err != nil {
+			return err
+		}
+		st.Managed = m
+		_, err = tx.PutSetting(st, st.Generation)
+		return err
+	})
+}
+
 // managedIn is the managed part of a resource's body, failing when the body
 // carries none.
 func managedIn(t *testing.T, r reply) *apiv1.Managed {
@@ -93,6 +109,7 @@ type scoped struct {
 // API or the store, with the path each is read at.
 type managedFixture struct {
 	share, user, group, grant, quota, userQuota, namespace, store string
+	adapter                                                       string
 	shareID                                                       entity.ShareID
 	userID, groupID, nsID, storeID, nodeID                        uuid.UUID
 	// escrowCopy is the store's key file, as an operator hands it back.
@@ -133,6 +150,7 @@ func newManagedFixture(t *testing.T, s *served) managedFixture {
 	if _, err := s.nodes.RegisterNode(t.Context(), entity.Node{ID: entity.NodeID(f.nodeID), Address: "10.0.0.1:12049", Roles: entity.NodeRoleProtocol | entity.NodeRoleStorage, Binary: "v0.20.0"}); err != nil {
 		t.Fatal(err)
 	}
+	f.adapter = "/api/v1/adapters/nfs"
 	f.settings = []scoped{
 		{"/api/v1/settings/{sub}", "/api/v1/settings/" + settingKey, entity.SettingScope{Kind: entity.ScopeInstallation}},
 		{"/api/v1/nodes/{id}/settings/{sub}", "/api/v1/nodes/" + f.nodeID.String() + "/settings/" + settingKey, entity.SettingScope{Kind: entity.ScopeNode, ID: f.nodeID}},
@@ -143,15 +161,20 @@ func newManagedFixture(t *testing.T, s *served) managedFixture {
 	for _, sc := range f.settings {
 		s.putSetting(t, sc.scope, settingKey, `"x"`)
 	}
+	s.putSetting(t, entity.SettingScope{Kind: entity.ScopeInstallation}, "adapters.nfs.enabled", "true")
 	return f
 }
 
-// source is the source the record read at path is marked with: every
+// source is the source the record read at path is refused by: every
 // setting at the store's scope carries the store's mark, as an apply
-// marks a declared store's.
+// marks a declared store's, and an unmarked setting at the namespace's
+// scope is refused by the namespace's.
 func (f managedFixture) source(path string) string {
 	if strings.HasPrefix(path, f.store) {
 		return f.store
+	}
+	if strings.HasPrefix(path, f.namespace+"/settings/") && !strings.HasSuffix(path, settingKey) {
+		return f.namespace // an unmarked key takes its namespace's mark
 	}
 	return path
 }
@@ -212,6 +235,7 @@ func (f managedFixture) markAll(t *testing.T, s *served) {
 		return err
 	})
 	s.markScope(t, entity.SettingScope{Kind: entity.ScopeRemote, ID: f.storeID}, markOf(f.store))
+	s.markSetting(t, entity.SettingScope{Kind: entity.ScopeInstallation}, "adapters.nfs.enabled", "true", markOf(f.adapter))
 	for _, sc := range f.settings {
 		if sc.scope.Kind == entity.ScopeRemote {
 			continue
@@ -230,7 +254,7 @@ func (f managedFixture) markAll(t *testing.T, s *served) {
 
 // reads is every path f's records are read at.
 func (f managedFixture) reads() []string {
-	out := []string{f.share, f.user, f.group, f.grant, f.quota, f.userQuota, f.namespace, f.store}
+	out := []string{f.share, f.user, f.group, f.grant, f.quota, f.userQuota, f.namespace, f.store, f.adapter}
 	for _, sc := range f.settings {
 		out = append(out, sc.path)
 	}
@@ -317,20 +341,19 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 	f.markAll(t, s)
 	unmarked := f.store + "/settings/extra.key"
 	s.putSetting(t, entity.SettingScope{Kind: entity.ScopeRemote, ID: f.storeID}, "extra.key", `"x"`)
-	// An adapter's port, an installation setting a file declares, which a
-	// PUT of the adapter that leaves it out would remove.
-	const adapter = "/api/v1/adapters/nfs"
-	installation := entity.SettingScope{Kind: entity.ScopeInstallation}
-	s.putSetting(t, installation, "adapters.nfs.port", "12049")
-	s.mark(t, func(tx entity.ControlPlaneTx) error {
-		st, _, err := tx.Setting(installation, "adapters.nfs.port")
-		if err != nil {
-			return err
-		}
-		st.Managed = markOf(adapter)
-		_, err = tx.PutSetting(st, st.Generation)
-		return err
-	})
+	nsUnmarked := f.namespace + "/settings/extra.key"
+	s.putSetting(t, entity.SettingScope{Kind: entity.ScopeNamespace, ID: f.nsID}, "extra.key", `"x"`)
+	// An adapter whose enabled setting no file declares, and whose port one
+	// does, which a PUT of the adapter that leaves it out would remove.
+	const smb = "/api/v1/adapters/smb"
+	s.markSetting(t, installation, "adapters.smb.port", "12445", markOf(smb))
+	// The keytab, which a file declares as a setting naming its secret.
+	keytab := entity.SecretRef(uuid.New())
+	s.markSetting(t, installation, "identity.keytab", refRow(t, keytab), markOf("/api/v1/settings/identity.keytab"))
+	if err := s.store.PutSecret(t.Context(), entity.Secret{ID: keytab, Kind: entity.SecretKeytab, Version: 1,
+		Owner: entity.SecretOwner{Scope: installation, Key: "identity.keytab"}, Value: []byte("sealed")}, 0); err != nil {
+		t.Fatal(err)
+	}
 	type row struct {
 		op, path, body string
 		read           string // where the record is read; path when empty
@@ -358,7 +381,11 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`, code: "exist"},
 		{op: "DELETE /api/v1/namespaces/{id}", path: f.namespace},
 		{op: "PUT /api/v1/stores/{id}/settings/{sub}", path: unmarked, body: `{"spec":{"value":"y"}}`},
-		{op: "PUT /api/v1/adapters/{sub}", path: adapter, body: `{"spec":{"enabled":false,"settings":{}}}`},
+		{op: "PUT /api/v1/adapters/{sub}", path: f.adapter, body: `{"spec":{"enabled":false,"settings":{}}}`},
+		{op: "PUT /api/v1/adapters/{sub}", path: smb, body: `{"spec":{"enabled":false,"settings":{}}}`},
+		{op: "PUT /api/v1/namespaces/{id}/settings/{sub}", path: nsUnmarked, body: `{"spec":{"value":"y"}}`},
+		{op: "DELETE /api/v1/installation/keytab", path: keytabPath, read: "/api/v1/settings/identity.keytab"},
+		{op: "PUT /api/v1/installation/keytab", path: keytabPath, read: "/api/v1/settings/identity.keytab", body: putKeytab([]byte("keytab")), code: "exist"},
 	}
 	for _, sc := range f.settings {
 		rows = append(rows,
@@ -385,8 +412,8 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 			t.Fatalf("%s: GET %s answered %d %s, want 200", tc.op, read, before.status, before.body)
 		}
 		tag := before.header.Get("ETag")
-		if strings.HasSuffix(tc.path, "/credential") {
-			tag = `"1"` // the credential's tag is its secret's version
+		if strings.HasSuffix(tc.path, "/credential") || tc.path == keytabPath {
+			tag = `"1"` // a secret's tag is its version
 		}
 		hdr := []string{"If-Match", tag}
 		if method == http.MethodDelete {
@@ -448,5 +475,30 @@ func TestManagedRecordsAcceptSystemWrites(t *testing.T) {
 	bob, _ := s.createUser(t, apiv1.UserSpec{Name: "bob"}, "bob")
 	if r := s.do(t, http.MethodPut, f.share+"/grants/"+bob.ID, `{"spec":{"access":"read"}}`, "If-None-Match", "*"); r.status != http.StatusOK {
 		t.Errorf("%s: answered %d %s, want 200", r.req, r.status, r.body)
+	}
+}
+
+// An account hidden from an operator answers 404 to the operator's write
+// though a provisioning file declares it, as one naming no user does: the
+// write's hidden check runs ahead of the managed check, so the refusal
+// never names the account's source to a caller that may not know of it.
+func TestManagedAccountHiddenFromOperator(t *testing.T) {
+	s := serve(t, as(entity.RoleOperator, false))
+	u := entity.User{Principal: entity.NewUser(), Name: "acct", Role: entity.RoleAdmin, Managed: entity.Managed{Source: "site", Name: "acct", Revision: 1}}
+	s.mark(t, func(tx entity.ControlPlaneTx) error { _, err := tx.PutUser(u, 0, entity.Alloc{}); return err })
+	path := "/api/v1/users/" + entity.ShareID(u.Principal.ID).String()
+	for _, m := range []string{http.MethodPatch, http.MethodDelete} {
+		body := ""
+		if m == http.MethodPatch {
+			body = `{"spec":{"disabled":true}}`
+		}
+		stored, _, err := s.store.User(t.Context(), u.Principal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tag := `"` + strconv.FormatUint(stored.Generation, 10) + `"` // the account's own tag, so only hiding answers 404
+		if r := s.do(t, m, path, body, "If-Match", tag, "Idempotency-Key", "k"+m); r.status != http.StatusNotFound {
+			t.Errorf("%s %s as operator on a managed account: answered %d %s, want 404", m, path, r.status, r.body)
+		}
 	}
 }

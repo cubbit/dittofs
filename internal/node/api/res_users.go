@@ -246,6 +246,13 @@ func putUser(ctx context.Context, rq request[userDoc], link krbLink, tx entity.C
 // If-Match names, from which the user is found by no name or ID and
 // admitted nowhere; the operation the row starts drops the rest. Deleting
 // the last enabled admin is refused.
+//
+// decision: the delete is accepted when a record a provisioning file
+// declares names this one, such as a declared grant naming a user the API
+// created: the provisioning file's specification lets a file name a
+// record it does not declare, and the next reload is refused unresolved,
+// naming the missing record, so the loss shows. Refusing the delete would
+// amend that specification; withdraw this if it is.
 func deleteUser(_ context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 	u, _, err := tx.User(userAt(rq.ID))
 	if err != nil {

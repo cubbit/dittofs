@@ -297,7 +297,10 @@ the object it guards (`managedFields`), not in a side table (from memory).
 (D3), a field it leaves out taking its default, so every spec field of a managed record is a
 declared field and `Managed` needs no field list. A declared remote store has no record of its own,
 so the apply marks every setting at its scope, and the API refuses a write of any setting there,
-and the store's delete (R19).
+and the store's delete (R19). A namespace's settings are its spec too, so the API refuses a write of
+any setting at a managed namespace's scope, its own mark or not. A share's settings are not its
+spec: each setting there keeps its own mark. So the API refuses a write of any setting at a store or
+namespace scope a provisioning file declares.
 
 **D13. A secret is sealed again only when its value changed.** Each apply reads the reference's
 value, unseals the current version and seals a new one only when they differ, so an unchanged file

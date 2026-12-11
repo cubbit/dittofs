@@ -235,6 +235,13 @@ func setState(from, to entity.ShareState) func(context.Context, request[none], s
 // deleteShare is DELETE /shares/{id}?snapshots=: DeleteShare's mark under
 // the generation If-Match names, its disposition refuse when the request
 // names none.
+//
+// decision: the delete is accepted when a record a provisioning file
+// declares names this one, such as a declared grant naming a user the API
+// created: the provisioning file's specification lets a file name a
+// record it does not declare, and the next reload is refused unresolved,
+// naming the missing record, so the loss shows. Refusing the delete would
+// amend that specification; withdraw this if it is.
 func deleteShare(_ context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 	var d entity.SnapshotDisposition
 	if v, ok := rq.Query["snapshots"]; ok {

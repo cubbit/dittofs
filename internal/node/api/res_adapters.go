@@ -156,7 +156,9 @@ var adapterRead = watching[apiv1.Adapter]{
 		v := apiv1.Adapter{ID: rq.Sub, Spec: apiv1.AdapterSpec{Settings: map[string]json.RawMessage{}}, Status: apiv1.AdapterStatus{Nodes: []apiv1.AdapterOnNode{}}}
 		for f, s := range fields {
 			if f == "enabled" {
-				v.Generation, v.Spec.Enabled = s.Generation, enabledOf(s)
+				// The adapter is managed by its enabled setting's mark, as
+				// its write is refused by it.
+				v.Generation, v.Spec.Enabled, v.Managed = s.Generation, enabledOf(s), managedOf(s.Managed)
 				continue
 			}
 			v.Spec.Settings[f] = s.Value

@@ -437,16 +437,24 @@ func settingRoutes() []route {
 				return settingDoc{apiv1.SettingSpec{Value: s.Value}}, s.Generation, ok, err
 			},
 			// A setting is managed by its own mark, and one at a managed
-			// store's scope by the store's: a provisioning file declares a
-			// store's whole spec, its settings included, so a key it leaves
-			// out holds its default.
+			// store's or namespace's scope by that record's: a provisioning
+			// file declares the record's whole spec, its settings included,
+			// so a key it leaves out holds its default. A share's settings
+			// are not its spec, so each keeps its own mark.
 			managed: func(tx entity.ControlPlaneTx, id [16]byte, key string) (entity.Managed, error) {
 				scope := sc.scope(id)
 				s, _, err := tx.Setting(scope, key)
-				if err != nil || !s.Managed.IsZero() || scope.Kind != entity.ScopeRemote {
+				if err != nil || !s.Managed.IsZero() {
 					return s.Managed, err
 				}
-				return storeMark(tx, id, key)
+				switch scope.Kind {
+				case entity.ScopeRemote:
+					return storeMark(tx, id, key)
+				case entity.ScopeNamespace:
+					n, _, err := tx.Namespace(entity.NamespaceID(id))
+					return n.Managed, err
+				}
+				return entity.Managed{}, nil
 			},
 		}
 		path := sc.path + "/{sub}"
