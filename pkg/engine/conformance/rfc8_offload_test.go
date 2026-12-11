@@ -657,8 +657,10 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	recv(t, deadPass, "the dead process's pass") // its error is the crash's, of no matter
 
 	offPass(t, f)
-	if intent, block := f.BlockRecords(entity.BlockName(first)); !intent || block {
-		t.Errorf("after the restart object %v has an intent %v and a block record %v, want its intent kept and no record", first, intent, block)
+	// On a single node the start abandons the intent and retires the name
+	// before its first offload (RFC 6 §7.6).
+	if intent, block := f.BlockRecords(entity.BlockName(first)); intent || !block || !retired(t, f, first) {
+		t.Errorf("after the restart object %v has an intent %v and a block record %v, retired %v; want its intent abandoned and its record retired", first, intent, block, retired(t, f, first))
 	}
 	objs = stored(t, r)
 	if len(objs) != 2 || !slices.Contains(objs, first) {
@@ -688,14 +690,7 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	if got := extentsOf(t, f, b, n); !slices.Equal(got, before) {
 		t.Errorf("refs after the re-offer %v, want %v: its commit finds every ref committed and writes none", got, before)
 	}
-	var dead bool
-	for name, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), f.Clock.Now().Add(365*24*time.Hour)) {
-		if err != nil {
-			t.Fatalf("read the blocks due: %v", err)
-		}
-		dead = dead || name == entity.BlockName(fresh[0])
-	}
-	if !dead {
+	if !retired(t, f, fresh[0]) {
 		t.Errorf("the re-offer's block %v is not a sweep candidate; want it born dead", fresh[0])
 	}
 	if got, want := f.Offloaded(b), []entity.Extent{{Length: n}}; !slices.Equal(got, want) {
@@ -1036,6 +1031,22 @@ func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 			t.Fatalf("refs of file %v at %v, at or past %d, remain %v after the removal", id, got, off, backstop)
 		}
 	}
+}
+
+// retired reports whether the store holds name's block record retired: the
+// retired blocks due by a year from now hold every retired record, whatever
+// its trash time.
+func retired(t *testing.T, f *enginetest.Fixture, name remote.Name) bool {
+	t.Helper()
+	for due, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), f.Clock.Now().Add(365*24*time.Hour)) {
+		if err != nil {
+			t.Fatalf("read the retired blocks: %v", err)
+		}
+		if due == entity.BlockName(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // isSubset reports whether every name of want is in got.

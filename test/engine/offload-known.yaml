@@ -106,5 +106,5 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 restart re-offer: a crash between put and commit offers the extents again under a new name, and a crash between commit and report re-offers every chunk, writes no ref, leaves its block born dead and the extents evictable. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the restart''s re-offer and reseed (epic 19), which turns it green.'
+  reason: 'RFC 8 section 2.5 restart re-offer: a crash between put and commit offers the extents again under a new name and the restart abandons the first object''s intent and retires its record (single node), and a crash between commit and report re-offers every chunk, writes no ref, leaves its block born dead and the extents evictable. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the restart''s re-offer and reseed (epic 19), which turns it green.'
   issue: '#6315'

@@ -88,8 +88,9 @@ controls the rows call; the §3.2 row's first form (D4).
   "Snapshot-hold ordering in the pipeline"); the pre-warm leg of "§9.1 no pre-clone fill" (unowned,
   row "`PreWarm` and the speculator's pre-warm"); the store's `Recheck` (RFC 9, row "Detecting
   bucket-setting drift"), for which "§11.1 health per direction" raises the store's drift as
-  `Recheck` would; "§2.5 restart re-offer"'s collection of the first object and intent once the
-  epoch is superseded (RFC 9, row "GC composed in the node").
+  `Recheck` would; "§2.5 restart re-offer"'s cluster leg, the first object kept unrecorded with
+  its intent until its epoch is superseded and then collected (the cluster stage, #6580; on a
+  single node the restart abandons the intent, RFC 6 §7.6, and the row checks that).
 
 ### 1.3 Names used here
 
@@ -161,7 +162,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | R15 | §8.3 transfer survives a removal: a stalled upload completes after a truncate below its extent, the commit drops refs past the new size, drops a straddler whole and re-offers its outside part, and the extent reads past end of file; both commit orders; again with deallocate, release and a clone onto the file | test row | RFC 8 §15.1 | T12.2 |
 | R16 | §5.1 overwrite waits for existence, the offload half: an overwrite inside an offloaded extent answers only after an existence commit wrote its overwrite record, and once the journal's record is dropped the range fails as **Lost**, never the offloaded bytes | test row | RFC 8 §15.1 | T12.2 |
 | R17 | §5.1 durable commits: a crash of the metadata store's host after an offload commit is reported and marked leaves every marked extent covered by a committed ref | test row | RFC 8 §15.1 | T12.2 |
-| R18 | §2.5 restart re-offer: a crash between put and commit re-offers under a new name, the first object stays unrecorded with its intent, and reads are correct; a crash between commit and `report` re-offers every chunk, its commit writes no ref, its block is born dead and the extents become evictable | test row | RFC 8 §15.1 | T12.2 |
+| R18 | §2.5 restart re-offer: a crash between put and commit re-offers under a new name and reads are correct, and on a single node the restart abandons the first object's intent and writes its block record retired (RFC 6 §7.6); the cluster leg, where the first object stays unrecorded with its intent until its epoch is superseded, is the cluster stage's (#6580); a crash between commit and `report` re-offers every chunk, its commit writes no ref, its block is born dead and the extents become evictable | test row | RFC 8 §15.1 | T12.2 |
 
 **Group A rows, reads, clones and fills**
 
