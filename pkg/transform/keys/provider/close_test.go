@@ -317,3 +317,46 @@ func TestARotationStopsAtTheNamespaceAfterClose(t *testing.T) {
 	allUnder(t, r.records, b.id, nss[0])
 	allUnder(t, r.records, a.id, nss[1])
 }
+
+// closeOnGet is a fault over a namespace's real store: its first GetControl
+// closes p and then reads as the store does, so Close lands in a write after
+// its pass began and before its claim.
+type closeOnGet struct {
+	ControlStore
+	p    *Provider
+	once *sync.Once
+}
+
+func (c closeOnGet) GetControl(ctx context.Context, role remote.Role) ([]byte, remote.Version, error) {
+	c.once.Do(c.p.Close)
+	return c.ControlStore.GetControl(ctx, role)
+}
+
+// Close landing in a write after it read the bucket and before its claim:
+// the write refuses with ErrClosed and puts nothing. A write whose claim
+// round does not look at Close, so it claims and puts after it, fails here.
+func TestAWriteClosedBeforeItsClaimPutsNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	change := adding(t, f.p, ns, "late") // a change that would put, made before Close
+	puts := f.buckets.of(ns)
+	puts.putSeqs()
+	once := &sync.Once{}
+	f.p.objects = func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+		s, err := f.buckets.objects(ctx, ns)
+		return closeOnGet{ControlStore: s, p: f.p, once: once}, err
+	}
+
+	if err := f.p.write(ctx, ns, change); !errors.Is(err, ErrClosed) {
+		t.Errorf("a write closed after its bucket read = %v, want ErrClosed", err)
+	}
+	if got := puts.putSeqs(); len(got) != 0 {
+		t.Errorf("a write closed before its claim put at %v, want no put", got)
+	}
+}

@@ -84,13 +84,13 @@ var ErrClosed = fmt.Errorf("provider: closed: %w", keys.ErrMaterialUnavailable)
 // records, and every later call that serves, wraps, writes or checks a key,
 // or reconfigures, refuses with ErrClosed. A call under way when Close runs
 // may finish, returning its own copy of a key, which its caller clears, but
-// caches nothing. A write refuses before it claims its next sequence, so it
-// puts no keys object after Close; one that put its object before Close
-// still commits, so the bucket never holds rows the records lack, and so does
-// a destroy's marking under way, which puts nothing. RotateMasterKey stops
-// before its next namespace or retry, and Run returns ErrClosed at its next
-// period. Status, Calls and DestroyedSince still answer, from records that
-// hold no key. Close is idempotent.
+// caches nothing. A write starts no claim after Close; one whose claim
+// committed before Close still puts and commits, so the bucket never holds
+// rows the records lack, and so does a destroy's marking under way, which
+// puts nothing. RotateMasterKey stops before its next namespace or retry,
+// and Run returns ErrClosed at its next period. Status, Calls and
+// DestroyedSince still answer, from records that hold no key. Close is
+// idempotent.
 //
 // ponytail: the held master keys' ciphers and the configured passphrase stay
 // in memory until the provider is collected, since crypto/cipher's AEAD has

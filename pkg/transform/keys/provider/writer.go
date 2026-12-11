@@ -222,6 +222,10 @@ type heldKey struct{ id, record string }
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try. clr makes the pass ClearAheadKeysObject's.
 func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), clr *clearing, held map[heldKey][]byte, wait *backoff) error {
+	// A pass started again after Close loads and unwraps nothing.
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+	}
 	clearAhead := clr != nil
 	// A clear whose put landed but whose read-back failed starts again here:
 	// while the lock still holds its claim and the bucket its bytes, the
