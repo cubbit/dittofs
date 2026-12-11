@@ -1127,7 +1127,10 @@ it after, as RFC 8 §2.6 orders.
   `material_unavailable` is raised; the injected clock advanced past 30 s with the provider answering
   again opens the store with no restart, clears the condition and offloads the held content; a
   clock short of 30 s opens nothing.
-- The engine's read and write tests with and without transforms.
+- The engine's read and write tests with and without transforms: `engine-conformance` runs them as
+  it does today, without; the `engine-offload` cell builds the conformance package with
+  `-tags=engine_conformance,engine_offload`, under which the fixture composes offload, and runs them
+  with. No v1.0 file or build tag changes.
 - The RFC 21 and RFC 22 remote-outage rows and the journal plan's system scenarios on the composed
   node: cold reads after eviction and a restart, its reference workloads, capacity and durability
   through the protocols, and the one-clock leg at the node.
@@ -1146,9 +1149,10 @@ proposed targets: the first real-service run does (§6.1).
 
 **Expected content:**
 - The burn-down, each row green over the real journal, its entry removed.
-- The soak in the existing `engine-soak` suite (`test/engine/soak-known.yaml`), extended with remote
-  faults at every pipeline step and partitions to the store and metadata; and a nightly option of it
-  against LocalStack that runs for hours with outages on a cycle, as RFC 3 §8.1 asks, asserting that
+- The soak with offload in a separate `engine-offload-soak` cell (tags `engine_offload` and
+  `engine_soak`), with remote faults at every pipeline step and partitions to the store and metadata,
+  so the v1.0 `engine-soak` suite (`test/engine/soak-known.yaml`) runs exactly as it does today; and
+  a nightly option of `engine-offload-soak` against LocalStack that runs for hours with outages on a cycle, as RFC 3 §8.1 asks, asserting that
   tasks, connections, `inflight_bytes` and queue depth return to idle after each outage. The RFC 3 and
   RFC 4 plans run no soak of their own.
 - B1 to B4, B6 and B8 in the existing `engine-bench` manual cell against LocalStack, clocks stopped at

@@ -720,9 +720,13 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 - **Track:** the team. **Depends on:** T21.4.
 - **Covers:** R28.
 - **Deliverables:** `engine-conformance`'s read and write rows run as they do, with the empty chain,
-  and a second time with compression and encryption over `keystest`'s provider, through the
-  fixture's chain option, in the `engine-offload` suite under the `engine_offload` build tag, never in `engine-conformance`
-  (epic 12's D9), whose tests v1.0 keeps as they are. Consumed by the offload plan's epic 22.
+  and a second time with compression and encryption over `keystest`'s provider in the
+  `engine-offload` suite (epic 12's D9). The `engine-offload` cell builds the conformance package
+  with `-tags=engine_conformance,engine_offload`, and under `engine_offload` the fixture composes
+  offload, the chain included, so v1.0's rows run there over it unchanged. No v1.0 file or build tag
+  changes, and the `engine-conformance` cell runs as it does today. Since the cell now builds the
+  `engine_conformance` helpers, the row files' own copies of the four they need (epic 12's D9) are
+  deleted here, or they would be declared twice. Consumed by the offload plan's epic 22.
 - **Acceptance criteria:** every read and write row passes under both chains, and the encrypted run's
   stored bodies differ from the plain run's.
 - **Tests:** the rows themselves; the stored bodies of one block compared across the two runs

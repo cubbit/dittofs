@@ -54,8 +54,9 @@ six benchmarks, the settling sub-benchmarks and three counted checks that run on
   (T22.6);
 - `engine-soak` replays its seeds with offload, eviction and remote reads composed, faults at every
   pipeline step and read step that calls a dependency, and partitions to the remote store and to the
-  metadata store, on every pull request (T22.4);
-- `engine-soak`'s `localstack` option runs for hours, nightly, against LocalStack with outages on a
+  metadata store, on every pull request, in its own cell `engine-offload-soak`, while the v1.0
+  `engine-soak` cell runs exactly as it does today (T22.4);
+- `engine-offload-soak`'s `localstack` option runs for hours, nightly, against LocalStack with outages on a
   cycle, and after each outage tasks, open connections, `inflight_bytes` and queue depth return to
   idle (T22.5);
 - `engine-bench` runs B1 to B9 over one composition with offload against LocalStack and fails when one
@@ -75,7 +76,7 @@ The burn-down of `test/engine/known.yaml` and `soak-known.yaml` for this part, t
 entries whose epic closed, and the coverage table of epic 12's catalogue; engine fixes the real
 journal or the composed components show, each with its unit test; the soak's remote faults and
 partitions, and its idle checks; `enginetest`'s store option and syncer figures for the LocalStack
-run; `engine-soak`'s `localstack` option; `composeBench` with offload and the raw baselines; B1, B2,
+run; the `engine-offload-soak` cell and its `localstack` option; `composeBench` with offload and the raw baselines; B1, B2,
 B3, B4, B6 and B8; B5, B7 and B9 rerun; the settling sub-benchmarks; the counted checks in
 `engine-offload`; `engine-bench`'s guard, needs and ran-every-benchmark check; the baseline; the
 RFC 8 §15 and §16 and RFC 13 Appendix B edits that record the results; `tests.yml`'s select and
@@ -141,7 +142,7 @@ number and title and not copied.
 
 | Rule | Subtasks | How |
 | --- | --- | --- |
-| rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T22.2, T22.4, T22.6 | each engine fix the burn-down makes lands with a unit test over the first part's in-memory journal and the components' real implementations; the counted checks run over RFC 4's in-memory store; the soak's `attribute` keeps its table test, extended for remote faults |
+| rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T22.2, T22.4, T22.6 | each engine fix the burn-down makes lands with a unit test over the first part's in-memory journal and the components' real implementations; the counted checks run over RFC 4's in-memory store; the soak's `attribute` keeps its table test unchanged, and `attributeRemote` has its own |
 | rule 2, **Fuzz the key and ref decoders the queue's rebuild reads** | none | no decoder is written here; the decoders are epics 14 to 16's, with their targets |
 | rule 3, **Observability follows RFC 25** | T22.1, T22.2, T22.4, T22.5 | the benchmarks and the soak read RFC 8 §14's and RFC 3's series only through `Stats` and the syncer's figures, by the names the RFCs give them (`engine_stage_busy_ratio`, `inflight_bytes`, the queue depths); nothing new is exported |
 | rule 4, **Profiling** | T22.1, T22.4, T22.5 | the soak runs under the fixture's `prof.Watch`, and its idle check reads goroutines and descriptors from `internal/prof`; the benchmark composition keeps the first part's heap slack. The allocation gate on the two hot paths is epic 15's `unit/engine-allocs` |
@@ -253,14 +254,14 @@ the emulator, by hand, which §1.2 records.
   the writer moves). The journal is sized so the eviction loop evicts during a seed, and the restart's
   verification reads run with the remote rules paused, so they fetch and must read exact. During the
   loop, bytes a read returns must be exact. `excused` keeps its rule unchanged, `ErrDelay` excused with
-  no fault and any other error only in a faulted call; the remote side is `attribute`'s, which marks a
-  call faulted when a remote fault failed or corrupted an operation in it, a corrupted get carrying
-  no error in the log. A `decision:` beside `attribute` names the rule and that a read answering
+  no fault and any other error only in a faulted call; the remote side is `attributeRemote`'s, in
+  `offload_soak_test.go` beside v1.0's unchanged `attribute`, which marks a call faulted when a remote fault failed or corrupted an operation in it, a corrupted get carrying
+  no error in the log. A `decision:` beside `attributeRemote` names the rule and that a read answering
   another error with no fault in its call would overturn it. After each partition the loop calls `WaitOffloaded`, moving the test
   clock as it waits, then asserts the syncer's `inflight_bytes`, waiters and queue depth, the engine's
   queue depths and the goroutine count are back at their values before the partition. Prior art: the
   first part's fault log and `excused` (`soak_test.go`, checked).
-- **D4, the hours-long soak is an option of `engine-soak` against LocalStack, its outages driven by
+- **D4, the hours-long soak is an option of `engine-offload-soak` against LocalStack, its outages driven by
   calls and by the requests they turn away, never by the wall clock.** RFC 3 §8.1 puts it "in the
   engine's soak on the composed node". The node's `node.New` has no crash seam, so the option runs the
   same loop and oracle over the fixture with the stores the content wiring builds for the node (E21),
@@ -272,7 +273,7 @@ the emulator, by hand, which §1.2 records.
   (`prof.Descriptors`): after the client's idle-connection timeout, they must be back at their count
   before the first outage within the first part's tolerance, so a connection leaked per outage grows
   them cycle after cycle. The run lasts `DITTOFS_SOAK_DURATION`, as `journal-soak` does. A wait that
-  never sees K requests fails at a backstop, printing the idle figures. An option rather than a new
+  never sees K requests fails at a backstop, printing the idle figures. An option rather than a further
   suite: one loop, one oracle, one group. Prior art: `journal-soak`'s duration and timeouts (checked);
   RFC 4 epic 3's `Inject` and request record (checked).
 - **D5, asserted counts and reported figures.** What follows from a rule is asserted with `b.Fatalf`,
@@ -361,10 +362,15 @@ the emulator, by hand, which §1.2 records.
 test/engine/
   known.yaml                         T22.6          entries re-pointed (D2), then removed (R11)
   soak-known.yaml                    T22.4          none kept; a flaky seed is quarantined
-test/suites.yaml                     T22.1, T22.5   engine-bench: service:localstack, the endpoint guard,
-                                                    the ran-every-benchmark check (D6); engine-soak: the
-                                                    localstack option (D4), the pr cell's -skip
-.github/workflows/tests.yml          T22.5          the plan job's select names engine-soak/localstack
+test/suites.yaml                     T22.1, T22.4,  engine-bench: service:localstack, the endpoint guard,
+                                     T22.5          the ran-every-benchmark check (D6); engine-offload-soak:
+                                                    the pr cell (T22.4) with its -skip, the localstack
+                                                    option (D4); engine-soak unchanged
+.github/workflows/tests.yml          T22.4, T22.5   the plan job's select names engine-offload-soak and
+                                                    engine-offload-soak/localstack
+internal/vfs/integration/
+  offload_soak_test.go               T22.4, T22.5   engine_offload && engine_soak: the soak's offload and
+                                                    remote side, TestSoakLocalStack; soak_test.go unchanged
 pkg/engine/                          T22.6          fixes the real journal shows, each with its unit test
 pkg/engine/conformance/
   counts_test.go                     T22.2          the counted checks of D5, over the in-memory store
@@ -489,14 +495,22 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
 - **Track:** the team. **Depends on:** none. It needs S4, S6 and E16's `FaultRemote`.
 - **Covers:** R7, R8, R12 to R14, R17.
 - **Deliverables:**
-  - `soak_test.go`: the fixture composed with `WithCarver`, `WithChain` and `WithRefs`, the syncer
+  - The `engine-offload-soak` suite in `test/suites.yaml`, beside `engine-soak`, which runs exactly as it
+    does today (epic 12's D9): `format: go-json`, `tier: pr`, its `cmd`
+    `go test -tags=engine_conformance,engine_offload,engine_soak -run=^(TestSoak|TestOracle)
+    -skip=^TestSoakLocalStack$ -timeout=20m ./internal/vfs/integration/...`, so v1.0's loop and oracle
+    build unchanged and run over the fixture `engine_offload` composes; no `known:` file, since nothing
+    lands red and a flaky seed is quarantined; its name in `tests.yml`'s select. `engine_offload` is
+    already in lint-go's `go vet -tags=` list, so no tag is added there. Every file this subtask and
+    T22.5 write carries `engine_offload && engine_soak`; `soak_test.go` is not changed.
+  - `offload_soak_test.go`: the fixture composed with `WithCarver`, `WithChain` and `WithRefs`, the syncer
     composed with every engine (epic 16's D9),
     a journal small enough that each seed evicts, the remote rules and partitions of D3 in the seed's
     schedule, the paused remote rules for the verification reads, the idle check after each partition,
-    and `attribute`'s remote side with D3's `decision:`.
+    and `attributeRemote` with D3's `decision:`.
   - `enginetest`: `(*Fixture).SyncerStats() syncer.Stats`, the composed syncer's figures, consumed by
     the idle check here and by T22.5.
-  - The seed count set so `engine-soak` stays within the `pr` budget, from
+  - The seed count set so `engine-offload-soak` stays within the `pr` budget, from
     `dt plan --tier pr --estimate` (R17).
 - **Acceptance criteria:**
   - every seed passes over the real journal but seeds 1 and 2, which `test/harness/quarantine.yaml`
@@ -506,7 +520,8 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
     each seed's fault log that every partition fired and that the seed evicted and read remotely;
   - after each partition the idle figures equal their values before it;
   - `soak-known.yaml` stays empty.
-- **Tests:** `TestSoakAttribute` gains the remote side, each case failing when `attribute` ignores it:
+- **Tests:** the remote side's own attribution test in `offload_soak_test.go`, `TestSoakAttribute`
+  unchanged, each case failing when the remote side is ignored:
   a failed remote put or get in the call marks it faulted; a corrupted get, logged with no error, marks
   it faulted; a remote fault of an earlier call marks no later one. `TestSoakExcused` gains nothing:
   `excused` sees only the faulted flag, and its two cases for that flag already exist, and wrong bytes
@@ -528,14 +543,14 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
     with a transport hook for `s3fault` (its argument follows E21's store configuration; §9 point 3),
     since the syncer the fixture composes for every engine runs over RFC 4's in-memory store and
     takes none. Consumed by the `localstack` run.
-  - `soak_test.go`: `TestSoakLocalStack`, the outage cycle of D4, the run bound by
+  - `offload_soak_test.go`: `TestSoakLocalStack`, the outage cycle of D4, the run bound by
     `DITTOFS_SOAK_DURATION`, the idle check with descriptors, its backstop printing the idle figures;
     D4's `decision:` at the driver.
-  - `engine-soak`'s `pr` command gains `-skip=^TestSoakLocalStack$`: its `-run=^(TestSoak|TestOracle)`
-    has no `$`, so it also matches the new test, which would fail every pull request on the unset
-    endpoint.
-  - `engine-soak`'s `localstack` option: its own `cmd`, `go test -tags=engine_conformance,engine_soak
-    -run=^TestSoakLocalStack$ -timeout=150m ./internal/vfs/integration/`, after the endpoint guard;
+  - `engine-offload-soak`'s `pr` command keeps T22.4's `-skip=^TestSoakLocalStack$`: its
+    `-run=^(TestSoak|TestOracle)` has no `$`, so it also matches the new test, which would fail every
+    pull request on the unset endpoint. `engine-soak` never builds the test, so its command is unchanged.
+  - `engine-offload-soak`'s `localstack` option: its own `cmd`, `go test
+    -tags=engine_conformance,engine_offload,engine_soak -run=^TestSoakLocalStack$ -timeout=150m ./internal/vfs/integration/`, after the endpoint guard;
     `tier: nightly`, `needs: ["service:localstack"]`, `DITTOFS_SOAK_DURATION: "2h"`,
     `timeout: { test: 150m, cell: 160m }`, as `journal-soak`'s; its name in `tests.yml`'s select;
     `dt docs`.
@@ -543,7 +558,8 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
   - a `workflow_dispatch` of `tests.yml` at the nightly tier on `develop` runs the option for
     its full duration and passes, every outage closed by K requests;
   - with `LOCALSTACK_HTTPS_ENDPOINT` unset the option fails naming it (R16);
-  - the `pr` cell's `go test -json` output holds no event for `TestSoakLocalStack`.
+  - `engine-offload-soak`'s `pr` cell's `go test -json` output holds no event for `TestSoakLocalStack`, and
+    `engine-soak`'s `cmd` is as it was before this epic.
 - **Tests:** mutants run by hand: a client that never closes an idle connection, which the descriptor
   check must fail over a few cycles; a retry loop that ignores its budget, which the idle check must
   show. The outage is `s3fault`'s, kind 3.
@@ -598,7 +614,7 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
     `benchstat` of the first part's file against it.
   - RFC 8 §15's Suites paragraph, the one place it is edited: `engine-bench` runs §15.4's benchmarks by
     hand against LocalStack on the reference box, `engine-offload` the counted checks, `engine-soak`
-    and its `localstack` option the soak; the per-change and daily runs still nowhere. RFC 3 §8.6's
+    the v1.0 soak, `engine-offload-soak` and its `localstack` option the soak with offload; the per-change and daily runs still nowhere. RFC 3 §8.6's
     sentence names the option. `docs/internals/testing.md` regenerated.
 - **Acceptance criteria:**
   - `benchstat` reads the old and new files and gives B5's and B9's fsync and write p99 against the
