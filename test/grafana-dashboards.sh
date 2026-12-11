@@ -7,7 +7,7 @@
 #      and the panels inside a collapsed row included);
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
-#   4. has a description on every panel that is not a row;
+#   4. has a description on every panel that is not a row, a string with a visible character;
 #   5. names its datasource on every panel that runs a query, and on every query: a panel
 #      without one is drawn from the default datasource and its series fall back to
 #      "A-series"/"B-series" names, so its legendFormat is lost.
@@ -30,9 +30,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${1:-$ROOT/scripts/monitoring/grafana/dashboards}"
 STATS="${2:-$ROOT/internal/node/stats.go}"
-# A path that starts with a dash is an option to jq and basename, so read it as ./path.
+# A path that starts with a dash is an option to jq, basename and sed, so read it as ./path.
 case $DIR in
   -*) DIR="./$DIR" ;;
+esac
+case $STATS in
+  -*) STATS="./$STATS" ;;
 esac
 BUILTINS='["__rate_interval","__rate_interval_ms","__interval","__interval_ms","__range","__range_s","__range_ms","__from","__to","__dashboard","__user","__org"]'
 QUERIES='def queries: [(.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty),
@@ -73,8 +76,8 @@ while IFS= read -r f; do files+=("$f"); done < <(find -- "$DIR" -type f -name '*
 uids=""
 for f in "${files[@]}"; do
 	name="${f#"$DIR"/}"
-	if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
-		bad "$name: not valid JSON, or not a JSON object"
+	if ! jq -es 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
+		bad "$name: not valid JSON, or not exactly one JSON object"
 		continue
 	fi
 	uid=$(jq -r '.uid // empty' "$f")
@@ -91,7 +94,7 @@ for f in "${files[@]}"; do
 	# A jq failure on a malformed query is a FAIL, since a process substitution would hide it.
 	vars=$(jq -r --argjson b "$BUILTINS" "$QUERIES"'
 		([.templating.list[]?.name] + $b) as $ok
-		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)") | .[0] // .[1])
+		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)(?::[^\\]]*)?\\]\\]") | .[0] // .[1])
 		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f") ||
 		{ bad "$name: could not read the queries"; continue; }
 	while IFS= read -r v; do
@@ -99,7 +102,7 @@ for f in "${files[@]}"; do
 	done <<<"$vars"
 
 	titles=$(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
-		| select((.description // "") | tostring | test("\\S") | not)
+		| select(.description | (type == "string" and test("[^\\s\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}]")) | not)
 		| ((.title | select(. != "")) // ("id " + (.id | tostring)))' "$f") ||
 		{ bad "$name: could not read the panels"; continue; }
 	while IFS= read -r t; do
@@ -128,7 +131,7 @@ for f in "${files[@]}"; do
 	# The engine dashboard is found by uid, not by file name: its folder and
 	# numeric prefix change, its uid does not.
 	if [ "${uid:-}" = dittofs-engine ]; then
-		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
+		[ -f "$STATS" ] && [ -r "$STATS" ] || { bad "$STATS: cannot be read, so the engine series are not checked"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||
 			{ bad "$name: could not read the queries"; continue; }
