@@ -29,9 +29,10 @@ func leaseTime(t *testing.T, c *v4c) uint32 {
 }
 
 // RFC 14 section 4.1 and RFC 21 section 5.1: the client lease is the node's
-// open_state.lease setting, 90 s until set. A value written to the store
-// reaches NFSv4 clients: lease_time reports it, and a client silent for it,
-// well short of 90 s, is refused as expired.
+// open_state.lease setting, 90 s until set, read once as the node starts. A
+// value written while it serves changes nothing until the restart; after it
+// lease_time reports the value, and a client silent for it, well short of
+// 90 s, is refused as expired.
 func TestTheLeaseSettingReachesNFSv4Clients(t *testing.T) {
 	n := newNLMNode(t)
 	a := newV4c(n, minor40, host(1), "lease-a")
@@ -42,10 +43,14 @@ func TestTheLeaseSettingReachesNFSv4Clients(t *testing.T) {
 	const lease = 20 * time.Second
 	putSettings(t, n.h, map[string]string{"open_state.lease": `"20s"`})
 	caughtUp(t, n.h)
-	if got, want := leaseTime(t, a), uint32(lease/time.Second); got != want {
-		t.Errorf("lease_time once open_state.lease is 20s: %d, want %d", got, want)
+	if got, want := leaseTime(t, a), uint32(90); got != want {
+		t.Errorf("lease_time once open_state.lease is 20s, before a restart: %d, want the running %d", got, want)
 	}
 
+	n.restart(t)
+	if got, want := leaseTime(t, a), uint32(lease/time.Second); got != want {
+		t.Errorf("lease_time after a restart with open_state.lease 20s: %d, want %d", got, want)
+	}
 	a.setUp(t, false)
 	must(t, a.renew(t), "A's RENEW within its lease")
 	n.h.Clock().Advance(lease)

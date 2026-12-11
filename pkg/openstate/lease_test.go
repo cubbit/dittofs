@@ -1,7 +1,6 @@
 package openstate
 
 import (
-	"errors"
 	"testing"
 	"time"
 
@@ -34,37 +33,6 @@ func TestSetLeaseRefusesOutOfBounds(t *testing.T) {
 		if want := map[bool]time.Duration{true: c.d, false: before}[c.ok]; f.Lease() != want {
 			t.Errorf("after SetLease(%v), the lease is %v, want %v", c.d, f.Lease(), want)
 		}
-	}
-}
-
-// A new lease applies to the leases armed after it: a client connected
-// under 90 s keeps that end until its next renewal past the new period's
-// renewal point re-arms it, while one connected after the change is
-// expired once the new lease passes silent.
-func TestSetLeaseAppliesToLeasesArmedAfterIt(t *testing.T) {
-	f := newFixture(t)
-	const short = 20 * time.Second
-	early := f.connect(t, nfs("early", 1, entity.NewUser()))
-	if err := f.SetLease(short); err != nil {
-		t.Fatal(err)
-	}
-	late := f.connect(t, nfs("late", 1, entity.NewUser()))
-	if got, want := f.expires(t, late), f.clock.Elapsed()+short; got != want {
-		t.Errorf("the lease of a client connected after SetLease(%v) ends at %v, want %v", short, got, want)
-	}
-	f.clock.advance(short + time.Second)
-	if _, err := f.Renew(ctx, late); !errors.Is(err, ErrStaleClient) {
-		t.Errorf("renewing the late client %v after its %v lease: %v, want ErrStaleClient", short+time.Second, short, err)
-	}
-	if _, err := f.Renew(ctx, early); err != nil {
-		t.Errorf("renewing the early client %v after its %v lease began: %v, want it kept", short+time.Second, DefaultLease, err)
-	}
-	f.clock.advance(DefaultLease - short - 2*time.Second) // a second before the early lease's end
-	if _, err := f.Renew(ctx, early); err != nil {
-		t.Fatalf("renewing the early client a second before its first lease ends: %v", err)
-	}
-	if got, want := f.expires(t, early), f.clock.Elapsed()+short; got != want {
-		t.Errorf("the early client's renewed lease ends at %v, want %v: re-armed with the new period", got, want)
 	}
 }
 

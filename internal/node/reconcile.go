@@ -324,8 +324,6 @@ func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loo
 
 	refusals = append(refusals, limit...)
 
-	n.applyLease(published)
-
 	refusals = append(refusals, n.applyJournalLimits(ctx, n.rec.raw, wk)...)
 
 	refusals = append(refusals, n.wantAdapters(published, wk)...)

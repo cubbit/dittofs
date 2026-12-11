@@ -267,15 +267,9 @@ func CheckLease(d time.Duration) error {
 func (t *Table) Lease() time.Duration { return time.Duration(t.period.Load()) }
 
 // SetLease sets the client lease to d, refused as CheckLease refuses it.
-//
-// decision: a new period applies to what is armed after it, never to what
-// is already running: a client's lease keeps the end it was armed with until
-// its next renewal re-arms it with d, and a grace, a fence, a recall or a
-// reservation already counting keeps its end. Shortening the lease under a
-// client that renewed within the old one could otherwise expire it at once,
-// for a silence its lease allowed. The cost is that a shorter lease reaches
-// every client only one old lease after the change. Overturned if an
-// operator must cut every running lease at once, as in an outage drill.
+// The node calls it once, before Start, from its restart-class
+// open_state.lease: a client reads lease_time only at mount, so the lease
+// does not change under a running table.
 func (t *Table) SetLease(d time.Duration) error {
 	if err := CheckLease(d); err != nil {
 		return err

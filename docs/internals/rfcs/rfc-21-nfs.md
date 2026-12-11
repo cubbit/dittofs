@@ -961,7 +961,8 @@ ones, grace per shard.
 A **lease** is how long a client's state is kept while it is silent.
 
 - `lease_time` is the node setting `open_state.lease`, **90 s** by default,
-  whole seconds from 10 s to 1 h ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)). Every `SEQUENCE`, and
+  whole seconds from 10 s to 1 h, taken at the node's next restart
+  ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)). Every `SEQUENCE`, and
   every NFSv4.0 `RENEW` or stateful operation, renews it, in the lease owner's
   memory and never by a write (§3.3).
 - The client ID is minted from the client record and is valid on every node.

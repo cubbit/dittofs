@@ -190,8 +190,17 @@ func (n *Node) applyConnLimit(snap *settings.Snapshot, wk settingsRead) ([]refus
 // grant fence, a delegation's recall deadline and a poll waiter's
 // reservation are derived (RFC 14 section 4.1). It is the installation's
 // one value, as every node must grant the same lease a client is told.
+//
+// decision: the lease is a restart setting, read once as the node starts
+// (applyLease), as knfsd refuses a lease change while nfsd runs. A Linux
+// client reads lease_time only when it mounts or sets its lease up again
+// and renews every two thirds of it, so a lease shortened live would expire
+// idle clients mounted before the change, with their opens and locks. A
+// restart gives every client a new reading through grace. Overturned if
+// clients are shown to read lease_time again while mounted, or a live
+// lengthening is wanted, which is safe.
 type openStateSection struct {
-	Lease time.Duration `json:"lease" class:"live"`
+	Lease time.Duration `json:"lease" class:"restart"`
 }
 
 // Validate refuses a lease outside open state's bounds, naming the key.
@@ -202,9 +211,10 @@ func (s openStateSection) Validate() error {
 	return nil
 }
 
-// applyLease sets open state's lease to the open_state section of the
-// published snapshot. A refused row is the settings walk's to report: the
-// section keeps what was last published, which Validate passed.
+// applyLease sets open state's lease to the open_state section of snap, the
+// walk the node's start published, before open state starts; a change
+// written later waits, pending, for the next start. A refused row is the
+// settings walk's to report, and leaves the default.
 func (n *Node) applyLease(snap *settings.Snapshot) {
 	v, err := settings.Get[openStateSection](snap, openStateKey, n.cfg.Bootstrap.Node.ID)
 	if err != nil {
@@ -448,9 +458,9 @@ func rebuilt() reach {
 // connection_limit is read at use by each pass, which sets the node's
 // connection count from it (applyConnLimit).
 //
-// open_state is read at use by each pass, which sets open state's lease from
-// it (applyLease): the first pass runs before open state starts, so a
-// restart's grace already runs the lease set.
+// open_state needs no way: its one key is restart-class, read once as the
+// node starts (applyLease), before open state starts, so a restart's grace
+// already runs the lease set.
 //
 // journal_limit is read at use by each pass, which binds again each running
 // share whose limit changed (applyJournalLimits), and by each Bind of a
@@ -500,7 +510,6 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
-		openStateKey:       usedAt(),
 		journalLimitKey:    usedAt(),
 
 		"remote":            {atUse: true, unheld: true},

@@ -422,7 +422,9 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 // fixture's users, each with its UID, all with the password {password}
 // names; the remote store and namespace the shares are in; each of the
 // fixture's shares with its grants; the fixture's lease, as the node's
-// open_state.lease, waiting until the node applied it; and, for a fixture
+// open_state.lease, which the node reads only as it starts, so dfs is
+// halted and started again and the setting waited on until applied; and,
+// for a fixture
 // serving NFS, enables the NFS adapter on a port the system picks, and reads
 // that port.
 func (s *Server) configure(ctx context.Context) error {
@@ -465,6 +467,12 @@ func (s *Server) configure(ctx context.Context) error {
 		spec := apiv1.SettingSpec{Value: json.RawMessage(strconv.Quote(s.f.Lease))}
 		if _, err := s.client.Settings(client.ScopeInstallation, "").Put(ctx, leaseSetting, spec, "*"); err != nil {
 			return fmt.Errorf("setting the lease %s: %w", s.f.Lease, err)
+		}
+		if err := s.Halt(); err != nil {
+			return fmt.Errorf("halting dfs to take the lease: %w", err)
+		}
+		if err := s.Restart(ctx); err != nil {
+			return fmt.Errorf("starting dfs again with the lease: %w", err)
 		}
 		if err := s.waitSettingApplied(ctx, leaseSetting); err != nil {
 			return err

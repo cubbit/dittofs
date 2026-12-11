@@ -175,11 +175,11 @@ func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bo
 	return rec.Protect && rec.Owner == who.Principal, nil
 }
 
-// ChannelDown marks cl's back channel lost when the record names this node
-// as holding it, and changes nothing when it names another.
-// Lease is open state's client lease, as the node last set it.
+// Lease is open state's client lease, as the node set it at its start.
 func (fs *Filesystem) Lease() time.Duration { return fs.open.Lease() }
 
+// ChannelDown marks cl's back channel lost when the record names this node
+// as holding it, and changes nothing when it names another.
 func (fs *Filesystem) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {

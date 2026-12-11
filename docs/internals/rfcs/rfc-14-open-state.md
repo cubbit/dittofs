@@ -1536,9 +1536,9 @@ same part for a client that has no lease.
 The lease period is a node setting, `open_state.lease`
 ([RFC 13 Appendix B](rfc-13-configuration.md)), 90 s by default, which the
 adapter advertises; a value is whole seconds from 10 s to 1 h, and one outside
-is refused. A change applies to each lease, grace, fence, recall and poll
-reservation armed after it: one already running keeps its end, and a client's
-lease takes the new period at its next renewal. An SMB-durable open is kept for the
+is refused. It is a restart setting: a node reads it once as it starts, before
+open state and its grace, and a change takes effect at the node's next restart.
+An SMB-durable open is kept for the
 `Timeout` its request negotiated, within the bounds its adapter enforces. A
 lease runs on `Deps.Clock.Elapsed`: `Client.Expires` is a monotonic reading,
 never a wall time, and is never written.
@@ -1553,8 +1553,11 @@ never a wall time, and is never written.
 > grace; lengthen it if clients are measured being expired by gaps they survive
 > elsewhere. It is a setting so that a run which waits out leases on purpose,
 > as the protocol conformance suites do, can shorten it; the floor, 10 s, and
-> the ceiling, 1 h, are knfsd's own. A change never cuts a running lease short,
-> so no client is expired for a silence its lease allowed when it began.
+> the ceiling, 1 h, are knfsd's own. It changes only at a restart, as knfsd
+> refuses a lease change while nfsd runs: a client reads `lease_time` only when
+> it mounts and renews every two thirds of it, so a lease shortened live would
+> expire idle clients mounted before the change, with their state. A restart
+> gives every client a new reading through grace.
 
 The client lease shares no record with RFC 11's
 [node lease](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)

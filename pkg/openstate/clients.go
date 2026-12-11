@@ -842,9 +842,7 @@ func (v clients) Renew(ctx context.Context, c entity.ClientID) (ClientStatus, er
 // again, is ErrStaleClient, its lease left where it was; otherwise its lease
 // runs another period from now, unless it was renewed within every, and c
 // counts as back. Its last renewal is read from its lease's end, as every
-// lease is armed one period long; a lease armed before the period changed
-// reads as renewed earlier or later than it was, which only moves when the
-// next renewal re-arms it, never its end. The caller holds cmu.
+// lease is armed one period long. The caller holds cmu.
 func (t *Table) renewLocked(c entity.ClientID, end, every time.Duration) error {
 	lease := t.Lease()
 	switch now := t.d.Clock.Elapsed(); {
