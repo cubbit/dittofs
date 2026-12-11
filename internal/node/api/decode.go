@@ -90,7 +90,9 @@ const maxDepth = 64
 // exactly the JSON name of one of its fields. What follows the value is its
 // callers' to refuse.
 func checkKeys(b []byte, t reflect.Type) error {
-	return walk(json.NewDecoder(bytes.NewReader(b)), t, nil, 0)
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	return walk(dec, t, nil, 0)
 }
 
 var unmarshaler = reflect.TypeFor[json.Unmarshaler]()
@@ -113,6 +115,11 @@ func walk(dec *json.Decoder, t reflect.Type, path []string, depth int) error {
 	}
 	if t != nil && (reflect.PointerTo(t).Implements(unmarshaler) || reflect.PointerTo(t).Implements(textUnmarshaler)) {
 		t = nil
+	}
+	if t != nil {
+		if got, ok := fits(tok, t); !ok {
+			return &fieldError{field: strings.Join(path, "."), detail: "want " + jsonKind(t) + ", got " + got}
+		}
 	}
 	switch tok {
 	case json.Delim('{'):
@@ -167,6 +174,44 @@ func walk(dec *json.Decoder, t reflect.Type, path []string, depth int) error {
 		return &fieldError{detail: err.Error()}
 	}
 	return nil
+}
+
+// fits reports whether encoding/json reads the value tok begins into a t,
+// and if not, what the value is, as a refusal names it. walk judges it,
+// rather than taking encoding/json's UnmarshalTypeError, because which keys
+// of the path that error's Field names differs between Go releases: some
+// leave out a map's key, so "users.alice.uid" reads "users.uid".
+func fits(tok json.Token, t reflect.Type) (string, bool) {
+	k := t.Kind()
+	switch v := tok.(type) {
+	case nil:
+		return "null", true
+	case json.Delim:
+		if v == '{' {
+			return "object", k == reflect.Struct || k == reflect.Map || k == reflect.Interface
+		}
+		return "array", k == reflect.Slice || k == reflect.Array || k == reflect.Interface
+	case string:
+		return "string", k == reflect.String || k == reflect.Interface || (k == reflect.Slice && t.Elem().Kind() == reflect.Uint8)
+	case bool:
+		return "boolean", k == reflect.Bool || k == reflect.Interface
+	case json.Number:
+		switch k {
+		case reflect.Interface:
+			return "number", true
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			n, err := strconv.ParseInt(string(v), 10, 64)
+			return "number " + string(v), err == nil && !reflect.New(t).Elem().OverflowInt(n)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			n, err := strconv.ParseUint(string(v), 10, 64)
+			return "number " + string(v), err == nil && !reflect.New(t).Elem().OverflowUint(n)
+		case reflect.Float32, reflect.Float64:
+			n, err := strconv.ParseFloat(string(v), t.Bits())
+			return "number " + string(v), err == nil && !reflect.New(t).Elem().OverflowFloat(n)
+		}
+		return "number", false
+	}
+	return "", true
 }
 
 // wireField is a field of a struct as encoding/json reads and writes it: its
