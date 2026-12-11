@@ -612,8 +612,10 @@ func (h Hooks) ResetDut(opts map[string]string) error {
 		return err
 	}
 	_, dutUNC := h.C.uncs()
-	_, err := run(ctx, "mount", "-t", "cifs", dutUNC, h.C.dutMount(), "-o", h.C.mountOpts(445, opts))
-	return err
+	if _, err := run(ctx, "mount", "-t", "cifs", dutUNC, h.C.dutMount(), "-o", h.C.mountOpts(445, opts)); err != nil {
+		return &fuzz.MountError{Side: fuzz.SideDut, Err: err}
+	}
+	return nil
 }
 
 // Remount mounts both shares again with opts over the fixed set.

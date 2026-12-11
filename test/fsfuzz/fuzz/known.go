@@ -73,6 +73,9 @@ func LoadKnown(path string, proto ...string) (*Known, error) {
 			return nil, err
 		}
 		for i, e := range k.Entries {
+			if e.Where != nil && len(e.Where) == 0 {
+				return nil, fmt.Errorf("%s: entry %d: where is empty; omit it to match every set", path, i+1)
+			}
 			for key, val := range e.Where {
 				if val == "" || !pr.HasMountValue(key, val) {
 					return nil, fmt.Errorf("%s: entry %d: where %s=%q is not a %s mount value", path, i+1, key, val, proto[0])

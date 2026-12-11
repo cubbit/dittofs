@@ -67,11 +67,16 @@ func (p *Protocol) Can(op string) bool {
 
 // smbMountOptions are the cifs options a round may draw.
 //
-// decision: multiuser and sec are not drawable. The fixture's workers and
-// authentication are fixed when it signs in, and a krb5 ticket cannot be
-// drawn onto an NTLM mount. decision: cifsacl follows the profile, not the
-// round. decision: serverino, nosharesock and soft stay fixed because the
-// inode relation (§9.4) and the hung-server error (§9.5) depend on them.
+// decision: vers is not drawable. The reference runs `server min protocol =
+// SMB3_11`, so every older dialect is refused; SMB rounds are all 3.1.1 until
+// a fixture serves another. decision: nobrl and noperm are not drawable: they
+// let the client answer locks and permission checks, and §7.5 needs the
+// server to answer both. decision: multiuser and sec are not drawable. The
+// fixture's workers and authentication are fixed when it signs in, and a krb5
+// ticket cannot be drawn onto an NTLM mount. decision: cifsacl follows the
+// profile, not the round. decision: serverino, nosharesock and soft stay
+// fixed because the inode relation (§9.4) and the hung-server error (§9.5)
+// depend on them.
 var smbMountOptions = []MountOption{
 	{Name: "cache", Default: "none", Values: []MountValue{
 		{V: "none", Drop: []string{"cache"}, Add: []string{"cache=none"}, W: 1},
@@ -138,7 +143,7 @@ var nfsProtocol = Protocol{
 //
 // decision: vers is the fixture's matrix axis and only v3 is served, so it is
 // not drawn. decision: sec stays sys until the fixture has Kerberos.
-// decision: nolock is not drawable: a nolock mount answers every lock in the
+// decision: nolock and local_lock are not drawable: both answer locks in the
 // client, which would compare two local lock managers rather than the servers
 // (RFC 29, the `nfs` mount mapping). decision: v4-only options wait for the
 // v4 fixture.
@@ -259,8 +264,14 @@ func (p *Protocol) ValidMountOptions(opts map[string]string) bool {
 		}
 	}
 	eff := p.Effective(opts)
-	for k := range opts {
-		if o := p.MountOption(k); o != nil && o.Needs != nil && !o.Needs(eff) {
+	for k, v := range opts {
+		o := p.MountOption(k)
+		// An explicit default is a no-op, so a rule that guards a change of
+		// value does not apply to it (sync=yes under noac, for example).
+		if o == nil || o.Needs == nil || v == o.Default {
+			continue
+		}
+		if !o.Needs(eff) {
 			return false
 		}
 	}

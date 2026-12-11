@@ -816,6 +816,10 @@ func (h Hooks) CleanDut(dir string) error {
 	}
 	return nil // over NFS, the runner's own removal applies
 }
+
+// ResetDut is a no-op: the NFS fixture cleans the reference's export out of
+// band (CleanRef) and the DUT side is a real share that the runner empties
+// itself, so there is no server to reset, only a mount to keep.
 func (h Hooks) ResetDut(map[string]string) error { return nil }
 func (h Hooks) DutAlive() (bool, string) {
 	return true, ""

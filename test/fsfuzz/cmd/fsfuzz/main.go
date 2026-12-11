@@ -501,7 +501,7 @@ func (c *coverage) write(dir string) error {
 			case cell.rounds == 0:
 				mark = " (never drawn)"
 			case cell.notRun == cell.rounds:
-				mark = " (not mounted)"
+				mark = " (all not run)"
 			}
 			fmt.Fprintf(&b, "%-14s %-10s %7d %7d %6d %8d %7d%s\n",
 				o.Name, v.V, cell.rounds, cell.passed, cell.known, cell.diverged, cell.notRun, mark)

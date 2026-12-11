@@ -30,7 +30,6 @@ type comparer struct {
 	profile   string
 	ownerBits bool // compare uid, gid and permissions
 	cached    bool // the drawn mount options let the client cache attributes
-	opts      map[string]string
 	res       *sd.Resolver
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
@@ -49,7 +48,6 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		dirty:     map[string]bool{},
 	}
 	if len(opts) > 0 {
-		c.opts = opts[0]
 		if pr, err := ProtocolFor(proto); err == nil {
 			c.cached = pr.CachesAttributes(opts[0])
 		}
@@ -66,15 +64,64 @@ func isAttributeLook(op string) bool {
 	return false
 }
 
-// marksDirty reports whether op writes a path's data, so the next attribute
-// look must see the new mtime on both servers.
-func marksDirty(op string) bool {
-	switch op {
-	case "pwrite", "write", "truncate", "ftruncate", "fallocate",
-		"copy_file_range", "ficlone_range", "setsparse":
-		return true
+// takeDirty reports whether path was written since its last look and clears
+// the marks, matching a case alias too (the share compares names without
+// case, so F0 and f0 are the same file).
+func (c *comparer) takeDirty(path string) bool {
+	dirty := false
+	for k := range c.dirty {
+		if strings.EqualFold(k, path) {
+			dirty = true
+			delete(c.dirty, k)
+		}
 	}
-	return false
+	return dirty
+}
+
+// markAliases marks every known name of the same object: a case alias of p,
+// and any path already related to p's inode on either side. A hard link whose
+// other name has not been looked at yet cannot be known, and stays strict.
+func (c *comparer) markAliases(p string) {
+	for i := range c.ino {
+		ino, known := c.ino[i][p]
+		for q, qino := range c.ino[i] {
+			if strings.EqualFold(q, p) || (known && qino == ino) {
+				c.dirty[q] = true
+			}
+		}
+	}
+}
+
+// markWrites records every path whose mtime this step makes the next look
+// observe: the data destination of a write or copy, the file an O_TRUNC or
+// O_CREAT open changes, and the directory a namespace step changes. Missing
+// one would let a server that does not advance that mtime pass as a caching
+// note.
+func (c *comparer) markWrites(s Step) {
+	mark := func(p string) {
+		if p != "" && p != "." {
+			c.dirty[p] = true
+			c.markAliases(p)
+		}
+	}
+	switch s.Op {
+	case "pwrite", "write", "truncate", "ftruncate", "fallocate", "setsparse", "utimensat":
+		mark(c.pathOf(s))
+	case "copy_file_range", "ficlone_range":
+		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
+		mark(c.slotPath[s.Args["slot2"]])
+	case "mkdir", "rmdir", "unlink", "link":
+		mark(parentOf(c.pathOf(s)))
+	case "rename":
+		mark(parentOf(s.Args["path"]))
+		mark(parentOf(s.Args["path2"]))
+		mark(s.Args["path2"])
+	case "open":
+		flags := s.Args["flags"]
+		if strings.Contains(flags, "O_CREAT") || strings.Contains(flags, "O_TRUNC") {
+			mark(s.Args["path"])
+		}
+	}
 }
 
 // cachingNote downgrades the one mtime relation a caching client makes
@@ -167,6 +214,11 @@ func (c *comparer) forget(paths ...string) {
 				}
 			}
 		}
+		for k := range c.dirty {
+			if aliasOf(k, p) {
+				delete(c.dirty, k)
+			}
+		}
 	}
 }
 
@@ -211,6 +263,12 @@ func (c *comparer) move(from, to string) {
 			c.slotPath[slot] = np
 		}
 	}
+	for p := range c.dirty {
+		if np, ok := under(p, from, to); ok {
+			delete(c.dirty, p)
+			c.dirty[np] = true
+		}
+	}
 }
 
 // seed records a time the plan set, on both sides: the next look compares
@@ -252,9 +310,7 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		return nil, nil
 	}
 	path := c.pathOf(s)
-	if marksDirty(s.Op) && path != "" {
-		c.dirty[path] = true
-	}
+	c.markWrites(s)
 	switch s.Op {
 	case "open":
 		c.slotPath[s.Out] = s.Args["path"]
@@ -428,8 +484,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	}
 	dirty := false
 	if isAttributeLook(s.Op) && path != "" {
-		dirty = c.dirty[path]
-		delete(c.dirty, path)
+		dirty = c.takeDirty(path)
 	}
 	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
 		if note, ok := c.cachingNote(s, dv, dirty); ok {

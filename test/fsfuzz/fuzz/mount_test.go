@@ -4,7 +4,7 @@ package fuzz
 
 import (
 	"errors"
-	"io"
+	"fmt"
 	"maps"
 	"reflect"
 	"strings"
@@ -128,60 +128,58 @@ func TestMergeMountOptions(t *testing.T) {
 	}
 }
 
-type mountHooks struct {
-	n    int
-	err  error
-	last map[string]string
-}
-
-func (mountHooks) CleanRef(string) error            { return nil }
-func (mountHooks) CleanDut(string) error            { return nil }
-func (mountHooks) ResetDut(map[string]string) error { return nil }
-func (mountHooks) DutAlive() (bool, string)         { return true, "" }
-func (mountHooks) Ticket(string, string) error      { return nil }
-func (h *mountHooks) Remount(opts map[string]string) error {
-	h.n++
-	h.last = opts
-	return h.err
-}
-
-// EnsureMount remounts only when the set changes, and a refused mount puts
-// the fixed set back.
-func TestEnsureMountRemountsOnlyOnChange(t *testing.T) {
-	h := &mountHooks{}
-	r := &Runner{hooks: h}
-	opts := map[string]string{"cache": "strict"}
-	if err := r.EnsureMount(opts); err != nil {
-		t.Fatal(err)
+// mountState decides a remount from what it believes is mounted.
+func TestMountState(t *testing.T) {
+	var m mountState
+	if !m.needs(nil) {
+		t.Fatal("the first mount was skipped")
 	}
-	if h.n != 1 || !maps.Equal(h.last, opts) {
-		t.Fatalf("first mount: %d remounts, last %v", h.n, h.last)
+	m.done(map[string]string{"cache": "strict"})
+	if m.needs(map[string]string{"cache": "strict"}) {
+		t.Fatal("the same set was remounted")
 	}
-	if err := r.EnsureMount(opts); err != nil {
-		t.Fatal(err)
+	if !m.needs(nil) {
+		t.Fatal("a changed set was not remounted")
 	}
-	if h.n != 1 {
-		t.Fatalf("same set remounted: %d", h.n)
+	m.unknown()
+	if !m.needs(map[string]string{"cache": "strict"}) {
+		t.Fatal("an unknown mount was trusted")
 	}
-	if err := r.EnsureMount(nil); err != nil {
-		t.Fatal(err)
-	}
-	if h.n != 2 || h.last != nil {
-		t.Fatalf("changed set: %d remounts, last %v", h.n, h.last)
+	if m.current() != nil {
+		t.Fatalf("current %v, want nil after unknown", m.current())
 	}
 }
 
-func TestRefusedMountRestoresFixedSet(t *testing.T) {
-	h := &mountHooks{err: io.ErrUnexpectedEOF}
-	r := &Runner{hooks: h}
-	if err := r.EnsureMount(map[string]string{"cache": "loose"}); err == nil {
-		t.Fatal("a refused mount was accepted")
+// A mount error names its side only when it is a MountError.
+func TestMountRefusalSide(t *testing.T) {
+	err := fmt.Errorf("wrapped: %w", &MountError{Side: SideDut, Err: errors.New("bad option")})
+	if side, ok := mountRefusalSide(err); !ok || side != SideDut {
+		t.Fatalf("side %q, ok %v; want dut", side, ok)
 	}
-	if h.n != 2 || h.last != nil {
-		t.Fatalf("%d remounts, last %v; want the refused one and a restore of nil", h.n, h.last)
+	if _, ok := mountRefusalSide(errors.New("plain")); ok {
+		t.Fatal("a plain error named a side")
 	}
-	if r.MountedOptions() != nil {
-		t.Fatalf("mounted options %v after a refused mount", r.MountedOptions())
+}
+
+// The shrink candidates are ordered by option name and skip a set that
+// breaks a Needs rule, so a replay reports the same minimal set.
+func TestMountOptionShrinksAreDeterministic(t *testing.T) {
+	p := &Plan{Proto: "smb", MountOptions: map[string]string{"rsize": "4096", "cache": "strict"}}
+	got := mountOptionShrinks(p)
+	if len(got) != 2 {
+		t.Fatalf("%d candidates, want 2", len(got))
+	}
+	if _, ok := got[0].MountOptions["cache"]; ok {
+		t.Fatal("the first candidate did not drop the first sorted option")
+	}
+	if _, ok := got[1].MountOptions["rsize"]; ok {
+		t.Fatal("the second candidate did not drop the second sorted option")
+	}
+
+	q := &Plan{Proto: "nfs", MountOptions: map[string]string{"ac": "yes", "sync": "no"}}
+	sh := mountOptionShrinks(q)
+	if len(sh) != 1 || sh[0].MountOptions["ac"] != "yes" {
+		t.Fatalf("candidates %v; want only the one that keeps ac and drops sync", sh)
 	}
 }
 
@@ -239,27 +237,6 @@ func TestCachingMtimeIsANote(t *testing.T) {
 	}
 }
 
-type divergeAlways struct{ sig string }
-
-func (d divergeAlways) Run(p *Plan) *Result {
-	return &Result{Plan: p, Diverge: &Divergence{Sig: d.sig}}
-}
-
-// The minimiser returns the mount options to the fixed set when the round
-// diverges the same way without them.
-func TestMinimizeDropsMountOptions(t *testing.T) {
-	p := &Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open",
-		MountOptions: map[string]string{"cache": "strict", "rsize": "4096"},
-		Steps:        []Step{{User: "alice", Op: "stat", Args: map[string]string{"path": "f0"}}, {User: "bob", Op: "stat", Args: map[string]string{"path": "f1"}}}}
-	first := &Result{Plan: p, Diverge: &Divergence{Sig: "stat:size"}}
-	m := Minimize(divergeAlways{"stat:size"}, first, io.Discard)
-	if len(m.Plan.MountOptions) != 0 {
-		t.Fatalf("options survived minimisation: %v", m.Plan.MountOptions)
-	}
-}
-
-// A plan whose options break a Needs rule, or carry an empty value, is
-// refused: the generator could never draw it.
 func TestParseRefusesImpossibleMountOptions(t *testing.T) {
 	for _, line := range []string{
 		"# fsfuzz plan proto=nfs gen=2 round=1 root=open mount-options=sync=no\n",
@@ -269,15 +246,64 @@ func TestParseRefusesImpossibleMountOptions(t *testing.T) {
 			t.Errorf("%q was accepted", strings.TrimSpace(line))
 		}
 	}
+	// An explicit default is a no-op and stays valid.
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=2 round=1 root=open mount-options=sync=yes\n")); err != nil {
+		t.Errorf("sync=yes was refused: %v", err)
+	}
+}
+
+type refuseDutOnce struct{ n int }
+
+func (refuseDutOnce) CleanRef(string) error            { return nil }
+func (refuseDutOnce) CleanDut(string) error            { return nil }
+func (refuseDutOnce) ResetDut(map[string]string) error { return nil }
+func (refuseDutOnce) DutAlive() (bool, string)         { return true, "" }
+func (refuseDutOnce) Ticket(string, string) error      { return nil }
+func (h *refuseDutOnce) Remount(opts map[string]string) error {
+	h.n++
+	if opts != nil {
+		return &MountError{Side: SideDut, Err: errors.New("nfs: bad option")}
+	}
+	return nil
 }
 
 // The DUT refusing a set the reference accepted is a divergence, not a round
 // that could not run.
 func TestDutRefusedMountIsADivergence(t *testing.T) {
-	h := &mountHooks{err: &MountError{Side: SideDut, Err: errors.New("nfs: bad option")}}
+	h := &refuseDutOnce{}
 	r := &Runner{hooks: h}
-	res := r.Run(&Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open"})
+	res := r.Run(&Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open",
+		MountOptions: map[string]string{"cache": "strict"}})
 	if res.Diverge == nil || res.Diverge.Sig != "mount:refused" || res.Err != nil {
 		t.Fatalf("diverge %v, err %v; want mount:refused", res.Diverge, res.Err)
+	}
+}
+
+// A copy destination and a directory whose entries changed are "written" for
+// the caching rule: a server that does not advance their mtime stays a
+// divergence, not a note.
+func TestCachingDoesNotExcuseWritesToOtherPaths(t *testing.T) {
+	f := func(mtime int64) *StatOut {
+		return &StatOut{Type: "file", Size: 1, Nlink: 1, Perm: 0o644, UID: 1, GID: 1, Mtime: mtime}
+	}
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	dst := Step{Op: "stat", Args: map[string]string{"path": "d0/dst"}}
+	c.compareStat(dst, "d0/dst", f(100), f(100))
+	c.slotPath["src"] = "d0/src"
+	c.slotPath["dst"] = "d0/dst"
+	c.markWrites(Step{Op: "copy_file_range", Args: map[string]string{"slot": "src", "slot2": "dst"}})
+	if dv, _ := c.compareStat(dst, "d0/dst", f(200), f(100)); dv == nil {
+		t.Fatal("a server that did not advance a copy destination's mtime was excused")
+	}
+
+	c = newComparer("nfs", "", testResolver(), map[string]string{"ac": "yes"})
+	dir := Step{Op: "stat", Args: map[string]string{"path": "d0"}}
+	dirStat := func(mtime int64) *StatOut {
+		return &StatOut{Type: "dir", Size: 1, Nlink: 2, Perm: 0o755, UID: 1, GID: 1, Mtime: mtime}
+	}
+	c.compareStat(dir, "d0", dirStat(100), dirStat(100))
+	c.markWrites(Step{Op: "mkdir", Args: map[string]string{"path": "d0/x"}})
+	if dv, _ := c.compareStat(dir, "d0", dirStat(200), dirStat(100)); dv == nil {
+		t.Fatal("a server that did not advance a directory's mtime was excused")
 	}
 }

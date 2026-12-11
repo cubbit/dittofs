@@ -113,6 +113,15 @@ func (e *MountError) Error() string {
 }
 func (e *MountError) Unwrap() error { return e.Err }
 
+// mountRefusalSide returns the side a mount error names, if it names one.
+func mountRefusalSide(err error) (string, bool) {
+	var me *MountError
+	if errors.As(err, &me) {
+		return me.Side, true
+	}
+	return "", false
+}
+
 // Hooks are the fixture's out-of-band actions (DESIGN.md §10).
 type Hooks interface {
 	// CleanRef removes a round directory on the reference server's disk.
@@ -140,14 +149,42 @@ type Runner struct {
 	self     string
 	log      io.Writer
 
-	mu         sync.Mutex
-	workers    map[string]*workerProc
-	attempt    int
-	rounds     int // rounds since the last DittoFS share reset
-	known      *Known
-	mounted    map[string]string // options both shares are mounted with
-	mountedSet bool              // false until the first mount this process made
+	mu      sync.Mutex
+	workers map[string]*workerProc
+	attempt int
+	rounds  int // rounds since the last DittoFS share reset
+	known   *Known
+	mount   mountState // the option set both shares are mounted with
 }
+
+// mountState is what the runner believes both shares are mounted with. The
+// runner holds it under mu; the methods are the whole decision, so they can
+// be tested without a fixture.
+type mountState struct {
+	set  bool
+	opts map[string]string
+}
+
+// needs reports whether opts differs from what is mounted. The first call in
+// a process always needs a mount: the fixture's own mount may carry a set a
+// previous run left.
+func (m *mountState) needs(opts map[string]string) bool {
+	return !m.set || !maps.Equal(m.opts, opts)
+}
+
+// done records that opts is mounted.
+func (m *mountState) done(opts map[string]string) {
+	m.opts, m.set = maps.Clone(opts), true
+}
+
+// unknown records that the mounts may not hold the requested set, so the
+// next caller mounts again.
+func (m *mountState) unknown() {
+	m.opts, m.set = nil, false
+}
+
+// current returns the set believed mounted.
+func (m *mountState) current() map[string]string { return maps.Clone(m.opts) }
 
 // SetKnown makes the runner record a known divergence instead of failing the
 // round on it (DESIGN.md §9.1, §12.2); ends says when the round goes on.
@@ -161,7 +198,7 @@ func (r *Runner) EnsureMount(opts map[string]string) error {
 		return nil
 	}
 	r.mu.Lock()
-	same := r.mountedSet && maps.Equal(r.mounted, opts)
+	same := !r.mount.needs(opts)
 	r.mu.Unlock()
 	if same {
 		return nil
@@ -172,30 +209,50 @@ func (r *Runner) EnsureMount(opts map[string]string) error {
 		// unknown: record no set, so the next round mounts again instead of
 		// trusting a mount that may not be there.
 		r.mu.Lock()
-		r.mounted, r.mountedSet = nil, false
+		r.mount.unknown()
 		r.mu.Unlock()
 		if rerr := r.hooks.Remount(nil); rerr != nil {
-			return errors.Join(err, rerr)
+			// Fold the restore failure in with %v: the mounts are unknown, so
+			// this is a round that cannot run, not a DUT refusal.
+			return fmt.Errorf("%v; restoring the fixed set failed: %v", err, rerr)
 		}
 		r.mu.Lock()
-		r.mounted, r.mountedSet = nil, true
+		r.mount.done(nil)
 		r.mu.Unlock()
 		return err
 	}
 	r.mu.Lock()
-	r.mounted = maps.Clone(opts)
-	r.mountedSet = true
+	r.mount.done(opts)
 	r.mu.Unlock()
 	return nil
 }
 
 func (r *Runner) ensureMount(opts map[string]string) error { return r.EnsureMount(opts) }
 
+// remountCurrent mounts both shares again with the set they should already
+// have (after serverino loss or a probe retry). A failure leaves the mount
+// unknown, so the next EnsureMount mounts instead of trusting stale state.
+func (r *Runner) remountCurrent() error {
+	r.mu.Lock()
+	opts := r.mount.current()
+	r.mu.Unlock()
+	if r.hooks == nil {
+		return nil
+	}
+	if err := r.hooks.Remount(opts); err != nil {
+		r.mu.Lock()
+		r.mount.unknown()
+		r.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
 // mountedOpts returns the option set the shares are mounted with.
 func (r *Runner) mountedOpts() map[string]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return maps.Clone(r.mounted)
+	return r.mount.current()
 }
 
 // MountedOptions is mountedOpts for the command, so it can restore the fixed
@@ -733,12 +790,25 @@ func (r *Runner) Run(p *Plan) *Result {
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
 	if err := r.ensureMount(p.MountOptions); err != nil {
-		// The reference refusing a set means the round cannot run; the DUT
-		// refusing what the reference accepted is a server difference.
-		var me *MountError
-		if errors.As(err, &me) && me.Side == SideDut {
-			res.Diverge = &Divergence{Sig: "mount:refused", Step: "S", Field: "mount",
+		// The reference refusing a set means the round cannot run. The DUT
+		// refusing what the reference accepted is a server difference, but
+		// only while the DUT is alive: a dead server is a round that could
+		// not run, not a refusal.
+		if side, ok := mountRefusalSide(err); ok && side == SideDut && r.dutAlive() {
+			var me *MountError
+			_ = errors.As(err, &me)
+			d := &Divergence{Sig: "mount:refused", Step: "S", Field: "mount",
 				Ref: "accepted", Dut: me.Err.Error()}
+			eff := map[string]string{}
+			if pr, perr := ProtocolFor(r.env.Proto); perr == nil {
+				eff = pr.Effective(p.MountOptions)
+			}
+			if r.known != nil && r.known.Match(d.Sig, eff) {
+				res.Known = append(res.Known, d.Sig)
+				return res
+			}
+			res.Diverge = d
+			r.checkDut(res)
 			return res
 		}
 		res.Err = err
@@ -837,7 +907,7 @@ func (r *Runner) checkServerino(res *Result, mounts string) {
 		res.Diverge = nil
 	}
 	if r.hooks != nil {
-		if err := r.hooks.Remount(r.mountedOpts()); err != nil {
+		if err := r.remountCurrent(); err != nil {
 			_, _ = fmt.Fprintf(r.log, "remount after %s lost server inode numbers: %v\n", strings.Join(off, " and "), err)
 		}
 	}
@@ -857,6 +927,14 @@ func serverinoOff(mounts string, roots ...string) []string {
 		}
 	}
 	return off
+}
+
+func (r *Runner) dutAlive() bool {
+	if r.hooks == nil {
+		return true
+	}
+	ok, _ := r.hooks.DutAlive()
+	return ok
 }
 
 func (r *Runner) checkDut(res *Result) {

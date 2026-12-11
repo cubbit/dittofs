@@ -45,8 +45,8 @@ after which earlier operation, while which lock is held by whom.
 
 The tool is not SMB-specific. A plan is a list of syscalls on a mounted path, so a
 **protocol** table says what one protocol can express: the operations its plans may draw,
-the roots they start from, how its results compare, and the client mount options a later
-change may draw. A step outside a protocol's table is refused when a plan is parsed and
+the roots they start from, how its results compare, and the client mount options the
+generator draws. A step outside a protocol's table is refused when a plan is parsed and
 again when it is resolved, so an SMB-only operation (an ACE edit, a DOS attribute) can never
 enter an NFS plan.
 
@@ -320,9 +320,9 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 | `multiuser` | each worker's uid picks its own SMB session (§4.2) |
 | `sec=ntlmssp` or `sec=krb5` | the run's authentication (§3.5) |
 | `noperm` | the client does no permission check of its own: every `EACCES` comes from the server |
-| `cache=none` | no page cache: every read and write reaches the server |
+| `cache=none` | no page cache: every read and write reaches the server (a round that drew another `cache` says so in its header) |
 | `actimeo=0` | no attribute cache: every `stat` reaches the server |
-| `nolease`, `nohandlecache` | no leases or cached handles, so one user's open never changes what the next step sees through client-side caching |
+| `nolease`, `nohandlecache` | no leases or cached handles, so one user's open never changes what the next step sees through client-side caching (unless the round drew them off) |
 | `rsize=1048576`, `wsize=1048576` | the client splits I/O into the same requests for both servers, whatever each advertises; 1 MiB is DittoFS's advertised maximum |
 | `serverino` | inode numbers from the server, so hard links are visible (compared as relations, §9.4) |
 | `nosharesock` | each mount its own connection, so one server's reconnect never stalls the other |
@@ -343,8 +343,14 @@ run, and the DUT refusing what the reference accepted is a divergence. A run rem
 when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§5.1), so
 the nightly pays a remount per epoch rather than per round.
 
-Options that would make the **client** answer are not drawable, with a `decision:` each in
-`fuzz/protocol.go`:
+Options that would make the **client decide a step's result** — locks, permission checks —
+are not drawable, with a `decision:` each in `fuzz/protocol.go`. A drawn **caching** option
+(`cache`, `actimeo`, `ac`, `nolease`, `nohandlecache`, `lookupcache`) does not decide a
+result; it changes *when* the client asks the server. Both shares use the same client, so a
+caching epoch still compares the servers, but a step whose answer can be served from the
+cache exercises less of the server than the same step under `cache=none`/`noac`. The plan's
+header names the options of every such round, and the coverage table of §12.3 counts them,
+so it is visible which rounds were revalidation-heavy and which were not. Not drawable:
 
 - SMB `vers`: the reference runs `server min protocol = SMB3_11`, so every older dialect is
   refused; the SMB cells are all 3.1.1. Drawing dialects waits for a fixture that serves them.
@@ -501,8 +507,9 @@ A plan is a pure function of two values:
 - the **generator version** `gen`, an integer constant in the code.
 
 The random source is PCG (`math/rand/v2`'s `PCG`) seeded with `(N, 0x534D4246555A5A31)`; the
-second word is a fixed constant and never changes. There is no other seed: test 1 is test 1
-for everyone, and `fsfuzz run --from N --count M` runs tests N to N+M−1. The generator
+second word is a fixed constant and never changes. There is no other seed for the plan: test 1
+is test 1 for everyone, and `fsfuzz run --from N --count M` runs tests N to N+M−1. The mount
+options of version 2 come from a second stream, below. The generator
 **MUST** read only `Uint64` from the source and derive every draw with its own helpers
 (uniform below `n` by rejection, weighted choice, subset), because the convenience methods of
 `rand.Rand` are not promised to return the same values across Go releases, while PCG's output
@@ -544,7 +551,7 @@ still changing options from night to night.
 A plan is a text file, one step per line, so a human can read, edit and replay it:
 
 ```
-# fsfuzz plan gen=2 round=4242 root=open mount-options=cache=strict,vers=2.1
+# fsfuzz plan gen=2 round=4242 root=open mount-options=cache=strict,rsize=4096
 # tree dir d0
 <nn> <user> <op> <positional args...> [key=value ...] [-> <slot>]
 ```
@@ -691,7 +698,7 @@ Values are drawn from named **points**. The generic points:
 | `0`, `1`, `2` | 0, 1, 2 | |
 | `4096` | 4 KiB | one page and the reference's ext4 block |
 | `2^13`, `2^14`, `2^15` | 8 KiB, 16 KiB, 32 KiB | |
-| `2^20`, `2^21` | 1 MiB, 2 MiB | `2^20` is also the mount's `rsize`/`wsize` (§3.4), so the largest single SMB request |
+| `2^20`, `2^21` | 1 MiB, 2 MiB | `2^20` is the fixed mount's `rsize`/`wsize` (§3.4), so the largest single SMB request unless the round drew a smaller I/O size |
 
 DittoFS's own size boundaries:
 
@@ -914,7 +921,9 @@ answers an unlock that matches no lock it recorded. Every user and slot of a pla
 mount per side, so **a lock-against-lock conflict, and an unlock of a range nothing locked, are
 settled by the same client logic on both sides** and test neither server. What reaches the
 servers is I/O through another open over a locked range: with `cache=none`, reads and writes
-go to the server without a lock check on the client. Lock against lock on the server needs a
+go to the server without a lock check on the client. A round that drew a caching option may
+instead serve them from the client on both sides: still a fair comparison, but it exercises
+the cache path, not the server's mandatory lock. Lock against lock on the server needs a
 second client per side (§13), as share modes and oplocks do.
 
 The operations use open-file-description locks (`F_OFD_*`), whose owner is the descriptor,
@@ -950,7 +959,8 @@ What plans reach, through these operations and §5.4's overlap bias:
 
 The blocking forms (`F_OFD_SETLKW`, `flock` without `LOCK_NB`) are never drawn: in a
 sequential plan they wait forever. Oplocks, leases and share modes cannot be reached this way
-— the mount turns leases off (§3.4) and the client always asks for every share access — and
+— the fixed mount turns leases off (§3.4), though a caching round may draw them back on, and
+the client always asks for every share access — and
 are left to a wire driver (§13).
 
 ### 7.6 Security descriptors
@@ -1288,7 +1298,7 @@ under the same rule.
 - the summary line: the round number, the generator version, the commit, the profile, the
   authentication, the client's kernel version and, when the round drew any, its mount options
   (`round 4242, gen 2, commit 1a2b3c4, profile sd, auth ntlm, kernel 6.8.0,
-  mount-options=cache=strict,vers=2.1`), then the signature;
+  mount-options=cache=strict,rsize=4096`), then the signature;
 - the leads of §11.2;
 - for a crash or hang, the DittoFS log tail (§9.5).
 

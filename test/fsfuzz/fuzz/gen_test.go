@@ -88,6 +88,25 @@ func TestGeneratorV1IsFrozen(t *testing.T) {
 	}
 }
 
+// Test N of generator 2 is fixed too: its tables are frozen with it, so
+// reordering or adding an option is a generator 3, not a silent renumbering.
+func TestGeneratorV2IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "316f0187daf323259d7809efa4d149b92a680def4782379afce524c8ca96c9e4",
+		"nfs": "a75b60c2676072fd0e5e17a62b66d37bc71d770d94a7aeaa1b0357012bde2e26",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, _ := Generate(proto, 2, round)
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 2 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
 // A plan's drawn mount options are printed in its header and read back, so a
 // round that failed with them replays with the same client.
 func TestMountOptionsRoundTrip(t *testing.T) {
