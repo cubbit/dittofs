@@ -172,14 +172,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {minor: ["0"]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT18
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'Consecutive WRITEs do not advance the change attribute.'
-  issue: '#7892'
-  where: {minor: ["0"]}
-  message: 'consecutive WRITE''s don''t change change attribute'
 - test: CID1
   status: fail
   fix: wontfix
@@ -194,30 +186,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {minor: ["0"]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
-- test: RNM19
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
-  issue: '#7892'
-  where: {minor: ["0", "1", "2"]}
-  message: 'RENAME of file b'''
-- test: RNM18
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
-  issue: '#7892'
-  where: {minor: ["0", "1", "2"]}
-  message: 'RENAME of dir b'''
-- test: RNM20
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
-  issue: '#7892'
-  where: {minor: ["0", "1", "2"]}
-  message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
   status: fail
   fix: wontfix
@@ -829,14 +797,6 @@
   reason: 'A stale stateid in Linux''s layout names no state here, so it is NFS4ERR_BAD_STATEID: RFC 21 §13, Tests expected to fail, the Linux-layout row (§5.2).'
   where: {option: [kerberos]}
   message: 'WRITE with stale stateid should return NFS4ERR_STALE_STATEID, instead got NFS4ERR_BAD_STATEID'
-- test: WRT18
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'Consecutive WRITEs do not advance the change attribute.'
-  issue: '#7892'
-  where: {option: [kerberos]}
-  message: 'consecutive WRITE''s don''t change change attribute'
 - test: CID1
   status: fail
   fix: wontfix
@@ -858,30 +818,6 @@
   reason: 'NFS4ERR_EXPIRED is never answered: RFC 21 §13, Tests expected to fail, the NFS4ERR_EXPIRED row (§5.1).'
   where: {option: [kerberos]}
   message: 'RENEW with expired lease should return NFS4ERR_EXPIRED, instead got NFS4ERR_STALE_CLIENTID'
-- test: RNM19
-  status: fail
-  fix: planned
-  category: bug
-  issue: '#7892'
-  reason: 'RENAME of a file onto itself advances the change attribute where it must do nothing.'
-  where: {option: [kerberos]}
-  message: 'RENAME of file b''RNM19-1'' into itself should do nothing, but cinfo was changed'
-- test: RNM18
-  status: fail
-  fix: planned
-  category: bug
-  issue: '#7892'
-  reason: 'RENAME of a directory onto itself advances the change attribute where it must do nothing.'
-  where: {option: [kerberos]}
-  message: 'RENAME of dir b''RNM18-1'' into itself should do nothing, but cinfo was changed'
-- test: RNM20
-  status: fail
-  fix: planned
-  category: bug
-  issue: '#7892'
-  reason: 'RENAME of a file onto one of its hard links advances the change attribute where it must do nothing.'
-  where: {option: [kerberos]}
-  message: 'RENAME of file into its hard link should do nothing, but cinfo was changed'
 - test: RD10
   status: fail
   fix: wontfix

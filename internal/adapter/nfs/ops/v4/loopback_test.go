@@ -326,6 +326,7 @@ type loopResult struct {
 	read       readResOk
 	write      writeResOk
 	cinfo      changeInfo
+	renamed    renameResOk
 	set        [3]uint32 // SETATTR's attrsset, which both its arms carry
 	readPlus   readPlusResOk
 	copied     copyResOk
@@ -409,7 +410,7 @@ func (c *loopCompound) decode(rep nfsclient.Reply) loopReply {
 				off = c.read(&ok, b, off)
 				res.cinfo = ok.Cinfo
 			case codeRename:
-				off = c.read(&renameResOk{}, b, off)
+				off = c.read(&res.renamed, b, off)
 			case codeReadDir:
 				off = c.read(&readdirResOk{}, b, off)
 			case codeListXattrs:
@@ -796,6 +797,73 @@ func TestLoopbackADirectorysLinkCount(t *testing.T) {
 	links("the moved directory's new parent after its REMOVE", sub, 2)
 	links("the top directory after the REMOVE", top, 3)
 	links("the share's root", root, 3)
+}
+
+// Each of several UNSTABLE WRITEs in one COMPOUND moves the change attribute
+// a GETATTR after it reads, before anything commits (RFC 8881 section
+// 5.8.1.4).
+func TestLoopbackEveryWriteMovesTheChangeAttribute(t *testing.T) {
+	b := adaptertest.Budgets()
+	adaptertest.CheckLeaks(t, b)
+	n := serveLoop(t, b, memory.New(t), Table)
+	cl := n.dial(t)
+	made, err := n.mem.Create(t.Context(), n.mem.Admin(), n.mem.Store.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	const writes, size = 3, 10
+	c := newLoopCompound(t, 0).op(codePutFH, &putfhArgs{Object: made.Handle}).op(codeGetAttr, askFor(bitChange))
+	for i := range writes {
+		c.op(codeWrite, &writeArgs{Offset: uint64(i * size), Stable: stableHow{How: unstable}, Data: make([]byte, size)}).
+			op(codeGetAttr, askFor(bitChange))
+	}
+	res := c.run(cl, "GETATTRs between UNSTABLE WRITEs")
+	for i := range writes {
+		before, after := res[1+2*i].attrs.Change, res[3+2*i].attrs.Change
+		if after == before {
+			t.Errorf("change after WRITE %d is %d, as before it; want it moved", i, after)
+		}
+	}
+}
+
+// A RENAME that changes nothing, of a directory or a file onto its own name
+// or of a file onto one of its hard links, answers source and target
+// change_info4 whose before equals its after (RFC 7530 section 16.24.4, RFC
+// 8881 section 18.26.4).
+func TestLoopbackARenameThatChangesNothingLeavesTheChangeInfo(t *testing.T) {
+	b := adaptertest.Budgets()
+	adaptertest.CheckLeaks(t, b)
+	n := serveLoop(t, b, memory.New(t), Table)
+	cl := n.dial(t)
+	ctx, admin := t.Context(), n.mem.Admin()
+	top, err := n.mem.Create(ctx, admin, n.mem.Store.Root, []byte("top"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o755)})
+	if err != nil {
+		t.Fatalf("Create top: %v", err)
+	}
+	parent := top.Handle
+	if _, err := n.mem.Create(ctx, admin, parent, []byte("dir"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: vfs.Attrs{}.WithMode(0o755)}); err != nil {
+		t.Fatalf("Create dir: %v", err)
+	}
+	f, err := n.mem.Create(ctx, admin, parent, []byte("file"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+	if err != nil {
+		t.Fatalf("Create file: %v", err)
+	}
+	if _, err := n.mem.Link(ctx, admin, parent, []byte("link"), f.Handle); err != nil {
+		t.Fatalf("Link: %v", err)
+	}
+	for _, c := range []struct{ name, from, to string }{
+		{"a directory onto itself", "dir", "dir"},
+		{"a file onto itself", "file", "file"},
+		{"a file onto its hard link", "file", "link"},
+	} {
+		res := newLoopCompound(t, 0).op(codePutFH, &putfhArgs{Object: parent}).op(codeSaveFH).op(codePutFH, &putfhArgs{Object: parent}).
+			op(codeRename, &renameArgs{OldName: []byte(c.from), NewName: []byte(c.to)}).
+			run(cl, "RENAME of "+c.name)
+		got := res[3].renamed
+		if got.SourceCinfo.Before != got.SourceCinfo.After || got.TargetCinfo.Before != got.TargetCinfo.After {
+			t.Errorf("RENAME of %s: source change_info %+v, target %+v; want each before equal to its after", c.name, got.SourceCinfo, got.TargetCinfo)
+		}
+	}
 }
 
 // smbCaller is a call of an SMB client connected on mem, made on the service

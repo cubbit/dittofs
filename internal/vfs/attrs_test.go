@@ -154,7 +154,8 @@ func TestATruncateFailingAfterTheRestReportsWhatWasApplied(t *testing.T) {
 // GetAttr answers the overlay's size when a truncate is pending, and the
 // larger of it and the record's when not; its charge raised by the bytes
 // pending writes hold past the record's size, no higher than the size; its
-// times and version never move back from the record's.
+// times never move back from the record's, and its version is the record's
+// raised by one per pending operation.
 func TestGetAttrJoinsTheOverlay(t *testing.T) {
 	s := newAttrs(t)
 	ctx := t.Context()
@@ -171,11 +172,18 @@ func TestGetAttrJoinsTheOverlay(t *testing.T) {
 		stage func(entity.FileID) error
 		want  int64
 		used  int64
+		ops   uint64
 	}{
-		{"writes past the record", write(2 << 20), 2 << 20, 1<<20 + 1},
-		{"writes within the record", write(512 << 10), 1 << 20, 1 << 20},
-		{"a truncate", func(f entity.FileID) error { return s.engine.Truncate(ctx, share, f, 512<<10) }, 512 << 10, 512 << 10},
-		{"nothing pending", func(entity.FileID) error { return nil }, 1 << 20, 1 << 20},
+		{"writes past the record", write(2 << 20), 2 << 20, 1<<20 + 1, 1},
+		{"writes within the record", write(512 << 10), 1 << 20, 1 << 20, 1},
+		{"two writes past the record", func(f entity.FileID) error {
+			if err := write(2 << 20)(f); err != nil {
+				return err
+			}
+			return write(3 << 20)(f)
+		}, 3 << 20, 1<<20 + 2, 2},
+		{"a truncate", func(f entity.FileID) error { return s.engine.Truncate(ctx, share, f, 512<<10) }, 512 << 10, 512 << 10, 1},
+		{"nothing pending", func(entity.FileID) error { return nil }, 1 << 20, 1 << 20, 0},
 	} {
 		// The record's version and change time are past the overlay's,
 		// drawn from the wall clock now.
@@ -184,12 +192,35 @@ func TestGetAttrJoinsTheOverlay(t *testing.T) {
 		rec := vfs.File{ID: f, Share: share, Type: entity.Regular, Size: 1 << 20, Charged: 1 << 20, Version: entity.VersionOf(1 << 62), Change: time.Now().Add(time.Hour)}
 		got, err := s.joined(ctx, rec)
 		s.must(t, err)
-		if got.Size != c.want || got.Version != rec.Version || !got.Change.Equal(rec.Change) {
-			t.Errorf("%s: size %d version %v ctime %v; want %d, the record's", c.name, got.Size, got.Version, got.Change, c.want)
+		if want := entity.VersionOf(rec.Version.Counter() + c.ops); got.Size != c.want || got.Version != want || !got.Change.Equal(rec.Change) {
+			t.Errorf("%s: size %d version %v ctime %v; want %d, version %v, the record's ctime", c.name, got.Size, got.Version, got.Change, c.want, want)
 		}
 		if got.Charged != c.used {
 			t.Errorf("%s: charged %d, want %d", c.name, got.Charged, c.used)
 		}
+	}
+}
+
+// A record that has applied the first of two pending writes, as a commit
+// leaves it before the engine takes the write out, is raised by the one
+// pending write it has not applied, not both: the version answered after the
+// write leaves the overlay is the same, so it never moves back.
+func TestGetAttrRaisesTheVersionByTheWritesNotApplied(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	share, f := entity.NewShareID(), entity.NewFileID()
+	s.content.Bind(share)
+	_, err := s.engine.Write(ctx, share, f, 0, []byte{1}, WriteOpts{})
+	s.must(t, err)
+	applied, err := s.engine.Draw(ctx, share, f)
+	s.must(t, err)
+	_, err = s.engine.Write(ctx, share, f, 1, []byte{1}, WriteOpts{})
+	s.must(t, err)
+	rec := vfs.File{ID: f, Share: share, Type: entity.Regular, Size: 1, Charged: 1, Version: entity.VersionOf(1 << 62), Applied: applied}
+	got, err := s.joined(ctx, rec)
+	s.must(t, err)
+	if want := entity.VersionOf(rec.Version.Counter() + 1); got.Version != want {
+		t.Errorf("one of two pending writes applied: version %v, want %v, the record's raised by one", got.Version, want)
 	}
 }
 

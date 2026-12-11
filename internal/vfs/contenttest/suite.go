@@ -264,13 +264,21 @@ func overlayReplaysInVersionOrder(t *testing.T, s Subject) {
 }
 
 // The overlay's Written holds every byte a pending write wrote, counted
-// once where writes overlap, and none of the gaps between them.
+// once where writes overlap, and none of the gaps between them, and Above
+// counts the writes past a version drawn between them.
 func overlayHoldsWhatThePendingWritesWrote(t *testing.T, s Subject) {
 	f := s.File(t)
 	s.write(t, f, 0, "abcd")
+	between := s.draw(t, f)
 	s.write(t, f, 2, "cdef")
 	s.write(t, f, 10, "xy")
 	o, _ := s.overlay(t, f)
+	if got := o.Above(entity.JournalVersion{}); got != 3 {
+		t.Errorf("after three pending writes, Overlay Above(zero) = %d, want 3", got)
+	}
+	if got := o.Above(between); got != 2 {
+		t.Errorf("Overlay Above a version drawn after the first of three writes = %d, want 2", got)
+	}
 	for _, c := range []struct{ off, want int64 }{{0, 8}, {4, 4}, {11, 1}, {12, 0}} {
 		if got := o.WrittenPast(c.off); got != c.want {
 			t.Errorf("after writes of [0, 6) and [10, 12), Overlay WrittenPast(%d) = %d, want %d", c.off, got, c.want)

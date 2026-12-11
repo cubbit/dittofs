@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"sort"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -216,12 +217,14 @@ func Suspended(ctx context.Context) entity.TimeMask {
 // each later write raises Size to its end. Written is the runs the pending
 // writes hold data in: each write adds its extent, and a truncate, a
 // deallocate or a clone's journal step, which its copies then write over,
-// cuts what it removes.
+// cuts what it removes. Versions is every pending operation's version, in
+// order, dropped ones too.
 type Overlay struct {
 	Size         int64 // SizeSet: the size; else the end of the pending writes
 	SizeSet      bool  // a truncate is pending, so Size is exact
 	Mtime, Ctime time.Time
 	Version      entity.JournalVersion
+	Versions     []entity.JournalVersion
 	Written      []entity.Extent // not merged: runs may overlap or touch
 }
 
@@ -255,6 +258,12 @@ func (o *Overlay) Cut(x entity.Extent) {
 
 // WrittenPast is how many bytes the pending writes hold data in at or past
 // off, each counted once.
+// Above is how many of o's operations have a version above v: those a
+// record that applied up to v has not folded.
+func (o Overlay) Above(v entity.JournalVersion) int {
+	return len(o.Versions) - sort.Search(len(o.Versions), func(i int) bool { return v.Less(o.Versions[i]) })
+}
+
 func (o Overlay) WrittenPast(off int64) int64 {
 	var n int64
 	for _, w := range entity.MergeExtents(o.Written) {
