@@ -210,6 +210,9 @@ const (
 	WaitPoll     = state.WaitPoll
 	WaitCallback = state.WaitCallback
 
+	// DefaultLease is the client lease a node arms until it is set.
+	DefaultLease = state.DefaultLease
+
 	RevokedLeaseExpired = state.RevokedLeaseExpired
 	RevokedByAdmin      = state.RevokedByAdmin
 	RevokedGrant        = state.RevokedGrant

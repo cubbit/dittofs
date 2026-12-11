@@ -519,6 +519,7 @@ These settings exist today at the `installation` scope:
 | `audit` | `retention` (default 400 days, at least 90) | `admin` |
 | `identity` | `id_range`, `ntlm`, `netbios_name`, `keytab`, `directory_stale_grace`, `nfs4_domain` | `operator`; `ntlm` and `keytab` `admin` only |
 | `identity.directory` | the directory record; see [Identity](identity.md) | `admin` |
+| `open_state` | `lease`: the NFSv4 client lease, and the grace after a restart (default `90s`, whole seconds from `10s` to `1h`); a change takes effect when the node restarts, as clients read the lease only when they mount | `operator` |
 
 The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
 too, through `dfsctl adapter set`, though the adapters answer no file operation on

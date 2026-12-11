@@ -97,11 +97,11 @@ type keyUse struct {
 // covers reports whether g covers opens: a lease, or an oplock.
 func (g *grant) covers() bool { return g.key != (LeaseKey{}) || g.open != nil }
 
-func (g *grant) deadline() time.Duration {
+func (g *grant) deadline(lease time.Duration) time.Duration {
 	if g.covers() {
 		return coversDeadline
 	}
-	return leasePeriod
+	return lease
 }
 
 // heldBy reports whether g is the holder's of client c, under lease key key,
@@ -319,7 +319,7 @@ func (t *Table) arm(r recallOut) {
 		if g == nil || g.gen != r.gen || g.fsm.Recall == nil {
 			return nil
 		}
-		g.sent = t.d.Clock.Elapsed() + g.deadline()
+		g.sent = t.d.Clock.Elapsed() + g.deadline(t.Lease())
 		t.idx.Lock()
 		t.recalling[e.file] = struct{}{}
 		t.idx.Unlock()
@@ -554,7 +554,7 @@ func (t *Table) recount(g *grant) bool {
 // is not overtaken by a new grant.
 func (t *Table) recallEnded(e *entry, g *grant) {
 	g.sent = 0
-	until := t.d.Clock.Elapsed() + g.deadline()
+	until := t.d.Clock.Elapsed() + g.deadline(t.Lease())
 	t.idx.Lock()
 	defer t.idx.Unlock()
 	t.recalled[e.file] = max(t.recalled[e.file], until)
@@ -579,7 +579,7 @@ func (t *Table) lapse(ctx context.Context, e *entry, out *outbox) {
 			continue
 		}
 		t.cmu.Lock()
-		t.fenced[g.client] = now + leasePeriod
+		t.fenced[g.client] = now + t.Lease()
 		t.cmu.Unlock()
 		t.recallEnded(e, g)
 		if g.covers() {

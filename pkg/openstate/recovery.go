@@ -228,7 +228,7 @@ func (t *Table) beginShard(ctx context.Context, share entity.ShareID, s ShardID,
 		return err
 	}
 	t.cmu.Lock()
-	sh.ends = t.d.Clock.Elapsed() + leasePeriod
+	sh.ends = t.d.Clock.Elapsed() + t.Lease()
 	sh.settle()
 	t.shards[s] = sh
 	if t.shardUp != nil {

@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"net/netip"
+	"time"
 	"unicode"
 )
 
@@ -152,6 +153,10 @@ type Clients interface {
 	// the service holds those reports, and delivers them to cb once it is; a
 	// nil cb holds them again. The latest call's cb replaces any earlier.
 	NoticeCallbacks(ctx context.Context, cb Callbacks) error
+	// Lease is the client lease open state arms, fixed from the node's start:
+	// NFSv4's lease_time, and how long a proposal the adapter holds waits for
+	// its confirm. It reads a value and answers no error of its own.
+	Lease(ctx context.Context) (time.Duration, error)
 }
 
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.
@@ -362,6 +367,8 @@ const (
 	OpSpell
 	OpFind
 
+	OpLease
+
 	opEnd
 )
 
@@ -383,6 +390,7 @@ var opNames = [...]string{
 	OpRoot: "Root", OpSecInfo: "SecInfo", OpListShares: "ListShares", OpStatFS: "StatFS", OpQuota: "Quota",
 	OpSnapshots: "Snapshots", OpMoveTarget: "MoveTarget",
 	OpSignIn: "SignIn", OpSpell: "Spell", OpFind: "Find",
+	OpLease: "Lease",
 }
 
 // String is the Service method op names.
@@ -441,7 +449,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
 		return false
 	}
 	return true

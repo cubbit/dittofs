@@ -37,6 +37,13 @@ type (
 	Change       = state.Change
 )
 
+// The client lease's default and bounds.
+const (
+	DefaultLease = state.DefaultLease
+	MinLease     = state.MinLease
+	MaxLease     = state.MaxLease
+)
+
 // The values of open state's enumerations.
 const (
 	ChangeRemove    = state.ChangeRemove

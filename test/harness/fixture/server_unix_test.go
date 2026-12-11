@@ -121,6 +121,34 @@ func start(t *testing.T, ctx context.Context, bin string) *Server {
 	return s
 }
 
+// A fixture's lease reaches the node dt starts: open_state.lease holds it,
+// applied on the one node, which reads it only as it starts, so the fixture
+// started dfs again after writing it.
+func TestServerSetsTheLease(t *testing.T) {
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "memory", Lease: "30s"}, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	st, err := s.client.Settings(client.ScopeInstallation, "").Get(ctx, leaseSetting)
+	if err != nil {
+		t.Fatalf("reading %s: %v", leaseSetting, err)
+	}
+	if got := jsonString(t, st.Spec.Value); got != "30s" {
+		t.Errorf("%s = %q, want the fixture's 30s", leaseSetting, got)
+	}
+	if a := st.Status.Applied; a == nil || a.Of != 1 || a.Nodes != 1 {
+		t.Errorf("%s applied %+v, want on the one node: it is read only as dfs starts", leaseSetting, a)
+	}
+}
+
 // The fixture's journal keeps the small stock its bootstrap names, not the
 // defaults' 34 segments of the format's 256 MiB: two append streams, and the
 // one spare per stream the journal defaults to, with the headroom, reserve

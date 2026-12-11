@@ -154,6 +154,11 @@ func (h *Handlers) SetClientID(
 		return setClientIDRes{}, err
 	}
 
+	lease, err := h.VFS.Lease(ctx)
+	if err != nil {
+		return setClientIDRes{}, err
+	}
+
 	// decision: a pending proposal is held under the owner name alone, and a
 	// later proposal for a name with no confirmed record replaces it whoever
 	// sends it, as RFC 14 section 2.9 has it, so the confirm of the one
@@ -165,6 +170,7 @@ func (h *Handlers) SetClientID(
 		Minor:    minorZero,
 		Confirm:  confirm,
 		Info:     info,
+		Lease:    lease,
 	})
 	if err != nil {
 		return setClientIDRes{}, err

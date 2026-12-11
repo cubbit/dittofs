@@ -620,7 +620,7 @@ func (t *Table) serve(ctx context.Context, e *entry, out *outbox) {
 		switch {
 		case w.Reserved || e.blocker(w.Owner, w.Range, i) != nil || e.cachedByOther(w):
 		case w.Wait == WaitPoll:
-			w.Reserved, w.Deadline = true, now+leasePeriod
+			w.Reserved, w.Deadline = true, now+t.Lease()
 		default:
 			t.unwait(e, i)
 			granted := true
@@ -956,7 +956,7 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 		return LockResult{}, &LockedError{Holder: *held}
 	case repeat:
 		if w := e.waiters[prev]; w.Wait == WaitPoll {
-			w.Deadline = now + leasePeriod
+			w.Deadline = now + t.Lease()
 		}
 	default:
 		ls, minted, err := t.lockStateFor(ctx, e, r.Owner, op, s)
@@ -977,7 +977,7 @@ func (t *Table) lock(ctx context.Context, e *entry, s ShardID, r LockReq, op *op
 			w.Replay = &LockSequence{Index: q.Index, Seq: q.Seq}
 		}
 		if w.Wait == WaitPoll {
-			w.Deadline = now + leasePeriod
+			w.Deadline = now + t.Lease()
 			t.idx.Lock()
 			t.polls[e.file] = struct{}{}
 			t.idx.Unlock()

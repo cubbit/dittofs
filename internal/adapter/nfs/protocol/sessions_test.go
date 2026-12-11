@@ -294,11 +294,30 @@ func TestPendingDropSweepsExpired(t *testing.T) {
 	b := &resources.Budgets{Connection: resources.NewBudget("t8.3-dropsweep", 2*pendingCost)}
 	s := NewSessions(b, clk, bytes.NewReader(nil))
 	propose(t, s, "old", Pending{Proposal: vfs.Proposal{Client: 1}, Minor: 1})
-	clk.advance(leasePeriod + time.Second)
+	clk.advance(vfs.DefaultLease + time.Second)
 	s.Drop(2, [8]byte{})
 
 	if got := b.Connection.Reserved(); got != 0 {
 		t.Errorf("Drop left an expired entry's charge: Reserved() = %d, want 0", got)
+	}
+}
+
+// A proposal is held for the lease it carries, the service's, not the
+// default: under a 10 s lease its confirm is found within it and not once it
+// has passed.
+func TestPendingLivesItsLease(t *testing.T) {
+	clk := &fakeClock{}
+	const lease = 10 * time.Second
+	b := &resources.Budgets{Connection: resources.NewBudget("pending-lease", pendingCost)}
+	s := NewSessions(b, clk, bytes.NewReader(nil))
+	propose(t, s, "short", Pending{Proposal: vfs.Proposal{Client: 1}, Minor: 1, Lease: lease})
+	clk.advance(lease - time.Second)
+	if _, ok := s.Confirm(1); !ok {
+		t.Errorf("Confirm %v into a %v lease: not found, want the proposal", lease-time.Second, lease)
+	}
+	clk.advance(time.Second)
+	if _, ok := s.Confirm(1); ok {
+		t.Errorf("Confirm once a %v lease has passed: found, want the proposal gone", lease)
 	}
 }
 
@@ -611,7 +630,7 @@ func TestCreateSweepsExpiredProposals(t *testing.T) {
 		t.Fatalf("Create inside the proposal's lease = %v, want a delay of resources", err)
 	}
 
-	clk.advance(leasePeriod + time.Second)
+	clk.advance(vfs.DefaultLease + time.Second)
 
 	if _, err := s.Create(2, spec); err != nil {
 		t.Fatalf("Create past the proposal's lease = %v, want the session built", err)
