@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-system-limits",
-  "title": "30 System Limits",
+  "title": "30. System Limits",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,7 +13,7 @@
     "limits"
   ],
   "schemaVersion": 41,
-  "version": 3,
+  "version": 4,
   "templating": {
     "list": [
       {
@@ -152,7 +152,7 @@
     {
       "id": 2,
       "type": "gauge",
-      "title": "RAM used",
+      "title": "RAM used %",
       "description": "Fraction of physical memory in use (total minus available), shared with the performance dashboard until it moved here. Yellow above 70%, red above 90%.",
       "datasource": {
         "type": "prometheus",
