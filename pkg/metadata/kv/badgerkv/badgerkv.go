@@ -40,6 +40,11 @@ type Options struct {
 	// directory; nil reads it from the operating system. A store in memory
 	// reads none.
 	FreeSpace func(dir string) (int64, error)
+	// SyncFile syncs one of Badger's files, only its data when dataOnly; nil
+	// syncs it through the operating system. An error it marks with errSync
+	// is a failed sync, which stops the store; any other fails one round. A
+	// test wraps the real one to fail a sync.
+	SyncFile func(path string, dataOnly bool) error
 	// Unsynced skips the device sync of each commit: a commit returns once
 	// Badger has written it, so it survives a reopen but not a power loss.
 	// For a test that simulates its crash above the store, whose calls would
@@ -137,7 +142,7 @@ func Open(opts Options) (*Store, error) {
 		}
 		// Unsynced has no syncer, so durable answers at once, as in memory.
 		if !opts.Unsynced {
-			y, err = newSyncer(db, opts.Dir)
+			y, err = newSyncer(db, opts.Dir, opts.SyncFile)
 		}
 		if err != nil {
 			_ = db.Close() // the open already failed; that error is the one returned

@@ -12,5 +12,5 @@ func syncDir(path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	return f.Sync()
+	return synced(f.Sync())
 }
