@@ -1,0 +1,14 @@
+# A file whose header-only record the read-only transition undid is then
+# forgotten. The journal keeps the per-file undone mark across the forget,
+# so a later Sync of the file still answers the bare read-only refusal.
+write s=1 f=1 len=1 b=65
+offload s=1 f=1
+release s=1 f=1 len=1
+write s=1 f=3 len=1 b=66
+torn_write s=1 f=3 off=1
+forget s=1
+write f=2 off=190 len=1 b=73 pick=159
+offload f=2 off=216 len=1 b=240 pick=21
+torn_write s=1 f=3 off=71 b=215 pick=184
+write s=1 f=3 off=224 len=1 b=57 pick=243
+sync f=1

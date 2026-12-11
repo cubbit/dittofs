@@ -66,7 +66,7 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 				}
 			}
 			m.forgotten[ev.File] = rest
-			m.owe(ev.File)
+			m.oweLoss(ev)
 			return nil
 		}
 	}
@@ -104,7 +104,7 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost, but the model holds an unsynced write or fill at that version only over %v: a byte is lost once, and only from a record that holds it", ev.Extent, ev.Version, got)
 	}
 	f.recs = recs
-	m.owe(ev.File)
+	m.oweLoss(ev)
 	return nil
 }
 
@@ -123,6 +123,20 @@ func (m *Model) owe(id fileID) {
 	m.unreported[id] = true
 }
 
+// oweLoss records a failed window against the state the journal was in when
+// it failed: a window the read-only transition failed is answered by the
+// bare refusal, one that failed before it by a SyncError.
+func (m *Model) oweLoss(ev journal.LossEvent) {
+	if ev.ReadOnly {
+		if m.roLosses == nil {
+			m.roLosses = map[fileID]bool{}
+		}
+		m.roLosses[ev.File] = true
+		return
+	}
+	m.owe(ev.File)
+}
+
 // forget keeps the versions of the unsynced writes and fills of f, a file a
 // forget drops, for the loss events a failed window may still report of them.
 func (m *Model) forget(f *file) {
@@ -137,8 +151,19 @@ func (m *Model) forget(f *file) {
 }
 
 // unreportedAmong returns the files among ids whose failed window no Sync has
-// yet reported, in the order of ids, that share tag may name: not a file
-// another share holds.
+// yet reported, in the order of ids, that share tag may name.
+func (m *Model) unreportedAmong(tag shareTag, ids []fileID) []fileID {
+	return m.owedAmong(m.unreported, tag, ids)
+}
+
+// roAmong returns the files among ids whose read-only-failed window no Sync
+// has reported, in the order of ids, that share tag may name.
+func (m *Model) roAmong(tag shareTag, ids []fileID) []fileID {
+	return m.owedAmong(m.roLosses, tag, ids)
+}
+
+// owedAmong returns the files of set among ids, in their order, that share
+// tag may name: not a file another share holds.
 //
 // decision: a file another share wrote but that holds nothing may be claimed
 // again, as the claim rule lets any share write it, and a Sync through any
@@ -150,10 +175,10 @@ func (m *Model) forget(f *file) {
 // ErrOtherShare, which Sync's own rule accepts before this one runs. The
 // report itself is per file, never per share. Overturned if the journal
 // reports a failed window per share rather than per file.
-func (m *Model) unreportedAmong(tag shareTag, ids []fileID) []fileID {
+func (m *Model) owedAmong(set map[fileID]bool, tag shareTag, ids []fileID) []fileID {
 	var out []fileID
 	for _, id := range ids {
-		if f := m.files[id]; m.unreported[id] && (f == nil || f.tag == tag || !f.holdsAnything()) && !slices.Contains(out, id) {
+		if f := m.files[id]; set[id] && (f == nil || f.tag == tag || !f.holdsAnything()) && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}
@@ -170,19 +195,41 @@ func (m *Model) unreportedAmong(tag shareTag, ids []fileID) []fileID {
 func (m *Model) reported(tag shareTag, ids []fileID, err error) (failed bool, mis error) {
 	const op = "sync"
 	owed := m.unreportedAmong(tag, ids)
+	ro := m.roAmong(tag, ids)
 	var se *journal.SyncError
 	switch {
-	case err == nil && len(owed) > 0:
-		return false, m.mismatch(op, owed[0], "returned success, but the sync window of the file's writes failed and no Sync has reported it: the next Sync naming the file must")
+	case err == nil && (len(owed) > 0 || len(ro) > 0):
+		who := owed
+		if len(who) == 0 {
+			who = ro
+		}
+		return false, m.mismatch(op, who[0], "returned success, but the sync window of the file's writes failed and no Sync has reported it: the next Sync naming the file must")
 	case err == nil:
 		return false, nil
 	case !errors.As(err, &se) || !errors.Is(err, journal.ErrSyncFailed):
+		if !errors.As(err, &se) && m.refusedReadOnly(err) && len(owed) == 0 && m.readOnlyUndone(ids) {
+			// RFC 1 §5.4: a Sync that waits on a header-only record the
+			// read-only transition undid answers the bare refusal, and a
+			// window that transition failed is reported by it.
+			for _, id := range ids {
+				delete(m.roLosses, id)
+			}
+			return true, nil
+		}
 		return false, m.mismatch(op, fileID{}, "returned %v, which the model has no rule for: no other share holds a file named, and a failed window is reported as a SyncError", err)
-	case len(owed) == 0:
+	case len(owed) == 0 && len(ro) == 0:
 		return true, m.mismatch(op, fileID{}, "returned %v, but no file it names lost a write to a failed window", err)
+	case len(owed) == 0 && !errors.Is(err, journal.ErrJournalReadOnly):
+		return true, m.mismatch(op, ro[0], "returned %v, but the file's window was failed by the read-only transition, whose report is the bare refusal", err)
+	}
+	marked := slices.Clone(owed)
+	for _, id := range ro {
+		if !slices.Contains(marked, id) {
+			marked = append(marked, id)
+		}
 	}
 	named := slices.Clone(se.Files)
-	for _, id := range owed {
+	for _, id := range marked {
 		at := slices.Index(named, id)
 		if at < 0 {
 			return true, m.mismatch(op, id, "returned a SyncError that omits the file, whose window failed and was not yet reported: it names %d files", len(se.Files))
@@ -195,7 +242,46 @@ func (m *Model) reported(tag shareTag, ids []fileID, err error) (failed bool, mi
 	for _, id := range owed {
 		delete(m.unreported, id)
 	}
+	for _, id := range ids {
+		delete(m.roLosses, id)
+	}
 	return true, nil
+}
+
+// readOnlyUndone reports whether any of ids holds a header-only record the
+// read-only transition could have undone, or a forget dropped one that could.
+//
+// decision: a header-only record counts while the model has not seen it
+// synced, though a seal or the sync timer may have synced it unasked, so the
+// journal's bare refusal is taken as its word. Overturned if the journal
+// answers it for a file whose header-only records were all synced.
+func (m *Model) readOnlyUndone(ids []fileID) bool {
+	for _, id := range ids {
+		if m.forgottenUndone[id] || hasUndoable(m.files[id]) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasUndoable reports whether f holds a header-only record the model has not
+// seen synced: a content record is failed, not undone, and a superseded cut
+// has no record on disk.
+func hasUndoable(f *file) bool {
+	if f == nil {
+		return false
+	}
+	for _, r := range f.recs {
+		if r.durable || r.dropped {
+			continue
+		}
+		switch r.kind {
+		case kindWrite, kindFill, kindSuperseded:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // IndexPiece is one held or retained entry of the journal's index: its file,

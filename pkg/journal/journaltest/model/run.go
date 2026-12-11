@@ -654,8 +654,8 @@ func (r *Run) step(s Step) error {
 		rs := r.remote[s.File]
 		x := rs[int(s.Pick)%len(rs)]
 		if droppableAbove(m.files[id], x.ext, x.ver) != nil {
-			// A caller never fills content older than what it released or
-			// settled the removal of, so the model does not decide it.
+			// A caller never fills content older than a release, a DropOlder cut
+			// or a settled removal, so the model does not decide it.
 			r.idle.fills++
 			return nil
 		}
@@ -730,10 +730,7 @@ func (r *Run) step(s Step) error {
 	case OpReconciled:
 		err := r.tgt.Reconciled(ctx)
 		r.s.seen("Reconciled", err)
-		if err != nil {
-			return m.mismatch("reconciled", journal.FileID{}, "returned %v", err)
-		}
-		return nil
+		return m.Reconciled(err)
 
 	case OpRepack:
 		err := r.tgt.Repack(ctx)
@@ -902,8 +899,8 @@ func (r *Run) dataPathFill(s Step) error {
 	v := scaled(m.maxSeen, s.Pick)
 	p := payload(s)
 	if droppableAbove(m.files[id], extent{Off: s.Off, Len: int64(len(p))}, v) != nil {
-		// A caller never fills content older than what it released or
-		// settled the removal of, so the model does not decide it.
+		// A caller never fills content older than a release, a DropOlder cut
+		// or a settled removal, so the model does not decide it.
 		r.idle.fills++
 		return nil
 	}
@@ -1107,9 +1104,9 @@ func sortedIDs(m *Model) []journal.FileID {
 func uncertainAt(f *file) int {
 	n := 0
 	for _, r := range f.recs {
-		// A dropped record never becomes durable and a crash deletes it, so it
-		// leaves nothing uncertain.
-		if !r.dropped && (!r.durable || crashMayDropMarker(r)) {
+		// A dropped record and an unrecorded cut never become durable, and a
+		// crash deletes them, so they leave nothing uncertain.
+		if !r.dropped && !r.unrecorded && (!r.durable || crashMayDropMarker(r)) {
 			n++
 		}
 	}

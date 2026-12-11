@@ -90,9 +90,10 @@ func cancelled(err error) bool {
 
 // readOnlyAnswer judges the answer of an appending call against the
 // journal's read-only state, once the call's earlier refusals were judged:
-// refused as read-only, it records the journal as read-only and the call
-// changed nothing; accepted once the journal is read-only, it is a mismatch.
-// It returns done when the answer is judged, with the mismatch if any.
+// refused as read-only, it records the journal as read-only and, but for
+// DropOlder's in-memory cut, the call changed nothing; accepted once the
+// journal is read-only, it is a mismatch. It returns done when the answer is
+// judged, with the mismatch if any.
 //
 // decision: the model takes the journal's word for the moment it turns
 // read-only, and requires the refusal of every appending call from then on.
@@ -228,8 +229,9 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			continue
 		}
 		for _, r := range f.recs {
-			// A later sync never covers a write a failed window dropped.
-			r.durable = r.durable || !r.dropped
+			// A later sync never covers a write a failed window dropped or
+			// a cut no loss record backs.
+			r.durable = r.durable || (!r.dropped && !r.unrecorded)
 		}
 	}
 	return nil
@@ -423,6 +425,12 @@ func (m *Model) Forget(tag shareTag) []fileID {
 	for id, f := range m.files {
 		if f.tag == tag {
 			dropped = append(dropped, id)
+			if hasUndoable(f) {
+				if m.forgottenUndone == nil {
+					m.forgottenUndone = map[fileID]bool{}
+				}
+				m.forgottenUndone[id] = true
+			}
 			m.forget(f)
 			delete(m.files, id)
 			delete(m.offers, id)
@@ -433,10 +441,11 @@ func (m *Model) Forget(tag shareTag) []fileID {
 
 // DropOlder applies a DropOlder through share tag, to which the journal
 // answered err: the held content of e strictly below below stops being held,
-// durable and markerless, and Since never yields it — no client wrote it away,
-// metadata holds newer content under it (RFC 1 section 3.3). The call draws
-// no version and settles nothing, so the model applies it as a durable cut
-// record below below alone.
+// markerless, and Since never yields it — no client wrote it away, metadata
+// holds newer content under it (RFC 1 section 3.3). The call draws no version
+// and settles nothing, so the model applies it as a cut record below below
+// alone. A read-only journal drops in memory alone, so its cut is
+// unrecorded.
 func (m *Model) DropOlder(tag shareTag, id fileID, e extent, below version, err error) error {
 	if cancelled(err) {
 		return m.known("drop older", id)
@@ -451,11 +460,34 @@ func (m *Model) DropOlder(tag shareTag, id fileID, e extent, below version, err 
 		return nil
 	case e.Len == 0:
 		return m.mismatch("drop older", id, "accepted a zero-length extent")
-	case !proceed:
+	}
+	// decision: the model's targets gate their faults to Sync and WriteAt
+	// steps, so no failure lands inside a DropOlder and the journal cannot
+	// turn read-only part-way through one: the cut is wholly unrecorded.
+	// Overturned by a target that can fail a DropOlder's own appends or syncs.
+	unrecorded := false
+	if done, mis := m.readOnlyAnswer("drop older", id, err); done {
+		if mis != nil {
+			return mis
+		}
+		unrecorded = true
+	} else if !proceed {
 		return unexpected(m, "drop older", id, err)
 	}
 	f = m.claim(f, tag, id)
-	m.append(f, &record{kind: kindSuperseded, ext: e, ver: below, durable: true})
+	m.append(f, &record{kind: kindSuperseded, ext: e, ver: below, durable: !unrecorded, unrecorded: unrecorded})
+	return nil
+}
+
+// Reconciled appends loss records, so a read-only journal refuses it.
+func (m *Model) Reconciled(err error) error {
+	const op = "reconciled"
+	if done, mis := m.readOnlyAnswer(op, fileID{}, err); done {
+		return mis
+	}
+	if err != nil {
+		return m.mismatch(op, fileID{}, "returned %v", err)
+	}
 	return nil
 }
 
@@ -518,14 +550,14 @@ func changeKind(k recordKind) journal.ChangeKind {
 // release, which leaves no marker, or a removal whose marker was settled,
 // including one whose marker did not come back after a crash.
 //
-// decision: a fill never carries a version below a release or a settled
-// removal over its bytes. The running journal fills every sub-extent its
-// index holds nothing for, so it holds such a fill; after a restart the
-// record's precedence hides it again, and repack may have dropped the record,
-// so either way it is undecided. A fill carries its ref's version, and the
-// content a release made absent was offloaded at the released version, so a
-// refill carries that version or a later one. Model the index apart from the
-// records if a caller ever fills from a ref older than what it released.
+// decision: a fill never carries a version below a release, a settled
+// removal or a DropOlder cut over its bytes. The running journal fills every
+// sub-extent its index holds nothing for, so it holds such a fill; after a
+// restart the record's precedence hides it again, or repack has dropped the
+// record, so the model does not decide it. A fill carries its ref's version:
+// a release's content was offloaded at the released version, and a DropOlder
+// cut says metadata holds newer content, so a caller never fetches an older
+// ref there. Model the index apart from the records if one ever does.
 func droppableAbove(f *file, e extent, v version) *record {
 	if f == nil {
 		return nil
@@ -534,7 +566,7 @@ func droppableAbove(f *file, e extent, v version) *record {
 		if _, ok := intersect(r.ext, e); !ok || r.ver.Compare(v) <= 0 {
 			continue
 		}
-		if r.kind == kindRelease || r.kind.removal() && r.settled {
+		if r.kind == kindRelease || r.kind == kindSuperseded || r.kind.removal() && r.settled {
 			return r
 		}
 	}

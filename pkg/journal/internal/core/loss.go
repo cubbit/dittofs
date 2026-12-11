@@ -28,6 +28,11 @@ type LossEvent struct {
 	// unsynced drop.
 	Synced bool
 
+	// ReadOnly reports that the read-only transition failed the record, so
+	// the failure is reported by the bare ErrJournalReadOnly rather than a
+	// SyncError (RFC 1 §5.4).
+	ReadOnly bool
+
 	// AtOpen reports that the event was found at open, from a loss record
 	// still on disk, or is an open's own loss.
 	AtOpen bool

@@ -42,7 +42,7 @@ func (m *Model) CrashOf(kind CrashKind) error {
 	for _, f := range m.files {
 		n := 0
 		for _, r := range f.recs {
-			if crashMayDropMarker(r) || !r.durable && r.data == nil {
+			if !r.unrecorded && (crashMayDropMarker(r) || !r.durable && r.data == nil) {
 				n++
 			}
 		}
@@ -57,9 +57,11 @@ func (m *Model) CrashOf(kind CrashKind) error {
 	m.crashed = true
 	m.crashKind = kind
 	m.offers = nil
-	// A restart forgets which files are owed the report of a failed window:
-	// the marks live in memory.
+	// A restart forgets which files are owed the report of a failed window
+	// and which the read-only transition undid: both marks live in memory.
 	m.unreported, m.forgotten = nil, nil
+	m.roLosses = nil
+	m.forgottenUndone = nil
 	// Closing the journal released every reservation, and a crash drops them.
 	for _, r := range m.reservations {
 		r.Lose()
@@ -73,8 +75,9 @@ func (m *Model) CrashOf(kind CrashKind) error {
 		// A record a failed window dropped does not come back. The Sync that
 		// fails the window returns only once the loss records naming the
 		// dropped records are durable, and the failed segment holds no write a
-		// crash may still keep, so no crash or reopen finds one whole.
-		f.recs = slices.DeleteFunc(f.recs, func(r *record) bool { return r.dropped })
+		// crash may still keep, so no crash or reopen finds one whole. An
+		// unrecorded cut was never on disk either.
+		f.recs = slices.DeleteFunc(f.recs, func(r *record) bool { return r.dropped || r.unrecorded })
 		for _, r := range f.recs {
 			if !r.durable {
 				r.uncertain = true
@@ -107,6 +110,8 @@ func (m *Model) Reopen(floor version) error {
 		return m.misuse("reopen", fileID{}, "floor %v is below %v, a version already issued; pass the floor the journal opened with", floor, m.issued)
 	}
 	m.crashed, m.readOnly = false, false
+	m.roLosses = nil
+	m.forgottenUndone = nil
 	m.limit, m.limited = version{}, false
 	m.floor = floor
 	for _, f := range m.files {

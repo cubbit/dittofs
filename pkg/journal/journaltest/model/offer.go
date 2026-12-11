@@ -361,7 +361,8 @@ func (m *Model) Report(tag shareTag, id fileID, reported []extent, err error) er
 // and its marks read and append, so it answers the failed sync window a file's
 // writes are owed the report of, naming the file exactly as a Sync must
 // (window.go's rule): the offer ends, whatever its callback reported is
-// marked, and the failure is answered, once.
+// marked, and the failure is answered, once. A wait on a header-only record
+// the read-only transition undid answers the bare ErrJournalReadOnly.
 func (m *Model) EndOffer(tag shareTag, id fileID, through version, fnErr, err error) error {
 	const op = "offload"
 	if o := m.offers[id]; o != nil && o.tag == tag && !o.ended {

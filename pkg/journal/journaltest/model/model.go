@@ -41,9 +41,9 @@ const (
 	kindDeallocate
 	kindDelete
 	kindCloneTarget
-	// kindSuperseded is a DropOlder cut: the durable, markerless drop of
-	// the content of its extent strictly below its version, which Since
-	// never yields and nothing settles (RFC 1 section 3.3).
+	// kindSuperseded is a DropOlder cut: the markerless drop of the content
+	// of its extent strictly below its version, which Since never yields
+	// and nothing settles (RFC 1 section 3.3).
 	kindSuperseded
 )
 
@@ -87,6 +87,9 @@ type record struct {
 	// holds none of its bytes, and serves what it superseded again. It still
 	// counts in the file's change version.
 	dropped bool
+
+	// unrecorded marks a DropOlder cut no loss record backs: a crash loses it.
+	unrecorded bool
 
 	// settled, for a removal, records that Settle covered its marker.
 	settled bool
@@ -188,10 +191,20 @@ type Model struct {
 	// failed window drops and reports as it does any other, until a restart.
 	forgotten map[fileID][]forgottenRec
 
+	// forgottenUndone are the files a forget dropped whose header-only
+	// records the transition may undo: the journal keeps the mark across a
+	// forget, until a reopen.
+	forgottenUndone map[fileID]bool
+
 	// unreported are the files a failed sync window dropped a write of, until
 	// the next Sync that names one returns the failure. It is the file's, not
 	// the share's: forgetting a share's tag does not clear it.
 	unreported map[fileID]bool
+
+	// roLosses are the files whose unsynced records the read-only transition
+	// failed: their report is the bare refusal, or a SyncError wrapping it
+	// when no undone record is named (RFC 1 §5.4).
+	roLosses map[fileID]bool
 }
 
 // New returns a model of an empty journal.
