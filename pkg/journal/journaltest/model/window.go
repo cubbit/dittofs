@@ -124,8 +124,9 @@ func (m *Model) owe(id fileID) {
 }
 
 // oweLoss records a failed window against the state the journal was in when
-// it failed: a window the read-only transition failed is answered by the
-// bare refusal, one that failed before it by a SyncError.
+// it failed: a SyncError before the read-only transition, a SyncError
+// wrapping the refusal after it, or the bare refusal when an undone
+// header-only record is named.
 func (m *Model) oweLoss(ev journal.LossEvent) {
 	if ev.ReadOnly {
 		if m.roLosses == nil {
@@ -265,8 +266,8 @@ func (m *Model) readOnlyUndone(ids []fileID) bool {
 }
 
 // hasUndoable reports whether f holds a header-only record the model has not
-// seen synced: a content record is failed, not undone, and a superseded cut
-// has no record on disk.
+// seen synced: a content record is failed, not undone, and a superseded cut's
+// records are loss records, which the transition leaves standing.
 func hasUndoable(f *file) bool {
 	if f == nil {
 		return false

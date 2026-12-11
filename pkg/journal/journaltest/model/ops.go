@@ -120,6 +120,7 @@ func (m *Model) readOnlyAnswer(op string, id fileID, err error) (done bool, mis 
 func (m *Model) refusedReadOnly(err error) bool {
 	if errors.Is(err, journal.ErrJournalReadOnly) {
 		m.readOnly = true
+		m.marksUnrecorded = true
 		return true
 	}
 	return false
@@ -229,9 +230,10 @@ func (m *Model) Sync(tag shareTag, ids []fileID, err error) error {
 			continue
 		}
 		for _, r := range f.recs {
-			// A later sync never covers a write a failed window dropped or
-			// a cut no loss record backs.
-			r.durable = r.durable || (!r.dropped && !r.unrecorded)
+			// A later sync never covers a write a failed window dropped, a
+			// cut no loss record backs, or a mark an offload report made on a
+			// read-only journal, which set its bit in memory alone.
+			r.durable = r.durable || (!r.dropped && !r.unrecorded && (!m.marksUnrecorded || r.kind != kindMark))
 		}
 	}
 	return nil

@@ -513,8 +513,10 @@ func (r *Run) settleReadOnly() error {
 	if !ro {
 		return nil
 	}
-	// A read-only journal reports losses for every stream from now on.
+	// A read-only journal reports losses for every stream from now on, and
+	// its offload reports mark in memory alone.
 	r.armed = true
+	r.m.marksUnrecorded = true
 	bound := cmp.Or(r.readOnlyBound, readOnlyWait)
 	deadline := time.Now().Add(bound)
 	for {
@@ -752,6 +754,7 @@ func (r *Run) step(s Step) error {
 		// that is not read-only, which is that closing cause alone.
 		if errors.Is(err, segment.ErrStreamStopped) && !errors.Is(err, fs.ErrClosed) {
 			m.readOnly = true
+			m.marksUnrecorded = true
 			return nil
 		}
 		if err != nil {

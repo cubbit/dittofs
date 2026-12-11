@@ -110,6 +110,7 @@ func (m *Model) Reopen(floor version) error {
 		return m.misuse("reopen", fileID{}, "floor %v is below %v, a version already issued; pass the floor the journal opened with", floor, m.issued)
 	}
 	m.crashed, m.readOnly = false, false
+	m.marksUnrecorded = false
 	m.roLosses = nil
 	m.forgottenUndone = nil
 	m.limit, m.limited = version{}, false
@@ -166,10 +167,12 @@ func (c candidate) derive(f *file) *fileState {
 }
 
 // adopt makes the candidate the file's state: the records that did not
-// survive are gone, the ones that did are durable, the markers that came back
-// are unsettled again, and only the records still live count in the change
-// version.
-func (c candidate) adopt(f *file) {
+// survive are gone, the markers that came back are unsettled again, and only
+// the records still live count in the change version. durableSurvivors says
+// the crash lost every unsynced write, so a record it kept is durable; a
+// reordering or torn crash keeps unsynced writes for that crash alone, and
+// the next one may lose them again.
+func (c candidate) adopt(f *file, durableSurvivors bool) {
 	kept := f.recs[:0]
 	for _, r := range f.recs {
 		took := c.took(r)
@@ -177,7 +180,8 @@ func (c candidate) adopt(f *file) {
 		case r.uncertain && !took:
 			continue
 		case r.uncertain:
-			r.uncertain, r.durable = false, true
+			r.uncertain = false
+			r.durable = r.durable || durableSurvivors
 		case r.markerOptional && took:
 			r.markerOptional, r.settled = false, false
 		case r.markerOptional:

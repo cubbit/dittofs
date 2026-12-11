@@ -349,7 +349,7 @@ func TestAHiddenWriteCannotBeToldApartAfterACrash(t *testing.T) {
 		if writeKept {
 			mask = 1
 		}
-		candidate{items: items, mask: mask}.adopt(f)
+		candidate{items: items, mask: mask}.adopt(f, true)
 		return j
 	}
 

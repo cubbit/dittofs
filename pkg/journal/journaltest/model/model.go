@@ -75,8 +75,9 @@ type record struct {
 
 	// durable is set once a Sync covering the record returns, on return for
 	// a removal, when an offer captures the record's bytes, and when a crash
-	// it was uncertain in is resolved with it kept. A record that is not
-	// durable when the journal crashes may or may not survive the crash.
+	// that loses every unsynced write is resolved with it kept. A record that
+	// is not durable when the journal crashes may or may not survive it, and
+	// one a reordering or torn crash kept is still not durable.
 	durable bool
 
 	// uncertain marks a record not durable at a crash, until Compare learns
@@ -185,6 +186,11 @@ type Model struct {
 	// cleared by Reopen: the journal enters that state for good, and only
 	// closing and opening it again leaves it.
 	readOnly bool
+
+	// marksUnrecorded is set once the journal is known to be read-only: an
+	// offload report then appends no record and sets its bits in memory
+	// alone, so no Sync makes those marks durable. Cleared by Reopen.
+	marksUnrecorded bool
 
 	// forgotten are, per file a forget dropped, the versions and extents of its
 	// unsynced writes and fills: records the journal's segment still holds, which a

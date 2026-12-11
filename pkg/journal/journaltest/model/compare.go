@@ -409,7 +409,7 @@ func (m *Model) compareFile(ctx context.Context, f *file, v View) error {
 			d = differ(obs, c.derive(f), ceiling)
 		}
 		if d == "" {
-			c.adopt(f)
+			c.adopt(f, m.crashKind == CrashLost)
 			matched = true
 			return nil
 		}
