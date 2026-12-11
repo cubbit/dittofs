@@ -32,6 +32,10 @@ func tiles(target, length int, ends []int) error {
 // the target fuzzes the generator's parameters instead: the input's seed, kind
 // and length, up to 4 × Max, the Target, and the seed of a random gear table,
 // which reaches content-defined cuts at every profile.
+//
+// decision: the committed seeds at the largest lengths are regression seeds
+// for fuzz mode only: the fuzz worker gives each input a deadline, and plain
+// go test gives none, so there they pass whether the target is linear or not.
 func FuzzReferenceBounds(f *testing.F) {
 	f.Fuzz(func(t *testing.T, seed uint64, kind uint8, length uint32, target uint8, tableSeed uint64) {
 		tg := Targets[int(target)%len(Targets)]
@@ -47,10 +51,12 @@ func FuzzReferenceBounds(f *testing.F) {
 			t.Fatalf("Target %d, kind %d, %d bytes: %v (ends %v)", tg, k, n, err, ends)
 		}
 
-		// Cutting again from each end over the chunk and one byte past it
-		// finds the next end, or runs off that byte when the cut moved, so
-		// every end is checked over n bytes in all. Cutting the whole rest
-		// from every end took the square of the length, past the fuzz
+		// The reference resets its fingerprint at each cut, so a re-cut from
+		// one end that reaches the next end goes on as the first cut did, and
+		// checking each next end checks every later one. Cutting over the
+		// chunk and one byte past it finds a next end that differs, earlier or
+		// later, so the check reads n bytes plus one byte a chunk. Cutting the whole
+		// rest from every end took the square of the length, past the fuzz
 		// worker's deadline for one input at the largest lengths.
 		for i := 0; i+1 < len(ends); i++ {
 			e := ends[i]
