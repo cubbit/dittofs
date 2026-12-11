@@ -1,0 +1,145 @@
+// Command journal-test-sleeps rejects a time.Sleep in the journal's tests
+// that stands in for an event.
+//
+// CLAUDE.md's "Writing tests" requires a test to synchronise on the event it
+// waits for: a channel, a WaitGroup, the condition itself with a backstop, or
+// the injected clock. A fixed sleep standing in for an event is the sleep
+// cause of a flake. The one exception is a bounded wait that is the assertion
+// itself — a span over which a condition must stay false, driven by a worker
+// no clock can reach — and its line says so.
+//
+// The check reads call expressions, so a time.Sleep named in a comment or a
+// string is not a finding, and a renamed time import is. It exits 1 on any
+// finding.
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const marker = "bounded wait is the assertion"
+
+type finding struct {
+	path string
+	line int
+}
+
+func (f finding) String() string {
+	return fmt.Sprintf("%s:%d: time.Sleep stands in for an event; wait on the event, or mark the line %q", f.path, f.line, marker)
+}
+
+func main() {
+	roots := os.Args[1:]
+	if len(roots) == 0 {
+		roots = []string{"pkg/journal"}
+	}
+	findings, err := check(roots)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	for _, f := range findings {
+		fmt.Fprintln(os.Stderr, f)
+	}
+	if len(findings) > 0 {
+		os.Exit(1)
+	}
+}
+
+func check(roots []string) ([]finding, error) {
+	var findings []finding
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if d.Name() == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			fileFindings, err := checkFile(path)
+			if err != nil {
+				return err
+			}
+			findings = append(findings, fileFindings...)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return findings, nil
+}
+
+func checkFile(path string) ([]finding, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	timeName, dot := "", false
+	for _, imp := range file.Imports {
+		if imp.Path.Value != `"time"` {
+			continue
+		}
+		switch {
+		case imp.Name == nil:
+			timeName = "time"
+		case imp.Name.Name == ".":
+			dot = true
+		case imp.Name.Name == "_":
+		default:
+			timeName = imp.Name.Name
+		}
+	}
+	if timeName == "" && !dot {
+		return nil, nil
+	}
+
+	marked := make(map[int]bool)
+	for _, group := range file.Comments {
+		if strings.Contains(strings.ToLower(group.Text()), marker) {
+			marked[fset.Position(group.End()).Line] = true
+		}
+	}
+
+	var findings []finding
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || !isSleep(call.Fun, timeName, dot) {
+			return true
+		}
+		line := fset.Position(call.Pos()).Line
+		if !marked[line] {
+			findings = append(findings, finding{path: path, line: line})
+		}
+		return true
+	})
+	return findings, nil
+}
+
+func isSleep(fun ast.Expr, timeName string, dot bool) bool {
+	if dot {
+		id, ok := fun.(*ast.Ident)
+		return ok && id.Name == "Sleep"
+	}
+	sel, ok := fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Sleep" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == timeName
+}
