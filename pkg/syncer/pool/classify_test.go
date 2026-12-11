@@ -263,3 +263,20 @@ func TestFixedValuesAreRFCFigures(t *testing.T) {
 		}
 	}
 }
+
+// The retry kind is an input of the draw: an error retry and a throttled retry
+// of one name, at one store and attempt, wait different times.
+func TestBackoffDrawsEachKindApart(t *testing.T) {
+	const names, attempt = 100, 3
+	same := 0
+	var name remote.Name
+	for i := range names {
+		name[0] = byte(i)
+		if backoff(7, name, errorRetry, attempt) == backoff(7, name, throttledRetry, attempt) {
+			same++
+		}
+	}
+	if same > names/2 {
+		t.Fatalf("%d of %d names drew the same wait for an error and a throttled retry, want at most %d", same, names, names/2)
+	}
+}
