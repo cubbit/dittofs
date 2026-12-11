@@ -220,9 +220,9 @@ type ControlPlaneTx interface {
 	// tracked over the store's whole index, so a namespace created on it
 	// concurrently conflicts.
 	StoreNamed(store [16]byte) (bool, error)
-	// EveryNamespace is every namespace's record, on every store, tracked
-	// over the whole store index, so a namespace created or deleted
-	// concurrently conflicts.
+	// EveryNamespace is every namespace, on every store, each with its ID
+	// and Store alone, tracked over the whole store index, so a namespace
+	// created or deleted concurrently conflicts.
 	EveryNamespace() ([]Namespace, error)
 	// NamespaceNamed reports whether any share names the namespace, tracked
 	// over the whole set, so a share created into it concurrently conflicts.

@@ -351,13 +351,16 @@ func testNamespaceDeleteRacesShare(t *testing.T, kvo Opener) {
 	}
 }
 
-// everyNamespace is EveryNamespace's IDs, read in a write that commits
-// nothing.
+// everyNamespace is EveryNamespace's IDs, each checked against the store
+// the namespace was put on, read in a write that commits nothing.
 func everyNamespace(t *testing.T, cp metadata.ControlPlane) (ids []entity.NamespaceID) {
 	t.Helper()
 	read(t, cp, func(tx entity.ControlPlaneTx) error {
 		all, err := tx.EveryNamespace()
 		for _, n := range all {
+			if rec, ok, rerr := tx.Namespace(n.ID); rerr != nil || !ok || rec.Store != n.Store {
+				t.Errorf("namespace %v: EveryNamespace names store %x, its record %x (found %v, %v)", n.ID, n.Store, rec.Store, ok, rerr)
+			}
 			ids = append(ids, n.ID)
 		}
 		return err
