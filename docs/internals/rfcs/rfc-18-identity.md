@@ -1382,17 +1382,33 @@ no user, or a guest one, naming the guest account.
   ([RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer))
   has lost its name indexes in the mark's own transaction, so it is found by no
   name: its sign-in **MUST** fail as an unknown name's does, `ErrLogonFailure`
-  with logon outcome `logon_failure`. Both **MUST** be refused at resolution on
-  every call, whatever evidence their connection holds. The second rule is what stops a session or GSS context set
-  up before the change, within §7.2's bound.
-  One call is exempt: the return of a grant that covers no open, an NFSv4
-  delegation, made on its holder's own session, runs with the principal
-  unresolved. It only releases, as
+  with logon outcome `logon_failure`. Both are **release-only** at resolution
+  on every call, whatever evidence their connection holds: every call that
+  grants state or reads or writes data **MUST** be refused. The second rule is
+  what stops a session or GSS context set up before the change, within §7.2's
+  bound.
+- A call that only gives state back **MUST** succeed for a release-only
+  principal: a close, an unlock, a lock cancel, the acknowledgement of a break,
+  the return of a grant, and NFSv4.1's `FREE_STATEID`, `TEST_STATEID` and
+  `RECLAIM_COMPLETE`, as
   [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)
-  classes the return of a grant, and grants nothing; the session proves the
-  client, and another client's return is still refused. Without it, the client
-  of a deleted or disabled account could never give the delegation back, and
-  its client ID could never be destroyed.
+  classes the calls that only release. Resolution answers the principal
+  `ErrAccess` naming the principal it mapped to; only those calls take that
+  answer, and act as that principal with no group, grant or flag, so open state
+  still refuses state its principal and client do not hold. Without it, the
+  client of a deleted or disabled account could never close its opens, release
+  its locks or end its reclaim, and they would block every other client until
+  its lease ends.
+- Some calls run with the principal unresolved: the lease renewal an NFSv4.1
+  `SEQUENCE` makes, and the return of a grant that covers no open, an NFSv4
+  delegation, made on its holder's own session. Each grants nothing; the
+  session proves the client, and another client's return is still refused.
+  Without them, the client of a deleted or disabled account could never give
+  the delegation back, and its client ID could never be destroyed.
+- An `AUTH_SYS` caller is release-only only while its uid still names the
+  account: a disabled user's does, but a deleted user's names no one from the
+  mark on, so its calls act as the share's `Anonymous` (§4.3), whom open state
+  refuses the user's state. That state is released at the lease's end.
 - A directory account is disabled when the directory says so, or when it
   answers "no such entry" for a principal it once minted (§5.1).
 - A disabled user's open handles stay open; every call through them is refused.
@@ -1971,7 +1987,7 @@ the file. It runs five steps, and each fills part of the `Caller`:
    sign-in bound the evidence to (§3.1), never by its name again; with
    `Claimed`, by the claimed uid (§4.3), an unmapped uid being anonymous here,
    before step 2; with `None`, anonymous. A disabled or deleted principal is
-   refused (§3.7). Fills `Mapped`, which state protection compares and which
+   refused, release-only (§3.7). Fills `Mapped`, which state protection compares and which
    never changes for the life of a connection. A call that names no share,
    such as `EXCHANGE_ID` or `SETCLIENTID`, runs this step alone, under the
    installation's defaults and never a share's
@@ -2099,7 +2115,7 @@ const (
   which pair is [RFC 21 §11.1](rfc-21-nfs.md#11.1%20Identity)'s and
   [RFC 22 §16.1](rfc-22-smb.md#16.1%20Identity)'s.
 - **Errors.** Resolution answers with RFC 17 §4.3's errors: `ErrAccess` for a
-  disabled or deleted principal, a deleted `Anonymous`, or a principal over the
+  disabled or deleted principal, release-only (§3.7), a deleted `Anonymous`, or a principal over the
   group cap; `ErrUnavailable` for an undecidable lookup or an incomplete
   closure. An expired context never reaches it, because the adapter refuses a
   request on a context past `Expires` (§3.8): resolution never reads the clock

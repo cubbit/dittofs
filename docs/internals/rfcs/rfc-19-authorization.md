@@ -466,10 +466,13 @@ Five kinds of call take a different path through the sequence:
 - **A call that only releases state** — a close, an unlock, a lock cancel, the
   acknowledgement of a lease, oplock or delegation break, the return of a grant,
   a logoff or tree disconnect — is not refused at step 2 when the caller's
-  ceiling no longer admits it, and runs no walk. The return of a grant that
-  covers no open, on its holder's own session, is not refused at resolution
-  either when the principal is disabled or deleted
+  ceiling no longer admits it, and runs no walk. Nor is it refused at
+  resolution when its principal is disabled or deleted, and nor are NFSv4.1's
+  `FREE_STATEID`, `TEST_STATEID` and `RECLAIM_COMPLETE`, which name no share:
+  resolution answers such a principal release-only, and these calls act as it
   ([RFC 18 §3.7](rfc-18-identity.md#3.7%20Disabled%20and%20deleted%20principals)).
+  The return of a grant that covers no open, on its holder's own session,
+  resolves no one at all.
 - **A change of mode, owner, group or times** asks a right of this sequence, so
   it is cut by `C` before the ownership rules of
   [RFC 7 §7.4](rfc-7-namespace-metadata.md#7.4%20The%20identity%20arrives%20resolved)
