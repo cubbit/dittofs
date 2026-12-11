@@ -21,9 +21,13 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${1:-$ROOT/scripts/monitoring/grafana/dashboards}"
 STATS="${2:-$ROOT/internal/node/stats.go}"
+# A path that starts with a dash is an option to jq and basename, so read it as ./path.
+case $DIR in
+  -*) DIR="./$DIR" ;;
+esac
 BUILTINS='["__rate_interval","__rate_interval_ms","__interval","__interval_ms","__range","__range_s","__range_ms","__from","__to","__dashboard","__user","__org"]'
 QUERIES='def queries: [(.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty),
-	(.templating.list[]? | (.query, .definition) | strings)];
+	(.templating.list[]? | ((.query | if type == "object" then .query else . end), .definition) | strings)];
 '
 FAILURES=0
 
@@ -36,8 +40,8 @@ bad() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
 # The health series is the partial counter's Subsystem "health" and Name "export_partial_total".
 declared() {
 	local vars kinds
-	vars=$(sed -n 's/^[[:space:]]*\([A-Za-z]*\)[[:space:]]*=[[:space:]]*engineDesc("\([a-z_]*\)".*/\1 \2/p' "$STATS")
-	kinds=$(sed -nE 's/^[[:space:]]*(counter|histogram)\(([A-Za-z]*),.*/\2 \1/p' "$STATS")
+	vars=$(sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*\)[[:space:]]*=[[:space:]]*engineDesc("\([a-z0-9_]*\)".*/\1 \2/p' "$STATS")
+	kinds=$(sed -nE 's/^[[:space:]]*(counter|histogram)\(([A-Za-z0-9_]*),.*/\2 \1/p' "$STATS")
 	{
 		awk 'NR == FNR { kind[$1] = $2; next }
 			($1 in kind) {
@@ -55,7 +59,7 @@ files=("$DIR"/*.json)
 
 uids=""
 for f in "${files[@]}"; do
-	name=$(basename "$f")
+	name=$(basename -- "$f")
 	if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
 		bad "$name: not valid JSON, or not a JSON object"
 		continue
@@ -74,7 +78,7 @@ for f in "${files[@]}"; do
 	# A jq failure on a malformed query is a FAIL, since a process substitution would hide it.
 	vars=$(jq -r --argjson b "$BUILTINS" "$QUERIES"'
 		([.templating.list[]?.name] + $b) as $ok
-		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)") | .[0])
+		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)") | .[0] // .[1])
 		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f") ||
 		{ bad "$name: could not read the queries"; continue; }
 	while IFS= read -r v; do
@@ -82,7 +86,7 @@ for f in "${files[@]}"; do
 	done <<<"$vars"
 
 	titles=$(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
-		| select((.description // "") == "")
+		| select((.description // "") | tostring | test("\\S") | not)
 		| ((.title | select(. != "")) // ("id " + (.id | tostring)))' "$f") ||
 		{ bad "$name: could not read the panels"; continue; }
 	while IFS= read -r t; do
@@ -90,8 +94,9 @@ for f in "${files[@]}"; do
 	done <<<"$titles"
 
 	if [ "$name" = engine.json ]; then
+		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
 		known=$(declared)
-		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-z0-9_]+")) | unique | .[]' "$f") ||
+		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||
 			{ bad "$name: could not read the queries"; continue; }
 		while IFS= read -r m; do
 			[ -n "$m" ] || continue

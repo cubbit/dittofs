@@ -58,11 +58,12 @@ cdash() {
 		] + (if $top == "top" then [{id: 2, type: "stat", title: "Top", description: "d"}] else [] end))}'
 }
 
-# expect NAME WANT_EXIT WANT_TEXT: runs the check on $WORK/d and checks the exit status and
-# that the output holds WANT_TEXT, or "ok:" when it is empty.
+# expect NAME WANT_EXIT WANT_TEXT [STATS]: runs the check on $WORK/d and checks the exit
+# status and that the output holds WANT_TEXT, or "ok:" when it is empty. STATS defaults to
+# $WORK/stats.go.
 expect() {
-	local name=$1 want=$2 text=$3 got out
-	out=$(bash "$SCRIPT" "$WORK/d" "$WORK/stats.go" 2>&1); got=$?
+	local name=$1 want=$2 text=$3 stats=${4:-$WORK/stats.go} got out
+	out=$(bash "$SCRIPT" "$WORK/d" "$stats" 2>&1); got=$?
 	if [ "$got" -ne "$want" ]; then
 		fail "$name: exit $got, want $want; output: $out"
 	elif [ -n "$text" ] && [[ "$out" != *"$text"* ]]; then
@@ -166,6 +167,54 @@ expect "an undefined variable in a template variable's query is refused" 1 'a qu
 
 reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(dittofs_engine_bogus_total, class)"}]' >"$WORK/d/engine.json"
 expect "an undeclared series in a template variable's query is refused" 1 "dittofs_engine_bogus_total is not a series"
+
+reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: {query: "label_values(up{instance=\"$inst\"}, class)", refId: "A"}, definition: "label_values(up, class)"}]' >"$WORK/d/a.json"
+expect "an undefined variable in an object-form template query is refused" 1 'a query uses $inst, which the dashboard does not define'
+
+reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: {query: "label_values(up{instance=\"$inst\"}, class)", refId: "A"}}]' >"$WORK/d/a.json"
+expect "an object-form template query with no definition is scanned" 1 'a query uses $inst, which the dashboard does not define'
+
+cat >"$WORK/stats-digits.go" <<'GO'
+var (
+	reads2 = engineDesc("reads2_total", "help")
+)
+	counter(reads2, s.Reads2)
+GO
+reset; dash a 3 "what" 'dittofs_engine_reads2_total' >"$WORK/d/engine.json"
+expect "a declared series name with a digit is accepted" 0 "ok:" "$WORK/stats-digits.go"
+
+cat >"$WORK/stats-underscore.go" <<'GO'
+var (
+	read_seconds = engineDesc("read_seconds", "help")
+)
+	histogram(read_seconds, s.Read)
+GO
+reset; dash a 3 "what" 'dittofs_engine_read_seconds_sum' >"$WORK/d/engine.json"
+expect "a Go identifier with an underscore is read" 0 "ok:" "$WORK/stats-underscore.go"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_totalFOO' >"$WORK/d/engine.json"
+expect "a series name with an uppercase suffix is read whole and refused" 1 "dittofs_engine_self_fences_totalFOO is not a series"
+
+reset; dash a 3 "what" 'dittofs_engine_self_fences_total:foo' >"$WORK/d/engine.json"
+expect "a series name with a colon is read whole and refused" 1 "dittofs_engine_self_fences_total:foo is not a series"
+
+reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"
+expect "a missing stats file is one FAIL line" 1 "FAIL: $WORK/missing.go" "$WORK/missing.go"
+
+reset; dash a 2 "   " 'up' >"$WORK/d/a.json"
+expect "a whitespace-only description is refused" 1 'panel "P" has no description'
+
+reset; dash a 2 "what" 'up{instance="[[nope]]"}' >"$WORK/d/a.json"
+expect "an undefined [[variable]] is refused" 1 'a query uses $nope, which the dashboard does not define'
+
+reset; dash a 2 "what" 'up' >"$WORK/d/a.json"
+mkdir -p "$WORK/-d"; cp "$WORK/d/a.json" "$WORK/-d/a.json"
+out=$(cd "$WORK" && bash "$SCRIPT" -d "$WORK/stats.go" 2>&1); got=$?
+if [ "$got" -eq 0 ] && [[ "$out" == *"ok: 1 dashboards"* ]]; then
+	ok "a dashboard directory starting with a dash is read"
+else
+	fail "a dashboard directory starting with a dash is read: exit $got; output: $out"
+fi
 
 echo
 echo "$ASSERTIONS passed, $FAILURES failed"
