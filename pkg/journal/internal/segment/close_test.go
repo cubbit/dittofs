@@ -393,11 +393,13 @@ func TestGroupCloseRacesAppendsAndReads(t *testing.T) {
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	stop := make(chan struct{})
+	ready := make(chan struct{}, 2*8)
 	for i := range 8 {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			<-start
+			first := true
 			h, body := streamWriteHeader(streamFileID(10+i), 0, streamTestBody(64, 0x5a), 7, core.Version{Counter: 1})
 			for {
 				select {
@@ -410,12 +412,16 @@ func TestGroupCloseRacesAppendsAndReads(t *testing.T) {
 					return
 				} else if err != nil && errors.Is(err, core.ErrClosed) {
 					return
+				} else if first {
+					ready <- struct{}{}
+					first = false
 				}
 			}
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
+			first := true
 			buf := make([]byte, 16)
 			for {
 				select {
@@ -429,11 +435,21 @@ func TestGroupCloseRacesAppendsAndReads(t *testing.T) {
 					}
 					return
 				}
+				if first {
+					ready <- struct{}{}
+					first = false
+				}
 			}
 		}()
 	}
 	close(start)
-	time.Sleep(time.Millisecond)
+	for i := range 2 * 8 {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of 16 racing goroutines started", i)
+		}
+	}
 	if err := e.g.Close(); err != nil {
 		t.Errorf("Close under load = %v, want nil", err)
 	}
@@ -624,7 +640,7 @@ func awaitWorkersGone(t *testing.T, frame, kind string, base int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d %s workers outlived Close, want none", got-base, kind)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 }
 
@@ -758,7 +774,7 @@ func TestStreamsCloseRefusesEveryStreamBeforeAnyDrains(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("stream 1 while stream 0 drains: append = %v, read = %v, want both core.ErrClosed", aerr, rerr)
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	select {
 	case err := <-closed:

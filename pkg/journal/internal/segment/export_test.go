@@ -17,10 +17,24 @@ func (s *Stream) SetRollTakeHook(f func()) { s.rollTakeHook = f }
 // broadcast that releases the successor's syncs in sealBehind.
 func (s *Stream) SetAfterSealBroadcastHook(f func()) { s.afterSealBroadcast = f }
 
+// SetCloseWaitHook sets the cache's hook Close runs each time it parks on a
+// segment's drain, holding the cache mutex. The hook must not call back.
+func (c *Descriptors) SetCloseWaitHook(f func()) { c.closeWaitHook = f }
+
 // SetRollWaitHook sets the instance's hook where the roll has just read a
 // sealing state and is about to park on the drain: the confirmation a row
 // holds a finishing seal on.
 func (s *Stream) SetRollWaitHook(f func()) { s.rollWaitHook = f }
+
+// SetSealDrainHook sets the instance's hook where the seal has taken the
+// segment and is about to park on the drain, holding appendMu. The hook must
+// not block or call back.
+func (s *Stream) SetSealDrainHook(f func()) { s.sealDrainHook = f }
+
+// SetSealResumedHook sets the instance's hook where the seal's drain has let
+// it through, before any seal I/O, holding appendMu. The hook must not block
+// or call back.
+func (s *Stream) SetSealResumedHook(f func()) { s.sealResumedHook = f }
 
 // SetRolledHook sets the instance's hook that runs once a roll has installed
 // its segment, before the append relocks for its reservation.

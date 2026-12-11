@@ -1125,21 +1125,38 @@ func TestSealWaitsForTheInFlightAppends(t *testing.T) {
 
 	// While the write is parked, the seal must not run: no sync of the
 	// segment may reach the seam before the append lands.
+	atDrain := make(chan struct{}, 1)
+	resumed := make(chan struct{}, 1)
+	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
+	e.s.SetSealResumedHook(func() { resumed <- struct{}{} })
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
 		sealed <- sealRace{r: r, err: err}
 	}()
 	syncsBefore := e.seam.CallsFor(kit.OpSync, seg)
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-atDrain:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its drain")
+	}
 	if got := e.seam.CallsFor(kit.OpSync, seg); got != syncsBefore {
 		t.Fatalf("the seal made a sync while an append was still in flight: %d syncs, want still %d", got, syncsBefore)
+	}
+	early := false
+	select {
+	case <-resumed:
+		early = true
+	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the seal runs on its own goroutine, which no clock drives
 	}
 
 	// The write lands; the seal passes the drain and places the marker at
 	// the held record's end, whose entry the footer carries.
 	h.Release()
 	held := sealWaitFor(t, heldDone, "the held append's return")
+	if early {
+		t.Fatal("the seal passed its drain while its append was still in flight")
+	}
 	race := sealWaitFor(t, sealed, "the waited seal's return")
 	if race.err != nil {
 		t.Fatalf("the Seal after the held append: %v", race.err)
@@ -1997,15 +2014,20 @@ func TestSealCloseRacingADrainedSealRefusesWholeAndEnds(t *testing.T) {
 	// The seal parks on its drain: the in-flight append is reserved below
 	// it, so the seal is waiting on the cond, its lock dropped, when the
 	// close below clears the stream's ref.
+	atDrain := make(chan struct{}, 1)
+	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
 		sealed <- sealRace{r: r, err: err}
 	}()
-	// The seal is on the cond's park now: no seam call of its own names
-	// the park, so a short settle gives the drain its wait — the state the
-	// close below must meet it in.
-	time.Sleep(50 * time.Millisecond)
+	// The seal is on the cond's park now: the hook fires where it has taken
+	// the segment and is about to wait, the state the close below must meet.
+	select {
+	case <-atDrain:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its drain")
+	}
 
 	// Close runs to its wait while the seal parks on its drain: it clears
 	// the ref first, then waits the in-flight append and the seal out.
@@ -2187,12 +2209,18 @@ func TestSealAnAppendArrivingMidSealParksAndRolls(t *testing.T) {
 			heldDone <- p
 		}()
 		sealReached(t, h, "held record write")
+		atDrain := make(chan struct{}, 1)
+		e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
 		sealed := make(chan sealRace, 1)
 		go func() {
 			r, err := e.s.Seal(false)
 			sealed <- sealRace{r: r, err: err}
 		}()
-		time.Sleep(50 * time.Millisecond) // the seal has taken the segment and parked on the drain
+		select {
+		case <-atDrain:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the seal never reached its drain")
+		}
 
 		// The append arriving while the seal waits the drain parks too —
 		// the segment is closed from the seal's take — and rolls once the
@@ -2281,12 +2309,18 @@ func TestSealADrainedSyncFailureEndsTheSegment(t *testing.T) {
 	go func() { syncErr <- e.s.Sync() }()
 	sealReached(t, h, "stream sync")
 
+	atDrain := make(chan struct{}, 1)
+	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
 		sealed <- sealRace{r: r, err: err}
 	}()
-	time.Sleep(50 * time.Millisecond) // the seal is parked in its drain
+	select {
+	case <-atDrain:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its drain")
+	}
 	writes := e.seam.CallsFor(kit.OpWrite, seg)
 
 	e.seam.SetFault(&sealNthFault{seg: seg, op: kit.OpSync, n: 1, err: syscall.EIO})
@@ -2565,7 +2599,7 @@ func TestSealRefusesAnAppendResumedFromTheRollGate(t *testing.T) {
 						// roll and its parked waiters a
 						// moment rather than spinning on
 						// the lock.
-						time.Sleep(time.Millisecond)
+						<-time.After(time.Millisecond)
 						continue
 					}
 					sealRes <- res
@@ -2675,7 +2709,7 @@ func (f *sealDelayFault) At(op string, key []byte) (time.Duration, int, error) {
 	}
 	for _, n := range f.names {
 		if string(key) == n {
-			time.Sleep(f.beat)
+			<-time.After(f.beat)
 			break
 		}
 	}

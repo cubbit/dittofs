@@ -375,7 +375,7 @@ func TestDescriptorsCloseWaitsOnlyForItsOwn(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("acquires of segment 1 never failed, so Close(1) never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	select {
@@ -456,10 +456,12 @@ func TestDescriptorsContinuousReadersDoNotStarveClose(t *testing.T) {
 	const readers = 8
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
+	ready := make(chan struct{}, readers)
 	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			first := true
 			for {
 				select {
 				case <-stop:
@@ -477,11 +479,21 @@ func TestDescriptorsContinuousReadersDoNotStarveClose(t *testing.T) {
 				}
 				r.Release()
 				checkPattern(t, 1, buf)
+				if first {
+					ready <- struct{}{}
+					first = false
+				}
 			}
 		}()
 	}
 
-	time.Sleep(5 * time.Millisecond) // let the readers start
+	for i := 0; i < readers; i++ {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d readers started", i, readers)
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- e.c.Close(1) }()
 	select {
@@ -852,6 +864,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 	// answer ErrSegmentGone; the rest keep reading until the drain is
 	// observed and the test stops them.
 	stopped := make(chan struct{})
+	ready := make(chan struct{}, readers)
 	var goneWg, restWg sync.WaitGroup
 	for i := 0; i < readers; i++ {
 		id := core.SegmentID(1 + i%8)
@@ -860,6 +873,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 			go func(id core.SegmentID) {
 				defer goneWg.Done()
 				buf := make([]byte, segSize)
+				first := true
 				for {
 					r, err := e.c.Acquire(id)
 					if errors.Is(err, segment.ErrSegmentGone) {
@@ -879,6 +893,10 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 						return
 					}
 					r.Release()
+					if first {
+						ready <- struct{}{}
+						first = false
+					}
 				}
 			}(id)
 			continue
@@ -887,6 +905,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 		go func(id core.SegmentID) {
 			defer restWg.Done()
 			buf := make([]byte, segSize)
+			first := true
 			for {
 				select {
 				case <-stopped:
@@ -912,6 +931,10 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 					return
 				}
 				r.Release()
+				if first {
+					ready <- struct{}{}
+					first = false
+				}
 			}
 		}(id)
 	}
@@ -919,7 +942,13 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 	// Let the readers reach their segments, then close one under them. The
 	// drain must complete even with its own readers looping, and the rest
 	// must never see their acquires refused.
-	time.Sleep(2 * time.Millisecond)
+	for i := 0; i < readers; i++ {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d readers started", i, readers)
+		}
+	}
 	if err := e.c.Close(closed); err != nil {
 		t.Errorf("Close(%d) under the soak = %v, want nil", closed, err)
 	}
@@ -1022,7 +1051,7 @@ func TestDescriptorsCloseRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the second acquire never took the in-flight open's reference")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	closed := make(chan error, 1)
@@ -1031,7 +1060,7 @@ func TestDescriptorsCloseRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	h.Release()
@@ -1098,7 +1127,7 @@ func TestDescriptorsShutdownRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	h.Release()
@@ -1158,18 +1187,34 @@ func TestDescriptorsASecondCloseWaitsForTheOpenDrain(t *testing.T) {
 		t.Fatal("the open never reached the hold")
 	}
 
+	arrived := make(chan struct{}, 2)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	first := make(chan error, 1)
 	go func() { first <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
+	}
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Close never reached its drain wait")
 	}
 
 	second := make(chan error, 1)
 	go func() { second <- e.c.Close(1) }()
-	time.Sleep(100 * time.Millisecond) // let the second Close arrive
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second Close never reached its drain wait")
+	}
 	select {
 	case err := <-second:
 		t.Fatalf("the second Close returned %v while its segment's open was still in flight, want it to wait for the drain", err)
@@ -1228,7 +1273,7 @@ func TestDescriptorsCloseDuringShutdownClosesOnce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	shutdown := make(chan error, 1)
@@ -1241,7 +1286,7 @@ func TestDescriptorsCloseDuringShutdownClosesOnce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	r1.Release()
@@ -1512,7 +1557,7 @@ func TestDescriptorsShutdownDoesNotPinItsIdleDescriptors(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("journal A's Shutdown never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	// Shutdown is waiting on the held reference. Journal B takes references
@@ -1626,7 +1671,7 @@ func TestDescriptorsCloseWaitsAReclaimClosingThatSegment(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 	select {
 	case err := <-closed:
@@ -1685,7 +1730,7 @@ func TestDescriptorsCloseWaitsAShutdownClosingThatSegment(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	dropHeld()
@@ -1824,7 +1869,7 @@ func TestDescriptorsShutdownSurvivesAReclaimAcrossItsWait(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("round %d: Shutdown never started", round)
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 
 		// Shutdown is parked in its wait before the reference drops: the
@@ -1834,7 +1879,7 @@ func TestDescriptorsShutdownSurvivesAReclaimAcrossItsWait(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("round %d: Shutdown never armed its wait for the held reference", round)
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 
 		// The last reference drops and the wait answers; Shutdown parks in
@@ -1917,7 +1962,7 @@ func TestDescriptorsShutdownWaitsOutACloseTheReclaimIsStillMaking(t *testing.T) 
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never armed its wait for the held reference")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	// The last reference drops: the wait's signal fires, and the Shutdown
@@ -2116,7 +2161,7 @@ func TestDescriptorsAFailedOpensDropLeavesTheEvictable(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the waiting acquire never parked on the in-flight open")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	// The held open fails EIO; the waiter wakes into the hook and parks
@@ -2191,16 +2236,32 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 	}
 	drop := relRegister(t, r)
 
+	arrived := make(chan struct{}, 2)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	results := make(chan error, 2)
 	go func() { results <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
 		if time.Now().After(deadline) {
 			t.Fatal("the first Close never started its drain")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
+	}
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Close never reached its drain wait")
 	}
 	go func() { results <- e.c.Close(1) }()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second Close never reached its drain wait")
+	}
 
 	h := e.seam.HoldFirst(t, kit.OpClose, name(1))
 	drop()
@@ -2253,22 +2314,33 @@ func TestDescriptorsCloseAndShutdownOnOneReleaseWaitOutTheFileClose(t *testing.T
 	}
 	drop := relRegister(t, r)
 
+	arrived := make(chan struct{}, 1)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
 		if time.Now().After(deadline) {
 			t.Fatal("Close never started its drain")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close never reached its drain wait")
+	}
 	shutdownDone := make(chan error, 1)
 	go func() { shutdownDone <- e.c.Shutdown() }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.WaitArmed(e.c); {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never armed its wait")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	h := e.seam.HoldFirst(t, kit.OpClose, name(1))
@@ -2377,7 +2449,7 @@ func TestDescriptorsASecondShutdownWaitsForTheFirst(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the first Shutdown never armed its wait")
 		}
-		time.Sleep(time.Millisecond)
+		<-time.After(time.Millisecond)
 	}
 
 	second := make(chan error, 1)

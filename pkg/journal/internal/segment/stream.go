@@ -287,6 +287,15 @@ type Stream struct {
 	// tail runs. Neither may block: both run holding appendMu.
 	rollTakeHook func()
 	rollWaitHook func()
+	// sealDrainHook runs in sealDrainLocked once the seal has taken the
+	// segment and before it parks on the drain, holding appendMu. It is set
+	// per stream through the package's test exports and never in production;
+	// it must not block or call back.
+	sealDrainHook func()
+	// sealResumedHook runs in sealDrainLocked once the drain has let the
+	// seal through, still holding appendMu and before any seal I/O. Same
+	// contract as sealDrainHook.
+	sealResumedHook func()
 	// pinnedHook runs as AppendRoll returns, after its drain count has gone
 	// and with its record pinned, holding no lock: the point a seal can first
 	// drain the segment.
@@ -2106,8 +2115,14 @@ func (s *Stream) sealDrainLocked(early bool) (job sealJob, ok bool, res SealResu
 	// lock, so the appends and syncs it waits for can finish. A Sync that
 	// arrives while the seal is sealing parks here on the same cond rather
 	// than racing its fsync against the seal's.
+	if s.sealDrainHook != nil {
+		s.sealDrainHook()
+	}
 	for s.pending > 0 {
 		s.drained.Wait()
+	}
+	if s.sealResumedHook != nil {
+		s.sealResumedHook()
 	}
 
 	// A write or a sync of this segment already failed — its own, or one
