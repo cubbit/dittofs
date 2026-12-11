@@ -373,7 +373,9 @@ the node is primary or replica of. Nothing in this layer is per journal:
 - a replica is identified by its node, the **journal identity** of the journal
   holding the shard ([RFC 28 §2.1](rfc-28-journal-format.md#2.1%20Layout)) and a join incarnation, and so is the primary,
   whose entry in the shard record adds its node epoch. A lost device therefore
-  loses the node's place in every shard that journal held;
+  loses the node's place in every shard that journal held; a shard with replicas rejoins
+  from them, and one with none gets its place back only through the re-initialisation's
+  rewrite of its primary's journal identity ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled));
 - each journal has a **generation**, kept in its `format` file and in the
   metadata store under its journal identity ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)). At every open of
   the journal, every acquisition of its node's lease and every renewal of it

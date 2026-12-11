@@ -394,7 +394,7 @@ component method no row names is unreachable from the engine. The journal's
 for a journal an unread range or `format` keeps from opening ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 `Lifecycle` is declared in [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer).
-Its seven methods are the engine's only store access outside block metadata's
+Its nine methods are the engine's only store access outside block metadata's
 views and `Refs`.
 
 **One clock and one fault interface, fixed here.** This section fixes the
@@ -618,16 +618,18 @@ the steps below over the given shares, each step completing before the next
 begins. A step that fails closes in reverse what earlier steps opened and
 returns its error, so the engine is either serving or as built. A share refused
 at step 1, its journal missing, foreign or not recorded for this node's device,
-does not fail `Start`: it is not attached, `Stats` names it and its device, and
+or refused by name by [§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding) (its shards name no device's journal, a zero identity while several devices
+are named, shards on more than one journal), does not fail `Start`: it is not attached,
+`Stats` names it and its device, and
 a journal missing or foreign raises `journal_lost` until an operator acknowledges
-the loss. The acknowledgement is a store record naming the device and the lost
+the loss. The three refusals of §2.3 raise no condition in this version (open point). The acknowledgement is a store record naming the device and the lost
 journal's `JournalID`, the identity the store records for that device; the
 engine reads it through `Lifecycle` at step 1 and at each retried open
 (proposal, with RFC 16 §3's read and an admin-only node action in RFC 23 §4
 that writes it, shaped as `acknowledge-unreadable`, whose `expect JournalID` it
 follows). It applies only to that recorded journal, never to one not recorded,
 and is consumed when the new journal's `RecordJournal` commits or the recorded
-journal opens, so it never acknowledges a later loss on the same device. The re-initialisation that follows the acknowledgement rewrites, in its `RecordJournal` transaction, the primary journal identity of every shard with no replica naming the lost journal ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)); until it commits, the device's shares stay refused by name. A journal not recorded raises no `journal_lost`: its content is
+journal opens, so it never acknowledges a later loss on the same device. The re-initialisation that follows the acknowledgement rewrites, in its `RecordJournal` transaction, the primary journal identity of every shard whose primary names the lost journal and that has no replica ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)); until it commits, the device's shares stay refused by name. A journal not recorded raises no `journal_lost`: its content is
 intact, and acknowledging a loss would resolve what it alone holds as **Lost**
 ([§7.1](#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)). It serves once `RecordJournal` records it, at a later start (step 1),
 and no condition names it yet.
