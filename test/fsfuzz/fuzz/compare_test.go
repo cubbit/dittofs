@@ -43,4 +43,9 @@ func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(0)}}, Reply{Out: &Output{Bytes: tick(5_000_000)}}); d != nil {
 		t.Fatalf("valid values within the first-look slack: got %+v, want agreement", d)
 	}
+
+	c = newComparer("sd", testResolver())
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}); d != nil {
+		t.Fatalf("largest valid FILETIME: got %+v, want agreement", d)
+	}
 }

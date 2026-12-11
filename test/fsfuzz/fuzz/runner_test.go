@@ -28,8 +28,10 @@ func TestNewRunnerRefusesOutOfRangeIDs(t *testing.T) {
 			}
 		}
 	}
-	if _, err := NewRunner(Env{Users: map[string]UserCred{"alice": {UID: 20001, GID: 20001}}}, nil, io.Discard); err != nil {
-		t.Fatalf("valid ids: %v", err)
+	for _, id := range []int{20001, math.MaxUint32 - 1} {
+		if _, err := NewRunner(Env{Users: map[string]UserCred{"alice": {UID: id, GID: id}}}, nil, io.Discard); err != nil {
+			t.Fatalf("valid ids %d: %v", id, err)
+		}
 	}
 }
 
@@ -41,11 +43,19 @@ func TestResolveRefusesFallocateModeOver32Bits(t *testing.T) {
 	if _, err := r.resolveTree(1, "r1", SideRef, 1, step("0x100000000")); err == nil {
 		t.Fatal("a fallocate mode wider than 32 bits was accepted")
 	}
-	req, err := r.resolveTree(1, "r1", SideRef, 1, step("KEEP_SIZE"))
-	if err != nil {
-		t.Fatalf("valid mode: %v", err)
-	}
-	if req.Mode != unix.FALLOC_FL_KEEP_SIZE {
-		t.Fatalf("mode = %#x, want %#x", req.Mode, unix.FALLOC_FL_KEEP_SIZE)
+	for _, tc := range []struct {
+		mode string
+		want uint32
+	}{
+		{"KEEP_SIZE", unix.FALLOC_FL_KEEP_SIZE},
+		{"0xFFFFFFFF", math.MaxUint32},
+	} {
+		req, err := r.resolveTree(1, "r1", SideRef, 1, step(tc.mode))
+		if err != nil {
+			t.Fatalf("valid mode %q: %v", tc.mode, err)
+		}
+		if req.Mode != tc.want {
+			t.Fatalf("mode %q = %#x, want %#x", tc.mode, req.Mode, tc.want)
+		}
 	}
 }

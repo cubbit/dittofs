@@ -79,9 +79,16 @@ func TestNullAndEmptyDACLDiffer(t *testing.T) {
 }
 
 func TestMarshalRefusesACLOver64KiB(t *testing.T) {
-	d := &SD{DACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}
-	if _, err := d.Marshal(); err == nil || !strings.Contains(err.Error(), "exceeds") {
-		t.Fatalf("Marshal() error = %v, want an exceeds error", err)
+	for _, tc := range []struct {
+		name string
+		sd   *SD
+	}{
+		{"DACL", &SD{DACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}},
+		{"SACL", &SD{SACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}},
+	} {
+		if _, err := tc.sd.Marshal(); err == nil || !strings.Contains(err.Error(), "exceeds") {
+			t.Errorf("%s: Marshal() error = %v, want an exceeds error", tc.name, err)
+		}
 	}
 }
 

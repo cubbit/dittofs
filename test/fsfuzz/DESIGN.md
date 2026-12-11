@@ -422,8 +422,8 @@ A process, not a thread, because:
 In the `sd` profile the workers' uids are local and fixed — admin 20000, alice 20001,
 bob 20002, carol 20003 — because the kernel client uses the uid only to pick the session. In
 the `posix` profile they are the uids winbind maps the domain users to, so the client's
-translation of ownership agrees with the worker's identity. Every worker uid and gid is
-non-zero: 0 is root, and the runner refuses it before starting a worker.
+translation of ownership agrees with the worker's identity. Every worker uid and gid is in
+`1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
 
 At start, each worker adds its own NTLM credential to its user keyring (`add_key` of type
 `logon`, description `cifs:a:<server address>`, payload `<DOMAIN\user>:<password>`, once per
