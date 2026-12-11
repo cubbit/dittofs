@@ -139,3 +139,14 @@ func (s *Seam) Schedule(rules ...Rule) error {
 
 	return nil
 }
+
+// LosingFrom is Dropping for the writes whose call site matches caller.
+func LosingFrom(caller, key string, count int) Rule {
+	return Rule{
+		Op:     OpWrite,
+		Key:    key,
+		Caller: caller,
+		Count:  count,
+		Action: sim.FaultAction{TearAfter: sim.Lose},
+	}
+}

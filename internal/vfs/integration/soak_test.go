@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,13 +33,12 @@ var soakSeed = flag.Uint64(
 	"run only this seed of the soak instead of the fixed list (its calls repeat, its faults may not)",
 )
 
-// soakSeeds are the seeds every run of the soak replays. Seeds 10 and 17
-// gate a run. Seeds 1, 2 and 15 are quarantined (test/harness/quarantine.yaml,
-// soakQuarantined): they end in the engine's refusal to serve a share that
-// owes a metadata reconcile, which a later start-time reconcile is to settle.
-// The faults a run must fire are counted over the gate seeds together, not per
-// seed: a seed's schedule may fire none of a kind (seed 10 fired no journal
-// fault in 7 of 100 runs, measured), and the list still must.
+// soakSeeds are the seeds every run of the soak replays. Seeds 1, 2, 10 and
+// 17 gate a run. Seed 15 is quarantined (test/harness/quarantine.yaml,
+// soakQuarantined): it ends in the engine's refusal to serve a share that owes
+// a metadata reconcile, which a later start-time reconcile is to settle. The
+// faults a run must fire are counted over the gate seeds together, not per
+// seed: a seed's schedule may fire none of a kind, and the list still must.
 //
 // ponytail: a fixed list finds only what these seeds reach. Upgrade to a
 // time-boxed run of fresh seeds, each one logged, when the nightly budget
@@ -49,7 +50,7 @@ var soakSeeds = []uint64{1, 2, 10, 15, 17}
 
 // soakQuarantined are the seeds of soakSeeds that do not gate: they run, but
 // feed no count of the list's floor, which they could not reach.
-var soakQuarantined = map[uint64]bool{1: true, 2: true, 15: true}
+var soakQuarantined = map[uint64]bool{15: true}
 
 // soakSegmentCap is the segment cap of the soak's journal. The test seam of
 // the journal (pkg/journal/journaltest/kit/file.go, its ponytail) reads and
@@ -75,15 +76,21 @@ var errInjected = errors.New("soak: an injected fault")
 
 // The schedules' rules. A write may be lost or silently torn, a sync may
 // fail, and a store transaction may fail. None delays: a delay waits on the
-// test clock, which only the writer moves, between calls.
+// test clock, which only the writer moves, between calls. The sync and store
+// rules fire on the first call that matches each, so every seed that reaches
+// both fires both sides.
 var (
+	// decision: the gated seeds carry the write faults too, so a seed that
+	// loses a record ends at the designed fail-stop and checks fewer rounds;
+	// the fail-stop has its own test and the seed sweep covers the rest.
+	// Overturned by a gate that must run every round of every seed.
 	soakJournalRules = []sim.Rule{
 		{Op: kit.OpWrite, Key: "*.seg", Prob: 0.03, Action: sim.FaultAction{TearAfter: sim.Lose}},
 		{Op: kit.OpWrite, Key: "*.seg", Prob: 0.02, Action: sim.FaultAction{TearAfter: 16}},
-		{Op: kit.OpSync, Key: "*.seg", Prob: 0.03, Action: sim.FaultAction{Err: errInjected}},
+		{Op: kit.OpSync, Key: "*.seg", From: 1, Count: 1, Action: sim.FaultAction{Err: errInjected}},
 	}
 	soakStoreRules = []sim.Rule{
-		{Op: kvtest.OpUpdate, Key: "*", Prob: 0.03, Action: sim.FaultAction{Err: errInjected}},
+		{Op: kvtest.OpUpdate, Key: "*", From: 1, Count: 1, Action: sim.FaultAction{Err: errInjected}},
 	}
 )
 
@@ -192,6 +199,11 @@ type soakRun struct {
 	// tear (no write was unsynced, or the write was shorter than the bytes
 	// asked), so a plain crash ran in their place.
 	untorn int
+
+	// refused is set when the engine refused every share because a silently
+	// lost or torn record left the journal owing a metadata reconcile, the
+	// fail-stop the seed's schedule asked for.
+	refused bool
 }
 
 // listCounts is what the gate seeds of a list did, counted across them: the
@@ -269,12 +281,20 @@ func runSoak(t *testing.T, seed uint64, list *listCounts) {
 	r.c.FaultStore(loggedFault{log: r.log, side: "store", inner: store})
 
 	r.startProcess()
+	if r.refused {
+		r.firedBoth()
+		return
+	}
 	for range soakRounds {
 		for range soakCalls {
 			r.step()
 		}
 
 		r.restart()
+		if r.refused {
+			r.firedBoth()
+			return
+		}
 		r.check()
 	}
 
@@ -363,11 +383,104 @@ func (r *soakRun) startProcess() {
 		}
 
 		if err != nil {
+			if r.reconcileRefusal() {
+				r.refused = true
+				r.t.Logf("seed %d: process %d: the journal's fail-stop is expected: %v", r.seed, r.proc, err)
+				return
+			}
 			r.fail("process %d: the SMB open of %s: %v", r.proc, name, err)
 		}
 
 		r.refs = append(r.refs, res.Ref)
 		r.opens = append(r.opens, r.m.open(r.m.files[i], r.proc))
+	}
+}
+
+// reconcileRefusal reports whether the engine refused every share because a
+// silently lost or torn record left the journal owing a metadata reconcile,
+// and the seed's schedule fired such a fault. A refusal no injected fault
+// explains is a bug the seed must fail on.
+func (r *soakRun) reconcileRefusal() bool {
+	st := r.c.E.Stats()
+	owed := false
+	segments := map[uint64]bool{}
+	for _, js := range st.Journals {
+		cond := false
+		for _, c := range js.Conditions {
+			if c.Name == "journal_unreconciled" {
+				cond = true
+			}
+		}
+		if cond && js.Stats != nil && js.Stats.Recovery.Owed && js.Stats.Recovery.UnnamedDebt {
+			owed = true
+			for _, rg := range js.Stats.Recovery.Ranges {
+				segments[uint64(rg.Segment)] = true
+			}
+		}
+	}
+	if !owed || len(st.Shares) == 0 {
+		return false
+	}
+	for _, sh := range st.Shares {
+		if sh.Refused == nil {
+			return false
+		}
+	}
+	for _, f := range r.log.since(0) {
+		seg, ok := faultSegment(f.key)
+		if f.lostRecord() && ok && segments[seg] {
+			return true
+		}
+	}
+	return false
+}
+
+// faultSegment reads the segment number from a *.seg fault key.
+func faultSegment(key string) (uint64, bool) {
+	name, ok := strings.CutSuffix(key, ".seg")
+	if !ok {
+		return 0, false
+	}
+	seg, err := strconv.ParseUint(name, 10, 64)
+	return seg, err == nil
+}
+
+// firedBoth fails a seed that ends at the fail-stop without a fault on each
+// side: such a seed tested neither side, and a log or a schedule that lost
+// every fault would pass unseen.
+func (r *soakRun) firedBoth() {
+	sides := map[string]int{}
+	lost, windows := 0, 0
+	for _, f := range r.log.since(0) {
+		sides[f.side]++
+
+		switch {
+		case f.lostRecord():
+			lost++
+		case f.side == "journal" && f.op == kit.OpSync && f.err != nil:
+			windows++
+		}
+	}
+
+	r.t.Logf(
+		"seed %d: %d calls, %d processes, %d store faults, "+
+			"%d journal faults (%d lost records, %d failed sync windows), %d torn crashes fell back to a plain crash",
+		r.seed,
+		r.calls,
+		r.proc,
+		sides["store"],
+		sides["journal"],
+		lost,
+		windows,
+		r.untorn,
+	)
+
+	if sides["journal"] == 0 || sides["store"] == 0 {
+		r.fail(
+			"the schedules fired %d journal and %d store faults; a seed must fire at least one of each",
+			sides["journal"],
+			sides["store"],
+		)
 	}
 }
 
@@ -1107,18 +1220,18 @@ func TestSoakListFloor(t *testing.T) {
 func TestSoakListCountsOnlyGateSeeds(t *testing.T) {
 	var l listCounts
 
-	l.add(1, listCounts{1, 1, 1, 1})
-	l.add(2, listCounts{1, 1, 1, 1})
 	l.add(15, listCounts{1, 1, 1, 1})
 
 	if l != (listCounts{}) {
-		t.Errorf("after the quarantined seeds: %+v, want no count", l)
+		t.Errorf("after the quarantined seed: %+v, want no count", l)
 	}
 
+	l.add(1, listCounts{1, 1, 1, 1})
+	l.add(2, listCounts{1, 1, 1, 1})
 	l.add(10, listCounts{1, 2, 3, 4})
 
-	if want := (listCounts{1, 2, 3, 4}); l != want {
-		t.Errorf("after a gate seed: %+v, want %+v", l, want)
+	if want := (listCounts{3, 4, 5, 6}); l != want {
+		t.Errorf("after the gate seeds: %+v, want %+v", l, want)
 	}
 }
 
