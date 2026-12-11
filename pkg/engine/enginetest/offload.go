@@ -27,7 +27,8 @@ func (f *Fixture) PrimaryPair() *Fixture {
 }
 
 // Offloaded is the extents of file id, on the share's tag, that the real
-// journal's index holds with the offloaded bit set, in offset order. The
+// journal's index holds with the offloaded bit set, in offset order, adjacent
+// entries joined into one extent. The
 // engine's Handle declares no call that reads the bits, so the fixture reads
 // them through the journal's own inspection. It fails the row over the fake
 // journal.
@@ -41,9 +42,14 @@ func (f *Fixture) Offloaded(id entity.FileID) []entity.Extent {
 
 	var out []entity.Extent
 	for _, e := range entries {
-		if e.Offloaded {
-			out = append(out, entity.Extent{Offset: e.Extent.Off, Length: e.Extent.Len})
+		if !e.Offloaded {
+			continue
 		}
+		if k := len(out) - 1; k >= 0 && out[k].End() == e.Extent.Off {
+			out[k].Length += e.Extent.Len // one run, however the index split it
+			continue
+		}
+		out = append(out, entity.Extent{Offset: e.Extent.Off, Length: e.Extent.Len})
 	}
 
 	return out
