@@ -706,10 +706,11 @@ its bounded age, and at a stability point only for overwrites of committed
 content ([RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write)); it **MUST** include only operations the whole replica set holds.
 A truncate down, deallocate, release or clone is a synchronous metadata operation: its
 journal operation **MUST** be held by the whole replica set before its metadata
-commit, and the client is acknowledged after that commit. A truncate up is not one:
-it is acknowledged at step 4, once the whole replica set holds its record durably,
-and its existence is group-committed as a write's is. Recorded first, a crash
+commit, and the client is acknowledged after that commit. Recorded first, a crash
 of the primary leaves metadata describing an operation no surviving journal holds.
+A truncate up is not a synchronous metadata operation: it is acknowledged at step 4,
+once the whole replica set holds its record durably, and its existence is
+group-committed as a write's is.
 
 **A client's flush** ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)) is answered once every node of the replica set
 has synced the file's operations and the existence of those that overwrite
