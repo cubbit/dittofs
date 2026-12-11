@@ -261,6 +261,7 @@ only:
     ea support = yes
     store dos attributes = yes
     map acl inherit = yes
+    stat cache = no
 
 [profiles]
     path = /srv/fuzz
@@ -278,6 +279,11 @@ Rules:
   answer the ACL would have given.
 - `store dos attributes = yes` keeps every DOS attribute in an extended attribute instead of
   deriving some from the Unix mode, so all of §7.4's attributes can be set and read back.
+- `stat cache = no` turns off Samba's case-insensitive real-name cache. Its entries are keyed
+  by the parent directory's file id and the upper-cased name, so one cached for `F0` survives
+  the round directory that held it: a later round's `d0` that reuses the inode gets `F0` back
+  for a create of `f0`, and the control diverges on a listing no DittoFS run should see. With
+  the cache off Samba still resolves a name case-insensitively, by scanning the directory.
 - Any setting added later is a change to the reference and **MUST** say in a comment beside it
   which divergence it was added for.
 
