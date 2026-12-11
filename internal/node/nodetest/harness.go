@@ -33,6 +33,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // start is when every harness's clock starts.
@@ -100,7 +101,7 @@ type Harness struct {
 	seam    *kit.Seam       // the journal device's seam under Faults, else nil
 	kv      *kvtest.FaultKV // the node's KV under Faults, else nil
 	fence   *crashFence     // over kv, what the node is handed under Faults
-	updates *countedKV      // over db, what the node is handed under Device
+	updates *kv.Counting    // over db, what the node is handed under Device
 }
 
 // Option changes how New builds the harness.
@@ -503,26 +504,15 @@ func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
 	h.build(t)
 }
 
-// countedKV is the node's KV under Device: Badger, its write transactions
-// counted as they reach it.
-type countedKV struct {
-	kv.KV
-	n atomic.Int64
-}
-
-func (c *countedKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
-	c.n.Add(1)
-	return c.KV.Update(ctx, fn)
-}
-
 // Updates is the write transactions the node built last has run in its
-// store under Device, each of which waits for a Badger sync, alone or shared
-// with the transactions committing beside it; 0 without Device.
+// store under Device since the last call, each of which waits for a Badger
+// sync, alone or shared with the transactions committing beside it; 0
+// without Device.
 func (h *Harness) Updates() int64 {
 	if h.updates == nil {
 		return 0
 	}
-	return h.updates.n.Load()
+	return int64(h.updates.TakeUpdates().Updates)
 }
 
 // Seam is the journal device's seam under Faults, nil without: a test
@@ -606,16 +596,29 @@ func (h *Harness) openKV(t testing.TB, faulted bool) {
 			t.Errorf("nodetest: close the KV: %v", err)
 		}
 	})
+	// Each wrapper goes over the one before it, so a count is of what
+	// reached Badger, past any fault.
 	h.db, h.cfg.KV = db, db
 	if h.synced {
-		h.updates = &countedKV{KV: db}
+		h.updates = &kv.Counting{KV: db}
 		h.cfg.KV = h.updates
 	}
 	if faulted {
-		h.kv = kvtest.NewFaultKV(db)
+		h.kv = kvtest.NewFaultKV(h.cfg.KV)
 		h.fence = &crashFence{KV: h.kv, now: h.now.Now}
 		h.cfg.KV = h.fence
 	}
+	if h.cfg.KV != db {
+		h.cfg.KV = collectedKV{KV: h.cfg.KV, Collector: db}
+	}
+}
+
+// collectedKV is a wrapper over Badger that still exports Badger's series:
+// the node registers its KV's series only when the KV is a collector, which
+// a wrapper embedding kv.KV is not.
+type collectedKV struct {
+	kv.KV
+	prometheus.Collector
 }
 
 // openStore opens Store over the KV itself, not the FaultKV: the records a

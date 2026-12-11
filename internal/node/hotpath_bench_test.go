@@ -777,7 +777,8 @@ func (hb *hotBench) run(b *testing.B, v41, serial bool, c hotCase) {
 		b.Fatalf("bench: %v", err)
 	}
 	hb.awaitIdle(b)
-	before, txns := hb.layers(b), hb.h.Updates()
+	before := hb.layers(b)
+	hb.h.Updates() // counts the store's transactions from here
 	if c.size > 0 {
 		b.SetBytes(int64(c.size))
 	}
@@ -807,7 +808,7 @@ func (hb *hotBench) run(b *testing.B, v41, serial bool, c hotCase) {
 		}
 	}
 	hb.awaitIdle(b)
-	after, txns := hb.layers(b), hb.h.Updates()-txns
+	after, txns := hb.layers(b), hb.h.Updates()
 	var lat, split []time.Duration
 	retries := 0
 	for _, conn := range conns {
