@@ -450,7 +450,8 @@ func Environ() []string {
 //
 // decision: no check enforces the rule; a bare exec.Command inherits dt's
 // whole environment, credentials included, and only review catches it. Add a
-// lint or an arch test that forbids os/exec outside this package if one slips.
+// lint or an arch test that refuses an exec.Cmd whose Env is not set from
+// Environ if one slips.
 func Command(ctx context.Context, argv ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = Environ()
