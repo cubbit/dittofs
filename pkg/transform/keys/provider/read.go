@@ -84,7 +84,11 @@ var ErrClosed = fmt.Errorf("provider: closed: %w", keys.ErrMaterialUnavailable)
 // records, and every later call that serves, wraps, writes or checks a key,
 // or reconfigures, refuses with ErrClosed. A call under way when Close runs
 // may finish, returning its own copy of a key, which its caller clears, but
-// caches nothing and commits nothing. Run returns ErrClosed at its next
+// caches nothing. A write refuses before it claims its next sequence, so it
+// puts no keys object after Close; one that put its object before Close
+// still commits, so the bucket never holds rows the records lack, and so does
+// a destroy's marking under way, which puts nothing. RotateMasterKey stops
+// before its next namespace or retry, and Run returns ErrClosed at its next
 // period. Status, Calls and DestroyedSince still answer, from records that
 // hold no key. Close is idempotent.
 //
@@ -452,11 +456,6 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	p.cache.updateMu.Lock()
 	defer p.cache.updateMu.Unlock()
 
-	// A closed provider commits nothing: every write refuses here, its own
-	// repair passes and a call under way when Close ran among them.
-	if err := p.refuseClosed(); err != nil {
-		return err
-	}
 	var seen, out []Row
 	var fnErr error
 	err := p.records.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {

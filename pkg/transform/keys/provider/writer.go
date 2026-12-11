@@ -180,11 +180,19 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	if clr != nil {
 		op = "clear the keys object"
 	}
+	// A closed provider starts no write, nor one that waited out Close for
+	// the namespace's writer lock.
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
+	}
 	unlock, err := p.writers.lock(ctx, ns)
 	if err != nil {
 		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
 	}
 	defer unlock()
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
+	}
 
 	store, err := p.objects(ctx, ns)
 	if err != nil {
@@ -301,6 +309,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// repaired a bucket behind the lock leaves the bucket at its claim and
 	// goes on to the change's own round.
 	for {
+		// A round refuses before its claim once Close has run, so it puts no
+		// object the records will not commit.
+		if err := p.refuseClosed(); err != nil {
+			return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+		}
 		var claim, lockSeq, objSeq uint64
 		var repair, adopted bool
 		var body []byte

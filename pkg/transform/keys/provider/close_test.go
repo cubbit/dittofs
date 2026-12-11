@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -115,12 +118,6 @@ func TestCloseClearsTheCacheAndRefusesLaterCalls(t *testing.T) {
 	if n := len(f.p.cache.sets); n != 0 {
 		t.Errorf("cache holds %d namespaces after a load finished past Close, want 0", n)
 	}
-	if err := f.p.commit(ctx, ns, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, nil, nil }); !errors.Is(err, ErrClosed) {
-		t.Errorf("a commit after Close = %v, want ErrClosed", err)
-	}
-	if n := len(f.p.cache.sets); n != 0 {
-		t.Errorf("cache holds %d namespaces after a commit past Close, want 0", n)
-	}
 
 	// A serve holding the set it began with before Close opens the record
 	// again, returns its own copy, and caches it nowhere.
@@ -174,6 +171,7 @@ func TestRunStopsAtThePeriodAfterClose(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("Run returned %v before its first wait", err)
 	case <-time.After(30 * time.Second):
+		// Bounded wait as the assertion: Run takes a real goroutine.
 		t.Fatal("Run did not reach its first wait")
 	}
 
@@ -194,11 +192,128 @@ func TestRunStopsAtThePeriodAfterClose(t *testing.T) {
 		// waits out every repair pass it started.
 		t.Errorf("Run went on past the period after Close, want ErrClosed there")
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Run ended by its ctx = %v, want nil", err)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run ended by its ctx = %v, want nil", err)
+			}
+		case <-time.After(30 * time.Second):
+			// Bounded wait as the assertion: Run takes a real goroutine.
+			t.Fatal("Run did not return after its ctx ended")
 		}
 	case <-time.After(30 * time.Second):
 		// Bounded wait as the assertion: Run takes a real goroutine.
 		t.Fatal("Run did not return at the period after Close")
 	}
+}
+
+// A commit whose Update is under way when Close lands commits as Update says
+// but caches nothing: the closed provider holds no set afterwards. A commit
+// that installs its set past Close fails here.
+func TestACommitAcrossCloseCachesNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	err := f.p.commit(ctx, ns, func(seq uint64, _ []Row) (uint64, []Row, error) {
+		f.p.Close()
+		return seq, nil, nil
+	})
+	if err != nil {
+		t.Errorf("a commit with Close in its Update = %v, want nil", err)
+	}
+	f.p.cache.mu.RLock()
+	n := len(f.p.cache.sets)
+	f.p.cache.mu.RUnlock()
+	if n != 0 {
+		t.Errorf("cache holds %d namespaces after a commit across Close, want 0", n)
+	}
+}
+
+// Close landing in a write between its keys object's put and its commit:
+// the write commits, so the bucket's object holds exactly the committed
+// records at the key lock's sequence; and a write started after Close puts
+// nothing. A write that refuses after its put, leaving the bucket ahead of
+// the records, or one that puts after Close, fails here.
+func TestAWriteAcrossCloseLeavesNoOrphanPut(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+
+	f := newWriterFixture(t, keystest.NewRecords(), Deps{Store: testStore})
+	ns := entity.NewNamespaceID()
+	if err := f.p.CreateKeys(ctx, ns, true); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	var once sync.Once
+	f.p.pauseAfterPut(func() { once.Do(f.p.Close) })
+
+	_, err := f.leaks.id(f.p.RotateDataKey(ctx, ns))
+	if err != nil {
+		t.Errorf("RotateDataKey with Close after its put = %v, want nil: a write past its put commits", err)
+	}
+	// Read past Close through the export key's own unwrap: Get refuses now.
+	rows := loadRows(t, f.records, ns)
+	exp, err := currentExport(ns, rows)
+	if err != nil {
+		t.Fatalf("the current export key: %v", err)
+	}
+	key, err := f.p.exportKey(ctx, ns, exp)
+	if err != nil {
+		t.Fatalf("unwrap the export key: %v", err)
+	}
+	body, _, err := f.buckets.of(ns).GetControl(ctx, remote.RoleKeys)
+	if err != nil {
+		t.Fatalf("GetControl: %v", err)
+	}
+	o, err := decodeKeysObject(body, ns, []byte(exp.ID), key)
+	clear(key)
+	if err != nil {
+		t.Fatalf("the keys object does not authenticate under the committed export key: %v", err)
+	}
+	if seq := f.seq(t, ns); o.seq != seq || !sameRows(o.rows, rows) {
+		t.Errorf("keys object at %d holding %s, key lock at %d holding %s; want the object to hold the committed records at the lock", o.seq, rowNames(o.rows), seq, rowNames(rows))
+	}
+
+	late := adding(t, f.p, ns, "late") // a change that would put, made before the write
+	puts := f.buckets.of(ns)
+	puts.putSeqs()
+	if err := f.p.write(ctx, ns, late); !errors.Is(err, ErrClosed) {
+		t.Errorf("a write after Close = %v, want ErrClosed", err)
+	}
+	if got := puts.putSeqs(); len(got) != 0 {
+		t.Errorf("a write after Close put at %v, want no put", got)
+	}
+}
+
+// Close landing in a rotation's first namespace, before its commit: that
+// namespace commits, the rotation stops before the second with ErrClosed
+// naming it, and the second's key lock does not move. A rotation that goes
+// on to open and re-wrap the second namespace's keys after Close fails here.
+func TestARotationStopsAtTheNamespaceAfterClose(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	ctx := context.Background()
+
+	a, b := newMasterKey(t), newMasterKey(t)
+	r, nss := badgerRotation(t, nsSpec{under: a, encrypts: true}, nsSpec{under: a, encrypts: true})
+	p := r.provider(t, configOf(b, []masterKey{a}, a.pass, b.pass))
+	before, err := p.recordedSeq(ctx, nss[1])
+	if err != nil {
+		t.Fatalf("read the second namespace's key lock: %v", err)
+	}
+	var once sync.Once
+	p.pauseBeforeCommit(func() { once.Do(p.Close) })
+
+	err = r.leaks.err(p.RotateMasterKey(ctx))
+	if !errors.Is(err, ErrClosed) || !strings.Contains(err.Error(), "rotation stopped before namespace "+nss[1].String()) {
+		t.Errorf("RotateMasterKey with Close in its first namespace = %v, want ErrClosed, stopped before namespace %s", err, nss[1])
+	}
+	if after, err := p.recordedSeq(ctx, nss[1]); err != nil || after != before {
+		t.Errorf("second namespace's key lock = %d, %v after the rotation; want %d, unmoved", after, err, before)
+	}
+	allUnder(t, r.records, b.id, nss[0])
+	allUnder(t, r.records, a.id, nss[1])
 }

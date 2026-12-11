@@ -433,7 +433,8 @@ func (p *Provider) mark(ctx context.Context, id string) error {
 // 5 minutes, on Deps.After, until ctx ends, and runs the repair pass that
 // puts each namespace's keys object a destroy's marks left behind, tried
 // again each period until it succeeds. It returns nil once ctx ends and
-// every repair pass it started has stopped. The content wiring runs one per
+// every repair pass it started has stopped; after Close it returns ErrClosed
+// at its next period, having waited for its repair passes. The content wiring runs one per
 // provider, started before the provider serves: a destroy New finds only
 // queues its repair passes, and nothing puts those keys objects until Run
 // starts.
@@ -491,9 +492,7 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case err == nil:
-		delete(c.repairs, ns)
-	case errors.Is(err, ErrClosed):
+	case err == nil, errors.Is(err, ErrClosed):
 		// A closed provider writes nothing more, so the repair stops quietly.
 		delete(c.repairs, ns)
 	case errors.Is(err, keys.ErrMaterialDestroyed):
