@@ -34,7 +34,7 @@ func traced(t *testing.T, maxBytes int64) (*nodetest.Harness, *tracetest.SpanRec
 	t.Helper()
 	sr := tracetest.NewSpanRecorder()
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr)).Tracer("dittofs")
-	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+	h := nodetest.New(t, nodetest.InMemory(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		cfg.Journal = append(cfg.Journal, journal.WithSettings(fillSettings(maxBytes)))
 		cfg.Tracer = tracer
 		return node.New(cfg)
@@ -297,7 +297,7 @@ func TestTheJournalTracesItsOperations(t *testing.T) {
 // commit returns and the fill reaches its first refusal.
 func TestTheJournalRunsUntracedWithoutATracer(t *testing.T) {
 	t.Parallel()
-	h := nodetest.New(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+	h := nodetest.New(t, nodetest.InMemory(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		cfg.Journal = append(cfg.Journal, journal.WithSettings(fillSettings(fillMax)))
 		return node.New(cfg) // Config.Tracer left nil: the journals open untraced
 	}))

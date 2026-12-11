@@ -480,29 +480,59 @@ func (sf *seamFile) Size() (int64, error) {
 // up as a descriptor leak in the code under test that the seam caused.
 func (sf *seamFile) Close() error {
 	defer sf.seam.call()()
+	s := sf.seam
 	_, err := sf.enter(OpClose)
 	if err == nil {
-		defer sf.seam.mu.Unlock()
-		return sf.closeLocked()
+		// Drop mu before ioMu: a Crash holds ioMu and waits for mu.
+		epoch := s.crashes
+		s.mu.Unlock()
+		s.ioMu.RLock()
+		s.mu.Lock()
+		if s.crashes != epoch || sf.closed {
+			s.mu.Unlock()
+			s.ioMu.RUnlock()
+			return sf.closedErr(OpClose)
+		}
+		f := sf.takeLocked()
+		s.mu.Unlock()
+		s.ioMu.RUnlock()
+		if f != nil {
+			return f.Close()
+		}
+		return nil
 	}
 
-	sf.seam.mu.Lock()
-	defer sf.seam.mu.Unlock()
+	s.mu.Lock()
+	f := sf.takeLocked()
+	s.mu.Unlock()
 
 	// The injected error is the one the caller sees; the real close only
 	// releases the handle, as the decision above requires.
-	if !sf.closed {
-		_ = sf.closeLocked()
+	if f != nil {
+		_ = f.Close()
 	}
 
 	return err
 }
 
-// closeLocked closes the file. The caller holds the seam's mu.
-func (sf *seamFile) closeLocked() error {
+// takeLocked marks the file closed and returns its handle, nil if it was
+// already closed. The caller holds mu and closes the handle outside it.
+func (sf *seamFile) takeLocked() *os.File {
+	if sf.closed {
+		return nil
+	}
 	sf.closed = true
 	delete(sf.seam.open, sf)
-	return sf.f.Close()
+	return sf.f
+}
+
+// closeLocked closes the file. The caller holds mu.
+func (sf *seamFile) closeLocked() error {
+	f := sf.takeLocked()
+	if f == nil {
+		return nil
+	}
+	return f.Close()
 }
 
 func (sf *seamFile) size() (int64, error) {

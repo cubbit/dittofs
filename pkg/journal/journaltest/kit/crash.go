@@ -148,9 +148,20 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		return fmt.Errorf("%w: Keeping cannot be combined with Torn or Reordered", ErrCrashRefused)
 	}
 
+	s.ioMu.Lock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	paths, err := s.crashLocked(&cfg)
+	s.mu.Unlock()
+	s.ioMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.unlinkStash(paths)
+}
 
+// crashLocked runs Crash's state changes and returns the stashed paths to
+// unlink. The caller holds mu and ioMu for writing.
+func (s *Seam) crashLocked(cfg *crashConfig) ([]string, error) {
 	survivors := s.durableNames()
 	alive := make(map[*node]bool, len(survivors))
 	for _, n := range survivors {
@@ -161,11 +172,11 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 	if cfg.keeping {
 		writes := unsyncedWrites(alive)
 		if len(writes) > 64 {
-			return fmt.Errorf("%w: Keeping names writes by the 64 bits of a mask, and %d writes are unsynced", ErrCrashRefused, len(writes))
+			return nil, fmt.Errorf("%w: Keeping names writes by the 64 bits of a mask, and %d writes are unsynced", ErrCrashRefused, len(writes))
 		}
 
 		if cfg.mask>>uint(len(writes)) != 0 {
-			return fmt.Errorf("%w: Keeping(%#x) names a write past the %d unsynced writes", ErrCrashRefused, cfg.mask, len(writes))
+			return nil, fmt.Errorf("%w: Keeping(%#x) names a write past the %d unsynced writes", ErrCrashRefused, cfg.mask, len(writes))
 		}
 
 		for i, c := range writes {
@@ -189,7 +200,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		}
 
 		if torn == nil {
-			return fmt.Errorf("%w: Torn needs an unsynced write in a file it may pick from", ErrCrashRefused)
+			return nil, fmt.Errorf("%w: Torn needs an unsynced write in a file it may pick from", ErrCrashRefused)
 		}
 
 		if cfg.tornBytes < 0 || cfg.tornBytes > len(torn.data) {
@@ -197,7 +208,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 			if cfg.tornEnd {
 				option = "TornEnd"
 			}
-			return fmt.Errorf("%w: %s(%d) of a %d-byte write", ErrCrashRefused, option, cfg.tornBytes, len(torn.data))
+			return nil, fmt.Errorf("%w: %s(%d) of a %d-byte write", ErrCrashRefused, option, cfg.tornBytes, len(torn.data))
 		}
 
 		if cfg.tornEnd {
@@ -247,7 +258,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 
 		img, err := n.durableImage()
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		switch {
@@ -263,7 +274,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		}
 
 		if err := os.WriteFile(n.path, img, 0o644); err != nil {
-			return err
+			return nil, err
 		}
 
 		n.undo = nil
@@ -275,7 +286,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		restore = func() error { return s.restoreDir(survivors) }
 	}
 	if err := restore(); err != nil {
-		return err
+		return nil, err
 	}
 
 	// The page cache goes with the power, so no file keeps the stale reads a
@@ -288,7 +299,7 @@ func (s *Seam) Crash(opts ...CrashOption) error {
 		n.stale = false
 	}
 
-	return s.emptyStash()
+	return s.collectStashLocked()
 }
 
 // unsyncedWrites returns the unsynced writes of the files in alive that a
@@ -333,6 +344,8 @@ func (s *Seam) Unsynced() int {
 // what no sync covered is still lost by a later Crash, and a read past the
 // cache still serves only what was synced.
 func (s *Seam) Abandon() {
+	s.ioMu.Lock()
+	defer s.ioMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -356,7 +369,7 @@ func (s *Seam) restoreDir(names map[string]*node) error {
 
 	for name, n := range names {
 		path := filepath.Join(s.dir, name)
-		if err := os.Rename(n.path, path); err != nil {
+		if err := s.renameAt(n.path, path); err != nil {
 			return err
 		}
 		n.path = path
@@ -379,7 +392,7 @@ func (s *Seam) undoDir() error {
 			}
 		case dirRename:
 			old := filepath.Join(s.dir, op.oldName)
-			if err := os.Rename(op.node.path, old); err != nil {
+			if err := s.renameAt(op.node.path, old); err != nil {
 				return err
 			}
 
@@ -387,7 +400,7 @@ func (s *Seam) undoDir() error {
 			if op.replaced != nil {
 				back := filepath.Join(s.dir, op.name)
 
-				if err := os.Rename(op.replaced.path, back); err != nil {
+				if err := s.renameAt(op.replaced.path, back); err != nil {
 					return err
 				}
 
@@ -395,7 +408,7 @@ func (s *Seam) undoDir() error {
 			}
 		case dirRemove:
 			back := filepath.Join(s.dir, op.name)
-			if err := os.Rename(op.node.path, back); err != nil {
+			if err := s.renameAt(op.node.path, back); err != nil {
 				return err
 			}
 			op.node.path = back
@@ -465,12 +478,9 @@ func (s *Seam) setSnap(n *node, img []byte) error {
 	return nil
 }
 
-// dropSnap forgets the kept durable image and unlinks its spill file. A
-// spill file it fails to unlink is left to pruneSnaps.
+// dropSnap forgets the kept durable image; collectSnapsLocked unlinks its
+// spill file once no reachable node keeps it.
 func (n *node) dropSnap() {
-	if n.snapPath != "" {
-		_ = os.Remove(n.snapPath)
-	}
 	n.snap, n.snapPath, n.snapSize = nil, "", 0
 }
 

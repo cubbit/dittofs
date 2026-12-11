@@ -1123,16 +1123,22 @@ func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 				t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
 			}
 
-			// The append that triggered the roll lands in the successor: the
-			// seal runs behind the roll. Its failure ends the successor too,
-			// so the Sync that waits the seal out answers ended and no sync
-			// of the successor is ever issued.
+			// A seal that finishes first ends the successor and the rest
+			// rolls onto a fresh segment, whose Sync answers nil: park it
+			// until the rest lands.
+			stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 			rest := straddle[p2.N:]
 			h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
 			p2r, err := e.s.AppendRoll(h2, b2, segment.Roll{})
 			if err != nil {
 				t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", err)
 			}
+			select {
+			case <-stop.Reached():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the seal never reached its first sync")
+			}
+			stop.Release()
 			succ := p2r.Loc.Segment
 			if succ == p1.Loc.Segment {
 				t.Fatalf("the rest stayed in segment %d, want the successor", succ)

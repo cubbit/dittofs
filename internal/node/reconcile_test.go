@@ -199,11 +199,7 @@ func startedUnready(t testing.TB, h *nodetest.Harness) {
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 }
 
 // waitReady waits until the node answers ready: Start returns before the
@@ -711,11 +707,7 @@ func TestAppliedWaitsForAPassAfterTheWrite(t *testing.T) {
 	if err := <-startErr; err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	}()
+	defer h.Stop(t)
 	defer close(done)
 
 	first := applied(t.Context())

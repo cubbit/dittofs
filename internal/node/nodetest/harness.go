@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +42,18 @@ var nodeID = entity.NodeID{'n', 'o', 'd', 'e'}
 
 // segmentCap is the size of every segment of the harness's journal.
 const segmentCap = 1 << 20
+
+// storeMemTable trades the store's disk floor (twice the memtable plus a
+// margin) against its transaction limit: 16 MiB fits both a TMPDIR the
+// parallel suite has filled and the largest transaction a node test makes.
+const storeMemTable = 16 << 20
+
+// stopPoll is how often Stop advances the test clock; stopBackstop is the
+// real-time limit after which a stuck stop fails with every goroutine's stack.
+const (
+	stopPoll     = 10 * time.Millisecond
+	stopBackstop = time.Minute
+)
 
 // JournalSpares is the content spares the pool of the harness's journal
 // keeps ready, one per stream: until it holds them, a write that needs a
@@ -332,6 +345,56 @@ func keyFile(t testing.TB, dir, name string) string {
 	return path
 }
 
+// Stop stops the node, letting the test clock run at real time until it has.
+func (h *Harness) Stop(t testing.TB) {
+	t.Helper()
+	stop(t, h.clock, h.node.Stop)
+}
+
+// stop runs stop with clock advancing at real time until it returns: a stop
+// waits on the test clock for its bounds and a group commit's retry, which
+// only the test advances. A nil clock is the host's.
+func stop(t testing.TB, clock *sim.TestClock, stop func(context.Context) error) {
+	t.Helper()
+	if clock == nil {
+		if err := stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+		return
+	}
+	done := make(chan error, 1)
+	go func() { done <- stop(context.Background()) }()
+	tick := time.NewTicker(stopPoll)
+	defer tick.Stop()
+	backstop := time.NewTimer(stopBackstop)
+	defer backstop.Stop()
+	last := time.Now()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Stop: %v", err)
+			}
+			return
+		case <-tick.C:
+			now := time.Now()
+			clock.Advance(now.Sub(last))
+			last = now
+		case <-backstop.C:
+			t.Fatalf("Stop did not finish within %v; goroutines:\n%s", stopBackstop, allStacks())
+		}
+	}
+}
+
+func allStacks() []byte {
+	for size := 1 << 16; ; size *= 2 {
+		buf := make([]byte, size)
+		if n := runtime.Stack(buf, true); n < size {
+			return buf[:n]
+		}
+	}
+}
+
 // Restart stops the node and builds a new one over a new KV on the same
 // directories, with a new metrics registry.
 func (h *Harness) Restart(t testing.TB) {
@@ -509,7 +572,7 @@ func (h *Harness) openKV(t testing.TB, faulted bool) {
 	if h.dir != "" {
 		h.awaitStoreUnlocked(t)
 	}
-	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.now.Now, Unsynced: !h.synced})
+	db, err := badgerkv.Open(badgerkv.Options{Dir: h.dir, NodeID: nodeID, Clock: h.now.Now, Unsynced: !h.synced, MemTableSize: storeMemTable})
 	if err != nil {
 		t.Fatalf("nodetest: open the KV: %v", err)
 	}
