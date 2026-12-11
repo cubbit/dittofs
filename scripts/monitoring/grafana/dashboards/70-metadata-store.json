@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-metadata-store",
-  "title": "70 Metadata Store",
+  "title": "70. Metadata Store",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,7 +13,7 @@
     "metadata"
   ],
   "schemaVersion": 41,
-  "version": 3,
+  "version": 5,
   "templating": {
     "list": [
       {
@@ -131,22 +131,6 @@
   "panels": [
     {
       "id": 1,
-      "type": "text",
-      "title": "Limits",
-      "description": "Where the store's used-against-bound charts moved.",
-      "gridPos": {
-        "h": 3,
-        "w": 24,
-        "x": 0,
-        "y": 0
-      },
-      "options": {
-        "mode": "markdown",
-        "content": "All limit charts moved to the **[System Limits](/d/dittofs-system-limits)** dashboard (`10. Overview`): one place for every value drawn against its bound. The process-wide series below stay here."
-      }
-    },
-    {
-      "id": 2,
       "type": "stat",
       "title": "Instances",
       "description": "Number of instances selected, the DittoFS processes every per-process series on this dashboard is drawn for. The table beside it names them.",
@@ -154,7 +138,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 3
+        "y": 0
       },
       "options": {
         "reduceOptions": {
@@ -184,7 +168,7 @@
       ]
     },
     {
-      "id": 3,
+      "id": 2,
       "type": "table",
       "title": "Instances drawn",
       "description": "One row per selected instance: its host, the build's version and commit, and when its process started. A legend that repeats is one row per instance in this list.",
@@ -192,7 +176,7 @@
         "h": 4,
         "w": 20,
         "x": 4,
-        "y": 3
+        "y": 0
       },
       "options": {
         "showHeader": true
@@ -268,14 +252,206 @@
       "type": "row",
       "title": "Performance",
       "collapsed": false,
-      "id": 4,
+      "id": 3,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 7
+        "y": 4
       },
       "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Process memory",
+      "description": "The node's resident memory and the Go heap in use (go_memstats_heap_inuse_bytes). Badger's memtables and caches sit in the heap; mapped tables show in RSS but not in the heap. A heap that grows without falling back after a workload ends is a leak or a cache without a bound.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "process_resident_memory_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} rss",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "go_memstats_heap_inuse_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} heap in use",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "id": 4
+    },
+    {
+      "type": "timeseries",
+      "title": "Goroutines",
+      "description": "Goroutines in the node (go_goroutines). Each in-flight store transaction, call and connection holds some; a count that climbs and stays up after the load ends means calls are stuck, often on a store that has stopped answering.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "go_goroutines{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} goroutines",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 5
+    },
+    {
+      "type": "timeseries",
+      "title": "Open file descriptors",
+      "description": "The node's open descriptors against its limit (process_open_fds, process_max_fds), the counts behind the gauge above.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "process_open_fds{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} open",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "process_max_fds{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} max",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        }
+      ],
+      "id": 6
     },
     {
       "type": "timeseries",
@@ -288,8 +464,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 8
+        "x": 12,
+        "y": 13
       },
       "fieldConfig": {
         "defaults": {
@@ -333,7 +509,7 @@
           "range": true
         }
       ],
-      "id": 5
+      "id": 7
     },
     {
       "type": "timeseries",
@@ -346,8 +522,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 8
+        "x": 0,
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
@@ -411,7 +587,7 @@
           "range": true
         }
       ],
-      "id": 6
+      "id": 8
     },
     {
       "type": "timeseries",
@@ -424,8 +600,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 16
+        "x": 12,
+        "y": 21
       },
       "fieldConfig": {
         "defaults": {
@@ -469,7 +645,7 @@
           "range": true
         }
       ],
-      "id": 7
+      "id": 9
     },
     {
       "type": "timeseries",
@@ -482,8 +658,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 16
+        "x": 0,
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
@@ -527,7 +703,7 @@
           "range": true
         }
       ],
-      "id": 8
+      "id": 10
     },
     {
       "type": "timeseries",
@@ -540,8 +716,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 24
+        "x": 12,
+        "y": 29
       },
       "fieldConfig": {
         "defaults": {
@@ -617,7 +793,7 @@
           "range": true
         }
       ],
-      "id": 9
+      "id": 11
     },
     {
       "type": "timeseries",
@@ -630,8 +806,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 24
+        "x": 0,
+        "y": 37
       },
       "fieldConfig": {
         "defaults": {
@@ -701,7 +877,7 @@
           "range": true
         }
       ],
-      "id": 10
+      "id": 12
     },
     {
       "type": "timeseries",
@@ -714,8 +890,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 32
+        "x": 12,
+        "y": 37
       },
       "fieldConfig": {
         "defaults": {
@@ -805,7 +981,7 @@
           "range": true
         }
       ],
-      "id": 11
+      "id": 13
     },
     {
       "type": "timeseries",
@@ -818,8 +994,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 32
+        "x": 0,
+        "y": 45
       },
       "fieldConfig": {
         "defaults": {
@@ -895,7 +1071,7 @@
           "range": true
         }
       ],
-      "id": 12
+      "id": 14
     },
     {
       "type": "timeseries",
@@ -908,8 +1084,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 40
+        "x": 12,
+        "y": 45
       },
       "fieldConfig": {
         "defaults": {
@@ -965,7 +1141,7 @@
           "range": true
         }
       ],
-      "id": 13
+      "id": 15
     },
     {
       "type": "timeseries",
@@ -978,8 +1154,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 40
+        "x": 0,
+        "y": 53
       },
       "fieldConfig": {
         "defaults": {
@@ -1035,7 +1211,7 @@
           "range": true
         }
       ],
-      "id": 14
+      "id": 16
     },
     {
       "type": "timeseries",
@@ -1048,8 +1224,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 48
+        "x": 12,
+        "y": 53
       },
       "fieldConfig": {
         "defaults": {
@@ -1093,7 +1269,7 @@
           "range": true
         }
       ],
-      "id": 15
+      "id": 17
     },
     {
       "type": "timeseries",
@@ -1106,8 +1282,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 48
+        "x": 0,
+        "y": 61
       },
       "fieldConfig": {
         "defaults": {
@@ -1151,18 +1327,18 @@
           "range": true
         }
       ],
-      "id": 16
+      "id": 18
     },
     {
       "type": "row",
       "title": "Errors and refusals",
       "collapsed": false,
-      "id": 17,
+      "id": 19,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 56
+        "y": 69
       },
       "panels": []
     },
@@ -1178,7 +1354,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 57
+        "y": 70
       },
       "fieldConfig": {
         "defaults": {
@@ -1238,7 +1414,7 @@
           "range": true
         }
       ],
-      "id": 18
+      "id": 20
     },
     {
       "type": "timeseries",
@@ -1252,7 +1428,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 57
+        "y": 70
       },
       "fieldConfig": {
         "defaults": {
@@ -1296,7 +1472,7 @@
           "range": true
         }
       ],
-      "id": 19
+      "id": 21
     },
     {
       "type": "stat",
@@ -1310,7 +1486,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 65
+        "y": 78
       },
       "fieldConfig": {
         "defaults": {
@@ -1373,7 +1549,7 @@
           "range": true
         }
       ],
-      "id": 20
+      "id": 22
     },
     {
       "type": "stat",
@@ -1387,7 +1563,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 65
+        "y": 78
       },
       "fieldConfig": {
         "defaults": {
@@ -1466,7 +1642,7 @@
           "range": true
         }
       ],
-      "id": 21
+      "id": 23
     },
     {
       "type": "timeseries",
@@ -1480,7 +1656,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 73
+        "y": 86
       },
       "fieldConfig": {
         "defaults": {
@@ -1512,18 +1688,18 @@
           "refId": "A"
         }
       ],
-      "id": 22
+      "id": 24
     },
     {
       "type": "row",
       "title": "Badger: the embedded backend",
       "collapsed": false,
-      "id": 23,
+      "id": 25,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 81
+        "y": 94
       },
       "panels": []
     },
@@ -1539,7 +1715,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 82
+        "y": 95
       },
       "fieldConfig": {
         "defaults": {
@@ -1585,7 +1761,7 @@
           "range": true
         }
       ],
-      "id": 24
+      "id": 26
     }
   ]
 }

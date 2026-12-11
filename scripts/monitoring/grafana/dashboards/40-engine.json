@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-engine",
-  "title": "40 Engine",
+  "title": "40. Engine",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,7 +13,7 @@
     "engine"
   ],
   "schemaVersion": 41,
-  "version": 3,
+  "version": 4,
   "templating": {
     "list": [
       {
@@ -67,7 +67,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Limits",
+      "title": "Performance",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -79,35 +79,6 @@
     },
     {
       "id": 2,
-      "type": "text",
-      "title": "Where the engine's limits are charted",
-      "description": "The engine refuses and paces writes on the journal's capacity, which the System Limits dashboard charts. The engine exports no limit of its own yet, so this row holds that link beside the export check below.",
-      "gridPos": {
-        "h": 4,
-        "w": 12,
-        "x": 0,
-        "y": 1
-      },
-      "options": {
-        "mode": "markdown",
-        "content": "All limit charts moved to the **[System Limits](/d/dittofs-system-limits)** dashboard (`10. Overview`): one place for every value drawn against its bound."
-      }
-    },
-    {
-      "id": 3,
-      "type": "row",
-      "title": "Performance",
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 5
-      },
-      "panels": []
-    },
-    {
-      "id": 4,
       "type": "timeseries",
       "title": "Reads by class",
       "description": "Reads per second by outcome: journal (data held) and hole (no data written). The failure classes (lost, corrupt, unavailable) are charted only under Errors and refusals.",
@@ -119,7 +90,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 6
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
@@ -168,7 +139,7 @@
       ]
     },
     {
-      "id": 5,
+      "id": 3,
       "type": "timeseries",
       "title": "Mean read latency",
       "description": "Mean time a read took over the interval. Only a mean: the series has no buckets yet. Investigate when it climbs under a steady load.",
@@ -180,7 +151,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 6
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
@@ -229,7 +200,7 @@
       ]
     },
     {
-      "id": 6,
+      "id": 4,
       "type": "timeseries",
       "title": "File lock waits",
       "description": "Contended takes of a file's state lock per second. Uncontended takes are not counted. Investigate when it grows with the load.",
@@ -241,7 +212,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 6
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
@@ -290,7 +261,7 @@
       ]
     },
     {
-      "id": 7,
+      "id": 5,
       "type": "timeseries",
       "title": "Mean file lock wait",
       "description": "Mean wait of a contended take. Investigate when it nears the read latency: callers are queued on one file.",
@@ -302,7 +273,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 14
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -351,7 +322,7 @@
       ]
     },
     {
-      "id": 8,
+      "id": 6,
       "type": "timeseries",
       "title": "Stability points",
       "description": "Stability points the engine reached, per second. It counts when a commit starts, before its sync has succeeded, so a failing sync still moves it. Flat at zero under writes means clients are not committing.",
@@ -363,7 +334,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 14
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -412,7 +383,7 @@
       ]
     },
     {
-      "id": 9,
+      "id": 7,
       "type": "timeseries",
       "title": "Group commit splits",
       "description": "Batches split after a failed multi-file commit. It reads 0 on a healthy node; a non-zero value means a commit failed and its batch was retried in pieces.",
@@ -424,7 +395,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 22
+        "y": 17
       },
       "fieldConfig": {
         "defaults": {
@@ -473,7 +444,7 @@
       ]
     },
     {
-      "id": 10,
+      "id": 8,
       "type": "timeseries",
       "title": "Removal runs by result",
       "description": "Removal runs per second by result. Empty until a share is bound. done and advanced are progress; the errors row shows the rest.",
@@ -485,7 +456,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 22
+        "y": 17
       },
       "fieldConfig": {
         "defaults": {
@@ -534,7 +505,7 @@
       ]
     },
     {
-      "id": 11,
+      "id": 9,
       "type": "row",
       "title": "Errors and refusals",
       "collapsed": false,
@@ -542,12 +513,12 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 25
       },
       "panels": []
     },
     {
-      "id": 12,
+      "id": 10,
       "type": "stat",
       "title": "Engine export omissions",
       "description": "Scrapes in the dashboard time range where the engine's stats missed their 5 s deadline, so every engine panel lost a point. It reads 0 while the node is scraped and nothing was omitted. Investigate a non-zero value: the engine is stalled or overloaded. The first omission since the node started is not counted, because the counter's first value is its first increment.",
@@ -559,7 +530,7 @@
         "h": 4,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {
@@ -611,7 +582,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 11,
       "type": "timeseries",
       "title": "Write refusals",
       "description": "Writes the engine held back at a capacity limit over the interval. Nearly all are a retry-later answer (NFS JUKEBOX): the client retries by itself and no write is lost. A rising count means capacity is holding writes back: look at the Journal dashboard. A write is a client error (no space) only when nothing can free space without an operator, such as a full device.",
@@ -623,7 +594,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 35
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -690,7 +661,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 12,
       "type": "timeseries",
       "title": "Self-fences",
       "description": "Times the node fenced because the metadata store committed no write transaction for 30 s. Any value is an outage. Counted over the interval.",
@@ -702,7 +673,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 35
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -769,7 +740,7 @@
       ]
     },
     {
-      "id": 15,
+      "id": 13,
       "type": "timeseries",
       "title": "Failing removal runs",
       "description": "Removal runs that made no progress and will retry. error is a store or record failure: investigate any value. conflict is a lost optimistic race: single ones are normal, a steady rise is not. Five such runs in a row on one removal, of either kind, raise removal_stalled. This counter covers the whole node, so it cannot show which removal is stuck. Unbinding a share lowers it and reads as a counter reset. Counted over the interval.",
@@ -781,7 +752,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 35
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -863,7 +834,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 14,
       "type": "timeseries",
       "title": "Bad reads",
       "description": "Reads that found data lost, corrupt or unavailable. Any value means a client got an error. Counted over the interval.",
@@ -875,7 +846,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 35
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {

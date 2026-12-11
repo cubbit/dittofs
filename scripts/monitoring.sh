@@ -683,7 +683,7 @@ cmd_start() {
         -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \
         -e GF_METRICS_ENABLED=false \
         -e ENABLE_LOGS_ALL=true \
-        -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH='/otel-lgtm/dittofs-dashboards/10. Overview/10-node-state.json' \
+        -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH='/otel-lgtm/dittofs-dashboards/10-node-state.json' \
         "$LGTM_IMAGE" >/dev/null \
         || { teardown; die "failed to start $LGTM_IMAGE — port $GRAFANA_PORT, $OTLP_HTTP_PORT or $OTLP_GRPC_PORT busy (override with MONITORING_GRAFANA_PORT, MONITORING_OTLP_HTTP_PORT or MONITORING_OTLP_GRPC_PORT), or $RUNTIME failed; everything that was started has been cleaned up."; }
 
@@ -974,7 +974,7 @@ print_urls() {
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
     info "Metrics:       node $(metrics_targets_summary) via the host-side collector (job dittofs)"
-    info "Dashboards:    '10. Overview' — 10 Node State, 20 Performance, 30 System Limits; '20. Components' — 40 Engine, 50 Journal, 60 Journal Traces, 70 Metadata Store, 80 VFS and NFS"
+    info "Dashboards:    'DittoFS' folder: 10. Node State, 20. Performance, 30. System Limits, 40. Engine, 50. Journal, 60. Journal Traces, 70. Metadata Store, 80. VFS and NFS"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
 

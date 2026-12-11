@@ -1,6 +1,6 @@
 {
-  "uid": "dittofs-performance",
-  "title": "20 Performance",
+  "uid": "dittofs-vfs-nfs",
+  "title": "80. VFS and NFS",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -10,10 +10,11 @@
   "timezone": "browser",
   "tags": [
     "dittofs",
-    "performance"
+    "vfs",
+    "nfs"
   ],
   "schemaVersion": 41,
-  "version": 3,
+  "version": 4,
   "templating": {
     "list": [
       {
@@ -29,79 +30,27 @@
         "refresh": 2,
         "multi": true,
         "includeAll": true,
-        "allValue": ".*",
         "sort": 1,
         "options": [],
-        "current": {
-          "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        }
+        "current": {},
+        "allValue": ".*"
       },
       {
-        "name": "host",
-        "label": "Host",
+        "name": "protocol",
+        "label": "Protocol",
         "type": "query",
         "datasource": {
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "query": {
-          "query": "label_values(node_uname_info, instance)",
-          "refId": "StandardVariableQuery"
-        },
-        "definition": "label_values(node_uname_info, instance)",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false,
-        "current": {}
-      },
-      {
-        "name": "nic",
-        "label": "nic",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "query": {
-          "query": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
-          "refId": "StandardVariableQuery"
-        },
-        "definition": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
+        "definition": "label_values(dittofs_adapter_requests_in_flight{instance=~\"$instance\"}, protocol)",
+        "query": "label_values(dittofs_adapter_requests_in_flight{instance=~\"$instance\"}, protocol)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
-        "current": {
-          "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        }
-      },
-      {
-        "name": "disk",
-        "label": "disk",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "query": {
-          "query": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
-          "refId": "StandardVariableQuery"
-        },
-        "definition": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
-        "refresh": 1,
-        "multi": true,
-        "includeAll": true,
+        "sort": 1,
+        "regex": "/^nfs.*/",
+        "options": [],
         "current": {
           "selected": true,
           "text": [
@@ -117,50 +66,122 @@
   "panels": [
     {
       "id": 1,
-      "type": "text",
-      "title": "Capacity and limits",
-      "description": "Where the host capacity charts moved.",
-      "gridPos": {
-        "h": 3,
-        "w": 24,
-        "x": 0,
-        "y": 0
-      },
-      "options": {
-        "mode": "markdown",
-        "content": "All limit charts moved to the **[System Limits](/d/dittofs-system-limits)** dashboard (`10. Overview`): one place for every value drawn against its bound."
-      }
-    },
-    {
-      "id": 2,
       "type": "row",
-      "title": "Performance",
+      "title": "Load and caches",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 3
+        "y": 0
       },
       "panels": []
     },
     {
+      "id": 2,
       "type": "timeseries",
-      "title": "CPU usage",
-      "description": "Aggregate CPU utilisation across all cores (100% = every core busy).",
+      "title": "Held requests and bytes",
+      "description": "Requests held pending a retry, and the bytes they keep, per protocol. A count that keeps growing means retries are not draining: the hold pool panel shows how close that is to the ceiling.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
-        "y": 4
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol) (dittofs_adapter_held_requests{instance=~\"$instance\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{instance}} {{protocol}} requests",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol) (dittofs_adapter_held_bytes{instance=~\"$instance\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{instance}} {{protocol}} bytes",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Requests in flight",
+      "description": "Requests the adapters admitted and have not answered, per protocol, and calls the filesystem service admitted and has not answered (what a drain waits for). Neither has an exported bound: watch for a level that climbs while throughput stays flat, which means requests are queueing.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -193,32 +214,44 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval])))",
-          "legendFormat": "{{host}} {{__auto}}",
+          "expr": "sum by (protocol) (dittofs_adapter_requests_in_flight{instance=~\"$instance\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{instance}} adapter {{protocol}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(dittofs_vfs_inflight_calls{instance=~\"$instance\"})",
+          "legendFormat": "{{instance}} vfs calls",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
         }
-      ],
-      "id": 3
+      ]
     },
     {
+      "id": 4,
       "type": "timeseries",
-      "title": "CPU usage by mode",
-      "description": "CPU time split by mode (user, system, iowait, irq, softirq, steal, ...). Stacked so iowait is clearly visible during storage-bound benchmark runs.",
+      "title": "Connections by state",
+      "description": "Open connections per protocol, in handshake or established. The node's connection limit has no exported series, so compare against the connection_limit setting by hand; many connections stuck in handshake point at a client or authentication problem.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 4
+        "w": 8,
+        "x": 16,
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percent",
+          "unit": "short",
           "custom": {
             "stacking": {
               "mode": "normal",
@@ -251,19 +284,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * avg by (mode) (rate(node_cpu_seconds_total{instance=\"$instance\",mode!=\"idle\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{mode}}",
+          "expr": "sum by (protocol, state) (dittofs_adapter_connections{instance=~\"$instance\",protocol=~\"$protocol\"})",
+          "legendFormat": "{{instance}} {{protocol}} {{state}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
         }
-      ],
-      "id": 4
+      ]
     },
     {
+      "id": 5,
       "type": "timeseries",
-      "title": "CPU iowait %",
-      "description": "Share of CPU time waiting on I/O. A sustained rise during a run usually means the storage device is the bottleneck; useful for eyeballing bench runs.",
+      "title": "Caller cache hit ratio",
+      "description": "Share of admitted calls served a cached caller identity. A healthy steady load sits near 100 %; a falling ratio means callers are being resolved again, usually because the cache is past its bound (see evictions).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -272,7 +305,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -284,10 +317,35 @@
             },
             "fillOpacity": 10,
             "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
             "drawStyle": "line",
             "lineInterpolation": "linear",
             "spanNulls": 300000
-          }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "green",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "max": 100
         },
         "overrides": []
       },
@@ -309,157 +367,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"iowait\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{__auto}}",
+          "expr": "100 * sum(rate(dittofs_vfs_caller_cache_hits_total{instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(dittofs_vfs_caller_cache_hits_total{instance=~\"$instance\"}[$__rate_interval])) + sum(rate(dittofs_vfs_caller_cache_misses_total{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} hit ratio",
           "interval": "5s",
           "range": true,
-          "refId": "A"
-        }
-      ],
-      "id": 5
-    },
-    {
-      "type": "timeseries",
-      "title": "Disk I/O",
-      "description": "Throughput read from and written to each disk (B/s). Read is drawn above zero, write below. dm-*/md* device-mapper and raid devices are excluded. Queue depth has its own panel beside this one.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 12
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "Bps",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "axisLabel": "above: read · below: write",
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "spanNulls": 300000
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byFrameRefID",
-              "options": "C"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "short"
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": "write$"
-            },
-            "properties": [
-              {
-                "id": "custom.transform",
-                "value": "negative-y"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_disk_read_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} read",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_disk_written_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} write",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "id": 6
-    },
-    {
-      "id": 7,
-      "type": "timeseries",
-      "title": "Queue depth",
-      "description": "Rate of node_disk_io_time_weighted_seconds_total per device: the weighted time the device was servicing I/O, in seconds per second, which approximates the average I/O queue depth. It is not a sample of /proc/diskstats' avgqu-sz. A sustained value above about 1 means the device is the bottleneck and requests are queueing on it.",
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 20
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "lineWidth": 1,
-            "spanNulls": 300000
-          }
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "expr": "rate(node_disk_io_time_weighted_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} queue depth",
           "refId": "A"
         }
       ]
     },
     {
+      "id": 6,
       "type": "timeseries",
-      "title": "Disk IOPS",
-      "description": "Completed read and write operations per second for each disk, distinct from the throughput in Disk I/O. dm-*/md* device-mapper and raid devices excluded.",
+      "title": "Caller cache evictions",
+      "description": "Cached callers evicted per second, least recently used first. Evictions happen only once the cache is at its bound, so any sustained rate means the cache is full and the hit ratio pays for it.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -468,7 +388,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 20
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -505,31 +425,32 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} read ops",
+          "expr": "sum(rate(dittofs_vfs_caller_cache_evictions_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} evictions",
           "interval": "5s",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} write ops",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
         }
-      ],
-      "id": 8
+      ]
     },
     {
+      "id": 7,
+      "type": "row",
+      "title": "Performance",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
       "type": "timeseries",
-      "title": "Disk latency (await)",
-      "description": "Mean time per completed disk operation, queueing plus service (await), for reads and writes separately. Windows with no completions are skipped. dm-*/md* device-mapper and raid devices excluded.",
+      "title": "Request rate",
+      "description": "Requests per second that reached routing, per protocol (the count of the route stage's timings). The filesystem service exports no per-operation series, so this cannot be split by READ, WRITE or LOOKUP.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -538,7 +459,137 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 28
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol) (rate(dittofs_adapter_wire_seconds_count{instance=~\"$instance\",protocol=~\"$protocol\",stage=\"route\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Throughput",
+      "description": "Bytes read from and written to clients per second, framing included, per protocol: in is what the server read, out what it wrote.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "axisLabel": "above: in · below: out",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "out$"
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol, direction) (rate(dittofs_adapter_bytes_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} {{direction}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Wire latency by stage (p50)",
+      "description": "The p50 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {
@@ -575,31 +626,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_read_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{host}} {{device}} read await",
+          "expr": "histogram_quantile(0.5, sum by (le, stage) (rate(dittofs_adapter_wire_seconds_bucket{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{stage}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_disk_write_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{host}} {{device}} write await",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
         }
-      ],
-      "id": 9
+      ]
     },
     {
+      "id": 11,
       "type": "timeseries",
-      "title": "Swap",
-      "description": "Swap space total, free and used, in bytes.",
+      "title": "Wire latency by stage (p99)",
+      "description": "The p99 time a request spends in each adapter stage around the service call (decode, admit, reply wait, resolve ids, encode, send...). reply_wait is time waiting for room in the reply pool, so a rising reply_wait means the reply pool is the limit. The service call itself is not a stage here.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -608,11 +647,11 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 28
+        "y": 26
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "s",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -645,43 +684,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} total",
+          "expr": "histogram_quantile(0.99, sum by (le, stage) (rate(dittofs_adapter_wire_seconds_bucket{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{stage}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} free",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"} - node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} used",
-          "interval": "5s",
-          "range": true,
-          "refId": "C"
         }
-      ],
-      "id": 10
+      ]
     },
     {
+      "id": 12,
       "type": "timeseries",
-      "title": "Swap in/out",
-      "description": "Bytes per second moving in and out of swap. It assumes 4 KiB pages (16 times the value on a 64 KiB-page arm64 kernel).",
+      "title": "Filesystem service latency by operation (p50)",
+      "description": "The p50 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -690,11 +705,11 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 36
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "Bps",
+          "unit": "s",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -727,31 +742,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpin_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "{{host}} swap in",
+          "expr": "histogram_quantile(0.5, sum by (le, op) (rate(dittofs_vfs_op_seconds_bucket{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{op}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpout_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "{{host}} swap out",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
         }
-      ],
-      "id": 11
+      ]
     },
     {
+      "id": 13,
       "type": "timeseries",
-      "title": "Network bandwidth",
-      "description": "Bits per second received and transmitted on the selected interfaces.",
+      "title": "Filesystem service latency by operation (p99)",
+      "description": "The p99 time each filesystem service call takes, by operation (vfs_op_seconds), over every outcome: the service call itself, which the wire latency panels leave out, so a slow read, write or lookup shows here by name.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -760,179 +763,11 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 36
+        "y": 34
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bps",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "axisLabel": "above: receive · below: transmit",
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "spanNulls": 300000
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": "tx$"
-            },
-            "properties": [
-              {
-                "id": "custom.transform",
-                "value": "negative-y"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_receive_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{host}} {{device}} rx",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_transmit_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{host}} {{device}} tx",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "id": 12
-    },
-    {
-      "type": "timeseries",
-      "title": "Network packets",
-      "description": "Packets per second received and transmitted on the selected interfaces.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 44
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "pps",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "axisLabel": "above: receive · below: transmit",
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "spanNulls": 300000
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": "tx "
-            },
-            "properties": [
-              {
-                "id": "custom.transform",
-                "value": "negative-y"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_receive_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx packets",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_transmit_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx packets",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        }
-      ],
-      "id": 13
-    },
-    {
-      "type": "timeseries",
-      "title": "Pressure stalls (PSI)",
-      "description": "Percentage of wall-clock time tasks spent waiting on CPU, or waiting on or fully stalled by memory or I/O. A sustained value is the clearest sign the machine was saturated during a run; the PSI collector needs a kernel with PSI (Linux 4.20 or newer), and one that builds it disabled at boot, such as RHEL, needs psi=1 on the kernel command line.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 44
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
+          "unit": "s",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -943,8 +778,7 @@
             "drawStyle": "line",
             "lineInterpolation": "linear",
             "spanNulls": 300000
-          },
-          "min": 0
+          }
         },
         "overrides": []
       },
@@ -966,67 +800,32 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_cpu_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} cpu waiting",
+          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(dittofs_vfs_op_seconds_bucket{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{op}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "100 * rate(node_pressure_memory_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} memory waiting",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "100 * rate(node_pressure_memory_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} memory stalled",
-          "interval": "5s",
-          "range": true,
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "100 * rate(node_pressure_io_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} io waiting",
-          "interval": "5s",
-          "range": true,
-          "refId": "D"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "100 * rate(node_pressure_io_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} io stalled",
-          "interval": "5s",
-          "range": true,
-          "refId": "E"
         }
-      ],
-      "id": 14
+      ]
     },
     {
+      "id": 14,
+      "type": "row",
+      "title": "Errors and refusals",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "panels": []
+    },
+    {
+      "id": 15,
       "type": "timeseries",
-      "title": "Major page faults",
-      "description": "Major page faults per second: faults that needed a disk read. A spike during a run means the working set did not fit in page cache.",
+      "title": "Service errors by mapped error",
+      "description": "Service errors answered with a protocol status, per second, by the error they matched (not_found, exist, access, stale, no_space, quota, ...). not_found and exist are normal traffic; a rise in no_space, quota, io or stale is worth a look.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1035,7 +834,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 52
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
@@ -1072,19 +871,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pgmajfault_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} major faults/s",
+          "expr": "sum by (protocol, error) (rate(dittofs_adapter_status_mapped_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} {{error}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
         }
-      ],
-      "id": 15
+      ]
     },
     {
+      "id": 16,
       "type": "timeseries",
-      "title": "Dirty and writeback memory",
-      "description": "Memory waiting to be written back to disk (dirty) and under active writeback. Bursts here explain throughput that stalls a few seconds later.",
+      "title": "Replays, chain splits and shortened reads",
+      "description": "Requests answered from the replay cache (client retransmits), chains whose reply went out in more than one record, by reason, and compound reads whose count was lowered to fit the record cap or the session's reply size. A split for reply_pool means the reply pool was the limit.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1093,11 +892,11 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 52
+        "y": 43
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "ops",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -1130,8 +929,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_Dirty_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} dirty",
+          "expr": "sum by (protocol) (rate(dittofs_adapter_replay_hits_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} replay hits",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1142,32 +941,31 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_Writeback_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} writeback",
+          "expr": "sum by (protocol, reason) (rate(dittofs_adapter_chain_splits_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} split {{reason}}",
           "interval": "5s",
           "range": true,
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol) (rate(dittofs_adapter_reads_shortened_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} reads shortened",
+          "interval": "5s",
+          "range": true,
+          "refId": "C"
         }
-      ],
-      "id": 16
+      ]
     },
     {
       "id": 17,
-      "type": "row",
-      "title": "Errors and refusals",
-      "collapsed": false,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 60
-      },
-      "panels": []
-    },
-    {
       "type": "timeseries",
-      "title": "Network errors and drops",
-      "description": "Per-interface receive and transmit errors and drops per second. The first thing to check when a network benchmark's numbers do not add up.",
+      "title": "Refusals by stage",
+      "description": "Requests the adapter refused, per second, by the stage that refused them, and requests refused past their connection's floor because the hold pool was full. Any sustained rate means a limit is being hit: reply_wait and reply_too_big point at the reply pool, hold refusals at the hold pool.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1176,119 +974,11 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 51
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "pps",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1,
-            "axisLabel": "above: receive · below: transmit",
-            "drawStyle": "line",
-            "lineInterpolation": "linear",
-            "spanNulls": 300000
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": " tx "
-            },
-            "properties": [
-              {
-                "id": "custom.transform",
-                "value": "negative-y"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_receive_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx errors",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_transmit_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx errors",
-          "interval": "5s",
-          "range": true,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_receive_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx drops",
-          "interval": "5s",
-          "range": true,
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "rate(node_network_transmit_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx drops",
-          "interval": "5s",
-          "range": true,
-          "refId": "D"
-        }
-      ],
-      "id": 18
-    },
-    {
-      "type": "timeseries",
-      "title": "TCP retransmits and listener drops",
-      "description": "TCP segments retransmitted per second, plus listener-queue drops and overflows. The kernel counts every accept-queue overflow in the drops as well, so the overflows line is a subset of the drops line. Silent loss degrades NFS and SMB throughput without showing in the bandwidth panels.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 61
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "pps",
+          "unit": "ops",
           "custom": {
             "stacking": {
               "mode": "none",
@@ -1321,8 +1011,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_Tcp_RetransSegs_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} retransmits/s",
+          "expr": "sum by (protocol, stage) (rate(dittofs_adapter_refusals_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} {{stage}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1333,11 +1023,146 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenDrops_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} listen drops/s",
+          "expr": "sum by (protocol) (rate(dittofs_adapter_hold_refusals_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} hold refused",
           "interval": "5s",
           "range": true,
           "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Connection closes by reason",
+      "description": "Connections refused or closed per second, by reason. client, idle, drain, removed and stop are normal ends; pool, limit and per_address mean a connection limit refused one; the timeouts, decode, frame, unwrap and violation mean clients misbehave or the server is too slow.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 51
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol, reason) (rate(dittofs_adapter_connection_closes_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} {{reason}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Unmapped errors and handler panics",
+      "description": "Errors no row of the error table maps, answered with the fault status, and handlers that panicked, by operation. Both read zero on a healthy node; any increase is a bug to report.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 59
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol) (increase(dittofs_adapter_unmapped_errors_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} unmapped",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
         },
         {
           "datasource": {
@@ -1345,14 +1170,102 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenOverflows_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} listen overflows/s",
+          "expr": "sum by (protocol, op) (increase(dittofs_adapter_handler_panics_total{instance=~\"$instance\",protocol=~\"$protocol\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{protocol}} panic {{op}}",
           "interval": "5s",
           "range": true,
-          "refId": "C"
+          "refId": "B"
         }
-      ],
-      "id": 19
+      ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Filesystem service: callback errors and refused deferred unlinks",
+      "description": "Callbacks to clients (lock waits, recalls, notifications) that failed or found no path to the client, by kind, and deletes-on-close refused after their client closed, which leave the file under its name. A steady callback error rate means clients do not answer recalls; refused deferred unlinks leave files behind.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 59
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (kind) (increase(dittofs_vfs_callback_errors_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} callback {{kind}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(dittofs_vfs_deferred_unlink_refusals_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} deferred unlink refused",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        }
+      ]
     }
   ]
 }
