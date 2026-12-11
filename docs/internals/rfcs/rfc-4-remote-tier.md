@@ -973,6 +973,13 @@ A get returns exactly the bytes asked for, or an error. There is no third outcom
   matches the request, ended early in transit and **MUST** fail with
   `ErrTransient`;
 - an absent block **MUST** fail with `ErrNotFound`;
+- a range other than the whole block that asks for no bytes, a length of zero
+  or less, or that starts before the block, a negative offset, **MUST** fail
+  with `ErrInvalid` before any request is sent, so it is `ErrInvalid` for an
+  absent block and under an ended context too;
+- a get's body yields no byte once it is closed: a read after its close
+  **MUST** fail, with `ErrInvalid` or with the failure the body had already
+  ended with, never with the end of the body;
 - a get issued after a put of that name returned `nil` **MUST** return the
   block, from any client of the service, never `ErrNotFound`. The journal
   releases its copy once the put is recorded, so the next read of that content
@@ -1154,6 +1161,14 @@ NOT** need to interpret a native error. A caller that has to recognise a
 service's status codes contains a second store implementation, and gets wrong
 whichever service it was not written against.
 
+**A caller's mistake is refused before any request.** A put with no body,
+whether no reader at all or a reader that is a nil pointer, or with a negative
+size, **MUST** fail with `ErrInvalid` before a byte is sent, and stores nothing;
+so does a get whose range is refused by [§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly). A read of a get's body after its
+close fails (§4.4), and every call on a closed store but its close is
+`ErrInvalid`; a second close succeeds. None of these reaches the service, so
+none counts toward health.
+
 **A refusal says why.** Every `ErrDenied` carries a cause, `access`, `quota`
 or `size`, which the backend profile derives from the service's reply. They
 tell an operator different things — a quota is the store being full, an access
@@ -1188,7 +1203,7 @@ is `ErrInvalid` for that put alone, since those bodies have bounds of their own
 | Error | Meaning | What the caller does |
 | --- | --- | --- |
 | `ErrNotFound` | this block is absent, or, from `codec.Store.Get`, its block record is ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)); the store itself is fine | fails the read; the engine re-resolves the chunk ([RFC 8 §7.7](rfc-8-engine.md#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)) |
-| `ErrInvalid` | the request was wrong: a range past the end, an operation the service does not support, a size refusal of a put that is not a block's, or a block put whose name does not match its nonce, chain and chunks (§4.3); never a quota refusal | fails the call; not retried |
+| `ErrInvalid` | the request was wrong: a range past the end, of no bytes or before the block, a put with no body or a negative size, a call on a closed store, an operation the service does not support, a size refusal of a put that is not a block's, or a block put whose name does not match its nonce, chain and chunks (§4.3); never a quota refusal | fails the call; not retried |
 | `ErrDenied` | the store refused, or does not exist: credentials, permissions, a missing bucket (cause `access`); a quota or storage limit of the service is reached (cause `quota`); a body-size limit refused a block put (cause `size`) | fails the call; the syncer's health rules decide what follows, and it reports the cause per direction ([RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | `ErrTransient` | retrying may help: network, timeout, a server error, a short body | the syncer retries within its bound ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | `ErrThrottled` (wraps `ErrTransient`) | the service asked to be sent less: a throttling or slow-down reply | the syncer holds the flow and retries after backoff; it is backpressure and **MUST NOT** count toward health ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)); since `errors.Is` also finds `ErrTransient` in it, a caller tests for `ErrThrottled` first |
