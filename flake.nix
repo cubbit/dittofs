@@ -159,12 +159,22 @@
             # ConversionError instead of comparing. Pack them as the
             # sequenceid4 they are; equal values still encode to equal bytes
             # and unequal ones still fail the test.
+            #
+            # The nfs4.0 client sends each RPC record in 2048-byte fragments,
+            # one write each, with Nagle's algorithm on: a record past 2 KiB
+            # holds its next fragment until the server ACKs the first, which
+            # the server's TCP delays 40 ms. WRT15 sends 8192 records of
+            # growing size and spent ~260 s of its 271 s in those stalls.
+            # Set TCP_NODELAY before each fragment so they go out at once.
             postPatch = ''
               substituteInPlace nfs4.0/lib/rpc/rpcsec/sec_auth_gss.py \
                 --replace-fail "import gss_type" "from . import gss_type"
               substituteInPlace nfs4.1/server41tests/st_create_session.py \
                 --replace-fail 'test_equal(sess1.seqid, csa_sequence, "int")' \
                                'test_equal(sess1.seqid, csa_sequence, "sequenceid4")'
+              substituteInPlace nfs4.0/lib/rpc/rpc.py \
+                --replace-fail "        self.sendall(mark + chunk)" \
+                               "        self.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.sendall(mark + chunk)"
             '';
 
             nativeBuildInputs = [
