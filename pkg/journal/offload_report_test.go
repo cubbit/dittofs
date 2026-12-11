@@ -384,9 +384,9 @@ func TestOffload_ReportOfNothingMovesNothing(t *testing.T) {
 // next open and offered again, a redundant upload at worst.
 func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
 	f := newAssembledJournal(t)
-	// A journal held at its limit — one segment's footprint already past a
-	// small maximum — with a drawing side of twenty records, half of it ten,
-	// so eleven truncates of nothing draw it below half.
+	// A journal held at its limit — a footprint at a small maximum, so one
+	// segment more would pass it — with a drawing side of twenty records,
+	// half of it ten, so eleven truncates of nothing draw it below half.
 	j, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(func(s *Settings) {
 		s.MaxBytes = 6 * openSegmentCap
 		s.HeadroomRecords = 40
@@ -400,6 +400,17 @@ func TestOffload_ReportBelowHalfLosesTheBitsWithACrash(t *testing.T) {
 		}
 	})
 	withLimit(t, j)
+	// The maximum is the pool's whole goal — two content spares, two
+	// headroom, one repack reserve and one reconcile spare, six segments —
+	// so the footprint reaches it only as the pool reserves the last of
+	// them, which it does in its background after the open returns. The
+	// write waits for the pool to settle with every spare made: before that
+	// it could find no content spare ready and the one it needs still in
+	// flight, already reserved against the maximum, and be refused at the
+	// journal's limit; and truncates admitted while the pool still filled
+	// would draw nothing from the headroom, or too little to put it below
+	// half.
+	mustWaitSpares(t, j)
 	h := shareOf(t, j, 1)
 	id := fileOf(9)
 	const size = 4 << 10
