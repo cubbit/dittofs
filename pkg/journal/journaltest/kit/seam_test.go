@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -412,6 +413,105 @@ func TestSyncDirEmptiesTheStash(t *testing.T) {
 	if n := stashed(); n != 0 {
 		t.Fatalf("after a SyncDir the stash holds %d files, want none", n)
 	}
+}
+
+// freeMu runs check with the seam's mutex released, failing if a file system
+// call holds it.
+func freeMu(t *testing.T, s *Seam, check func()) {
+	t.Helper()
+	if !s.mu.TryLock() {
+		t.Error("the seam's mutex is held across a file system call")
+		// The call under test holds it on this goroutine; let it finish.
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	check()
+}
+
+func TestSyncDirUnlinksTheStashWithoutHoldingTheSeam(t *testing.T) {
+	s := newSeam(t)
+	create(t, s, "seg")
+
+	if err := s.Remove("seg"); err != nil {
+		t.Fatal(err)
+	}
+
+	unlinked := 0
+	s.remove = func(path string) error {
+		unlinked++
+		freeMu(t, s, func() {
+			if _, err := s.List(); err != nil {
+				t.Errorf("a List during the unlink: %v, want nil", err)
+			}
+		})
+		return os.Remove(path)
+	}
+
+	if err := s.SyncDir(); err != nil {
+		t.Fatal(err)
+	}
+
+	if unlinked != 1 {
+		t.Fatalf("the SyncDir unlinked %d stashed files, want the removed one", unlinked)
+	}
+}
+
+func TestOpenAndCreateRunWithoutHoldingTheSeam(t *testing.T) {
+	s := newSeam(t)
+	create(t, s, "seg")
+
+	s.openAt = func(path string, flag int, perm os.FileMode) (*os.File, error) {
+		freeMu(t, s, func() {
+			if _, err := s.List(); err != nil {
+				t.Errorf("a List during the open: %v, want nil", err)
+			}
+		})
+		return openFile(path, flag, perm)
+	}
+
+	if _, err := s.Open("seg"); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := s.Create("new"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+}
+
+func TestRenameAndRemoveRunWithoutHoldingTheSeam(t *testing.T) {
+	s := newSeam(t)
+	create(t, s, "a")
+
+	s.renameAt = func(oldName, newName string) error {
+		freeMu(t, s, func() {
+			if _, err := s.List(); err != nil {
+				t.Errorf("a List during the rename: %v, want nil", err)
+			}
+		})
+		return os.Rename(oldName, newName)
+	}
+
+	if err := s.Rename("a", "b"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if err := s.Remove("b"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+}
+
+func TestConcurrentRenamesOppositeWaysDoNotDeadlock(t *testing.T) {
+	s := newSeam(t)
+	create(t, s, "a")
+	create(t, s, "b")
+
+	var wg sync.WaitGroup
+	for range 50 {
+		wg.Go(func() { _ = s.Rename("a", "b") })
+		wg.Go(func() { _ = s.Rename("b", "a") })
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	within(t, done, "concurrent renames in opposite directions")
 }
 
 func TestSyncDirSucceedsWhenTheStashCannotBeEmptied(t *testing.T) {

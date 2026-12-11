@@ -1681,11 +1681,7 @@ func TestLimitAboveBoundAtStart(t *testing.T) {
 	h := nodetest.New(t, nodetest.Watch())
 	putNodeSettings(t, h, map[string]string{"connection_limit": "4097"})
 	err := h.Node().Start(t.Context())
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop after a failed Start: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 
 	if err == nil || !strings.Contains(err.Error(), "connection_limit") ||
 		!strings.Contains(err.Error(), "4096") {

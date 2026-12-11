@@ -103,7 +103,25 @@ type Seam struct {
 	moves    atomic.Uint64
 	inFlight atomic.Int64
 
+	// ioMu excludes Crash and Abandon from calls doing file system work
+	// outside mu; nameLocks serialises the calls that resolve one name.
+	ioMu      sync.RWMutex
+	nameLocks map[string]*nameLock
+
+	// openAt, renameAt and remove are the file system calls a test can replace.
+	openAt   func(path string, flag int, perm os.FileMode) (*os.File, error)
+	renameAt func(oldName, newName string) error
+	remove   func(string) error
+
 	mu sync.Mutex
+}
+
+// nameLock serialises the calls that resolve one name; refs drops the map
+// entry when the last one leaves.
+type nameLock struct {
+	mu   sync.Mutex
+	refs int
+	name string
 }
 
 // node is one file, followed across renames: its undo log stays with it.
@@ -193,13 +211,17 @@ func NewSeam(dir string) (*Seam, error) {
 		return nil, err
 	}
 	s := &Seam{
-		dir:      dir,
-		stash:    stash,
-		snapCap:  snapHeapCap,
-		names:    map[string]*node{},
-		open:     map[*seamFile]struct{}{},
-		calls:    map[string]int{},
-		callsFor: map[[2]string]int{},
+		dir:       dir,
+		stash:     stash,
+		snapCap:   snapHeapCap,
+		names:     map[string]*node{},
+		open:      map[*seamFile]struct{}{},
+		calls:     map[string]int{},
+		callsFor:  map[[2]string]int{},
+		nameLocks: map[string]*nameLock{},
+		openAt:    openFile,
+		renameAt:  os.Rename,
+		remove:    os.Remove,
 	}
 
 	for _, e := range entries {
@@ -384,6 +406,61 @@ func (s *Seam) enter(op, name string, epoch uint64) (action, error) {
 	return a, nil
 }
 
+// enterNamed returns with mu held, ioMu for reading and the names' locks
+// held, so the caller can do file system work outside mu.
+func (s *Seam) enterNamed(op string, epoch uint64, names ...string) (action, []*nameLock, error) {
+	a, err := s.enter(op, names[0], epoch)
+	if err != nil {
+		return a, nil, err
+	}
+	// Drop mu before ioMu: a Crash holds ioMu and waits for mu.
+	s.mu.Unlock()
+	s.ioMu.RLock()
+	s.mu.Lock()
+	if s.crashes != epoch {
+		s.mu.Unlock()
+		s.ioMu.RUnlock()
+		return action{}, nil, &fs.PathError{Op: op, Path: names[0], Err: fs.ErrClosed}
+	}
+	// Sorted, so opposite renames cannot deadlock on the pair.
+	ordered := slices.Clone(names)
+	slices.Sort(ordered)
+	var locks []*nameLock
+	seen := make(map[string]bool, len(ordered))
+	for _, name := range ordered {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		l := s.nameLocks[name]
+		if l == nil {
+			l = &nameLock{name: name}
+			s.nameLocks[name] = l
+		}
+		l.refs++
+		locks = append(locks, l)
+	}
+	s.mu.Unlock()
+	for _, l := range locks {
+		l.mu.Lock()
+	}
+	s.mu.Lock()
+	return a, locks, nil
+}
+
+// leaveNamed releases the name locks enterNamed took. The caller holds mu.
+func (s *Seam) leaveNamed(locks []*nameLock) {
+	for _, l := range locks {
+		l.mu.Unlock()
+	}
+	for _, l := range locks {
+		l.refs--
+		if l.refs == 0 {
+			delete(s.nameLocks, l.name)
+		}
+	}
+}
+
 // callsForCap is how many per-name call records the seam keeps: a bound the
 // short checks never come near and an hours-long soak's churn fills, so the
 // rig holds a flat footprint of its own bookkeeping — small enough that the
@@ -469,13 +546,18 @@ func (s *Seam) Create(name string) (storage.File, error) { return s.FS().Create(
 
 func (s *Seam) createFrom(epoch uint64, name string) (storage.File, error) {
 	defer s.call()()
-	if _, err := s.enter(OpCreate, name, epoch); err != nil {
+	_, locks, err := s.enterNamed(OpCreate, epoch, name)
+	if err != nil {
 		return nil, err
 	}
+	defer s.ioMu.RUnlock()
 	defer s.mu.Unlock()
+	defer s.leaveNamed(locks)
 
 	path := filepath.Join(s.dir, name)
-	f, err := openFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+	s.mu.Unlock()
+	f, err := s.openAt(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+	s.mu.Lock()
 	if err != nil {
 		return nil, err
 	}
@@ -491,17 +573,23 @@ func (s *Seam) Open(name string) (storage.File, error) { return s.FS().Open(name
 
 func (s *Seam) openFrom(epoch uint64, name string) (storage.File, error) {
 	defer s.call()()
-	if _, err := s.enter(OpOpen, name, epoch); err != nil {
+	_, locks, err := s.enterNamed(OpOpen, epoch, name)
+	if err != nil {
 		return nil, err
 	}
+	defer s.ioMu.RUnlock()
 	defer s.mu.Unlock()
+	defer s.leaveNamed(locks)
 
 	n, ok := s.names[name]
 	if !ok {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 
-	f, err := openFile(n.path, os.O_RDWR, 0)
+	path := n.path
+	s.mu.Unlock()
+	f, err := s.openAt(path, os.O_RDWR, 0)
+	s.mu.Lock()
 	if err != nil {
 		return nil, err
 	}
@@ -519,10 +607,13 @@ func (s *Seam) Rename(oldName, newName string) error { return s.FS().Rename(oldN
 
 func (s *Seam) renameFrom(epoch uint64, oldName, newName string) error {
 	defer s.call()()
-	if _, err := s.enter(OpRename, oldName, epoch); err != nil {
+	_, locks, err := s.enterNamed(OpRename, epoch, oldName, newName)
+	if err != nil {
 		return err
 	}
+	defer s.ioMu.RUnlock()
 	defer s.mu.Unlock()
+	defer s.leaveNamed(locks)
 
 	n, ok := s.names[oldName]
 	if !ok {
@@ -534,27 +625,44 @@ func (s *Seam) renameFrom(epoch uint64, oldName, newName string) error {
 	}
 
 	var replaced *node
+	var replacedPath string
 	if r, ok := s.names[newName]; ok {
-		if err := s.toStash(r); err != nil {
-			return err
-		}
+		s.stashed++
+		replacedPath = filepath.Join(s.stash, fmt.Sprint(s.stashed))
 		replaced = r
 	}
+	oldPath := n.path
+	newPath := filepath.Join(s.dir, newName)
+	s.mu.Unlock()
 
-	path := filepath.Join(s.dir, newName)
-	if err := os.Rename(n.path, path); err != nil {
-		if replaced != nil {
-			back := filepath.Join(s.dir, newName)
-			if rerr := os.Rename(replaced.path, back); rerr != nil {
-				return errors.Join(err, rerr)
-			}
-
-			replaced.path = back
+	if replaced != nil {
+		if err := s.renameAt(replaced.path, replacedPath); err != nil {
+			s.mu.Lock()
+			return err
 		}
-
-		return err
 	}
-	n.path = path
+	rerr := s.renameAt(oldPath, newPath)
+	var rollback error
+	if rerr != nil && replaced != nil {
+		back := filepath.Join(s.dir, newName)
+		if err := s.renameAt(replacedPath, back); err != nil {
+			rollback = err
+		} else {
+			replacedPath = back
+		}
+	}
+
+	s.mu.Lock()
+	if rerr != nil {
+		if replaced != nil && rollback == nil {
+			replaced.path = replacedPath
+		}
+		return errors.Join(rerr, rollback)
+	}
+	n.path = newPath
+	if replaced != nil {
+		replaced.path = replacedPath
+	}
 	delete(s.names, oldName)
 
 	s.names[newName] = n
@@ -592,10 +700,13 @@ func (s *Seam) Link(oldName, newName string) error {
 func (s *Seam) linkFrom(epoch uint64, oldName, newName string) error {
 	defer s.call()()
 
-	if _, err := s.enter(OpLink, oldName, epoch); err != nil {
+	_, locks, err := s.enterNamed(OpLink, epoch, oldName, newName)
+	if err != nil {
 		return err
 	}
+	defer s.ioMu.RUnlock()
 	defer s.mu.Unlock()
+	defer s.leaveNamed(locks)
 
 	n, ok := s.names[oldName]
 	if !ok {
@@ -631,18 +742,28 @@ func (s *Seam) Remove(name string) error { return s.FS().Remove(name) }
 
 func (s *Seam) removeFrom(epoch uint64, name string) error {
 	defer s.call()()
-	if _, err := s.enter(OpRemove, name, epoch); err != nil {
+	_, locks, err := s.enterNamed(OpRemove, epoch, name)
+	if err != nil {
 		return err
 	}
+	defer s.ioMu.RUnlock()
 	defer s.mu.Unlock()
+	defer s.leaveNamed(locks)
 
 	n, ok := s.names[name]
 	if !ok {
 		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrNotExist}
 	}
-	if err := s.toStash(n); err != nil {
+	s.stashed++
+	path := filepath.Join(s.stash, fmt.Sprint(s.stashed))
+	oldPath := n.path
+	s.mu.Unlock()
+	err = s.renameAt(oldPath, path)
+	s.mu.Lock()
+	if err != nil {
 		return err
 	}
+	n.path = path
 	delete(s.names, name)
 	s.dirLog = append(s.dirLog, dirOp{kind: dirRemove, node: n, name: name})
 	return nil
@@ -653,7 +774,7 @@ func (s *Seam) removeFrom(epoch uint64, name string) error {
 func (s *Seam) toStash(n *node) error {
 	s.stashed++
 	path := filepath.Join(s.stash, fmt.Sprint(s.stashed))
-	if err := os.Rename(n.path, path); err != nil {
+	if err := s.renameAt(n.path, path); err != nil {
 		return err
 	}
 	n.path = path
@@ -710,10 +831,19 @@ func (s *Seam) syncDirFrom(epoch uint64) error {
 	if err != nil {
 		return err
 	}
-	defer s.mu.Unlock()
-
 	if a.lost() {
+		s.mu.Unlock()
 		return nil
+	}
+
+	// Drop mu before ioMu: a Crash holds ioMu and waits for mu.
+	s.mu.Unlock()
+	s.ioMu.Lock()
+	s.mu.Lock()
+	if s.crashes != epoch {
+		s.mu.Unlock()
+		s.ioMu.Unlock()
+		return &fs.PathError{Op: OpSyncDir, Path: "", Err: fs.ErrClosed}
 	}
 
 	if s.dirSnap != nil {
@@ -724,7 +854,17 @@ func (s *Seam) syncDirFrom(epoch uint64) error {
 	// decision: SyncDir's result is the commit of the directory log, which cannot
 	// fail here. Unlinking the stashed files the durable directory no longer
 	// holds is cleanup, and what it leaves is removed by a later SyncDir or Crash.
-	_ = s.emptyStash()
+	//
+	// decision: unlink after releasing mu and ioMu, or a slow disk call stalls
+	// every caller. A collected path is unreachable: stash names are never
+	// reused, a node is stashed only by leaving s.names, and replayDirLog only
+	// adds nodes s.names holds. A concurrent SyncDir or Crash may collect the
+	// same path, so ENOENT is not an error.
+	paths, _ := s.collectStashLocked()
+	s.mu.Unlock()
+	s.ioMu.Unlock()
+
+	_ = s.unlinkStash(paths)
 	return nil
 }
 
@@ -804,50 +944,47 @@ func (s *Seam) replayDirLog() {
 	}
 }
 
-// emptyStash unlinks every stashed file the durable directory does not hold,
-// now that nothing can bring one back, and every spilled durable image no
-// file the seam can still reach keeps; the caller holds mu.
-func (s *Seam) emptyStash() error {
+// collectStashLocked returns the stashed files and spill images no reachable
+// node keeps. The caller holds mu and excludes file system operations.
+func (s *Seam) collectStashLocked() ([]string, error) {
 	held := map[string]bool{}
 	for _, n := range s.dirSnap {
 		held[n.path] = true
 	}
 
-	if err := s.pruneSnaps(); err != nil {
-		return err
-	}
-
 	entries, err := os.ReadDir(s.stash)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	var paths []string
 	for _, e := range entries {
 		path := filepath.Join(s.stash, e.Name())
 		if held[path] || e.Name() == snapDir {
 			continue
 		}
 
-		if err := os.Remove(path); err != nil {
-			return err
-		}
+		paths = append(paths, path)
 	}
 
-	return nil
+	snaps, err := s.collectSnapsLocked()
+	if err != nil {
+		return nil, err
+	}
+	return append(paths, snaps...), nil
 }
 
-// pruneSnaps unlinks every spill file no node the seam can still reach keeps:
-// a node is reachable through the directory now, the durable directory, or a
-// file open on it. A node removed while open loses its image here once its
-// last handle closes. The caller holds mu.
-func (s *Seam) pruneSnaps() error {
+// collectSnapsLocked returns the spill files no reachable node keeps: a node
+// is reachable through the directory, the durable directory, or an open file.
+// The caller holds mu.
+func (s *Seam) collectSnapsLocked() ([]string, error) {
 	dir := filepath.Join(s.stash, snapDir)
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	kept := map[string]bool{}
@@ -861,13 +998,23 @@ func (s *Seam) pruneSnaps() error {
 		kept[sf.node.snapPath] = true
 	}
 
+	var paths []string
 	for _, e := range entries {
 		path := filepath.Join(dir, e.Name())
 		if kept[path] {
 			continue
 		}
 
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// unlinkStash unlinks collected paths; one already gone was unlinked by a
+// concurrent SyncDir or Crash. It needs no lock.
+func (s *Seam) unlinkStash(paths []string) error {
+	for _, path := range paths {
+		if err := s.remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
