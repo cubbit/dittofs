@@ -243,6 +243,7 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 		// decision: a journal with no open behind it, or no identity, serves
 		// no work queue series, as it serves no journal series: its empty
 		// maps would read as an idle queue under no meaningful label.
+		// Withdraw when the journal series serve such a journal.
 		if js.Stats == nil || js.ID == (journal.JournalID{}) {
 			continue
 		}

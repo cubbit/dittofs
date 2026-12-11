@@ -13,6 +13,9 @@
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
 #      declared name lacks it), a histogram as name_sum, name_count or name_bucket, a gauge
 #      as name itself.
+#      The check reads stats.go line by line: a declaration breaks a line only right after
+#      `engineDesc(`, with nothing after it, and a counter, gauge or histogram call names its
+#      variable on the call's own line. A series written another way fails as "not a series".
 #
 # Usage: test/grafana-dashboards.sh [DASHBOARD_DIR] [STATS_GO]
 # Exit 0 when every rule holds, 1 with one line per broken rule otherwise.

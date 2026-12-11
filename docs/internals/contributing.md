@@ -432,8 +432,8 @@ performance and errors.
 
 `Engine` (`engine.json`) shows the engine's performance (reads, lock waits, stability
 points, removal runs) and its errors and refusals, with a link to the Journal dashboard
-for the limits the engine works under. It has no limit ratio of its own: the engine
-exports no used and limit pair yet.
+for the limits the engine works under. Its one limit ratio is the work queue's entries
+over each source's reservation.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a

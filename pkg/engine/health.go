@@ -129,14 +129,17 @@ type JournalStats struct {
 	// engine_queue_last_done_timestamp_seconds,
 	// engine_work_items_dropped_total (Dropped) and
 	// engine_work_items_expired_total (Expired). Those two counters keep
-	// the scheduler's own uint64 and the node adapter converts each.
+	// the scheduler's own uint64. Of the series above, the node adapter
+	// exports only engine_queue_entries so far.
 	// Running counts entries in a run, not runs, so it is not
 	// engine_work_runs_inflight: that series waits for a count of runs in
 	// the scheduler. Overdue is a gauge of runs overdue now, and
 	// engine_work_runs_overdue_total is a counter that a gauge cannot feed
 	// (a run that returns between two reads is missed), so that series
 	// waits for a count of overdue runs. WorkLimits is the limits each
-	// source registered: their Total is engine_queue_entries_limit.
+	// source registered: their Total is engine_queue_entries_limit and
+	// their Concurrency engine_work_runs_inflight_limit, which the node
+	// adapter does not export yet.
 	Work       map[string]map[entity.ShardID]workqueue.Stats
 	WorkLimits map[string]workqueue.Limits
 	// QueueEvents is engine_queue_events_total by its event label.

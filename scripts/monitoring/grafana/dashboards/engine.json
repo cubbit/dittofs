@@ -267,7 +267,7 @@
       "id": 19,
       "type": "timeseries",
       "title": "Work queue entries used",
-      "description": "Entries in the engine work queue (pending, backoff and running) as a share of each source's part of the instance's total, per journal and source. At 1 the source is full. A post is dropped earlier when its shard holds its own share of the part, so a hot shard can drop while the ratio is below 1. The series appear once the engine runs its work scheduler.",
+      "description": "Entries in the engine work queue (pending, backoff and running) as a share of each source's part of the instance's total, per journal and source. Each tenant of a source reserves max(1, ⌊part × its weight ÷ the source's weights⌋) entries (RFC 8 §6.1.1), so a source can be full below 1 (a part of 100 over 3 equal tenants holds 99) or pass 1 when it has more tenants than its part. A post is dropped earlier when its shard holds its own share of the part, so a hot shard can drop while the ratio is below 1. The series appear once the engine fills its work queue figures.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
