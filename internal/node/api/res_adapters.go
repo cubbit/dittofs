@@ -60,6 +60,13 @@ var adapters = writing[adapterDoc]{kind: entity.ResourceAdapter, raises: true,
 	read: func(tx entity.ControlPlaneTx, _ [16]byte, protocol string) (adapterDoc, uint64, bool, error) {
 		s, _, err := tx.Setting(installation, adapterKey(protocol, "enabled"))
 		return adapterDoc{apiv1.AdapterSpec{Enabled: enabledOf(s), Settings: map[string]json.RawMessage{}}}, s.Generation, true, err
+	},
+	// An adapter's fields are installation settings a provisioning file may
+	// declare: its write is refused early on its enabled setting's mark, and
+	// putAdapter refuses every other key it writes or removes.
+	managed: func(tx entity.ControlPlaneTx, _ [16]byte, protocol string) (entity.Managed, error) {
+		s, _, err := tx.Setting(installation, adapterKey(protocol, "enabled"))
+		return s.Managed, err
 	}}
 
 // adapterFields is every adapters.<protocol> setting at installation scope,
@@ -87,7 +94,8 @@ func adapterFieldsStep(ctx context.Context, rq request[adapterDoc]) ([]string, e
 
 // putAdapter is PUT /adapters/{protocol}: its enabled and each of its
 // settings written at installation scope, those the pre-write step listed
-// and the spec no longer names removed, each judged by the settings table. A
+// and the spec no longer names removed, each judged by the settings table;
+// refused 409 managed when a provisioning file declares any of them. A
 // node override of a field, such as one host's port, is a node-scoped
 // setting written through the setting resource. Its answer's status lists
 // no node, which no node can have reached before the answer.
@@ -100,23 +108,32 @@ func putAdapter(ctx context.Context, rq request[adapterDoc], had []string, tx en
 	if _, ok := spec.Settings["enabled"]; ok {
 		return apiv1.Adapter{}, rq.ID, &fieldError{field: "spec.settings.enabled", detail: "set by spec.enabled"}
 	}
-	on, _ := json.Marshal(spec.Enabled) // a boolean always encodes
-	gen, err := putSetting(ctx, rq.d, tx, entity.Setting{Scope: installation, Key: adapterKey(rq.Sub, "enabled"), Value: on}, rq.Expect)
-	if err != nil {
-		return apiv1.Adapter{}, rq.ID, err
-	}
-	values := map[string]json.RawMessage{}
-	for f, v := range spec.Settings {
-		values[adapterKey(rq.Sub, f)] = v
-	}
-	if err := putSettings(ctx, rq.d, tx, installation, values); err != nil {
-		return apiv1.Adapter{}, rq.ID, err
-	}
 	var gone []string
 	for _, f := range had {
 		if _, ok := spec.Settings[f]; !ok && f != "enabled" {
 			gone = append(gone, adapterKey(rq.Sub, f))
 		}
+	}
+	values := map[string]json.RawMessage{}
+	for f, v := range spec.Settings {
+		values[adapterKey(rq.Sub, f)] = v
+	}
+	for _, k := range slices.Concat(slices.Collect(maps.Keys(values)), gone) {
+		s, _, err := tx.Setting(installation, k)
+		if err == nil {
+			err = managedRefusal(s.Managed)
+		}
+		if err != nil {
+			return apiv1.Adapter{}, rq.ID, err
+		}
+	}
+	on, _ := json.Marshal(spec.Enabled) // a boolean always encodes
+	gen, err := putSetting(ctx, rq.d, tx, entity.Setting{Scope: installation, Key: adapterKey(rq.Sub, "enabled"), Value: on}, rq.Expect)
+	if err != nil {
+		return apiv1.Adapter{}, rq.ID, err
+	}
+	if err := putSettings(ctx, rq.d, tx, installation, values); err != nil {
+		return apiv1.Adapter{}, rq.ID, err
 	}
 	return apiv1.Adapter{ID: rq.Sub, Generation: gen, Spec: spec, Status: apiv1.AdapterStatus{Nodes: []apiv1.AdapterOnNode{}}}, rq.ID,
 		deleteSettings(ctx, rq.d, tx, installation, gone)
@@ -139,7 +156,9 @@ var adapterRead = watching[apiv1.Adapter]{
 		v := apiv1.Adapter{ID: rq.Sub, Spec: apiv1.AdapterSpec{Settings: map[string]json.RawMessage{}}, Status: apiv1.AdapterStatus{Nodes: []apiv1.AdapterOnNode{}}}
 		for f, s := range fields {
 			if f == "enabled" {
-				v.Generation, v.Spec.Enabled = s.Generation, enabledOf(s)
+				// The adapter is managed by its enabled setting's mark, as
+				// its write is refused by it.
+				v.Generation, v.Spec.Enabled, v.Managed = s.Generation, enabledOf(s), managedOf(s.Managed)
 				continue
 			}
 			v.Spec.Settings[f] = s.Value

@@ -15,7 +15,7 @@ type grantDoc struct {
 
 // grantOf is g on the wire, named by the principal's ID.
 func grantOf(g entity.ShareGrant) apiv1.Grant {
-	return apiv1.Grant{ID: idString(g.Principal.ID), Generation: g.Version, Spec: apiv1.GrantSpec{Access: g.Access.String()}}
+	return apiv1.Grant{ID: idString(g.Principal.ID), Generation: g.Version, Spec: apiv1.GrantSpec{Access: g.Access.String()}, Managed: managedOf(g.Managed)}
 }
 
 // grants is what the write adapter knows of a grant: its tag is its
@@ -28,6 +28,13 @@ var grants = writing[grantDoc]{kind: entity.ResourceGrant, read: func(tx entity.
 	}
 	g, ok, err := tx.Grant(entity.ShareID(id), entity.Principal{ID: p})
 	return grantDoc{grantOf(g).Spec}, g.Version, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, sub string) (entity.Managed, error) {
+	p, err := principalSub(sub)
+	if err != nil {
+		return entity.Managed{}, err
+	}
+	g, _, err := tx.Grant(entity.ShareID(id), entity.Principal{ID: p})
+	return g.Managed, err
 }}
 
 // putGrant is PUT /shares/{id}/grants/{sub}: the access the spec names for

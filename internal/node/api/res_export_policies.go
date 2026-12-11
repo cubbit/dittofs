@@ -126,7 +126,7 @@ var policies = writing[policyDoc]{kind: entity.ResourceShare, auditAs: "export_p
 	}
 	p, err := tx.ExportPolicy(entity.ShareID(id))
 	return policyDoc{policyOf(p)}, p.Version, err == nil, err
-}}
+}, managed: declaresNothing}
 
 // putPolicy is PUT and PATCH /shares/{id}/export-policy: the policy replaced
 // whole, under the version If-Match names, answered as its GET reads it. A

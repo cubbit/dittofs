@@ -388,3 +388,23 @@ var tags = listing[entity.Netgroup, tag]{
 		return tag{g.Name, g.Members, p.applied(entity.ResourceRef{Kind: entity.ResourceNetgroup, ID: []byte(g.Name)}, 0, nil)}
 	},
 }
+
+// declaredKinds are the kinds of record a provisioning file declares, and
+// an adapter, whose fields are installation settings a file may declare.
+var declaredKinds = []entity.ResourceKind{
+	entity.ResourceShare, entity.ResourceUser, entity.ResourceGroup, entity.ResourceGrant,
+	entity.ResourceQuota, entity.ResourceNamespace, entity.ResourceRemoteStore, entity.ResourceSetting,
+	entity.ResourceAdapter,
+}
+
+// DeclaredWrites is the op of each production row that writes a record its
+// path names, of a kind a provisioning file declares.
+func DeclaredWrites() []string {
+	var out []string
+	for _, rt := range routes {
+		if rt.serve.form == formWrite && slices.Contains(declaredKinds, rt.kind) && !rt.creates() {
+			out = append(out, rt.op())
+		}
+	}
+	return out
+}

@@ -75,6 +75,7 @@ var stores = writing[storeDoc]{
 
 		return doc, s.Generation, ok, err
 	},
+	managed: storeMark,
 }
 
 // credentialIn is a store's credential as its write's transaction reads
@@ -296,7 +297,7 @@ var store = watching[apiv1.Store]{
 		}
 
 		spec := apiv1.StoreSpec{Settings: map[string]json.RawMessage{}}
-		v := apiv1.Store{ID: idString(rq.ID), Generation: ep.Generation, Spec: spec}
+		v := apiv1.Store{ID: idString(rq.ID), Generation: ep.Generation, Spec: spec, Managed: managedOf(ep.Managed)}
 
 		for k, s := range all {
 			if k != storeCredential {

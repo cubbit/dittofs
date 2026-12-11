@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -130,8 +131,9 @@ func (ss secretSetting) writing(kind entity.ResourceKind) writing[apiv1.Credenti
 // seal is the secret's pre-write step: the value sealed as the first version
 // of a new reference, under its kind's role, then cleared. A set on a
 // record that does not exist is refused 404 first, then one on a record
-// that holds the secret 409, then a value check refuses, then, with no
-// settings table or no sealer, the set is refused 503, each before anything
+// that holds the secret 409, managed when a provisioning file declares it,
+// then a value check refuses, then, with no settings table or no sealer,
+// the set is refused 503, each before anything
 // is sealed or written: with no table the setting naming the secret would be
 // refused, so no seal is spent on a write that cannot land.
 func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) (sealedSecret, error) {
@@ -159,13 +161,15 @@ func (ss secretSetting) seal(ctx context.Context, rq request[apiv1.Credential]) 
 		}
 	}
 
-	_, held, err := rq.d.Store.Setting(ctx, scope, ss.key)
+	row, held, err := rq.d.Store.Setting(ctx, scope, ss.key)
 	if err != nil {
 		return sealedSecret{}, err
 	}
 
 	if held {
-		return sealedSecret{}, ss.rotation()
+		// A provisioning file's secret is refused as its record, naming the
+		// source, ahead of the rotation no write may make yet.
+		return sealedSecret{}, cmp.Or(managedRefusal(row.Managed), ss.rotation())
 	}
 	var out sealedSecret
 	if ss.check != nil {
@@ -291,8 +295,12 @@ func capabilityCheck(context.Context, Deps, []byte) (func(entity.ControlPlaneTx)
 }
 
 // credentials is what the write adapter knows of a remote store's
-// credential.
-var credentials = storeCredentials.writing(entity.ResourceRemoteStore)
+// credential, which a provisioning file declares with its store.
+var credentials = func() writing[apiv1.Credential] {
+	w := storeCredentials.writing(entity.ResourceRemoteStore)
+	w.managed = storeMark
+	return w
+}()
 
 // keytabKey is the installation setting naming the keytab, and its secret's
 // owner key, identity's, which the node opens the keytab by.
@@ -404,5 +412,11 @@ func lowerASCII(c byte) byte {
 var keytabWrites = func() writing[apiv1.Credential] {
 	w := keytabs.writing(entity.ResourceInstallation)
 	w.self = installationID
+	// A provisioning file may declare the keytab as a setting naming its
+	// secret by reference, so its own writes read that setting's mark.
+	w.managed = func(tx entity.ControlPlaneTx, _ [16]byte, _ string) (entity.Managed, error) {
+		s, _, err := tx.Setting(installation, keytabKey)
+		return s.Managed, err
+	}
 	return w
 }()
