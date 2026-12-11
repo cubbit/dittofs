@@ -98,10 +98,10 @@ func TestCheck(t *testing.T) {
 	}
 }
 
-// TestCheckFindsTheTreesSleeps pins the check to the tree it guards: the
-// journal's tests carry sleeps today, so a run over them must report, and
-// every report must name a _test.go under the root.
-func TestCheckFindsTheTreesSleeps(t *testing.T) {
+// TestCheckAcceptsTheTreesBoundedWaits runs the check over the tree it
+// guards: every sleep the journal's tests still hold is a marked bounded
+// wait, so the run is clean.
+func TestCheckAcceptsTheTreesBoundedWaits(t *testing.T) {
 	root := filepath.Join("..", "..", "pkg", "journal")
 	if _, err := os.Stat(root); err != nil {
 		t.Skipf("the journal tree is not beside this test: %v", err)
@@ -110,12 +110,7 @@ func TestCheckFindsTheTreesSleeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
-	if len(findings) == 0 {
-		t.Fatal("no findings over pkg/journal, want the sleeps the tree still holds")
-	}
 	for _, f := range findings {
-		if !strings.HasSuffix(f.path, "_test.go") || !strings.Contains(f.path, "pkg/journal") {
-			t.Errorf("finding outside the journal's tests: %v", f)
-		}
+		t.Errorf("unmarked sleep in the journal's tests: %v", f)
 	}
 }
