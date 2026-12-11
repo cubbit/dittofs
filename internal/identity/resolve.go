@@ -627,7 +627,7 @@ func live(ctx context.Context, pr metadata.Principals, p entity.Principal, reaso
 		return u, unavailable(err)
 	}
 	if err != nil || u.Disabled {
-		var refused error = fmt.Errorf("%w: the principal is disabled or deleted", vfserr.ErrAccess)
+		refused := fmt.Errorf("%w: the principal is disabled or deleted", vfserr.ErrAccess)
 		if reason == reasonDisabled {
 			refused = &identity.ReleaseOnly{Mapped: p, Err: refused}
 		}
