@@ -1026,7 +1026,7 @@ The rules:
   without trace. That is what an unstable write permits; the server's write
   verifier changes on restart and on every journal loss
   ([RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)), so clients resend.
-- **Truncate, deallocate, release and clone are synchronous in their first
+- **A truncate down, deallocate, release and clone are synchronous in their first
   phase**: each commits the file's pending existence and its own existence change
   in one transaction before it returns; a release still short of it at its
   deadline is left pending and answered later
@@ -1062,7 +1062,7 @@ The rules:
 | --- | --- |
 | Write starting past `size` | `size` grows; `[old size, write offset)` becomes a hole |
 | Write over committed content | an overwrite record covers the overwritten runs ([§3.3](#3.3%20Holes%2C%20not%20written%20extents)) |
-| Truncate up | `size` grows; `[old size, new size)` becomes a hole |
+| Truncate up | `size` grows; `[old size, new size)` becomes a hole, committed lazily with the file's writes ([RFC 8 §8](rfc-8-engine.md#8.%20Truncate%2C%20deallocate%20and%20release)) |
 | Truncate down | `size` shrinks; a removal is recorded, which masks the holes and overwrite records past it until phase 2 drops them |
 | Deallocate | the extent reads as a hole at once; a removal is recorded, which masks the holes and overwrite records in the extent, and phase 1 also writes the merged hole at the removal's version, and phase 2 drops the masked records and drops or narrows the refs over it ([§6](#6.%20Reference%20counting)) |
 | Allocate | none — see below |
