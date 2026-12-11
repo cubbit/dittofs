@@ -194,7 +194,7 @@ const maxPerName = 32
 // so the same conditions encode to the same bytes whatever order their
 // sources listed them in, every one on a store, the node or the
 // installation, of which there are few, and at most maxPerName of each name
-// on any other scope; nil when there
+// on the other scopes together; nil when there
 // are none. A condition's cause and detail are left out, as their text
 // changes while the condition stands, journal_full's figures for one, and
 // each change would rewrite the status at every turn; so conditions of one
