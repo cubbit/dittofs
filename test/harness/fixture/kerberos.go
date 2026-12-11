@@ -71,11 +71,11 @@ func startKDC(ctx context.Context, dir, host, password string, port int, out str
 	k := &kdc{name: "dt-kdc-" + hex.EncodeToString(b), dir: dir, log: log, exited: make(chan struct{})}
 	// decision: -e names USER_PASSWORD without its value, which docker takes
 	// from its own environment, so {password} stays off the command line.
-	k.client = exec.Command("docker", "run", "--rm", "--name", k.name, "--network", Network(), "-v", dir+":/keytabs",
+	k.client = needs.Command(context.Background(), "docker", "run", "--rm", "--name", k.name, "--network", Network(), "-v", dir+":/keytabs",
 		"-e", "KRB5_REALM="+Realm, "-e", "KDC_HOST=127.0.0.1", "-e", "KDC_PORT="+strconv.Itoa(port),
 		"-e", "DITTOFS_SPN="+strings.Join(principals(host), " "), "-e", "DITTOFS_UID="+strconv.Itoa(os.Getuid()), "-e", "DITTOFS_GID="+strconv.Itoa(os.Getgid()),
 		"-e", "USER_PRINCIPAL="+User, "-e", "USER_PASSWORD", KDCImage)
-	k.client.Env = append(needs.Environ(), "USER_PASSWORD="+password)
+	k.client.Env = append(k.client.Env, "USER_PASSWORD="+password)
 	k.client.Stdout, k.client.Stderr = k.log, k.log
 	if err := k.client.Start(); err != nil {
 		_ = k.log.Close()

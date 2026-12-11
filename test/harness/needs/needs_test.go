@@ -375,21 +375,35 @@ func TestADDCNeedsWhatItsTestsRun(t *testing.T) {
 	}
 }
 
-// Environ leaves out each withheld credential in any case, as Windows reads
+// credentials are the names Environ must withhold, written out here rather
+// than read from the package, so a name dropped from its list fails the tests.
+var credentials = []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"}
+
+// withheldIn names each entry of env whose value is the one the tests give a
+// credential, or whose name is a credential's in any case.
+func withheldIn(env []string) []string {
+	var got []string
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if value == "withheld" || slices.ContainsFunc(credentials, func(c string) bool { return strings.EqualFold(name, c) }) {
+			got = append(got, name)
+		}
+	}
+	return got
+}
+
+// Environ leaves out each credential in any case, as Windows reads
 // environment names, and keeps the variables beside them, a longer name with
-// a withheld one as its prefix among them.
+// a credential's as its prefix among them.
 func TestEnvironWithholdsCredentials(t *testing.T) {
-	for _, k := range []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY", "Localstack_Api_Key"} {
+	for _, k := range append(credentials, "Localstack_Api_Key") {
 		t.Setenv(k, "withheld")
 	}
 	t.Setenv("LOCALSTACK_ENDPOINT", "http://127.0.0.1:4566")
 	t.Setenv("LOCALSTACK_API_KEYS", "kept")
 	env := Environ()
-	for _, kv := range env {
-		name, _, _ := strings.Cut(kv, "=")
-		if slices.ContainsFunc(withheld, func(w string) bool { return strings.EqualFold(name, w) }) {
-			t.Errorf("Environ passes on %s, want it withheld", name)
-		}
+	if got := withheldIn(env); len(got) != 0 {
+		t.Errorf("Environ passes on %q, want every credential withheld", got)
 	}
 	for _, kv := range []string{"LOCALSTACK_ENDPOINT=http://127.0.0.1:4566", "LOCALSTACK_API_KEYS=kept"} {
 		if !slices.Contains(env, kv) {
@@ -398,21 +412,34 @@ func TestEnvironWithholdsCredentials(t *testing.T) {
 	}
 }
 
-// No service passes a withheld credential on to a cell: with every service's
-// address set, so its variables come from dt's environment, and every
-// credential set, no service's variables name one.
+// A process Command starts gets an environment of its own, Environ's, never
+// dt's whole one, so no credential reaches it.
+func TestCommandWithholdsCredentials(t *testing.T) {
+	for _, k := range credentials {
+		t.Setenv(k, "withheld")
+	}
+	env := Command(t.Context(), "true").Env
+	if env == nil {
+		t.Fatal("Command's Env is nil, want Environ's: a nil Env inherits dt's whole environment")
+	}
+	if got := withheldIn(env); len(got) != 0 {
+		t.Errorf("Command passes on %q, want every credential withheld", got)
+	}
+}
+
+// No service passes a credential on to a cell: with every service's address
+// set, so its variables come from dt's environment, and every credential set,
+// no service's variables carry one.
 func TestServicesExportNoWithheldCredential(t *testing.T) {
-	for _, w := range withheld {
-		t.Setenv(w, "withheld")
+	for _, k := range credentials {
+		t.Setenv(k, "withheld")
 	}
 	var list []string
 	for name, s := range services {
 		t.Setenv(s.address, "127.0.0.1:"+refusedPort)
 		list = append(list, "service:"+name)
 	}
-	for _, kv := range ServiceEnv(t.TempDir(), list) {
-		if name, _, _ := strings.Cut(kv, "="); slices.Contains(withheld, name) {
-			t.Errorf("a service passes on %s, want only Environ's variables to carry it, and Environ to withhold it", name)
-		}
+	if got := withheldIn(ServiceEnv(t.TempDir(), list)); len(got) != 0 {
+		t.Errorf("the services pass on %q, want no credential", got)
 	}
 }

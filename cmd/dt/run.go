@@ -71,7 +71,7 @@ func newRun() *cobra.Command {
 			}
 			// A ref that isn't here would make each {base} script fail with "fetch it first", or pass for want of a diff.
 			if base != "" && os.Getenv("DT_IN_CONTAINER") != "1" {
-				if err := exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", base+"^{commit}").Run(); err != nil {
+				if err := needs.Command(context.Background(), "git", "-C", root, "rev-parse", "--verify", "--quiet", base+"^{commit}").Run(); err != nil {
 					return fmt.Errorf("--base %s is not a commit in this checkout: check the name, or fetch it first", base)
 				}
 			}
@@ -230,6 +230,9 @@ func dtc(cmd *cobra.Command, out io.Writer, root string, argv []string) error {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
+	// decision: dtc inherits dt's whole environment, LocalStack's credentials
+	// included, because it starts the services in its container and they read
+	// the token there; dt inside dtc withholds it again from what it starts.
 	c := exec.Command(filepath.Join(root, "test", "harness", "bin", "dtc"), argv...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if err := c.Start(); err != nil {

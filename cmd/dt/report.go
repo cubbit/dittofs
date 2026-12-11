@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cubbit/dittofs/test/harness/issues"
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
@@ -80,7 +81,7 @@ func newReport() *cobra.Command {
 			}
 			if status != "" {
 				// The run keeps its commit's first 8 characters; the API takes the full hash.
-				sha, err := exec.Command("git", "-C", root, "rev-parse", "--verify", runs[0].Commit+"^{commit}").Output()
+				sha, err := needs.Command(context.Background(), "git", "-C", root, "rev-parse", "--verify", runs[0].Commit+"^{commit}").Output()
 				if err != nil {
 					return fmt.Errorf("run %s's commit %s: %w", runs[0].Name, runs[0].Commit, err)
 				}

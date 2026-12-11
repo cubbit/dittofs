@@ -1,5 +1,7 @@
 // Package needs tells which of a suite's needs this machine meets
-// (docs/internals/rfcs/rfc-29-test-harness.md).
+// (docs/internals/rfcs/rfc-29-test-harness.md). It also holds the rule for
+// starting a child process: Command, or Environ for one that sets its own
+// environment.
 package needs
 
 import (
@@ -236,7 +238,7 @@ func serviceVars(root, name string) ([]string, error) {
 	s := services[name]
 	if os.Getenv(s.address) != "" {
 		var vars []string
-		for _, kv := range os.Environ() {
+		for _, kv := range Environ() {
 			if slices.ContainsFunc(s.prefixes, func(p string) bool { return strings.HasPrefix(kv, p) }) {
 				vars = append(vars, kv)
 			}
@@ -443,8 +445,12 @@ func Environ() []string {
 }
 
 // Command is the process argv names, under ctx, with Environ as its
-// environment: every process dt or a fixture starts with no environment of
-// its own is started through it.
+// environment. Every process dt or a fixture starts goes through Command, or
+// sets its Env from Environ, so no withheld credential reaches it.
+//
+// decision: no check enforces the rule; a bare exec.Command inherits dt's
+// whole environment, credentials included, and only review catches it. Add a
+// lint or an arch test that forbids os/exec outside this package if one slips.
 func Command(ctx context.Context, argv ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = Environ()
