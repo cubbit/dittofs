@@ -288,13 +288,15 @@ type Stream struct {
 	rollTakeHook func()
 	rollWaitHook func()
 	// sealDrainHook runs in sealDrainLocked once the seal has taken the
-	// segment and before it parks on the drain, holding appendMu. It is set
-	// per stream through the package's test exports and never in production;
-	// it must not block or call back.
+	// segment, before it waits for the drain. The roll path reads the same
+	// state, and a drain with nothing to wait for fires it too. It is set per
+	// stream through the package's test exports before any goroutine uses
+	// the stream and never in production; it must not block or call back.
 	sealDrainHook func()
 	// sealResumedHook runs in sealDrainLocked once the drain has let the
-	// seal through, still holding appendMu and before any seal I/O. Same
-	// contract as sealDrainHook.
+	// seal through, before any seal I/O; the roll path fires it too. It is
+	// set per stream through the package's test exports before any goroutine
+	// uses the stream and never in production; it must not block or call back.
 	sealResumedHook func()
 	// pinnedHook runs as AppendRoll returns, after its drain count has gone
 	// and with its record pinned, holding no lock: the point a seal can first

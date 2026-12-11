@@ -1218,7 +1218,7 @@ func TestDescriptorsASecondCloseWaitsForTheOpenDrain(t *testing.T) {
 	select {
 	case err := <-second:
 		t.Fatalf("the second Close returned %v while its segment's open was still in flight, want it to wait for the drain", err)
-	default:
+	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the second Close runs on its own goroutine, which no clock drives
 	}
 
 	h.Release()
@@ -2274,7 +2274,7 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 	select {
 	case err := <-results:
 		t.Fatalf("a Close returned %v while the file close was still in flight, want it to wait", err)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the file close runs on its own goroutine, which no clock drives
 	}
 
 	h.Release()

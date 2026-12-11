@@ -1159,11 +1159,15 @@ func TestSealWaitsForTheInFlightAppends(t *testing.T) {
 		early = true
 	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the seal runs on its own goroutine, which no clock drives
 	}
+	syncsAfter := e.seam.CallsFor(kit.OpSync, seg)
 
 	// The write lands; the seal passes the drain and places the marker at
 	// the held record's end, whose entry the footer carries.
 	h.Release()
 	held := sealWaitFor(t, heldDone, "the held append's return")
+	if syncsAfter != syncsBefore {
+		t.Fatalf("the seal made a sync while an append was still in flight: %d syncs, want still %d", syncsAfter, syncsBefore)
+	}
 	if early {
 		t.Fatal("the seal passed its drain while its append was still in flight")
 	}
@@ -2051,7 +2055,7 @@ func TestSealCloseRacingADrainedSealRefusesWholeAndEnds(t *testing.T) {
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned %v while the seal was still in flight, want it to wait the seal out", err)
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(100 * time.Millisecond): // bounded wait is the assertion: the seal runs on its own goroutine, which no clock drives
 	}
 
 	// The append lands, the seal wakes with the stream closed under it: it

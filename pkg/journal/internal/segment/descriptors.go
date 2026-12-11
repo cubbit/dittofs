@@ -81,7 +81,8 @@ type Descriptors struct {
 
 	// closeWaitHook is a test hook Close runs each time it parks on a
 	// segment's drain, holding mu. It is set per cache through the package's
-	// test exports and never in production; it must not call back.
+	// test exports before any goroutine uses the cache and never in
+	// production; it must not call back.
 	closeWaitHook func()
 
 	// By descKind: opens made past the bound, and opens the system refused.
