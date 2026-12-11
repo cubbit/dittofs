@@ -706,12 +706,11 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
-      # decision: unit keeps a cache entry of its own. The shared one is saved
+      # decision: unit keeps a cache entry of its own. The plain one is saved
       # by whichever job misses first, usually CodeQL's Analyze (go), which
-      # builds without -race, so unit restored it, hit, never saved,
-      # and recompiled every race-instrumented package on every run. Drop the
-      # flavor when the job that saves the shared entry builds with -race
-      # too, or when the cache is saved after every run, not once per key.
+      # builds without -race and so holds none of unit's instrumented
+      # packages. The action keys entries by commit, so each push saves a
+      # fresh one instead of restoring the first forever.
       - name: Set up Go
         id: go
         uses: ./.github/actions/go-cache
