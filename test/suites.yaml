@@ -983,8 +983,8 @@ suites:
   # changes.
   # decision: the samba control is non-blocking until it has a green streak. A
   # ref-vs-ref divergence is a fixture or comparer bug, or Samba nondeterminism,
-  # not a DittoFS one: the 900-round run of 2026-12-11 diverged on readdir:listing
-  # at round 771280224. A command-list cell is not retried, so a flake has no
+  # not a DittoFS one: the 900-round runs of 2026-12-11 diverged on
+  # readdir:listing (#7999), at rounds 501959099 and 771280224. A command-list cell is not retried, so a flake has no
   # flaky grade; it is triaged from its report. Make it blocking once it holds.
   # decision: a random round's failure is triaged by hand from its report. The
   # tracker keys by test name, and round-N is not drawn again, so a deterministic
@@ -995,22 +995,24 @@ suites:
   # known set could otherwise fill the block once it turns on.
   fs-fuzz:
     tier: nightly
+    blocking: false
     format: junit
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+      - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
-    # The normal block is ~19m including the build; the extra headroom also
-    # covers a capped minimisation (fuzz.MinimiseBudget).
+    # The normal block is ~19m including the build; the test limit covers the
+    # block, and minimisation stops starting new replays after five minutes
+    # (fuzz.MinimiseBudget).
     timeout: { test: 30m, cell: 35m }
     options:
       samba:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan when minimisation completed, otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
+          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan (complete or capped), otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
         blocking: false
 

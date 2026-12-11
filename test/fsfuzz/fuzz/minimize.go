@@ -10,8 +10,9 @@ import (
 )
 
 // MinimiseBudget bounds a minimisation, so a slow divergence cannot consume the
-// cell's timeout. The best plan found when it expires is still reported.
-const MinimiseBudget = 5 * time.Minute
+// cell's timeout. The best plan found when it expires is still reported. It is
+// a variable so a test can shorten it.
+var MinimiseBudget = 5 * time.Minute
 
 // Executor runs a plan once.
 type Executor interface {

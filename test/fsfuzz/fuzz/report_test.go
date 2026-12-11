@@ -47,4 +47,33 @@ func TestReportWriteBeforeStability(t *testing.T) {
 	if got := string(b); !strings.Contains(got, "stable over") || strings.Contains(got, "not checked") {
 		t.Errorf("stable summary = %q, want the stable verdict", got)
 	}
+
+	rp.Minimized = &Minimized{Plan: p, Result: &Result{Plan: p}, Incomplete: true}
+	dir3, err := rp.Write(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(filepath.Join(dir3, "summary.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); !strings.Contains(got, "minimisation incomplete") {
+		t.Errorf("incomplete summary = %q, want the capped state", got)
+	}
+
+	root := t.TempDir()
+	stale := filepath.Join(root, "round-42", "minimized.plan")
+	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rp.Minimized = nil
+	if _, err := rp.Write(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Errorf("a report without minimisation left a stale minimised plan: %v", err)
+	}
 }

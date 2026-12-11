@@ -138,22 +138,22 @@ func TestJUnitRounds(t *testing.T) {
 // reads its protocol's list.
 func TestLoadKnown(t *testing.T) {
 	repo := t.TempDir()
-	known := filepath.Join(repo, "known.yaml")
-	if err := os.WriteFile(known, []byte("divergences: []\n"), 0o644); err != nil {
+	known := filepath.Join(repo, "test", "fsfuzz", "known-smb.yaml")
+	if err := os.MkdirAll(filepath.Dir(known), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(known, []byte("divergences:\n  - signature: x\n    reason: accepted\n    issue: \"#1\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got, err := loadKnown("ref", "smb", "", repo)
 	if err != nil || got != nil {
 		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
 	}
-	if _, err := loadKnown("dfs", "smb", known, repo); err != nil {
-		t.Errorf("dfs with an explicit file: %v", err)
+	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Has("x") {
+		t.Errorf("dfs default path = %v, %v; want the entry", got, err)
 	}
-	if _, err := loadKnown("ref", "smb", known, repo); err != nil {
-		t.Errorf("ref with an explicit file: %v", err)
-	}
-	if _, err := loadKnown("dfs", "smb", "", repo); err != nil {
-		t.Errorf("dfs default path may be absent: %v", err)
+	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Has("x") {
+		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
 	}
 }
 
@@ -199,5 +199,12 @@ func TestHandleDivergenceWritesBeforeReplay(t *testing.T) {
 	}
 	if !strings.Contains(got.Failure.Message, "report ") {
 		t.Errorf("junit message %q does not name the report", got.Failure.Message)
+	}
+	b, err := os.ReadFile(junit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); !strings.Contains(s, "round-42") || !strings.Contains(s, "<failure") {
+		t.Errorf("junit before the replay = %q, want the failing case", s)
 	}
 }

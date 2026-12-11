@@ -25,8 +25,9 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 ```
 
 Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds. The log names the range and
-commit, and a failure names its round and the report directory, so it replays at that commit with
-`fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1` or from the
+commit, and a failure names its round and the report directory. Replaying needs the fixture up
+first (`fixture up --proto smb --dut ref`), then at that commit
+`fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
 reports not run instead. A timed-out run stops before `fixture down`, so on a host you keep, run
