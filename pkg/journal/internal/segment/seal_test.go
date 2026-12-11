@@ -1127,8 +1127,18 @@ func TestSealWaitsForTheInFlightAppends(t *testing.T) {
 	// segment may reach the seam before the append lands.
 	atDrain := make(chan struct{}, 1)
 	resumed := make(chan struct{}, 1)
-	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
-	e.s.SetSealResumedHook(func() { resumed <- struct{}{} })
+	e.s.SetSealDrainHook(func() {
+		select {
+		case atDrain <- struct{}{}:
+		default:
+		}
+	})
+	e.s.SetSealResumedHook(func() {
+		select {
+		case resumed <- struct{}{}:
+		default:
+		}
+	})
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
@@ -2015,7 +2025,12 @@ func TestSealCloseRacingADrainedSealRefusesWholeAndEnds(t *testing.T) {
 	// it, so the seal is waiting on the cond, its lock dropped, when the
 	// close below clears the stream's ref.
 	atDrain := make(chan struct{}, 1)
-	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
+	e.s.SetSealDrainHook(func() {
+		select {
+		case atDrain <- struct{}{}:
+		default:
+		}
+	})
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
@@ -2210,7 +2225,12 @@ func TestSealAnAppendArrivingMidSealParksAndRolls(t *testing.T) {
 		}()
 		sealReached(t, h, "held record write")
 		atDrain := make(chan struct{}, 1)
-		e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
+		e.s.SetSealDrainHook(func() {
+			select {
+			case atDrain <- struct{}{}:
+			default:
+			}
+		})
 		sealed := make(chan sealRace, 1)
 		go func() {
 			r, err := e.s.Seal(false)
@@ -2310,7 +2330,12 @@ func TestSealADrainedSyncFailureEndsTheSegment(t *testing.T) {
 	sealReached(t, h, "stream sync")
 
 	atDrain := make(chan struct{}, 1)
-	e.s.SetSealDrainHook(func() { atDrain <- struct{}{} })
+	e.s.SetSealDrainHook(func() {
+		select {
+		case atDrain <- struct{}{}:
+		default:
+		}
+	})
 	sealed := make(chan sealRace, 1)
 	go func() {
 		r, err := e.s.Seal(false)
