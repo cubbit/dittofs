@@ -2,10 +2,12 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
@@ -15,7 +17,8 @@ import (
 )
 
 // errCommit is the fault the test's store fails the audit record's write
-// with, the last write of a Write's transaction, after every core has run.
+// with: the last write of a Write's transaction, after every core has run,
+// and so the closest a key-value fault comes to failing its commit.
 var errCommit = errors.New("the commit is faulted")
 
 // A share's write core and a grant's, run in one Write, commit together or
@@ -64,13 +67,11 @@ func TestCoresCommitInTheirCallersTransaction(t *testing.T) {
 				ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys"}, Clients: []apiv1.ClientRule{}},
 			}})
 			if err != nil {
-				t.Errorf("the share's core: %v, want it written", err)
-				return err
+				return fmt.Errorf("the share's core: %w", err)
 			}
 			id = entity.ShareID(wrote)
 			if _, _, err := putGrant(t.Context(), tx, writeIn[grantDoc, struct{}]{ID: wrote, Sub: idString(user.ID), Body: grantDoc{Spec: apiv1.GrantSpec{Access: "read"}}}); err != nil {
-				t.Errorf("the grant's core: %v, want it written", err)
-				return err
+				return fmt.Errorf("the grant's core: %w", err)
 			}
 			return nil
 		})
@@ -110,5 +111,36 @@ func TestCoresCommitInTheirCallersTransaction(t *testing.T) {
 	}
 	if share, grant := found(id); !share || !grant {
 		t.Errorf("after the Write: share found %v, grant found %v, want both", share, grant)
+	}
+}
+
+// A write core judges the caller its context carries: the installation's
+// identity.ntlm, through the setting's core, is refused 403 to an operator
+// and passes the admin gate for an admin, whose write goes on to the
+// settings table, here absent. Catches a core that judges a role the route
+// handed it rather than the caller in its context.
+func TestCoreJudgesTheCallerInItsContext(t *testing.T) {
+	cp := ntlmStore(t)
+	for _, tc := range []struct {
+		role      entity.APIRole
+		forbidden bool
+	}{
+		{entity.RoleOperator, true},
+		{entity.RoleAdmin, false},
+	} {
+		ctx := auth.With(t.Context(), auth.Caller{Principal: entity.NewUser(), Role: tc.role})
+		err := cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			_, _, err := putSettingDoc(ctx, tx, writeIn[settingDoc, settingStep]{
+				Sub: auth.NTLMKey, Body: settingDoc{apiv1.SettingSpec{Value: []byte("false")}}, Step: settingStep{scope: installation},
+			})
+			return err
+		})
+		p, _ := problemOf(err)
+		switch {
+		case tc.forbidden && p.Code != apiv1.CodeForbidden:
+			t.Errorf("%s writing %s through the core: %v, want 403 forbidden", tc.role, auth.NTLMKey, err)
+		case !tc.forbidden && !errors.Is(err, errNoTable):
+			t.Errorf("%s writing %s through the core: %v, want it past the admin gate, refused only for the absent table", tc.role, auth.NTLMKey, err)
+		}
 	}
 }
