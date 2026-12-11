@@ -1,5 +1,3 @@
-//go:build engine_conformance
-
 package integration
 
 import (

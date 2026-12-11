@@ -354,16 +354,15 @@ suites:
   # against the real journal and fail until the engine and the journal calls they need land.
   engine-conformance:
     format: go-json
-    cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/... ./internal/vfs/integration/...
+    cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
     known: test/engine/known.yaml
     tier: pr
-  # The crash-and-restart soak over the composed engine, a short fixed list of seeds. Its run
-  # over the real journal is red until the journal can sync and recover. No -race: the race
-  # detector changes the timing a soak explores. engine-conformance covers the engine's races, and
-  # unit runs the soak's fault log, which carries no tag, under -race.
+  # The crash-and-restart soak over the composed engine, a short fixed list of seeds, over the
+  # real journal. No -race: the race detector changes the timing a soak explores. unit runs the
+  # rest of the package, the soak's fault log included, under -race.
   engine-soak:
     format: go-json
-    cmd: go test -tags=engine_conformance,engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
+    cmd: go test -tags=engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
     known: test/engine/soak-known.yaml
     tier: pr
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
@@ -394,7 +393,7 @@ suites:
   # The find runs after s=$? so the cell's exit stays go test's.
   engine-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_conformance,engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The reconcile pass a live change waits on, at 10⁴ shares cold and under share churn, against

@@ -1,4 +1,4 @@
-//go:build engine_conformance && engine_soak
+//go:build engine_soak
 
 package integration
 
@@ -289,22 +289,19 @@ func (m *soakModel) owesLost(o *smbOpen) bool {
 	return false
 }
 
-// failWindow records a failed sync window holding the write w of f, nil
-// when the soak cannot tell which, while process proc serves it. It is a
-// loss of the file: each SMB open of it taken before is owed ErrLost on one
-// flush, its next Commit without an open answers a changed verifier, and w
-// reads as the file did before it (RFC 8 §5.1).
+// failWindow records a failed sync window holding the write w of f, while
+// process proc serves it. It is a loss of the file: each SMB open of it taken
+// before is owed ErrLost on one flush, its next Commit without an open answers
+// a changed verifier, and w reads as the file did before it (RFC 8 §5.1).
+//
+// ponytail: only TestOracle's rows call it; the soak over the real journal
+// never does, since the journal re-appends a failed window. Call it from the
+// soak when a seed reaches a window the journal drops.
 func (m *soakModel) failWindow(f *fileModel, proc int, w *soakOp) {
 	m.lose(f, proc)
 
-	var v vfs.Verifier
-
-	if w != nil {
-		w.dropped = true
-		v = w.verifier
-	}
-
-	f.window = &failedWindow{proc: proc, verifier: v}
+	w.dropped = true
+	f.window = &failedWindow{proc: proc, verifier: w.verifier}
 }
 
 // nfsCommit judges a Commit of f without an open, in process proc, that

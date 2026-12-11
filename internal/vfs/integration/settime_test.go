@@ -1,12 +1,9 @@
-//go:build engine_conformance
-
 package integration
 
 import (
 	"testing"
 	"time"
 
-	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -26,9 +23,7 @@ func (c *composition) mtime(t *testing.T, h vfs.Handle) time.Time {
 // restore sets one, is what GetAttr answers before that write's existence
 // commits, after it does and after a crash re-applies the journal; a write
 // after the change moves the mtime on again.
-func TestAnMtimeSetAfterAStagedWriteSurvivesIt(t *testing.T) { overBoth(t, mtimeSetAfterAStagedWrite) }
-
-func mtimeSetAfterAStagedWrite(t *testing.T, opts ...enginetest.Option) {
+func TestAnMtimeSetAfterAStagedWriteSurvivesIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		ch   func(old time.Time) vfs.AttrChange
@@ -41,7 +36,7 @@ func mtimeSetAfterAStagedWrite(t *testing.T, opts ...enginetest.Option) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := compose(t, opts...)
+			c := compose(t)
 			ctx := t.Context()
 			h, id := c.File("f")
 			if _, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(h), 0, []byte("staged"), vfs.Unstable); err != nil {
