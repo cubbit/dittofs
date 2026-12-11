@@ -1064,6 +1064,10 @@ func TestDoneHeldBounds(t *testing.T) {
 	r.s.Done(small, math.MaxInt64)
 
 	sc := r.sc(1, Background)
+	if f := r.fc(1, Background); f.due-sc.round > wheelCap {
+		t.Errorf("flow 1 parked until round %d at round %d; want at most %d rounds", f.due, sc.round, wheelCap)
+	}
+
 	for r.round(Background) < sc.due {
 		r.serve()
 	}
@@ -1077,6 +1081,29 @@ func TestDoneHeldBounds(t *testing.T) {
 		}
 	}); p != "" || !slices.Equal(flows, []FlowKey{2, 2, 2, 2, 2}) {
 		t.Errorf("after the closed flow's store came due: served %v, panic %q; want flow 2 five times and no panic", flows, p)
+	}
+}
+
+// A lone flow in debt at the floor, on a store whose estimate is the largest
+// charge, so the quantum is the largest too, is released by the jump at the
+// wheel's cap and credited without its credit wrapping: its head is served.
+func TestFloorCreditAtTopQuantum(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: 1 << 40})}
+	r.s.AddStore(1, 1)
+	r.s.AddFlow(1, 1)
+	es := r.add(1, Background, 1<<40, 3)
+
+	a, b := r.next(), r.next()
+	if a != es[0] || b != es[1] || a.charge != maxCharge {
+		t.Fatalf("first two dispatches %v, %v charged %d; want the first two entries at %d", a, b, a.charge, maxCharge)
+	}
+
+	r.s.Done(a, math.MaxInt64)
+
+	if e := r.s.Next(); e != es[2] {
+		t.Fatalf("Next after the jump released the flow at the floor = %v, want its head", e)
 	}
 }
 

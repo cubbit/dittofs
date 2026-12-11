@@ -104,8 +104,9 @@ const wheelCap = 63
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
 const maxCharge = int64(1) << 61
 
-// minDeficit is the deepest debt a flow keeps.
-const minDeficit = math.MinInt64 / 2
+// minDeficit is the deepest debt a flow keeps: its negation plus the largest
+// quantum, 2^62, stays inside int64.
+const minDeficit = math.MinInt64 / 4
 
 // Sched is one half's scheduler.
 type Sched struct {
@@ -428,8 +429,9 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	s.settle(sc)
 
 	held = max(held, 0) // charge is bounded, so charge - held cannot overflow
-	// The floor keeps a charge or quantum less the deficit, and its negation,
-	// inside int64; a debt that deep parks at the wheel's cap either way.
+	// The floor keeps a charge or quantum less the deficit, and its negation
+	// plus a quantum, inside int64; a debt that deep parks at the wheel's cap
+	// either way.
 	fc.deficit = max(satAdd(fc.deficit, e.charge-int64(held)), minDeficit)
 	if fc.len == 0 {
 		if fc.running == 0 {
@@ -998,11 +1000,11 @@ func (s *Sched) rebucket(sc *storeClass) {
 // again; see the second exception below. A store spliced back from its wheel
 // enters its quantum bucket and the count of waiting stores only at its first
 // visit, so both can lag by up to one round, in which a store can reach its
-// cap; revisit that when a profile
-// shows a store above its fair share across rounds. Revisit the forgiveness
-// when a profile shows flows whose queues empty between overruns taking more
-// than their share of worker-time, and the parking quantum when one shows
-// fast flows waiting out rounds they had paid beside a slow store.
+// cap; revisit that when a profile shows a store above its fair share across
+// rounds. Revisit the forgiveness when a profile shows flows whose queues
+// empty between overruns taking more than their share of worker-time, and the
+// parking quantum when one shows fast flows waiting out rounds they had paid
+// beside a slow store.
 //
 // ponytail: two cases cost more than O(1) per Next. First, a debt over 63
 // rounds re-parks once per 63 rounds, and a Next where every flow of the
