@@ -96,19 +96,19 @@ expect "a built-in variable is accepted" 0 "ok:"
 reset; dash a 2 "" 'up' >"$WORK/d/a.json"
 expect "a panel without a description is refused" 1 'panel "P" has no description'
 
-reset; dash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
 expect "an undeclared engine series is refused" 1 "dittofs_engine_bogus_total is not a series"
 
 reset; dash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/other.json"
 expect "series names are checked in engine.json only" 0 "ok:"
 
-reset; dash a 3 "what" 'rate(dittofs_engine_read_seconds_sum[1m]) / rate(dittofs_engine_read_seconds_count[1m])' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'rate(dittofs_engine_read_seconds_sum[1m]) / rate(dittofs_engine_read_seconds_count[1m])' >"$WORK/d/engine.json"
 expect "a histogram's _sum and _count are accepted" 0 "ok:"
 
-reset; dash a 3 "what" 'dittofs_engine_pending_existence_ops_total' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_pending_existence_ops_total' >"$WORK/d/engine.json"
 expect "an ingested _total is accepted" 0 "ok:"
 
-reset; dash a 3 "what" 'dittofs_health_export_partial_total{component="engine"}' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_health_export_partial_total{component="engine"}' >"$WORK/d/engine.json"
 expect "a declared health series is accepted" 0 "ok:"
 
 reset; cdash a 2 "what" 'up' top >"$WORK/d/a.json"
@@ -120,28 +120,28 @@ expect "a nested panel without a description is refused" 1 'panel "Nested" has n
 reset; cdash a 3 "what" 'up{instance="$inst"}' >"$WORK/d/a.json"
 expect "an undefined variable in a nested panel is refused" 1 'a query uses $inst, which the dashboard does not define'
 
-reset; cdash a 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
+reset; cdash dittofs-engine 3 "what" 'dittofs_engine_bogus_total' >"$WORK/d/engine.json"
 expect "a nested undeclared series is refused" 1 "dittofs_engine_bogus_total is not a series"
 
-reset; dash a 3 "what" 'dittofs_engine_pending_existence_ops' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_pending_existence_ops' >"$WORK/d/engine.json"
 expect "a counter without the _total the stack adds is refused" 1 "dittofs_engine_pending_existence_ops is not a series"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_total_sum' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_total_sum' >"$WORK/d/engine.json"
 expect "_sum on a counter is refused" 1 "dittofs_engine_self_fences_total_sum is not a series"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_total_bucket' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_total_bucket' >"$WORK/d/engine.json"
 expect "_bucket on a counter is refused" 1 "dittofs_engine_self_fences_total_bucket is not a series"
 
-reset; dash a 3 "what" 'dittofs_engine_read_seconds' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_read_seconds' >"$WORK/d/engine.json"
 expect "a histogram's bare name is refused" 1 "dittofs_engine_read_seconds is not a series"
 
-reset; dash a 3 "what" 'sum(rate(dittofs_engine_read_seconds_bucket[1m]))' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'sum(rate(dittofs_engine_read_seconds_bucket[1m]))' >"$WORK/d/engine.json"
 expect "a histogram's _bucket is accepted" 0 "ok:"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_total' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_total' >"$WORK/d/engine.json"
 expect "a counter declared with _total is accepted" 0 "ok:"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_total2' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_total2' >"$WORK/d/engine.json"
 expect "a series name with a digit is read whole and refused" 1 "dittofs_engine_self_fences_total2 is not a series"
 
 reset; printf '%s' '{"uid":"a","panels":[{"id":2,"type":"stat","title":""}]}' >"$WORK/d/a.json"
@@ -165,7 +165,7 @@ expect "a repeated uid that is a glob is named as it is" 1 "uid * is used by two
 reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(up{instance=\"$inst\"}, class)"}]' >"$WORK/d/a.json"
 expect "an undefined variable in a template variable's query is refused" 1 'a query uses $inst, which the dashboard does not define'
 
-reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(dittofs_engine_bogus_total, class)"}]' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 2 "what" 'up' | jq '.templating.list += [{name: "class", query: "label_values(dittofs_engine_bogus_total, class)"}]' >"$WORK/d/engine.json"
 expect "an undeclared series in a template variable's query is refused" 1 "dittofs_engine_bogus_total is not a series"
 
 reset; dash a 2 "what" 'up' | jq '.templating.list += [{name: "class", query: {query: "label_values(up{instance=\"$inst\"}, class)", refId: "A"}, definition: "label_values(up, class)"}]' >"$WORK/d/a.json"
@@ -180,7 +180,7 @@ var (
 )
 	counter(reads2, s.Reads2)
 GO
-reset; dash a 3 "what" 'dittofs_engine_reads2_total' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_reads2_total' >"$WORK/d/engine.json"
 expect "a declared series name with a digit is accepted" 0 "ok:" "$WORK/stats-digits.go"
 
 cat >"$WORK/stats-underscore.go" <<'GO'
@@ -189,16 +189,16 @@ var (
 )
 	histogram(read_seconds, s.Read)
 GO
-reset; dash a 3 "what" 'dittofs_engine_read_seconds_sum' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_read_seconds_sum' >"$WORK/d/engine.json"
 expect "a Go identifier with an underscore is read" 0 "ok:" "$WORK/stats-underscore.go"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_totalFOO' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_totalFOO' >"$WORK/d/engine.json"
 expect "a series name with an uppercase suffix is read whole and refused" 1 "dittofs_engine_self_fences_totalFOO is not a series"
 
-reset; dash a 3 "what" 'dittofs_engine_self_fences_total:foo' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'dittofs_engine_self_fences_total:foo' >"$WORK/d/engine.json"
 expect "a series name with a colon is read whole and refused" 1 "dittofs_engine_self_fences_total:foo is not a series"
 
-reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"
+reset; dash dittofs-engine 3 "what" 'up' >"$WORK/d/engine.json"
 expect "a missing stats file is one FAIL line" 1 "FAIL: $WORK/missing.go" "$WORK/missing.go"
 
 reset; dash a 2 "   " 'up' >"$WORK/d/a.json"

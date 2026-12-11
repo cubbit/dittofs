@@ -8,7 +8,8 @@
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
 #   4. has a description on every panel that is not a row.
-# engine.json also names, in its queries, only series the node exports:
+# The engine dashboard (uid dittofs-engine) also names, in its queries, only
+# series the node exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
 #      declared name lacks it), a histogram as name_sum, name_count or name_bucket.
@@ -94,7 +95,9 @@ for f in "${files[@]}"; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
 	done <<<"$titles"
 
-	if [ "$(basename -- "$f")" = engine.json ]; then
+	# The engine dashboard is found by uid, not by file name: its folder and
+	# numeric prefix change, its uid does not.
+	if [ "${uid:-}" = dittofs-engine ]; then
 		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||

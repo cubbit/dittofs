@@ -277,7 +277,10 @@ entry into the collector's config, each labelled `instance: name`. The name is
 what every dashboard's `Instance` selector lists, and it defaults to the host
 part when you write a bare `host:port`. `MONITORING_NODE_EXPORTER_TARGETS`
 does the same for node-exporter targets. Empty, each is the one local target
-named after this host, so the default stack lists exactly one instance.
+named after this host, so the default stack lists exactly one instance. Name
+each target after that node's host name: a node stamps its spans with
+`service.instance.id` = its host name, and `Journal Traces` filters on that
+value, so a name that is not the host name leaves traces out of the selector.
 
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
 overrides it:
