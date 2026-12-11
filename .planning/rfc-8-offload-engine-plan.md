@@ -189,7 +189,7 @@ and the pull request that does so closes #5757 (`Closes #5757`).
   unsuitable journal at start; §2.5 unread range at start; §2.5 reseed gates offer and eviction; §6.6
   minted names and intents; §6.7 widening; §6.7 stretch ends; §9.1 clone keeps writes outside its
   extent (offload half); §9.1 no pre-clone fill (a leg this plan adds, a demand read's fill stalled,
-  since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence; §7.1 stale ref; §7.1 the
+  since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence (the cluster stage's, #6580); §7.1 stale ref; §7.1 the
   order; §7.2 streaming, verified; §7.2 fill cannot fail a read; §7.2 fill loses to a write; §7.7
   re-resolution; §5.1 durable commits; §5.1 overwrite waits for existence (offload half); §7.6 zero ref
   under an overwrite; §9.1 Lost source run carried; §9.1 one source state; §2.5 clone resumed at a full
@@ -1135,7 +1135,7 @@ it after, as RFC 8 §2.6 orders.
 
 **Epic 22 estimate: 7 subtasks, 21.5 man-days.**
 
-`test/engine/known.yaml` burnt down to empty of this part's entries, as S5 and S6 land, and the
+`test/engine/offload-known.yaml` burnt down to empty but #6580's entry, as S5 and S6 land, and the
 benchmarks RFC 8 §15.4 names. Its size follows the components' and the journal's, not this part's
 (§6 point 2). **Owns:** RFC 8 §15.4 (B1 to B4, B6, B8; B5, B7 and B9 again with offload composed).
 **Done when:** every row of §1.4 is green over the real journal and the composed components, and each

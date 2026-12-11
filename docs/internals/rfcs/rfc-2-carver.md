@@ -102,7 +102,7 @@ the cutting is fixed now, because changing it later re-cuts all stored content.
 - **chunker**, **carver** — the chunker says where a chunk ends; the carver runs
   it over a stretch and hashes each chunk ([§1.2](#1.2%20Two%20layers%3A%20the%20chunker%20and%20the%20carver)).
 - **stretch** — one unbroken run of a file's bytes handed to one call. Its end is
-  *real* (a hole, the file's end) or *artificial* (the offer stopped there); an
+  *real* (a hole, the file's settled end) or *artificial* (the offer stopped there); an
   artificial end leaves its tail uncut for the next offer ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
 - **Target**, **Min**, **Max** — the one chunking setting, chosen per namespace,
   default 256 KiB, and the bounds derived from it, Target ÷ 4 and 4 × Target
