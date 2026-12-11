@@ -751,6 +751,8 @@ func (p *pipeline) refuse(tr *track, rec *resources.Buf, h Header, st stage, err
 // connection after where closeAfter.
 func (p *pipeline) answer(tr *track, rec *resources.Buf, h Header, s Status, buf *resources.Buf, wrap, closeAfter bool, cause error) {
 	defer rec.Release()
+	// Empty from Get, and cut all the same: the encoder appends, so a path
+	// that handed in a written buffer would send its bytes first.
 	buf.B = buf.B[:0]
 	if err := p.st.Header.Encode(h, s, buf); err != nil {
 		buf.Release()
@@ -1184,6 +1186,8 @@ func (p *pipeline) finish(tr *track, h Header, tb *OpTable, errs *ErrorTable, op
 	if pd != nil && pd.pend {
 		eh = p.st.Hold.Final(h, pd.grant)
 	}
+	// Empty from Get, and cut all the same: the encoder appends, so a path
+	// that handed in a written buffer would send its bytes first.
 	reply.B = reply.B[:0]
 	if encErr := p.encode(eh, s, reply, inv); encErr != nil {
 		reply.Release()

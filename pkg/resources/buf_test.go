@@ -416,9 +416,12 @@ func TestTryGetTakesOnlyWhatFitsWithNoWaiter(t *testing.T) {
 		got.Release()
 
 		b, ok := p.TryGet(client, n)
-		if !ok || len(b.B) != 0 || cap(b.B) < n || budget.Reserved() != charge {
-			t.Fatalf("TryGet(%d) on an empty budget: ok %v, %d reserved; want an empty buffer with room for %d bytes charged %d as Get charges it",
-				n, ok, budget.Reserved(), n, charge)
+		if !ok {
+			t.Fatalf("TryGet(%d) on an empty budget refused", n)
+		}
+		if len(b.B) != 0 || cap(b.B) < n || budget.Reserved() != charge {
+			t.Fatalf("TryGet(%d) on an empty budget: len %d, cap %d, %d reserved; want an empty buffer with room for %d bytes charged %d as Get charges it",
+				n, len(b.B), cap(b.B), budget.Reserved(), n, charge)
 		}
 		// 76 KiB of 100 are reserved: a second directory-class charge does not fit.
 		if _, ok := p.TryGet(client, n); ok || budget.Reserved() != charge {
@@ -772,6 +775,27 @@ func TestGrowHeadMovesTheOwnPartsAfterIt(t *testing.T) {
 	}
 	if got := string(joined(b)); got != "head+++AmidBtail" {
 		t.Errorf("the reply after GrowHead(3) reads %q, want \"head+++AmidBtail\"", got)
+	}
+}
+
+// The bytes GrowHead grows are zeros, whatever the array held there: an
+// earlier holder's past a reply of one part, and the bytes that moved on
+// past a head with parts after it. Catches either left for the caller.
+func TestGrowHeadClearsWhatItGrows(t *testing.T) {
+	stale := []byte("headSTALE")
+	b := &Buf{B: stale[:len("head")]}
+	if !b.GrowHead(3) {
+		t.Fatal("GrowHead(3) on a reply of one part with 5 bytes of room = false, want true")
+	}
+	if got := string(b.Head()); got != "head\x00\x00\x00" {
+		t.Errorf("one part: the head after GrowHead(3) = %q, want head and 3 zeros", got)
+	}
+	b = segmented(4 + 3 + 4 + 3)
+	if !b.GrowHead(3) {
+		t.Fatal("GrowHead(3) with 3 bytes of room = false, want true")
+	}
+	if got := string(joined(b)); got != "head\x00\x00\x00AmidBtail" {
+		t.Errorf("parts after the head: the reply after GrowHead(3) reads %q, want head, 3 zeros, then AmidBtail", got)
 	}
 }
 

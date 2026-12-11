@@ -198,6 +198,13 @@ type Data interface {
 	// sequence is StateError BadSeqID. A Refuse its own admission refuses
 	// answers that refusal, which moves the owner in cause's place.
 	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
+	// Read reads the file into dst from off and answers n, the bytes read,
+	// and whether they reach the file's end. It writes every byte of
+	// dst[:n], n <= len(dst), a hole's as zeros, so nothing dst held shows
+	// in them. It may answer n bytes and then the error for the run after
+	// them. Past n it promises nothing: a read that stops at a run it cannot
+	// read may have written the file's later bytes there, so a caller uses
+	// dst[:n] alone.
 	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)

@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"fmt"
 	"math"
 	"net/netip"
 
@@ -27,7 +28,7 @@ func NewReadPool() *resources.BufPool {
 // the charge. The handler returns it in its reply, whose encoder lends it to
 // the reply buffer, or releases it, through Lend, which cuts it to the bytes
 // Read filled: past them a pooled buffer holds an earlier READ's bytes,
-// which are never cleared.
+// which are never cleared. vfs.Data's Read writes every byte of dst[:n].
 func ReadBuffer(pool *resources.BufPool, n int) *resources.Buf {
 	if pool != nil && n > 0 {
 		if b, ok := pool.TryGet(netip.Addr{}, n); ok {
@@ -39,11 +40,24 @@ func ReadBuffer(pool *resources.BufPool, n int) *resources.Buf {
 }
 
 // Lend is what a reply carries as its data once n bytes were read into buf:
-// buf cut to n, or nil, buf released, where no byte was read.
+// buf cut to n, or nil, buf released, where no byte was read. An n past
+// len(buf.B) releases buf and panics.
+//
+// decision: an n past len(buf.B) is a Read that answered more bytes than it
+// was handed, a broken service, which no caller can answer for: Lend panics,
+// as the cut does on a fresh buffer, and core recovers the panic into the
+// fault status. On a pooled buffer the cut would not panic but reach into
+// capacity Read never wrote, an earlier READ's bytes. The buffer is released
+// first, since the read pool has no ceiling to bound one never released.
+// Overturned if such a read is to be answered an I/O error instead.
 func Lend(buf *resources.Buf, n int) *resources.Buf {
 	if n == 0 {
 		buf.Release()
 		return nil
+	}
+	if n > len(buf.B) {
+		buf.Release()
+		panic(fmt.Sprintf("nfs: a read answered %d bytes into a buffer of %d", n, len(buf.B)))
 	}
 	buf.B = buf.B[:n]
 	return buf

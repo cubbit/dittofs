@@ -80,7 +80,9 @@ type Content interface {
 	// LossSeq is the file's loss sequence now, with no sync; 0 for a share
 	// with no binding.
 	LossSeq(s entity.ShareID, f entity.FileID) uint64
-	// Read answers the verified bytes read, then the error.
+	// Read answers the verified bytes read, then the error. It writes every
+	// byte of dst[:n], n the bytes it answers, a hole's as zeros; past n it
+	// promises nothing.
 	Read(ctx context.Context, s entity.ShareID, f entity.FileID, off int64, dst []byte) (int, error)
 	Truncate(ctx context.Context, s entity.ShareID, f entity.FileID, size int64) error
 	Deallocate(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) error

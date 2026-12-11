@@ -194,7 +194,7 @@ func chargeOf(n int) (class int, charge int64) {
 	return class, int64(capacity(class)) + overhead
 }
 
-// take hands out a buffer of n bytes in class, holding res.
+// take hands out a buffer of class, empty with room for n bytes, holding res.
 func (p *BufPool) take(class, n int, res Reservation) *Buf {
 	// decision: a buffer past the largest class is charged n and the
 	// overhead exactly, allocated at n, and dropped at its last Release. The
@@ -372,17 +372,17 @@ func (b *Buf) Head() []byte {
 
 // GrowHead lengthens b's first part by n bytes, the n past its end, moving
 // the bytes b holds after it, up to its tail b.B, n further along its array;
-// no lent segment moves. The n bytes are left as the array holds them, an
-// earlier holder's among them, for the caller to write before b is sent. It
-// reports false, changing nothing, when the array's capacity cannot hold n
-// more, or b's own bytes no longer lie in one array, as they stop doing when
-// b.B is appended past its capacity.
+// no lent segment moves. The n bytes are zeros, never an earlier holder's,
+// for the caller to write. It reports false, changing nothing, when the
+// array's capacity cannot hold n more, or b's own bytes no longer lie in one
+// array, as they stop doing when b.B is appended past its capacity.
 func (b *Buf) GrowHead(n int) bool {
 	if len(b.ended) == 0 {
 		if cap(b.B)-len(b.B) < n {
 			return false
 		}
 		b.B = b.B[:len(b.B)+n]
+		clear(b.B[len(b.B)-n:])
 		return true
 	}
 	head := b.ended[0]
@@ -392,6 +392,7 @@ func (b *Buf) GrowHead(n int) bool {
 	}
 	all := head[:cap(head)]
 	copy(all[len(head)+n:], all[len(head):end])
+	clear(all[len(head) : len(head)+n])
 	b.ended[0] = all[:len(head)+n]
 	// Every own part between two segments moves with the tail.
 	for i := 2; i < len(b.ended); i += 2 {
