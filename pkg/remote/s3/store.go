@@ -154,8 +154,8 @@ func (s *store) controlKey(r remote.Role) (string, bool) {
 // when the store compares the service's ETag instead.
 func (s *store) Checksum() remote.Checksum { return s.choice.sum }
 
-// Close marks the store closed: every later call is refused with
-// remote.ErrInvalid, and a second Close returns nil. It releases nothing of
+// Close marks the store closed: every later call that returns an error is
+// refused with remote.ErrInvalid, and a second Close returns nil. It releases nothing of
 // the client's, whose holder closes it once every store on it has closed.
 func (s *store) Close() error {
 	s.closed.Store(true)

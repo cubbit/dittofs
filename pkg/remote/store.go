@@ -66,6 +66,7 @@ type Store interface {
 
 	// Close releases the client. Stores are shared across shares; only the
 	// holder that opened one closes it (RFC 4 §4.10). Every other call that
-	// can fail is refused with ErrInvalid after Close; Close again returns nil.
+	// returns an error is refused with ErrInvalid after Close; Close again
+	// returns nil.
 	Close() error
 }
