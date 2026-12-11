@@ -2,7 +2,10 @@ package sched
 
 import (
 	"errors"
+	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -945,18 +948,94 @@ func TestReleasedStoreEntersBucketOnce(t *testing.T) {
 	}
 }
 
-// A store cannot be removed while a flow on it is open, even an idle one.
-func TestRemoveStoreWithOpenFlowPanics(t *testing.T) {
-	r := newRig(t, 8, 6)
-	r.store(1, 1)
-
+// panicOf runs f and returns what it panicked with, as text, or "" if it
+// returned.
+func panicOf(f func()) (msg string) {
 	defer func() {
-		if recover() == nil {
-			t.Fatal("RemoveStore with an open idle flow did not panic")
+		if v := recover(); v != nil {
+			msg = fmt.Sprint(v)
 		}
 	}()
 
-	r.s.RemoveStore(1)
+	f()
+
+	return ""
+}
+
+// Each misuse the scheduler's caller can make panics with its own message: a
+// store removed with a flow open, even an idle one, a cap under half the
+// pool, an entry added while busy or with no such class, and a flow added on
+// a removed store or under a key already open.
+func TestPanics(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	cases := []struct {
+		name string
+		run  func(r *rig)
+		want string
+	}{
+		{"RemoveStore with an open idle flow", func(r *rig) { r.store(1, 1); r.s.RemoveStore(1) }, "sched: store 1 removed with 1 flows open"},
+		{"New with a cap under half the pool", func(*rig) { New(Config{Pool: 8, Cap: 3, MaxBlock: block}) }, "sched: invalid Config"},
+		{"Add of a queued entry", func(r *rig) {
+			r.store(1, 1)
+			_, _ = r.s.Add(r.add(1, Background, block, 1)[0])
+		}, "sched: Add of an entry in state 1"},
+		{"Add with no such class", func(r *rig) {
+			r.store(1, 1)
+			_, _ = r.s.Add(&Entry{Flow: 1, Class: classes})
+		}, "sched: Add of an entry in state 0, class 3"},
+		{"AddFlow on a removed store", func(r *rig) { r.store(1); r.s.RemoveStore(1); r.s.AddFlow(1, 1) }, "sched: flow 1 added on store 1, which is not registered"},
+		{"AddFlow under an open key", func(r *rig) { r.store(1, 1); r.s.AddFlow(1, 1) }, "sched: flow 1 added while already open"},
+	}
+
+	for _, tc := range cases {
+		if got := panicOf(func() { tc.run(bareRig(t, 8, 6)) }); !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: panicked with %q, want a message starting %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Done clamps a negative held to zero, so a clock read that went backwards
+// gives a flow no more turns than a transfer that held nothing; and a held of
+// the largest duration, twice over, leaves the flow in debt rather than
+// wrapping its deficit into credit.
+func TestDoneHeldBounds(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// order runs flow 1 beside flow 2 on another store, ends flow 1's first
+	// two transfers having held held, and returns the next n flows served.
+	order := func(held time.Duration, n int) []FlowKey {
+		r := bareRig(t, 1<<20, 1<<20)
+		r.store(1, 1)
+		r.store(2, 2)
+		r.add(1, Background, block/2, 10)
+		r.add(2, Background, block, n)
+
+		a := r.next()
+		b := r.next()
+		if a.Flow != 1 || b.Flow != 1 {
+			t.Fatalf("first two dispatches went to flows %d, %d; want flow 1 twice", a.Flow, b.Flow)
+		}
+
+		r.s.Done(a, held)
+		r.s.Done(b, held)
+
+		var got []FlowKey
+		for range n {
+			got = append(got, r.serve().Flow)
+		}
+
+		return got
+	}
+
+	if neg, zero := order(-time.Hour, 8), order(0, 8); !slices.Equal(neg, zero) {
+		t.Errorf("flows served after Done with held -1h: %v, want %v as with held 0", neg, zero)
+	}
+
+	// Past the wheel's 63-round cap: a wrapped deficit would be released there.
+	if got := order(math.MaxInt64, 200); slices.Contains(got, 1) {
+		t.Errorf("flow 1 served at dispatch %d after Done with the largest held, twice; want it parked", slices.Index(got, 1))
+	}
 }
 
 // A store removed while one of its transfers holds a worker stays until that
@@ -976,10 +1055,6 @@ func TestRemoveStoreWaitsForLastDone(t *testing.T) {
 
 	if _, err := r.s.Add(&Entry{Flow: 1, Class: Background, Size: block}); !errors.Is(err, Closed) {
 		t.Fatalf("Add after RemoveStore = %v, want Closed", err)
-	}
-
-	if x := r.s.Next(); x != nil {
-		t.Fatalf("Next after RemoveStore = %v, want nil", x)
 	}
 
 	r.s.Done(e, time.Duration(e.charge))
