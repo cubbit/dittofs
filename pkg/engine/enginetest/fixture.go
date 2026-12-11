@@ -170,7 +170,8 @@ type Fixture struct {
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
 	ended   chan struct{}             // one value per removal batch span that ended
 	spansMu sync.Mutex
-	spans   []*Span // every span ended, in the order they ended
+	spans   []*Span        // every span ended, in the order they ended
+	open    map[string]int // spans begun and not yet ended, by name
 
 	// syncs is every sync a handle of the real journal answered, and stored
 	// every sync mark the store holds from this fixture's processes: those an
@@ -609,6 +610,12 @@ func (f *Fixture) Trace(
 ) (context.Context, func(error)) {
 	parent, _ := ctx.Value(spanKey{}).(*Span)
 	sp := &Span{Name: name, Attrs: attrs, Parent: parent}
+	f.spansMu.Lock()
+	if f.open == nil {
+		f.open = map[string]int{}
+	}
+	f.open[name]++
+	f.spansMu.Unlock()
 	batch := name == "engine.removal_batch"
 	if h := f.batches.Load(); batch && h != nil {
 		h.heldOne.Do(func() { close(h.held) })
@@ -621,6 +628,7 @@ func (f *Fixture) Trace(
 	return context.WithValue(ctx, spanKey{}, sp), func(error) {
 		f.spansMu.Lock()
 		f.spans = append(f.spans, sp)
+		f.open[name]--
 		f.spansMu.Unlock()
 		if !batch {
 			return
@@ -638,6 +646,14 @@ func (f *Fixture) Spans() []*Span {
 	defer f.spansMu.Unlock()
 
 	return slices.Clone(f.spans)
+}
+
+// Open is how many spans named name are open now: begun and not yet ended.
+func (f *Fixture) Open(name string) int {
+	f.spansMu.Lock()
+	defer f.spansMu.Unlock()
+
+	return f.open[name]
 }
 
 // New creates the journal and the store, then starts a process over them: the
