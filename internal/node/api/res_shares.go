@@ -102,23 +102,23 @@ var newShares = writing[apiv1.NewShare]{kind: entity.ResourceShare, read: func(t
 // the network can write. Overturned if a provisioning workflow shows the
 // extra grant call to be the common error, and then by a named template as
 // the default, not an open one.
-func createShare(_ context.Context, rq request[apiv1.NewShare], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Share, [16]byte, error) {
-	ns, err := entity.ParseShareID(rq.Body.Spec.Namespace)
+func createShare(_ context.Context, tx entity.ControlPlaneTx, in writeIn[apiv1.NewShare, struct{}]) (apiv1.Share, [16]byte, error) {
+	ns, err := entity.ParseShareID(in.Body.Spec.Namespace)
 	if err != nil {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.namespace", detail: "not a namespace ID"}
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.namespace", detail: "not a namespace ID"}
 	}
-	fold, ok := foldOf(rq.Body.Spec.CaseSensitivity)
+	fold, ok := foldOf(in.Body.Spec.CaseSensitivity)
 	if !ok {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.case_sensitivity", detail: "sensitive or insensitive"}
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.case_sensitivity", detail: "sensitive or insensitive"}
 	}
 	id := entity.NewShareID()
-	p, err := policyFrom(id, rq.Body.ExportPolicy, "export_policy.")
+	p, err := policyFrom(id, in.Body.ExportPolicy, "export_policy.")
 	if err != nil {
 		return apiv1.Share{}, id, err
 	}
-	sh := entity.Share{ID: id, Name: rq.Body.Spec.Name, Path: rq.Body.Spec.Path, Root: entity.NewFileID(), Fold: fold,
+	sh := entity.Share{ID: id, Name: in.Body.Spec.Name, Path: in.Body.Spec.Path, Root: entity.NewFileID(), Fold: fold,
 		Namespaces: []entity.NamespaceGen{{Namespace: entity.NamespaceID(ns)}}}
-	if err := rootFrom(tx, rq.Body.Root, &sh); err != nil {
+	if err := rootFrom(tx, in.Body.Root, &sh); err != nil {
 		return apiv1.Share{}, id, err
 	}
 	if _, err := tx.PutShare(sh, 0); err != nil {
@@ -189,22 +189,22 @@ func rootFrom(tx entity.ControlPlaneTx, r *apiv1.ShareRoot, sh *entity.Share) er
 // naming another namespace is refused, since only a re-home moves a share's
 // content, and one naming another case sensitivity, bound at the share's
 // creation; a null case sensitivity is the create's default, sensitive.
-func patchShare(_ context.Context, rq request[shareDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Share, [16]byte, error) {
-	sh, _, err := tx.Share(entity.ShareID(rq.ID))
+func patchShare(_ context.Context, tx entity.ControlPlaneTx, in writeIn[shareDoc, struct{}]) (apiv1.Share, [16]byte, error) {
+	sh, _, err := tx.Share(entity.ShareID(in.ID))
 	if err != nil {
-		return apiv1.Share{}, rq.ID, err
+		return apiv1.Share{}, in.ID, err
 	}
-	sh.Name, sh.Path = rq.Body.Spec.Name, rq.Body.Spec.Path
-	if sh.Generation, err = tx.PutShare(sh, rq.Expect); err != nil {
-		return apiv1.Share{}, rq.ID, err
+	sh.Name, sh.Path = in.Body.Spec.Name, in.Body.Spec.Path
+	if sh.Generation, err = tx.PutShare(sh, in.Expect); err != nil {
+		return apiv1.Share{}, in.ID, err
 	}
-	if id, err := entity.ParseShareID(rq.Body.Spec.Namespace); err != nil || idString(id) != namespaceOf(sh) {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.namespace", detail: "a share's namespace changes only by :rehome"}
+	if id, err := entity.ParseShareID(in.Body.Spec.Namespace); err != nil || idString(id) != namespaceOf(sh) {
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.namespace", detail: "a share's namespace changes only by :rehome"}
 	}
-	if f, ok := foldOf(rq.Body.Spec.CaseSensitivity); !ok || f != sh.Fold {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.case_sensitivity", detail: "bound when the share is created"}
+	if f, ok := foldOf(in.Body.Spec.CaseSensitivity); !ok || f != sh.Fold {
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.case_sensitivity", detail: "bound when the share is created"}
 	}
-	return shareOf(sh), rq.ID, nil
+	return shareOf(sh), in.ID, nil
 }
 
 // setState is :quiesce or :resume: one SetShareState from from to to, whose
