@@ -338,7 +338,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "Mean read latency",
-      "description": "Mean time a read took, counted over each point's window, which is wider on a longer range. Only a mean: the series has no buckets yet. Worry when it climbs under a steady load.",
+      "description": "Mean time a read took, measured over each point's window, which is wider on a longer range. Only a mean: the series has no buckets yet. Worry when it climbs under a steady load.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

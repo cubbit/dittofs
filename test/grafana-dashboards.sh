@@ -2,12 +2,13 @@
 # Checks the Grafana dashboards the local monitoring stack provisions.
 #
 # Every file in the dashboards directory:
-#   1. is a valid JSON object;
+#   1. is exactly one JSON document, and a JSON object;
 #   2. has a uid no other file has (and has one), and panel ids that are unique in the file (rows
 #      and the panels inside a collapsed row included);
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
-#   4. has a description on every panel that is not a row, a string with a visible character.
+#   4. has a description on every panel that is not a row: a string that is not only whitespace
+#      or zero-width characters (U+200B to U+200D, U+2060, U+FEFF).
 # engine.json also names, in its queries, only series the node exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
@@ -79,18 +80,22 @@ for f in "${files[@]}"; do
 
 	# QUERIES: every query of the file, the panels' targets and the template variables' queries.
 	# A jq failure on a malformed query is a FAIL, since a process substitution would hide it.
+	# [[name]] and [[name:format]] are variables only when closed by ]]: an unclosed [[name is not
+	# read as one. The format stops at a bracket, so a run of "[[a:" is scanned in linear time.
 	vars=$(jq -r --argjson b "$BUILTINS" "$QUERIES"'
 		([.templating.list[]?.name] + $b) as $ok
-		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)(?::[^\\]]*)?\\]\\]") | .[0] // .[1])
+		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)(?::[^\\[\\]]*)?\\]\\]") | .[0] // .[1])
 		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f") ||
 		{ bad "$name: could not read the queries"; continue; }
 	while IFS= read -r v; do
 		[ -n "$v" ] && bad "$name: a query uses \$$v, which the dashboard does not define"
 	done <<<"$vars"
 
+	# decision: only whitespace and the zero-width code points of rule 4 count as blank. Other
+	# invisible code points are not listed and pass.
 	titles=$(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
 		| select(.description | (type == "string" and test("[^\\s\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}]")) | not)
-		| ((.title | select(. != "")) // ("id " + (.id | tostring)))' "$f") ||
+		| ((.title | select(type == "string" and test("\\S"))) // ("id " + (.id | tostring)))' "$f") ||
 		{ bad "$name: could not read the panels"; continue; }
 	while IFS= read -r t; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
