@@ -42,8 +42,11 @@ const (
 	// blockTarget is the bytes the syncer option packs into one block; take it
 	// from enginetest once the option declares it.
 	blockTarget = 4 * mebi
-	// retryBackoffCap is the syncer's longest retry backoff (RFC 3 §2.4).
-	retryBackoffCap = 5 * time.Second
+	// carverMax is the carver's Max at the default Target of 256 KiB: four
+	// times it (RFC 2 §3.2). On an artificial end the carver emits nothing
+	// until it has Max bytes in view; take it from enginetest once the fixture
+	// exposes the namespace's carver settings.
+	carverMax = 4 * (256 << 10)
 	// pageSize is a small extent inside one chunk: a page.
 	pageSize = 4096
 	// listPage is the names one list of the remote store asks for.
@@ -130,9 +133,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	if err := f.E.Truncate(t.Context(), f.Share.ID, id, size); err != nil {
 		t.Fatalf("Truncate up: %v", err)
 	}
-	if got := refsFrom(t, f, id, cut); len(got) != 0 {
-		t.Errorf("refs at %v lie past the truncated size %d", got, cut)
-	}
+	refsGone(t, f, id, cut)
 	if got := offRead(t, f, id, cut, size-cut); !bytes.Equal(got, make([]byte, size-cut)) {
 		t.Error("the extent past the truncated size reads other than zeros after a truncate up")
 	}
@@ -160,7 +161,7 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	if err := g.RunPass(t.Context(), g.Share.ID); err != nil {
 		t.Fatalf("the current primary's pass: %v", err)
 	}
-	refs, applied := chunksOf(t, g, id, mebi), g.Committed(h).Applied
+	refs, applied, objs := chunksOf(t, g, id, mebi), g.Committed(h).Applied, stored(t, g.Remote())
 
 	staleOffload := f.RunPass(t.Context(), f.Share.ID)
 	offWrite(t, f, id, 0, pattern(mebi, 5))
@@ -173,6 +174,9 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	}
 	if staleOffload == nil || staleExistence == nil {
 		t.Errorf("the stale primary's offload pass answered %v and its existence commit %v, want both refused", staleOffload, staleExistence)
+	}
+	if got := stored(t, g.Remote()); !isSubset(objs, got) {
+		t.Errorf("after the stale primary's pass the store holds %v, want the current primary's %v kept", got, objs)
 	}
 	evictMarked(t, g, id, int64(len(current)))
 	if got := offRead(t, g, id, 0, int64(len(current))); !bytes.Equal(got, current) {
@@ -335,7 +339,9 @@ func TestRFC8A_Widening(t *testing.T) {
 // boundary, so the file chunks as one pass over it does, and once its held
 // tail reaches the maximum age the tail is cut and offloaded.
 func TestRFC8A_StretchEnds(t *testing.T) {
-	const n, limit = 2 * mebi, 512 << 10
+	// The limit is past the carver's Max, so a cut pass carves at least one
+	// chunk.
+	const n, limit = 4 * mebi, carverMax + carverMax/2
 	want := pattern(n, 10)
 	f := offloadFixture(t)
 
@@ -404,16 +410,16 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			if err := f.E.Truncate(t.Context(), f.Share.ID, id, n); err != nil {
 				t.Fatalf("Truncate up: %v", err)
 			}
-			if got := refsFrom(t, f, id, cut); len(got) != 0 {
-				t.Errorf("refs at %v lie inside the truncated extent", got)
+			refsGone(t, f, id, cut)
+			// A ref straddling cut starts below it, so only the read sees it.
+			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, make([]byte, n-cut)) {
+				t.Errorf("file %v's truncated extent [%d, %d) reads other than zeros after a truncate up", id, cut, n)
 			}
 		}},
 		{"deallocate", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID, _ string) error {
 			return f.E.Deallocate(t.Context(), f.Share.ID, id, cut, n-cut)
 		}, func(t *testing.T, f *enginetest.Fixture, _ []byte, id entity.FileID) {
-			if got := refsFrom(t, f, id, cut); len(got) != 0 {
-				t.Errorf("refs at %v lie inside the deallocated extent", got)
-			}
+			refsGone(t, f, id, cut)
 			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, make([]byte, n-cut)) {
 				t.Error("the deallocated extent reads other than zeros")
 			}
@@ -443,6 +449,10 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			offWrite(t, f, source, 0, src)
 			ageOut(f)
 			offPass(t, f)
+			// refsGone reads refs from the store's keys: they must parse.
+			if len(refsFrom(t, f, source, 0)) == 0 {
+				t.Fatal("no ref of the offloaded source reads from the store's keys, so no check of refs gone checks anything")
+			}
 
 			_, a := f.File("a")
 			_, b := f.File("b")
@@ -509,9 +519,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			if rm.past == nil {
 				for _, id := range []entity.FileID{a, b} {
 					// From the store's keys: a released file's lookup answers stale.
-					if got := refsFrom(t, f, id, 0); len(got) != 0 {
-						t.Errorf("refs at %v survive the release", got)
-					}
+					refsGone(t, f, id, 0)
 					if got := f.Offloaded(id); len(got) != 0 {
 						t.Errorf("the journal marks %v of a released file", got)
 					}
@@ -696,6 +704,11 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	if err := f.Evict(b); err != nil {
 		t.Errorf("Evict b after the re-offer: %v, want its extents evictable", err)
 	}
+	// Born dead, so b's reads must not need it: a ref names its chunk, not
+	// its block, so only a read with the block gone tells which block it uses.
+	if errs := r.Delete(t.Context(), []remote.Name{fresh[0]}); errors.Join(errs...) != nil {
+		t.Fatalf("delete the re-offer's block %v: %v", fresh[0], errors.Join(errs...))
+	}
 	if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
 		t.Error("the file reads other than its bytes after the re-offer")
 	}
@@ -735,8 +748,10 @@ func announce[T any](ch chan T, v T) {
 }
 
 // awaitRetry waits for the retry of a put whose reply was lost, advancing the
-// fixture's clock by the retry backoff cap once a wait is pending on it, so
-// the syncer's backoff, measured on that clock, ends.
+// fixture's clock by the offload retry's minimum backoff whenever a timer is
+// pending, so the syncer's backoff, measured on that clock and at most the
+// retry's maximum, ends. Other pending timers, the removal loop's and group
+// commit's, move with it, which these rows do not mind.
 func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name) remote.Name {
 	t.Helper()
 	for deadline := time.Now().Add(backstop); time.Now().Before(deadline); {
@@ -745,7 +760,7 @@ func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name)
 			return name
 		case <-time.After(10 * time.Millisecond):
 			if f.Clock.Pending() > 0 {
-				f.Clock.Advance(retryBackoffCap)
+				f.Clock.Advance(enginetest.Settings.OffloadRetryMin)
 			}
 		}
 	}
@@ -1003,6 +1018,34 @@ func refsFrom(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 		}
 	}
 	return out
+}
+
+// refsGone waits until no ref record of file id starts at or past off: a
+// removal masks the refs at once and its second phase drops their keys on the
+// removal loop after the call returns. Polling the store's keys is waiting on
+// that condition; the row fails naming the refs left once the backstop
+// passes.
+func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) {
+	t.Helper()
+	for deadline := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
+		got := refsFrom(t, f, id, off)
+		if len(got) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("refs of file %v at %v, at or past %d, remain %v after the removal", id, got, off, backstop)
+		}
+	}
+}
+
+// isSubset reports whether every name of want is in got.
+func isSubset(want, got []remote.Name) bool {
+	for _, n := range want {
+		if !slices.Contains(got, n) {
+			return false
+		}
+	}
+	return true
 }
 
 // evictMarked evicts file id once the journal marks its first n bytes

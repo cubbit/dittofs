@@ -13,8 +13,9 @@ import (
 
 // Offloaded reports exactly the extents whose bit the real journal set, and
 // Evict releases them: a file with no bit set reports none, one whose first
-// two of three adjacent entries are marked reports those two alone, as one
-// extent, and after Evict the journal holds no offloaded extent of it.
+// and third of three adjacent entries are marked reports two extents, and
+// with the second marked too reports one, and after Evict the journal holds
+// no offloaded extent of it.
 func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	f := New(t)
 	_, id := f.File("a")
@@ -43,15 +44,25 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	if !ok {
 		t.Fatalf("the share's handle %T cannot mark", f.Handle())
 	}
-	// The first two entries, each under its own version.
-	for _, e := range entries[:2] {
+	mark := func(e journal.IndexEntry) {
+		t.Helper()
 		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(id), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
 			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
 		}
 	}
-	want := []entity.Extent{{Offset: 0, Length: 8192}}
+	// The first and third entries, each under its own version: the gap
+	// between them keeps two extents.
+	mark(entries[0])
+	mark(entries[2])
+	want := []entity.Extent{{Length: writeSize}, {Offset: 2 * writeSize, Length: writeSize}}
 	if got := f.Offloaded(id); !slices.Equal(got, want) {
-		t.Fatalf("Offloaded after marking the first two entries = %v, want them as one extent %v", got, want)
+		t.Fatalf("Offloaded after marking the first and third entries = %v, want two extents %v", got, want)
+	}
+	// The second closes the gap: one extent.
+	mark(entries[1])
+	want = []entity.Extent{{Length: writes * writeSize}}
+	if got := f.Offloaded(id); !slices.Equal(got, want) {
+		t.Fatalf("Offloaded after marking all three entries = %v, want them as one extent %v", got, want)
 	}
 
 	if err := f.Evict(id); err != nil {

@@ -26,8 +26,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 6.4 guard is not a fence: two engines each believing it is primary for one file, and the store refuses the stale primary''s offload and existence commits. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
-  issue: '#6280'
+  reason: 'RFC 8 section 6.4 guard is not a fence: two engines each believing it is primary for one file, and the store refuses the stale primary''s offload and existence commits. Waits on the fixture composing the carver and the chain (epic 15), the syncer with the offload pass and a second primary (epic 16), and the store''s comparison of the fenced epoch, which a single node skips and the cluster stage brings, which turns it green.'
+  issue: '#6580'
 
 - test: TestRFC8A_MintedNamesAndIntents
   message: 'fixture: the carver is not composed'
@@ -74,7 +74,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a release: two passes in flight, one per file, each with its upload stalled, one removal recorded before its commit and one after; the commit drops the refs inside the removal and a straddler whole, and offers its outside part again. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a release: two passes in flight, one per file, each with its upload stalled, one release recorded before its commit and one after; both passes complete, and neither file keeps a ref or a mark. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 
 - test: TestRFC8A_TransferSurvivesARemoval/clone
