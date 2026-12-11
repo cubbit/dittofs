@@ -90,9 +90,9 @@ span per call; RFC 23 §4.3's amendment for the pre-write step.
   the settings route: E7.
 - The deferred actions and resources (`rehome`, `accept-copy`, the index rebuilds,
   `acknowledge-unreadable`, `drain`, `decommission`, `raise-format`, snapshots, backups, moves), a
-  remote store's credential rotation, a change of its endpoint, the provisioning file and the
-  `managed` part, the event streams, client eviction, a watch and a new namespace's first claim:
-  rows of the same ledger.
+  remote store's credential rotation, a change of its endpoint, the event streams, client
+  eviction, a watch and a new namespace's first claim: rows of the same ledger. The provisioning
+  file and the `managed` part: epic 9 (RFC 23's plan, §5).
 
 ### 1.3 Names used here
 
@@ -355,8 +355,8 @@ R9 is withdrawn: the connections route lands with its producer (§1.2).
   refuses `503` `unavailable`, or the RFC's own refusal where it names one. No marker.
 - **D14, the `identity.ntlm` rule is one function of the write's transaction**, called by the
   settings route, writing `Off` and clearing `Deleted` through E2's `ControlPlaneTx.SetNTLMOff(gen)`, its one writer
-  (setting `Deleted` is RFC 18's step's, through `SetNTHashDeleted`); a provisioning apply calls the same function once the provisioning file exists (a
-  ledger row). Beside it the route calls the `identity.netbios_name` validator RFC 18's epic 8 declares (its
+  (setting `Deleted` is RFC 18's step's, through `SetNTHashDeleted`); a provisioning apply calls the same function once the provisioning file exists (epic 9,
+  RFC 23's plan, §5). Beside it the route calls the `identity.netbios_name` validator RFC 18's epic 8 declares (its
   "NetBIOS name while joined" row; T8.8 in that epic's breakdown), also a function of
   the write's transaction: a put or delete of `identity.netbios_name` is refused while
   `Installation.Join`, a tracked read, says joined. No marker.

@@ -157,7 +157,7 @@ func (w *wired) apiStore(t *testing.T, token string) [16]byte {
 func (w *wired) apiNamespace(t *testing.T, token string, store [16]byte) entity.NamespaceID {
 	t.Helper()
 	r := w.send(t, http.MethodPost, "/api/v1/namespaces", token,
-		json.RawMessage(`{"spec":{"store":"`+uuid.UUID(store).String()+`","settings":{"remote.prefix":"`+uuid.NewString()+`/"}}}`), idemKey()...)
+		json.RawMessage(`{"spec":{"store":"`+uuid.UUID(store).String()+`","settings":{"remote.prefix":"`+uuid.NewString()+`/","encrypts":false}}}`), idemKey()...)
 	var ns apiv1.Namespace
 	if r.status != http.StatusCreated || json.Unmarshal(r.body, &ns) != nil {
 		t.Fatalf("POST /api/v1/namespaces: answered %d %s, want 201", r.status, r.body)

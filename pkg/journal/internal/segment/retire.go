@@ -263,7 +263,7 @@ func (r *Retirer) retire(id core.SegmentID, reason Reason, claim func(core.Segme
 	// released rather than kept: the segment was not retired, so R57 does
 	// not reach it, and the right reason's retirement may claim again.
 	if st != reasonState(reason) {
-		r.cfg.Set.Release(id)
+		r.cfg.Set.ReleaseAbandoned(id)
 		return Retirement{}, ErrWrongReason
 	}
 
@@ -477,7 +477,7 @@ func (r *Retirer) unlink(id core.SegmentID, st State) (Retirement, error) {
 		if err := r.cfg.FS.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			// The segment stays in the set, accounted, and the claim goes
 			// back so a retry can take it again: it was not retired.
-			r.cfg.Set.Release(id)
+			r.cfg.Set.ReleaseAbandoned(id)
 			return ret, fmt.Errorf("segment: retiring %d: unlink %s: %w", uint64(id), name, err)
 		}
 	}

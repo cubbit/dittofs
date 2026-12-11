@@ -97,16 +97,10 @@ type UnindexedRecord struct {
 // landing names — at which point the fold requires the marker and
 // retained halves too.
 //
-// decision: a descriptor the cache refuses answers ErrNoDescriptor, and
-// the pass fails on it as itself wherever it is met: the walk's whole
-// segment fails the pass; a candidate's report-time read fails the pass;
-// the fold's open of the segment fails the pass; and a fold aside's or
-// clone target's body read fails the pass like the fold's open — the
-// hold sites pass the refusal up, never holding it, and nothing the fold
-// reads turns it into a withheld half. All four are one rule: no budget
-// refusal turns into a verdict, and none is collected as a device range.
-// Overturned by a ruling that an operator pass waits on the budget
-// instead of failing, if a run on a loaded box ever shows it starved.
+// decision: an open the system refuses fails the pass wherever it is met:
+// the walk's whole segment, a candidate's report-time read, the fold's open,
+// and a fold aside's or clone target's body read. No open refusal turns into
+// a verdict, and none is collected as a device range.
 //
 // decision: a read the bound did not clear fails nothing here and names
 // nothing. A record no read could return is not a record that does not
@@ -379,11 +373,9 @@ func (c *Core) segmentSize(ctx context.Context, id core.SegmentID) (int64, error
 // fold reads as the gone class its caller already answers for.
 //
 // decision: the fold holds one open file at a time — the recovery reader's
-// own slot handle — but takes no descriptor of the budget for it, for the
-// file view opens none: its reads draw a cache reference per call, what
-// the cache's ErrNoDescriptor answers to like any caller's. Overturned by
-// a fold whose reads keep a reference of their own, which recovery's
-// reader would take as its own seam.
+// own slot handle — but takes no descriptor of the budget for it: its reads
+// draw a cache reference per call, as any caller's do. Overturned by a fold
+// whose reads keep a reference of their own.
 type cacheFS struct{ c *Core }
 
 // Open opens name through the cache when it names a segment, and through
@@ -396,7 +388,7 @@ func (s cacheFS) Open(name string) (storage.File, error) {
 	}
 	// The open answers by the segment's reach, so a gone or refused id
 	// fails the fold here — gone being the reclamation its caller drops,
-	// and the budget's refusal the pass's own error — never as a view a
+	// and the system's refusal the pass's own error — never as a view a
 	// later read would serve half of. The probe's reference is released at
 	// once: the view takes its own per read.
 	ref, err := s.c.cache.Acquire(id)

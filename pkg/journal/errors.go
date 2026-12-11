@@ -1,6 +1,8 @@
 package journal
 
 import (
+	"errors"
+
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
@@ -32,6 +34,13 @@ var (
 	ErrJournalReadOnly   = core.ErrJournalReadOnly
 	ErrUnsuitableStorage = core.ErrUnsuitableStorage
 	ErrUnreadable        = core.ErrUnreadable
+
+	// ErrStockExceedsDevice is an open's refusal when the configured first
+	// spare stock — the headroom, the repack reserve, the reconcile spare and
+	// the content spares, each one segment cap — is larger than the device
+	// holding the journal. The pool would otherwise fill the device trying
+	// to make it.
+	ErrStockExceedsDevice = errors.New("journal: the first spare stock does not fit the device")
 
 	// ErrReservationExhausted is a reserved write's refusal when what its
 	// reservation still holds does not cover the write. It is not a NoSpaceError:

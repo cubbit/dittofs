@@ -159,21 +159,6 @@ func (r *reader) readAt(name string, buf []byte, off int64, collect, scan bool) 
 	// holes it would have to serve — and no byte of it is classed,
 	// truncated or reported as lost. Withdrawn when an unread record can
 	// be held instead of refused.
-	if errors.Is(err, segment.ErrNoDescriptor) {
-		// A refused descriptor is the caller's own budget, not the
-		// device's answer: no byte failed to read, and a range collected
-		// here would name a device fault the seam never made. The branch
-		// sits before both arms below — the open's own collection and the
-		// body read's hold — so a budget refusal is collected by nobody;
-		// the body read's hold sites still hold any other error they
-		// meet, and it is the fold's Held answer over them that keeps a
-		// held record from misleading a diff. The caller reading through
-		// the journal's cache answers the refusal itself (Verify's doc
-		// names the rule); an open of its own directory meets one only
-		// while another reader of the budget holds one, its own readers
-		// being its only holders otherwise.
-		return n, err
-	}
 	// A segment gone answers as itself in both arms below, collected and
 	// held by nobody: the body-read arm's hold sites hold every other
 	// non-context error they meet — and it is that hold the caller's

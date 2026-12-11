@@ -3,10 +3,17 @@
 # repository's own hook of the same name, run in the dtc container, so the
 # machine needs no Go toolchain. Every hook here is this same file: change
 # them together.
+#
+# commit-msg and post-commit need only bash and git, and judge how the host's
+# git signs: its config, and the flags of the git process that ran the hook.
+# The container sees neither, so those two run here, as git's direct child.
 set -euo pipefail
 REPO="$(git rev-parse --show-toplevel)"
 HARNESS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 hook="$(basename "$0")"
+case "$hook" in
+    commit-msg|post-commit) exec "$REPO/.githooks/$hook" "$@" ;;
+esac
 if [ "${DT_IN_CONTAINER:-}" != 1 ]; then
     DITTOFS_REPO="$REPO" exec "$HARNESS/bin/dtc" shell "$HARNESS/githooks/$hook" "$@"
 fi

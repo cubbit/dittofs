@@ -281,8 +281,9 @@ type counterSpec struct {
 	get   func(c journal.Counters) float64
 }
 
-// journalCounters is every counter journal.Counters maintains. The corrupt
-// pair is exported alone, labelled by its outcome, below.
+// journalCounters is every counter journal.Counters maintains that is one
+// series per field. The corrupt pair and the descriptor counters are
+// exported separately below, labelled by outcome and by kind.
 var journalCounters = []counterSpec{
 	{"WrittenBytes", "written_bytes_total", "Client bytes accepted by WriteAt.", func(c journal.Counters) float64 { return float64(c.WrittenBytes) }},
 	{"FilledBytes", "filled_bytes_total", "Remote bytes placed by Fill.", func(c journal.Counters) float64 { return float64(c.FilledBytes) }},
@@ -461,12 +462,6 @@ var journalExcluded = map[string]exclusion{
 	// decision: the stream a mark belongs to is the label on each
 	// sync_mark series, not a series of its own.
 	"SyncMark.Stream": {reason: "the stream itself is the stream label on each sync_mark series"},
-	// decision: the descriptor counters are absent from journal.Counters —
-	// nothing maintains a source for either — and a zero would claim nothing
-	// is overrun. Each series lands with its source (RFC 1 §3.9's table holds
-	// their names).
-	"Counters.DescriptorOverruns":     {absent: true, reason: "absent from journal.Counters; nothing maintains a source yet"},
-	"Counters.DescriptorOpenFailures": {absent: true, reason: "absent from journal.Counters; nothing maintains a source yet"},
 
 	// decision: the read-only state's own fields carry the diagnosis behind
 	// the flag, and an export keeps no error text and no check identity: the
@@ -529,6 +524,11 @@ var journalExcluded = map[string]exclusion{
 	// same condition: an export that asks to chart the debt.
 	"Recovery.Counted":    {reason: "qualifies the owed flag, which carries no series: whether every range the debt covers has its reconciled record rides those records on disk"},
 	"Recovery.OwedReason": {reason: "qualifies the owed flag, which carries no series: the reason a debt stands is read with the flag, never charted apart from it"},
+	// decision: Unnamed qualifies the owed flag too — whether the debt covers
+	// a range the journal cannot account for — so it carries no series while
+	// the flag carries none, as the journal_unreconciled condition reports it.
+	"Recovery.Unaccounted": {reason: "qualifies the owed flag, which carries no series: this open's unaccounted findings are read with the flag, never charted apart from it"},
+	"Recovery.UnnamedDebt": {reason: "qualifies the owed flag, which carries no series: whether the debt's ranges name no record the journal can account for is read with the flag, never charted apart from it"},
 }
 
 // corruptExtentsName is the one labelled counter's series: extents dropped
@@ -536,6 +536,17 @@ var journalExcluded = map[string]exclusion{
 const corruptExtentsName = "dittofs_journal_corrupt_extents_total"
 
 var corruptExtents = journalDesc("corrupt_extents_total", "Extents dropped as corrupt; any data_loss is an alert.", "journal", "outcome")
+
+// The descriptor counters, labelled by the kind of open (RFC 1 §3.9).
+const (
+	descriptorOverrunsName     = "dittofs_journal_descriptor_overruns_total"
+	descriptorOpenFailuresName = "dittofs_journal_descriptor_open_failures_total"
+)
+
+var (
+	descriptorOverruns     = journalDesc("descriptor_overruns_total", "Opens of a segment file made past the descriptor bound because none under it could be closed.", "journal", "kind")
+	descriptorOpenFailures = journalDesc("descriptor_open_failures_total", "Opens of a segment file the system refused, each failing its call.", "journal", "kind")
+)
 
 // syncSeconds reads the journal's sync duration histogram, named after the
 // field it answers (Stats.SyncDuration), seconds its unit.
@@ -549,6 +560,8 @@ func journalDeps() map[string]*prometheus.Desc {
 		out["dittofs_journal_"+c.name] = journalDesc(c.name, c.help, "journal")
 	}
 	out[corruptExtentsName] = corruptExtents
+	out[descriptorOverrunsName] = descriptorOverruns
+	out[descriptorOpenFailuresName] = descriptorOpenFailures
 	for _, g := range journalGauges {
 		out["dittofs_journal_"+g.name] = journalDesc(g.name, g.help, "journal")
 	}
@@ -630,6 +643,10 @@ func (c *journalSeries) Collect(ch chan<- prometheus.Metric) {
 		}
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsDataLoss), id, "data_loss")
 		ch <- prometheus.MustNewConstMetric(corruptExtents, prometheus.CounterValue, float64(s.Counters.CorruptExtentsRepairable), id, "repairable")
+		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsRead), id, "read")
+		ch <- prometheus.MustNewConstMetric(descriptorOverruns, prometheus.CounterValue, float64(s.Counters.DescriptorOverrunsWrite), id, "write")
+		ch <- prometheus.MustNewConstMetric(descriptorOpenFailures, prometheus.CounterValue, float64(s.Counters.DescriptorOpenFailuresRead), id, "read")
+		ch <- prometheus.MustNewConstMetric(descriptorOpenFailures, prometheus.CounterValue, float64(s.Counters.DescriptorOpenFailuresWrite), id, "write")
 		for _, spec := range journalGauges {
 			ch <- prometheus.MustNewConstMetric(journalDescs["dittofs_journal_"+spec.name], prometheus.GaugeValue, spec.get(s, now), id)
 		}

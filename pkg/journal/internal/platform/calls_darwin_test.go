@@ -26,6 +26,7 @@ func TestSyscallTableIsReal(t *testing.T) {
 		{"fcntl", "unix.FcntlInt", got.fcntl, unix.FcntlInt},
 		{"fcntlFstore", "unix.FcntlFstore", got.fcntlFstore, unix.FcntlFstore},
 		{"fstat", "unix.Fstat", got.fstat, unix.Fstat},
+		{"statfs", "unix.Statfs", got.statfs, unix.Statfs},
 		{"ftruncate", "unix.Ftruncate", got.ftruncate, unix.Ftruncate},
 		{"close", "unix.Close", got.close, unix.Close},
 		{"pread", "unix.Pread", got.pread, unix.Pread},

@@ -113,7 +113,7 @@ cited by number and title and not copied.
 | --- | --- | --- |
 | rule 1, independent unit tests ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | tests run over the first part's in-memory journal and `kvstore` over the in-memory `kv.KV`, refs and blocks written through `kvstore`'s `Intend` and `Commit` and `codec.Store`'s put into RFC 4's in-memory store (kind 2, RFC 4's suite), fetched through RFC 3's real syncer, faults from RFC 4's fault wrapper (kind 3); a carved extent is one the journal never held, so no pass and no `Release` is needed; no engine-side double is written |
 | rule 2, fuzz the key and ref decoders the queue's rebuild reads | none | no decoder: the chunk location arrives decoded by `kvstore`, and the block body is RFC 4's codec's |
-| rule 3, observability follows RFC 25 | T17.2, T17.3, T17.4, T17.5, T17.7 | `engine_reads_total`'s `remote` class, `engine_fetches_total` by `shape`, `engine_fetch_bytes_total`, `engine_fills_total` by `result` and, on `declined`, `reason`, `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total` and `engine_reresolves_total`, as `Stats` fields with no share label; the `engine.fetch` span |
+| rule 3, observability follows RFC 25 | T17.2, T17.3, T17.4, T17.5, T17.7 | `engine_reads_total`'s `remote` class, `engine_fetches_total` by `shape`, `engine_fetch_bytes_total`, `engine_fills_total` by `result` and, on `declined`, `reason`, `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, the speculation in-flight pair `engine_speculation_inflight_bytes` and `engine_speculation_inflight_bytes_limit` (per share under the worst-n rule) and `engine_reresolves_total`, the counters as `Stats` fields with no share label; the `engine.fetch` span |
 | rule 4, profiling | T17.2, T17.5, T17.6, T17.7 | every test runs under `prof.Watch`; a read's fetch goroutines are joined before it returns, and each fill and prefetch consumer runs inside its binding's gate, so `Unbind` and `Close` wait for it and a leak fails the run; a read of held content still updates the read table (R30, R49) and counts used speculative bytes (D11), and that work must not allocate, asserted under `unit/engine-allocs`, the suite epic 15's T15.8 registers |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | asserted at `Read`'s reply and error, which the filesystem service consumes; a fill at the journal's next `ReadAt`; a location at the engine's re-resolution, not at the store; `-race` on every concurrent leg |
 | rule 6, known failures shrink | T17.2, T17.9 | each row of §15.1 and §15.2 this epic owns leaves `known.yaml` in the change that turns it green, or has its `message:` rewritten in the change that moves its first failing check |
@@ -173,7 +173,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R24 | A read asks for only its chunks when its missing bytes are at most a quarter of the block and it is not sequential (it neither starts at the block's beginning nor continues where the file's previous read ended), or when its fill will be declined; otherwise for the whole block | SHOULD | RFC 8 §7.8, as amended here | T17.4, T17.5 |
+| R24 | A read asks for only its chunks when its missing bytes are at most a quarter of the block and it is not sequential (it neither starts at the block's beginning nor continues where the file's previous read ended), or when `fill` will decline it by rule 1, 2 or 3 of RFC 8 §7.3; otherwise for the whole block | SHOULD | RFC 8 §7.8, as amended here | T17.4, T17.5 |
 | R25 | A fetch's ranges are whole chunks, each by its hash and recorded range, each distinct chunk once however many of the read's spans name it | invariant | RFC 3 §1.3 | T17.2, T17.4 |
 
 **Fill**
@@ -212,7 +212,7 @@ can cite them. Rows of §15 the epic turns green are listed last.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R41 | No lock, queue or other serialisation point shared by more than one file or share is held across I/O or a wait on a read's path: its fetch, and its hand-off to a fill and to the speculator; a fill and a hint run off that path (D3) | MUST NOT | RFC 8 §1.1 | T17.2, T17.5, T17.7 |
-| R42 | `engine_reads_total` counts a read served from the remote under `remote`; `engine_fetches_total` by `shape` `chunks` or `block`; `engine_fetch_bytes_total`; `engine_fills_total` by `result` `done`, `declined` or `refused`, a declined fill also by `reason` `low_water`, `scan` or `bound`; `engine_speculation_bytes_total` and `engine_speculation_used_bytes_total`; `engine_reresolves_total`; none share-labelled | MUST | RFC 8 §14 | T17.2, T17.3, T17.4, T17.5, T17.7 |
+| R42 | `engine_reads_total` counts a read served from the remote under `remote`; `engine_fetches_total` by `shape` `chunks` or `block`; `engine_fetch_bytes_total`; `engine_fills_total` by `result` `done`, `declined` or `refused`, a declined fill also by `reason` `low_water`, `scan` or `bound`; `engine_speculation_bytes_total` and `engine_speculation_used_bytes_total`; `engine_speculation_inflight_bytes` and `engine_speculation_inflight_bytes_limit`, per share under the worst-n rule; `engine_reresolves_total`; no counter share-labelled | MUST | RFC 8 §14 | T17.2, T17.3, T17.4, T17.5, T17.7 |
 | R43 | A content call opens an `engine.fetch` child span per fetch it waits on, carrying the share, the file, the bytes and the outcome | MUST | RFC 8 §14 | T17.2 |
 | R44 | A **Lost** or corrupt read logs the file and extent at `Error`, once per extent, on the remote path as on the journal's | MUST | RFC 8 §14 | T17.2, T17.3 |
 
@@ -619,7 +619,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Acceptance criteria:**
   - A 4 KiB random read of a 4 MiB block asks for its chunk; a read starting the block, or
     continuing the last, asks for the block; a read missing more than a quarter asks for the block;
-    any of these whose fill will be declined asks for its chunks.
+    any of these that `fill` will decline by rule 1, 2 or 3 asks for its chunks.
   - A file only ever read, with no pending work, keeps its read state between reads.
 - **Tests:** `blockShape` by table at the quarter's edge, one byte either side, and each row again
   with `fills` false, answering chunks (catches an off-by-one, a swapped condition or a declined
@@ -769,7 +769,9 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   once its stream has ended and its last fill has returned or been declined, so the budget also
   bounds the copies speculative fills hold (D3); speculative fills skipped
   below the low-water mark; `cancelQueued(j)` (D10), called from `capacity.go`'s refusal path;
-  `Stats.SpeculationBytes` and `SpeculationUsedBytes` (D11, its `ponytail:`). Consumed by epic 18,
+  `Stats.SpeculationBytes` and `SpeculationUsedBytes` (D11, its `ponytail:`); the atomic and
+  `ShareSettings.SpeculationBudget` exported as R42's `engine_speculation_inflight_bytes` and
+  `engine_speculation_inflight_bytes_limit`, per share under the worst-n rule. Consumed by epic 18,
   which calls `cancelQueued` from `write.go` (its T18.7).
 - **Acceptance criteria:**
   - Speculative bytes in flight for a share never exceed its budget.
@@ -778,7 +780,8 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - A speculatively filled extent read later counts its bytes as used.
 - **Tests:** §7.4 S3's budget row, 10³ files read sequentially at once with every prefetch held at
   the fault wrapper, asserting the sum of the held prefetches' requested bytes never passes the
-  budget, and `Stats.SpeculationBytes` equal to the bytes the released prefetches carried (catches a
+  budget, the in-flight gauge equal to the bytes held and its limit equal to the budget, and
+  `Stats.SpeculationBytes` equal to the bytes the released prefetches carried (catches a
   check after the issue, a release before the stream ends, or a whole-block prefetch charged at its
   wanted chunks only, R33, R42, R46); a hint over chunks that compress four to one, charged at
   their plaintext (catches a budget that bounds encoded bytes only, R33); a whole-block hint over a

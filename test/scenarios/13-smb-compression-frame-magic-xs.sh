@@ -6,7 +6,7 @@
 
 rclone mkdir s3:zstd
 S="$(dfs-store zstd --setting remote.compression=zstd)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=zstd/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=zstd/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create zstd --path /zstd --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set zstd --user tester --access read-write
 

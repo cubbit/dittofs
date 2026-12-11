@@ -2,6 +2,7 @@ package journaltest
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -141,6 +142,10 @@ type Fixture struct {
 	// journal whose pool is still filling in the background. Open's own
 	// callback sets it; nil until the first open.
 	spares core.SparesWait
+
+	// idle is the idle-sealer pass wait the opened journal handed over;
+	// nil until the first open.
+	idle core.IdlePass
 
 	// armedFault is the schedule the last FailNext or FailNextFrom armed,
 	// which FaultFired answers over after the seam's fault is gone too.
@@ -294,7 +299,8 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 	// storage stay the last word on theirs.
 	f.opts = append([]journal.Option{journal.WithMountProbe(f.mountProbe)}, append(opts[:len(opts):len(opts)],
 		journal.WithClock(clock), journal.WithSettings(settings),
-		journal.WithSparesReady(f.takeSparesWait))...)
+		journal.WithSparesReady(f.takeSparesWait),
+		journal.WithIdlePassReady(f.takeIdlePass))...)
 	tb.Cleanup(f.close)
 	return f
 }
@@ -323,6 +329,11 @@ func (f *Fixture) SetMountUnsuitable(on bool) { f.unsuitable.Store(on) }
 // journal it opened last — always its own, whose targets its own settings
 // sized, with no second copy of the sizing anywhere.
 func (f *Fixture) takeSparesWait(w core.SparesWait) { f.spares = w }
+
+// takeIdlePass is the callback Open hands the idle-sealer pass wait of the
+// journal it built. The fixture keeps the last one, as it keeps the spares
+// wait.
+func (f *Fixture) takeIdlePass(w core.IdlePass) { f.idle = w }
 
 // options returns the journal's options with a view of the seam the next
 // journal opened is the only one to use.
@@ -409,6 +420,7 @@ func (f *Fixture) close() {
 	// test retains, not what the fixture does.
 	clear(f.handles)
 	f.spares = nil
+	f.idle = nil
 
 	for _, err := range errs {
 		if err != nil && !errors.Is(err, journal.ErrClosed) {
@@ -1242,6 +1254,31 @@ func (f *Fixture) waitSpares() error {
 		f.tb.Fatalf("fixture: the open handed over no spare-pool wait")
 	}
 	return f.spares.WaitSpares(f.tb.Context())
+}
+
+// WaitIdlePass waits until the journal's idle sealer is blocked on its timer
+// and returns a channel closed when the pass the next clock advance wakes
+// completes. It returns nil for a fixture whose journal handed over no
+// sealer wait.
+func (f *Fixture) WaitIdlePass(ctx context.Context) (<-chan struct{}, error) {
+	f.tb.Helper()
+
+	if f.idle == nil {
+		return nil, nil
+	}
+	return f.idle.WaitPass(ctx)
+}
+
+// WaitReserveSpare waits for the pool's repack reserve and returns the
+// pool's own word: nil once it is ready, the spare refusal once the pool
+// stands idle with none, or the context's error.
+func (f *Fixture) WaitReserveSpare(ctx context.Context) error {
+	f.tb.Helper()
+
+	if f.spares == nil {
+		return nil
+	}
+	return f.spares.WaitReserveSpare(ctx)
 }
 
 // atCapacity reports whether err is the pool's idle-and-short refusal: a

@@ -12,7 +12,7 @@
 
 rclone mkdir s3:extra
 S="$(dfs-store extra)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=extra/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=extra/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create extra --path /extra --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set extra --user tester --access read-write
 

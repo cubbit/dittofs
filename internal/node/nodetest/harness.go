@@ -472,6 +472,22 @@ func (h *Harness) StorageKeyFile() string { return h.cfg.Bootstrap.Keys.Storage.
 // opened with the passphrase New sets.
 func (h *Harness) ProtocolKeyFile() string { return h.cfg.Bootstrap.Keys.Protocol.Local.File }
 
+// MasterKeyFile writes a fresh weak key file under t's temporary directory,
+// opened with the passphrase New sets, as a store's master key, and returns
+// its path and bytes.
+func (h *Harness) MasterKeyFile(t testing.TB) (string, []byte) {
+	t.Helper()
+	b, err := keyprovider.GenerateWeakKeyFile(passphrase)
+	if err != nil {
+		t.Fatalf("nodetest: generate a master key file: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "master.key")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatalf("nodetest: write the master key file: %v", err)
+	}
+	return path, b
+}
+
 // Store is a metadata store over the node's KV, for a test to write records
 // and read them back, as another node's would.
 func (h *Harness) Store() *metadata.Store { return h.store }

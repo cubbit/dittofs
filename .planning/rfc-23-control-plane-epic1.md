@@ -69,8 +69,8 @@ its drift test; the architecture tests that need no package this epic does not c
   `Store.Nodes()` serves them, and the node holds kvstore's views directly (D2); an exported
   `Records` interface is a row of
   [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger).
-- The resource envelope's `managed` part: it waits with the provisioning file, a row of
-  [the deferral ledger](rfc-23-control-plane-plan.md#61-deferral-ledger) (D9).
+- The resource envelope's `managed` part: it waits with the provisioning file, epic 9
+  ([RFC 23's plan, §5](rfc-23-control-plane-plan.md#epic-9--the-provisioning-file)) (D9).
 
 ### 1.3 Names used here
 
@@ -234,7 +234,7 @@ that subtasks and tests can cite them.
   plan's rename to `pkg/bootstrap` moves only the package. No marker.
 - **D9, the envelope has no `managed` part yet.** RFC 23 §4.1's example carries `"managed": null`,
   which only the provisioning file sets. A field added later is additive (§9), so the envelope
-  gains it with provisioning. No marker: §1.2 cites the ledger row.
+  gains it with provisioning, epic 9 (RFC 23's plan, §5). No marker: §1.2 cites that epic.
 - **D10, an architecture rule is a function of a source tree.** Each rule takes a root directory
   and returns its violations; the test runs it over the repository, expecting none, and over a
   `testdata` tree holding one planted violation, expecting exactly that one. So every rule keeps

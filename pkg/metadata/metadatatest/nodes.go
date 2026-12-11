@@ -176,7 +176,8 @@ func testNodeStatuses(t *testing.T, kvo Opener) {
 
 // The registered nodes' statuses are one per node record, in node ID
 // order: a node that has reported none reads as the zero status naming it,
-// and a status whose node has no record is left out.
+// and a status whose node has no record is left out. A write's NodeIDs lists
+// the same nodes.
 func testRegisteredStatuses(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	nodes := s.Nodes()
@@ -201,6 +202,9 @@ func testRegisteredStatuses(t *testing.T, kvo Opener) {
 			if n, ok, err := tx.Node(id); err != nil || ok != want || ok && n.ID != id {
 				t.Errorf("node %v read in a write: %+v, found %v, %v; want found %v", id, n, ok, err, want)
 			}
+		}
+		if got, err := tx.NodeIDs(); err != nil || !slices.Equal(got, []entity.NodeID{reporting, silent}) {
+			t.Errorf("node IDs listed in a write: %v, %v; want %v, the two nodes with a record", got, err, []entity.NodeID{reporting, silent})
 		}
 		return nil
 	})

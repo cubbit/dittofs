@@ -21,7 +21,7 @@ NODE="$(dfsctl node list -o json | jq -er '.[0].id')"
 dfs-store opts --setting remote.compression=zstd >/tmp/o1.out 2>&1 || echo "exit $?" >/tmp/o1.rc
 dfsctl setting set "node:$NODE" upload_workers 4 >/tmp/o2.out 2>&1 || echo "exit $?" >/tmp/o2.rc
 S="$(dfs-store opts)"
-dfsctl namespace create --store "$S" --setting remote.prefix=o3/ --setting namespace.encrypts=true >/tmp/o3.out 2>&1 || echo "exit $?" >/tmp/o3.rc
+dfsctl namespace create --store "$S" --setting remote.prefix=o3/ --encrypts >/tmp/o3.out 2>&1 || echo "exit $?" >/tmp/o3.rc
 dfsctl store list -o json >/tmp/stores.json
 dfsctl namespace list -o json >/tmp/namespaces.json
 dfsctl setting get "node:$NODE" upload_workers -o json >/tmp/workers.json || true
@@ -34,7 +34,7 @@ dfs-store opts --setting remote.compresion=zstd >/tmp/b4.out 2>&1 || echo "exit 
 
 # 3. A namespace with content: its store's bucket and its prefix must not change
 S="$(dfs-store opts)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=used/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=used/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create used --path /used --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set used --user tester --access read-write
 head -c 8M /dev/urandom >/tmp/u.bin
@@ -57,7 +57,10 @@ if grep -q unknown_key /tmp/o1.out /tmp/o2.out /tmp/o3.out /tmp/b1.out /tmp/b2.o
 jq -e 'any(.[]; .spec.settings["remote.compression"] == "zstd")' /tmp/stores.json || { test -e /tmp/o1.rc; grep -q remote.compression /tmp/o1.out; }
 # A successful write prints the key too, so its name counts only in a refusal
 jq -e '.spec.value == 4' /tmp/workers.json || { test -e /tmp/o2.rc; grep -q upload_workers /tmp/o2.out; }
-jq -e 'any(.[]; .spec.settings["namespace.encrypts"] == true)' /tmp/namespaces.json || { test -e /tmp/o3.rc; grep -q namespace.encrypts /tmp/o3.out; }
+# o3 states encrypts on a store whose chain does not encrypt: refused, naming the field
+test -e /tmp/o3.rc
+grep -q spec.settings.encrypts /tmp/o3.out
+jq -e 'all(.[]; .spec.settings.encrypts != true)' /tmp/namespaces.json
 test -e /tmp/b1.rc
 test -e /tmp/b2.rc
 test -e /tmp/b3.rc

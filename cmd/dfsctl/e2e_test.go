@@ -95,21 +95,21 @@ func secondUser(t *testing.T, bin, data string, h *nodetest.Harness) clisuite.Ru
 	})
 }
 
-// handOver replaces each file a "-file" flag names in args with a copy in
-// home owned by nobody: a row writes its secrets under its own temporary
-// directory, which only root may read. A file under data, the node's, is
-// refused rather than handed over, so no row can pass the node's files to
-// the child.
+// handOver replaces each file a "-file" flag, or verify-escrow's --copy,
+// names in args with a copy in home owned by nobody: a row writes its
+// secrets under its own temporary directory, which only root may read. A
+// file under data, the node's, is refused rather than handed over, so no
+// row can pass the node's files to the child.
 //
-// ponytail: only a file given as the argument after a flag ending in -file
-// is handed over, the form every row uses; a --flag=path argument stays
-// root's and its row fails on permission denied. The refusal of the node's
+// ponytail: only a file given as the argument after a flag ending in -file,
+// or after --copy, is handed over, the form every row uses; a --flag=path
+// argument stays root's and its row fails on permission denied. The refusal of the node's
 // files compares the path's text only, so a path through .. or a symlink
 // gets past it; every row passes a clean absolute path. Upgrade to a directory the
 // runner gives the rows to write their files in when a row needs another form.
 func handOver(args []string, home, data string) error {
 	for i := 1; i < len(args); i++ {
-		if !strings.HasSuffix(args[i-1], "-file") {
+		if !strings.HasSuffix(args[i-1], "-file") && args[i-1] != "--copy" {
 			continue
 		}
 		if strings.HasPrefix(args[i], data+string(filepath.Separator)) {

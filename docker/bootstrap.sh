@@ -194,7 +194,7 @@ namespaces=$(get /api/v1/namespaces) || { log "listing namespaces failed"; exit 
 namespace=$(first_id "$namespaces" "\"store\":\"$store\"")
 if [ -z "$namespace" ]; then
     namespace=$(call POST /api/v1/namespaces \
-        "{\"spec\":{\"store\":\"$store\",\"settings\":{\"namespace.prefix\":\"compose/\"}}}" \
+        "{\"spec\":{\"store\":\"$store\",\"settings\":{\"remote.prefix\":\"compose/\",\"encrypts\":false}}}" \
         "$KEY_NAMESPACE")
 fi
 

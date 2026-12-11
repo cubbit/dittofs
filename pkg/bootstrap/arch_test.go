@@ -45,7 +45,7 @@ var frozenExports = []string{
 		"API struct{Listen []string; TLS struct{CertFile string; KeyFile string}; " +
 		"Socket string}; " +
 		"Metrics struct{Listen string}; Sidecars struct{RPCBind struct{Socket string}}; Keys struct{Protocol WrappingKey; Storage WrappingKey}}",
-	"type Journal struct{Path string}",
+	"type Journal struct{Path string; Streams int; SpareTarget int}",
 	"type LogRotationConfig struct{MaxSize int; MaxBackups int; MaxAge int; Compress bool}",
 	"type LoggingConfig struct{Level string; Format string; Output string; " +
 		"Rotation LogRotationConfig}",
