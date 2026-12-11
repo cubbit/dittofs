@@ -36,7 +36,9 @@
 #   MONITORING_NODE_METRICS_TARGETS to a comma-separated list of
 #   name=host:port entries (e.g. host1=10.0.0.1:9090,host2=10.0.0.2:9090;
 #   the name is the Instance the dashboards select on and defaults to the
-#   host part), and MONITORING_NODE_EXPORTER_TARGETS the same way.
+#   host part), and MONITORING_NODE_EXPORTER_TARGETS the same way. Name each
+#   target after that node's host name: a node stamps its spans with
+#   service.instance.id = its host name, and Journal Traces filters on it.
 #   A random admin password is printed once on first start and
 #   stored, mode 600, in the state directory.
 #
@@ -142,10 +144,15 @@ read_password() {
 read_data_dir_record() {
     local rec
     rec="$(as_state_user cat "$DATA_DIR_RECORD" 2>/dev/null || true)"
-    rec="${rec%%$'\n'*}"
+    # A single-line absolute path only: a value holding a newline is refused
+    # rather than truncated. (A grep for a newline reads '\n' as the letter n
+    # in a basic regex, which refused every path containing one.)
     case "$rec" in
-        /*) printf '%s' "$rec" | grep -qv '\n' && printf '%s' "$rec" ;;
-    esac 2>/dev/null
+        *$'\n'*) return 0 ;;
+    esac
+    case "$rec" in
+        /*) printf '%s' "$rec" ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------
