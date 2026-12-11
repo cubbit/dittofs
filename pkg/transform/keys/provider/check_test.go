@@ -658,14 +658,27 @@ func TestARetiredKeyReadDestroyedAtAPeriodIsMarked(t *testing.T) {
 	if st := r.leaks.status(p); !sameIDs(st.MasterKeysDestroyed, a.id) {
 		t.Errorf("Status().MasterKeysDestroyed after a period read the retired A destroyed = %x, want A %x", st.MasterKeysDestroyed, a.id)
 	}
-	underA := 0
+	underA, dataKeyUnderB := 0, false
 	for _, row := range loadRows(t, r.records, ns) {
-		if rec, err := decodeKeyRecord(row.Record); err == nil && bytes.Equal(rec.masterKeyID, a.id[:]) {
+		rec, err := decodeKeyRecord(row.Record)
+		if err != nil {
+			if row.Record != nil {
+				t.Errorf("record %s %x does not decode: %v", row.Kind, row.ID, err)
+			}
+			continue
+		}
+		if row.Kind == keys.KindDataKey && row.State == stateCurrent && bytes.Equal(rec.masterKeyID, b.id[:]) {
+			dataKeyUnderB = true
+		}
+		if bytes.Equal(rec.masterKeyID, a.id[:]) {
 			underA++
 			if row.State != stateDestroyed {
 				t.Errorf("record %s %x under A after the period = state %v, want destroyed", row.Kind, row.ID, row.State)
 			}
 		}
+	}
+	if !dataKeyUnderB {
+		t.Error("control: no current data key is wrapped under B after the re-wrap; want the data key moved to B")
 	}
 	if underA == 0 {
 		t.Error("control: no record names A after the data key's re-wrap; want its older records")
