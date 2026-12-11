@@ -272,7 +272,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		sweep: newSweeper(),
 		fold:  newFolder(),
 	}
-	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema()); err != nil {
+	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema(), metadata.Metrics(cfg.Metrics)); err != nil {
 		// decision: over Badger a store whose first key has one of v1's
 		// prefixes is v1's, the only program that wrote one at
 		// metadata.badger.path, so it is refused as v1. This format's records
@@ -369,6 +369,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := reg.Register(n.fold.unfolded); err != nil {
 		return nil, fmt.Errorf("node: fold series: %w", err)
 	}
+	n.fold.seconds = cfg.Metrics.Histogram(foldSecondsSpec).WithLabelValues()
 	// The embedded backend exports its own figures; a KV that is no collector,
 	// the replicated backend's or a test's wrapper, exports none.
 	if c, ok := cfg.KV.(prometheus.Collector); ok {

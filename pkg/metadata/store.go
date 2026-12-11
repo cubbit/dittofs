@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/codec"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/google/uuid"
 )
 
@@ -112,6 +113,8 @@ type Store struct {
 	dirStates dirStates // the directories known to hold no time delta
 
 	settingSchema uint32 // the newest settings schema PutSetting writes
+
+	reg *metrics.Registry // where the store's series register; nil exports none
 }
 
 // Option sets one of a Store's values at Open.
@@ -240,6 +243,9 @@ func Open(ctx context.Context, db kv.KV, opts ...Option) (*Store, error) {
 	s := &Store{kv: db, format: f.Version, k: k, settingSchema: math.MaxUint32}
 	for _, o := range opts {
 		o(s)
+	}
+	if s.reg != nil {
+		s.kv = &kv.Observed{KV: db, Observer: newStoreMetrics(s.reg, db.Limits(), f.Version)}
 	}
 	return s, nil
 }

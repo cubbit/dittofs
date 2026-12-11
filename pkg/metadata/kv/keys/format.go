@@ -129,6 +129,13 @@ func subName(names map[byte]string, sub byte) string {
 	return fmt.Sprintf("0x%02x", sub)
 }
 
+// KindName is the name Describe gives a key kind, and false for a byte that
+// is no kind.
+func KindName(kind byte) (string, bool) {
+	n, ok := kindNames[kind]
+	return n, ok
+}
+
 var kindNames = map[byte]string{
 	KindStore: "", KindF: "F", KindS: "S",
 	KindC: "C", KindCR: "CR", KindB: "B", KindBR: "BR", KindBD: "BD", KindBC: "BC", KindI: "I", KindNS: "NS",
