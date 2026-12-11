@@ -553,7 +553,11 @@ func editACL(r *Request) (*Output, error) {
 	if err := applyACEEdit(d, r); err != nil {
 		return out, err
 	}
-	return out, unix.Setxattr(r.Path, name, d.Marshal(), 0)
+	b, err := d.Marshal()
+	if err != nil {
+		return out, unix.E2BIG
+	}
+	return out, unix.Setxattr(r.Path, name, b, 0)
 }
 
 // applyACEEdit inserts, removes or changes the one entry r names in d.

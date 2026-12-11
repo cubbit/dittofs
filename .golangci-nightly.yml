@@ -1234,18 +1234,12 @@ linters:
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/compare.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.seed(path, \"ftbtime\", int64(fileTime(t)))\\E\\s*$"
-      - path: "(^|/)\\Qtest/fsfuzz/fuzz/compare.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qrv, dv := int64(le64(ro.Bytes)), int64(le64(do.Bytes))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QCredential: &syscall.Credential{Uid: uint32(cred.UID), Gid: uint32(cred.GID), Groups: []uint32{}},\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreq.Attrs = uint32(v)\\E\\s*$"
-      - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreq.Mode = uint32(m)\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int(x), e\\E\\s*$"
@@ -1272,10 +1266,7 @@ linters:
         source: "^\\s*\\Qb[2+i] = byte(s.Authority >> (8 * (5 - i)))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[2:], uint16(l.size()))\\E\\s*$"
-      - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[4:], uint16(len(l.ACEs)))\\E\\s*$"
+        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[2:], uint16(size))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[off+2:], uint16(sz))\\E\\s*$"

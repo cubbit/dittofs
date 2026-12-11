@@ -4,6 +4,7 @@ package fuzz
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,7 +12,44 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cubbit/dittofs/test/fsfuzz/sd"
 )
+
+func mustMarshalSD(t *testing.T, d *sd.SD) []byte {
+	t.Helper()
+	b, err := d.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
+}
+
+func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
+	all := bytes.Repeat([]byte{0xFF}, 8)
+	zero := make([]byte, 8)
+	tick := func(v uint64) []byte {
+		b := make([]byte, 8)
+		binary.LittleEndian.PutUint64(b, v)
+		return b
+	}
+	s := Step{Op: "getbtime", Args: map[string]string{"path": "f0"}}
+
+	c := newComparer("sd", testResolver())
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: zero}}, Reply{Out: &Output{Bytes: all}}); d == nil || d.Sig != "getbtime:ftbtime:invalid" {
+		t.Fatalf("all-ones vs zero: got %+v, want getbtime:ftbtime:invalid", d)
+	}
+
+	c = newComparer("sd", testResolver())
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: all}}, Reply{Out: &Output{Bytes: all}}); d != nil {
+		t.Fatalf("all-ones vs all-ones: got %+v, want agreement", d)
+	}
+
+	c = newComparer("sd", testResolver())
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(0)}}, Reply{Out: &Output{Bytes: tick(5_000_000)}}); d != nil {
+		t.Fatalf("valid values within the first-look slack: got %+v, want agreement", d)
+	}
+}
 
 // A worker serves a sequence of requests against a local directory, and a
 // read returns the hash of exactly the bytes the pattern wrote.
@@ -80,7 +118,7 @@ func TestCompareSignatures(t *testing.T) {
 	a, _ := r.Parse("O:aliceG:DUD:(A;;FA;;;WD)")
 	b, _ := r.Parse("O:bobG:DUD:(A;;FA;;;WD)")
 	g := Step{User: "bob", Op: "getacl", Args: map[string]string{"path": "f0", "part": "ntsd"}}
-	d, _ = c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}})
+	d, _ = c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}})
 	if d == nil || d.Sig != "getacl:owner:alice/bob" {
 		t.Fatalf("got %+v", d)
 	}
@@ -96,7 +134,7 @@ func TestCompareSignatures(t *testing.T) {
 	} {
 		a, _ := r.Parse("O:aliceG:DU" + x.ref)
 		b, _ := r.Parse("O:aliceG:DU" + x.dut)
-		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}}); d == nil || d.Sig != x.sig {
+		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}}); d == nil || d.Sig != x.sig {
 			t.Errorf("%s vs %s: got %+v, want %s", x.ref, x.dut, d, x.sig)
 		}
 	}

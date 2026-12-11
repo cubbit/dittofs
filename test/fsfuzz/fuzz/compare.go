@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -277,8 +278,20 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 				formatFlags(uint64(ra), dosAttrNames), formatFlags(uint64(da), dosAttrNames)), nil
 		}
 	case "getbtime":
-		rv, dv := int64(le64(ro.Bytes)), int64(le64(do.Bytes))
-		if d := c.compareTime(s, path, "ftbtime", rv, dv, 1); d != nil {
+		rv, dv := le64(ro.Bytes), le64(do.Bytes)
+		// MS-FSCC 2.4.7: a FILETIME is an unsigned count of 100 ns ticks. A
+		// value with the top bit set is not a valid time, so it is compared
+		// as a raw value instead of being read as a negative int64 that the
+		// first-look slack would accept as close to zero.
+		if rv > math.MaxInt64 || dv > math.MaxInt64 {
+			if rv != dv {
+				d := div(s, "ftbtime", fmt.Sprintf("%#x", rv), fmt.Sprintf("%#x", dv))
+				d.Sig = "getbtime:ftbtime:invalid"
+				return d, nil
+			}
+			break
+		}
+		if d := c.compareTime(s, path, "ftbtime", int64(rv), int64(dv), 1); d != nil {
 			return d, nil
 		}
 	case "aceadd", "acedel", "aceedit":

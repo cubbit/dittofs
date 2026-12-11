@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -197,17 +198,45 @@ func (l *ACL) size() int {
 	return n
 }
 
-func (l *ACL) marshal(b []byte) {
+// validate reports an ACL whose 16-bit size, entry count or entry size field
+// would wrap. Every size the binary form records is 16 bits (MS-DTYP 2.4.5).
+func (l *ACL) validate() error {
+	if n := l.size(); n > math.MaxUint16 {
+		return fmt.Errorf("sd: ACL of %d bytes exceeds %d", n, math.MaxUint16)
+	}
+	if n := len(l.ACEs); n > math.MaxUint16 {
+		return fmt.Errorf("sd: ACL of %d entries exceeds %d", n, math.MaxUint16)
+	}
+	for _, a := range l.ACEs {
+		if n := a.size(); n > math.MaxUint16 {
+			return fmt.Errorf("sd: ACE of %d bytes exceeds %d", n, math.MaxUint16)
+		}
+	}
+	return nil
+}
+
+func (l *ACL) marshal(b []byte) error {
+	size := l.size()
+	if size > math.MaxUint16 {
+		return fmt.Errorf("sd: ACL of %d bytes exceeds %d", size, math.MaxUint16)
+	}
+	count := len(l.ACEs)
+	if count > math.MaxUint16 {
+		return fmt.Errorf("sd: ACL of %d entries exceeds %d", count, math.MaxUint16)
+	}
 	rev := l.Revision
 	if rev == 0 {
 		rev = 2
 	}
 	b[0] = rev
-	binary.LittleEndian.PutUint16(b[2:], uint16(l.size()))
-	binary.LittleEndian.PutUint16(b[4:], uint16(len(l.ACEs)))
+	binary.LittleEndian.PutUint16(b[2:], uint16(size))
+	binary.LittleEndian.PutUint16(b[4:], uint16(count))
 	off := 8
 	for _, a := range l.ACEs {
 		sz := a.size()
+		if sz > math.MaxUint16 {
+			return fmt.Errorf("sd: ACE of %d bytes exceeds %d", sz, math.MaxUint16)
+		}
 		b[off] = a.Type
 		b[off+1] = a.Flags
 		binary.LittleEndian.PutUint16(b[off+2:], uint16(sz))
@@ -219,6 +248,7 @@ func (l *ACL) marshal(b []byte) {
 		}
 		off += sz
 	}
+	return nil
 }
 
 func unmarshalACL(b []byte) (*ACL, error) {
@@ -273,8 +303,9 @@ type SD struct {
 
 // Marshal returns the self-relative binary form. DACLPresent and SACLPresent
 // are set from the ACLs present, keeping a null DACL when the caller set
-// DACLPresent with no DACL.
-func (d *SD) Marshal() []byte {
+// DACLPresent with no DACL. An ACL or ACE too large for its 16-bit size field
+// is refused rather than truncated.
+func (d *SD) Marshal() ([]byte, error) {
 	ctl := d.Control | SelfRelative
 	if d.DACL != nil {
 		ctl |= DACLPresent
@@ -285,10 +316,16 @@ func (d *SD) Marshal() []byte {
 	n := 20
 	var offOwner, offGroup, offSACL, offDACL int
 	if d.SACL != nil {
+		if err := d.SACL.validate(); err != nil {
+			return nil, err
+		}
 		offSACL = n
 		n += d.SACL.size()
 	}
 	if d.DACL != nil {
+		if err := d.DACL.validate(); err != nil {
+			return nil, err
+		}
 		offDACL = n
 		n += d.DACL.size()
 	}
@@ -308,10 +345,14 @@ func (d *SD) Marshal() []byte {
 	binary.LittleEndian.PutUint32(b[12:], uint32(offSACL))
 	binary.LittleEndian.PutUint32(b[16:], uint32(offDACL))
 	if d.SACL != nil {
-		d.SACL.marshal(b[offSACL:])
+		if err := d.SACL.marshal(b[offSACL:]); err != nil {
+			return nil, err
+		}
 	}
 	if d.DACL != nil {
-		d.DACL.marshal(b[offDACL:])
+		if err := d.DACL.marshal(b[offDACL:]); err != nil {
+			return nil, err
+		}
 	}
 	if d.Owner != nil {
 		d.Owner.marshal(b[offOwner:])
@@ -319,7 +360,7 @@ func (d *SD) Marshal() []byte {
 	if d.Group != nil {
 		d.Group.marshal(b[offGroup:])
 	}
-	return b
+	return b, nil
 }
 
 // Unmarshal parses a self-relative security descriptor.
