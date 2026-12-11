@@ -17,13 +17,17 @@
       flake = false;
     };
     # Connectathon and NetApp's nfstest: what a kernel client sees through an
-    # untuned mount. git.linux-nfs.org serves them over git:// only.
+    # untuned mount, from git.linux-nfs.org over https (its cgit path).
+    # cgit serves only git's dumb http protocol, which cannot fetch shallow,
+    # and Nix fetches a locked git input shallow when the lock records its
+    # revCount. So their flake.lock entries carry no revCount: drop it again
+    # after `nix flake update` writes one back.
     cthon04-src = {
-      url = "git+git://git.linux-nfs.org/projects/steved/cthon04.git";
+      url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git";
       flake = false;
     };
     nfstest-src = {
-      url = "git+git://git.linux-nfs.org/projects/mora/nfstest.git";
+      url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git";
       flake = false;
     };
   };
