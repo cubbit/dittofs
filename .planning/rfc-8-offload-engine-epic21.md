@@ -725,7 +725,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 - **Deliverables:**
   - The tag switch: a file pair in `pkg/engine/enginetest`, `offload_on.go` under
     `//go:build engine_offload || engine_ungated` and `offload_off.go` under its negation, each
-    declaring `offloadDefaults`: the carver, the chain, the syncer and the refs under the tags, and
+    declaring `offloadDefaults`: the carver, the chain and the refs under the tags (epic 16's D9 and
+    this epic's D11 compose the syncer on every engine already), and
     nothing without them. `New` applies it with epic 16's `ungatedDefaults` before a test's own
     options; `offloadDefaults` never sets `Gates`, so applied after `ungatedDefaults` it cannot undo
     `WithoutGates()`. No v1.0 file or build tag changes, and the `engine-conformance` cell runs as it
@@ -761,9 +762,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   chain and once with compression and encryption, offloads the same block in each, and asserts the
   stored bodies differ (catches a chain that never encodes). Epic 16's canary,
   `TestRFC8A_DefaultFixtureIsUngated`, runs in `engine-offload/ungated` over this build too, where
-  it checks that both defaults apply together; a second break check swaps the order in which `New`
-  applies the two defaults, and the canary must still pass (were `offloadDefaults` to set `Gates`,
-  it would fail).
+  it checks that both defaults apply together; a second break check makes `offloadDefaults` reset
+  `Gates`, and the canary must fail on its assertion, then the change is restored.
 
 ### T21.10 System scenarios at the integration tier, and one clock at the node
 

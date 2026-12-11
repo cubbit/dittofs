@@ -665,7 +665,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   -tags=engine_conformance,engine_ungated -run='^TestRFC8A_' -timeout=30m
   ./pkg/engine/conformance/...`: no `engine_offload` row file compiles there, and a new v1.0 row is
   picked up with no edit. Until T21.9 lands, the offload half of the switch is absent, so the option
-  runs v1.0's rows ungated with no offload composed; from T21.9 on, `offload_on.go` builds under
+  runs v1.0's rows ungated with no carver, chain or refs; from T21.9 on, `offload_on.go` builds under
   `engine_offload || engine_ungated`, the fixture there composes offload and has no gates, and R42 is
   fully proven. The option has its own known file, `test/engine/ungated-known.yaml`, holding #5757's
   three Group A rows (`TestRFC8A_RetryLaterAtTheShareLimit`,
@@ -674,8 +674,9 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   `fix: planned`, `category: feature`, the `reason`, `issue: "#5757"` and the `message`. The
   message is confirmed on T16.6's own CI run under `WithoutGates()`, since the text met there may
   differ from `known.yaml`'s. Epic 21's T21.9 owns them after this. The `-run` is `^TestRFC8A_`
-  alone: the first part's `TestRFC8_` rows (the quiesce, marks, lifecycle, write-clock and
-  version-limit load rows) cite §5.2, §15.2 or no section, never §15.1, so none is Group A, and
+  alone: the `A` in a row's name decides Group A membership, not the RFC section the row cites
+  (`TestRFC8A_RetryLaterAtTheShareLimit` cites §15.2 and stays in). The first part's `TestRFC8_`
+  rows (the quiesce, marks, lifecycle, write-clock and version-limit load rows) carry no `A`, and
   `^TestRFC8A?_` would pull in the §15.2 load runs. `engine_ungated` joins lint-go's `go vet -tags=` list. The
   suite's run time under `-race` measured against the cell's 30-minute timeout, and the timeout
   raised in `test/suites.yaml` if the rerun passes it.
