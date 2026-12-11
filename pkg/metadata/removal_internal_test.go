@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -705,6 +707,98 @@ func TestHoleCreditOtherPaths(t *testing.T) {
 				t.Errorf("Charged %d once done, holes give %d, want %d; holes %s", got, want, c.exact, f.holeRecords(file))
 			}
 			f.checkUsage()
+		})
+	}
+}
+
+// dropKV, once drop is set, commits every update with its writes dropped and
+// answers it committed, as a crashed process's store does, and closes landed
+// on the first such update.
+type dropKV struct {
+	kv.KV
+	drop   atomic.Bool
+	landed chan struct{}
+	once   sync.Once
+}
+
+func (d *dropKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	if !d.drop.Load() {
+		return d.KV.Update(ctx, fn)
+	}
+	d.once.Do(func() { close(d.landed) })
+	return d.KV.Update(ctx, func(tx kv.Txn) error { return fn(droppedTxn{tx}) })
+}
+
+type droppedTxn struct{ kv.Txn }
+
+func (droppedTxn) Set([]byte, []byte) error { return nil }
+func (droppedTxn) Delete([]byte) error      { return nil }
+
+// A batched removal loop whose batches never land, as under a crashed
+// process's store, still returns once its context is cancelled: phase 2's
+// Resume and a released file's prune each report more work after every
+// batch, so only the cancel can end them.
+func TestBatchLoopsStopOnCancelWhenNothingLands(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(f *cfix, file entity.FileID) func(context.Context) error
+	}{
+		{"Resume", func(f *cfix, file entity.FileID) func(context.Context) error {
+			f.exist(file, write(1, 0, 4*mib))
+			for i := range int64(4) {
+				h := chunk(byte(10 + i))
+				f.commit(file, carry(h), ref(i*mib, mib, h, 1, 1))
+			}
+			f.remove(file, truncate(2, 0))
+			f.s.SetKeyBudget(batchItemKeys + 4)
+			return func(ctx context.Context) error {
+				_, err := f.s.Content().Resume(ctx, f.share, file)
+				return err
+			}
+		}},
+		{"PruneRemovals", func(f *cfix, file entity.FileID) func(context.Context) error {
+			f.exist(file, write(1, 0, mib))
+			var kvs [][]byte
+			for i := range 20 {
+				unique := [32]byte{0: byte(i + 1)}
+				d := delta{Modify: f.clk.now(), Change: f.clk.now(), Version: entity.VersionOf(uint64(i + 2))}
+				kvs = append(kvs, append(deltasPrefix(f.share, file), unique[:]...), encodeDelta(d),
+					deltaFloorKey(f.share, file, d.Version, unique), encodeEmpty())
+			}
+			rows(t, f.s, kvs...)
+			f.unlinked(file)
+			f.remove(file, release(30))
+			f.resume(file)
+			f.s.SetKeyBudget(10)
+			return func(ctx context.Context) error {
+				return f.s.Content().PruneRemovals(ctx, f.share, file, entity.VersionOf(99))
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := &dropKV{landed: make(chan struct{})}
+			f := newContentFix(t, func(db kv.KV) kv.KV { d.KV = db; return d })
+			run := c.run(f, f.file(0))
+			d.drop.Store(true)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- run(ctx) }()
+			select {
+			case <-d.landed:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: no update reached the store within 10s", c.name)
+			}
+			cancel()
+			// No event marks a loop that never ends, so a bounded wait is the
+			// assertion: a loop that ignores the cancel spins past it.
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("%s after the cancel: %v, want context.Canceled", c.name, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s did not return within 10s of its context's cancel, with no batch landing", c.name)
+			}
 		})
 	}
 }
