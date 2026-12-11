@@ -4,8 +4,10 @@ package conformance
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"slices"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -31,14 +34,20 @@ import (
 // fault wrapper: the rows read what it stores from the store itself.
 //
 // A row that expects a file offloaded to its end first advances the clock by
-// the offload maximum age, so the end of its held tail is real (RFC 2 §2.4's
-// age exception), whether or not the file's current end is its settled end.
+// the offload maximum age, so the file's end is settled and so real (RFC 2
+// §2.4).
 
 const (
 	mebi = 1 << 20
 	// blockTarget is the bytes the syncer option packs into one block; take it
 	// from enginetest once the option declares it.
 	blockTarget = 4 * mebi
+	// retryBackoffCap is the syncer's longest retry backoff (RFC 3 §2.4).
+	retryBackoffCap = 5 * time.Second
+	// pageSize is a small extent inside one chunk: a page.
+	pageSize = 4096
+	// listPage is the names one list of the remote store asks for.
+	listPage = 1000
 	// backstop bounds every wait on an event, so a row whose event never
 	// comes fails naming it rather than hanging.
 	backstop = time.Minute
@@ -64,7 +73,9 @@ func TestRFC8A_PerBlockReporting(t *testing.T) {
 		off, ok := refOffset(id, key)
 		return ok && off >= middle.Offset && off < middle.End()
 	})
-	_ = f.RunPass(t.Context(), f.Share.ID) // the middle block's commit fails; the other two report
+	if err := f.RunPass(t.Context(), f.Share.ID); err == nil {
+		t.Error("the pass whose middle block's commit failed returned nil, want that failure")
+	}
 	f.FailUpdatesSetting(nil)
 
 	if objs := stored(t, f.Remote()); len(objs) != 3 {
@@ -84,7 +95,9 @@ func TestRFC8A_PerBlockReporting(t *testing.T) {
 func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
-	const size, cut = 4 * mebi, 4096
+	// A file of a few chunks, so a pass that ignores the guard reaches its
+	// first put well inside the window.
+	const size, cut = mebi, pageSize
 	offWrite(t, f, id, 0, pattern(size, 2))
 	ageOut(f)
 
@@ -117,8 +130,8 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	if err := f.E.Truncate(t.Context(), f.Share.ID, id, size); err != nil {
 		t.Fatalf("Truncate up: %v", err)
 	}
-	if got := carvedOf(t, f, id, cut, size-cut); len(got) != 0 {
-		t.Errorf("refs %v lie past the truncated size %d", got, cut)
+	if got := refsFrom(t, f, id, cut); len(got) != 0 {
+		t.Errorf("refs at %v lie past the truncated size %d", got, cut)
 	}
 	if got := offRead(t, f, id, cut, size-cut); !bytes.Equal(got, make([]byte, size-cut)) {
 		t.Error("the extent past the truncated size reads other than zeros after a truncate up")
@@ -128,11 +141,16 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 // Two engines each believe they are primary for one file, each with its own
 // guard: the store refuses the stale primary's offload commit and its
 // existence commit, so neither its refs nor its size reach the store, and the
-// file reads what the current primary wrote.
+// file reads what the current primary wrote. The stale primary's bytes have
+// their existence committed before the pair starts, so its pass, which
+// commits pending existence before it offers, reaches its offload commit.
 func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	f := offloadFixture(t)
 	h, id := f.File("a")
 	offWrite(t, f, id, 0, pattern(mebi, 3))
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+		t.Fatalf("the first primary's existence commit: %v", err)
+	}
 	ageOut(f)
 
 	g := f.PrimaryPair()
@@ -144,9 +162,8 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	}
 	refs, applied := chunksOf(t, g, id, mebi), g.Committed(h).Applied
 
-	offWrite(t, f, id, 0, pattern(mebi, 5))
-	ageOut(f)
 	staleOffload := f.RunPass(t.Context(), f.Share.ID)
+	offWrite(t, f, id, 0, pattern(mebi, 5))
 	staleExistence := f.E.CommitExistence(t.Context(), f.Share.ID, id)
 	if got := chunksOf(t, g, id, mebi); !slices.Equal(got, refs) {
 		t.Errorf("after the stale primary's pass the refs are %v, want the current primary's %v: its offload commit landed", got, refs)
@@ -157,6 +174,7 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	if staleOffload == nil || staleExistence == nil {
 		t.Errorf("the stale primary's offload pass answered %v and its existence commit %v, want both refused", staleOffload, staleExistence)
 	}
+	evictMarked(t, g, id, int64(len(current)))
 	if got := offRead(t, g, id, 0, int64(len(current))); !bytes.Equal(got, current) {
 		t.Error("the file reads other than what the current primary wrote")
 	}
@@ -238,7 +256,9 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 		t.Fatalf("remove the intent of %v: %v", abandoned, err)
 	}
 	releasePuts()
-	_ = recv(t, passed, "the pass whose intent was removed")
+	if err := recv(t, passed, "the pass whose intent was removed"); !errors.Is(err, metadata.ErrNoIntent) {
+		t.Errorf("the pass whose intent was removed returned %v, want %v: its commit fails", err, metadata.ErrNoIntent)
+	}
 	offPass(t, f)
 	after := stored(t, r)
 	reoffered := slices.DeleteFunc(slices.Clone(after), func(n remote.Name) bool { return slices.Contains(before, n) || n == abandoned })
@@ -260,9 +280,7 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 		id entity.FileID
 		p  []byte
 	}{{a, p}, {b, p}, {c, q}} {
-		if err := f.Evict(x.id); err != nil {
-			t.Fatalf("Evict: %v", err)
-		}
+		evictMarked(t, f, x.id, int64(len(x.p)))
 		if got := offRead(t, f, x.id, 0, int64(len(x.p))); !bytes.Equal(got, x.p) {
 			t.Error("a committed block reads other than its bytes after the delayed delete landed")
 		}
@@ -346,6 +364,9 @@ func TestRFC8A_StretchEnds(t *testing.T) {
 			}
 		}
 	}
+	if got := carvedOf(t, f, id, 0, n); len(got) == 0 {
+		t.Fatal("the cut passes committed no ref: they offered nothing")
+	}
 
 	ageOut(f)
 	offPass(t, f)
@@ -364,16 +385,17 @@ func TestRFC8A_StretchEnds(t *testing.T) {
 // follows. For a truncate, a deallocate, a release and a clone onto the file.
 func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 	const n = 4 * mebi
-	const cut = n/2 + 4096 // inside a chunk, so a ref straddles it
+	const cut = n/2 + pageSize // inside a chunk, so a ref straddles it
 
 	removals := []struct {
-		name   string
-		remove func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID) error
+		name string
+		// remove removes from file id, whose name is name.
+		remove func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID, name string) error
 		// past checks what the removed extent [cut, n) holds once both
 		// finish; nil for a release, which leaves the file nothing.
 		past func(t *testing.T, f *enginetest.Fixture, src []byte, id entity.FileID)
 	}{
-		{"truncate", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID) error {
+		{"truncate", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID, _ string) error {
 			return f.E.Truncate(t.Context(), f.Share.ID, id, cut)
 		}, func(t *testing.T, f *enginetest.Fixture, _ []byte, id entity.FileID) {
 			if got, err := f.E.Read(t.Context(), f.Share.ID, id, cut, make([]byte, n-cut)); got != 0 || err != nil {
@@ -382,25 +404,29 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			if err := f.E.Truncate(t.Context(), f.Share.ID, id, n); err != nil {
 				t.Fatalf("Truncate up: %v", err)
 			}
-			if got := carvedOf(t, f, id, cut, n-cut); len(got) != 0 {
-				t.Errorf("refs %v lie inside the truncated extent", got)
+			if got := refsFrom(t, f, id, cut); len(got) != 0 {
+				t.Errorf("refs at %v lie inside the truncated extent", got)
 			}
 		}},
-		{"deallocate", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID) error {
+		{"deallocate", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID, _ string) error {
 			return f.E.Deallocate(t.Context(), f.Share.ID, id, cut, n-cut)
 		}, func(t *testing.T, f *enginetest.Fixture, _ []byte, id entity.FileID) {
-			if got := carvedOf(t, f, id, cut, n-cut); len(got) != 0 {
-				t.Errorf("refs %v lie inside the deallocated extent", got)
+			if got := refsFrom(t, f, id, cut); len(got) != 0 {
+				t.Errorf("refs at %v lie inside the deallocated extent", got)
 			}
 			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, make([]byte, n-cut)) {
 				t.Error("the deallocated extent reads other than zeros")
 			}
 		}},
-		{"release", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID) error {
+		{"release", func(t *testing.T, f *enginetest.Fixture, _, id entity.FileID, name string) error {
+			// The store refuses to release a file that keeps a name.
+			if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name)); err != nil {
+				return fmt.Errorf("unlink: %w", err)
+			}
 			_, err := f.E.Delete(t.Context(), f.Share.ID, id)
 			return err
 		}, nil},
-		{"clone", func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID) error {
+		{"clone", func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID, _ string) error {
 			return f.E.Clone(t.Context(), f.Share.ID, source, f.Share.ID, id, vfserr.Extent{SrcOff: cut, DstOff: cut, Len: n - cut})
 		}, func(t *testing.T, f *enginetest.Fixture, src []byte, id entity.FileID) {
 			if got := offRead(t, f, id, cut, n-cut); !bytes.Equal(got, src[cut:]) {
@@ -452,7 +478,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			// a: the removal records before the commit, and never waits for
 			// the pass.
 			removedA := make(chan error, 1)
-			go func() { removedA <- rm.remove(t, f, source, a) }()
+			go func() { removedA <- rm.remove(t, f, source, a, "a") }()
 			if err := recv(t, removedA, "a's removal under its pass"); err != nil {
 				t.Fatalf("%s a under its pass: %v", rm.name, err)
 			}
@@ -464,7 +490,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			releasePuts()
 			recv(t, commitB.entered, "b's block commit")
 			removed := make(chan error, 1)
-			go func() { removed <- rm.remove(t, f, source, b) }()
+			go func() { removed <- rm.remove(t, f, source, b, "b") }()
 			f.Heal()
 			commitB.open()
 
@@ -482,8 +508,9 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 
 			if rm.past == nil {
 				for _, id := range []entity.FileID{a, b} {
-					if got := carvedOf(t, f, id, 0, n); len(got) != 0 {
-						t.Errorf("refs %v survive the release", got)
+					// From the store's keys: a released file's lookup answers stale.
+					if got := refsFrom(t, f, id, 0); len(got) != 0 {
+						t.Errorf("refs at %v survive the release", got)
 					}
 					if got := f.Offloaded(id); len(got) != 0 {
 						t.Errorf("the journal marks %v of a released file", got)
@@ -540,7 +567,11 @@ func TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence(t *testing.T) {
 	if got := f.Committed(h).Applied; got.Compare(applied) <= 0 {
 		t.Errorf("Commit answered with applied still %v: the overwrite's existence had not committed", got)
 	}
-	for _, s := range spansOf(t, f, id, at, int64(len(over))) {
+	spans := spansOf(t, f, id, at, int64(len(over)))
+	if len(spans) == 0 {
+		t.Error("the overwritten extent yields no span, so no overwrite record is checked")
+	}
+	for _, s := range spans {
 		if s.Class != entity.Uncarved || s.Overwrite == (entity.JournalVersion{}) {
 			t.Errorf("the overwritten span %+v is %v with no overwrite record; want the existence commit to record the overwrite", s.Extent, s.Class)
 		}
@@ -598,7 +629,8 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	// writes block keys, so a hold on those would hold it too.
 	commit := newHold(t, "set", "F‖*‖file="+hex.EncodeToString(a[:4])+"‖ref‖*", errors.New("the process died"))
 	f.FaultStore(commit)
-	go func() { _ = f.RunPass(t.Context(), f.Share.ID) }() // the dead process's pass
+	deadPass := make(chan error, 1)
+	go func() { deadPass <- f.RunPass(t.Context(), f.Share.ID) }() // the dead process's pass
 	recv(t, commit.entered, "a's block commit")
 	objs := stored(t, r)
 	if len(objs) != 1 {
@@ -614,15 +646,17 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	commit.open()
 	f.Crash()
 	f.Heal()
+	recv(t, deadPass, "the dead process's pass") // its error is the crash's, of no matter
 
 	offPass(t, f)
+	if intent, block := f.BlockRecords(entity.BlockName(first)); !intent || block {
+		t.Errorf("after the restart object %v has an intent %v and a block record %v, want its intent kept and no record", first, intent, block)
+	}
 	objs = stored(t, r)
 	if len(objs) != 2 || !slices.Contains(objs, first) {
 		t.Errorf("after the restart's re-offer the store holds %v, want %v kept and one new name", objs, first)
 	}
-	if err := f.Evict(a); err != nil {
-		t.Fatalf("Evict a: %v", err)
-	}
+	evictMarked(t, f, a, n)
 	if got := offRead(t, f, a, 0, n); !bytes.Equal(got, pa) {
 		t.Error("the file reads other than its bytes after the re-offer")
 	}
@@ -701,8 +735,8 @@ func announce[T any](ch chan T, v T) {
 }
 
 // awaitRetry waits for the retry of a put whose reply was lost, advancing the
-// fixture's clock five seconds a poll so the syncer's retry backoff, at most
-// five seconds and measured on that clock, ends.
+// fixture's clock by the retry backoff cap once a wait is pending on it, so
+// the syncer's backoff, measured on that clock, ends.
 func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name) remote.Name {
 	t.Helper()
 	for deadline := time.Now().Add(backstop); time.Now().Before(deadline); {
@@ -710,7 +744,9 @@ func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name)
 		case name := <-retried:
 			return name
 		case <-time.After(10 * time.Millisecond):
-			f.Clock.Advance(5 * time.Second)
+			if f.Clock.Pending() > 0 {
+				f.Clock.Advance(retryBackoffCap)
+			}
 		}
 	}
 	t.Fatalf("the retry of the put whose reply was lost: never happened within %v", backstop)
@@ -780,7 +816,7 @@ func stored(t *testing.T, r *memory.Wrapper) []remote.Name {
 	t.Helper()
 	var out []remote.Name
 	for after := remote.Cursor(""); ; {
-		page, next, done, err := r.List(t.Context(), after, 1000)
+		page, next, done, err := r.List(t.Context(), after, listPage)
 		if err != nil {
 			t.Fatalf("list the remote store: %v", err)
 		}
@@ -812,10 +848,9 @@ func object(t *testing.T, r *memory.Wrapper, name remote.Name) []byte {
 // pattern is n bytes drawn from seed, so no two runs chunk alike by accident.
 func pattern(n int64, seed uint64) []byte {
 	p := make([]byte, n)
-	rng := rand.New(rand.NewPCG(seed, seed))
-	for i := range p {
-		p[i] = byte(rng.Uint32())
-	}
+	var key [32]byte
+	binary.LittleEndian.PutUint64(key[:], seed)
+	_, _ = rand.NewChaCha8(key).Read(p) // never fails
 	return p
 }
 
@@ -950,4 +985,34 @@ func dropAsCorrupt(t *testing.T, f *enginetest.Fixture, p []byte) {
 		return
 	}
 	t.Fatal("no durable journal file holds the bytes to corrupt")
+}
+
+// refsFrom is the offsets of file id's ref records that start at or past off,
+// read from the store's keys, so no hole and no released file's stale lookup
+// hides them.
+func refsFrom(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) []int64 {
+	t.Helper()
+	var out []int64
+	for _, k := range f.KeysOf(id) {
+		key, err := hex.DecodeString(k)
+		if err != nil {
+			t.Fatalf("decode key %s: %v", k, err)
+		}
+		if at, ok := refOffset(id, key); ok && at >= off {
+			out = append(out, at)
+		}
+	}
+	return out
+}
+
+// evictMarked evicts file id once the journal marks its first n bytes
+// offloaded, so a read after it reaches the remote store, not the journal.
+func evictMarked(t *testing.T, f *enginetest.Fixture, id entity.FileID, n int64) {
+	t.Helper()
+	if got, want := f.Offloaded(id), []entity.Extent{{Length: n}}; !slices.Equal(got, want) {
+		t.Fatalf("before the evict the journal marks %v, want %v", got, want)
+	}
+	if err := f.Evict(id); err != nil {
+		t.Fatalf("Evict: %v", err)
+	}
 }

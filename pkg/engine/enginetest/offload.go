@@ -32,7 +32,10 @@ func (f *Fixture) RunPassUpTo(ctx context.Context, share entity.ShareID, limit i
 // PrimaryPair is a second fixture whose engine runs over the same metadata
 // store and remote store as f's, with a journal directory and an offload
 // guard of its own, so each engine believes it is primary for the share's
-// files. It refuses by name until the fixture can start a second primary.
+// files. The pair needs the store's epoch comparison of a cluster: on a
+// single node neither the offload commit nor the existence commit compares
+// epochs, so nothing would refuse the stale primary. It refuses by name until
+// the fixture can start a second primary.
 func (f *Fixture) PrimaryPair() *Fixture {
 	f.t.Helper()
 	f.t.Fatal(refuse("the second primary"))

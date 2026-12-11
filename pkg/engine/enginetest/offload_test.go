@@ -19,8 +19,9 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	f := New(t)
 	_, id := f.File("a")
 	// Three writes, so the index holds three entries, each its own record.
-	for off := int64(0); off < 3*4096; off += 4096 {
-		if _, err := f.E.Write(t.Context(), f.Share.ID, id, off, make([]byte, 4096), engine.WriteOpts{Done: func() {}}); err != nil {
+	const writeSize, writes = 4096, 3
+	for off := int64(0); off < writes*writeSize; off += writeSize {
+		if _, err := f.E.Write(t.Context(), f.Share.ID, id, off, make([]byte, writeSize), engine.WriteOpts{Done: func() {}}); err != nil {
 			t.Fatalf("write at %d: %v", off, err)
 		}
 	}
@@ -33,8 +34,8 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries, err := in.File(journal.NewFileID(id))
-	if err != nil || len(entries) != 3 {
-		t.Fatalf("inspect the written file: %v, %d entries, want 3", err, len(entries))
+	if err != nil || len(entries) != writes {
+		t.Fatalf("inspect the written file: %v, %d entries, want %d", err, len(entries), writes)
 	}
 	h, ok := f.Handle().(interface {
 		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
