@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -15,7 +16,7 @@ import (
 const idempotencyLife = 24 * time.Hour
 
 // Write runs fn over the control plane's writes and tracked reads in one
-// transaction, then writes meta's audit record and, when meta names a key,
+// transaction, then writes meta's audit records and, when meta names a key,
 // its idempotency record, so the change and both records commit together or
 // none of them does. Before fn, the key's record is read tracked: one with
 // the same digest answers *entity.IdempotentReplay with the recorded answer,
@@ -28,9 +29,10 @@ const idempotencyLife = 24 * time.Hour
 // as they were passed in. An error from fn, entity.ErrGenerationMismatch
 // among them, commits nothing and is not retried.
 func (c ControlPlane) Write(ctx context.Context, meta entity.WriteMeta, fn func(entity.ControlPlaneTx) error) error {
-	audit, idem := reset(meta.Audit), reset(meta.Idempotency)
+	audit, more, idem := reset(meta.Audit), resetEach(meta.More), reset(meta.Idempotency)
 	return c.s.kv.Update(ctx, func(tx kv.Txn) error {
 		audit()
+		more()
 		idem()
 		if i := meta.Idempotency; i != nil {
 			if err := replay(tx, *i); err != nil {
@@ -43,6 +45,13 @@ func (c ControlPlane) Write(ctx context.Context, meta entity.WriteMeta, fn func(
 		if meta.Audit != nil {
 			if err := putAudit(tx, meta.Audit); err != nil {
 				return err
+			}
+		}
+		if more := meta.More; more != nil {
+			for i := range *more {
+				if err := putAudit(tx, &(*more)[i]); err != nil {
+					return err
+				}
 			}
 		}
 		if i := meta.Idempotency; i != nil {
@@ -64,6 +73,16 @@ func reset[T any](p *T) func() {
 	}
 	v := *p
 	return func() { *p = v }
+}
+
+// resetEach returns a function that puts *p back as it is now, each record
+// in it included; a nil p has nothing to put back.
+func resetEach[T any](p *[]T) func() {
+	if p == nil {
+		return func() {}
+	}
+	v := slices.Clone(*p)
+	return func() { *p = slices.Clone(v) }
 }
 
 // update runs fn as one Write recording nothing: the view's own writes.

@@ -193,6 +193,9 @@ func (c controlTx) PutShare(s entity.Share, expect uint64) (uint64, error) {
 			return 0, err
 		}
 	}
+	if err := remark(c.tx, entity.ResourceShare, s.ID[:], info, old.Managed, s.Managed); err != nil {
+		return 0, err
+	}
 	s.Generation, s.Position = old.Generation+1, old.Position
 	if moved {
 		if s.Position, err = raise(c.tx, shareListKey); err != nil {
@@ -505,8 +508,12 @@ func (c controlTx) SetGrant(g entity.ShareGrant, expect uint64) (uint64, error) 
 	if err := expected(old.Version, expect); err != nil {
 		return 0, err
 	}
+	key := grantKey(g.Share, g.Principal.ID)
+	if err := remark(c.tx, entity.ResourceGrant, pairRef(g.Share, g.Principal.ID), key, old.Managed, g.Managed); err != nil {
+		return 0, err
+	}
 	g.Version = nextVersion(c.tx, old.Version)
-	if err := c.tx.Set(grantKey(g.Share, g.Principal.ID), encodeGrant(g)); err != nil {
+	if err := c.tx.Set(key, encodeGrant(g)); err != nil {
 		return 0, err
 	}
 	if err := c.tx.Set(grantRevKey(g.Principal.ID, g.Share), nil); err != nil {
@@ -534,7 +541,11 @@ func (c controlTx) DeleteGrant(share entity.ShareID, p entity.Principal, expect 
 	if err := expected(old.Version, expect); err != nil || !ok {
 		return err
 	}
-	if err := c.tx.Delete(grantKey(share, p.ID)); err != nil {
+	key := grantKey(share, p.ID)
+	if err := remark(c.tx, entity.ResourceGrant, pairRef(share, p.ID), key, old.Managed, entity.Managed{}); err != nil {
+		return err
+	}
+	if err := c.tx.Delete(key); err != nil {
 		return err
 	}
 	if err := c.tx.Delete(grantRevKey(p.ID, share)); err != nil {
@@ -542,6 +553,9 @@ func (c controlTx) DeleteGrant(share entity.ShareID, p entity.Principal, expect 
 	}
 	return moveGrantVersion(c.tx, share)
 }
+
+// grantRef is a grant's reference ID: its share's, then its principal's.
+func pairRef(share entity.ShareID, p entity.PrincipalID) []byte { return append(share[:], p[:]...) }
 
 // moveGrantVersion sets a share's grant-list version to the writing commit's,
 // above the one it replaces, read tracked.

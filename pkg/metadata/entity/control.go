@@ -30,6 +30,7 @@ type User struct {
 	Generation uint64    // raised by every write of the record; the management API's entity tag
 	Position   uint64    // the principals generation its last change raised
 	Deleted    bool      // marked by its deletion: found by no name or ID and admitted nowhere while its rows are dropped
+	Managed    Managed   // the provisioning source that declares it; zero for none
 }
 
 // APIRole is a user's role in the management API, in increasing order.
@@ -52,9 +53,10 @@ type Group struct {
 	Principal  Principal
 	Name       string
 	IDs        ProtocolIDs
-	Generation uint64 // raised by every write of the record, as a user's is
-	Position   uint64 // the principals generation its last change raised
-	Deleted    bool   // marked by its deletion: its memberships grant nothing while its rows are dropped
+	Generation uint64  // raised by every write of the record, as a user's is
+	Position   uint64  // the principals generation its last change raised
+	Deleted    bool    // marked by its deletion: its memberships grant nothing while its rows are dropped
+	Managed    Managed // as User's
 }
 
 // Membership is one member of one group, its own record in both directions,
@@ -156,6 +158,9 @@ type Share struct {
 	// Position is the share list version its last create, rename, path
 	// change or state change raised.
 	Position uint64
+	// Managed is the provisioning source that declares the share, written by
+	// a share put with the info record; zero for none.
+	Managed Managed
 }
 
 type ShareState uint8
@@ -225,7 +230,8 @@ type ShareGrant struct {
 	Share     ShareID
 	Principal Principal
 	Access    ShareAccess
-	Version   uint64 // raised by every change; the authorisation cache key carries it
+	Version   uint64  // raised by every change; the authorisation cache key carries it
+	Managed   Managed // the provisioning source that declares it; zero for none
 }
 
 // ShareAccess is ordered: each level includes the ones below it.
@@ -481,6 +487,10 @@ type Setting struct {
 	Generation uint64 // raised by every change
 	Schema     uint32 // a reader that does not know it refuses the record
 	Position   uint64 // the settings generation its last change raised
+	// Managed is the provisioning source that declares it; zero for none. A
+	// remote store has no record of its own, so a declared store's settings
+	// carry its mark.
+	Managed Managed
 }
 
 // SettingScope is one of the five scopes and, below installation, the ID of
@@ -553,6 +563,7 @@ type Quota struct {
 	Grace     time.Duration // how long usage may stay above Soft
 	Advisory  Limit         // never refused: crossing it only emits an event
 	Version   uint64        // raised by every change
+	Managed   Managed       // the provisioning source that declares it; zero for none
 }
 
 // Limit is a byte and a file count; zero in either means no limit on it.

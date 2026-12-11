@@ -636,6 +636,11 @@ const batchItemKeys = 10
 // land.
 func (c Content) Resume(ctx context.Context, share entity.ShareID, file entity.FileID) (advanced bool, err error) {
 	for {
+		// A batch that never lands, as under a store that drops its writes,
+		// leaves more set forever: the loop stops on cancel regardless.
+		if err := ctx.Err(); err != nil {
+			return advanced, err
+		}
 		frees, err := c.nextFrees(ctx, share, file)
 		if err != nil {
 			return advanced, err

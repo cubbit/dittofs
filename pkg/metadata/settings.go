@@ -189,6 +189,9 @@ func (c controlTx) PutSetting(s entity.Setting, expect uint64) (uint64, error) {
 		return 0, err
 	}
 
+	if err := remark(c.tx, entity.ResourceSetting, entity.SettingRef(s.Scope, s.Key).ID, key, old.Managed, s.Managed); err != nil {
+		return 0, err
+	}
 	if s.Position, err = raiseCfgGen(c.tx); err != nil {
 		return 0, err
 	}
@@ -247,6 +250,9 @@ func (c controlTx) DeleteSetting(scope entity.SettingScope, key string, expect u
 	}
 
 	if err := expected(old.Generation, expect); err != nil {
+		return err
+	}
+	if err := remark(c.tx, entity.ResourceSetting, entity.SettingRef(scope, key).ID, k, old.Managed, entity.Managed{}); err != nil {
 		return err
 	}
 

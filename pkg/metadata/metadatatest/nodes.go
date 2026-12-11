@@ -149,6 +149,7 @@ func testNodeStatuses(t *testing.T, kvo Opener) {
 		Secrets:        []entity.SecretVersion{{Secret: entity.SecretRef{2}, Version: 7}, {Secret: entity.SecretRef{1}, Version: 8}},
 		Conditions:     []byte("ready"),
 		Adapters:       []entity.AdapterStatus{{Protocol: "smb", State: entity.AdapterServing, Generation: 3, Port: 12445}, {Protocol: "nfs", State: entity.AdapterStopped}},
+		Provisioned:    entity.ProvisionSource{Name: "site", Revision: 2, Hash: [32]byte{31: 9}},
 	}, {Node: ids[1], Settings: 9}}
 	for _, id := range ids {
 		_, err := s.RaiseNodeEpoch(ctx, id)

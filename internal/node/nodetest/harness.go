@@ -423,9 +423,11 @@ func (h *Harness) Crash(t testing.TB, opts ...kit.CrashOption) {
 	if h.seam == nil {
 		t.Fatal("nodetest: Crash of a harness built without Faults: no seam simulates the loss")
 	}
-	h.kv.SetFault(nil)
-	h.seam.SetFault(afterCrash{&h.fence.crashed})
+	// The fence rises before the KV's fault clears, so no write the fault
+	// refused can commit between them, as a retry would.
 	h.fence.crashed.Store(true)
+	h.seam.SetFault(afterCrash{&h.fence.crashed})
+	h.kv.SetFault(nil)
 	if err := h.node.Stop(t.Context()); err != nil {
 		t.Fatalf("nodetest: stop the crashed node: %v", err)
 	}

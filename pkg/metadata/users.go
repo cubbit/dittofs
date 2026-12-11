@@ -245,6 +245,9 @@ func (c controlTx) PutUser(u entity.User, expect uint64, a entity.Alloc) (uint64
 	if err := indexAdmin(c.tx, u.Principal.ID, enabledAdmin(old), enabledAdmin(u)); err != nil {
 		return 0, err
 	}
+	if err := remark(c.tx, entity.ResourceUser, u.Principal.ID[:], key, old.Managed, u.Managed); err != nil {
+		return 0, err
+	}
 	u.Deleted, u.Generation = false, nextVersion(c.tx, old.Generation)
 	if u.Position, err = c.principals(); err != nil {
 		return 0, err
@@ -296,6 +299,9 @@ func (c controlTx) PutGroup(g entity.Group, expect uint64, a entity.Alloc) (uint
 		return 0, err
 	}
 	if err := reindex(c.tx, g.Principal, existed, old.Name, g.Name, old.IDs, g.IDs); err != nil {
+		return 0, err
+	}
+	if err := remark(c.tx, entity.ResourceGroup, g.Principal.ID[:], key, old.Managed, g.Managed); err != nil {
 		return 0, err
 	}
 	g.Deleted, g.Generation = false, nextVersion(c.tx, old.Generation)
@@ -584,6 +590,10 @@ func (c controlTx) DeleteUser(p entity.Principal, expect uint64) error {
 	if err := unindex(c.tx, p, u.Name, u.IDs); err != nil {
 		return err
 	}
+	if err := remark(c.tx, entity.ResourceUser, p.ID[:], userKey(p.ID), u.Managed, entity.Managed{}); err != nil {
+		return err
+	}
+	u.Managed = entity.Managed{}
 	u.Deleted, u.Generation = true, nextVersion(c.tx, u.Generation)
 	if u.Position, err = c.principals(); err != nil {
 		return err
@@ -613,6 +623,10 @@ func (c controlTx) DeleteGroup(p entity.Principal, expect uint64) error {
 	if err := unindex(c.tx, p, g.Name, g.IDs); err != nil {
 		return err
 	}
+	if err := remark(c.tx, entity.ResourceGroup, p.ID[:], groupKey(p.ID), g.Managed, entity.Managed{}); err != nil {
+		return err
+	}
+	g.Managed = entity.Managed{}
 	g.Deleted, g.Generation = true, nextVersion(c.tx, g.Generation)
 	if g.Position, err = c.principals(); err != nil {
 		return err

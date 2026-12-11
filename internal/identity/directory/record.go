@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
@@ -117,21 +118,23 @@ func (r Record) Validate() error {
 	if !r.IsAD() && r.Schema != SchemaRFC2307 {
 		return fmt.Errorf("schema: %q is neither %q nor %q", r.Schema, SchemaAD, SchemaRFC2307)
 	}
+	shown := withoutUserinfo(r.Address)
 	u, err := url.Parse(r.Address)
 	if err != nil {
-		return fmt.Errorf("address: %w", err)
+		// url.Error quotes the whole address, a password in it included.
+		return fmt.Errorf("address: %q does not parse as a URL", shown)
 	}
 	if u.Scheme != "ldaps" && u.Scheme != "ldap" {
-		return fmt.Errorf("address: %q is not ldaps:// or ldap://", r.Address)
+		return fmt.Errorf("address: %q is not ldaps:// or ldap://", shown)
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("address: %q names no host", r.Address)
+		return fmt.Errorf("address: %q names no host", shown)
 	}
 	// A password in the address would sit in a plain setting, past the
 	// BindCredential reference meant to hold it.
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return fmt.Errorf(
-			"address: %q holds more than ldaps:// or ldap://, a host and a port", r.Address)
+			"address: %q holds more than ldaps:// or ldap://, a host and a port", shown)
 	}
 	if err := checkPEM(r.TrustRoots); err != nil {
 		return err
@@ -180,4 +183,21 @@ func checkPEM(s string) error {
 		return errors.New("trust_roots: not a list of PEM certificates")
 	}
 	return nil
+}
+
+// withoutUserinfo is address with everything between its scheme and its
+// last @ replaced by "redacted", so a refusal quoting it never carries a
+// password, whatever the password holds (a '#', '/' or '?' included) and
+// whether or not the address parses or names a scheme. An @ in a path or a
+// query over-redacts, which is the safe side.
+func withoutUserinfo(address string) string {
+	at := strings.LastIndex(address, "@")
+	if at < 0 {
+		return address
+	}
+	scheme, _, ok := strings.Cut(address[:at], "://")
+	if !ok {
+		return "redacted@" + address[at+1:]
+	}
+	return scheme + "://redacted@" + address[at+1:]
 }
