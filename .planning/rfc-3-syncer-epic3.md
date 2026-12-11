@@ -244,8 +244,10 @@ already state with their two exceptions.
     other work, so no worker idles while the class being served waits (R26). A store also leaves
     its rings while it holds its per-store bound, if E4 has lowered that below the cap (R27).
   - Deficits are per flow and class, so are debt and parking (R17). A flow whose deficit plus one
-    quantum still does not cover its head's charge, after an overrun returned by `Done`, does not
-    stay in the ring to be skipped: it is parked for the number of rounds that would cover it,
+    quantum of its own store's bucket (D4's bucket of that store's estimate, not the class
+    quantum) still does not cover its head's charge, after an overrun returned by `Done`, does not
+    stay in the ring to be skipped: it is parked for the number of rounds of that own quantum that
+    would cover it (the user's decision, 2026-12-11),
     computed at parking and again at each `Done` that shrinks its debt, in a wheel per store and
     class of 64 slots, one round each, with one bit per slot in a 64-bit occupancy mask. A flow is
     parked at most 63 rounds ahead; one needing more is parked at the cap and, still short when it
@@ -343,8 +345,19 @@ already state with their two exceptions.
     for their turns: its ceiling is one round, in which a store can reach its cap, not only one
     worker past its fair share, and the evidence that overturns it is a B3 run or a profile showing a
     store taking more than its fair share across rounds, not only within one. It names that a
-    flow's slot is fixed by the quantum it parked at, so a quantum that
-    rises meanwhile can keep it parked past the round its debt was paid, until its slot. It names
+    flow parks for rounds of its own store's bucket quantum, the least any round gives while its
+    store is on the ring, so a slower store leaving the ring never releases it short and R20 holds
+    for that case. Its cost: a slower store on the ring makes each round give more, so the flow can
+    stay parked past the round its debt was paid, for most of the rounds it parked (its parked
+    rounds less those over the ratio of the two quanta, at most 63), until its slot; the evidence
+    that overturns it is a profile or B3 run showing fast flows waiting out rounds they had paid
+    beside a slow store. It names one open exception to R20 beside the 63-round cap: a store
+    sitting out is credited the ring's quantum, so a store whose own bucket is above every bucket
+    on the ring has its flows released short and parked again, and one `Next` re-parks each of *n*
+    such stores due at one slot, O(*n*), repeated at each slot until the debt is paid, about six
+    times for a store eight times slower. Crediting a sitting-out store at least its own quantum per
+    round passed would close it, and is the user's open decision; a profile of `Next` showing those
+    re-parks would force it. It names
     the evidence that overturns the forgiveness: a profile or B3 run showing flows whose queues
     empty between overruns, by one-at-a-time issue or by cancelling queued transfers, taking more
     than their share of worker-time. An overflow level was not chosen: the cap costs one
