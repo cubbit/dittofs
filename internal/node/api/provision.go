@@ -192,9 +192,14 @@ func decodeProvisioning(b []byte, secrets secretKinds) (provisioningFile, error)
 		return f, &fieldError{field: "revision", detail: "missing: a file states its revision, a positive integer"}
 	}
 	for _, err := range []error{
+		keyed("nodes", f.Nodes),
+		keyed("stores", f.Stores),
+		keyed("namespaces", f.Namespaces),
 		namedAsKeyed("users", f.Users, func(u *apiv1.UserSpec) *string { return &u.Name }),
 		namedAsKeyed("groups", f.Groups, func(g *apiv1.GroupSpec) *string { return &g.Name }),
 		namedAsKeyed("shares", f.Shares, func(s *provisionedShare) *string { return &s.Name }),
+		keyed("grants", f.Grants),
+		keyed("quotas", f.Quotas),
 		principals("grants", f.Grants, func(g provisionedGrant) principalName { return g.principalName }),
 		principals("quotas", f.Quotas, func(q provisionedQuota) principalName { return q.principalName }),
 		checkSecrets(f, secrets),
@@ -207,16 +212,25 @@ func decodeProvisioning(b []byte, secrets secretKinds) (provisioningFile, error)
 	return f, nil
 }
 
+// keyed refuses an empty key among items, since an item is found by the
+// name its key declares, and a reference left out would name it.
+func keyed[T any](kind string, items map[string]T) error {
+	if _, ok := items[""]; ok {
+		return &fieldError{field: kind, detail: "an item's name is empty"}
+	}
+	return nil
+}
+
 // namedAsKeyed gives each item of items the name its key declares, refusing
 // an empty key and an item that states another name.
 func namedAsKeyed[T any](kind string, items map[string]T, name func(*T) *string) error {
+	if err := keyed(kind, items); err != nil {
+		return err
+	}
 	for _, k := range slices.Sorted(maps.Keys(items)) {
 		v := items[k]
 		n := name(&v)
-		switch {
-		case k == "":
-			return &fieldError{field: kind, detail: "an item's name is empty"}
-		case *n != "" && *n != k:
+		if *n != "" && *n != k {
 			return &fieldError{field: kind + "." + k + ".name", detail: "is " + strconv.Quote(*n) + ", but the item's key names it " + strconv.Quote(k)}
 		}
 		*n = k
