@@ -46,14 +46,14 @@ func TestEndedOlderSegmentDoesNotSpinTheTimer(t *testing.T) {
 	r.d.afterPass = func() { passes.Add(1) }
 	r.d.Start(r.streams)
 	_, b := r.strand(t, file(1), file(2))
+	r.clock.Advance(core.SyncBound)
+	// Settle whatever the advance woke, so the baseline is read with the
+	// worker idle and the clock frozen.
 	for range 2 {
 		settled := passes.Load()
 		r.d.made[0].wake()
 		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
 	}
-	fired := passes.Load()
-	r.clock.Advance(core.SyncBound)
-	eventually(t, "the pass the fired timer runs", func() bool { return passes.Load() > fired })
 	c1 := r.syncsOf(b.Segment)
 	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
 	if c2 := r.syncsOf(b.Segment); c2 != c1 || c2 > 3 {
@@ -179,14 +179,7 @@ func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	// and the new segment tracks nothing.
 	eventually(t, "the ledger to hold no entry", func() bool { return r.ledgerLen(0) == 0 })
 
-	for range 2 {
-		settled := passes.Load()
-		r.d.made[0].wake()
-		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
-	}
-	fired := passes.Load()
 	r.clock.Advance(core.SyncBound)
-	eventually(t, "the pass the fired timer runs", func() bool { return passes.Load() > fired })
 	// A Sync waiter on r1 leads the same way the timer does; it ends at the
 	// deadline, r1 never being durable.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
