@@ -357,10 +357,6 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 	type row struct {
 		op, path, body string
 		read           string // where the record is read; path when empty
-		// code is the refusal's, managed when empty: the credential's PUT
-		// is refused by its pre-write step, which runs before the managed
-		// check, since its step refuses a PUT over a held credential.
-		code apiv1.Code
 	}
 	rows := []row{
 		{op: "PATCH /api/v1/shares/{id}", path: f.share, body: `{"spec":{"path":"/other"}}`},
@@ -378,14 +374,14 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 		{op: "PATCH /api/v1/stores/{id}", path: f.store, body: `{"spec":{"settings":{"remote.bucket":"b2"}}}`},
 		{op: "DELETE /api/v1/stores/{id}", path: f.store},
 		{op: "DELETE /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store},
-		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`, code: "exist"},
+		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`},
 		{op: "DELETE /api/v1/namespaces/{id}", path: f.namespace},
 		{op: "PUT /api/v1/stores/{id}/settings/{sub}", path: unmarked, body: `{"spec":{"value":"y"}}`},
 		{op: "PUT /api/v1/adapters/{sub}", path: f.adapter, body: `{"spec":{"enabled":false,"settings":{}}}`},
 		{op: "PUT /api/v1/adapters/{sub}", path: smb, body: `{"spec":{"enabled":false,"settings":{}}}`},
 		{op: "PUT /api/v1/namespaces/{id}/settings/{sub}", path: nsUnmarked, body: `{"spec":{"value":"y"}}`},
 		{op: "DELETE /api/v1/installation/keytab", path: keytabPath, read: "/api/v1/settings/identity.keytab"},
-		{op: "PUT /api/v1/installation/keytab", path: keytabPath, read: "/api/v1/settings/identity.keytab", body: putKeytab([]byte("keytab")), code: "exist"},
+		{op: "PUT /api/v1/installation/keytab", path: keytabPath, read: "/api/v1/settings/identity.keytab", body: putKeytab([]byte("keytab"))},
 	}
 	for _, sc := range f.settings {
 		rows = append(rows,
@@ -425,10 +421,7 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 			t.Errorf("%s %s: answered %d %s, want 409", tc.op, tc.path, r.status, r.body)
 			continue
 		}
-		code, names := cmp.Or(tc.code, apiv1.CodeManaged), []string{f.source(read)}
-		if code != apiv1.CodeManaged {
-			names = nil
-		}
+		code, names := apiv1.CodeManaged, []string{f.source(read)}
 		if p := r.problem(t); p.Code != code || !slices.Equal(p.Names, names) {
 			t.Errorf("%s %s: problem code %q names %v, want %q naming %v", tc.op, tc.path, p.Code, p.Names, code, names)
 		}

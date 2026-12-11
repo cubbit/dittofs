@@ -44,8 +44,8 @@ func writesSpec(rt *route) bool {
 //
 // decision: the check runs in the write's own transaction, after the
 // pre-write step, as every API write is one audited transaction; so a
-// step's own refusal answers first (a credential PUT over a held one
-// answers exist), and a step that seals a secret or probes a remote store
+// step's own refusal answers first, save a secret's set over a held one,
+// whose step names the held row's source, and a step that seals a secret or probes a remote store
 // runs for a write then refused managed, committing nothing. Overturned if
 // a step's cost or effect on a managed record shows: read the mark in the
 // step then, as an input the transaction checks again.
