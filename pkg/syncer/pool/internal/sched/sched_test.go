@@ -1084,34 +1084,53 @@ func TestDoneHeldBounds(t *testing.T) {
 	}
 }
 
-// A lone flow in debt at the floor, on a store whose estimate is the largest
-// charge, so the quantum is the largest too, is released by the jump at the
-// wheel's cap and credited without its credit wrapping: its head is served.
+// A flow at the floor on a fast store parks at the wheel's cap; a store whose
+// estimate is the largest charge then keeps the ring busy, so the rounds the
+// flow sat out each gave the largest quantum. At its release the flow is
+// credited its debt plus one quantum, not the quanta given, which wrap, and
+// its head is served.
 func TestFloorCreditAtTopQuantum(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: 1 << 40})}
-	r.s.AddStore(1, 1)
+	const maxBlock = 1 << 40
+
+	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+	r.s.AddStore(1, 1<<50) // an estimate near 2^20 ns
 	r.s.AddFlow(1, 1)
-	es := r.add(1, Background, 1<<40, 3)
+	r.s.AddStore(2, 1) // an estimate of the largest charge
+	r.s.AddFlow(2, 2)
+	es := r.add(1, Background, maxBlock, 3)
 
 	a, b := r.next(), r.next()
-	if a != es[0] || b != es[1] || a.charge != maxCharge {
-		t.Fatalf("first two dispatches %v, %v charged %d; want the first two entries at %d", a, b, a.charge, maxCharge)
+	if a != es[0] || b != es[1] {
+		t.Fatalf("first two dispatches %v, %v; want flow 1's first two entries", a, b)
 	}
 
 	r.s.Done(a, math.MaxInt64)
 
-	// The release credits at most the debt plus one quantum; that sum must
-	// fit an int64 or the credit wraps into a deeper debt.
-	f, qu := r.fc(1, Background), ownQuantum(r.s.stores[1])
-	if debt := uint64(-f.deficit); qu != 1<<62 || debt+uint64(qu) > math.MaxInt64 {
-		t.Fatalf("after Done with the largest held: debt %d plus quantum %d; want the quantum 2^62 and a sum inside int64", debt, qu)
+	f, top := r.fc(1, Background), ownQuantum(r.s.stores[2])
+	if debt := uint64(-f.deficit); top != 1<<62 || debt+uint64(top) > math.MaxInt64 {
+		t.Fatalf("after Done with the largest held: debt %d plus the top quantum %d; want the top quantum 2^62 and a sum inside int64", debt, top)
 	}
 
-	if e := r.s.Next(); e != es[2] {
-		t.Fatalf("Next after the jump released the flow at the floor = %v, want its head", e)
+	if due := f.due - r.sc(1, Background).round; !r.s.parked(f) || due != wheelCap {
+		t.Fatalf("flow 1 after Done with the largest held: parked %v, %d rounds out; want parked %d rounds out", r.s.parked(f), due, wheelCap)
 	}
+
+	r.add(2, Background, maxBlock, 400)
+	start := r.round(Background)
+
+	for r.round(Background) < start+wheelCap+4 {
+		if e := r.serve(); e.Flow == 1 {
+			if e != es[2] {
+				t.Fatalf("flow 1 dispatched %v, want its head", e)
+			}
+
+			return
+		}
+	}
+
+	t.Fatalf("flow 1 not served within %d rounds of parking at the wheel's cap", wheelCap+4)
 }
 
 // A store removed while one of its transfers holds a worker stays until that

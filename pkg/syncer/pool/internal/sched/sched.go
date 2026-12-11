@@ -430,8 +430,8 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 
 	held = max(held, 0) // charge is bounded, so charge - held cannot overflow
 	// The floor keeps a charge or quantum less the deficit, and its negation
-	// plus a quantum, inside int64; a debt that deep parks at the wheel's cap
-	// either way.
+	// plus a quantum, inside int64. A debt that deep is far past any real
+	// held, 2^61 ns being about 73 years; the floor forgives only the excess.
 	fc.deficit = max(satAdd(fc.deficit, e.charge-int64(held)), minDeficit)
 	if fc.len == 0 {
 		if fc.running == 0 {
