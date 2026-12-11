@@ -3476,7 +3476,8 @@ decision is written into its section and the tests it fails join the list,
 citing it. No other failure ships.
 
 **Tests expected to fail.** The suites' tests that the decisions of this RFC
-fail by design. A single-node run passes when exactly these fail; one that
+fail by design, and those the Linux client fails against the kernel's own
+server too. A single-node run passes when exactly these fail; one that
 starts passing means the decision changed and this list is stale. A cluster run
 expects these and the one cluster entry below the table.
 
@@ -3495,6 +3496,7 @@ expects these and the one cluster entry below the table.
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
 | pynfs and xfstests `ALLOCATE` / `fallocate` reservation tests | `ALLOCATE` not served (§9.3) |
 | pynfs labeled-NFS tests (`sec_label`) | no labeled NFS (§8.2) |
+| nfstest's tests that fail the same way against the Linux kernel's own server, on the same kernel and mount options, each listed by name in nfstest's known-failure list with that server's run: `cache`'s directory listings at NFSv3, and `dio`'s cached buffered writes under `noac` | the Linux client's behaviour, not a server's answer: the kernel's own server fails them the same way |
 
 No pjdfstest test follows from a decision above: pjdfstest mounts at NFSv3,
 v4.0 and v4.1, where NLM serves its locks (§6) and no row of the table applies.
