@@ -304,9 +304,8 @@ suites:
   # J1 to J3, the journal's write path, scaling and point lookups; J4 the offload offer
   # and the index insertion beside it, with the pin-bound row; J5 reclamation under
   # load; J8 the eviction-heavy cage's repack write amplification; and J7, the reseed
-  # after a reopen, shared with RFC 28 §4.3, whose stub-marks twin
-  # BenchmarkJ7_ReseedPlantedBits lives on its own unmerged row, while the row here
-  # measures the reseed against real recorded marks. Interpretable only beside the raw figures of the same
+  # after a reopen, shared with RFC 28 §4.3, measured against real recorded marks.
+  # Interpretable only beside the raw figures of the same
   # device, so run by hand with DITTOFS_BENCH_DIR on it, gating nothing, as engine-bench:
   # JOURNAL_BENCH_COUNT=1 in the environment takes one count. The pattern takes the raw
   # twins (BenchmarkRaw*) with the J rows, since a J row is read only as a fraction of its
