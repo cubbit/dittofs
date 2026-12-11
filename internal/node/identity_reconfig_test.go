@@ -1,15 +1,18 @@
 package node_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -724,4 +727,194 @@ func TestAnUnreadableKeytabHoldsItsSection(t *testing.T) {
 	if got, v, _ := h.Node().AppliedKeytab(); got != ref || v != 1 {
 		t.Errorf("identity's applied keytab beside an unreadable one: %v at version %d, want the last, %v, at version 1", got, v, ref)
 	}
+}
+
+// A keytab whose current version stops opening, the reference untouched,
+// is refused by the secrets pass, which holds the section, and by identity's
+// own read of the keytab, which the pass's snapshot does not spare once the
+// version it reads is the broken one. Both records name the key and the rule.
+// That they are two identical records is how the node behaves today, not a
+// rule. The last keytab stays in force at its own version.
+func TestAKeytabVersionThatStopsOpeningIsRefusedByThePassAndByIdentity(t *testing.T) {
+	build, logged := loggedNode(node.New)
+	h := nodetest.New(t, nodetest.Watch(), nodetest.InMemory(), nodetest.WithNew(build))
+	p := sealer(t, h)
+	realm := identitytest.NewRealm("TEST.REALM", krbService)
+	ref := entity.SecretRef(uuid.New())
+	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
+	seal(t, h, p, secrets.Protocol, entity.SecretKeytab, owner, ref, realm.Keytab())
+	putSetting(t, h, "identity.keytab", refJSON(ref))
+	started(t, h)
+	caughtUp(t, h)
+
+	sec, err := p.Seal(t.Context(), secrets.Protocol, entity.SecretKeytab, owner, ref,
+		realm.Keytab(), secrets.Meta{})
+	if err != nil {
+		t.Fatalf("seal the second version: %v", err)
+	}
+
+	tampered := slices.Clone(sec.Value)
+	tampered[len(tampered)/2] ^= 0xff
+	sec.Value = tampered
+
+	err = h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{},
+		func(tx entity.ControlPlaneTx) error { return tx.PutSecret(sec, 1) })
+	if err != nil {
+		t.Fatalf("store the corrupt version: %v", err)
+	}
+
+	caughtUp(t, h)
+
+	const want = "setting (installation): identity.keytab: " +
+		"names a secret of kind keytab that could not be read or opened"
+
+	key := entity.SettingRef(installationScope, "identity.keytab")
+
+	var details []string
+
+	for _, r := range h.Node().Refused() {
+		if r.Record.Kind != key.Kind || string(r.Record.ID) != string(key.ID) {
+			continue
+		}
+
+		var prob apiv1.Problem
+		if err := json.Unmarshal(r.Error, &prob); err != nil {
+			t.Fatalf("the refusal %s is no problem: %v", r.Error, err)
+		}
+
+		details = append(details, prob.Detail)
+	}
+
+	if !slices.Equal(details, []string{want, want}) {
+		t.Errorf("the keytab's refused records' details: got %q, want two of %q, one from the "+
+			"pass and one from identity's own read, as the node does today", details, want)
+	}
+
+	if got, v, _ := h.Node().AppliedKeytab(); got != ref || v != 1 {
+		t.Errorf("identity's applied keytab beside a keytab that stops opening: %v at version %d, "+
+			"want the last, %v, at version 1", got, v, ref)
+	}
+
+	for _, line := range []string{
+		`msg="a secret does not read; its section is refused" ` +
+			"key=identity.keytab kind=keytab scope=installation",
+		`msg="identity: the keytab does not read" key=identity.keytab`,
+	} {
+		wantLogged(t, logged(), line, "sealed value does not open")
+	}
+}
+
+// A keytab that moves while identity refuses the whole State, here a NetBIOS
+// clash, makes identity read the last keytab again to put it back. When that
+// version has stopped opening, the keytab's record names the key and the
+// rule, as it does for the pass, and never the provider's error.
+func TestTheLastKeytabThatStopsOpeningIsRefusedWithTheRule(t *testing.T) {
+	d := identitytest.NewDirectory("DC=corp,DC=example")
+	build, logged := loggedNode(node.NewWithDirectory(d.Dial, nil))
+	h := nodetest.New(t, nodetest.Watch(), nodetest.InMemory(), nodetest.WithNew(build))
+	p := sealer(t, h)
+	realm := identitytest.NewRealm("TEST.REALM", krbService)
+	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
+	ref1, ref2 := entity.SecretRef(uuid.New()), entity.SecretRef(uuid.New())
+	seal(t, h, p, secrets.Protocol, entity.SecretKeytab, owner, ref1, realm.Keytab())
+	putSetting(t, h, "identity.keytab", refJSON(ref1))
+	directoryRecord(t, h, p, d, "KORP")
+	started(t, h)
+	caughtUp(t, h)
+
+	kt, _ := keytabAt(t, realm, 2)
+	seal(t, h, p, secrets.Protocol, entity.SecretKeytab, owner, ref2, kt)
+
+	// ref1's second version does not open; ref2 is not read until it is named.
+	sec, err := p.Seal(t.Context(), secrets.Protocol, entity.SecretKeytab, owner, ref1,
+		realm.Keytab(), secrets.Meta{})
+	if err != nil {
+		t.Fatalf("seal the second version: %v", err)
+	}
+
+	tampered := slices.Clone(sec.Value)
+	tampered[len(tampered)/2] ^= 0xff
+	sec.Value = tampered
+
+	err = h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{},
+		func(tx entity.ControlPlaneTx) error { return tx.PutSecret(sec, 1) })
+	if err != nil {
+		t.Fatalf("store the corrupt version: %v", err)
+	}
+
+	putSettings(t, h, map[string]string{
+		"identity.keytab":       refJSON(ref2),
+		"identity.netbios_name": `"KORP"`,
+	})
+	refusedUntil(t, h, "identity.netbios_name")
+
+	const want = "setting (installation): identity.keytab: " +
+		"names a secret of kind keytab that could not be read or opened"
+
+	key := entity.SettingRef(installationScope, "identity.keytab")
+
+	var details []string
+
+	for _, r := range h.Node().Refused() {
+		if r.Record.Kind != key.Kind || string(r.Record.ID) != string(key.ID) {
+			continue
+		}
+
+		var prob apiv1.Problem
+		if err := json.Unmarshal(r.Error, &prob); err != nil {
+			t.Fatalf("the refusal %s is no problem: %v", r.Error, err)
+		}
+
+		details = append(details, prob.Detail)
+	}
+
+	if len(details) == 0 {
+		t.Fatal("the keytab's refused records: none, want the unreadable last keytab reported")
+	}
+
+	for _, got := range details {
+		if got != want {
+			t.Errorf("a keytab refused record's detail: got %q, want %q", got, want)
+		}
+	}
+
+	const line = `msg="identity: the last keytab does not read" key=identity.keytab`
+	wantLogged(t, logged(), line, "sealed value does not open")
+}
+
+// loggedNode is a constructor that builds the node through next with its
+// logger writing to the returned reader, the log read so far.
+func loggedNode(
+	next func(node.Config) (*node.Node, error),
+) (func(node.Config) (*node.Node, error), func() string) {
+	var (
+		mu  sync.Mutex
+		buf bytes.Buffer
+	)
+
+	build := func(cfg node.Config) (*node.Node, error) {
+		cfg.Logger = slog.New(slog.NewTextHandler(&guardedWriter{mu: &mu, b: &buf}, nil))
+
+		return next(cfg)
+	}
+
+	return build, func() string {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return buf.String()
+	}
+}
+
+// wantLogged fails unless log holds line, and the provider's cause is on it.
+func wantLogged(t *testing.T, log, line, cause string) {
+	t.Helper()
+
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, line) && strings.Contains(l, cause) {
+			return
+		}
+	}
+
+	t.Errorf("the node log: got %q, want a line with %q and %q", log, line, cause)
 }
