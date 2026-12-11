@@ -79,7 +79,8 @@ func (f *Fixture) offloaded(id entity.FileID) ([]entity.Extent, error) {
 
 	var out []entity.Extent
 	for _, e := range entries {
-		if !e.Offloaded {
+		// A retained entry is superseded content a read no longer serves.
+		if !e.Offloaded || e.Kind != journal.EntryHeld {
 			continue
 		}
 		if k := len(out) - 1; k >= 0 && out[k].End() == e.Extent.Off {
@@ -99,7 +100,10 @@ func (f *Fixture) offloaded(id entity.FileID) ([]entity.Extent, error) {
 //
 // decision: it calls the journal's Release directly rather than the engine's
 // eviction, which chooses what to evict by occupancy and age, so a row can
-// release one file's offloaded extents at the moment it names.
+// release one file's offloaded extents at the moment it names. It is safe
+// only while every offloaded bit is covered by a committed ref, the invariant
+// the engine keeps by marking after the commit; a row that breaks it reads
+// Lost bytes, and it waits for nothing the engine's eviction would.
 func (f *Fixture) Evict(id entity.FileID) error {
 	xs, err := f.offloaded(id)
 	if err != nil {

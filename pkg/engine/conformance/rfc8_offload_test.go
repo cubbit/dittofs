@@ -11,8 +11,6 @@ import (
 	"io"
 	"math/rand/v2"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -73,7 +71,7 @@ func TestRFC8A_PerBlockReporting(t *testing.T) {
 
 	middle := entity.Extent{Offset: blockTarget + blockTarget/4, Length: blockTarget / 4}
 	f.FailUpdatesSetting(func(key []byte) bool {
-		off, ok := refOffset(id, key)
+		off, ok := refOffset(f.Share.ID, id, key)
 		return ok && off >= middle.Offset && off < middle.End()
 	})
 	if err := f.RunPass(t.Context(), f.Share.ID); err == nil {
@@ -102,6 +100,22 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	// first put well inside the window.
 	const size, cut = mebi, pageSize
 	offWrite(t, f, id, 0, pattern(size, 2))
+	// The writes' existence commits first, so a capture committing existence
+	// through the offer's versions finds them covered and does not wait on
+	// the removal; only the offload guard holds the offer back.
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+		t.Fatalf("CommitExistence: %v", err)
+	}
+	ageOut(f)
+	offPass(t, f)
+	// refsGone reads refs from the store's keys: they must decode.
+	if len(refsFrom(t, f, id, 0)) == 0 {
+		t.Fatal("no ref of the offloaded file reads from the store's keys, so no check of refs gone checks anything")
+	}
+	offWrite(t, f, id, 0, pattern(size, 12))
+	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
+		t.Fatalf("CommitExistence: %v", err)
+	}
 	ageOut(f)
 
 	stall := newHold(t, "set", "F‖*‖rm‖*", nil)
@@ -164,6 +178,9 @@ func TestRFC8A_GuardIsNotAFence(t *testing.T) {
 	refs, applied, objs := chunksOf(t, g, id, mebi), g.Committed(h).Applied, stored(t, g.Remote())
 
 	staleOffload := f.RunPass(t.Context(), f.Share.ID)
+	if got := f.Offloaded(id); len(got) != 0 {
+		t.Errorf("after the stale primary's refused pass its journal marks %v, want none: no ref holds those bytes", got)
+	}
 	offWrite(t, f, id, 0, pattern(mebi, 5))
 	staleExistence := f.E.CommitExistence(t.Context(), f.Share.ID, id)
 	if got := chunksOf(t, g, id, mebi); !slices.Equal(got, refs) {
@@ -540,12 +557,31 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			if got, want := carvedOf(t, f, a, 0, cut), []entity.Extent{{Length: cut}}; !slices.Equal(got, want) {
 				t.Errorf("after the re-offer a's refs cover %v below the removal, want %v: the straddler's outside part offered again", got, want)
 			}
+			// b's commit landed before its removal, so its refs below the cut
+			// are applied and its marks there covered.
+			if got, want := carvedOf(t, f, b, 0, cut), []entity.Extent{{Length: cut}}; !slices.Equal(got, want) {
+				t.Errorf("b's committed refs cover %v below the removal, want %v: its commit before the removal applied", got, want)
+			}
 			for _, x := range []struct {
-				id entity.FileID
-				p  []byte
-			}{{a, pa}, {b, pb}} {
+				name string
+				id   entity.FileID
+				p    []byte
+			}{{"a", a, pa}, {"b", b, pb}} {
+				marked := f.Offloaded(x.id)
+				if len(marked) == 0 || marked[0].Offset != 0 || marked[0].End() < cut {
+					t.Fatalf("%s's journal marks %v, want [0, %d) offloaded", x.name, marked, cut)
+				}
+				for _, m := range marked {
+					if m.Offset < cut && !covered(carvedOf(t, f, x.id, 0, cut), entity.Extent{Offset: m.Offset, Length: min(m.End(), cut) - m.Offset}) {
+						t.Errorf("%s's journal marks %v below the removal, which no committed ref covers", x.name, m)
+					}
+				}
+				// Evicted, so the read below reaches the remote store.
+				if err := f.Evict(x.id); err != nil {
+					t.Fatalf("Evict %s: %v", x.name, err)
+				}
 				if got := offRead(t, f, x.id, 0, cut); !bytes.Equal(got, x.p[:cut]) {
-					t.Error("the extent below the removal reads other than its bytes")
+					t.Errorf("%s's extent [0, %d) below the removal reads other than its bytes after an evict", x.name, cut)
 				}
 			}
 		})
@@ -608,6 +644,7 @@ func TestRFC8A_DurableCommits(t *testing.T) {
 	}
 
 	f.CrashStore()
+	want := pattern(n, 40)
 	marked := f.Offloaded(id)
 	if len(marked) == 0 {
 		t.Fatal("the journal marks nothing after the crash, so no mark is checked")
@@ -617,11 +654,17 @@ func TestRFC8A_DurableCommits(t *testing.T) {
 			t.Errorf("after the crash the journal marks %v, which no committed ref covers", x)
 		}
 	}
+	// A covering ref proves no block: the read after the evict does.
+	evictMarked(t, f, id, n)
+	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
+		t.Errorf("after the crash and an evict file %v reads other than its %d bytes", id, n)
+	}
 }
 
 // A crash after a put and before its commit: the object is stored unrecorded
-// with its intent, the restart offers the extents again under a new name and
-// deletes nothing, and reads are correct. A crash after a commit and before
+// with its intent; on a single node the restart abandons the intent and
+// retires the name, offers the extents again under a new name, and reads are
+// correct. A crash after a commit and before
 // its report: the re-offer carries every chunk, its commit writes no ref, its
 // block is born dead, and the extents become evictable.
 func TestRFC8A_RestartReoffer(t *testing.T) {
@@ -809,16 +852,16 @@ func (h *hold) At(op string, key []byte) (time.Duration, int, error) {
 	return 0, 0, h.err
 }
 
-// refOffset is the file offset of the ref key, as the store describes it,
-// when it is a ref of file id.
-func refOffset(id entity.FileID, key []byte) (int64, bool) {
-	d := keys.Describe(key)
-	head, off, ok := strings.Cut(d, "‖ref‖")
-	if !ok || !strings.HasPrefix(head, "F‖") || !strings.HasSuffix(head, "file="+hex.EncodeToString(id[:4])) {
+// refOffset is the file offset of the ref key when it is a ref of file id in
+// share: F‖share‖file‖ref‖offset, decoded from the key's bytes.
+func refOffset(share entity.ShareID, id entity.FileID, key []byte) (int64, bool) {
+	prefix := append(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), id[:]), keys.FRef)
+	rest, ok := bytes.CutPrefix(key, prefix)
+	if !ok {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(off, 10, 64)
-	return v, err == nil
+	v, tail, err := keys.ReadUint64(rest)
+	return int64(v), err == nil && len(tail) == 0
 }
 
 // stored is every object the remote store holds, in name order.
@@ -835,6 +878,9 @@ func stored(t *testing.T, r *memory.Wrapper) []remote.Name {
 		}
 		if done {
 			return out
+		}
+		if next == after {
+			t.Fatalf("list the remote store: the cursor did not advance past %q", after)
 		}
 		after = next
 	}
@@ -970,9 +1016,11 @@ func dropAsCorrupt(t *testing.T, f *enginetest.Fixture, p []byte) {
 	if err != nil {
 		t.Fatalf("list the journal's files: %v", err)
 	}
+	var errs []error
 	for _, name := range names {
 		image, err := f.Seam.Durable(name)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			continue
 		}
 		at := bytes.Index(image, p)
@@ -994,7 +1042,7 @@ func dropAsCorrupt(t *testing.T, f *enginetest.Fixture, p []byte) {
 		}
 		return
 	}
-	t.Fatal("no durable journal file holds the bytes to corrupt")
+	t.Fatalf("no durable journal file holds the bytes to corrupt; unread files: %v", errors.Join(errs...))
 }
 
 // refsFrom is the offsets of file id's ref records that start at or past off,
@@ -1008,7 +1056,7 @@ func refsFrom(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 		if err != nil {
 			t.Fatalf("decode key %s: %v", k, err)
 		}
-		if at, ok := refOffset(id, key); ok && at >= off {
+		if at, ok := refOffset(f.Share.ID, id, key); ok && at >= off {
 			out = append(out, at)
 		}
 	}
@@ -1022,7 +1070,7 @@ func refsFrom(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 // passes.
 func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) {
 	t.Helper()
-	for deadline := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(backstop); ; time.Sleep(50 * time.Millisecond) {
 		got := refsFrom(t, f, id, off)
 		if len(got) == 0 {
 			return
@@ -1035,10 +1083,11 @@ func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 
 // retired reports whether the store holds name's block record retired: the
 // retired blocks due by a year from now hold every retired record, whatever
-// its trash time.
+// its trash time. The store stamps a record's trash time from real time, not
+// the fixture's clock, so the horizon is real time too.
 func retired(t *testing.T, f *enginetest.Fixture, name remote.Name) bool {
 	t.Helper()
-	for due, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), f.Clock.Now().Add(365*24*time.Hour)) {
+	for due, err := range f.FS.Store.Blocks(f.Share.Namespace).Due(t.Context(), time.Now().Add(365*24*time.Hour)) {
 		if err != nil {
 			t.Fatalf("read the retired blocks: %v", err)
 		}

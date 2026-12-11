@@ -64,6 +64,15 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	if got := f.Offloaded(id); !slices.Equal(got, want) {
 		t.Fatalf("Offloaded after marking all three entries = %v, want them as one extent %v", got, want)
 	}
+	// An overwrite of the second supersedes its offloaded entry: the new
+	// bytes are dirty, so only the first and third are reported.
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, writeSize, make([]byte, writeSize), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("overwrite the second entry: %v", err)
+	}
+	want = []entity.Extent{{Length: writeSize}, {Offset: 2 * writeSize, Length: writeSize}}
+	if got := f.Offloaded(id); !slices.Equal(got, want) {
+		t.Fatalf("Offloaded after overwriting the second entry = %v, want the first and third %v", got, want)
+	}
 
 	if err := f.Evict(id); err != nil {
 		t.Fatalf("Evict: %v", err)
