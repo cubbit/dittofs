@@ -69,10 +69,12 @@ func (p *Protocol) Can(op string) bool {
 //
 // decision: vers is not drawable. The reference runs `server min protocol =
 // SMB3_11`, so every older dialect is refused; SMB rounds are all 3.1.1 until
-// a fixture serves another. decision: nobrl and noperm are not drawable: they
-// let the client answer locks and permission checks, and §7.5 needs the
-// server to answer both. decision: multiuser and sec are not drawable. The
-// fixture's workers and authentication are fixed when it signs in, and a krb5
+// a fixture serves another. decision: nobrl is not drawable: it lets the
+// client answer byte-range locks, and §7.5 needs the server to answer them.
+// noperm is not drawable either: the fixed multiuser already implies it, so
+// drawing it off would change nothing. decision: multiuser and sec are not
+// drawable: the fixture's workers and authentication are fixed when it signs
+// in, and a krb5
 // ticket cannot be drawn onto an NTLM mount. decision: cifsacl follows the
 // profile, not the round. decision: serverino, nosharesock and soft stay
 // fixed because the inode relation (§9.4) and the hung-server error (§9.5)
@@ -350,9 +352,13 @@ func (p *Protocol) CachesAttributes(opts map[string]string) bool {
 	if p.Name == "nfs" {
 		return e["ac"] == "yes"
 	}
-	// actimeo is the attribute timeout; cache= alone leaves attribute
-	// validation to actimeo, so it does not by itself make a look stale.
-	return e["actimeo"] != "" && e["actimeo"] != "0"
+	// actimeo is the attribute timeout, but a lease or cached directory
+	// handle lets the client trust attributes before that timeout (cifs
+	// checks the lease first), so those count too. cache= alone leaves
+	// attribute validation to actimeo and does not by itself make a look
+	// stale.
+	return (e["actimeo"] != "" && e["actimeo"] != "0") ||
+		e["nolease"] == "no" || e["nohandlecache"] == "no"
 }
 
 // roundRootWeights are the roots a round directory may start from, by name.

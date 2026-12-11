@@ -19,6 +19,8 @@ It must see the host PID namespace: the nfsd kernel threads it records live in `
 The mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later. A second
 `fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
 `fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
+An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount
+needs; bring the fixture up again after upgrading.
 
 ```sh
 go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not root

@@ -252,30 +252,28 @@ func TestParseRefusesImpossibleMountOptions(t *testing.T) {
 	}
 }
 
-type refuseDutOnce struct{ n int }
-
-func (refuseDutOnce) CleanRef(string) error            { return nil }
-func (refuseDutOnce) CleanDut(string) error            { return nil }
-func (refuseDutOnce) ResetDut(map[string]string) error { return nil }
-func (refuseDutOnce) DutAlive() (bool, string)         { return true, "" }
-func (refuseDutOnce) Ticket(string, string) error      { return nil }
-func (h *refuseDutOnce) Remount(opts map[string]string) error {
-	h.n++
-	if opts != nil {
-		return &MountError{Side: SideDut, Err: errors.New("nfs: bad option")}
+// A DUT refusal is a divergence only while its liveness is known and it is
+// alive, and a scoped known entry excuses it; anything else is a round that
+// could not run.
+func TestClassifyMountFailure(t *testing.T) {
+	eff := map[string]string{"cache": "strict"}
+	refuse := &MountError{Side: SideDut, Err: errors.New("bad option")}
+	if d, _ := classifyMountFailure(refuse, true, true, nil, eff); d == nil || d.Sig != "mount:refused" {
+		t.Fatalf("diverge %v; want mount:refused", d)
 	}
-	return nil
-}
-
-// The DUT refusing a set the reference accepted is a divergence, not a round
-// that could not run.
-func TestDutRefusedMountIsADivergence(t *testing.T) {
-	h := &refuseDutOnce{}
-	r := &Runner{hooks: h}
-	res := r.Run(&Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open",
-		MountOptions: map[string]string{"cache": "strict"}})
-	if res.Diverge == nil || res.Diverge.Sig != "mount:refused" || res.Err != nil {
-		t.Fatalf("diverge %v, err %v; want mount:refused", res.Diverge, res.Err)
+	if d, _ := classifyMountFailure(refuse, true, false, nil, eff); d != nil {
+		t.Fatal("a dead DUT was reported as a refusal")
+	}
+	if d, _ := classifyMountFailure(refuse, false, true, nil, eff); d != nil {
+		t.Fatal("a refusal on a fixture without liveness was reported")
+	}
+	known := &Known{Entries: []KnownEntry{{Signature: "mount:refused", Reason: "r", Issue: "#1",
+		Where: map[string]string{"cache": "strict"}}}}
+	if _, isKnown := classifyMountFailure(refuse, true, true, known, eff); !isKnown {
+		t.Fatal("a scoped known entry did not excuse the refusal")
+	}
+	if _, isKnown := classifyMountFailure(refuse, true, true, known, map[string]string{"cache": "none"}); isKnown {
+		t.Fatal("the known entry excused another option set")
 	}
 }
 
@@ -305,5 +303,22 @@ func TestCachingDoesNotExcuseWritesToOtherPaths(t *testing.T) {
 	c.markWrites(Step{Op: "mkdir", Args: map[string]string{"path": "d0/x"}})
 	if dv, _ := c.compareStat(dir, "d0", dirStat(200), dirStat(100)); dv == nil {
 		t.Fatal("a server that did not advance a directory's mtime was excused")
+	}
+}
+
+// A write through one hard-link name keeps a look at another strict, even
+// when the two names were never looked at together.
+func TestCachingTracksHardLinkNames(t *testing.T) {
+	f := func(mtime int64) *StatOut {
+		return &StatOut{Type: "file", Size: 1, Nlink: 2, Perm: 0o644, UID: 1, GID: 1, Mtime: mtime}
+	}
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	b := Step{Op: "stat", Args: map[string]string{"path": "b"}}
+	c.compareStat(b, "b", f(100), f(100))
+	c.addLink("a", "b")
+	c.slotPath["a"] = "a"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "a"}})
+	if dv, _ := c.compareStat(b, "b", f(200), f(100)); dv == nil {
+		t.Fatal("a write through the other hard link was excused")
 	}
 }

@@ -157,6 +157,7 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 			if try(cand) {
 				_, _ = fmt.Fprintf(log, "  minimise: mount options %s\n", FormatMountOptions(m.Plan.MountOptions))
 				changed = true
+				break // rebuild the candidates from the plan that just shrank
 			}
 		}
 		if len(m.Plan.MountOptions) == 0 {

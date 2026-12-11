@@ -122,6 +122,26 @@ func mountRefusalSide(err error) (string, bool) {
 	return "", false
 }
 
+// classifyMountFailure decides what a failed mount means. A DUT refusal is a
+// divergence only when the DUT's liveness is actually known (SMB) and it is
+// alive: on NFS an unreachable server is indistinguishable from a refused
+// option, so it stays a round that could not run. isKnown reports a scoped
+// known entry that excuses the refusal.
+func classifyMountFailure(err error, livenessKnown, alive bool, known *Known, eff map[string]string) (d *Divergence, isKnown bool) {
+	side, ok := mountRefusalSide(err)
+	if !ok || side != SideDut || !livenessKnown || !alive {
+		return nil, false
+	}
+	var me *MountError
+	_ = errors.As(err, &me)
+	d = &Divergence{Sig: "mount:refused", Step: "S", Field: "mount",
+		Ref: "accepted", Dut: me.Err.Error()}
+	if known != nil && known.Match(d.Sig, eff) {
+		return d, true
+	}
+	return d, false
+}
+
 // Hooks are the fixture's out-of-band actions (DESIGN.md §10).
 type Hooks interface {
 	// CleanRef removes a round directory on the reference server's disk.
@@ -790,28 +810,22 @@ func (r *Runner) Run(p *Plan) *Result {
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
 	if err := r.ensureMount(p.MountOptions); err != nil {
-		// The reference refusing a set means the round cannot run. The DUT
-		// refusing what the reference accepted is a server difference, but
-		// only while the DUT is alive: a dead server is a round that could
-		// not run, not a refusal.
-		if side, ok := mountRefusalSide(err); ok && side == SideDut && r.dutAlive() {
-			var me *MountError
-			_ = errors.As(err, &me)
-			d := &Divergence{Sig: "mount:refused", Step: "S", Field: "mount",
-				Ref: "accepted", Dut: me.Err.Error()}
-			eff := map[string]string{}
-			if pr, perr := ProtocolFor(r.env.Proto); perr == nil {
-				eff = pr.Effective(p.MountOptions)
-			}
-			if r.known != nil && r.known.Match(d.Sig, eff) {
-				res.Known = append(res.Known, d.Sig)
-				return res
-			}
+		eff := map[string]string{}
+		if pr, perr := ProtocolFor(r.env.Proto); perr == nil {
+			eff = pr.Effective(p.MountOptions)
+		}
+		// livenessKnown is false on NFS: its fixture cannot tell an
+		// unreachable server from a refused option, so both stay not run.
+		d, isKnown := classifyMountFailure(err, r.env.Proto != "nfs", r.dutAlive(), r.known, eff)
+		switch {
+		case d == nil:
+			res.Err = err
+		case isKnown:
+			res.Known = append(res.Known, d.Sig)
+		default:
 			res.Diverge = d
 			r.checkDut(res)
-			return res
 		}
-		res.Err = err
 		return res
 	}
 	defer func() {
@@ -1063,6 +1077,11 @@ func (r *Runner) cleanup(dir string) {
 	if reset && r.hooks != nil {
 		if err := r.hooks.ResetDut(r.mountedOpts()); err != nil {
 			_, _ = fmt.Fprintf(r.log, "reset DittoFS share: %v\n", err)
+			// The reset unmounts before it remounts, so a failure leaves the
+			// DUT unmounted or half-mounted: mount again next round.
+			r.mu.Lock()
+			r.mount.unknown()
+			r.mu.Unlock()
 		}
 		// The reset remounted the share. A worker's session keyring names the
 		// old mount, so the next round signs in again instead of reusing it,

@@ -345,7 +345,7 @@ the nightly pays a remount per epoch rather than per round.
 
 Options that would make the **client decide a step's result** — locks, permission checks —
 are not drawable, with a `decision:` each in `fuzz/protocol.go`. A drawn **caching** option
-(`cache`, `actimeo`, `ac`, `nolease`, `nohandlecache`, `lookupcache`) does not decide a
+(`cache`, `actimeo`, `ac`, `nolease`, `nohandlecache`, `lookupcache`, `cto`) does not decide a
 result; it changes *when* the client asks the server. Both shares use the same client, so a
 caching epoch still compares the servers, but a step whose answer can be served from the
 cache exercises less of the server than the same step under `cache=none`/`noac`. The plan's
@@ -521,10 +521,10 @@ cast (§3.1) — is made in a new version, never in a released one. The old vers
 code and runnable with `--gen`; the default is the newest. So "test 4242 of version 1" names
 one plan forever, and a report always states both numbers.
 
-> ponytail: freezing keeps one copy of the generator per version, and the copies differ in
-> little. Upgrade to versioned tables (operations, weights, domains) under one shared drawing
-> code when a third version would make the copies a maintenance cost; until then a copy is
-> the cheapest way to be sure a released version cannot drift.
+> frozen version 1 keeps its own drawing code. Version 2 does not copy it: `genV2` calls
+> `genV1` and adds the mount option draw, and the mount tables are frozen with version 2 and
+> pinned by a hash test. Upgrade to versioned tables (operations, weights, domains) under one
+> shared drawing code when a third version would make the copies a maintenance cost.
 
 **Version 2** draws the steps and tree through version 1's code unchanged and adds the
 client mount options (§3.4). The options come from their own PCG stream, seeded with
@@ -1331,7 +1331,7 @@ a new divergence wins over rounds not run, so a run that found one fails.
   a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
   value outside the protocol's mount domain.
   An entry excuses that signature only under the mount options it names, and only for a
-  signature whose class it matches, per RFC 29's grading rule that a known-failure entry
+  signature it names exactly, per RFC 29's grading rule that a known-failure entry
   names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
   scopes a known entry to a cell: every listed key must equal the round's effective value
   (defaults included); an entry without `where` applies to every set. This keeps a

@@ -34,7 +34,8 @@ type comparer struct {
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
 	slotPath  map[string]string
-	dirty     map[string]bool // path written since its last attribute look
+	dirty     map[string]bool            // path written since its last attribute look
+	links     map[string]map[string]bool // path -> other names of the same object
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
@@ -46,6 +47,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		ino:       [2]map[string]uint64{{}, {}},
 		slotPath:  map[string]string{},
 		dirty:     map[string]bool{},
+		links:     map[string]map[string]bool{},
 	}
 	if len(opts) > 0 {
 		if pr, err := ProtocolFor(proto); err == nil {
@@ -92,6 +94,32 @@ func (c *comparer) markAliases(p string) {
 	}
 }
 
+// addLink records that a and b are two names of one object, merging the
+// groups either already belonged to. The relation lasts until a name is
+// unlinked or renamed, so a write through one name keeps a look at the other
+// strict even if the two were never looked at together.
+func (c *comparer) addLink(a, b string) {
+	if a == "" || b == "" || a == b {
+		return
+	}
+	add := func(x, y string) {
+		m := c.links[x]
+		if m == nil {
+			m = map[string]bool{}
+			c.links[x] = m
+		}
+		m[y] = true
+	}
+	for q := range c.links[a] {
+		add(q, b)
+	}
+	for q := range c.links[b] {
+		add(q, a)
+	}
+	add(a, b)
+	add(b, a)
+}
+
 // markWrites records every path whose mtime this step makes the next look
 // observe: the data destination of a write or copy, the file an O_TRUNC or
 // O_CREAT open changes, and the directory a namespace step changes. Missing
@@ -102,6 +130,12 @@ func (c *comparer) markWrites(s Step) {
 		if p != "" && p != "." {
 			c.dirty[p] = true
 			c.markAliases(p)
+			// A hard link's other names are the same object, even when its
+			// inode has not been looked at yet.
+			for q := range c.links[p] {
+				c.dirty[q] = true
+				c.markAliases(q)
+			}
 		}
 	}
 	switch s.Op {
@@ -110,8 +144,16 @@ func (c *comparer) markWrites(s Step) {
 	case "copy_file_range", "ficlone_range":
 		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
 		mark(c.slotPath[s.Args["slot2"]])
-	case "mkdir", "rmdir", "unlink", "link":
+	case "mkdir", "rmdir", "unlink":
 		mark(parentOf(c.pathOf(s)))
+	case "link":
+		// path is the source, path2 the new name in the directory that
+		// changes (DESIGN.md §7.4). Both names are the same object, so mark
+		// both: a write through one must keep a look at the other strict,
+		// even though their inode relation is not known yet.
+		mark(parentOf(s.Args["path2"]))
+		mark(s.Args["path"])
+		mark(s.Args["path2"])
 	case "rename":
 		mark(parentOf(s.Args["path"]))
 		mark(parentOf(s.Args["path2"]))
@@ -120,6 +162,9 @@ func (c *comparer) markWrites(s Step) {
 		flags := s.Args["flags"]
 		if strings.Contains(flags, "O_CREAT") || strings.Contains(flags, "O_TRUNC") {
 			mark(s.Args["path"])
+			if strings.Contains(flags, "O_CREAT") {
+				mark(parentOf(s.Args["path"]))
+			}
 		}
 	}
 }
@@ -219,6 +264,17 @@ func (c *comparer) forget(paths ...string) {
 				delete(c.dirty, k)
 			}
 		}
+		for a := range c.links {
+			if aliasOf(a, p) {
+				delete(c.links, a)
+				continue
+			}
+			for b := range c.links[a] {
+				if aliasOf(b, p) {
+					delete(c.links[a], b)
+				}
+			}
+		}
 	}
 }
 
@@ -269,6 +325,24 @@ func (c *comparer) move(from, to string) {
 			c.dirty[np] = true
 		}
 	}
+	nl := map[string]map[string]bool{}
+	for a, set := range c.links {
+		na := a
+		if np, ok := under(a, from, to); ok {
+			na = np
+		}
+		for b := range set {
+			nb := b
+			if np, ok := under(b, from, to); ok {
+				nb = np
+			}
+			if nl[na] == nil {
+				nl[na] = map[string]bool{}
+			}
+			nl[na][nb] = true
+		}
+	}
+	c.links = nl
 }
 
 // seed records a time the plan set, on both sides: the next look compares
@@ -282,6 +356,10 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	if n := seekDataNote(s, ref, dut); n != "" {
 		return nil, []string{n}
 	}
+	// Mark before the errno check: a write that failed after transferring
+	// bytes, or succeeded on only one side, still changed something, and the
+	// caching rule must not excuse its mtime on a later look.
+	c.markWrites(s)
 	// A crashed worker is always a finding, on one side or both (DESIGN.md
 	// §9.5): an application must not crash whatever the server answers. A
 	// timeout on both sides is agreement, like any equal errno, and falls
@@ -310,12 +388,13 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		return nil, nil
 	}
 	path := c.pathOf(s)
-	c.markWrites(s)
 	switch s.Op {
 	case "open":
 		c.slotPath[s.Out] = s.Args["path"]
 	case "unlink", "rmdir":
 		c.forget(path)
+	case "link":
+		c.addLink(s.Args["path"], s.Args["path2"])
 	case "rename":
 		c.move(path, s.Args["path2"])
 	case "utimensat":
