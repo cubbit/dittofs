@@ -175,8 +175,8 @@ client in E16:
   v1's baseline for parity.
 
 **What the catalogue leaves out.** RFC 21's (cluster) steps (RFC 21 §13's opening paragraph), the
-namespace-move rows of §7.4, the rows no suite runs yet (xfstests, pynfs's reboot tests; RFC 21
-§13's suites paragraph) and a remote outage on the composed node, each parked in §6.6.
+namespace-move rows of §7.4, the row no suite runs yet (xfstests; RFC 21 §13's suites paragraph)
+and a remote outage on the composed node, each parked in §6.6.
 
 **Test components.** The three pieces both adapters share (S0), built in E2: `vfstest.Mutations`
 keeping each call's reference and answer, the script that cuts captures into golden files through
