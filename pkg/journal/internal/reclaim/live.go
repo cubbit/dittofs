@@ -453,6 +453,30 @@ func (t *Tracker) inSet(seg core.SegmentID) bool {
 	return t.member(seg)
 }
 
+// Newest returns the live registered record of file with the greatest place,
+// segment then offset, and true; false when the file has no placed registered
+// record. The tracker registers header-only records, so a removal is named
+// here when the index, which names content alone, cannot. A registration with
+// no placement is skipped: the open registers some header-only records before
+// their slots are known.
+func (t *Tracker) Newest(file core.FileID) (Rec, bool) {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+
+	var best Rec
+	found := false
+	for rec := range t.recs[file] {
+		if rec.Loc.Segment == 0 || rec.Loc.Len == 0 {
+			continue
+		}
+		if !found || rec.Loc.Segment > best.Loc.Segment ||
+			(rec.Loc.Segment == best.Loc.Segment && rec.Loc.Off > best.Loc.Off) {
+			best, found = rec, true
+		}
+	}
+	return best, found
+}
+
 // Held reports whether seg still holds anything: bytes of held or retained
 // extents, a live header-only record — the last placement of one, by the
 // identities rule: a record its class holds in two or more places holds

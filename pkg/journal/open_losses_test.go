@@ -232,12 +232,17 @@ func TestOpenEndingASegmentEmptiesIt(t *testing.T) {
 	if err != nil || n != 32 || len(missing) != 0 {
 		t.Fatalf("reading the record the ended segment held: n %d, missing %+v, err %v, want its copy serving it whole", n, missing, err)
 	}
+	defer f.seam.Hold(t, kit.OpRename, "*.seg").Release()
+	defer f.seam.Hold(t, kit.OpRemove, "*.seg").Release()
 	for _, name := range f.segmentFileNames(t) {
 		kind, id := format.ClassifyName(name)
 		if kind != format.NameSegment {
 			continue
 		}
 		bs, derr := f.seam.Durable(name)
+		if errors.Is(derr, fs.ErrNotExist) {
+			continue
+		}
 		if derr != nil {
 			t.Fatalf("read %s: %v", name, derr)
 		}

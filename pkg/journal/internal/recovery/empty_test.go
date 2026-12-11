@@ -395,6 +395,8 @@ func TestEndedSegmentEmptiedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+	_, past := planOpenLosses(st, noPiece, noPiece, noDeferred, 0)
+	st.Kinds.PastReserve = past
 	h := newEmptyingHarness(t, r, &st, segment.Targets{Reserve: 2})
 	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
 		t.Fatalf("Emptying: %v", err)
@@ -1984,5 +1986,71 @@ func TestACarryOverARottenTwinRenamesAnAdoptedReserveSpareBelowIt(t *testing.T) 
 	rd := newReader(context.Background(), r.seam.FS(), r.clk, nil)
 	if _, _, rot, rerr := readRecordWhole(rd, journalID, p.Record.Segment, int64(p.Record.Offset)); rerr != nil || rot {
 		t.Errorf("the second open serves seq %d from segment %d at %d, which does not verify (rot %v, err %v), want the copy above the rotten twin 7", p.Seq, p.Record.Segment, p.Record.Offset, rot, rerr)
+	}
+}
+
+// TestEmptyingCarriesAReleaseWhoseRecordIsCopied holds that the emptying of
+// an ended segment carries a release record whose partially released write
+// it copies: the release is droppable while both sit in the ended segment,
+// for the drop test skips the segment's own records, but the copy puts the
+// write in the target, where the release must outrank it.
+func TestEmptyingCarriesAReleaseWhoseRecordIsCopied(t *testing.T) {
+	const tag = core.ShareTag(7)
+	file := tailFile()
+	r := newRig(t)
+	r.writeFormat()
+	write := collectWrite(tag, file, 40, 40, 0x200, 64)
+	release := collectRec(uint8(format.KindRelease), tag, file, 50, 950, 0x200, 32)
+	dummy := collectWrite(tag, file, 99, 99, 0x300, 32)
+	b, _ := buildSealed(5, write, release, dummy)
+	r.plantSeg(5, b)
+
+	d := r.runDeps()
+	d.Failed = failedWords([]core.Seq{99})
+	st, err := Run(context.Background(), d, core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	_, past := planOpenLosses(st, noPiece, noPiece, noDeferred, 0)
+	st.Kinds.PastReserve = past
+	h := newEmptyingHarness(t, r, &st, segment.Targets{Reserve: 2})
+	if err := Emptying(context.Background(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying: %v", err)
+	}
+	h.settle(t)
+
+	if slices.Contains(r.listing(), format.SegmentName(5)) {
+		t.Errorf("the ended source is still on disk, want it unlinked")
+	}
+	var releaseCopies int
+	for _, name := range r.listing() {
+		kind, id := format.ClassifyName(name)
+		if kind != format.NameSegment {
+			continue
+		}
+		bs, err := r.seam.Durable(name)
+		if err != nil {
+			continue
+		}
+		walk, werr := format.ScanSegmentHeaders(bytes.NewReader(bs), int64(len(bs)), journalID, id)
+		if werr != nil {
+			continue
+		}
+		for _, rec := range walk.Records {
+			if rec.Header.Seq == 50 {
+				releaseCopies++
+			}
+		}
+	}
+	if releaseCopies != 1 {
+		t.Errorf("the release record verifies %d times on disk, want one copy", releaseCopies)
+	}
+
+	st2, err := Run(context.Background(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if p, ok := st2.Rebuilt.Index.Lookup(file, 0x200); ok {
+		t.Errorf("the released write is served after the emptying: %+v", p)
 	}
 }
