@@ -280,7 +280,11 @@ already state with their two exceptions.
     and its flows are credited nothing for those rounds.
   - Rounds are counted by a round number per class at the store level and per store and class at the
     flow level, each read lazily, and beside each a running sum of the quanta those rounds gave, a
-    `uint64` that may wrap: sums are only ever subtracted modulo 2⁶⁴, never compared. A store's flow
+    `uint64` that may wrap: sums are only ever subtracted modulo 2⁶⁴, and the difference, the
+    quanta given, is compared against what a flow or store owes (the release credit's cap and a
+    move's paid check). That difference is exact only while the true sum of up to 63 rounds stays
+    below 2⁶⁴, which holds while the largest estimate is under about 2⁵⁸ ns (a 64 MiB block at
+    1 B/s is under 2⁵⁶); past that a wrap under-credits, delaying a flow, and never over-credits it. A store's flow
     wheel advances one slot per round of its own ring. A store that sits out records the class's
     round number and quantum sum and is parked, for the distance to its flow wheel's next occupied
     slot found in O(1) through the mask, in the store wheel, built as the flow wheel is (64 slots, a
