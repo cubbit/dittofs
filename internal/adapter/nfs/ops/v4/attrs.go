@@ -264,7 +264,9 @@ func fromNFSTime(t nfsTime) (time.Time, error) {
 // SchemeOwnerGroup, which read a decimal string by number and name@domain by
 // name whatever the call's proof. A string no principal holds is
 // ErrUnknownPrincipal, NFS4ERR_BADOWNER; the adapter parses no owner string
-// itself.
+// itself. An empty string is no owner string at all, so it is ErrInvalid,
+// NFS4ERR_INVAL, before any Find, as knfsd answers it and pynfs SATT16 and
+// SATT17 expect.
 //
 // decision: Find runs before SetAttr admits the call, so a caller the share
 // refuses learns whether an owner string it names is held, NFS4ERR_BADOWNER
@@ -283,6 +285,9 @@ func (h *Handlers) attrChange(ctx context.Context, c vfs.Call, f *fattr, a vfs.A
 	} {
 		if !f.has(o.n) {
 			continue
+		}
+		if len(o.s) == 0 {
+			return vfs.Attrs{}, vfs.ErrInvalid
 		}
 		p, err := h.VFS.Find(ctx, c, vfs.Spelling{Scheme: o.scheme, Text: string(o.s)})
 		if err != nil {

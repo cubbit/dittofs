@@ -269,5 +269,5 @@ func Nouns() []string {
 
 // rows is every row of the suite.
 func rows() []row {
-	return slices.Concat(operationRows(), principalRows(), shareRows(), grantRows(), quotaRows(), storeRows(), installationRows())
+	return slices.Concat(operationRows(), principalRows(), shareRows(), grantRows(), quotaRows(), storeRows(), installationRows(), kerberosRows())
 }

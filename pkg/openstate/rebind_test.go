@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/vfs/caps"
 )
 
 // rebinding is c as a two-step client's Connect with no proposal sends it: the
@@ -262,7 +263,8 @@ func TestRebindChecksRunInOrder(t *testing.T) {
 // principal holding an unprotected record's ID is admitted as the owner is,
 // and the record keeps its Owner; one naming the client without its ID, or
 // rebinding a protected record, is ErrClientInUse. A proposal or a confirm
-// from another principal is refused whatever Protect says.
+// from another principal is refused whatever Protect says, while the client
+// holds state.
 func TestRebindComparesPrincipalsOnlyUnderProtect(t *testing.T) {
 	alice, bob := entity.NewUser(), entity.NewUser()
 
@@ -321,12 +323,14 @@ func TestRebindComparesPrincipalsOnlyUnderProtect(t *testing.T) {
 			t.Fatalf("bob's confirm of alice's proposal: %v, want ErrClientInUse", err)
 		}
 
-		if _, _, err := f.Connect(ctx, c, &p); err != nil {
+		id, _, err := f.Connect(ctx, c, &p)
+		if err != nil {
 			t.Fatalf("alice's confirm: %v", err)
 		}
+		f.mustOpen(t, Caller{Client: id, Principal: alice, Caps: caps.NFSv4Caps}, anyFile(), OpenRequest{Access: rd, Owner: owner(Caller{Client: id}, "oo")})
 
 		if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
-			t.Errorf("bob's proposal for alice's confirmed name: %v, want ErrClientInUse", err)
+			t.Errorf("bob's proposal for alice's confirmed name holding state: %v, want ErrClientInUse", err)
 		}
 	})
 }

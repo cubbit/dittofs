@@ -394,7 +394,7 @@ func TestXattrModes(t *testing.T) {
 // RFC 17 §4.3: SetXattr answers each of the store's bounds with an error of
 // its own, one past the bound and not at it, and a refused set stores
 // nothing. Under every mode, a name of 256 bytes is ErrNameTooLong, an empty
-// name or one holding a NUL ErrInvalid with no cause, and a value of 64 KiB
+// name or one holding a NUL ErrInvalid with cause BadName, and a value of 64 KiB
 // and a byte ErrInvalid with cause TooBig, never the mode's answer: Create
 // names a held name and Replace an absent one. The 129th xattr is ErrNoSpace
 // under Either and Create, while Replace still replaces a held name on the
@@ -415,10 +415,7 @@ func TestXattrBounds(t *testing.T) {
 	if err := set("64k", 64<<10, vfs.XattrCreate); err != nil {
 		t.Errorf("a value of 64 KiB: %v", err)
 	}
-	invalid := func(err error) bool {
-		var cause *vfs.InvalidError
-		return errors.Is(err, vfs.ErrInvalid) && !errors.As(err, &cause)
-	}
+	invalid := func(err error) bool { return errors.Is(err, &vfs.InvalidError{Cause: vfs.BadName}) }
 	modes := []struct {
 		m           vfs.XattrMode
 		what, named string
@@ -435,8 +432,8 @@ func TestXattrBounds(t *testing.T) {
 			is         func(error) bool
 		}{
 			{"a name of 256 bytes", long + "n", 0, "ErrNameTooLong", func(err error) bool { return errors.Is(err, vfs.ErrNameTooLong) }},
-			{"an empty name", "", 0, "ErrInvalid with no cause", invalid},
-			{"a name holding a NUL", "a\x00b", 0, "ErrInvalid with no cause", invalid},
+			{"an empty name", "", 0, "ErrInvalid with cause BadName", invalid},
+			{"a name holding a NUL", "a\x00b", 0, "ErrInvalid with cause BadName", invalid},
 			{"a value of 64 KiB and a byte", m.named, 64<<10 + 1, "ErrInvalid with cause TooBig", func(err error) bool {
 				return errors.Is(err, &vfs.InvalidError{Cause: vfs.TooBig})
 			}},

@@ -1736,3 +1736,43 @@ func TestTheReadOnlyMarkerOverLoopback(t *testing.T) {
 		}
 	}
 }
+
+// Another principal's SETCLIENTID of a confirmed name whose client holds no
+// state is NFS4_OK, under the owner's own verifier as pynfs's CID2 sends it,
+// and its confirm takes the name: the old client ID ends, so its RENEW is
+// NFS4ERR_STALE_CLIENTID. Once a name's client holds an open, the same
+// SETCLIENTID is NFS4ERR_CLID_INUSE (RFC 7530 sections 9.1.2 and 16.33.5).
+// An NFSv4.1 client's name is never another principal's to take through
+// SETCLIENTID, even with no open: SETCLIENTID and EXCHANGE_ID share one name
+// space, and RFC 7530 §9.1.2's exemption is an NFSv4.0 client ID's alone.
+func TestNFSv40CannotTakeAnNFSv41ClientsNameOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	a := n.client41(aliceUID, "shared", 1, fewOps)
+	m := n.conn(malloryUID, 0)
+
+	m.do(setClientID4("shared", 1)).want(t, "mallory's SETCLIENTID of alice's NFSv4.1 name", statusInUse)
+	a.do() // alice's session still answers its SEQUENCE
+}
+
+func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	n.file("f", []byte("held"))
+	a := n.client40(aliceUID, "stateless", 1)
+	m := n.conn(malloryUID, 0)
+
+	id, confirm := m.setClientID("stateless", 1)
+	if id == a.id {
+		t.Errorf("mallory's SETCLIENTID of alice's stateless name answered alice's client ID %d, want a new one", id)
+	}
+
+	m.do(setClientIDConfirm4(id, confirm)).want(t, "mallory's SETCLIENTID_CONFIRM of the name", nfs4OK)
+	a.do(renew4(a.id)).want(t, "alice's RENEW once mallory took her name", nfs4StaleClient)
+
+	b := n.client40(aliceUID, "holding", 1)
+	b.opened("f", "oo", shareAccessBoth)
+	m.do(setClientID4("holding", 1)).want(t, "mallory's SETCLIENTID of a name whose client holds an open", statusInUse)
+}

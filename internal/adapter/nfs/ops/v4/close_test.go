@@ -126,26 +126,29 @@ func TestAnNFSv40ConfirmAndDowngradeAnswerTheSeqidTheServiceReturned(t *testing.
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", regularFile)
 	cl := nfs40(t, rn, "c40")
-	opened := openedAs(t, "OPEN at seqid 1", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(1, accessRead|accessWrite, denyNone, cl, "oo", byName("f")), openDue), flagConfirm|flagPOSIX)
+	opened := openedAs(t, "OPEN at seqid 1", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(1, accessRead, denyNone, cl, "oo", byName("f")), openDue), flagConfirm|flagPOSIX)
 	cp := newCompound(t, rn, rn.Mem.Admin(), 0)
 	cp.state().Cur.FH = f
 	confirmed := stateidAs(t, "OPEN_CONFIRM at seqid 2", codeOpenConfirm, nfsharness.Member(t, rn, cp.members, codeOpenConfirm, cp.r, confirmArgsOf(opened, 2), confirmDue))
 	if cur := cp.state().Cur; !bytes.Equal(cur.FH, f) || !cur.HasStateid || !bytes.Equal(quoteCur(cur.Stateid), confirmed) {
 		t.Errorf("OPEN_CONFIRM left %+v current, want %v with %x", cur, f, confirmed)
 	}
-	downgraded := stateidAs(t, "OPEN_DOWNGRADE at seqid 3", codeOpenDowngrade, member(t, rn, rn.Mem.Admin(), 0, f, codeOpenDowngrade, downgradeArgsOf(confirmed, 3, accessRead, denyNone), downgradeDue))
-	for i, s := range [][]byte{opened, confirmed, downgraded} {
+	// The downgrade goes back to the mode the first OPEN asked, which an
+	// OPEN at seqid 3 widened to both.
+	upgraded := openedAs(t, "OPEN at seqid 3", member(t, rn, rn.Mem.Admin(), 0, rn.Mem.Store.Root, codeOpen, openArgsOf(3, accessRead|accessWrite, denyNone, cl, "oo", byName("f")), openDue), flagPOSIX)
+	downgraded := stateidAs(t, "OPEN_DOWNGRADE at seqid 4", codeOpenDowngrade, member(t, rn, rn.Mem.Admin(), 0, f, codeOpenDowngrade, downgradeArgsOf(upgraded, 4, accessRead, denyNone), downgradeDue))
+	for i, s := range [][]byte{opened, confirmed, upgraded, downgraded} {
 		if !bytes.Equal(s[wire.XDRUnit:], opened[wire.XDRUnit:]) {
 			t.Errorf("stateid %d is %x, another open's than %x", i, s, opened)
 		}
 	}
-	for i, s := range [][]byte{opened, confirmed} {
-		if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(uint32(4+i), s), closeDue); !bytes.Equal(got, opHead(codeClose, statusOldStateid)) {
-			t.Errorf("CLOSE of the replaced %x at seqid %d answered %x, want NFS4ERR_OLD_STATEID", s, 4+i, got)
+	for i, s := range [][]byte{opened, confirmed, upgraded} {
+		if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(uint32(5+i), s), closeDue); !bytes.Equal(got, opHead(codeClose, statusOldStateid)) {
+			t.Errorf("CLOSE of the replaced %x at seqid %d answered %x, want NFS4ERR_OLD_STATEID", s, 5+i, got)
 		}
 	}
-	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(6, downgraded), closeDue); statusOf(got) != statusOK {
-		t.Errorf("CLOSE of the answered %x at seqid 6 answered %x, want NFS4_OK", downgraded, got)
+	if got := member(t, rn, rn.Mem.Admin(), 0, f, codeClose, closeArgsOf(8, downgraded), closeDue); statusOf(got) != statusOK {
+		t.Errorf("CLOSE of the answered %x at seqid 8 answered %x, want NFS4_OK", downgraded, got)
 	}
 }
 
@@ -158,6 +161,7 @@ func TestAnNFSv41DowngradeAnswersTheSeqidTheServiceReturned(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", regularFile)
 	c := onSession(t, rn, "c41", 1)
+	opened41(t, rn, c, "f", accessRead)
 	was := opened41(t, rn, c, "f", accessRead|accessWrite)
 	downgraded := stateidAs(t, "OPEN_DOWNGRADE", codeOpenDowngrade, member(t, rn, c, 1, f, codeOpenDowngrade, downgradeArgsOf(was, 9, accessRead, denyNone), downgradeDue))
 	if got := member(t, rn, c, 1, f, codeRead, readArgsOf(was, 0, 4), adaptertest.Expect{}); !bytes.Equal(got, opHead(codeRead, statusOldStateid)) {
@@ -179,6 +183,7 @@ func TestAnNFSv41DowngradeIgnoresItsWantValue(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	f := newFile(t, rn, "f", regularFile)
 	c := onSession(t, rn, "c41", 1)
+	opened41(t, rn, c, "f", accessRead)
 	was := opened41(t, rn, c, "f", accessRead|accessWrite)
 	downgraded := stateidAs(t, "OPEN_DOWNGRADE", codeOpenDowngrade, member(t, rn, c, 1, f, codeOpenDowngrade, downgradeArgsOf(was, 0, wantAnyDeleg|accessRead, denyNone), downgradeDue))
 	if got := member(t, rn, c, 1, f, codeWrite, writeArgsOf(downgraded, 0, unstable, []byte("d")), writeDue); !bytes.Equal(got, opHead(codeWrite, statusOpenMode)) {
