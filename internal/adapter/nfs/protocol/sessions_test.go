@@ -302,15 +302,15 @@ func TestPendingDropSweepsExpired(t *testing.T) {
 	}
 }
 
-// A proposal is held for the lease LeaseOf answers when it is made, open
-// state's, not the default: under a 10 s lease its confirm is found within
-// it and not once it has passed.
-func TestPendingLivesTheServicesLease(t *testing.T) {
+// A proposal is held for the lease it carries, the service's, not the
+// default: under a 10 s lease its confirm is found within it and not once it
+// has passed.
+func TestPendingLivesItsLease(t *testing.T) {
 	clk := &fakeClock{}
 	const lease = 10 * time.Second
-	b := &resources.Budgets{Connection: resources.NewBudget("lease-of", pendingCost)}
-	s := NewSessions(b, clk, bytes.NewReader(nil), LeaseOf(func() time.Duration { return lease }))
-	propose(t, s, "short", Pending{Proposal: vfs.Proposal{Client: 1}, Minor: 1})
+	b := &resources.Budgets{Connection: resources.NewBudget("pending-lease", pendingCost)}
+	s := NewSessions(b, clk, bytes.NewReader(nil))
+	propose(t, s, "short", Pending{Proposal: vfs.Proposal{Client: 1}, Minor: 1, Lease: lease})
 	clk.advance(lease - time.Second)
 	if _, ok := s.Confirm(1); !ok {
 		t.Errorf("Confirm %v into a %v lease: not found, want the proposal", lease-time.Second, lease)

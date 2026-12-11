@@ -470,7 +470,6 @@ func handlers(d adapter.Deps) *v4.Handlers {
 		hostClock{},
 		rand.Reader,
 		protocol.MarkDown(d.VFS, d.Logger),
-		protocol.LeaseOf(d.VFS.Lease),
 	)
 	owners := protocol.NewOwners(d.Budgets.Connection, ownersCeiling)
 

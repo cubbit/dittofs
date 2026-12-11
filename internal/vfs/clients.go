@@ -176,7 +176,14 @@ func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bo
 }
 
 // Lease is open state's client lease, as the node set it at its start.
-func (fs *Filesystem) Lease() time.Duration { return fs.open.Lease() }
+func (fs *Filesystem) Lease(ctx context.Context) (time.Duration, error) {
+	_, done, err := fs.enter(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
+	return fs.open.Lease(), nil
+}
 
 // ChannelDown marks cl's back channel lost when the record names this node
 // as holding it, and changes nothing when it names another.

@@ -135,7 +135,7 @@ func (rec *Mutations) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ 
 }
 
 // Lease changes nothing, so it is passed through unrecorded.
-func (rec *Mutations) Lease() time.Duration { return rec.s.Lease() }
+func (rec *Mutations) Lease(ctx context.Context) (time.Duration, error) { return rec.s.Lease(ctx) }
 
 func (rec *Mutations) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) (err error) {
 	defer rec.start(Mutation{Op: vfs.OpChannelDown, Client: cl})(&err)

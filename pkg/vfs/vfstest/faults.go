@@ -324,8 +324,12 @@ func (f *FaultService) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (b
 	return f.inner.Owns(ctx, c, cl)
 }
 
-// Lease reads a value and cannot fail, so no fault reaches it.
-func (f *FaultService) Lease() time.Duration { return f.inner.Lease() }
+func (f *FaultService) Lease(ctx context.Context) (time.Duration, error) {
+	if err := f.at(ctx, vfs.OpLease); err != nil {
+		return 0, err
+	}
+	return f.inner.Lease(ctx)
+}
 
 func (f *FaultService) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
 	if err := f.at(ctx, vfs.OpChannelDown); err != nil {

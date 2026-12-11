@@ -54,7 +54,7 @@ func (Null) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error)
 
 // Lease is the default lease, so a proposal held against it lives as it
 // would on a node, not the zero value's no time at all.
-func (Null) Lease() time.Duration { return vfs.DefaultLease }
+func (Null) Lease(context.Context) (time.Duration, error) { return vfs.DefaultLease, nil }
 
 func (Null) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
 	return nil

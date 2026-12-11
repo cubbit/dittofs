@@ -352,6 +352,7 @@ type component struct {
 // sections 5.6 and 5.7, RFC 8276 section 8.6).
 const (
 	attrLinkSupport     = 5
+	attrLeaseTime       = 10
 	attrCaseInsensitive = 16
 	attrCasePreserving  = 17
 	attrFilehandle      = 19
@@ -529,7 +530,13 @@ func statFSFor(mask [3]uint32, f vfs.File) bool {
 func (h *Handlers) attrsIn(ctx context.Context, r *core.Request, mask [3]uint32, fh vfs.Handle, f vfs.File, info vfs.FilesystemInfo) (fattr, error) {
 	var err error
 	a := newFattr(mask, r.Version, fh, f, info)
-	a.LeaseTime = uint32(h.VFS.Lease() / time.Second) // open state's lease, as the node set it
+	if has(mask, attrLeaseTime) {
+		lease, err := h.VFS.Lease(ctx)
+		if err != nil {
+			return fattr{}, err
+		}
+		a.LeaseTime = uint32(lease / time.Second) // open state's lease, as the node set it
+	}
 	if overlaps(mask, quotaAttrs) {
 		if err = h.quota(ctx, r.Call, fh, &a); err != nil {
 			return fattr{}, err

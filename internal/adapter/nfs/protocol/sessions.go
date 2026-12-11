@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,14 +14,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
-
-// LeaseOf has the registry hold each pending proposal for one client lease
-// as lease answers it when the proposal is made, open state's own, and drop
-// it by the sweep past it; without it, a proposal is held for
-// vfs.DefaultLease.
-func LeaseOf(lease func() time.Duration) SessionsOption {
-	return func(s *Sessions) { s.lease = lease }
-}
 
 // pendingCost is the fixed charge of one pending entry to the
 // connection-state budget: the client owner's name at its wire cap, 1 KiB,
@@ -41,6 +34,7 @@ type Pending struct {
 	Minor    uint32
 	Confirm  [8]byte // the adapter's own
 	Info     vfs.ClientInfo
+	Lease    time.Duration // how long it is held: the service's lease; zero holds it vfs.DefaultLease
 }
 
 // pendingEntry is one held proposal with its lease and pool charge.
@@ -69,7 +63,6 @@ type Sessions struct {
 	budget *resources.Budget
 	clk    Clock
 	rnd    io.Reader
-	lease  func() time.Duration
 
 	sessions map[SessionID]*Session
 	byClient map[vfs.ClientID][]*Session
@@ -100,7 +93,6 @@ func NewSessions(b *resources.Budgets, clk Clock, rnd io.Reader, opts ...Session
 		sessions: make(map[SessionID]*Session),
 		byClient: make(map[vfs.ClientID][]*Session),
 		limits:   make(map[vfs.ClientID]*limiter),
-		lease:    func() time.Duration { return vfs.DefaultLease },
 	}
 
 	for _, o := range opts {
@@ -190,7 +182,7 @@ func (s *Sessions) entry(name string, cl vfs.ClientID) *pendingEntry {
 
 // hold stores p under cl and name with the given charge.
 func (s *Sessions) hold(cl vfs.ClientID, name string, p Pending, res resources.Reservation) {
-	s.table[cl] = &pendingEntry{p: p, name: name, ends: s.clk.Now().Add(s.lease()), charge: res}
+	s.table[cl] = &pendingEntry{p: p, name: name, ends: s.clk.Now().Add(cmp.Or(p.Lease, vfs.DefaultLease)), charge: res}
 	s.byName[name] = cl
 }
 
