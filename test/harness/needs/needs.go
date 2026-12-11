@@ -437,8 +437,8 @@ func probe(name string, args ...string) ([]byte, error) {
 // new name, reads another credential; nothing detects that on its own.
 var withheld = []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"}
 
-// Environ is dt's environment, as NAME=value, as every process a cell or dt
-// itself starts inherits it: without the withheld credentials.
+// Environ is dt's environment, as NAME=value, less the names withheld lists,
+// as every process a cell or dt itself starts inherits it.
 func Environ() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -448,7 +448,7 @@ func Environ() []string {
 
 // Command is the process argv names, under ctx, with Environ as its
 // environment. Every process dt or a fixture starts goes through Command, or
-// sets its Env from Environ, so no withheld credential reaches it.
+// sets its Env from Environ, which is what withheld's claim rests on.
 //
 // decision: no check enforces the rule; a bare exec.Command inherits dt's
 // whole environment, credentials included, and only review catches it. Add a
