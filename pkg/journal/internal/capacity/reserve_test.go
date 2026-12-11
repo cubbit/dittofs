@@ -249,7 +249,7 @@ func TestReserve_JournalMaximumChargedOnce(t *testing.T) {
 		t.Fatal("the reservation holds no spare")
 	}
 	// The maker keeps the content target ready beside every held spare.
-	for deadline := time.Now().Add(5 * time.Second); r.pool.Counters().Spares < 5+held; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); r.pool.Counters().Spares < 5+held; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never made up its target beside %d held spares: %+v", held, r.pool.Counters())
 		}

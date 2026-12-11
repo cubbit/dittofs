@@ -226,7 +226,7 @@ func TestRepackAfterARestartAtTheLimitGivesTheReserveBack(t *testing.T) {
 		}
 		// The recycle that refills the reserve lands off the pass's own
 		// path; the poll waits on the figure itself, the deadline a backstop.
-		for deadline := time.Now().Add(10 * time.Second); f.J.Stats().RepackReserveBytes != journaltest.FixtureSegmentCap; <-time.After(time.Millisecond) {
+		for deadline := time.Now().Add(10 * time.Second); f.J.Stats().RepackReserveBytes != journaltest.FixtureSegmentCap; time.Sleep(time.Millisecond) {
 			if time.Now().After(deadline) {
 				st := f.J.Stats()
 				t.Fatalf("pass %d: RepackReserveBytes = %d after a pass that freed %d, want %d: the freed segments went to the headroom first", pass, st.RepackReserveBytes, freed, journaltest.FixtureSegmentCap)

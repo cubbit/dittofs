@@ -20,7 +20,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for !cond() && time.Now().Before(deadline) {
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if !cond() {
 		t.Fatalf("%s within 2s", what)

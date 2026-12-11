@@ -183,7 +183,7 @@ func TestJournalClose_FencesBeforeItWaitsOnTheHandles(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- j.Close() }()
 
-	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		_, err := j.Draw()
 		if errors.Is(err, ErrClosed) {
 			break
@@ -272,7 +272,7 @@ func TestHandleClose_PublicRefusesAndWaits(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the write never reached the seam")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	closed := make(chan error, 1)
@@ -283,7 +283,7 @@ func TestHandleClose_PublicRefusesAndWaits(t *testing.T) {
 		_, err := h.WriteAt(context.Background(), fileOf(3), 0, nil, 1)
 		refused = errors.Is(err, ErrClosed)
 		if !refused {
-			<-time.After(time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 	}
 	if !refused {

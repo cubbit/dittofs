@@ -43,7 +43,7 @@ func holdOrForgot(t *testing.T, hold <-chan struct{}, forgot chan error) {
 // settledWithin reports whether cond holds before the deadline, polling the
 // condition itself.
 func settledWithin(cond func() bool) bool {
-	for deadline := time.Now().Add(forgetDeadline); !cond(); <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(forgetDeadline); !cond(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			return false
 		}

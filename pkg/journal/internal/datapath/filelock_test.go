@@ -85,7 +85,7 @@ func TestFileLocks_EntryDroppedWhenIdle(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("second locker never queued")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if got := tbl.size(); got != 1 {
 		t.Fatalf("size = %d while one holds and one waits, want 1", got)

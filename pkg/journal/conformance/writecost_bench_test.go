@@ -50,7 +50,7 @@ func wcOpen(b *testing.B, dir string, streams int, null kit.NullFS) *journal.Han
 		if time.Now().After(deadline) {
 			b.Fatalf("bench: %d spares after a minute, want %d", j.Stats().Spares, streams+1)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	h, err := j.Share(journaltest.Tag(0), 0, journal.Version{})
 	if err != nil {

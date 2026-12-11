@@ -177,7 +177,7 @@ func TestHinterHintsTheActiveSegmentAheadOfItsAppends(t *testing.T) {
 				if time.Now().After(deadline) {
 					t.Fatalf("segment %d (active): got hints %+v, want them past its last record's end %d", active, calls, end)
 				}
-				<-time.After(time.Millisecond)
+				time.Sleep(time.Millisecond)
 			}
 
 			for id := range ends {
@@ -249,7 +249,7 @@ func TestHinterRollDropsTheUntakenRange(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("segment %d: no hint after the worker was released", active)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	for _, id := range left {
 		if got := fs.calls(id); !slices.Equal(got, held[id]) {
@@ -280,7 +280,7 @@ func TestHinterFailingHintChangesNothing(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("no hint reached the first segment with hints failing with %v, so no failure was injected", fail)
 			}
-			<-time.After(time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 		locs = append(locs, he.appendRun(t, 2, 149)...)
 		if err := he.s.Sync(); err != nil {

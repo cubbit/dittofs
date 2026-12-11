@@ -367,7 +367,7 @@ func TestAcknowledgeWithholdsEveryPlacementSuccessiveWaitsMovedItFrom(t *testing
 				if time.Now().After(deadline) {
 					t.Fatalf("the copy's segment %d never sealed behind the roll (state %v, %v)", x, st, err)
 				}
-				<-time.After(time.Millisecond)
+				time.Sleep(time.Millisecond)
 			}
 			go func() {
 				_, err := j.Repack(t.Context(), 1<<30, RepackScope{Segments: []SegmentID{x}})

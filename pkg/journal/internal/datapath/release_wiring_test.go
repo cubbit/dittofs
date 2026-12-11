@@ -157,7 +157,7 @@ func TestRelease_WaitsDurableBeforeTheEmptiedSegmentRetires(t *testing.T) {
 		if seenGone() {
 			return
 		}
-		<-time.After(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("%s: the located candidate did not retire on the Prompt's pass", wait)
 }

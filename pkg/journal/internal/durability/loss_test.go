@@ -924,7 +924,7 @@ func TestLoseOfARecordWhoseSegmentWasEndedIsNotDurable(t *testing.T) {
 		t.Fatalf("Sync of the re-appended record's file = %v, want nil", err)
 	}
 	var got []format.Loss
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
 		_, got = e.lossRecords()
 		dropped := 0
 		for _, b := range got {

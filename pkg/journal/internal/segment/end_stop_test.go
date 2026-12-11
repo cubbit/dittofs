@@ -708,7 +708,7 @@ func TestEndCloseDuringTheRollsInstallWait(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the roll never wrote the successor's header")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	// The Close lands while the roll is parked at install: the taken spare is

@@ -72,7 +72,7 @@ func TestARepackPassIsOneSpan(t *testing.T) {
 		if freed > 0 {
 			break
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	if freed <= 0 {
 		t.Fatalf("no pass of the poll freed nothing of the dead record's storage across %d calls, want the one that found the sealed segment", calls)

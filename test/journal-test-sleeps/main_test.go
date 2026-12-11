@@ -99,9 +99,15 @@ func TestCheck(t *testing.T) {
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport (\n\t\"time\"\n\t. \"time\"\n)\n\nfunc f() { time.Sleep(time.Millisecond) }\n"},
 			want:  "x_test.go:8",
 		}, {
-			name:  "a sleep inside a polling loop is still a sleep",
+			name:  "a sleep as a polling loop's pause",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; i++ {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
-			want:  "x_test.go:7",
+		}, {
+			name:  "a sleep in a for post",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; time.Sleep(time.Millisecond) {\n\t\ti++\n\t}\n}\n"},
+		}, {
+			name:  "a sleep in a select case body",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tselect {\n\tcase <-time.After(time.Second):\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
+			want:  "x_test.go:8",
 		}, {
 			name:  "a block comment's marker does not exempt the line it ends on",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\t/* bounded wait is the assertion\n\t*/ time.Sleep(time.Millisecond)\n}\n"},

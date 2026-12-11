@@ -107,7 +107,7 @@ func TestAForgottenTagsRecordInAFailedWindowIsNeverRebuiltAfterTheForgetRecordRe
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for j.core.Liveness().LiveRecords() > 0 && time.Now().Before(deadline) {
-		<-time.After(time.Millisecond) // polls the retirement worker's own condition, with a backstop
+		time.Sleep(time.Millisecond) // polls the retirement worker's own condition, with a backstop
 	}
 	if n := j.core.Liveness().LiveRecords(); n != 0 {
 		t.Fatalf("%d records still live after the segments of the forget's snapshot retired, want the forget record freed", n)

@@ -93,7 +93,7 @@ func TestReadAheadMakesAllocatedPagesResident(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	got := resident(t, path, n)
 	for got < pages && time.Now().Before(deadline) {
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 		got = resident(t, path, n)
 	}
 	if got < pages {

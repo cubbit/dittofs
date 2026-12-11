@@ -162,7 +162,7 @@ func carryCycleTruncateOf(t *testing.T, seam *kit.Seam, id JournalID, file FileI
 // reopened journal exposes to the test, so the poll is the wait.
 func carryCycleGone(t *testing.T, j *Journal, s SegmentID, when string) {
 	t.Helper()
-	for start := time.Now(); ; <-time.After(20 * time.Millisecond) {
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
 		if _, err := j.core.Set().State(core.SegmentID(s)); err != nil {
 			return
 		}

@@ -776,7 +776,7 @@ func TestOpen_RefusedFloor_LeaksNothing_CreatesNothing(t *testing.T) {
 		if len(bad) > 0 {
 			break
 		}
-		<-time.After(5 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	if len(bad) > 0 {
 		t.Fatalf("a refused open left %v in the directory, want the format file alone", bad)
@@ -1134,7 +1134,7 @@ func TestOpen_SparesReady_SetsAtTheMaximum(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("SparesReady under a maximum short of the target: still false after 30 s with %d content spares, want true once the maximum refuses a make", j.Stats().Spares)
 		}
-		<-time.After(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	if got := j.Stats().Spares; got >= set.SpareTarget {
 		t.Errorf("content spares under the maximum: got %d, want fewer than the target %d, the pool stopped short", got, set.SpareTarget)

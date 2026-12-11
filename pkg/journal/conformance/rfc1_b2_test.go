@@ -274,7 +274,7 @@ func waitParked(t *testing.T, f *journaltest.Fixture, s *stall, n int32, offers 
 			f.Abandon()
 			t.Fatalf("%d of %d offer callbacks parked within %v", s.waiting.Load(), n, callWait)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -941,7 +941,7 @@ func TestRFC1B_SyncFailure(t *testing.T) {
 				made = true
 				break
 			}
-			<-time.After(time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 		if !made {
 			t.Fatalf("share %d: the write after a failed sync was not made durable in %s within ten bounds of the clock", k, timer)
@@ -1646,7 +1646,7 @@ func TestRFC1B_BackgroundJoined(t *testing.T) {
 	// Close has begun once a new call is refused. Each probe is a call of its
 	// own, bounded by what is left of callWait, since one that blocks behind
 	// the shutdown would otherwise keep the check from ever letting the copy go.
-	for deadline := time.Now().Add(callWait); ; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(callWait); ; time.Sleep(time.Millisecond) {
 		select {
 		case err := <-closed:
 			stub(t, "Close", err)

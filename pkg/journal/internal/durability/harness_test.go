@@ -259,7 +259,7 @@ func awaitSpares(t *testing.T, p *segment.Pool, targets segment.Targets) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never readied its spares: %+v", c)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 

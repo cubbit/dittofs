@@ -640,7 +640,7 @@ func awaitWorkersGone(t *testing.T, frame, kind string, base int) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%d %s workers outlived Close, want none", got-base, kind)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -774,7 +774,7 @@ func TestStreamsCloseRefusesEveryStreamBeforeAnyDrains(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("stream 1 while stream 0 drains: append = %v, read = %v, want both core.ErrClosed", aerr, rerr)
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case err := <-closed:

@@ -292,7 +292,7 @@ func waitFor(t *testing.T, what string, backstop time.Duration, cond func() bool
 			t.Fatalf("%s did not hold within %s", what, backstop)
 			return
 		}
-		<-time.After(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

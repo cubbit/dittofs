@@ -111,7 +111,7 @@ func TestGroupCommitSharesSyncsAcrossWaiters(t *testing.T) {
 			if gate.Parked() > 0 && waiting.Load() >= active.Load() {
 				gate.Release()
 			}
-			<-time.After(50 * time.Microsecond)
+			time.Sleep(50 * time.Microsecond)
 		}
 	}
 	if got := r.syncsOf(first.Segment) - base; got > writers*rounds/4 {

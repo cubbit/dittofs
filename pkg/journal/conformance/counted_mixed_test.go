@@ -144,7 +144,7 @@ func settleParked(t mixedTB, gate *kit.SimGate) {
 	t.Helper()
 	deadline := time.Now().Add(mixedWait)
 	for gate.Parked() != 0 || gate.Dropped() != 0 {
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 		if time.Now().After(deadline) {
 			if gate.Parked() != 0 {
 				t.Fatalf("the window ended with %d gate calls still parked, freed by nothing", gate.Parked())

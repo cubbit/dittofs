@@ -255,7 +255,7 @@ func TestRollAFailureBehindTheRollEndsTheSuccessor(t *testing.T) {
 				if time.Now().After(deadline) {
 					t.Fatalf("the successor's state is %v, %v, want Ended", state, err)
 				}
-				<-time.After(time.Millisecond)
+				time.Sleep(time.Millisecond)
 			}
 
 			h, b := streamWriteHeader(streamFileID(3), 0, streamTestBody(64, 0x5a), 7, core.Version{Counter: 9})

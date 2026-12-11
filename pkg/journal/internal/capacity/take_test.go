@@ -217,7 +217,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 // content spares are ready and none is being made.
 func (r *rig) awaitSpares(t *testing.T, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		if p, s := r.pool.Counters(), r.set.Counters(); p.Spares == int64(n) && s.Spares == int64(n) {
 			return
 		}
@@ -321,7 +321,7 @@ func (r *rig) fillIndex(t *testing.T) {
 // awaitReady waits, on the pool's own count, until n content spares are ready.
 func (r *rig) awaitReady(t *testing.T, n int) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); r.pool.ReadyContent() < n; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); r.pool.ReadyContent() < n; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the pool never readied %d spares: %+v", n, r.pool.Counters())
 		}

@@ -1,12 +1,14 @@
-// Command journal-test-sleeps rejects a time.Sleep in the journal's tests
+// Command journal-test-sleeps rejects a fixed wait in the journal's tests
 // that stands in for an event.
 //
 // CLAUDE.md's "Writing tests" requires a test to synchronise on the event it
 // waits for: a channel, a WaitGroup, the condition itself with a backstop, or
-// the injected clock. A fixed sleep standing in for an event is the sleep
-// cause of a flake. The one exception is a bounded wait that is the assertion
-// itself — a span over which a condition must stay false, driven by a worker
-// no clock can reach — and its line says so.
+// the injected clock. A fixed wait standing in for an event is the sleep
+// cause of a flake. A polling loop's pause is not a fixed wait, in either
+// spelling, and neither is a select's backstop. The one exception is a
+// bounded wait that is the assertion itself — a span over which a condition
+// must stay false, driven by a worker no clock can reach — and its line says
+// so.
 //
 // The check reads call expressions, so a time.Sleep named in a comment or a
 // string is not a finding, and a renamed time import is. It exits 1 on any
@@ -131,7 +133,9 @@ func checkFile(path string) ([]finding, error) {
 		stack = append(stack, n)
 		switch n := n.(type) {
 		case *ast.CallExpr:
-			if isSleep(n.Fun, timeName, dot) {
+			// A poll's pause is legal in either spelling; a fixed wait
+			// anywhere else is what the rule refuses.
+			if isSleep(n.Fun, timeName, dot) && !pollPause(stack) {
 				findings = appendUnmarked(findings, marked, fset, path, n.Pos())
 			}
 		case *ast.UnaryExpr:
@@ -154,13 +158,27 @@ func appendUnmarked(findings []finding, marked map[int]bool, fset *token.FileSet
 	return findings
 }
 
+// pollPause reports whether the node at the top of stack is a polling loop's
+// pause: a for statement around it.
+func pollPause(stack []ast.Node) bool {
+	for _, n := range stack[:len(stack)-1] {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return true
+		}
+	}
+	return false
+}
+
 // fixedWait reports whether the receive at the top of stack stands on its
 // own: a poll's pause has a for statement around it, and a select's backstop
 // a comm clause.
 func fixedWait(stack []ast.Node) bool {
+	if pollPause(stack) {
+		return false
+	}
 	for _, n := range stack[:len(stack)-1] {
-		switch n.(type) {
-		case *ast.ForStmt, *ast.RangeStmt, *ast.CommClause:
+		if _, ok := n.(*ast.CommClause); ok {
 			return false
 		}
 	}

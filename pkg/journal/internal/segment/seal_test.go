@@ -2624,7 +2624,7 @@ func TestSealRefusesAnAppendResumedFromTheRollGate(t *testing.T) {
 						// roll and its parked waiters a
 						// moment rather than spinning on
 						// the lock.
-						<-time.After(time.Millisecond)
+						time.Sleep(time.Millisecond)
 						continue
 					}
 					sealRes <- res
@@ -2734,7 +2734,7 @@ func (f *sealDelayFault) At(op string, key []byte) (time.Duration, int, error) {
 	}
 	for _, n := range f.names {
 		if string(key) == n {
-			<-time.After(f.beat)
+			time.Sleep(f.beat)
 			break
 		}
 	}

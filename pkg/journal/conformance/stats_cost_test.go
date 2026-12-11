@@ -78,7 +78,7 @@ func TestStatsAfterOpenWalksNoLock(t *testing.T) {
 func quiet(t *testing.T, f *journaltest.Fixture) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
-	for prev := -1; ; <-time.After(10 * time.Millisecond) {
+	for prev := -1; ; time.Sleep(10 * time.Millisecond) {
 		if n := f.Seam.Calls(kit.OpWrite); n == prev || time.Now().After(deadline) {
 			return
 		} else {

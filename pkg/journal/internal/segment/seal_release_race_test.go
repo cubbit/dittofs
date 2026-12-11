@@ -152,7 +152,7 @@ func TestACloseRacingTheSealsStorageStepsKeepsTheRefsRelease(t *testing.T) {
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- e.s.Close() }()
 	buf := make([]byte, format.RecordHeaderSize)
-	for deadline := time.Now().Add(10 * time.Second); ; <-time.After(time.Millisecond) {
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
 		if _, err := e.s.ReadAt(seg, buf, 0); err != nil {
 			if !errors.Is(err, segment.ErrStreamClosed) {
 				t.Fatalf("a read of the closing stream = %v, want ErrStreamClosed", err)

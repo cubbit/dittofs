@@ -1354,7 +1354,7 @@ func TestCrashAtEveryEmptyingStep(t *testing.T) {
 					if time.Now().After(deadline) {
 						t.Fatalf("the source is still listed with the directory syncs held, want the unlink applied before the cut")
 					}
-					<-time.After(time.Millisecond)
+					time.Sleep(time.Millisecond)
 				}
 				wantResurrect = true
 			}

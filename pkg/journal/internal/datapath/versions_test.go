@@ -220,7 +220,7 @@ func TestNoVersionRepeats_ConcurrentDrawAndWrite(t *testing.T) {
 					// design; the pool readies one shortly.
 					var ns *core.NoSpaceError
 					if errors.As(err, &ns) && ns.Limit == core.LimitSpare && time.Now().Before(deadline) {
-						<-time.After(time.Millisecond)
+						time.Sleep(time.Millisecond)
 						continue
 					}
 					break

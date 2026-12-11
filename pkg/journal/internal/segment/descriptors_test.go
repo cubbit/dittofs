@@ -375,7 +375,7 @@ func TestDescriptorsCloseWaitsOnlyForItsOwn(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("acquires of segment 1 never failed, so Close(1) never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	select {
@@ -1051,7 +1051,7 @@ func TestDescriptorsCloseRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the second acquire never took the in-flight open's reference")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	closed := make(chan error, 1)
@@ -1060,7 +1060,7 @@ func TestDescriptorsCloseRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	h.Release()
@@ -1127,7 +1127,7 @@ func TestDescriptorsShutdownRacingAnOpen(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	h.Release()
@@ -1200,7 +1200,7 @@ func TestDescriptorsASecondCloseWaitsForTheOpenDrain(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case <-arrived:
@@ -1273,7 +1273,7 @@ func TestDescriptorsCloseDuringShutdownClosesOnce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	shutdown := make(chan error, 1)
@@ -1286,7 +1286,7 @@ func TestDescriptorsCloseDuringShutdownClosesOnce(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	r1.Release()
@@ -1557,7 +1557,7 @@ func TestDescriptorsShutdownDoesNotPinItsIdleDescriptors(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("journal A's Shutdown never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	// Shutdown is waiting on the held reference. Journal B takes references
@@ -1671,7 +1671,7 @@ func TestDescriptorsCloseWaitsAReclaimClosingThatSegment(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Close(1) never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case err := <-closed:
@@ -1730,7 +1730,7 @@ func TestDescriptorsCloseWaitsAShutdownClosingThatSegment(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never started")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	dropHeld()
@@ -1869,7 +1869,7 @@ func TestDescriptorsShutdownSurvivesAReclaimAcrossItsWait(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("round %d: Shutdown never started", round)
 			}
-			<-time.After(time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 
 		// Shutdown is parked in its wait before the reference drops: the
@@ -1879,7 +1879,7 @@ func TestDescriptorsShutdownSurvivesAReclaimAcrossItsWait(t *testing.T) {
 			if time.Now().After(deadline) {
 				t.Fatalf("round %d: Shutdown never armed its wait for the held reference", round)
 			}
-			<-time.After(time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 
 		// The last reference drops and the wait answers; Shutdown parks in
@@ -1962,7 +1962,7 @@ func TestDescriptorsShutdownWaitsOutACloseTheReclaimIsStillMaking(t *testing.T) 
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never armed its wait for the held reference")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	// The last reference drops: the wait's signal fires, and the Shutdown
@@ -2161,7 +2161,7 @@ func TestDescriptorsAFailedOpensDropLeavesTheEvictable(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the waiting acquire never parked on the in-flight open")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	// The held open fails EIO; the waiter wakes into the hook and parks
@@ -2249,7 +2249,7 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the first Close never started its drain")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case <-arrived:
@@ -2327,7 +2327,7 @@ func TestDescriptorsCloseAndShutdownOnOneReleaseWaitOutTheFileClose(t *testing.T
 		if time.Now().After(deadline) {
 			t.Fatal("Close never started its drain")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	select {
 	case <-arrived:
@@ -2340,7 +2340,7 @@ func TestDescriptorsCloseAndShutdownOnOneReleaseWaitOutTheFileClose(t *testing.T
 		if time.Now().After(deadline) {
 			t.Fatal("Shutdown never armed its wait")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	h := e.seam.HoldFirst(t, kit.OpClose, name(1))
@@ -2449,7 +2449,7 @@ func TestDescriptorsASecondShutdownWaitsForTheFirst(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("the first Shutdown never armed its wait")
 		}
-		<-time.After(time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	second := make(chan error, 1)
