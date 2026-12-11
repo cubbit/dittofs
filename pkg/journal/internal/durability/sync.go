@@ -551,6 +551,9 @@ type Durability struct {
 	// Stop, so no probe starts after Stop and Stop joins the one that did.
 	probe     atomic.Int32
 	probeDone chan struct{}
+	// probeLaunchHook is a test hook startProbe runs after it wins the
+	// one-probe CAS and before it starts the goroutine. Nil in production.
+	probeLaunchHook func()
 
 	done chan struct{}
 	stop sync.Once

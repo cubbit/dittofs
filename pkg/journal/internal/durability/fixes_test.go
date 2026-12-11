@@ -41,10 +41,19 @@ func (r *rig) strand(t *testing.T, f, g core.FileID) (older, newer segment.Locat
 // sync count must stay flat.
 func TestEndedOlderSegmentDoesNotSpinTheTimer(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r := newRig(t, 1)
+	r := newRigUnstarted(t, 1)
+	var passes atomic.Int64
+	r.d.afterPass = func() { passes.Add(1) }
+	r.d.Start(r.streams)
 	_, b := r.strand(t, file(1), file(2))
+	for range 2 {
+		settled := passes.Load()
+		r.d.made[0].wake()
+		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
+	fired := passes.Load()
 	r.clock.Advance(core.SyncBound)
-	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
+	eventually(t, "the pass the fired timer runs", func() bool { return passes.Load() > fired })
 	c1 := r.syncsOf(b.Segment)
 	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
 	if c2 := r.syncsOf(b.Segment); c2 != c1 || c2 > 3 {
@@ -134,8 +143,9 @@ func TestClosedStreamIsNotAFailedSync(t *testing.T) {
 func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	r := newRigUnstarted(t, 1)
-	var calls atomic.Int64
+	var calls, passes atomic.Int64
 	r.d.afterSync = func() { calls.Add(1) }
+	r.d.afterPass = func() { passes.Add(1) }
 	// The layer registers its end consumer on Start, which must precede the
 	// stream's first append.
 	r.d.Start(r.streams)
@@ -169,14 +179,27 @@ func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	// and the new segment tracks nothing.
 	eventually(t, "the ledger to hold no entry", func() bool { return r.ledgerLen(0) == 0 })
 
+	for range 2 {
+		settled := passes.Load()
+		r.d.made[0].wake()
+		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
+	fired := passes.Load()
 	r.clock.Advance(core.SyncBound)
+	eventually(t, "the pass the fired timer runs", func() bool { return passes.Load() > fired })
 	// A Sync waiter on r1 leads the same way the timer does; it ends at the
 	// deadline, r1 never being durable.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, _ = r.d.Sync(ctx, f)
 	r.clock.Advance(core.SyncBound)
-	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
+	// Settle whatever the advances and the Sync woke, so the baseline is
+	// read with the worker idle and the clock frozen.
+	for range 2 {
+		settled := passes.Load()
+		r.d.made[0].wake()
+		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
 	c1 := calls.Load()
 	time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
 	if c2 := calls.Load(); c2 != c1 || c2 > 5 {

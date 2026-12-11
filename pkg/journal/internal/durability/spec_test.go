@@ -105,11 +105,13 @@ func TestRearmKeepsTheBoundFromTheRecordsOwnStamp(t *testing.T) {
 	b := r.appendWrite(t, file(2), 0, "b")
 	r.stamped(t, 0)
 
-	// Settle the worker: after this pass no kick is pending and the only
+	// Settle the worker: after these passes no kick is pending and the only
 	// timer left is the one armed for a.
-	settled := passes.Load()
-	r.d.made[0].wake()
-	eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	for range 2 {
+		settled := passes.Load()
+		r.d.made[0].wake()
+		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
 
 	// The timer armed for a fires with only b left, which is not due.
 	fired := passes.Load()
@@ -172,7 +174,10 @@ func TestSyncDurationOnTheBoundFallsInTheLowerBucket(t *testing.T) {
 // report completes it.
 func TestCompletionRunsOnlyAfterASyncReports(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r := newRig(t, 1)
+	r := newRigUnstarted(t, 1)
+	var passes atomic.Int64
+	r.d.afterPass = func() { passes.Add(1) }
+	r.d.Start(r.streams)
 	before := r.clock.Pending()
 	a := r.appendWrite(t, file(1), 0, "a")
 	r.armed(t, before)
@@ -181,8 +186,13 @@ func TestCompletionRunsOnlyAfterASyncReports(t *testing.T) {
 	st.mu.Lock()
 	st.synced[a.Segment] = a.Off + a.Len
 	st.mu.Unlock()
-	st.wake()
-	time.Sleep(30 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
+	// Two wakes: the first ends any pass already in flight, the second is
+	// the pass the test asserts on.
+	for range 2 {
+		settled := passes.Load()
+		st.wake()
+		eventually(t, "the pass the wake runs", func() bool { return passes.Load() > settled })
+	}
 	if n := r.ledgerLen(0); n != 1 {
 		t.Fatalf("ledger holds %d entries, want 1: a pass rescanned with nothing reported", n)
 	}

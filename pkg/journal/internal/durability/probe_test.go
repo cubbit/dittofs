@@ -246,15 +246,19 @@ func TestProbeStopRacingATick(t *testing.T) {
 // probe runs.
 func TestProbeStartsOnceAcrossEnters(t *testing.T) {
 	r := newProbeRig(t)
+	var launches atomic.Int64
+	r.d.SetProbeLaunchHook(func() { launches.Add(1) })
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
 		go func() { defer wg.Done(); r.d.Enter(errors.New("read-only")) }()
 	}
 	wg.Wait()
+	if got := launches.Load(); got != 1 {
+		t.Fatalf("%d probes launched, want one", got)
+	}
 	eventually(t, "the probe to arm its timer", func() bool { return r.timers.n.Load() >= 1 })
-	// startProbe's CAS admits one probe however many Enters race, so the
-	// timer it arms is the only one that can be pending.
+	// The one probe arms one timer, and no advance has fired it.
 	if got := r.timers.n.Load(); got != 1 {
 		t.Fatalf("%d probe timers armed, want one probe", got)
 	}
