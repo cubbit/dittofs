@@ -21,11 +21,17 @@ var (
 	selfFences = engineDesc("self_fences_total", "help", "reason")
 	pendingOps = engineDesc("pending_existence_ops", "help")
 	readSecs   = engineDesc("read_seconds", "help")
+	qEntries   = engineDesc(
+		"queue_entries",
+		"help",
+		"state",
+	)
 )
 
 	counter(selfFences, s.SelfFences, "store")
 	counter(pendingOps, s.PendingExistenceOps)
 	histogram(readSecs, s.Read)
+	gauge(qEntries, 3, "pending")
 	prometheus.CounterOpts{
 		Namespace: "dittofs",
 		Subsystem: "health",
@@ -215,6 +221,12 @@ if [ "$got" -eq 0 ] && [[ "$out" == *"ok: 1 dashboards"* ]]; then
 else
 	fail "a dashboard directory starting with a dash is read: exit $got; output: $out"
 fi
+
+reset; dash a 3 "what" 'dittofs_engine_queue_entries{instance="$instance"}' >"$WORK/d/engine.json"
+expect "a declared gauge is accepted under its own name" 0 "ok:"
+
+reset; dash a 3 "what" 'dittofs_engine_queue_entries_total' >"$WORK/d/engine.json"
+expect "a gauge is not ingested as _total" 1 "dittofs_engine_queue_entries_total is not a series"
 
 echo
 echo "$ASSERTIONS passed, $FAILURES failed"

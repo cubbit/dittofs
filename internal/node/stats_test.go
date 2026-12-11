@@ -1,7 +1,9 @@
 package node
 
 import (
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -13,8 +15,10 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
+	"github.com/cubbit/dittofs/pkg/workqueue"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -232,5 +236,106 @@ func TestSnapshotOneWedgedFlightAnswersAllCallers(t *testing.T) {
 	// joined the wedged flight's expiry.
 	if n := entered.Load(); n != 1 {
 		t.Fatalf("the wedged fetch was entered %d times over %d callers, want 1: the single flight served them all", n, callers)
+	}
+}
+
+// The work queue's entries are exported by journal, source and state, summed
+// over the source's shards, with the source's reservation as their limit, and
+// both are read from the engine's Stats at each scrape.
+func TestEngineQueueSeries(t *testing.T) {
+	t.Parallel()
+
+	id := journal.JournalID{7}
+	label := hex.EncodeToString(id[:])
+	other := journal.JournalID{8}
+	otherLabel := hex.EncodeToString(other[:])
+	figure := 1
+	c := engineSeries{snap: testSnapshot(func() engine.Stats {
+		k := figure
+
+		return engine.Stats{Journals: map[string]engine.JournalStats{"/dev/a": {
+			ID:    id,
+			Stats: &journal.Stats{},
+			Work: map[string]map[entity.ShardID]workqueue.Stats{
+				"offload": {
+					1: {Pending: 3 * k, Backoff: 2 * k, Running: 1 * k},
+					2: {Pending: 4 * k, Running: 5 * k},
+				},
+				"removal": {},
+			},
+			WorkLimits: map[string]workqueue.Limits{
+				"offload": {Total: 100 * k, Concurrency: 8},
+				"removal": {Total: 50 * k, Concurrency: 2},
+			},
+		}, "/dev/b": {
+			ID:    other,
+			Stats: &journal.Stats{},
+			Work: map[string]map[entity.ShardID]workqueue.Stats{
+				"offload": {1: {Pending: 1 * k, Running: 2 * k}},
+			},
+			WorkLimits: map[string]workqueue.Limits{"offload": {Total: 20 * k, Concurrency: 4}},
+		}}}
+	})}
+
+	scrape := func(k int) string {
+		return fmt.Sprintf(`# HELP dittofs_engine_queue_entries Entries in the work queue, by state.
+# TYPE dittofs_engine_queue_entries gauge
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="backoff"} %[2]d
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="pending"} %[3]d
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="running"} %[4]d
+dittofs_engine_queue_entries{journal="%[1]s",source="removal",state="backoff"} 0
+dittofs_engine_queue_entries{journal="%[1]s",source="removal",state="pending"} 0
+dittofs_engine_queue_entries{journal="%[1]s",source="removal",state="running"} 0
+dittofs_engine_queue_entries{journal="%[7]s",source="offload",state="backoff"} 0
+dittofs_engine_queue_entries{journal="%[7]s",source="offload",state="pending"} %[8]d
+dittofs_engine_queue_entries{journal="%[7]s",source="offload",state="running"} %[9]d
+# HELP dittofs_engine_queue_entries_limit The source's reservation of the work queue's entries.
+# TYPE dittofs_engine_queue_entries_limit gauge
+dittofs_engine_queue_entries_limit{journal="%[1]s",source="offload"} %[5]d
+dittofs_engine_queue_entries_limit{journal="%[1]s",source="removal"} %[6]d
+dittofs_engine_queue_entries_limit{journal="%[7]s",source="offload"} %[10]d
+`, label, 2*k, 7*k, 6*k, 100*k, 50*k, otherLabel, k, 2*k, 20*k)
+	}
+	for _, k := range []int{1, 2} {
+		figure = k
+
+		err := testutil.CollectAndCompare(c, strings.NewReader(scrape(k)),
+			"dittofs_engine_queue_entries", "dittofs_engine_queue_entries_limit")
+		if err != nil {
+			t.Errorf("scrape with every figure times %d: %v", k, err)
+		}
+	}
+}
+
+// A journal that serves no series of its own serves none of the queue's: one
+// with no identity, and one no open is behind.
+func TestEngineQueueSeriesSkipsUnidentifiedJournals(t *testing.T) {
+	t.Parallel()
+
+	id := journal.JournalID{7}
+	label := hex.EncodeToString(id[:])
+	work := map[string]map[entity.ShardID]workqueue.Stats{"offload": {1: {Pending: 3}}}
+	limits := map[string]workqueue.Limits{"offload": {Total: 100}}
+	c := engineSeries{snap: testSnapshot(func() engine.Stats {
+		return engine.Stats{Journals: map[string]engine.JournalStats{
+			"/dev/a": {ID: id, Stats: &journal.Stats{}, Work: work, WorkLimits: limits},
+			"/dev/b": {Stats: &journal.Stats{}, Work: work, WorkLimits: limits},
+			"/dev/c": {ID: journal.JournalID{8}, Work: work, WorkLimits: limits},
+		}}
+	})}
+	want := fmt.Sprintf(`# HELP dittofs_engine_queue_entries Entries in the work queue, by state.
+# TYPE dittofs_engine_queue_entries gauge
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="backoff"} 0
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="pending"} 3
+dittofs_engine_queue_entries{journal="%[1]s",source="offload",state="running"} 0
+# HELP dittofs_engine_queue_entries_limit The source's reservation of the work queue's entries.
+# TYPE dittofs_engine_queue_entries_limit gauge
+dittofs_engine_queue_entries_limit{journal="%[1]s",source="offload"} 100
+`, label)
+
+	err := testutil.CollectAndCompare(c, strings.NewReader(want),
+		"dittofs_engine_queue_entries", "dittofs_engine_queue_entries_limit")
+	if err != nil {
+		t.Errorf("scrape with three journals, two unidentified: %v", err)
 	}
 }

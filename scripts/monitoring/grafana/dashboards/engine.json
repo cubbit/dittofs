@@ -108,7 +108,7 @@
       "id": 2,
       "type": "text",
       "title": "Journal capacity",
-      "description": "The engine refuses and paces writes on the journal's capacity, which the Journal dashboard shows. The engine exports no limit of its own yet, so this row has no ratio: it holds that link and the two checks that tell whether the other panels can be trusted.",
+      "description": "The engine refuses and paces writes on the journal's capacity, which the Journal dashboard shows. The work queue ratio is below it; the runs in flight ratio is not exported yet. This text holds the link to the journal and the two checks that tell whether the other panels can be trusted.",
       "gridPos": {
         "h": 4,
         "w": 12,
@@ -117,7 +117,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Writes are paced and refused on the **journal's capacity**: see the [Journal dashboard](/d/dittofs-journal) (used and limit, as a ratio).\n\nThe engine exports no used and limit pair of its own yet, so no engine ratio is drawn here."
+        "content": "Writes are paced and refused on the **journal's capacity**: see the [Journal dashboard](/d/dittofs-journal) (used and limit, as a ratio).\n\nThe work queue's ratio is in the panel below. The runs in flight ratio is not exported yet, so none is drawn."
       }
     },
     {
@@ -264,6 +264,78 @@
       ]
     },
     {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Work queue entries used",
+      "description": "Entries in the engine work queue (pending, backoff and running) as a share of each source's part of the instance's total, per journal and source. Each tenant of a source reserves max(1, ⌊part × its weight ÷ the source's weights⌋) entries (RFC 8 §6.1.1), so a source can be full below 1 (a part of 100 over 3 equal tenants holds 99) or pass 1 when it has more tenants than its part. A post is dropped earlier when its shard holds its own share of the part, so a hot shard can drop while the ratio is below 1. The series appear once the engine fills its work queue figures.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "min": 0,
+          "softMax": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (journal, source) (dittofs_engine_queue_entries{instance=\"$instance\"}) / on (journal, source) dittofs_engine_queue_entries_limit{instance=\"$instance\"}",
+          "legendFormat": "{{journal}} {{source}}",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
       "id": 5,
       "type": "row",
       "title": "Performance",
@@ -272,7 +344,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 5
+        "y": 13
       },
       "panels": []
     },
@@ -289,7 +361,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 6
+        "y": 14
       },
       "fieldConfig": {
         "defaults": {
@@ -347,7 +419,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 6
+        "y": 14
       },
       "fieldConfig": {
         "defaults": {
@@ -405,7 +477,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 6
+        "y": 14
       },
       "fieldConfig": {
         "defaults": {
@@ -463,7 +535,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 14
+        "y": 22
       },
       "fieldConfig": {
         "defaults": {
@@ -521,7 +593,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 14
+        "y": 22
       },
       "fieldConfig": {
         "defaults": {
@@ -579,7 +651,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 22
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -637,7 +709,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 22
+        "y": 30
       },
       "fieldConfig": {
         "defaults": {
@@ -691,7 +763,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 38
       },
       "panels": []
     },
@@ -708,7 +780,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 31
+        "y": 39
       },
       "fieldConfig": {
         "defaults": {
@@ -784,7 +856,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 31
+        "y": 39
       },
       "fieldConfig": {
         "defaults": {
@@ -860,7 +932,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 31
+        "y": 39
       },
       "fieldConfig": {
         "defaults": {
@@ -951,7 +1023,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 31
+        "y": 39
       },
       "fieldConfig": {
         "defaults": {
