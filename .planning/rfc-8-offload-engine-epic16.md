@@ -644,16 +644,18 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   with its `decision:`; `retune`'s switch arm, under which no put-unhealthy store pauses, and
   `offloadDue`'s caller, which then treats every file with dirty bytes as due; RFC 8 §2.6's `Deps`
   sketch gains the field. `enginetest.WithoutGates()` made real. `internal/node`'s import walk refuses
-  `enginetest` in production code. Every `TestRFC8A_*` test becomes a function of the fixture's
-  options, each `enginetest.New` in it appending them, and `TestRFC8A_NoGateIsSafety` runs each as a
-  subtest under `WithoutGates()`; each subtest failing gets its own `known.yaml` entry, the first
-  part's red rows keeping their parents' issues (#5757, #5261), and the parent's entry rewritten
-  to name its subtests' (epic 12 D4). The suite's run time under `-race` measured against the cell's
+  `enginetest` in production code. Every `TestRFC8A_*` row in an `engine_offload` file becomes a
+  function of the fixture's options, each `enginetest.New` in it appending them, and
+  `TestRFC8A_NoGateIsSafety`, itself in an `engine_offload` file, runs each as a subtest under
+  `WithoutGates()` in `engine-offload` (epic 12's D9); each subtest failing gets its own
+  `offload-known.yaml` entry, and the parent's entry is rewritten to name its subtests' (epic 12 D4).
+  The first part's `TestRFC8A_*` tests in `engine_conformance` files are not changed and not rerun,
+  and their entries (#5757, #5261) stay in `test/engine/known.yaml`. The suite's run time under `-race` measured against the cell's
   30-minute timeout, and the timeout raised in `test/suites.yaml` if the rerun passes it.
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty
     bytes is due at each tick; a removing share is still paused.
-  - Every Group A row runs twice in `engine-conformance`, and every subtest is green or graded known
+  - Every Group A row runs twice in `engine-offload` (epic 12's D9), and every subtest is green or graded known
     at its own entry.
 - **Tests:** at `offloadDue`'s result and the scheduler's `Stats`: `Ungated()` with a put-unhealthy
   store, the tenant not paused and its passes dispatched (catches a gate that ignores the switch,
@@ -762,7 +764,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains §15.2's "§2.3 unbind and drop" leg with a
   pass in flight, green. Every other row's message checked against the failure it meets now.
 - **Acceptance criteria:**
-  - Each listed row and its rerun subtest pass in `engine-conformance`, their entries gone; no
+  - Each listed row and its rerun subtest pass in `engine-offload`, their entries gone; no
     remaining entry's message is stale.
 - **Tests:** the rows. Each one's assertion is broken once by reverting the code it guards (the
   straddler's drop, the registry's floor, the join, the report per block) and seen failing on it

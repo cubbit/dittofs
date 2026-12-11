@@ -177,8 +177,10 @@ those issues exist before epic 12's pull request lands (§1.5's instruction). Fo
 they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
 `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8B_SharedJournal` already name #5757 ("the share
 limit and clone rows pass with the offload", under roadmap epic #5487), as the first part's epic 10
-does. They are not re-pointed. Epic 18's settled answer for a put-healthy store turns them green,
-and the pull request that does so closes #5757 (`Closes #5757`).
+does. They are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold
+after v1.0, since `engine-conformance` never composes offload. Epic 18's settled answer for a
+put-healthy store turns them green in the `engine-offload` cell built with both tags (epic 21's
+T21.9), and the pull request that shows it there closes #5757 (`Closes #5757`).
 
 **The scenario catalogue, by source.** Only rows the first part does not catalogue whole, or catalogues
 "adapted" with the rest sent here.
@@ -219,8 +221,7 @@ required" is the RFC 23 plan's (its epic 3), run through the node. The module
 checks of RFC 8 §6.1.1, §6.3 and §7.4 are unit tests of `pkg/workqueue`, `offload/` and the speculator,
 and RFC 6 §11.2's "K floor" row a `kvstore` test run over each backend §11.2 names (the memory KV,
 Badger, FoundationDB where it runs), written green with epics 13, 15 and 17: `unit` keeps no known list. O1's crash leg is the exception: it
-is a durability property, so epic 15 writes it in the `engine-offload` suite under the `engine_offload` build tag, never
-`engine-conformance` (epic 12's D9), over the real journal, red until S6 (rule 8). The journal plan's system
+is a durability property, so epic 15 writes it in `engine-offload` (epic 12's D9), over the real journal, red until S6 (rule 8). The journal plan's system
 scenarios and the RFC 21 and RFC 22 rows run in `e2e`, which keeps no known list either, so they land
 green with epic 21 or 22 (§6 point 3).
 
@@ -333,11 +334,15 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    **consumes** a value (see `CLAUDE.md`, "Verifying a change"): an offloaded bit at the journal's
    `Release`, a ref at the store's covering lookup, a health cause at the refusal table's answer.
 6. **Known failures shrink.** A red test that turns green leaves `test/engine/offload-known.yaml`,
-   where every new test of this plan's is listed (epic 12's D9), or `test/engine/known.yaml` or
+   where every new red test of this plan's is listed, or `test/engine/known.yaml` or
    `test/engine/soak-known.yaml`, in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
    §4.7 fails a run whose known failure passes), a component plan's or the journal's pull request
    included. A change that makes a red row fail at a later check rewrites its `message:` in the same
-   change.
+   change. While v1.0 is in test, no test of this plan's lands in a v1.0 suite (epic 12's D9): each
+   new test is in a file under the `engine_offload` build tag, runs in `engine-offload` (or
+   `engine-offload-soak`, D9's soak twin, epic 22's T22.4), and lists its red entry in
+   `test/engine/offload-known.yaml`; v1.0's files, tags, cells and known files stay as they are until
+   the suites fold after v1.0. The epics name only the cell and "(epic 12's D9)".
 7. **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows.** RFC 0 §1.2, as #5774
    amends it: a component imports another component's contract, never its implementation; only the
    two composers, the node with its content wiring (`internal/node/content`) and the filesystem
@@ -1129,8 +1134,9 @@ it after, as RFC 8 §2.6 orders.
   clock short of 30 s opens nothing.
 - The engine's read and write tests with and without transforms: `engine-conformance` runs them as
   it does today, without; the `engine-offload` cell builds the conformance package with
-  `-tags=engine_conformance,engine_offload`, under which the fixture composes offload, and runs them
-  with. No v1.0 file or build tag changes.
+  `-tags=engine_conformance,engine_offload`, under which the fixture composes offload (epic 21's
+  tag switch in `enginetest`), and a `-run` naming only the read and write rows runs them with, so
+  the cell inherits none of v1.0's `known.yaml` entries. No v1.0 file or build tag changes.
 - The RFC 21 and RFC 22 remote-outage rows and the journal plan's system scenarios on the composed
   node: cold reads after eviction and a restart, its reference workloads, capacity and durability
   through the protocols, and the one-clock leg at the node.
@@ -1139,8 +1145,7 @@ it after, as RFC 8 §2.6 orders.
 
 **Epic 22 estimate: 7 subtasks, 21.5 man-days.**
 
-`test/engine/offload-known.yaml` burnt down to empty, and `test/engine/known.yaml` of this part's
-entries, as S5 and S6 land, and the
+`test/engine/offload-known.yaml` burnt down to empty but #6580's entry, as S5 and S6 land, and the
 benchmarks RFC 8 §15.4 names. Its size follows the components' and the journal's, not this part's
 (§6 point 2). **Owns:** RFC 8 §15.4 (B1 to B4, B6, B8; B5, B7 and B9 again with offload composed).
 **Done when:** every row of §1.4 is green over the real journal and the composed components, and each
@@ -1149,7 +1154,8 @@ proposed targets: the first real-service run does (§6.1).
 
 **Expected content:**
 - The burn-down, each row green over the real journal, its entry removed.
-- The soak with offload in a separate `engine-offload-soak` cell (tags `engine_offload` and
+- The soak with offload, `TestSoakOffload`, a loop of its own over v1.0's soak helpers, in a
+  separate `engine-offload-soak` cell (tags `engine_conformance`, `engine_offload` and
   `engine_soak`), with remote faults at every pipeline step and partitions to the store and metadata,
   so the v1.0 `engine-soak` suite (`test/engine/soak-known.yaml`) runs exactly as it does today; and
   a nightly option of `engine-offload-soak` against LocalStack that runs for hours with outages on a cycle, as RFC 3 §8.1 asks, asserting that

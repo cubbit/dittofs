@@ -402,9 +402,10 @@ internal/node/content/
   scenarios_test.go              T21.10  R30, the filesystem over the composed engine, tag integration
   syncer_s3_test.go              T21.8   syncertest Group A and lifecycle over S3, tag integration
 pkg/engine/types.go              T21.6   ShareStats.Flow (D8)
-pkg/engine/enginetest/           T21.4   WithSyncer deleted (D11); T21.9 the read and write rows under both chains
+pkg/engine/enginetest/           T21.4   WithSyncer deleted (D11)
+  offload_on.go, offload_off.go  T21.9   engine_offload and !engine_offload: the fixture composes offload by default under the tag
 test/e2e/                        T21.11  the system scenarios; T21.12 the outage rows
-test/suites.yaml                 T21.8   the integration cell's package list gains internal/node/content
+test/suites.yaml                 T21.8   the integration cell's package list gains internal/node/content; T21.9 engine-offload's cmd: both tags, a -run naming the read and write rows and #5757's four
 docs/guide/configuration.md      T21.1   the engine's keys and their classes
 docs/internals/rfcs/rfc-23-control-plane.md  T21.2's pull request: Config.Remote (D2)
 docs/internals/rfcs/rfc-25-observability.md  T21.4's: namespace_restart_needed (D6); T21.6's: §2.4 (D9); T21.7's: §7 (D7)
@@ -719,18 +720,27 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 
 - **Track:** the team. **Depends on:** T21.4.
 - **Covers:** R28.
-- **Deliverables:** `engine-conformance`'s read and write rows run as they do, with the empty chain,
-  and a second time with compression and encryption over `keystest`'s provider in the
-  `engine-offload` suite (epic 12's D9). The `engine-offload` cell builds the conformance package
-  with `-tags=engine_conformance,engine_offload`, and under `engine_offload` the fixture composes
-  offload, the chain included, so v1.0's rows run there over it unchanged. No v1.0 file or build tag
-  changes, and the `engine-conformance` cell runs as it does today. Since the cell now builds the
-  `engine_conformance` helpers, the row files' own copies of the four they need (epic 12's D9) are
-  deleted here, or they would be declared twice. Consumed by the offload plan's epic 22.
+- **Deliverables:**
+  - The tag switch: a `//go:build engine_offload` and `//go:build !engine_offload` file pair in
+    `pkg/engine/enginetest`, so the fixture composes offload by default under `engine_offload` (the
+    carver, the chain, the syncer and the refs) and composes nothing new without it. v1.0's rows run
+    over it unchanged; no v1.0 file or build tag changes, and the `engine-conformance` cell runs as it
+    does today.
+  - The `engine-offload` cell's `cmd` builds the conformance package with
+    `-tags=engine_conformance,engine_offload` and a `-run` naming only v1.0's read and write rows,
+    and #5757's four rows (epic 18's T18.9), so the cell inherits none of v1.0's other tests or
+    `test/engine/known.yaml` entries (six red, and a `wontfix` skip). `engine-conformance`'s read and
+    write rows thus run as they do, with the empty chain, and again with compression and encryption
+    over `keystest`'s provider in `engine-offload` (epic 12's D9).
+  - Optional cleanup: with both tags built, the `engine_offload` files' own copies of helpers in
+    `pkg/engine/conformance` and in `internal/vfs/integration` may use the `engine_conformance`
+    helpers instead. No name collides today (lint-go already vets both tags together), so nothing
+    requires it. Consumed by the offload plan's epic 22.
 - **Acceptance criteria:** every read and write row passes under both chains, and the encrypted run's
   stored bodies differ from the plain run's.
-- **Tests:** the rows themselves; the stored bodies of one block compared across the two runs
-  (catches a second run that never encodes).
+- **Tests:** the rows themselves; one `engine_offload` test that composes the fixture twice in one
+  process, once with the empty chain and once with compression and encryption, offloads the same
+  block in each, and asserts the stored bodies differ (catches a chain that never encodes).
 
 ### T21.10 System scenarios at the integration tier, and one clock at the node
 

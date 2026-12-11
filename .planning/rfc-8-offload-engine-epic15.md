@@ -85,7 +85,7 @@ the RFC 8 §2.1 and §6.7 and RFC 6 §10.1 amendments (D12).
 - Composing the provider, the stores and `codec.Store` in the node: the integration epic (but D2).
 - The removal path on the scheduler: epic 14. The overwrite-prune kind, the put-unhealthy and
   throttling-store legs of epic 14's rows, and the puts and commits of "one run per key": epic 16.
-- The soak over hours with remote faults: epic 22's `engine-soak`. RFC 8 §6.3's "again as
+- The soak over hours with remote faults: epic 22's `engine-offload-soak`. RFC 8 §6.3's "again as
   production composes it" is the four §15.1 rows of this path, which epic 16 turns green at S3.
 - Copying `offload.Stats` into the engine's `Stats`: epic 16, with the first binding that runs
   passes (D14).
@@ -929,7 +929,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   updated through `Failures`' methods, under its lock); the pipeline's series into `offload.Stats`, one field for each of epic 11's
   (`OffloadPasses`, `PipelineStateSeconds`, `PipelineRetries`, `AttemptsAbandoned`,
   `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14); a root span per pass through `Deps.Tracer`. In
-  the `engine-offload` suite under the `engine_offload` build tag, never `engine-conformance` (epic 12's D9),
+  `engine-offload` (epic 12's D9),
   `TestRFC8A_OffloadSurvivesACrashInEachState`, O1's crash leg over the real journal on a real
   directory and `kvstore`, with its entry in `test/engine/offload-known.yaml` (`fix: planned`, its
   message `fixture: the syncer is not composed`, the first refusal it meets, which epic 16 rewrites

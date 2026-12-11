@@ -583,8 +583,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     and the development container runs as root, so under root the refusal comes instead from the
     fault wrapper around the filesystem interface answering `EACCES` (kind 3) and lifted at the same
     point: the test never skips.
-  - `TestRFC8A_StrandedTagSalvagedAfterServing` in the `engine-offload` suite under the `engine_offload` build tag, never
-    `engine-conformance` (epic 12's D9), RFC 1's row without the import: the tag stranded and reported before serving, a read on a served share answered while
+  - `TestRFC8A_StrandedTagSalvagedAfterServing` in `engine-offload` (epic 12's D9), RFC 1's row without the import: the tag stranded and reported before serving, a read on a served share answered while
     the export is held by a per-instance hook (catches an export before serving, R22); the
     pass-through recorder showing every sync before the journal's `Forget` is reached (catches a
     `Forget` before the export is durable, R23); an unset path, T20.1's refused path, the export's

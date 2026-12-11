@@ -74,7 +74,9 @@ refuses under it, and an extent committed or filled before it is made dirty agai
 - the refusal table answers dirty bytes behind a put-healthy store, a store unhealthy with
   `ErrTransient`, and offloaded bytes whose eviction a gate holds as `ErrDelay`, and a store denying
   puts for quota, access or size, with nothing else left to free, as `ErrNoSpace` at once; #5757's
-  four rows are green and the pull request that turns them green closes #5757;
+  four rows are green in the `engine-offload` cell built with both tags, their entries kept in
+  `test/engine/known.yaml` until the suites fold after v1.0, and the pull request that shows them
+  green there closes #5757;
 - every write is paced by RFC 8 §10.2.1's law and the journal's pressure follows its band;
 - an offload commit refuses a block whose `encodings` name a key record marked destroyed, and
   repoints a chunk it would adopt from a block under destroyed material, and replaces a ref it would
@@ -776,7 +778,7 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - A commit at a kept ref's own `newest`, over a ref whose block is under destroyed material or
     names a missing key record, replaces that ref with its own; one below that `newest` is refused
     for that ref and reports nothing over it.
-  - Every green `engine-conformance` row stays green with the reads in place.
+  - Every green `engine-offload` row stays green with the reads in place (epic 12's D9).
 - **Tests:** in `kvstore`, over the in-memory `kv.KV`, Badger, and FoundationDB where `fdbkvtest`
   runs (rule 8):
   - a record marked destroyed, then a commit naming it: refused, `Block(name)` absent (catches R42);
@@ -989,7 +991,11 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - **V20, the offload half** (R27), `TestV20/the_offload_half`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
     `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`:
-    green, their entries removed, and the pull request closing #5757;
+    green in the `engine-offload` cell built with `-tags=engine_conformance,engine_offload`, the
+    four named in its `-run`, over the fixture that composes offload under `engine_offload` (epic
+    21's T21.9 tag switch). `engine-conformance` never composes offload, so they stay red there and
+    their entries stay in `test/engine/known.yaml` until the two suites fold after v1.0. The pull
+    request that shows them green in `engine-offload` closes #5757;
   - a table over `settled`: each cause; a denied store with unreclaimed bytes left; offloaded bytes
     held by D9's gate with the notice failing; dirty bytes in a suspect segment only; the
     index-bound row with all held extents dirty and the store denied (catches R23, R24, a cause read
@@ -1005,7 +1011,8 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
   `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20/the_offload_half` removed, or a row over
   the real journal rewritten until S6 if any still fails there; rule 9: the deleted and kept
-  markers.
+  markers. #5757's four keep their `test/engine/known.yaml` entries until the suites fold after
+  v1.0: they are shown green in `engine-offload` instead (above).
 
 ## 7. Order of work
 
