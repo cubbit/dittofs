@@ -163,9 +163,20 @@
           "expr": "count(dittofs_build_info{instance=~\"$instance\"})",
           "instant": true,
           "legendFormat": "instances",
-          "refId": "A"
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "range": true
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
     },
     {
       "id": 2,
@@ -237,16 +248,32 @@
           "format": "table",
           "instant": true,
           "legendFormat": "",
-          "refId": "A"
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "range": true
         },
         {
           "expr": "process_start_time_seconds{instance=~\"$instance\"} * 1000",
           "format": "table",
           "instant": true,
           "legendFormat": "",
-          "refId": "B"
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "range": true
         }
-      ]
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
     },
     {
       "type": "row",
@@ -1685,7 +1712,15 @@
         {
           "expr": "sum by (area) (rate(dittofs_metadata_txn_conflicts_total{instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{area}}",
-          "refId": "A"
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
         }
       ],
       "id": 24
