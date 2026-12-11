@@ -729,9 +729,10 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 
 - **Track:** the team. **Depends on:** T21.4.
 - **Covers:** R28.
-- **Deliverables:** `engine-conformance`'s read and write rows run twice, once with the empty chain
-  and once with compression and encryption over `keystest`'s provider, through the fixture's chain
-  option. Consumed by the offload plan's epic 22.
+- **Deliverables:** `engine-conformance`'s read and write rows run as they do, with the empty chain,
+  and a second time with compression and encryption over `keystest`'s provider, through the
+  fixture's chain option, in the `engine-offload` suite under the `engine_offload` build tag, never in `engine-conformance`
+  (epic 12's D9), whose tests v1.0 keeps as they are. Consumed by the offload plan's epic 22.
 - **Acceptance criteria:** every read and write row passes under both chains, and the encrypted run's
   stored bodies differ from the plain run's.
 - **Tests:** the rows themselves; the stored bodies of one block compared across the two runs
