@@ -170,7 +170,7 @@ func runWorkers(t *testing.T, enter bool, mutate func(*workerChecks)) (delta, ma
 		})
 		// A refusal leaves nothing to wait for, so give the workers a bounded
 		// window to prove they stay still.
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the workers run on their own goroutines, which no clock drives
 	} else {
 		if retireErr != nil && !errors.Is(retireErr, segment.ErrNotInSet) && !errors.Is(retireErr, segment.ErrClaimed) {
 			t.Errorf("Retire in a writable journal = %v", retireErr)
@@ -195,7 +195,7 @@ func awaitClockArmed(t *testing.T, c kit.DrivenClock) {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(5 * time.Second); !cond(); <-time.After(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

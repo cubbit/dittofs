@@ -42,7 +42,7 @@ func (r *rig) armed(t *testing.T, before int) {
 // interval; the clock is frozen, so nothing but a bug can issue one.
 func (r *rig) quiet(t *testing.T, seg core.SegmentID, want int) {
 	t.Helper()
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync
 	if got := r.syncsOf(seg); got != want {
 		t.Fatalf("%d syncs of the segment, want %d", got, want)
 	}

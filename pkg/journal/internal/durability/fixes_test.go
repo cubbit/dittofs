@@ -44,9 +44,9 @@ func TestEndedOlderSegmentDoesNotSpinTheTimer(t *testing.T) {
 	r := newRig(t, 1)
 	_, b := r.strand(t, file(1), file(2))
 	r.clock.Advance(core.SyncBound)
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
 	c1 := r.syncsOf(b.Segment)
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
 	if c2 := r.syncsOf(b.Segment); c2 != c1 || c2 > 3 {
 		t.Fatalf("syncs of the active segment went %d then %d with the clock frozen", c1, c2)
 	}
@@ -176,9 +176,9 @@ func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	defer cancel()
 	_, _ = r.d.Sync(ctx, f)
 	r.clock.Advance(core.SyncBound)
-	time.Sleep(50 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
 	c1 := calls.Load()
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
 	if c2 := calls.Load(); c2 != c1 || c2 > 5 {
 		t.Fatalf("the stream was asked to sync %d then %d times with the clock frozen", c1, c2)
 	}

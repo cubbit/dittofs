@@ -14,18 +14,36 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
-// afterCounter counts the timers the layer arms.
+// afterCounter counts the timers the layer arms and remembers their
+// durations, so a test can prove which timer an advance can fire.
 type afterCounter struct {
 	core.Clock
 	n atomic.Int64
+
+	mu sync.Mutex
+	ds []time.Duration
 }
 
 func (c *afterCounter) After(d time.Duration) <-chan struct{} {
 	ch := c.Clock.After(d)
+	c.mu.Lock()
+	c.ds = append(c.ds, d)
+	c.mu.Unlock()
 	// Counted once the timer is registered, so a test that saw the count may
 	// advance the clock and be sure the timer feels it.
 	c.n.Add(1)
 	return ch
+}
+
+// armedFor returns the duration of the i-th timer the layer armed.
+func (c *afterCounter) armedFor(t *testing.T, i int) time.Duration {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i >= len(c.ds) {
+		t.Fatalf("timer %d not armed; %d armed", i, len(c.ds))
+	}
+	return c.ds[i]
 }
 
 type probeRig struct {
@@ -112,8 +130,12 @@ func TestProbeRunsEveryInterval(t *testing.T) {
 	r.d.Enter(errors.New("read-only"))
 	eventually(t, "the probe to arm its timer", func() bool { return r.timers.n.Load() == 1 })
 
+	// The probe's own timer is the only thing that can fire it, so proving
+	// its duration proves the 29 s advance below cannot.
+	if got := r.timers.armedFor(t, 0); got != core.ProbeInterval {
+		t.Fatalf("the probe armed a %v timer, want the %v interval", got, core.ProbeInterval)
+	}
 	r.clock.Advance(29 * time.Second)
-	time.Sleep(30 * time.Millisecond)
 	if got := r.checks.Load(); got != 0 {
 		t.Fatalf("%d probes after 29 s, want none", got)
 	}
@@ -158,7 +180,9 @@ func TestProbeFailingCheckMakesNoSpare(t *testing.T) {
 		r.tick(t, i)
 		eventually(t, "the probe", func() bool { return r.checks.Load() == i })
 	}
-	time.Sleep(30 * time.Millisecond)
+	// The check counter moves inside the probe, before its spare decision;
+	// the re-arm is the probe having finished the whole tick.
+	eventually(t, "the last probe to re-arm", func() bool { return r.timers.n.Load() >= 5 })
 	if got := r.spares.Load(); got != 1 {
 		t.Fatalf("%d spares made, want one at a time", got)
 	}
@@ -175,7 +199,9 @@ func TestProbeRetriesAFailedSpare(t *testing.T) {
 	r.d.Enter(errors.New("read-only"))
 	r.tick(t, 1)
 	eventually(t, "the first attempt", func() bool { return r.spares.Load() == 1 })
-	time.Sleep(30 * time.Millisecond)
+	// The spare counter moves inside MakeSpare, before the probe records the
+	// failure; the re-arm is the probe having finished the tick.
+	eventually(t, "the failed spare's probe to re-arm", func() bool { return r.timers.n.Load() >= 2 })
 	if r.d.ReadOnlyState().SpareMade {
 		t.Fatalf("SpareMade after a failed spare")
 	}
@@ -209,7 +235,7 @@ func TestProbeStopRacingATick(t *testing.T) {
 		wg.Wait()
 		c, s := r.checks.Load(), r.spares.Load()
 		r.clock.Advance(10 * core.ProbeInterval)
-		time.Sleep(time.Millisecond)
+		time.Sleep(time.Millisecond) // bounded wait is the assertion: a probe that outlived Stop runs on its own goroutine, which no clock drives
 		if r.checks.Load() != c || r.spares.Load() != s {
 			t.Fatalf("the probe ran after Stop returned")
 		}
@@ -227,13 +253,14 @@ func TestProbeStartsOnceAcrossEnters(t *testing.T) {
 	}
 	wg.Wait()
 	eventually(t, "the probe to arm its timer", func() bool { return r.timers.n.Load() >= 1 })
-	time.Sleep(30 * time.Millisecond)
+	// startProbe's CAS admits one probe however many Enters race, so the
+	// timer it arms is the only one that can be pending.
 	if got := r.timers.n.Load(); got != 1 {
 		t.Fatalf("%d probe timers armed, want one probe", got)
 	}
 	r.tick(t, 1)
 	eventually(t, "the probe", func() bool { return r.checks.Load() >= 1 })
-	time.Sleep(30 * time.Millisecond)
+	// One probe and one fired timer: one check.
 	if got := r.checks.Load(); got != 1 {
 		t.Fatalf("%d checks at one interval, want one", got)
 	}

@@ -2,6 +2,7 @@ package durability
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,45 @@ func (r *rig) stamped(t *testing.T, no int) {
 	})
 }
 
+// passWithAllStamped returns a channel signalled at the end of the first
+// worker pass, once ready holds, that leaves every ledger entry of stream no
+// seen. afterPass runs after the pass armed its timer, so the clock's pending
+// count is final when it fires. The hook is installed before the worker
+// starts, so the field is never written under a running worker.
+func (r *rig) passWithAllStamped(no int, ready *atomic.Bool) <-chan struct{} {
+	ch := make(chan struct{}, 1)
+	st := r.d.made[uint32(no)]
+	r.d.afterPass = func() {
+		if !ready.Load() {
+			return
+		}
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if len(st.ledger) == 0 {
+			return
+		}
+		for i := range st.ledger {
+			if !st.ledger[i].seenSet {
+				return
+			}
+		}
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	return ch
+}
+
+func waitPass(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
 // TestStatsTakesNoLockAWriteNeeds pins that Stats is served while a stream's
 // leaf mutex, which every append takes, is held.
 func TestStatsTakesNoLockAWriteNeeds(t *testing.T) {
@@ -50,7 +90,10 @@ func TestStatsTakesNoLockAWriteNeeds(t *testing.T) {
 // whole bound from the fire.
 func TestRearmKeepsTheBoundFromTheRecordsOwnStamp(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r := newRig(t, 1)
+	r := newRigUnstarted(t, 1)
+	var passes atomic.Int64
+	r.d.afterPass = func() { passes.Add(1) }
+	r.d.Start(r.streams)
 	before := r.clock.Pending()
 	a := r.appendWrite(t, file(1), 0, "a")
 	r.armed(t, before)
@@ -62,9 +105,16 @@ func TestRearmKeepsTheBoundFromTheRecordsOwnStamp(t *testing.T) {
 	b := r.appendWrite(t, file(2), 0, "b")
 	r.stamped(t, 0)
 
+	// Settle the worker: after this pass no kick is pending and the only
+	// timer left is the one armed for a.
+	settled := passes.Load()
+	r.d.made[0].wake()
+	eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+
 	// The timer armed for a fires with only b left, which is not due.
+	fired := passes.Load()
 	r.clock.Advance(core.SyncBound - core.SyncBound/2 - core.SyncBound/10)
-	time.Sleep(30 * time.Millisecond)
+	eventually(t, "the pass the fired timer runs", func() bool { return passes.Load() > fired })
 	if r.d.Durable(b) {
 		t.Fatal("b is durable before its bound")
 	}
@@ -80,14 +130,17 @@ func TestRearmKeepsTheBoundFromTheRecordsOwnStamp(t *testing.T) {
 // wait on the clock, not one each.
 func TestOneTimerIsOutstandingPerStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r := newRig(t, 1)
+	r := newRigUnstarted(t, 1)
+	var ready atomic.Bool
+	settled := r.passWithAllStamped(0, &ready)
+	r.d.Start(r.streams)
 	before := r.clock.Pending()
 	for i := range 20 {
 		r.appendWrite(t, file(1), int64(i*8), "x")
 	}
-	r.armed(t, before)
-	r.stamped(t, 0)
-	time.Sleep(30 * time.Millisecond)
+	ready.Store(true)
+	r.d.made[0].wake()
+	waitPass(t, settled, "the pass that stamps the 20 appends")
 	if got := r.clock.Pending() - before; got != 1 {
 		t.Fatalf("%d waits pending on the clock after 20 appends, want 1", got)
 	}
@@ -129,7 +182,7 @@ func TestCompletionRunsOnlyAfterASyncReports(t *testing.T) {
 	st.synced[a.Segment] = a.Off + a.Len
 	st.mu.Unlock()
 	st.wake()
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond) // bounded wait is the assertion: the pass runs on the worker's own goroutine, which no clock drives
 	if n := r.ledgerLen(0); n != 1 {
 		t.Fatalf("ledger holds %d entries, want 1: a pass rescanned with nothing reported", n)
 	}
