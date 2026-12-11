@@ -811,8 +811,8 @@ store opened from one configuration shares that configuration's client
   which streams the block again from the journal ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)).
 - **A put with no body or a negative size is refused.** Every put that takes a
   reader (`Put`, `PutVersion`, `PutObject`) **MUST** fail with `ErrInvalid`
-  before any request is sent when it is given no body, a body absent in any
-  form counting as none, or a negative size, and stores nothing; so it is
+  before any request is sent when it is given no body (a nil reader, or a
+  reader whose value is a nil pointer, counts as none), or a negative size, and stores nothing; so it is
   `ErrInvalid` under an ended context too.
 - **The size, and a checksum when needed, come before the first byte.** Each
   transform declares the exact length it will produce for an input, when it can
@@ -1247,8 +1247,8 @@ caller can see it. So:
 
 - **one client per store configuration.** Every store opened from one store
   configuration ([§4.2](#4.2%20Names%20in%2C%20locations%20kept%20inside)) shares one client and its pool; a store is a prefix
-  over it, and its `Close` releases its reference; every other call on a
-  closed store **MUST** fail with `ErrInvalid`, and a second close succeeds. A
+  over it, and its `Close` releases its reference; every other call that
+  returns an error **MUST** fail with `ErrInvalid` on a closed store, and a second close succeeds. A
   pool per store would multiply with namespaces — 10⁴ namespaces on one
   endpoint would open 10⁴ pools sized for the whole installation each — while
   the workers that use them are shared;
