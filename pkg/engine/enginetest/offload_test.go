@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -27,7 +28,11 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 		t.Fatalf("Offloaded before any mark = %v, want none", got)
 	}
 
-	entries, err := f.inspector().File(journal.NewFileID(id))
+	in, err := f.inspector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := in.File(journal.NewFileID(id))
 	if err != nil || len(entries) != 3 {
 		t.Fatalf("inspect the written file: %v, %d entries, want 3", err, len(entries))
 	}
@@ -54,4 +59,30 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	if got := f.Offloaded(id); got != nil {
 		t.Errorf("Offloaded after Evict = %v, want none", got)
 	}
+}
+
+// BlockRecords reads the store's own keys: a name with an intent and no
+// block, once intended; no intent and a retired block, once abandoned; and
+// neither for another name.
+func TestBlockRecordsReadsTheIntentAndTheBlock(t *testing.T) {
+	f := New(t)
+	name, other := entity.BlockName{1}, entity.BlockName{2}
+	blocks := f.FS.Store.Blocks(f.Share.Namespace)
+	check := func(when string, n entity.BlockName, wantIntent, wantBlock bool) {
+		t.Helper()
+		if intent, block := f.BlockRecords(n); intent != wantIntent || block != wantBlock {
+			t.Errorf("%s: BlockRecords(%v) = intent %v, block %v; want %v, %v", when, n, intent, block, wantIntent, wantBlock)
+		}
+	}
+
+	check("before any record", name, false, false)
+	if err := f.FS.Store.Content().Intend(t.Context(), f.Share.Namespace, name, metadata.Intent{}); err != nil {
+		t.Fatalf("Intend: %v", err)
+	}
+	check("once intended", name, true, false)
+	check("once another name is intended", other, false, false)
+	if err := blocks.Abandon(t.Context(), []entity.BlockName{name}); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	check("once abandoned", name, false, true)
 }

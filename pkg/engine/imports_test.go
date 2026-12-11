@@ -50,11 +50,16 @@ var allowed = map[string][]string{
 	module + "internal/prof":               {"enginetest", unitTests},
 	module + "pkg/metadata/kv":             {"enginetest", unitTests},
 	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
-	module + "pkg/metadata/kv/keys":        {"enginetest", unitTests},
+	module + "pkg/metadata/kv/keys":        {"enginetest", "conformance", unitTests},
 	module + "pkg/metadata/kv/kvtest":      {"enginetest", unitTests},
 	module + "pkg/metadata/metadatatest":   {"enginetest", unitTests},
-	module + "pkg/sim":                     {"enginetest", unitTests, internalTests},
-	module + "internal/archtest":           {internalTests},
+	module + "pkg/sim":                     {"enginetest", "conformance", unitTests, internalTests},
+	// The remote tier's contract and RFC 4's in-memory store under its fault
+	// wrapper, which the fixture composes for the offload rows and the rows
+	// inject faults into.
+	module + "pkg/remote":        {"enginetest", "conformance"},
+	module + "pkg/remote/memory": {"enginetest", "conformance"},
+	module + "internal/archtest": {internalTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
 	// The engine reads a full device's free space on Windows through the

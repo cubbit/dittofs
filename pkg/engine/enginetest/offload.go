@@ -2,42 +2,71 @@ package enginetest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
-// RunPass runs one offload pass over share's dirty files and returns once
-// every file it offered has committed or failed, with the first failure. It
-// refuses by name until the fixture composes the offload path.
+// RunPass runs one offload pass over share's dirty files, at the pass's own
+// limit, and returns once every file it offered has committed or failed,
+// with the first failure. It never fails the test itself, so a row may call
+// it from a goroutine: it answers the fixture's refusal as its error until
+// the fixture composes the offload path.
 func (f *Fixture) RunPass(ctx context.Context, share entity.ShareID) error {
-	f.t.Helper()
-	f.t.Fatal(refuse("the offload pass"))
-	return nil
+	return errors.New(refuse("the offload pass"))
 }
 
-// PrimaryPair is a second fixture whose engine runs over the same store and
-// journal directory as f's, with an offload guard of its own, so each believes
-// it is primary for the share's files. It refuses by name until the fixture
-// can start a second primary.
+// RunPassUpTo is RunPass with the offer's limit set to limit bytes, so a
+// pass over a longer file is cut short there. It refuses as RunPass does.
+func (f *Fixture) RunPassUpTo(ctx context.Context, share entity.ShareID, limit int64) error {
+	return errors.New(refuse("the offload pass"))
+}
+
+// PrimaryPair is a second fixture whose engine runs over the same metadata
+// store and remote store as f's, with a journal directory and an offload
+// guard of its own, so each engine believes it is primary for the share's
+// files. It refuses by name until the fixture can start a second primary.
 func (f *Fixture) PrimaryPair() *Fixture {
 	f.t.Helper()
 	f.t.Fatal(refuse("the second primary"))
 	return nil
 }
 
+// CrashStore simulates a power loss of the metadata store's host: the store
+// keeps only what it made durable, and the engine restarts over it and over
+// the journal as the crash left it. It refuses by name until the fixture
+// runs the store over a device it can crash.
+func (f *Fixture) CrashStore() {
+	f.t.Helper()
+	f.t.Fatal(refuse("the metadata store host's crash"))
+}
+
 // Offloaded is the extents of file id, on the share's tag, that the real
 // journal's index holds with the offloaded bit set, in offset order, adjacent
-// entries joined into one extent. The
-// engine's Handle declares no call that reads the bits, so the fixture reads
-// them through the journal's own inspection. It fails the row over the fake
-// journal.
+// entries joined into one extent. The engine's Handle declares no call that
+// reads the bits, so the fixture reads them through the journal's own
+// inspection. It fails the row over the fake journal.
 func (f *Fixture) Offloaded(id entity.FileID) []entity.Extent {
 	f.t.Helper()
 
-	entries, err := f.inspector().File(journal.NewFileID(id))
+	out, err := f.offloaded(id)
 	if err != nil {
-		f.t.Fatalf("fixture: inspect file %v: %v", id, err)
+		f.t.Fatal(err)
+	}
+
+	return out
+}
+
+func (f *Fixture) offloaded(id entity.FileID) ([]entity.Extent, error) {
+	in, err := f.inspector()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := in.File(journal.NewFileID(id))
+	if err != nil {
+		return nil, fmt.Errorf("fixture: inspect file %v: %w", id, err)
 	}
 
 	var out []entity.Extent
@@ -52,52 +81,57 @@ func (f *Fixture) Offloaded(id entity.FileID) []entity.Extent {
 		out = append(out, entity.Extent{Offset: e.Extent.Off, Length: e.Extent.Len})
 	}
 
-	return out
+	return out, nil
 }
 
 // Evict releases every extent of file id that Offloaded reports, through the
 // real journal's Release on the share's handle, as eviction does, and returns
-// its error. It fails the row over the fake journal.
+// its error. It never fails the test itself, so a row may call it from a
+// goroutine.
 //
 // decision: it calls the journal's Release directly rather than the engine's
 // eviction, which chooses what to evict by occupancy and age, so a row can
 // release one file's offloaded extents at the moment it names.
 func (f *Fixture) Evict(id entity.FileID) error {
-	f.t.Helper()
-
+	xs, err := f.offloaded(id)
+	if err != nil {
+		return err
+	}
 	var extents []journal.Extent
-	for _, x := range f.Offloaded(id) {
+	for _, x := range xs {
 		extents = append(extents, journal.Extent{Off: x.Offset, Len: x.Length})
 	}
 
-	h, ok := f.Handle().(interface {
+	v, ok := f.handles.Load(f.Share.Tag)
+	if !ok {
+		return fmt.Errorf("fixture: the engine opened no handle on tag %d", f.Share.Tag)
+	}
+	h, ok := v.(interface {
 		Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error
 	})
 	if !ok {
-		f.t.Fatalf("fixture: the share's handle %T cannot release", f.Handle())
+		return fmt.Errorf("fixture: the share's handle %T cannot release", v)
 	}
 
 	return h.Release(f.t.Context(), journal.NewFileID(id), extents)
 }
 
 // inspector is the inspection of the real journal the running engine opened.
-func (f *Fixture) inspector() journal.Inspector {
-	f.t.Helper()
-
+func (f *Fixture) inspector() (journal.Inspector, error) {
 	j := f.opened.Load()
 	if j == nil {
-		f.t.Fatal("fixture: no real journal is open")
+		return journal.Inspector{}, errors.New("fixture: no real journal is open")
 	}
 
 	w, _ := (*j).(*wrappedJournal)
 	if w == nil {
-		f.t.Fatalf("fixture: the open journal %T is not the fixture's", *j)
+		return journal.Inspector{}, fmt.Errorf("fixture: the open journal %T is not the fixture's", *j)
 	}
 
 	in, ok := w.Journal.(interface{ Inspect() journal.Inspector })
 	if !ok {
-		f.t.Fatalf("fixture: the open journal %T cannot be inspected", w.Journal)
+		return journal.Inspector{}, fmt.Errorf("fixture: the open journal %T cannot be inspected", w.Journal)
 	}
 
-	return in.Inspect()
+	return in.Inspect(), nil
 }
