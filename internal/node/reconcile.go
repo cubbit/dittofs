@@ -304,7 +304,7 @@ func (n *Node) apply(ctx context.Context, c metadata.Counters, loop *monitor.Loo
 		return nil, err
 	}
 
-	refusals, err := n.applyIdentity(ctx, wk.at, pass.snap)
+	refusals, err := n.applyIdentity(ctx, wk.at, pass.snap, pass.refused[identity.SectionName])
 	if err != nil {
 		return nil, fmt.Errorf("identity: %w", err)
 	}
