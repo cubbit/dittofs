@@ -3031,26 +3031,36 @@ which calls the journal's `Delete`, never its `Release`, which evicts
 **Rules.**
 
 - A removal holds the file's guard ([§6.4](#6.4%20The%20offload%20guard%20is%20narrow)) across its journal step and its
-  first metadata transaction, and returns once that transaction commits; a
+  first metadata transaction, and returns once that transaction commits and,
+  for a truncate or deallocate, its marks wait answers (below); a
   release left pending once its journal `Delete` is done (below) returns its
   retry channel first, and a truncate or deallocate whose phase 1 its call
   cannot commit answers `ErrDelay` first (below); each keeps the guard until
   its retried phase 1 commits or it ends.
 - **A truncate or deallocate also waits for the marks.** Once its phase 1
   commits and the guard is released, it answers only once the group commit has
-  recorded the journal's sync marks read after its phase 1's `Sync` returned,
-  as a stability point over committed content waits for recorded marks
+  recorded a read of the journal's sync marks taken after its phase 1's `Sync`
+  returned, as a stability point over committed content waits for recorded marks
   ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), and a wait its deadline ends answers `ErrDelay` as that one does.
   It waits for the stream marks, not for the marks that `Sync` returns for the
   file: where an earlier sync already covered the record, those name the file's
-  newest record that a held piece comes from, and a removal record holds none.
-  Once another open has stopped the process's marks, it waits for none. Its record drops committed content, and the
-  journal's proof that the record is synced is in-process: a device that loses
-  the synced tail after the reply, with no mark recorded past it, leaves the
-  open nothing to count, so the journal keeps holding the bytes the removal
-  dropped and a later grow or write over them serves them as current. Covered,
-  the loss is counted at the open and the journal owes the metadata reconcile
-  ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). A phase 1 the loop retries answers no caller and waits for
+  newest record that a held piece comes from, and a removal record holds no
+  piece. When phase 1's `Sync` still named the removal's record, the figure
+  carries the stream's synced end past it, so a recorded mark covers it
+  whichever sync made it durable: the loss is counted at the open and the
+  journal owes the metadata reconcile
+  ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)).
+  The wait proves no such coverage when another sync completed the record
+  before phase 1's — the journal's timer's, or another file's — and the file's
+  newest held piece then sits in a sealed segment: `Sync` returns no mark for
+  the stream, the recorded figure can name an older segment, and a mark proves
+  nothing across segments. The removal still answers once a read is recorded,
+  so a record lost in that schedule is not counted: the journal keeps holding
+  the bytes the removal dropped and a later grow or write over them serves
+  them as current. A journal that names a header-only removal record in a
+  `Sync`'s marks, or that hands the engine the record's place, would let the
+  wait require a covering mark. Once another open has stopped the process's
+  marks, it waits for none. A phase 1 the loop retries answers no caller and waits for
   nothing, and neither does a client's retry of a truncate answered `ErrDelay`
   after its record was staged, whether its phase 1 went to the loop or its wait
   failed: the retry finds the size already set, or waits out the loop's phase 1

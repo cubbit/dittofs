@@ -31,7 +31,8 @@ type removal struct {
 	through journal.Version
 	// marksRead is the number of the group commit's last marks read when
 	// phase 1's sync returned: a marks write recorded from a later read
-	// carries the stream's synced end, past the removal's record, to disk.
+	// carries the stream's synced end to disk, past the removal's record when
+	// that sync named it.
 	marksRead uint64
 }
 
@@ -186,7 +187,8 @@ func (e *Engine) release(r *removal, settle bool) {
 // commits it, with no phase 1. Below, it is a removal: the guard is held
 // across the journal's Truncate and phase 1, which commits the file's pending
 // existence below the truncate with it, and it answers once phase 1 commits
-// and a recorded sync mark covers its record.
+// and its marks wait returns (removalMarksWait records the schedule it leaves
+// uncovered).
 //
 // decision: a grow needs no phase 1, since it masks nothing: it is one more
 // pending operation, the store's OpGrow, committed like a write. Revisit if
@@ -544,10 +546,11 @@ func replaySize(committed int64, ops []pendingOp) (size int64, byWrite bool) {
 // operations below the removal, syncs the file, and hands them to the
 // store's Remove with the removal. Once that commits, the held operations
 // and the removal's own leave the entry and their Dones run, and the guard
-// is released; then it answers once recorded sync marks cover those its sync
-// returned, or with the marks wait's own error as Commit's answers it:
-// ErrDelay at ctx's deadline, a cancel as itself, the journal's refusal of a
-// re-sync, or ErrUnavailable once the journal is closed or lost. Such an
+// is released; then it answers once a read of the journal's marks taken after
+// that sync is recorded, or with the marks wait's own error as Commit's
+// answers it: ErrDelay at ctx's deadline, a cancel as itself, or
+// ErrUnavailable once the journal is closed or lost (removalMarksWait records
+// the schedule a recorded mark does not cover). Such an
 // error comes after phase 1 committed, so the size or hole is already in
 // metadata. A failure before that releases the hold and answers the store's
 // error, a conflict at ctx's end DelayConflict.
@@ -583,10 +586,10 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 		// a device that loses the synced tail leaves the next open nothing
 		// to find: the file reads its committed size, the journal still
 		// holds the bytes the removal dropped, and a later grow or write
-		// past them serves them as current. Covered, a lost record is
-		// counted at the open, and the journal owes the metadata
-		// reconcile. The guard is already released, so the group commit the
-		// wait asks for is free to capture the file.
+		// past them serves them as current. Where a recorded mark covers the
+		// record, a lost one is counted at the open, and the journal owes the
+		// metadata reconcile. The guard is already released, so the group
+		// commit the wait asks for is free to capture the file.
 		return e.removalMarksWait(ctx, r)
 	case undid(err):
 		return e.undone(r, err)
@@ -609,14 +612,26 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 	return &vfserr.Delay{Cause: vfserr.DelayCommit}
 }
 
-// removalMarksWait returns once the group commit has recorded sync marks
-// read after r's phase 1 sync returned. Those are the journal's per-stream
-// marks, each the end of its stream's last synced record, so they cover the
-// removal's record whichever sync made it durable. The marks a Sync returns
-// for the file are not enough: where an earlier sync already covered the
-// record, the Sync names the file's newest record a held piece comes from,
-// and a removal's record holds no piece, so that mark can name an older
-// write that marks recorded long ago already cover.
+// removalMarksWait returns once the group commit has recorded a read of the
+// journal's sync marks taken after r's phase 1 sync returned. When that sync
+// still named the removal's record -- it was pending when the sync took its
+// targets -- the per-stream figure carries the stream's synced end past the
+// record, so a recorded mark covers it whichever sync made it durable, and
+// the next open counts its loss. The marks a Sync returns for the file are
+// not enough on their own: where an earlier sync already covered the record,
+// the Sync names the file's newest record a held piece comes from, and a
+// removal's record holds no piece.
+//
+// decision: the wait proves no coverage when another sync completed the
+// record before phase 1's, the journal's timer's or another file's, and the
+// file's newest held piece then sits in a sealed segment: the Sync returns no
+// mark for the stream, and the recorded figure can name an older segment,
+// which a mark does not cover. The wait still returns once a read is
+// recorded, so a record lost in that schedule goes uncounted and a later grow
+// or write serves the bytes the removal dropped as current. Overturned by a
+// journal that names a header-only removal record in a Sync's marks, or that
+// hands the engine the record's place so the wait can require a covering
+// mark.
 //
 // decision: once another open of the journal stopped this process's marks,
 // a removal waits for none, as no marks write is ever recorded again and the
@@ -625,14 +640,7 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 // state. Overturned with the stopped marks' own decision in the group
 // commit.
 func (e *Engine) removalMarksWait(ctx context.Context, r *removal) error {
-	g := r.b.gc
-	g.mu.Lock()
-	stopped := g.marks.stopped
-	g.mu.Unlock()
-	if stopped {
-		return nil
-	}
-	if err := g.awaitMarks(ctx, r.marksRead); err != nil {
+	if err := r.b.gc.awaitMarks(ctx, r.marksRead, true); err != nil {
 		return e.waitErr(r.b, r.f, err)
 	}
 	return nil

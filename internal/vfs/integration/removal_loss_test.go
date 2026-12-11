@@ -107,6 +107,10 @@ func TestALostRemovalRecordNeverServesWhatItDropped(t *testing.T) {
 
 			c.Crash()
 
+			// frozen reports the interim refusal the open answers. Any
+			// DelayFrozen is the wanted outcome, whatever record the open
+			// counted: a share owing the metadata reconcile serves nothing
+			// until it runs.
 			frozen := func(op string, err error) bool {
 				if errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}) {
 					t.Logf("after the crash, %s: %v: the journal owes the reconcile", op, err)

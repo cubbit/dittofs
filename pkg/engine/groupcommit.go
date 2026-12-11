@@ -1073,17 +1073,20 @@ func (g *groupCommit) broadcastLocked() {
 }
 
 // awaitMarks returns once a committed transaction recorded marks read after
-// the read-th read, asking the group commit for them, or at ctx's end.
-func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
+// the read-th read, asking the group commit for them, or at ctx's end. With
+// stoppedIsDone, stopped marks end the wait as met: no marks write is ever
+// recorded again, so waiting could only end at the deadline. A stability
+// point waits with false, since it must see its own marks recorded.
+func (g *groupCommit) awaitMarks(ctx context.Context, read uint64, stoppedIsDone bool) error {
 	for {
 		g.mu.Lock()
-		done, closed, lost, returned := g.marks.readAt > read, g.closed, g.halted, g.returned
-		if !done && !closed && !lost {
+		done, closed, lost, stopped, returned := g.marks.readAt > read, g.closed, g.halted, g.marks.stopped, g.returned
+		if !done && !closed && !lost && !stopped {
 			g.marks.ask = true
 		}
 		g.mu.Unlock()
 		switch {
-		case done:
+		case done, stoppedIsDone && stopped:
 			return nil
 		case closed:
 			return errClosed
