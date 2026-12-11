@@ -113,7 +113,7 @@ func (k *kdc) ticket(ctx context.Context, password string) error {
 	// decision: kinit runs in the KDC's container, which has it, rather than
 	// on the host, which need not.
 	owner := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
-	cmd := command(ctx, "docker", "exec", "-i", k.name, "sh", "-c", `kinit -c "FILE:/keytabs/$1" "$2" && chown "$3" "/keytabs/$1"`,
+	cmd := needs.Command(ctx, "docker", "exec", "-i", k.name, "sh", "-c", `kinit -c "FILE:/keytabs/$1" "$2" && chown "$3" "/keytabs/$1"`,
 		"kinit", ccacheFile, User+"@"+Realm, owner)
 	cmd.Stdin = strings.NewReader(password + "\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -136,7 +136,7 @@ func (k *kdc) ticket(ctx context.Context, password string) error {
 func (k *kdc) stop() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	_ = command(ctx, "docker", "rm", "-f", k.name).Run()
+	_ = needs.Command(ctx, "docker", "rm", "-f", k.name).Run()
 	select {
 	case <-k.exited:
 	case <-time.After(stopGrace):

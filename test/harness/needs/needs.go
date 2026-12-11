@@ -413,7 +413,7 @@ func succeeds(name string, args ...string) error {
 func probe(name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, name, args...).Output()
+	out, err := Command(ctx, append([]string{name}, args...)...).Output()
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
 		return nil, fmt.Errorf("%s not found", name)
@@ -423,11 +423,30 @@ func probe(name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// Environ is dt's environment, as NAME=value, as every process a cell starts
-// inherits it: without the credentials only dt's services read, which no test
-// or fixture reads.
+// withheld are the variables Environ leaves out: the credentials only dt's
+// services read, which no test or fixture reads.
+//
+// decision: the list is exhaustive for the services dt starts, and LocalStack
+// is the only one with a credential: KMIP's variables carry an address and a
+// switch, never a secret. A name is matched in any case, since Windows treats
+// environment names so. Add a name here when a service, or LocalStack under a
+// new name, reads another credential; nothing detects that on its own.
+var withheld = []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"}
+
+// Environ is dt's environment, as NAME=value, as every process a cell or dt
+// itself starts inherits it: without the withheld credentials.
 func Environ() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "LOCALSTACK_AUTH_TOKEN=") || strings.HasPrefix(kv, "LOCALSTACK_API_KEY=")
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(withheld, func(w string) bool { return strings.EqualFold(name, w) })
 	})
+}
+
+// Command is the process argv names, under ctx, with Environ as its
+// environment: every process dt or a fixture starts with no environment of
+// its own is started through it.
+func Command(ctx context.Context, argv ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = Environ()
+	return cmd
 }

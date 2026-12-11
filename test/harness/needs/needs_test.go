@@ -374,3 +374,45 @@ func TestADDCNeedsWhatItsTestsRun(t *testing.T) {
 		}
 	}
 }
+
+// Environ leaves out each withheld credential in any case, as Windows reads
+// environment names, and keeps the variables beside them, a longer name with
+// a withheld one as its prefix among them.
+func TestEnvironWithholdsCredentials(t *testing.T) {
+	for _, k := range []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY", "Localstack_Api_Key"} {
+		t.Setenv(k, "withheld")
+	}
+	t.Setenv("LOCALSTACK_ENDPOINT", "http://127.0.0.1:4566")
+	t.Setenv("LOCALSTACK_API_KEYS", "kept")
+	env := Environ()
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.ContainsFunc(withheld, func(w string) bool { return strings.EqualFold(name, w) }) {
+			t.Errorf("Environ passes on %s, want it withheld", name)
+		}
+	}
+	for _, kv := range []string{"LOCALSTACK_ENDPOINT=http://127.0.0.1:4566", "LOCALSTACK_API_KEYS=kept"} {
+		if !slices.Contains(env, kv) {
+			t.Errorf("Environ lacks %s, want it kept", kv)
+		}
+	}
+}
+
+// No service passes a withheld credential on to a cell: with every service's
+// address set, so its variables come from dt's environment, and every
+// credential set, no service's variables name one.
+func TestServicesExportNoWithheldCredential(t *testing.T) {
+	for _, w := range withheld {
+		t.Setenv(w, "withheld")
+	}
+	var list []string
+	for name, s := range services {
+		t.Setenv(s.address, "127.0.0.1:"+refusedPort)
+		list = append(list, "service:"+name)
+	}
+	for _, kv := range ServiceEnv(t.TempDir(), list) {
+		if name, _, _ := strings.Cut(kv, "="); slices.Contains(withheld, name) {
+			t.Errorf("a service passes on %s, want only Environ's variables to carry it, and Environ to withhold it", name)
+		}
+	}
+}

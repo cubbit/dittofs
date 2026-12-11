@@ -727,7 +727,7 @@ func changedPackages(root, base string, patterns []string) ([]string, error) {
 // output runs name with args in dir and returns its standard output, or an
 // error that carries its standard error.
 func output(dir, name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+	cmd := needs.Command(context.Background(), append([]string{name}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	var exit *exec.ExitError

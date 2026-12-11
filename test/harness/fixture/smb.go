@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -86,7 +85,7 @@ func (s *Server) mountSMBFS(ctx context.Context, server, password string) (strin
 	if err := runFor(ctx, 0, argv); err != nil {
 		return "", fmt.Errorf("mounting %s at %s: %s", hide(url), dir, hide(err.Error()))
 	}
-	out, err := command(ctx, "smbutil", "statshares", "-m", dir, "-f", "json").Output()
+	out, err := needs.Command(ctx, "smbutil", "statshares", "-m", dir, "-f", "json").Output()
 	if err != nil {
 		return "", fmt.Errorf("smbutil statshares -m %s: %w", dir, err)
 	}
@@ -123,8 +122,8 @@ func (s *Server) mapDrive(ctx context.Context, server, password string) (string,
 	share := s.shares[0]
 	path := `\\` + server + `\` + share
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: New-SmbMapping -RemotePath %s -TcpPort %d -UserName %s\n", path, s.smbPort, User)
-	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", mapScript)
-	cmd.Env = append(needs.Environ(), "DT_SMB_PATH="+path, fmt.Sprintf("DT_SMB_PORT=%d", s.smbPort),
+	cmd := needs.Command(ctx, "powershell", "-NoProfile", "-NonInteractive", "-Command", mapScript)
+	cmd.Env = append(cmd.Env, "DT_SMB_PATH="+path, fmt.Sprintf("DT_SMB_PORT=%d", s.smbPort),
 		"DT_SMB_USER="+User, "DT_SMB_PASSWORD="+password, "DT_SMB_SERVER="+server, "DT_SMB_SHARE="+share)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
