@@ -179,7 +179,7 @@
           "instant": true,
           "range": false,
           "interval": "5s",
-          "legendFormat": "{{host}} CPUs",
+          "legendFormat": "{{instance}} CPUs",
           "refId": "A"
         }
       ]
@@ -240,7 +240,7 @@
           "instant": true,
           "range": false,
           "interval": "5s",
-          "legendFormat": "{{host}} total",
+          "legendFormat": "{{instance}} total",
           "refId": "A"
         }
       ]
@@ -301,7 +301,7 @@
           "instant": true,
           "range": false,
           "interval": "5s",
-          "legendFormat": "{{host}} disks",
+          "legendFormat": "{{instance}} disks",
           "refId": "A"
         }
       ]
@@ -362,7 +362,7 @@
           "instant": true,
           "range": false,
           "interval": "5s",
-          "legendFormat": "{{host}} uptime",
+          "legendFormat": "{{instance}} uptime",
           "refId": "A"
         }
       ]
@@ -485,7 +485,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{__auto}}",
+          "legendFormat": "{{instance}} {{__auto}}",
           "refId": "A"
         }
       ]
@@ -546,7 +546,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} Core {{cpu}}",
+          "legendFormat": "{{instance}} Core {{cpu}}",
           "refId": "A"
         }
       ]
@@ -610,7 +610,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{mode}}",
+          "legendFormat": "{{instance}} {{mode}}",
           "refId": "A"
         }
       ]
@@ -670,7 +670,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} used",
+          "legendFormat": "{{instance}} used",
           "refId": "A"
         },
         {
@@ -682,7 +682,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} available",
+          "legendFormat": "{{instance}} available",
           "refId": "B"
         }
       ]
@@ -752,7 +752,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} load1",
+          "legendFormat": "{{instance}} load1",
           "refId": "A"
         }
       ]
@@ -813,7 +813,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} allocated",
+          "legendFormat": "{{instance}} allocated",
           "refId": "A"
         }
       ]
@@ -873,7 +873,7 @@
           "range": false,
           "format": "table",
           "interval": "5s",
-          "legendFormat": "{{host}} uname",
+          "legendFormat": "{{instance}} uname",
           "refId": "A"
         }
       ]
@@ -947,7 +947,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{device}} read",
+          "legendFormat": "{{instance}} {{device}} read",
           "refId": "A"
         },
         {
@@ -959,7 +959,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{device}} write",
+          "legendFormat": "{{instance}} {{device}} write",
           "refId": "B"
         }
       ]
@@ -1033,7 +1033,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{device}} rx",
+          "legendFormat": "{{instance}} {{device}} rx",
           "refId": "A"
         },
         {
@@ -1045,7 +1045,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} {{device}} tx",
+          "legendFormat": "{{instance}} {{device}} tx",
           "refId": "B"
         }
       ]
@@ -1106,7 +1106,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} Load 1m",
+          "legendFormat": "{{instance}} Load 1m",
           "refId": "A"
         },
         {
@@ -1118,7 +1118,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} Load 5m",
+          "legendFormat": "{{instance}} Load 5m",
           "refId": "B"
         },
         {
@@ -1130,7 +1130,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} Load 15m",
+          "legendFormat": "{{instance}} Load 15m",
           "refId": "C"
         },
         {
@@ -1142,7 +1142,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} per-core load",
+          "legendFormat": "{{instance}} per-core load",
           "refId": "D"
         }
       ]
@@ -1202,7 +1202,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} context switches/s",
+          "legendFormat": "{{instance}} context switches/s",
           "refId": "A"
         }
       ]
@@ -1272,7 +1272,7 @@
           },
           "editorMode": "code",
           "expr": "max by (mountpoint) (node_filesystem_device_error{instance=\"$instance\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"})",
-          "legendFormat": "{{host}} {{mountpoint}}",
+          "legendFormat": "{{instance}} {{mountpoint}}",
           "interval": "5s",
           "range": true,
           "refId": "A",

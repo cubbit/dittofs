@@ -464,8 +464,7 @@ the host's RAM, filesystem, inodes and device utilisation; the journal's
 capacity, index entries, descriptors, share usage and spare levels; the
 store's file descriptors, transaction entries and bytes, and LSM size against
 the store filesystem; the engine's work queue entries against each source's
-reservation; and the request-path memory pools. The component dashboards
-link to it where their limit rows used to be. Every dashboard has
+reservation; and the request-path memory pools. Every dashboard has
 an `Instance` selector over the scraped DittoFS nodes (`dittofs_build_info`),
 multi-select with All, and names its instance (or, for node-exporter panels,
 its host) in every legend.

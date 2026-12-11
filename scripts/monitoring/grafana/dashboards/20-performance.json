@@ -178,7 +178,7 @@
           },
           "editorMode": "code",
           "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval])))",
-          "legendFormat": "{{host}} {{__auto}}",
+          "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -236,7 +236,7 @@
           },
           "editorMode": "code",
           "expr": "100 * avg by (mode) (rate(node_cpu_seconds_total{instance=\"$instance\",mode!=\"idle\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{mode}}",
+          "legendFormat": "{{instance}} {{mode}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -294,7 +294,7 @@
           },
           "editorMode": "code",
           "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"iowait\"}[$__rate_interval]))",
-          "legendFormat": "{{host}} {{__auto}}",
+          "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -378,7 +378,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_read_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} read",
+          "legendFormat": "{{instance}} {{device}} read",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -390,7 +390,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_written_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} write",
+          "legendFormat": "{{instance}} {{device}} write",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -435,7 +435,7 @@
       "targets": [
         {
           "expr": "rate(node_disk_io_time_weighted_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} queue depth",
+          "legendFormat": "{{instance}} {{device}} queue depth",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -502,7 +502,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} read ops",
+          "legendFormat": "{{instance}} {{device}} read ops",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -514,7 +514,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} write ops",
+          "legendFormat": "{{instance}} {{device}} write ops",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -572,7 +572,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_read_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{host}} {{device}} read await",
+          "legendFormat": "{{instance}} {{device}} read await",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -584,7 +584,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_write_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{host}} {{device}} write await",
+          "legendFormat": "{{instance}} {{device}} write await",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -642,7 +642,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} total",
+          "legendFormat": "{{instance}} total",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -654,7 +654,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} free",
+          "legendFormat": "{{instance}} free",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -666,7 +666,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"} - node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} used",
+          "legendFormat": "{{instance}} used",
           "interval": "5s",
           "range": true,
           "refId": "C"
@@ -724,7 +724,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_vmstat_pswpin_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "{{host}} swap in",
+          "legendFormat": "{{instance}} swap in",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -736,7 +736,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_vmstat_pswpout_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "{{host}} swap out",
+          "legendFormat": "{{instance}} swap out",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -808,7 +808,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{host}} {{device}} rx",
+          "legendFormat": "{{instance}} {{device}} rx",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -820,7 +820,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{host}} {{device}} tx",
+          "legendFormat": "{{instance}} {{device}} tx",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -892,7 +892,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx packets",
+          "legendFormat": "{{instance}} {{device}} rx packets",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -904,7 +904,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx packets",
+          "legendFormat": "{{instance}} {{device}} tx packets",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -963,7 +963,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_cpu_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} cpu waiting",
+          "legendFormat": "{{instance}} cpu waiting",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -975,7 +975,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_memory_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} memory waiting",
+          "legendFormat": "{{instance}} memory waiting",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -987,7 +987,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_memory_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} memory stalled",
+          "legendFormat": "{{instance}} memory stalled",
           "interval": "5s",
           "range": true,
           "refId": "C"
@@ -999,7 +999,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_io_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} io waiting",
+          "legendFormat": "{{instance}} io waiting",
           "interval": "5s",
           "range": true,
           "refId": "D"
@@ -1011,7 +1011,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_io_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} io stalled",
+          "legendFormat": "{{instance}} io stalled",
           "interval": "5s",
           "range": true,
           "refId": "E"
@@ -1069,7 +1069,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_vmstat_pgmajfault_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} major faults/s",
+          "legendFormat": "{{instance}} major faults/s",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1127,7 +1127,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_Dirty_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} dirty",
+          "legendFormat": "{{instance}} dirty",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1139,7 +1139,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_Writeback_bytes{instance=\"$instance\"}",
-          "legendFormat": "{{host}} writeback",
+          "legendFormat": "{{instance}} writeback",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -1224,7 +1224,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx errors",
+          "legendFormat": "{{instance}} {{device}} rx errors",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1236,7 +1236,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx errors",
+          "legendFormat": "{{instance}} {{device}} tx errors",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -1248,7 +1248,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} rx drops",
+          "legendFormat": "{{instance}} {{device}} rx drops",
           "interval": "5s",
           "range": true,
           "refId": "C"
@@ -1260,7 +1260,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}} tx drops",
+          "legendFormat": "{{instance}} {{device}} tx drops",
           "interval": "5s",
           "range": true,
           "refId": "D"
@@ -1318,7 +1318,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_netstat_Tcp_RetransSegs_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} retransmits/s",
+          "legendFormat": "{{instance}} retransmits/s",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1330,7 +1330,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_netstat_TcpExt_ListenDrops_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} listen drops/s",
+          "legendFormat": "{{instance}} listen drops/s",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -1342,7 +1342,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_netstat_TcpExt_ListenOverflows_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{host}} listen overflows/s",
+          "legendFormat": "{{instance}} listen overflows/s",
           "interval": "5s",
           "range": true,
           "refId": "C"
