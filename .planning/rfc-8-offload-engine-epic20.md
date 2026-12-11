@@ -105,7 +105,7 @@ RFC 8 §3.1's `health` and the conditions of §11.1 that need offload; §11.4's 
 ### 1.3 Names used here
 
 - **E2**, epic 12, red rows and test foundations: the fixture's controls and the rows listed in
-  `test/engine/known.yaml`.
+  `test/engine/offload-known.yaml`.
 - **S2**, red rows in CI: the end of epic 12.
 - **S4**, offload complete in the fixture: epics 13 to 20 done; the integration epic starts there.
 - **S5**, offload components built: the RFC 2 to RFC 5 plans' implementation epics; its parts this
@@ -459,7 +459,7 @@ internal/node/content/
   salvage.go              T20.2 Salvage over keys.SalvageWrapper and the block AEAD (D5)
   census.go               T20.8 MaterialInUse over the namespace's Census view (D10)
   salvage_test.go, census_test.go  T20.2, T20.8
-test/engine/known.yaml    T20.3, T20.4, T20.6 four entries removed
+test/engine/offload-known.yaml  T20.3, T20.4, T20.6 four entries removed
 test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reason names the engine test
 ```
 

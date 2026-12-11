@@ -121,7 +121,7 @@ cited by number and title and not copied.
 | rule 3, observability follows RFC 25 | T14.1, T14.3, T14.5, T14.6 | `JournalStats.Work`, `WorkLimits` and `QueueEvents`, `ShareStats.RemovalsPending` and `OldestRemoval`, `Stats.WorkQueueLockWaits`, the first part's `RemovalRuns` and its `engine.removal_batch` span; the `engine_queue_*` and `engine_work_*` figures are the scheduler's own `Stats`, which the engine converts by shard and never labels per operation by share |
 | rule 4, profiling | T14.1, T14.6, T14.7, T14.10 | tests run under the fixture's `prof.Watch`, which fails a goroutine left by a stopped instance, an age tick or a rescan timer; no allocation assertion, since neither of the rule's two hot paths is touched |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each event is asserted where it is consumed: a dispatched key at the source's `Run`, a removal at the store's records, a guard at the capture it holds off, liveness at the watchdog's `Live`, the fence at the node's fenced answer |
-| rule 6, known failures shrink | T14.9 | `TestRFC8B_AStuckRun` leaves `test/engine/known.yaml`; `TestRFC8B_RemovalWedgeUndecodableRef` leaves it if epic 12 left it there |
+| rule 6, known failures shrink | T14.9 | `TestRFC8B_AStuckRun` leaves `test/engine/offload-known.yaml`; `TestRFC8B_RemovalWedgeUndecodableRef` leaves it if epic 12 left it there |
 | rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T14.1 | `Deps.Watch` replaces RFC 8 §2.6's `*health.Watchdog`, so the queue adds no `pkg/health` import (D1); the engine's existing one is #5775's; the walk already allows `pkg/workqueue` (epic 11) |
 | rule 8, real dependencies for properties of those dependencies | T14.10 | the rebuild check crashes the real journal on a real directory beside `kvstore`, since it asserts what a restart re-derives from durable state |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T14.3, T14.5, T14.6, and as §4 names | RFC 8 §6.1's removal-key `decision:` at the removal source and D6's fail-closed `decision:` at start step 4 (T14.5); §15.3's `ponytail:` at the work queue's keys (T14.3); the first part's loop `ponytail:` deleted with the loop, and its `decision:`s kept at the sites they move to (T14.6); each §4 decision's marker. The prune `ponytail:` is epic 16's (D9) |
@@ -399,7 +399,7 @@ internal/node/
   content/content_test.go T14.1  its Params carry a real watchdog
 internal/vfs/integration/
   benchcompose_test.go    T14.1  its Deps literal gains Watch
-test/engine/known.yaml    T14.9  two entries removed
+test/engine/offload-known.yaml  T14.9  two entries removed
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (D1)
 ```
 

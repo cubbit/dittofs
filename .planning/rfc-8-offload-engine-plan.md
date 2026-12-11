@@ -177,10 +177,13 @@ those issues exist before epic 12's pull request lands (§1.5's instruction). Fo
 they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
 `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8B_SharedJournal` already name #5757 ("the share
 limit and clone rows pass with the offload", under roadmap epic #5487), as the first part's epic 10
-does. They are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold
-after v1.0, since `engine-conformance` never composes offload. Epic 18's settled answer for a
-put-healthy store turns them green in the `engine-offload` cell built with both tags (epic 21's
-T21.9), and the pull request that shows it there closes #5757 (`Closes #5757`).
+does. Their tests are, by their exact names in `test/engine/known.yaml`,
+`^TestRFC8A_RetryLaterAtTheShareLimit$`, `^TestRFC8A_CloneRetryLaterAtTheDestinationLimit$`,
+`^TestRFC8A_CloneResumedAtAFullLimit$` and `^TestRFC8B_SharedJournalRetryLaterAtTheLimit$`. They
+are not re-pointed, and they stay in `test/engine/known.yaml` until the two suites fold after v1.0,
+since `engine-conformance` never composes offload. Epic 18's T18.9 proves the four pass with offload
+composed by fixture option, and epic 21's T21.9 runs them in `engine-offload/v1rows`, whose pull
+request closes #5757 (`Closes #5757`).
 
 **The scenario catalogue, by source.** Only rows the first part does not catalogue whole, or catalogues
 "adapted" with the rest sent here.
@@ -675,8 +678,8 @@ test/engine/known.yaml                  E12
   Prior art: none found. Epics 14 and 16; §6.1.
 - **D10 — the stand-ins go with their replacements.** Epic 14 deletes the first part's removal loop
   and its `ponytail:`, moving its tests onto the removal source; epic 18 deletes the repack-at-refusal
-  `ponytail:` and the `decision:` that dirty bytes free nothing, which turns #5757's four rows green
-  and closes #5757.
+  `ponytail:` and the `decision:` that dirty bytes free nothing (#5757's four rows: see epic 18's
+  T18.9).
   Prior art: none found. Epics 14 and 18.
 - **D11 — chunking settings are recorded where RFC 13 §5.3 says, and checked at `Bind`.** `Apply`
   refuses an invalid value through the carver's own validation (RFC 2 §3.7); `Bind` compares a share's
@@ -883,6 +886,11 @@ hold.
   `CancelTenant`, with the unbind-and-drop test's pass-in-flight leg.
 - A put-unhealthy store pausing its shards' tenants, read at each tick and before each pass.
 - The chunking settings' validation and migration report (D11).
+- "§3.2 no gate is safety" over the first part's Group A rows with no v1.0 edit: a build tag,
+  `engine_ungated`, makes the fixture default to `WithoutGates()`, an option of `engine-offload`
+  (`engine-offload/ungated`, tags `engine_conformance`, `engine_offload` and `engine_ungated`) reruns
+  them with an anchored `-run` naming them, and `engine_ungated` joins lint-go's `go vet -tags=`
+  list.
 
 ### Epic 17 — Remote reads, fill and speculation
 
@@ -930,7 +938,7 @@ and the index-bound row's put-health half, which `settled` answers from `others`
 §10.2.1, §10.3's repack from the loop, §10.4; RFC 14 §9.3 for eviction. **Done when:** RFC 8 §15.1's
 "§10.2 retry later", "§2.5 clone resumed at a full limit" (remote half) and "§10.4 destroyed
 material" (but its crash leg, epic 19's), §15.2's "§10 occupancy triggers eviction", "§10.2 refusal loop", "§10.3 repack reserve" and
-"§10.2.1 pacing law", RFC 14's L9, RFC 17's V20 (its offload half), and #5757's four rows turn green, its pull request closing #5757; §15.2's "§10.2 one pass per share"
+"§10.2.1 pacing law", RFC 14's L9, RFC 17's V20 (its offload half), and #5757's four rows pass with offload composed by option (see epic 18's T18.9); §15.2's "§10.2 one pass per share"
 stays green; RFC 8 E3, E11, E33 hold.
 
 **Expected content:**
@@ -1133,10 +1141,11 @@ it after, as RFC 8 §2.6 orders.
   again opens the store with no restart, clears the condition and offloads the held content; a
   clock short of 30 s opens nothing.
 - The engine's read and write tests with and without transforms: `engine-conformance` runs them as
-  it does today, without; the `engine-offload` cell builds the conformance package with
-  `-tags=engine_conformance,engine_offload`, under which the fixture composes offload (epic 21's
-  tag switch in `enginetest`), and a `-run` naming only the read and write rows runs them with, so
-  the cell inherits none of v1.0's `known.yaml` entries. No v1.0 file or build tag changes.
+  it does today, without; an option of `engine-offload`, `engine-offload/v1rows`, builds both
+  packages with `-tags=engine_conformance,engine_offload`, under which the fixture composes offload
+  (epic 21's tag switch in `enginetest`), and an anchored `-run` naming those rows and #5757's four
+  runs them with. `engine-offload`'s own `cmd` stays as epic 12 defines it. No v1.0 file or build
+  tag changes.
 - The RFC 21 and RFC 22 remote-outage rows and the journal plan's system scenarios on the composed
   node: cold reads after eviction and a restart, its reference workloads, capacity and durability
   through the protocols, and the one-clock leg at the node.
@@ -1228,6 +1237,7 @@ proposed targets: the first real-service run does (§6.1).
 | A read's span linking to the span of a fetch it joined (RFC 8 §14; epic 17's D9) | the syncer joins fetches internally and `Fetch` reports no join, so each read opens its own `engine.fetch` span | RFC 3 | RFC 3 reports a join from `Fetch` |
 | §11.2's metadata-store-lost row and the salvage's recovery-import side (epic 20) | RFC 26's | RFC 26 | the recovery import is built |
 | The census legs of relocation and import: RFC 6 §7.3's `Relocate` and a namespace or recovery import creating their block records through `kvstore`'s `newBlockRecord`, which writes the census delta (epic 19's D1), each with its leg of the census row (relocate, prune the sources, the material still counted) | neither writer exists in `kvstore` yet; epic 19's T19.1 covers the carrying commit's repoint, the one move `kvstore` has | RFC 9 (relocation); RFC 26 and RFC 27 (imports) | the first of those writers lands in `kvstore` |
+| The helper copies in `engine_offload` files (epic 12's D9: the row files keep their own copies of the `engine_conformance` helpers they need, in `pkg/engine/conformance` and `internal/vfs/integration`) | v1.0's files cannot change while v1.0 is under test, and the `engine_offload`-only build needs the copies | unowned (no plan owns the suites' fold after v1.0) | the suites fold after v1.0 |
 
 ## 7. RFC coverage
 

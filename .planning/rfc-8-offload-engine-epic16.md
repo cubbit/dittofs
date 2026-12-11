@@ -384,11 +384,12 @@ pkg/engine/
   internal/policy/        T16.6  Gates, Ungated (D6)
   enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
+  enginetest/ungated_on.go, ungated_off.go  T16.6  engine_ungated and !engine_ungated: the fixture defaults to WithoutGates() under the tag
   enginetest/remote.go    T16.1  FaultRemote made real, over RFC 4's fault wrapper, two stores
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
   enginetest/work.go      T16.3  BlockNextRun("offload") made real
   enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
-  conformance/rfc8_*_test.go  T16.6  every TestRFC8A_* row a function of the fixture's options, rerun under the §3.2 row; T16.10 the rows' legs corrected
+  conformance/rfc8_*_test.go  T16.6  every TestRFC8A_* row of an engine_offload file a function of the fixture's options, rerun under the §3.2 row; T16.10 the rows' legs corrected; engine_conformance files unchanged
   flow_test.go, pass_test.go, pause_test.go, prune_test.go, settings_test.go  T16.1 to T16.9  the unit tests
   export_test.go          T16.1 to T16.8  the registry's, the tenants' and the flows' accessors
 pkg/metadata/kvstore/
@@ -400,6 +401,8 @@ internal/node/
   content/content_test.go T16.9  the comparison's table
 docs/internals/rfcs/rfc-8-engine.md  T16.6  §2.6's Deps gains Gates (D6); T16.7 §8.3's rule, E16 and §15.1's row clip a straddler (D4); §2.4 and §15.3's row are amended by this document's pull request (D11)
 test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
+test/engine/ungated-known.yaml  T16.6  #5757's three Group A rows, for engine-offload/ungated
+test/suites.yaml          T16.6  engine-offload's option ungated; engine_ungated in lint-go's vet list
 ```
 
 ## 6. Subtasks
@@ -649,18 +652,35 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   `TestRFC8A_NoGateIsSafety`, itself in an `engine_offload` file, runs each as a subtest under
   `WithoutGates()` in `engine-offload` (epic 12's D9); each subtest failing gets its own
   `offload-known.yaml` entry, and the parent's entry is rewritten to name its subtests' (epic 12 D4).
-  The first part's `TestRFC8A_*` tests in `engine_conformance` files are not changed and not rerun,
-  and their entries (#5757, #5261) stay in `test/engine/known.yaml`. The suite's run time under `-race` measured against the cell's
-  30-minute timeout, and the timeout raised in `test/suites.yaml` if the rerun passes it.
+  The first part's Group A rows, every `TestRFC8A_*` test of an `engine_conformance` file, rerun
+  ungated through a tag switch, with no v1.0 edit: a `//go:build engine_ungated` and
+  `//go:build !engine_ungated` file pair in `pkg/engine/enginetest` makes the fixture default to
+  `WithoutGates()` under `engine_ungated`, and an option of `engine-offload` in `test/suites.yaml`,
+  `engine-offload/ungated`, runs `go test -race -tags=engine_conformance,engine_offload,engine_ungated
+  -run='^(TestRFC8A_AbortedReleaseAtStart|…|TestRFC8A_VersionLimitRaise)$' -timeout=30m
+  ./pkg/engine/conformance/...`, its alternation naming each such test (65 today, the output of
+  `go test -tags=engine_conformance -list '^TestRFC8A_' ./pkg/engine/conformance/`), so no
+  `engine_offload` row runs there. The option has its own known file,
+  `test/engine/ungated-known.yaml`, holding #5757's three Group A rows
+  (`TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
+  `TestRFC8A_CloneResumedAtAFullLimit`) with their `test/engine/known.yaml` messages; their entries
+  there leave in the change that turns them green there, T21.9's tag switch at the earliest
+  (#5757's four rows: see epic 18's T18.9). `engine_ungated` joins lint-go's `go vet -tags=`
+  list. Until epic 21's T21.9 tag switch composes offload by default under `engine_offload`, the
+  option's fixture composes no offload, so its rerun only shows the switch breaks no v1.0 row. The
+  suite's run time under `-race` measured against the cell's 30-minute timeout, and the timeout
+  raised in `test/suites.yaml` if the rerun passes it.
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty
     bytes is due at each tick; a removing share is still paused.
-  - Every Group A row runs twice in `engine-offload` (epic 12's D9), and every subtest is green or graded known
-    at its own entry.
+  - Every Group A row runs twice: the `engine_offload` rows in `engine-offload` under
+    `TestRFC8A_NoGateIsSafety`, the first part's in `engine-offload/ungated` (epic 12's D9); every
+    subtest and rerun is green or graded known at its own entry.
 - **Tests:** at `offloadDue`'s result and the scheduler's `Stats`: `Ungated()` with a put-unhealthy
   store, the tenant not paused and its passes dispatched (catches a gate that ignores the switch,
   R41); the node's import walk refusing a planted `enginetest` import (catches the route to the
-  switch, R41); the rerun (R42).
+  switch, R41); the rerun of both halves (R42), the option's broken once by building it without
+  `engine_ungated`, which must leave a gate on that a row then meets.
 - **Rules:** rule 6, the rerun's entries; rule 7, the internal package; rule 9, D6's marker.
 
 ### T16.7 A pass in flight survives a removal

@@ -51,8 +51,7 @@ six benchmarks, the settling sub-benchmarks and three counted checks that run on
 
 - `test/engine/offload-known.yaml` holds no entry but #6580's, `test/engine/known.yaml` none naming an issue
   of epics 11 to 22, and `test/engine/soak-known.yaml` none; #5757's four entries stay in
-  `test/engine/known.yaml` until the suites fold after v1.0, their rows green in `engine-offload`
-  (epic 18); `engine-offload` and `engine-conformance` are green on every pull request (T22.6);
+  `test/engine/known.yaml` (see epic 18's T18.9); `engine-offload` and `engine-conformance` are green on every pull request (T22.6);
 - `engine-offload-soak` runs `TestSoakOffload`'s seeds with offload, eviction and remote reads
   composed, faults at every pipeline step and read step that calls a dependency, and partitions to
   the remote store and to the metadata store, on every pull request, while the v1.0 `engine-soak`
@@ -87,9 +86,7 @@ RFC 8 §15 and §16 and RFC 13 Appendix B edits that record the results; `tests.
 
 - Turning each row green in the first place: the middle epics (13 to 20) whose issue its entry
   names. This epic takes only what is still red when they close, or what S5 and S6 hold red past them.
-- #5757's four entries: epic 18 shows their rows green in the `engine-offload` cell built with both
-  tags and closes #5757; the entries stay in `test/engine/known.yaml` until the suites fold after
-  v1.0, and this epic leaves them (R11).
+- #5757's four rows: see epic 18's T18.9; this epic leaves their entries (R11).
 - The first part's #5261 entries (the journal's lost-tail refusal): the journal's, not this part's.
 - The journal plan's system scenarios and the RFC 21 and RFC 22 plans' remote-outage rows: they run in
   `e2e`, which keeps no known list, so E21 lands them green on the composed node (the plan's §1.4).
@@ -110,15 +107,15 @@ RFC 8 §15 and §16 and RFC 13 Appendix B edits that record the results; `tests.
 
 ### 1.3 Names used here
 
-- **E12**, epic 12, red rows and test foundations: the catalogue of 50 rows in `engine-conformance`,
-  their `known.yaml` entries, and `enginetest`'s component options and controls.
+- **E12**, epic 12, red rows and test foundations: the catalogue of 50 rows in `engine-offload`,
+  their `offload-known.yaml` entries (epic 12's D9), and `enginetest`'s component options and controls.
 - **E13** to **E20**, the middle epics: the scheduler, the work queue, the pipeline, passes, remote
   reads, local space, restart and the reconcile, and health, drain and salvage. Each turns its rows
   green and removes their entries.
 - **E14**, epic 14, the work queue, whose D5 registers the offload and removal sources' limits as
   constants these benchmarks measure; **E16**, epic 16, which makes `FaultRemote` real and builds the
   gates' switch the §3.2 row reruns under; **E17**, epic 17, whose fill bound and read table size B4
-  measures; **E18**, epic 18, which closes #5757.
+  measures; **E18**, epic 18 (#5757's four rows: see its T18.9).
 - **E21**, epic 21, the integration epic: the node composes offload.
 - **S4**, offload complete in the fixture: epics 13 to 20 done.
 - **S5**, offload components built: the RFC 2 to RFC 5 plans' implementation epics, in two halves.
@@ -175,7 +172,7 @@ Every obligation the sources place on this epic. Where the check is another epic
 | R8 | Every check runs against the engine as production composes it: the rows and the soaks build the components through the node's content wiring; the benchmarks build the remote components through it, and the journal and store as the first part's benchmark composition does, beside the rows that run the fixture | invariant | RFC 8 §15 (opening paragraph); RFC index, "What must not stand in" | T22.1, T22.4, T22.5, T22.6 |
 | R9 | A known failure that passes fails the run, so an entry leaves `known.yaml` in the change that turns its test green, a journal or component change included | invariant | RFC 29 §4.7; plan rule 6 | T22.6 |
 | R10 | Every planned entry names an open issue of the epic that turns it green; an entry whose epic closed names this epic's | invariant | RFC 29 §4.7; plan §1.4 | T22.6 |
-| R11 | When the epic is done, `test/engine/offload-known.yaml` holds no entry but #6580's and `dt run engine-offload` passes, `test/engine/known.yaml` holds no entry naming an issue of epics 11 to 22 (#5757's four stay until the suites fold after v1.0), and `test/engine/soak-known.yaml` holds none | invariant | plan, epic 22 (its opening sentence); plan §1.4 (#5757's four entries) | T22.6 |
+| R11 | When the epic is done, `test/engine/offload-known.yaml` holds no entry but #6580's and `dt run engine-offload` passes, `test/engine/known.yaml` holds no entry naming an issue of epics 11 to 22 (#5757's four stay: see epic 18's T18.9), and `test/engine/soak-known.yaml` holds none | invariant | plan, epic 22 (its opening sentence); plan §1.4 (#5757's four entries) | T22.6 |
 
 How R7, R9 and R11 are enforced once this epic lands: R7 by epic 12's fixture, whose rows reach a
 component only through the content wiring and never through a double (E12's D1), and by the rows of
@@ -364,7 +361,8 @@ the emulator, by hand, which §1.2 records.
 
 ```text
 test/engine/
-  known.yaml                         T22.6          entries re-pointed (D2), then removed (R11)
+  offload-known.yaml                 T22.6          entries re-pointed (D2), then removed but #6580's (R11)
+  known.yaml                         T22.6          entries of epics 11 to 22 removed; #5757's four kept (R11)
   soak-known.yaml                    T22.4          none kept; a flaky seed is quarantined
 test/suites.yaml                     T22.1, T22.4,  engine-bench: service:localstack, the endpoint guard,
                                      T22.5          the ran-every-benchmark check (D6); engine-offload-soak:
@@ -375,7 +373,7 @@ test/suites.yaml                     T22.1, T22.4,  engine-bench: service:locals
 test/harness/quarantine.yaml         T22.4          engine-offload-soak twins of engine-soak's TestSoak
                                                     seed 1 and 2 entries
 internal/vfs/integration/
-  offload_soak_test.go               T22.4, T22.5   engine_offload && engine_soak: TestSoakOffload,
+  offload_soak_test.go               T22.4, T22.5   engine_conformance && engine_offload && engine_soak: TestSoakOffload,
                                                     TestSoakAttributeRemote, TestSoakLocalStack;
                                                     soak_test.go unchanged
 pkg/engine/                          T22.6          fixes the real journal shows, each with its unit test
@@ -512,7 +510,8 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
     `known:` file while `soak-known.yaml` is empty; a later `soak-known.yaml` entry, or `engine-soak`
     quarantine entry, for a test this cell also runs gets a twin for this cell. Its name in
     `tests.yml`'s select. Epic 12 adds `engine_offload` to lint-go's `go vet -tags=` list, so no tag is
-    added there. Every file this subtask and T22.5 write carries `engine_offload && engine_soak`;
+    added there. Every file this subtask and T22.5 write carries `engine_conformance && engine_offload &&
+    engine_soak`, since it reuses `soak_test.go`'s helpers;
     `soak_test.go` is not changed.
   - `test/harness/quarantine.yaml`: `suite: engine-offload-soak` entries for `TestSoak/seed=1` and
     `TestSoak/seed=2`, with the issue (#7982) and expiry of their `engine-soak` entries, which they
@@ -607,10 +606,11 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
 - **Acceptance criteria:**
   - no entry names a closed issue; #5757's and #5261's are untouched by slice 0;
   - `test/engine/offload-known.yaml` holds no entry but #6580's, `test/engine/known.yaml` none naming an issue
-    of epics 11 to 22, and `soak-known.yaml` none (R11); #5757's four stay in `test/engine/known.yaml`
-    until the suites fold after v1.0;
+    of epics 11 to 22, and `soak-known.yaml` none (R11); #5757's four stay (see epic 18's T18.9);
   - `dt run engine-offload` passes under `-race` with no entry but #6580's, and `dt run engine-conformance` with
-    no entry but #5757's four and, if the journal's lost-tail fix has not landed, #5261's;
+    no entry but #5757's four, the `wontfix` skip of
+    `TestContentSuiteOverTheJournal/ACopyAnswersTheVerifierFromBeforeItsFirstChunk` and, if the
+    journal's lost-tail fix has not landed, #5261's;
   - every row of R1 to R6 names its test in the table and runs over the real journal and the
     components the content wiring builds.
 - **Tests:** the rows, run as CI runs them; an entry whose message no longer matches turns the run red
