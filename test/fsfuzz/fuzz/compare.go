@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -30,11 +31,13 @@ type comparer struct {
 	profile   string
 	ownerBits bool // compare uid, gid and permissions
 	cached    bool // the drawn mount options let the client cache attributes
+	fold      bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
 	res       *sd.Resolver
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
 	slotPath  map[string]string
 	dirty     map[string]bool            // path written since its last attribute look
+	written   map[string]bool            // path whose data a step wrote this round
 	links     map[string]map[string]bool // path -> other names of the same object
 }
 
@@ -42,11 +45,13 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 	c := &comparer{
 		profile:   profile,
 		ownerBits: proto == "nfs" || profile == "posix",
+		fold:      proto != "nfs",
 		res:       res,
 		prev:      [2]map[string]int64{{}, {}},
 		ino:       [2]map[string]uint64{{}, {}},
 		slotPath:  map[string]string{},
 		dirty:     map[string]bool{},
+		written:   map[string]bool{},
 		links:     map[string]map[string]bool{},
 	}
 	if len(opts) > 0 {
@@ -70,14 +75,40 @@ func isAttributeLook(op string) bool {
 // the marks, matching a case alias too (the share compares names without
 // case, so F0 and f0 are the same file).
 func (c *comparer) takeDirty(path string) bool {
-	dirty := false
-	for k := range c.dirty {
-		if strings.EqualFold(k, path) {
-			dirty = true
-			delete(c.dirty, k)
+	dirty := c.dirty[path]
+	if c.fold {
+		for k := range c.dirty {
+			if strings.EqualFold(k, path) {
+				dirty = true
+			}
 		}
 	}
+	// Clear only the name looked at: another alias's mark is still a write
+	// that this name has not observed.
+	delete(c.dirty, path)
 	return dirty
+}
+
+// wasWritten reports whether the object path names had its data written this
+// round. Only such a path can show a flush-timing difference; a path that was
+// never written and reports a moved mtime is a server fact.
+func (c *comparer) wasWritten(path string) bool {
+	if c.written[path] {
+		return true
+	}
+	if c.fold {
+		for k := range c.written {
+			if strings.EqualFold(k, path) {
+				return true
+			}
+		}
+	}
+	for q := range c.links[c.linkKey(path)] {
+		if c.written[q] {
+			return true
+		}
+	}
+	return false
 }
 
 // markAliases marks every known name of the same object: a case alias of p,
@@ -88,7 +119,7 @@ func (c *comparer) markAliases(p string) {
 		ino, known := c.ino[i][p]
 		for q, qino := range c.ino[i] {
 			if strings.EqualFold(q, p) || (known && qino == ino) {
-				c.dirty[q] = true
+				c.dirty[q], c.written[q] = true, true
 			}
 		}
 	}
@@ -98,26 +129,43 @@ func (c *comparer) markAliases(p string) {
 // groups either already belonged to. The relation lasts until a name is
 // unlinked or renamed, so a write through one name keeps a look at the other
 // strict even if the two were never looked at together.
+func (c *comparer) linkKey(p string) string {
+	if c.fold {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
 func (c *comparer) addLink(a, b string) {
+	a, b = c.linkKey(a), c.linkKey(b)
 	if a == "" || b == "" || a == b {
 		return
 	}
-	add := func(x, y string) {
-		m := c.links[x]
-		if m == nil {
-			m = map[string]bool{}
-			c.links[x] = m
-		}
-		m[y] = true
-	}
+	group := map[string]bool{a: true, b: true}
 	for q := range c.links[a] {
-		add(q, b)
+		group[q] = true
 	}
 	for q := range c.links[b] {
-		add(q, a)
+		group[q] = true
 	}
-	add(a, b)
-	add(b, a)
+	for x := range group {
+		for y := range group {
+			if x == y {
+				continue
+			}
+			if c.links[x] == nil {
+				c.links[x] = map[string]bool{}
+			}
+			c.links[x][y] = true
+		}
+	}
+	// A name linked after its object was written is written too.
+	if c.written[a] || c.written[b] {
+		for x := range group {
+			c.written[x] = true
+			c.dirty[x] = true
+		}
+	}
 }
 
 // markWrites records every path whose mtime this step makes the next look
@@ -128,12 +176,12 @@ func (c *comparer) addLink(a, b string) {
 func (c *comparer) markWrites(s Step) {
 	mark := func(p string) {
 		if p != "" && p != "." {
-			c.dirty[p] = true
+			c.dirty[p], c.written[p] = true, true
 			c.markAliases(p)
 			// A hard link's other names are the same object, even when its
 			// inode has not been looked at yet.
-			for q := range c.links[p] {
-				c.dirty[q] = true
+			for q := range c.links[c.linkKey(p)] {
+				c.dirty[q], c.written[q] = true, true
 				c.markAliases(q)
 			}
 		}
@@ -167,6 +215,19 @@ func (c *comparer) markWrites(s Step) {
 			}
 		}
 	}
+	// A metadata step changes no data, but a server that wrongly moves mtime
+	// on it must still be caught: keep the next look strict without making
+	// the path one a flush can excuse.
+	switch s.Op {
+	case "chmod", "chown", "setowner", "setacl", "aceadd", "acedel", "aceedit",
+		"setdosattr", "setxattr", "removexattr", "setbtime":
+		if p := c.pathOf(s); p != "" && p != "." {
+			c.dirty[p] = true
+			for q := range c.links[c.linkKey(p)] {
+				c.dirty[q] = true
+			}
+		}
+	}
 }
 
 // cachingNote downgrades the one mtime relation a caching client makes
@@ -175,8 +236,11 @@ func (c *comparer) markWrites(s Step) {
 // the client's cache, not a server difference. Size, type and errno are still
 // compared exactly, and a go-back is never excused. dirty reports a write
 // since the last look: then the advance is the server's fact and stays strict.
-func (c *comparer) cachingNote(s Step, dv *Divergence, dirty bool) (string, bool) {
-	if !c.cached || dirty || dv == nil || dv.Field != "mtime" || !isAttributeLook(s.Op) {
+func (c *comparer) cachingNote(s Step, dv *Divergence, dirty, written bool) (string, bool) {
+	// Only a path this round wrote can show a flush-timing difference. A
+	// path never written that reports a moved mtime is a server fact, and a
+	// write since the last look must be seen on both sides.
+	if !c.cached || dirty || !written || dv == nil || dv.Field != "mtime" || !isAttributeLook(s.Op) {
 		return "", false
 	}
 	rel := strings.TrimPrefix(dv.Sig, s.Op+":mtime:")
@@ -305,6 +369,10 @@ func (c *comparer) move(from, to string) {
 			}
 		}
 	}
+	// Keep the write marks and link groups across forget: it drops the
+	// source's case aliases (so a rename does not leave a stale inode
+	// relation), but a write before the rename is still a write after it.
+	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
 	c.forget(from, to)
 	for i := range c.ino {
 		for k, v := range moved[i] {
@@ -319,14 +387,24 @@ func (c *comparer) move(from, to string) {
 			c.slotPath[slot] = np
 		}
 	}
-	for p := range c.dirty {
-		if np, ok := under(p, from, to); ok {
-			delete(c.dirty, p)
-			c.dirty[np] = true
+	nd, nw := map[string]bool{}, map[string]bool{}
+	for p := range dirty {
+		np := p
+		if x, ok := under(p, from, to); ok {
+			np = x
 		}
+		nd[np] = true
 	}
+	for p := range written {
+		np := p
+		if x, ok := under(p, from, to); ok {
+			np = x
+		}
+		nw[np] = true
+	}
+	c.dirty, c.written = nd, nw
 	nl := map[string]map[string]bool{}
-	for a, set := range c.links {
+	for a, set := range links {
 		na := a
 		if np, ok := under(a, from, to); ok {
 			na = np
@@ -343,6 +421,19 @@ func (c *comparer) move(from, to string) {
 		}
 	}
 	c.links = nl
+}
+
+// cloneLinks copies a link-group map for a move to rebuild.
+func cloneLinks(m map[string]map[string]bool) map[string]map[string]bool {
+	out := make(map[string]map[string]bool, len(m))
+	for k, set := range m {
+		s := make(map[string]bool, len(set))
+		for q := range set {
+			s[q] = true
+		}
+		out[k] = s
+	}
+	return out
 }
 
 // seed records a time the plan set, on both sides: the next look compares
@@ -561,12 +652,13 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 			return classed(s, "owner", r.Type, fmt.Sprintf("%d:%d", r.UID, r.GID), fmt.Sprintf("%d:%d", d.UID, d.GID)), nil
 		}
 	}
-	dirty := false
+	dirty, written := false, false
 	if isAttributeLook(s.Op) && path != "" {
 		dirty = c.takeDirty(path)
+		written = c.wasWritten(path)
 	}
 	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
-		if note, ok := c.cachingNote(s, dv, dirty); ok {
+		if note, ok := c.cachingNote(s, dv, dirty, written); ok {
 			notes = append(notes, note)
 		} else {
 			return dv, nil

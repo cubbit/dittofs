@@ -821,7 +821,9 @@ func (r *Runner) Run(p *Plan) *Result {
 		case d == nil:
 			res.Err = err
 		case isKnown:
-			res.Known = append(res.Known, d.Sig)
+			// No step ran, so the round is not covered; the known entry
+			// explains why it could not run rather than counting a pass.
+			res.Err = fmt.Errorf("mount refused under known options: %s", d.Sig)
 		default:
 			res.Diverge = d
 			r.checkDut(res)

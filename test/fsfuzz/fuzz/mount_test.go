@@ -212,8 +212,15 @@ func TestCachingMtimeIsANote(t *testing.T) {
 	f := func(mtime int64) *StatOut {
 		return &StatOut{Type: "file", Size: 1, Nlink: 1, Perm: 0o644, UID: 1, GID: 1, Mtime: mtime}
 	}
-	look := func(c *comparer) (*Divergence, []string) {
+	// wrote records a write, which the first look observes; the second look
+	// then has no write since it, so only a flush can explain a difference.
+	wrote := func(c *comparer) {
+		c.slotPath["s"] = "f0"
+		c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "s"}})
 		c.compareStat(s, "f0", f(100), f(100))
+	}
+	look := func(c *comparer) (*Divergence, []string) {
+		wrote(c)
 		return c.compareStat(s, "f0", f(200), f(100))
 	}
 	if dv, notes := look(newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})); dv != nil || len(notes) == 0 {
@@ -224,16 +231,22 @@ func TestCachingMtimeIsANote(t *testing.T) {
 	}
 	// A write since the last look makes the advance the server's fact.
 	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
-	c.compareStat(s, "f0", f(100), f(100))
+	wrote(c)
 	c.dirty["f0"] = true
 	if dv, _ := c.compareStat(s, "f0", f(200), f(100)); dv == nil {
 		t.Fatal("a write since the last look was excused as caching")
 	}
 	// A go-back is not a caching artefact.
 	c = newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
-	c.compareStat(s, "f0", f(100), f(100))
+	wrote(c)
 	if dv, _ := c.compareStat(s, "f0", f(50), f(100)); dv == nil {
 		t.Fatal("a go-back was excused as caching")
+	}
+	// A path never written cannot be a flush-timing difference.
+	c = newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.compareStat(s, "f0", f(100), f(100))
+	if dv, _ := c.compareStat(s, "f0", f(200), f(100)); dv == nil {
+		t.Fatal("an unwritten path's advance was excused")
 	}
 }
 
@@ -320,5 +333,48 @@ func TestCachingTracksHardLinkNames(t *testing.T) {
 	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "a"}})
 	if dv, _ := c.compareStat(b, "b", f(200), f(100)); dv == nil {
 		t.Fatal("a write through the other hard link was excused")
+	}
+
+	// Three names: linking a-b after a-c must make b and c one object too.
+	c = newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	cc := Step{Op: "stat", Args: map[string]string{"path": "c"}}
+	c.compareStat(cc, "c", f(100), f(100))
+	c.addLink("a", "c")
+	c.addLink("a", "b")
+	c.slotPath["b"] = "b"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "b"}})
+	if dv, _ := c.compareStat(cc, "c", f(200), f(100)); dv == nil {
+		t.Fatal("a write through b was excused at c")
+	}
+}
+
+// A rename carries the write mark to the new name: the moved file's mtime
+// must still be the server's fact.
+func TestRenameKeepsWriteMark(t *testing.T) {
+	f := func(mtime int64) *StatOut {
+		return &StatOut{Type: "file", Size: 1, Nlink: 1, Perm: 0o644, UID: 1, GID: 1, Mtime: mtime}
+	}
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.seed("f0", "mtime", 0)
+	c.slotPath["s"] = "f0"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "s"}})
+	c.move("f0", "d0/f0")
+	s := Step{Op: "stat", Args: map[string]string{"path": "d0/f0"}}
+	if dv, _ := c.compareStat(s, "d0/f0", f(20_000_000), f(0)); dv == nil {
+		t.Fatal("a rename dropped the write mark")
+	}
+}
+
+// NFS exports a case-sensitive filesystem: a look at F0 must not clear f0's
+// write mark.
+func TestNFSCaseNamesAreDistinct(t *testing.T) {
+	c := newComparer("nfs", "", testResolver(), map[string]string{"ac": "yes"})
+	c.written["f0"] = true
+	c.dirty["f0"] = true
+	if c.takeDirty("F0") {
+		t.Fatal("an NFS case variant was taken as the written name")
+	}
+	if !c.takeDirty("f0") {
+		t.Fatal("f0's own write mark was lost")
 	}
 }
