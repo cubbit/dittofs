@@ -493,6 +493,7 @@ var journalExcluded = map[string]exclusion{
 	"LossEvent.Synced":    {reason: "per-event sync state needs the file label, which the export forbids"},
 	"LossEvent.AtOpen":    {reason: "per-event open state needs the file label, which the export forbids"},
 	"LossEvent.Deferred":  {reason: "per-event deferral needs the file label, which the export forbids"},
+	"LossEvent.ReadOnly":  {reason: "per-event read-only state needs the file label, which the export forbids"},
 
 	// decision: the recovery remainder the RFC's row names — the
 	// reconciliation a recovered journal owes, and the byte ranges no
