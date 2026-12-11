@@ -2626,7 +2626,7 @@ applied through an existence commit after every write staged before it
 ([RFC 7 §9.5](rfc-7-namespace-metadata.md#9.5%20An%20explicit%20time%20outlives%20the%20writes%20staged%20before%20it)).
 
 A `SetAttr` that changes the owner or the group first commits the file's
-pending existence, as a size or time set does
+pending existence, as a time set does
 ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), so that `Charged` holds every write staged before it
 rather than leaving those writes to charge the new owner at their own commit.
 That commit joins the group commit, so it runs without the admission lock

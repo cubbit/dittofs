@@ -2141,6 +2141,10 @@ metadata (`FILE_SYNC`).
   commit.
   There is no cheaper level to offer: `DATA_SYNC` waits for what `FILE_SYNC`
   waits for.
+- **A `SETATTR` that grows a file.** It is answered once the journal holds its
+  record durably, which is the stable storage RFC 1813 §4.7 asks for; its
+  existence commit follows lazily, as an append's
+  ([RFC 8 §8](rfc-8-engine.md#8.%20Truncate%2C%20deallocate%20and%20release)).
 - **A stalled store delays only the replies that wait on it.** While the
   metadata store does not commit, a stability reply that covers an overwrite is
   `ErrDelay` at the caller's deadline, never success, and is answered
