@@ -538,7 +538,8 @@ func aceIndex(index string, n int) int {
 // entries the server returned, inherited ones included, are written back as
 // read. It returns the descriptor as read, so a difference in the starting
 // point shows before the write. A position past the list is refused with
-// ENOENT by the worker itself, alike on both sides when the lists agree.
+// ENOENT, and an edited list too large for its 16-bit size field with E2BIG,
+// by the worker itself, alike on both sides when the lists agree.
 func editACL(r *Request) (*Output, error) {
 	name := aclXattr(r.Part)
 	before, err := getxattr(r.Path, name)

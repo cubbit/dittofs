@@ -15,13 +15,13 @@ func TestNewRunnerRefusesOutOfRangeIDs(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("the fixture ids need a 64-bit int")
 	}
-	for _, id := range []int{-1, math.MaxUint32, math.MaxUint32 + 1} {
+	for _, id := range []int64{-1, 0, math.MaxUint32, math.MaxUint32 + 1} {
 		for _, tc := range []struct {
 			name string
 			cred UserCred
 		}{
-			{"uid", UserCred{UID: id, GID: 20001}},
-			{"gid", UserCred{UID: 20001, GID: id}},
+			{"uid", UserCred{UID: int(id), GID: 20001}},
+			{"gid", UserCred{UID: 20001, GID: int(id)}},
 		} {
 			if _, err := NewRunner(Env{Users: map[string]UserCred{"alice": tc.cred}}, nil, io.Discard); err == nil {
 				t.Errorf("%s %d: NewRunner accepted it", tc.name, id)

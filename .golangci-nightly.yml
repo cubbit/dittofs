@@ -1266,7 +1266,10 @@ linters:
         source: "^\\s*\\Qb[2+i] = byte(s.Authority >> (8 * (5 - i)))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[2:], uint16(size))\\E\\s*$"
+        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[2:], uint16(l.size()))\\E\\s*$"
+      - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[4:], uint16(len(l.ACEs)))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/sd/sd.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbinary.LittleEndian.PutUint16(b[off+2:], uint16(sz))\\E\\s*$"

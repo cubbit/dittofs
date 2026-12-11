@@ -216,27 +216,19 @@ func (l *ACL) validate() error {
 }
 
 func (l *ACL) marshal(b []byte) error {
-	size := l.size()
-	if size > math.MaxUint16 {
-		return fmt.Errorf("sd: ACL of %d bytes exceeds %d", size, math.MaxUint16)
-	}
-	count := len(l.ACEs)
-	if count > math.MaxUint16 {
-		return fmt.Errorf("sd: ACL of %d entries exceeds %d", count, math.MaxUint16)
+	if err := l.validate(); err != nil {
+		return err
 	}
 	rev := l.Revision
 	if rev == 0 {
 		rev = 2
 	}
 	b[0] = rev
-	binary.LittleEndian.PutUint16(b[2:], uint16(size))
-	binary.LittleEndian.PutUint16(b[4:], uint16(count))
+	binary.LittleEndian.PutUint16(b[2:], uint16(l.size()))
+	binary.LittleEndian.PutUint16(b[4:], uint16(len(l.ACEs)))
 	off := 8
 	for _, a := range l.ACEs {
 		sz := a.size()
-		if sz > math.MaxUint16 {
-			return fmt.Errorf("sd: ACE of %d bytes exceeds %d", sz, math.MaxUint16)
-		}
 		b[off] = a.Type
 		b[off+1] = a.Flags
 		binary.LittleEndian.PutUint16(b[off+2:], uint16(sz))

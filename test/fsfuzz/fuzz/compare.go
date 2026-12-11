@@ -279,10 +279,11 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		}
 	case "getbtime":
 		rv, dv := le64(ro.Bytes), le64(do.Bytes)
-		// MS-FSCC 2.4.7: a FILETIME is an unsigned count of 100 ns ticks. A
-		// value with the top bit set is not a valid time, so it is compared
-		// as a raw value instead of being read as a negative int64 that the
-		// first-look slack would accept as close to zero.
+		// MS-DTYP 2.3.3: a FILETIME is an unsigned count of 100 ns ticks;
+		// MS-FSCC 2.4.7 admits only non-negative times. A value with the top
+		// bit set is therefore not a valid time, so it is compared as a raw
+		// value instead of being read as a negative int64 that the first-look
+		// slack would accept as close to zero.
 		if rv > math.MaxInt64 || dv > math.MaxInt64 {
 			if rv != dv {
 				d := div(s, "ftbtime", fmt.Sprintf("%#x", rv), fmt.Sprintf("%#x", dv))

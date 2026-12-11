@@ -43,15 +43,16 @@ type UserCred struct {
 }
 
 // validate refuses a uid or gid that cannot be passed to setresuid/setresgid
-// as itself: a negative value wraps, and 0xFFFFFFFF means "unchanged", so
-// either would silently leave the worker running as root.
+// as itself: a negative value wraps, 0xFFFFFFFF means "unchanged", and 0
+// would leave the worker running as root, where a domain user is expected
+// (DESIGN.md §4.1).
 func (c UserCred) validate(name string) error {
-	const max = int64(math.MaxUint32)
-	if int64(c.UID) < 0 || int64(c.UID) >= max {
-		return fmt.Errorf("user %q: uid %d outside 0..%d", name, c.UID, max-1)
+	const maxID = int64(math.MaxUint32)
+	if int64(c.UID) <= 0 || int64(c.UID) >= maxID {
+		return fmt.Errorf("user %q: uid %d outside 1..%d", name, c.UID, maxID-1)
 	}
-	if int64(c.GID) < 0 || int64(c.GID) >= max {
-		return fmt.Errorf("user %q: gid %d outside 0..%d", name, c.GID, max-1)
+	if int64(c.GID) <= 0 || int64(c.GID) >= maxID {
+		return fmt.Errorf("user %q: gid %d outside 1..%d", name, c.GID, maxID-1)
 	}
 	return nil
 }
