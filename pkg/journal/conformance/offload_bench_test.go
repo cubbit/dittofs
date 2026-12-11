@@ -353,6 +353,8 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 		relErr, offErr error
 	)
 	written := j.Stats().Counters.WrittenBytes
+	poll := time.NewTicker(evictPollSleep)
+	defer poll.Stop()
 	for {
 		select {
 		case <-done:
@@ -367,7 +369,7 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 			if w := j.Stats().Counters.WrittenBytes; w-written >= evictLimit {
 				written = w
 			} else {
-				<-time.After(evictPollSleep)
+				<-poll.C
 				continue
 			}
 		}
