@@ -264,6 +264,9 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 			if in.Join.Joined && !p.Takeover {
 				return errJoined
 			}
+			if err := managedName(tx, p.Account); err != nil {
+				return err
+			}
 			if err := notRotatingOrLeaving(tx, in); err != nil {
 				return err
 			}
@@ -296,7 +299,7 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 			return opStart{}, err
 		}
 		owned = true
-		ref, err := handOver(ctx, rq, cred.Password, p.Takeover)
+		ref, err := handOver(ctx, rq, cred.Password, p.Account, p.Takeover)
 		if err != nil {
 			return opStart{}, err
 		}
@@ -305,6 +308,9 @@ func prepareJoin(ctx context.Context, rq request[apiv1.JoinDomain]) (opStart, er
 		return opStart{params: b, check: func(tx entity.ControlPlaneTx, in entity.Installation) error {
 			if in.Join.Joined && !p.Takeover {
 				return errJoined
+			}
+			if err := managedName(tx, p.Account); err != nil {
+				return err
 			}
 			if err := notRotatingOrLeaving(tx, in); err != nil {
 				return err
@@ -502,7 +508,9 @@ func notRotatingOrLeaving(tx entity.ControlPlaneTx, in entity.Installation) erro
 // another join's hand-over wrote the version this one sealed first. It
 // returns the version written, unsealed fields only. Unless takeover, it is
 // refused 409 joined, before the seal and again in the write, read tracked,
-// while the installation is joined, ahead of any other refusal.
+// while the installation is joined, ahead of any other refusal; then, in the
+// write, 409 managed when account differs from a declared NetBIOS name
+// (managedName).
 //
 // ponytail: a version whose join's operation write is then refused stays,
 // sealed and unused, below the next version written, since PruneSecret cuts
@@ -510,7 +518,7 @@ func notRotatingOrLeaving(tx entity.ControlPlaneTx, in entity.Installation) erro
 // include the password in force and its retained predecessor. Prune the
 // orphans when the store can delete one version, or when the machine
 // password's retention pass drops handed-over versions no join took.
-func handOver(ctx context.Context, rq request[apiv1.JoinDomain], password []byte, takeover bool) (entity.Secret, error) {
+func handOver(ctx context.Context, rq request[apiv1.JoinDomain], password []byte, account string, takeover bool) (entity.Secret, error) {
 	defer clear(password)
 	in, err := rq.d.Store.Installation(ctx)
 	if err != nil {
@@ -536,6 +544,9 @@ func handOver(ctx context.Context, rq request[apiv1.JoinDomain], password []byte
 		if cur.Join.Joined && !takeover {
 			return errJoined
 		}
+		if err := managedName(tx, account); err != nil {
+			return err
+		}
 		if err := noneRunning(tx, cur, apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword, apiv1.OpLeaveDomain); err != nil {
 			return err
 		}
@@ -556,6 +567,40 @@ func handOver(ctx context.Context, rq request[apiv1.JoinDomain], password []byte
 		return &refusal{code: apiv1.CodeOperationRunning, detail: "another join wrote the machine password since this one sealed it"}
 	})
 	return entity.Secret{ID: sealed.ID, Version: sealed.Version}, err
+}
+
+// managedName refuses, 409 managed naming its source, a join whose account
+// differs from identity.netbios_name while a provisioning file declares the
+// name, read tracked in tx: the join writes its account's name there at its
+// last step, and the next reload would write the file's back under a joined
+// installation. Names compare without the account's $ and with case
+// folded, as the join stores the account's name in upper case.
+//
+// decision: an account left empty, which takes the NetBIOS name, and one
+// equal to it pass, since the join then writes the value the file declares.
+// The check is the join's start alone: a reload that declares the name
+// while the join runs is not refused, as the join's last step comes after
+// the controller holds the account, and refusing it there would leave a
+// joined account unrecorded. Overturned if a reload can declare the name of
+// an installation a join is running on; the reload must then wait for the
+// join or refuse the declaration.
+func managedName(tx entity.ControlPlaneTx, account string) error {
+	if account == "" {
+		return nil
+	}
+	s, _, err := tx.Setting(installation, netbiosNameKey)
+	if err != nil || s.Managed.IsZero() {
+		return err
+	}
+	var name string
+	if err := json.Unmarshal(s.Value, &name); err != nil {
+		return err
+	}
+	// A name matched only by folding outside ASCII fails the join's own name check.
+	if strings.EqualFold(strings.TrimSuffix(account, "$"), name) {
+		return nil
+	}
+	return managedRefusal(s.Managed)
 }
 
 // underBase refuses an organisational unit that is not a distinguished name
