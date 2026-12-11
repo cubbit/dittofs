@@ -25,7 +25,9 @@ device).
 **Epic 19 estimate: 12 subtasks, 41 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `WithRefs`, `WithDevices`,
 `AcknowledgeLoss` and `ReopenOwingReconcile`, refusing by name, the proposed controls `HoldNextVisit`,
-`HoldReconcileAfterMarkCheck`, `HoldReconcileBeforeClose` and `ImportRef`, and the thirteen entries
+`HoldReconcileAfterMarkCheck`, `HoldReconcileBeforeClose`, `ImportRef` and `CrashStore` (the
+metadata store host's crash, which `TestRFC8A_DurableCommits` calls and this epic builds, T19.5),
+and the thirteen entries
 whose rows this epic turns green; epic 11's frozen `Stats` fields `LedgerMismatches` and
 `JournalStats.ReseedFilesRemaining`; epic 14's tenants and rebuilds (its T14.1, T14.2, T14.5), which
 the late attach runs; epic 15's block record `entity.Encoding` (its D6, T15.3), which the census

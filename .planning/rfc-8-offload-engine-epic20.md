@@ -23,7 +23,7 @@ per direction).
 **Track:** A.
 **Epic 20 estimate: 8 subtasks, 24 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `SalvageTo`,
-`FaultRemote` and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
+`Remote()` (faulted with `memory` rules, epic 12's D2 amendment) and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
 `workqueue.Stats` with `Stalled` (its D8, #5986) and T13.4's stall
 test; **epic 14**'s age tick, which walks each binding's `DirtyFiles`; **epic 15**'s `Failures`
 (its D11) and `offload.Stats` (its D14); **epic 16**'s pass outcomes per binding (`Done`, `Retry`,
@@ -642,7 +642,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     `offloaded` unchanged not ending it, a run with ticks and no outcome, the dirty bytes gone
     (catches a run ended by an outcome that offloaded nothing, not started without outcomes, or
     kept with nothing dirty, R5, R7).
-  - `TestRFC8B_HealthPerDirection` green over the fixture's `FaultRemote` failing every put while
+  - `TestRFC8B_HealthPerDirection` green over a `Fail` rule on the fixture's `Remote()` failing every put while
     gets succeed: passes stop, a **Remote** read succeeds, and the share's conditions are one
     `offload_stalled` whose cause is the put error, none naming reads; the drift rule as a `Recheck`
     would raise it, the same with the drift's cause, then cleared (R3, R4, R11).

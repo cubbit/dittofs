@@ -407,8 +407,8 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   never failing the test, so a row may run them in a goroutine; `PrimaryPair() *Fixture`, a second
   engine over the same metadata store and remote store, with a journal directory and a guard of its
   own; `CrashStore()`, a power loss of the metadata store's host, the store keeping only what it made
-  durable, refusing with `fixture: the metadata store host's crash is not built` until the epic that
-  runs the store over a crashable device builds it (D2's amendment). Offload commits are faulted with
+  durable, refusing with `fixture: the metadata store host's crash is not built` until epic 19 builds it
+  with T19.5 (D2's amendment). Offload commits are faulted with
   `FailUpdatesSetting` and `FaultStore` on the store's described keys (`B‖*`, `F‖*‖rm‖*`, as
   `keys.Describe` joins them), and refs read through `f.FS.Store`. Real from the start:
   `BlockRecords(name entity.BlockName) (intent, block bool)`, whether the store holds a put intent

@@ -21,7 +21,7 @@ series' names and labels).
 **Track:** B.
 **Epic 16 estimate: 10 subtasks, 24 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `WithSyncer`,
-`FaultRemote`, `RunPass`, `PrimaryPair` and `WithoutGates`, each refusing by name; **epic 13**'s
+`Remote()`, `RunPass`, `PrimaryPair` and `WithoutGates`, each refusing by name; **epic 13**'s
 `Tenant.Paused`, `SetTenant`, `CancelTenant` and `WaitTenant`; **epic 14**'s offload source,
 registered, rebuilt and posted, whose `Run` answers `Done` and offers nothing (its D7), and the
 removal source this epic adds the prune kind to; **epic 15**'s `offload.Run(ctx, offload.Deps,
@@ -334,7 +334,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   refused nil at `New` (R4), so every engine the fixture, the unit fixture and the in-package tests
   build has RFC 3's syncer over RFC 4's in-memory stores, two registered so a row can fault one
   store and not the other; every fixture share names the first unless it asks for the second.
-  `FaultRemote`'s rules match the store by name in the key RFC 8 §2.1's `Fault` is handed. `WithSyncer`
+  `Remote()` is the store the fixture's share names, and T16.1 adds `RemoteOf(store string)
+  *memory.Wrapper` for the second, each faulted with `memory` rules (`Fail`, `Lose`, `Hold`; epic 12's
+  D2 amendment). `WithSyncer`
   stays, accepted and composing nothing more, since 41 rows call it and the integration epic decides
   the options' fate (epic 12 §9). No marker. Prior art: the first part's fixture, which composes every
   member of `Deps`.
@@ -389,7 +391,7 @@ pkg/engine/
   internal/policy/        T16.6  Gates, Ungated (D6)
   enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
-  enginetest/remote.go    T16.1  FaultRemote made real, over RFC 4's fault wrapper, two stores
+  enginetest/remote.go    T16.1  Remote made real and RemoteOf added, over RFC 4's fault wrapper, two stores
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
   enginetest/work.go      T16.3  BlockNextRun("offload") made real
   enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
@@ -440,8 +442,9 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
     `Share.Store` from that registration, and refuses a share whose configuration names no store,
     naming it (R3); the wiring closes the syncer after the engine. Epic 11's acceptance "a share with
     a zero `Store` binds" no longer holds and its test is rewritten to the refusal.
-  - In `enginetest`: every engine composes the syncer (D9); `FaultRemote(s sim.Fault)` made real
-    over RFC 4's fault wrapper. In-package tests that build `Deps` by hand get one from
+  - In `enginetest`: every engine composes the syncer (D9); `Remote()` made real, the share's store
+    under RFC 4's fault wrapper, and `RemoteOf(store string) *memory.Wrapper` added for the second
+    store (epic 12's D2 amendment). In-package tests that build `Deps` by hand get one from
     `export_test.go`. Every `known.yaml` entry whose message is `fixture: the syncer is not composed`
     rewritten, in the same change, to the first refusal its row meets now: `WithRefs`'s for a row
     that asks for it, since `New` checks it right after the syncer (epic 12 D1); `PrimaryPair`'s for
@@ -543,7 +546,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   itself returns `ErrThrottled`, and the file's count read through `offload.Stats` (catches a
   throttled pass counted, R13); `uploadWorkers` set to 2 on the instance with four block targets dirty, the offer read from
   the in-memory journal's offer record (catches an unbounded pass, R11); a file below the block target failed
-  twice through `FaultRemote` under pressure, then dispatched with pressure off and so placed in no
+  twice through a `Fail` rule on `Remote()` under pressure, then dispatched with pressure off and so placed in no
   pass, then due by age and failed again, its next dispatch on the test clock later than twice
   `offload.retry_min` with its jitter, where a reset backoff dispatches it within one (catches a
   `Done` resetting it); RFC 8 §6.1's "one run per
@@ -584,7 +587,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   every put and probe for 24 simulated hours, the tenant paused, its entries held, nothing
   dispatched, every count below five, and every file offered within one age tick of the faults
   clearing, with no pass dispatched before the probe turned the store healthy (R22, R25);
-  the pressure leg epic 14's T14.4 hands over, one file failing every put through a `FaultRemote`
+  the pressure leg epic 14's T14.4 hands over, one file failing every put through a `Fail` rule on `Remote()`
   rule matching its share's namespace, beside a second share on the same store whose file is written
   and offloaded at every age tick, so not every put in RFC 3 §2.8's failure window fails and the
   store stays put-healthy, which the test asserts at each tick, since a put-unhealthy store would
