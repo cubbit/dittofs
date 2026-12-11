@@ -715,7 +715,7 @@ group-committed as a write's is.
 **A client's flush** ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)) is answered once every node of the replica set
 has synced the file's operations and the existence of those that overwrite
 committed content is committed, and, where its extent covers committed content,
-once the primary's recorded sync mark covers the sync; appends and hole fills keep the bounded age of
+once the primary's recorded sync mark covers the sync; appends, hole fills and truncates up keep the bounded age of
 [RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write), so the store need not yet reflect them.
 
 **The committed point** ([§2.1](#2.1%20Terms)) rides on every batch. A replica persists it
