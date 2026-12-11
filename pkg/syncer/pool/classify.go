@@ -60,18 +60,27 @@ func classify(err error, d remote.Direction) verdict {
 }
 
 // tries counts a transfer's ended attempts by kind: those ended by an error or
-// a slow tail, and those ended by throttling, each under its own bound. It
-// carries one field beyond the plan's errors and throttled: slowTail, set by
-// the transfer's one slow-tail retry, so a second is refused (RFC 3 §2.4).
+// a slow tail, and those ended by throttling, each under its own bound, and
+// whether the transfer's one slow-tail retry was taken (RFC 3 §2.4).
 type tries struct {
 	errors, throttled int
 	slowTail          bool
 }
 
+// slowTailAllowed reports, changing nothing, whether a slow try may be ended
+// and retried: the transfer has taken no slow-tail retry and has an error
+// attempt left. The slow-tail rule asks it before it cancels a try; when it
+// is false the caller keeps waiting on the try, under the floor and the
+// first-byte bound, and does not end the transfer.
+func (t tries) slowTailAllowed() bool {
+	return !t.slowTail && t.errors+1 < maxErrorAttempts
+}
+
 // next records an attempt ended with retry kind k and reports whether another
 // attempt may follow: the second to fourth after error and slow-tail endings,
 // and the second to eighth after throttled ones, counted apart; a slow tail is
-// retried at most once per transfer (RFC 3 §2.4).
+// retried at most once per transfer (RFC 3 §2.4). A slow tail is recorded only
+// after slowTailAllowed said yes, so its refusal here never ends a transfer.
 func (t *tries) next(k retryKind) bool {
 	switch k {
 	case slowTailRetry:
@@ -79,8 +88,7 @@ func (t *tries) next(k retryKind) bool {
 			return false
 		}
 		t.slowTail = true
-		t.errors++
-		return t.errors < maxErrorAttempts
+		fallthrough
 	case errorRetry:
 		t.errors++
 		return t.errors < maxErrorAttempts
@@ -94,8 +102,12 @@ func (t *tries) next(k retryKind) bool {
 
 // backoff is the wait before an error or throttled retry: a full-jitter draw
 // in [0, min(5 s, 100 ms × 2^attempt)], attempt counting the retry's own kind
-// from one; an attempt below zero is read as zero. A slow-tail retry starts at
-// once and draws no backoff.
+// from one; an attempt below zero is read as zero.
+//
+// decision: a slow-tail retry starts at once and draws no backoff: its try
+// already waited past the 90th percentile of its store's first-byte times, and
+// it follows no failure of the store. Give it a backoff if slow-tail retries
+// are seen arriving in a burst that slows the store further.
 //
 // decision: the draw is FNV-1a 64 over the store, the block name, the retry
 // kind and the attempt, with no random source, so the same inputs wait the

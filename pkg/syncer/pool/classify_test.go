@@ -61,6 +61,15 @@ func TestClassifyGivesEachErrorOfTheSetItsRow(t *testing.T) {
 	}
 }
 
+func TestClassifyKeepsADenialWithoutItsTypeAsErrDenied(t *testing.T) {
+	want := verdict{counts: true, cause: remote.ErrDenied}
+	for _, d := range dirs {
+		if got := classify(fmt.Errorf("op: %w", remote.ErrDenied), d); got != want {
+			t.Errorf("classify(bare ErrDenied wrapped, %s) = %+v, want %+v", dirName(d), got, want)
+		}
+	}
+}
+
 func TestClassifyRetriesAndCountsNoOtherError(t *testing.T) {
 	for _, err := range []error{
 		errors.New("local"),
@@ -79,6 +88,8 @@ func TestClassifyRetriesAndCountsNoOtherError(t *testing.T) {
 
 // TestClassifyTableNamesEveryErrorOfTheSet fails when pkg/remote exports an
 // error var the table has no row for, or a row's error is not its named var.
+// The set is pkg/remote's exported vars of static type error; pkg/remote's own
+// errorVars test covers its other package-level vars.
 func TestClassifyTableNamesEveryErrorOfTheSet(t *testing.T) {
 	exports, err := archtest.Exports(archtest.ExportImporter("."), "github.com/cubbit/dittofs/pkg/remote", "../../remote")
 	if err != nil {
@@ -97,11 +108,19 @@ func TestClassifyTableNamesEveryErrorOfTheSet(t *testing.T) {
 		t.Fatal("pkg/remote exports no error var; the error set moved")
 	}
 
+	if len(rfcTable) != len(set) {
+		t.Errorf("the table has %d rows, want one per exported error var, %d: %v", len(rfcTable), len(set), set)
+	}
 	var named []string
-	for _, row := range rfcTable {
+	for i, row := range rfcTable {
 		named = append(named, row.name)
 		if !errors.Is(row.err, row.sentinel) {
 			t.Errorf("row %s: its error %v is not remote.%s", row.name, row.err, row.name)
+		}
+		for _, other := range rfcTable[:i] {
+			if other.sentinel == row.sentinel {
+				t.Errorf("rows %s and %s share one sentinel, want each var once", other.name, row.name)
+			}
 		}
 	}
 	for _, name := range set {
@@ -138,6 +157,20 @@ func TestTriesBoundsEachKindApart(t *testing.T) {
 	}
 }
 
+func TestTriesSlowTailAllowed(t *testing.T) {
+	if !(tries{}).slowTailAllowed() {
+		t.Errorf("slowTailAllowed on a fresh transfer = false, want true")
+	}
+	var tr tries
+	tr.next(slowTailRetry)
+	if tr.slowTailAllowed() {
+		t.Errorf("slowTailAllowed after one slow tail = true, want false")
+	}
+	if (tries{errors: 3}).slowTailAllowed() {
+		t.Errorf("slowTailAllowed with three error attempts made = true, want false")
+	}
+}
+
 func TestTriesRetriesASlowTailOnce(t *testing.T) {
 	var tr tries
 	if !tr.next(slowTailRetry) {
@@ -162,8 +195,8 @@ func TestTriesRetriesASlowTailOnce(t *testing.T) {
 func TestBackoffIsBoundedAndRepeatable(t *testing.T) {
 	var name remote.Name
 	for _, k := range []retryKind{errorRetry, throttledRetry} {
-		for attempt := 1; attempt <= 7; attempt++ {
-			ceiling := min(5*time.Second, 100*time.Millisecond*time.Duration(1<<attempt))
+		for _, attempt := range []int{1, 2, 3, 4, 5, 6, 7, 64} {
+			ceiling := min(5*time.Second, 100*time.Millisecond<<min(attempt, 6))
 			for i := range 200 {
 				name[0], name[1] = byte(i), byte(attempt)
 				got := backoff(7, name, k, attempt)
@@ -204,6 +237,11 @@ func TestBackoffSpreadsTheNamesOfOneStore(t *testing.T) {
 }
 
 func TestBackoffReadsANegativeAttemptAsZero(t *testing.T) {
+	defer func() {
+		if p := recover(); p != nil {
+			t.Fatalf("backoff(attempt -3) panicked (%v), want the attempt clamped to zero", p)
+		}
+	}()
 	var name remote.Name
 	if got, want := backoff(7, name, errorRetry, -3), backoff(7, name, errorRetry, 0); got != want {
 		t.Fatalf("backoff(attempt -3) = %v, want backoff(attempt 0) = %v", got, want)
