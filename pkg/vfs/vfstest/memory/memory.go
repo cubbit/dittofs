@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/identity"
 	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	ivfs "github.com/cubbit/dittofs/internal/vfs"
 	"github.com/cubbit/dittofs/internal/vfs/contenttest"
@@ -47,6 +48,7 @@ type Service struct {
 	faults *kvtest.FaultKV // beneath the store, passing every call until a test fails some
 	fs     *ivfs.Filesystem
 	open   *openstate.Table
+	ids    *identity.Server
 	stop   func() // stops the filesystem, then open state
 }
 
@@ -121,7 +123,7 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, ids: srv, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a

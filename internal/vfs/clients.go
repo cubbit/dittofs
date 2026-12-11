@@ -26,11 +26,51 @@ import (
 // Identity maps to, never squashed, on c's session if it has one, judged by
 // the holder of the state it presents where c is marked so.
 func (fs *Filesystem) who(ctx context.Context, c vfs.Call, cl vfs.ClientID) (openstate.Caller, error) {
+	return fs.whoFor(ctx, c, cl, false)
+}
+
+// whoFor is who, for a call that only gives state back where releases is
+// set: a caller resolution answers release-only acts as the principal its
+// state is held under (see released).
+func (fs *Filesystem) whoFor(ctx context.Context, c vfs.Call, cl vfs.ClientID, releases bool) (openstate.Caller, error) {
+	who := openstate.Caller{Client: cl, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}
 	r, err := fs.identity.Resolve(ctx, c.Identity, entity.SharePolicy{}, identity.ReadOnlyNotNarrowed)
+	if p, ok := released(err, releases); ok {
+		who.Principal = p
+		return who, nil
+	}
 	if err != nil {
 		return openstate.Caller{}, err
 	}
-	return openstate.Caller{Client: cl, Principal: r.Mapped, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}, nil
+	who.Principal = r.Mapped
+	return who, nil
+}
+
+// released is the principal a call that only gives state back acts as when
+// its resolution answered err: the one a ReleaseOnly refusal names, for a
+// caller whose account is disabled or deleted. Any other call, and any other
+// refusal, answers false, and the call is refused as resolution refused it.
+//
+// decision: a disabled or deleted principal is release-only (RFC 18 §3.7,
+// RFC 19 §3.1). The calls that only give state back, Close, Unlock,
+// CancelLock, FreeState, TestState, ReclaimComplete and AckRecall, act as the
+// principal resolution names in its refusal, so a client whose account went
+// can still close, unlock and free what it holds, which would otherwise block
+// every other client until its lease ends. Every other call, each that grants
+// state or reads or writes data, takes resolution's refusal: this is the one
+// place a refusal becomes an answer, and only for a ReleaseOnly. Such a
+// caller acts with no groups, no grant and no flag, and open state still
+// refuses it any state its principal and client do not hold; Close and
+// Unlock read the file as system or not at all. A claimed caller whose user
+// is deleted maps to no one, so it acts as anonymous and releases nothing of
+// the user's: its lease's end does. Withdraw a call from the set if it is
+// ever made to return data or create state.
+func released(err error, releases bool) (entity.Principal, bool) {
+	var ro *identity.ReleaseOnly
+	if releases && errors.As(err, &ro) {
+		return ro.Mapped, true
+	}
+	return entity.Principal{}, false
 }
 
 // record is the client record info proposes or connects for call c, owned
@@ -276,7 +316,7 @@ func (fs *Filesystem) ReclaimComplete(ctx context.Context, c vfs.Call, cl vfs.Cl
 		return err
 	}
 	defer done()
-	who, err := fs.who(ctx, c, cl)
+	who, err := fs.whoFor(ctx, c, cl, true)
 	if err != nil {
 		return err
 	}
@@ -289,7 +329,7 @@ func (fs *Filesystem) FreeState(ctx context.Context, c vfs.Call, cl vfs.ClientID
 		return err
 	}
 	defer done()
-	who, err := fs.who(ctx, c, cl)
+	who, err := fs.whoFor(ctx, c, cl, true)
 	if err != nil {
 		return err
 	}
@@ -302,7 +342,7 @@ func (fs *Filesystem) TestState(ctx context.Context, c vfs.Call, cl vfs.ClientID
 	if err == nil {
 		defer done()
 		var who openstate.Caller
-		if who, err = fs.who(ctx, c, cl); err == nil {
+		if who, err = fs.whoFor(ctx, c, cl, true); err == nil {
 			for i, err := range fs.recovery.TestState(ctx, who, refs) {
 				errs[i] = openErr(err)
 			}
@@ -359,17 +399,19 @@ func (fs *Filesystem) AckRecall(ctx context.Context, c vfs.Call, g vfs.GrantID, 
 	// a session with no principal resolved: it is its client's, the session
 	// proves the client, and open state refuses any other client NotYours, so
 	// a client whose account was deleted or disabled can still let go of it
-	// and of its client ID (RFC 18 §3.7's one exemption from resolution,
+	// and of its client ID (among RFC 18 §3.7's exemptions from resolution,
+	// with Renew, which a session's SEQUENCE in front of the return makes;
 	// RFC 19 §3.1's return of a grant as a release). A return
 	// grants no state and reads no data. A grant that covers opens is still
-	// answered only by a resolved opener, and a call on no session, judged by
-	// the holder's principal, is still resolved. Resolve here again if a
+	// answered only by an opener, and a call on no session, judged by the
+	// holder's principal, is still resolved, a disabled or deleted one
+	// release-only (see released). Resolve here again if a
 	// delegation ever carries anything but caching.
 	who := openstate.Caller{Client: c.Client, Sessioned: c.Session != (vfs.SessionRef{}), ByHolder: c.ByHolder, Caps: c.Caps}
 	if len(opens) == 0 && who.Sessioned {
 		return openErr(fs.grants.AckRecall(ctx, who, g, to))
 	}
-	if who, err = fs.who(ctx, c, c.Client); err != nil {
+	if who, err = fs.whoFor(ctx, c, c.Client, true); err != nil {
 		return err
 	}
 	if len(opens) > 0 && !slices.ContainsFunc(opens, func(o openstate.Open) bool { return o.Principal == who.Principal }) {

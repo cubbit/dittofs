@@ -252,9 +252,10 @@ type v4client struct {
 	minor uint32
 	id    uint64
 	sess  protocol.SessionID
-	seq   uint32        // the sequence ID of the session's next SEQUENCE
-	next  uint32        // the sequence ID of the client's next CREATE_SESSION
-	guard time.Duration // how long a COMPOUND may go unanswered, within's when zero
+	seq   uint32         // the sequence ID of the session's next SEQUENCE
+	next  uint32         // the sequence ID of the client's next CREATE_SESSION
+	guard time.Duration  // how long a COMPOUND may go unanswered, within's when zero
+	gss   *nfsclient.GSS // the Kerberos context its compounds go on in uid's place, if set
 }
 
 // conn is a client of minor version minor as uid that holds no client ID yet.
@@ -402,9 +403,15 @@ func (cl *v4client) lone(ops ...[]byte) reply4 {
 		guard = callGuard
 	}
 
-	rep, err := cl.c.Do(withinFor(t, guard), nfsclient.Call{
-		Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(cl.uid, cl.uid), Args: args,
-	})
+	call := nfsclient.Call{Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(cl.uid, cl.uid), Args: args}
+
+	var rep nfsclient.Reply
+	var err error
+	if cl.gss != nil {
+		rep, err = cl.c.DoGSS(withinFor(t, guard), cl.gss, nfsclient.GSSSvcNone, call)
+	} else {
+		rep, err = cl.c.Do(withinFor(t, guard), call)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1095,18 +1102,22 @@ func quoteRef(ref vfs.StateRef) []byte {
 func (n *stateNode) delegate(c *v4client, h vfs.Handle, uid uint32) []byte {
 	n.t.Helper()
 
+	return n.delegateAs(c, h, vfs.Identity{
+		Proof: vfs.ProofClaimed, Protection: vfs.ProtectionNone,
+		Claims: vfs.Claims{UID: uid, GID: uid}, Client: netip.AddrFrom4([4]byte{127, 0, 0, 1}),
+	})
+}
+
+// delegateAs is delegate for a caller of identity id.
+func (n *stateNode) delegateAs(c *v4client, h vfs.Handle, id vfs.Identity) []byte {
+	n.t.Helper()
+
 	sess, ok := n.reg.Get(c.sess)
 	if !ok {
 		n.t.Fatal("the node holds no session of the client to delegate to")
 	}
 
-	call := vfs.Call{
-		Identity: vfs.Identity{
-			Proof: vfs.ProofClaimed, Protection: vfs.ProtectionNone,
-			Claims: vfs.Claims{UID: uid, GID: uid}, Client: netip.AddrFrom4([4]byte{127, 0, 0, 1}),
-		},
-		Caps: vfs.NFSv4Caps, Client: sess.Client, Session: sess.Ref,
-	}
+	call := vfs.Call{Identity: id, Caps: vfs.NFSv4Caps, Client: sess.Client, Session: sess.Ref}
 
 	r, err := n.mem.Open(n.t.Context(), call, vfs.OpenRequest{
 		H: h, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData,
