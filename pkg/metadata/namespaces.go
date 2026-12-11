@@ -15,6 +15,11 @@ import (
 )
 
 // Namespaces lists the namespaces whose ID sorts after after, in ID order.
+//
+// ponytail: every page scans the whole store index and reads the record of
+// every namespace after after, in one transaction: a page costs O(N) reads
+// in the namespace count. Page the index by ID once that cost shows in
+// production, where an installation holds namespaces in the ten thousands.
 func (c ControlPlane) Namespaces(ctx context.Context, after entity.NamespaceID) iter.Seq2[entity.Namespace, error] {
 	return func(yield func(entity.Namespace, error) bool) {
 		var list []entity.Namespace

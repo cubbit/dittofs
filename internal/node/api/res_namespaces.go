@@ -113,25 +113,30 @@ const (
 // namespace's prefix overlaps it on the same endpoint and bucket, naming
 // spec.settings.remote.prefix, the other namespace and its prefix. It reads
 // every namespace tracked, so of two creates racing each other the second
-// retries and is refused. A stored prefix, endpoint or bucket row that exists
-// but is no JSON string is refused as corrupt rather than skipped, so a
-// damaged row never lets an overlap through; an absent row, or an absent or
-// malformed stated prefix, which the settings table refuses first, is
-// skipped.
+// retries and is refused. An absent row, or an absent or malformed stated
+// prefix, which the settings table refuses first, is skipped.
 //
 // decision: the prefix is judged here rather than by the namespace claim
 // (RFC 27 section 2.1), which no plan orders before the remote tier's first
 // put: two stores must not share a namespace (RFC 4 section 4.2) and share a
 // bucket only under different prefixes (RFC 4 C.2). Only the create is
 // judged, never the namespaces already stored: two created before this check
-// may overlap each other, and nothing refuses or reports them. A prefix and
-// a bucket never change after their first value, and an endpoint never
-// changes after its first value either (the location gate refuses each), so
-// the create is the one place a new overlap can start. A deleted namespace's
-// prefix is freed at once, with its record, though its objects stay in the
-// bucket until something drains them. Any other path that creates a
-// namespace, a provisioning apply among them, must run this check in its
-// transaction. Withdrawn once the store's open proves the claim.
+// may overlap each other, and nothing refuses or reports them. A prefix, a
+// bucket and an endpoint never change after their first value while the
+// location gate holds (pkg/settings/gates.go), so the create is the one place
+// a new overlap can start. A deleted namespace's prefix is freed at once,
+// with its record, though its objects stay in the bucket until something
+// drains them. Any other path that creates a namespace, a provisioning apply
+// among them, must run this check in its transaction. Withdrawn once the
+// store's open proves the claim.
+//
+// decision: a corrupt row stops only what it configures (RFC 13 section 6).
+// A namespace's prefix row is decoded only once its store is found on this
+// create's endpoint and bucket, so a corrupt one refuses only creates at its
+// own location; a corrupt endpoint or bucket row on any store refuses every
+// create, since it could name this location. The API cannot repair a bound
+// prefix row (the location gate refuses its change): an operator deletes the
+// namespace once no share names it, or edits the row in the store directly.
 func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
 	var prefix string
 	if json.Unmarshal(stated, &prefix) != nil {
@@ -146,18 +151,18 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 		return err
 	}
 	for _, n := range all {
-		theirs, ok, err := stringRow(tx, namespaceScope(n.ID), keyPrefix)
-		if err != nil {
-			return err
-		}
-		if !ok || !prefixesOverlap(prefix, theirs) {
-			continue
-		}
 		there, ok, err := locationOf(tx, n.Store)
 		if err != nil {
 			return err
 		}
-		if ok && there == at {
+		if !ok || there != at {
+			continue
+		}
+		theirs, ok, err := stringRow(tx, namespaceScope(n.ID), keyPrefix)
+		if err != nil {
+			return err
+		}
+		if ok && prefixesOverlap(prefix, theirs) {
 			return &fieldError{field: "spec.settings." + keyPrefix, detail: fmt.Sprintf(
 				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another",
 				prefix, theirs, idString(n.ID))}
@@ -167,8 +172,8 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 }
 
 // stringRow is the setting key at scope as a string, read tracked; false
-// when the row is absent, and vfserr.ErrCorrupt when it is present but no
-// JSON string.
+// when the row is absent, and a corrupt refusal naming key when it is
+// present but no JSON string.
 func stringRow(tx entity.ControlPlaneTx, scope entity.SettingScope, key string) (string, bool, error) {
 	row, ok, err := tx.Setting(scope, key)
 	if err != nil || !ok {
@@ -176,7 +181,7 @@ func stringRow(tx entity.ControlPlaneTx, scope entity.SettingScope, key string) 
 	}
 	var v string
 	if err := json.Unmarshal(row.Value, &v); err != nil {
-		return "", false, fmt.Errorf("%s at %s %s is no string: %w", key, scope.Kind, idString(scope.ID), vfserr.ErrCorrupt)
+		return "", false, &componentError{field: key, detail: "the stored value is not a JSON string", err: vfserr.ErrCorrupt}
 	}
 	return v, true, nil
 }

@@ -63,14 +63,46 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	}
 
 	// A stored row that is present but no string is refused as corrupt,
-	// never skipped: a bucket row of another namespace's store, read when
-	// the prefixes overlap, and then any namespace's prefix row, which
-	// refuses every create until it is repaired.
+	// naming its key, never skipped. A bucket row of any store refuses every
+	// create, since it could name this one's location; once repaired,
+	// creates pass again.
 	third := s.createStore(t, locatedStore("https://s3.example", "b3"))
 	s.apiNamespace(t, third, `{"remote.prefix":"d/","encrypts":false}`)
 	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `1`)
-	refusedAs(t, "a bucket row that is no string", create("corrupt bucket", same, "d/"), http.StatusInternalServerError, "corrupt", "")
+	refusedAs(t, "a bucket row that is no string", create("corrupt bucket", same, "z/"), http.StatusInternalServerError, "corrupt", "remote.bucket")
+	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `"b3"`)
+
+	// A prefix row refuses only creates on its own endpoint and bucket, and
+	// its namespace's deletion clears it.
 	ns := s.apiNamespace(t, first, `{"remote.prefix":"c/","encrypts":false}`)
 	s.putSetting(t, namespaceAt(idOf(t, ns)), "remote.prefix", `{"x":1}`)
-	refusedAs(t, "a prefix row that is no string", create("corrupt prefix", same, "c/"), http.StatusInternalServerError, "corrupt", "")
+	refusedAs(t, "a prefix row that is no string, at its location", create("corrupt prefix", same, "z/"), http.StatusInternalServerError, "corrupt", "remote.prefix")
+	if r := create("corrupt prefix elsewhere", otherBucket, "c/"); r.status != http.StatusCreated {
+		t.Errorf("a create in another bucket than a corrupt prefix row's: answered %d %s, want 201", r.status, r.body)
+	}
+	if r := s.do(t, http.MethodDelete, "/api/v1/namespaces/"+ns, "", "If-Match", `"1"`, "Idempotency-Key", "delete-corrupt"); r.status != http.StatusOK {
+		t.Fatalf("delete the namespace with the corrupt prefix: answered %d %s, want 200", r.status, r.body)
+	}
+	if r := create("after the corrupt one's deletion", same, "z/"); r.status != http.StatusCreated {
+		t.Errorf("a create once the corrupt namespace is deleted: answered %d %s, want 201", r.status, r.body)
+	}
+
+	// A store whose bucket row is absent is skipped, not refused.
+	fourth := s.createStore(t, locatedStore("https://s3.example", "b4"))
+	s.apiNamespace(t, fourth, `{"remote.prefix":"e/","encrypts":false}`)
+	var gen uint64
+	for st, err := range s.store.Settings(t.Context(), storeAt(idOf(t, fourth))) {
+		if err != nil {
+			t.Fatalf("read the fourth store's settings: %v", err)
+		}
+		if st.Key == "remote.bucket" {
+			gen = st.Generation
+		}
+	}
+	if err := s.store.DeleteSetting(t.Context(), storeAt(idOf(t, fourth)), "remote.bucket", gen); err != nil {
+		t.Fatalf("delete the fourth store's bucket row: %v", err)
+	}
+	if r := create("absent bucket", same, "e/"); r.status != http.StatusCreated {
+		t.Errorf("a create beside a store with no bucket row: answered %d %s, want 201", r.status, r.body)
+	}
 }
