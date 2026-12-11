@@ -422,6 +422,9 @@ func (l *removalLoop) isDropped(s entity.ShareID) bool {
 // leaves out the running item and the ones waiting outside the loop, so a
 // test can tell an item is back on the loop; the exported figures are
 // byShare's.
+//
+// decision: only tests call pending, so nothing in the package holds its
+// signature; drop it if the tests read byShare instead.
 func (l *removalLoop) pending() (n int, oldest time.Duration) {
 	now := l.e.d.Clock.Now()
 	l.mu.Lock()
@@ -442,7 +445,11 @@ type removalFigures struct {
 // the age of its oldest, engine_removals_oldest_seconds: the items on the
 // loop, the one running and the ones held back as removal_stalled, each
 // once. The running item is also on the loop between a step that put it back
-// and its finish, so it is added only when it is not there.
+// and its finish, so it is added only when it is not there. Two short windows
+// break "each once": a retried phase 1 that commits posts its phase 2 while
+// it still runs, so its removal counts twice until the loop's finish, and a
+// rebuilt clone leaves the held items before it is enqueued, under two
+// separate locks, so it counts nowhere in between.
 //
 // decision: a rebuilt clone waiting for its source's shard counts only from
 // the fifth round, when it is held back as removal_stalled, and a held item
@@ -450,6 +457,9 @@ type removalFigures struct {
 // that is in fact the oldest. Stamping the rebuild's time would give it an
 // age, at the cost of a loop item that carries two times; the source of
 // these figures is replaced when the lists hold every removal not done.
+// Likewise a retried phase 1 that commits hands its removal to a new phase-2
+// item, stamped when it is enqueued, so the removal's age starts again at
+// that handoff while its count holds.
 func (l *removalLoop) byShare() map[entity.ShareID]removalFigures {
 	now := l.e.d.Clock.Now()
 	l.mu.Lock()
