@@ -225,6 +225,14 @@ func Descriptors() (int, bool) {
 	return len(fds), ok
 }
 
+// Listeners returns how many of the process's open descriptors are listening
+// sockets now, and whether they could be counted here, so a check can bound
+// the listeners the code under test leaves open without counting the
+// connections a peer is still closing.
+func Listeners() (int, bool) {
+	return listening()
+}
+
 // leakedDescriptors returns the descriptors open now that were not in before,
 // or that name another file than they did, each as its number and, where the
 // platform names it, its file, and whether the descriptors could be listed.
