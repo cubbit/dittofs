@@ -433,11 +433,15 @@ func (p *Provider) mark(ctx context.Context, id string) error {
 // 5 minutes, on Deps.After, until ctx ends, and runs the repair pass that
 // puts each namespace's keys object a destroy's marks left behind, tried
 // again each period until it succeeds. It returns nil once ctx ends and
-// every repair pass it started has stopped. The content wiring runs one per
+// every repair pass it started has stopped; after Close it returns ErrClosed
+// at its next period, having waited for its repair passes. The content wiring runs one per
 // provider, started before the provider serves: a destroy New finds only
 // queues its repair passes, and nothing puts those keys objects until Run
 // starts.
 func (p *Provider) Run(ctx context.Context) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -450,6 +454,9 @@ func (p *Provider) Run(ctx context.Context) error {
 		case <-next:
 		case <-ctx.Done():
 			return nil
+		}
+		if err := p.refuseClosed(); err != nil {
+			return err
 		}
 		// A period's check never fails: each failed read is logged and kept.
 		_ = p.checkMasterKeys(ctx, false)
@@ -485,7 +492,8 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, ErrClosed):
+		// A closed provider writes nothing more, so the repair stops quietly.
 		delete(c.repairs, ns)
 	case errors.Is(err, keys.ErrMaterialDestroyed):
 		p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)
