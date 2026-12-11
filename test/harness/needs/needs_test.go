@@ -427,19 +427,33 @@ func TestCommandWithholdsCredentials(t *testing.T) {
 	}
 }
 
-// No service passes a credential on to a cell: with every service's address
-// set, so its variables come from dt's environment, and every credential set,
-// no service's variables carry one.
+// No service passes a credential on to a cell, and each still passes its own
+// address on: with every service's address set, so its variables come from
+// dt's environment, and every credential set, each service's variables hold
+// its address and no credential. No prefix may cover a credential's name
+// either, in any case, so a prefix widened to take one in fails here even
+// while serviceVars reads the filtered environment.
 func TestServicesExportNoWithheldCredential(t *testing.T) {
 	for _, k := range credentials {
 		t.Setenv(k, "withheld")
 	}
-	var list []string
 	for name, s := range services {
 		t.Setenv(s.address, "127.0.0.1:"+refusedPort)
-		list = append(list, "service:"+name)
+		for _, p := range s.prefixes {
+			for _, c := range credentials {
+				if strings.HasPrefix(strings.ToUpper(c+"="), strings.ToUpper(p)) {
+					t.Errorf("service %s's prefix %q covers the credential %s, want no credential covered", name, p, c)
+				}
+			}
+		}
 	}
-	if got := withheldIn(ServiceEnv(t.TempDir(), list)); len(got) != 0 {
-		t.Errorf("the services pass on %q, want no credential", got)
+	for name, s := range services {
+		env := ServiceEnv(t.TempDir(), []string{"service:" + name})
+		if want := s.address + "=127.0.0.1:" + refusedPort; !slices.Contains(env, want) {
+			t.Errorf("service %s passes on %q, want %s among them", name, env, want)
+		}
+		if got := withheldIn(env); len(got) != 0 {
+			t.Errorf("service %s passes on %q, want no credential", name, got)
+		}
 	}
 }

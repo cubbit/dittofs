@@ -36,6 +36,7 @@ func tiles(target, length int, ends []int) error {
 // decision: the committed seeds at the largest lengths are regression seeds
 // for fuzz mode only: the fuzz worker gives each input a deadline, and plain
 // go test gives none, so there they pass whether the target is linear or not.
+// Plain go test gaining a per-input deadline makes them full regression seeds.
 func FuzzReferenceBounds(f *testing.F) {
 	f.Fuzz(func(t *testing.T, seed uint64, kind uint8, length uint32, target uint8, tableSeed uint64) {
 		tg := Targets[int(target)%len(Targets)]
@@ -61,8 +62,13 @@ func FuzzReferenceBounds(f *testing.F) {
 		for i := 0; i+1 < len(ends); i++ {
 			e := ends[i]
 			again := Boundaries(&g, tg, p[e:min(len(p), ends[i+1]+1)])
-			if got, want := e+again[0], ends[i+1]; got != want {
-				t.Fatalf("Target %d, kind %d, %d bytes: cut again from chunk %d's end %d gives the next end %d, want %d", tg, k, n, i, e, got, want)
+			// A re-cut that finds no cut at the next end stops at the slice's
+			// end, one byte past it, which is no cut of its own to report.
+			switch got, want := e+again[0], ends[i+1]; {
+			case got < want:
+				t.Fatalf("Target %d, kind %d, %d bytes: cut again from chunk %d's end %d cuts at %d, before the next end %d", tg, k, n, i, e, got, want)
+			case got > want:
+				t.Fatalf("Target %d, kind %d, %d bytes: cut again from chunk %d's end %d finds no cut at the next end %d", tg, k, n, i, e, want)
 			}
 		}
 	})

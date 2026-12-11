@@ -425,12 +425,15 @@ func probe(name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// withheld are the variables Environ leaves out: the credentials only dt's
-// services read, which no test or fixture reads.
+// withheld are the variables Environ leaves out: service credentials, which no
+// test or fixture reads, and which no process dt starts receives, env.sh among
+// them, so not even the script that starts LocalStack sees a token.
 //
 // decision: the list is exhaustive for the services dt starts, and LocalStack
 // is the only one with a credential: KMIP's variables carry an address and a
-// switch, never a secret. A name is matched in any case, since Windows treats
+// switch, never a secret. It holds while the pinned LocalStack image needs no
+// token; an image that needs one needs an explicit carve-out that passes the
+// token to env.sh alone. A name is matched in any case, since Windows treats
 // environment names so. Add a name here when a service, or LocalStack under a
 // new name, reads another credential; nothing detects that on its own.
 var withheld = []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"}
