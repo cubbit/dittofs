@@ -709,8 +709,9 @@ jobs:
       # decision: unit keeps a cache entry of its own. The plain one is saved
       # by whichever job misses first, usually CodeQL's Analyze (go), which
       # builds without -race and so holds none of unit's instrumented
-      # packages. The action keys entries by commit, so each push saves a
-      # fresh one instead of restoring the first forever.
+      # packages. Plain jobs keep the shared key and its exact hits; the race
+      # key names the commit, so each push saves a fresh entry instead of
+      # restoring the first forever.
       - name: Set up Go
         id: go
         uses: ./.github/actions/go-cache
