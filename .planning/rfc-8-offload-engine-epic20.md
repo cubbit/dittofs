@@ -464,7 +464,7 @@ internal/node/content/
   salvage.go              T20.2 Salvage over keys.SalvageWrapper and the block AEAD (D5)
   census.go               T20.8 MaterialInUse over the namespace's Census view (D10)
   salvage_test.go, census_test.go  T20.2, T20.8
-test/engine/known.yaml    T20.3, T20.4, T20.6 four entries removed
+test/engine/offload-known.yaml  T20.3, T20.4, T20.6 four entries removed
 test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reason names the engine test
 ```
 
