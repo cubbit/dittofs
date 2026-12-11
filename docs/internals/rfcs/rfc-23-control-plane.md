@@ -1481,6 +1481,11 @@ against, and every node computes the same digest:
   answers `422` even when the request would also fail them; a body that does
   not decode, an unknown field included, is refused before the key is read;
 - records are kept 24 h, then deleted;
+- an answer whose record would pass 64 KiB, below the smallest metadata
+  backend's value limit, is kept without its body and marked cut; a replay of
+  it answers the recorded status and headers, `ETag` and `Location`
+  included, with no body, so the client reads the resource back rather than
+  taking the retry as refused;
 - the digest is keyed by the signing key's current version, so a retry first
   answered before a rotation computes another digest and is refused `422`,
   never applied twice; a client that must replay across a rotation is the
@@ -1971,7 +1976,7 @@ Every management action leaves an **audit record**:
 | node, source | the node that took the request; the client's address |
 | request | method, path, the request ID, the idempotency key |
 | target | the resource's kind and ID, and the generation before and after |
-| change | the `spec` fields changed, with old and new values; a secret field as "set", never a value |
+| change | the `spec` fields changed, with old and new values; a secret field as "set", never a value; past 64 KiB, each field as "cut" in place of its values, and the whole change as `{"": "cut"}` when its field names alone pass it |
 | outcome | applied, refused with its problem code, or the operation's ID |
 
 - **An applied change and its audit record commit together.** The record is
