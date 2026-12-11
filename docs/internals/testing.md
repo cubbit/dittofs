@@ -354,7 +354,7 @@ run can exit 0 having skipped most of what you asked for. Read the table it prin
 | Variable | Effect |
 |---|---|
 | `LOCALSTACK_ENDPOINT`, `DITTOFS_TEST_KMIP*` | Use these services instead of the local ones |
-| `GITHUB_TOKEN` | Lets `dt history --ci`, `dt plan --estimate --ci` and `dt known prune --ci` read CI's results |
+| `GITHUB_TOKEN` | Lets `dt history --ci`, `dt plan --estimate --ci`, `dt known prune --ci` and `dt score --ci` read CI's results |
 | `DITTOFS_REPO` | Points `dtc` and the environment commands at another checkout |
 | `DITTOFS_E2E_*`, `DT_*` | Passed through into dtc |
 | `NO_COLOR` | Set to anything but empty, turns `dt run`'s colors off, as `--no-color` does; passed through into dtc |
@@ -1493,6 +1493,25 @@ Flags:
       --vfs-allocs[=true|false]                   run the suite's vfs-allocs option
       --whole-tree[=true|false]                   run the suite's whole-tree option
       --windows[=true|false]                      run the suite's windows option
+```
+
+### `dt score`
+
+Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run
+
+```text
+dt score [RUN...] [flags]
+```
+
+Flags:
+
+```text
+      --ci[=true|false]    compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN
+      --format string      text, md, slack or json (default "text")
+      --md string          also write the report as Markdown to this file, as the job summary needs it
+      --planned strings    the conformance cells the run planned; one no run wrote is listed as not run
+      --previous strings   compare with these runs, as RUN names or paths
+      --results string     where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
 ### `dt services`

@@ -210,9 +210,9 @@ func TestNFSv40ClientOperationsOverTheWire(t *testing.T) {
 
 // Two principals share one name through a socket, as RFC 21 section 13 asks of
 // SETCLIENTID: a confirm from another principal is NFS4ERR_CLID_INUSE and the
-// owner's confirm still succeeds; once the owner is confirmed, a proposal of
-// the name by the other principal is NFS4ERR_CLID_INUSE and holds none; the
-// owner asking again with its own verifier and a new callback is confirmed
+// owner's confirm still succeeds; once the owner is confirmed, holding no
+// state, the other principal's proposal of the name is answered a new client
+// ID; the owner asking again with its own verifier and a new callback is confirmed
 // under the same client ID, the callback taken; and before any confirm the
 // second principal's proposal of a name replaces the first's.
 func TestNFSv40TwoPrincipalsOverTheWire(t *testing.T) {
@@ -282,15 +282,11 @@ func TestNFSv40TwoPrincipalsOverTheWire(t *testing.T) {
 		t.Fatalf("the owner's confirm answered %d after another principal's, want NFS4_OK", st)
 	}
 
-	got := do(101, opSetClientID, setClientIDArgsOf("wire-client", "127.0.0.1.0.9"))
-	if st := status(got); st != statusInUse {
-		t.Fatalf("SETCLIENTID of a confirmed name by another principal answered %d, want CLID_INUSE", st)
-	}
-
-	for held := vfs.ClientID(1); held <= 16; held++ {
-		if _, ok := h.Sessions.Confirm(held); ok {
-			t.Errorf("the table holds a proposal for client %d after CLID_INUSE, want none", held)
-		}
+	// The owner holds no state, so the other principal may take the name
+	// (RFC 7530 section 9.1.2); TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback
+	// shows it refused while the owner holds some.
+	if taken, _ := propose(101, "wire-client", "127.0.0.1.0.9"); bytes.Equal(taken, id) {
+		t.Errorf("another principal's SETCLIENTID of a stateless name was answered the owner's client %x, want a new one", id)
 	}
 
 	again, cnf2 := propose(100, "wire-client", "127.0.0.1.0.2")

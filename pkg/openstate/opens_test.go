@@ -2,6 +2,7 @@ package openstate
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -201,18 +202,29 @@ func TestAnAppendOnlyOpenOnlyAppends(t *testing.T) {
 	}
 }
 
-// A downgrade narrows an open to masks within its own, applies at once, and
-// raises its reference's sequence, so the reference as it was is old; I/O
-// through the open is held to what it holds now.
+// A downgrade narrows an open to masks within its own that are the union of
+// some of the requests that made or widened it, applies at once, and raises
+// its reference's sequence, so the reference as it was is old; I/O through
+// the open is held to what it holds now (RFC 7530 section 16.19.4).
 func TestDowngrade(t *testing.T) {
 	f := newFixture(t)
 	a, b := f.caller(t, smb("alice-pc")), f.caller(t, smb("bob-pc"))
 	file := anyFile()
-	o := f.mustOpen(t, a, file, OpenRequest{Access: rd | wr, Deny: wr})
+	f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "oo")})
+	o := f.mustOpen(t, a, file, OpenRequest{Access: wr, Deny: wr, Owner: owner(a, "oo")})
 	ref := OpenRef{Kind: RefOpened, State: o.Ref, Handle: handle(file.ID)}
 
-	if _, err := f.Opens().Downgrade(ctx, a, ref, Seqs{}, rd|wr|del, wr); !errors.Is(err, ErrInvalid) {
-		t.Errorf("a downgrade to more access: %v, want ErrInvalid", err)
+	for _, c := range []struct {
+		what         string
+		access, deny entity.AccessMask
+	}{
+		{"to more access", rd | wr | del, wr},
+		{"to a mode no request asked", rd, wr},
+		{"to another mode no request asked", wr, 0},
+	} {
+		if _, err := f.Opens().Downgrade(ctx, a, ref, Seqs{}, c.access, c.deny); !errors.Is(err, ErrInvalid) {
+			t.Errorf("a downgrade %s: %v, want ErrInvalid", c.what, err)
+		}
 	}
 	if _, err := f.Opens().Downgrade(ctx, a, ref, Seqs{}, rd, 0); err != nil {
 		t.Fatal(err)
@@ -229,6 +241,30 @@ func TestDowngrade(t *testing.T) {
 	}
 	if _, err := f.open(b, file, OpenRequest{Access: wr}); err != nil {
 		t.Errorf("a write open once the deny-write was downgraded away: %v", err)
+	}
+}
+
+// Repeated OPENs of one mode by one owner keep one ask, so a client opening
+// a file it holds again and again grows nothing; a new mode adds one.
+func TestRepeatedOpensKeepOneAsk(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, smb("alice-pc"))
+	file := anyFile()
+	for range 10 {
+		f.mustOpen(t, a, file, OpenRequest{Access: rd, Owner: owner(a, "oo")})
+	}
+	f.mustOpen(t, a, file, OpenRequest{Access: wr, Owner: owner(a, "oo")})
+	var asks []shareAsk
+	if err := f.step(file.ID, func(e *entry) error {
+		for _, o := range e.opens {
+			asks = o.asks
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []shareAsk{{rd, 0}, {wr, 0}}; !slices.Equal(asks, want) {
+		t.Errorf("the open's asks after ten OPENs of read and one of write: %v, want %v", asks, want)
 	}
 }
 

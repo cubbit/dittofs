@@ -1461,7 +1461,7 @@ func TestOwnerSequence(t *testing.T) {
 	if !errors.Is(err, ErrLocked) {
 		t.Fatalf("a lock introducing an owner, against the host's: %v, want ErrLocked", err)
 	}
-	if _, err := f.Opens().Downgrade(ctx, a, refOf(o1), num(7), rd, 0); err != nil {
+	if _, err := f.Opens().Downgrade(ctx, a, refOf(o1), num(7), rd|wr, wr); err != nil {
 		t.Fatalf("the owner's next number after the refusals: %v; want the refused open and lock alone to have advanced it", err)
 	}
 
@@ -1570,7 +1570,7 @@ func TestCallsAnswerTheNewSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seq, err = f.Opens().Downgrade(ctx, a, opened(seq), num(3), rd, 0); err != nil {
+	if seq, err = f.Opens().Downgrade(ctx, a, opened(seq), num(3), rd|wr, 0); err != nil {
 		t.Fatalf("a downgrade naming the sequence the confirm answered: %v", err)
 	}
 	if err := f.Checks().CheckIO(ctx, a, file, opened(seq), br(0, 1), entity.ReadData); err != nil {

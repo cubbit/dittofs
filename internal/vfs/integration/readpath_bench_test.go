@@ -349,7 +349,7 @@ func (f *readPathFixture) serveNFS(b *testing.B) netip.AddrPort {
 	s.Versions = settings.VersionRange{Min: "3", Max: "4.2"}
 	s.Port = 0
 	s.Addrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-	srv, err := nfs.New(adapter.Deps{VFS: f.nc.fs, Budgets: bud, Metrics: metrics.New("bench", "bench")}, s)
+	srv, err := nfs.New(adapter.Deps{VFS: f.nc.fs.Timed(), Budgets: bud, Metrics: metrics.New("bench", "bench")}, s)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -424,7 +424,8 @@ FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
 
 `VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
-request rate, throughput and per-stage wire latency, then errors and refusals.
+request rate, throughput, per-stage wire latency and per-operation service
+latency, then errors and refusals.
 
 `Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
 performance and errors.
