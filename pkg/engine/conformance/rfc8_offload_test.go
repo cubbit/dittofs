@@ -100,9 +100,10 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	// first put well inside the window.
 	const size, cut = mebi, pageSize
 	offWrite(t, f, id, 0, pattern(size, 2))
-	// The writes' existence commits first, so a capture committing existence
-	// through the offer's versions finds them covered and does not wait on
-	// the removal; only the offload guard holds the offer back.
+	// The writes' existence commits first. The pass's capture commits
+	// existence only through the offer's versions, so it finds them covered
+	// and never waits on the stalled removal: the offload guard alone holds
+	// the offer back, and the row fails if the pass skips it.
 	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
 		t.Fatalf("CommitExistence: %v", err)
 	}
@@ -308,8 +309,13 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 	}
 }
 
-// A run widened over an offloaded neighbour freezes it: the neighbour's
-// release waits for the pass, and the re-tiled refs read correctly.
+// A run widened over an offloaded neighbour reads it frozen: the neighbour's
+// release succeeds mid-pass, the pass reads the neighbour's old bytes, and
+// the re-tiled refs read correctly (RFC 8 §6.7, RFC 1 §3.3).
+//
+// ponytail: the hold is at the put, after the carver read the neighbour, so
+// the release lands after that read; a hold inside the offer's read would
+// show the frozen read itself once the fixture can hold there.
 func TestRFC8A_Widening(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
@@ -330,21 +336,19 @@ func TestRFC8A_Widening(t *testing.T) {
 	passed := make(chan error, 1)
 	go func() { passed <- f.RunPass(t.Context(), f.Share.ID) }()
 	recv(t, entered, "the widened pass's upload")
-	evicted := make(chan error, 1)
-	go func() { evicted <- f.Evict(id) }()
-	// No clock reaches the journal's wait, so a bounded wait is the assertion.
-	select {
-	case err := <-evicted:
-		t.Fatalf("the release of the offloaded neighbours returned %v while the pass widened over them uploaded; want it to wait", err)
-	case <-time.After(time.Second):
+	// The neighbours are offloaded, so their release succeeds at once.
+	if err := f.Evict(id); err != nil {
+		t.Fatalf("the release of the offloaded neighbours while the pass widened over them uploaded: %v, want it to succeed", err)
 	}
 
 	release()
 	if err := recv(t, passed, "the widened pass"); err != nil {
 		t.Fatalf("the widened pass: %v", err)
 	}
-	if err := recv(t, evicted, "the release after the pass"); err != nil {
-		t.Fatalf("the release after the pass: %v", err)
+	// Evicted again, so the read reaches the new refs' blocks, the
+	// neighbours' bytes among them as the pass read them.
+	if err := f.Evict(id); err != nil {
+		t.Fatalf("Evict after the widened pass: %v", err)
 	}
 	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
 		t.Error("the re-tiled refs read other than the file's bytes")

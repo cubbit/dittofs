@@ -42,7 +42,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 6.7 widening: a release of an offloaded neighbour waits for the pass widened over it, and the new refs read correctly. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  reason: 'RFC 8 section 6.7 widening: a release of an offloaded neighbour succeeds mid-pass, the pass widened over it reads the neighbour''s frozen old bytes, and the new refs read correctly. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
   issue: '#6280'
 
 - test: TestRFC8A_StretchEnds
