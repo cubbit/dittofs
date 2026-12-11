@@ -538,8 +538,7 @@ func aceIndex(index string, n int) int {
 // entries the server returned, inherited ones included, are written back as
 // read. It returns the descriptor as read, so a difference in the starting
 // point shows before the write. A position past the list is refused with
-// ENOENT, and an edited list too large for its 16-bit size field with E2BIG,
-// by the worker itself, alike on both sides when the lists agree.
+// ENOENT by the worker itself, alike on both sides when the lists agree.
 func editACL(r *Request) (*Output, error) {
 	name := aclXattr(r.Part)
 	before, err := getxattr(r.Path, name)
@@ -554,18 +553,7 @@ func editACL(r *Request) (*Output, error) {
 	if err := applyACEEdit(d, r); err != nil {
 		return out, err
 	}
-	return out, setACL(r.Path, name, d)
-}
-
-// setACL writes d as an ACL xattr. A descriptor whose ACL is too large for its
-// 16-bit size field is refused with E2BIG, the errno the kernel itself uses
-// for an xattr value over the limit.
-func setACL(path, name string, d *sd.SD) error {
-	b, err := d.Marshal()
-	if err != nil {
-		return unix.E2BIG
-	}
-	return unix.Setxattr(path, name, b, 0)
+	return out, unix.Setxattr(r.Path, name, d.Marshal(), 0)
 }
 
 // applyACEEdit inserts, removes or changes the one entry r names in d.

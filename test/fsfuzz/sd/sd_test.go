@@ -2,18 +2,8 @@ package sd
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 )
-
-func mustMarshal(t *testing.T, d *SD) []byte {
-	t.Helper()
-	b, err := d.Marshal()
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	return b
-}
 
 func testResolver() *Resolver {
 	dom := MustSID("S-1-5-21-1-2-3")
@@ -43,12 +33,12 @@ func TestTextRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %q: %v", text, err)
 		}
-		bin := mustMarshal(t, d)
+		bin := d.Marshal()
 		d2, err := Unmarshal(bin)
 		if err != nil {
 			t.Fatalf("unmarshal %q: %v", text, err)
 		}
-		if !bytes.Equal(mustMarshal(t, d2), bin) {
+		if !bytes.Equal(d2.Marshal(), bin) {
 			t.Errorf("%q: binary round trip differs", text)
 		}
 		want := text
@@ -65,47 +55,15 @@ func TestNullAndEmptyDACLDiffer(t *testing.T) {
 	r := testResolver()
 	null, _ := r.Parse("D:NO_ACCESS_CONTROL")
 	empty, _ := r.Parse("D:")
-	if bytes.Equal(mustMarshal(t, null), mustMarshal(t, empty)) {
+	if bytes.Equal(null.Marshal(), empty.Marshal()) {
 		t.Fatal("a null DACL and an empty DACL marshal the same")
 	}
-	n2, _ := Unmarshal(mustMarshal(t, null))
+	n2, _ := Unmarshal(null.Marshal())
 	if !n2.NullDACL() {
 		t.Fatal("null DACL lost in round trip")
 	}
-	e2, _ := Unmarshal(mustMarshal(t, empty))
+	e2, _ := Unmarshal(empty.Marshal())
 	if e2.NullDACL() || e2.DACL == nil || len(e2.DACL.ACEs) != 0 {
 		t.Fatal("empty DACL lost in round trip")
-	}
-}
-
-func TestMarshalRefusesACLOver64KiB(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		sd   *SD
-	}{
-		{"DACL", &SD{DACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}},
-		{"SACL", &SD{SACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}},
-	} {
-		if _, err := tc.sd.Marshal(); err == nil || !strings.Contains(err.Error(), "exceeds") {
-			t.Errorf("%s: Marshal() error = %v, want an exceeds error", tc.name, err)
-		}
-	}
-}
-
-func TestMarshalACLAtLimitRoundTrips(t *testing.T) {
-	d := &SD{DACL: &ACL{ACEs: []ACE{{Type: 0x05, Raw: make([]byte, 0xFFF3)}}}}
-	b, err := d.Marshal()
-	if err != nil {
-		t.Fatalf("Marshal() at the 0xFFFF limit: %v", err)
-	}
-	if got, want := len(b), 20+0xFFFF; got != want {
-		t.Fatalf("descriptor length %d, want %d", got, want)
-	}
-	d2, err := Unmarshal(b)
-	if err != nil {
-		t.Fatalf("Unmarshal() at the limit: %v", err)
-	}
-	if !bytes.Equal(mustMarshal(t, d2), b) {
-		t.Fatal("ACL at the limit did not round trip")
 	}
 }

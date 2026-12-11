@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path"
@@ -40,21 +39,6 @@ type UserCred struct {
 	UID      int    `json:"uid"`
 	GID      int    `json:"gid"`
 	Keytab   string `json:"keytab,omitempty"`
-}
-
-// validate refuses a uid or gid outside 1..0xFFFFFFFE. Such a value cannot
-// name a fixture user: a negative id or 0xFFFFFFFF would not set the worker's
-// credential as intended, and 0 would leave it running as root, where a domain
-// user is expected (DESIGN.md §4.1). The uint32 conversion happens after this.
-func (c UserCred) validate(name string) error {
-	const maxID = int64(math.MaxUint32)
-	if int64(c.UID) <= 0 || int64(c.UID) >= maxID {
-		return fmt.Errorf("user %q: uid %d outside 1..%d", name, c.UID, maxID-1)
-	}
-	if int64(c.GID) <= 0 || int64(c.GID) >= maxID {
-		return fmt.Errorf("user %q: gid %d outside 1..%d", name, c.GID, maxID-1)
-	}
-	return nil
 }
 
 // Env is everything a run needs from the fixture.
@@ -149,11 +133,6 @@ func NewRunner(env Env, hooks Hooks, log io.Writer) (*Runner, error) {
 			return nil, err
 		}
 		res.Accounts[n] = sid
-	}
-	for name, cred := range env.Users {
-		if err := cred.validate(name); err != nil {
-			return nil, err
-		}
 	}
 	return &Runner{env: env, hooks: hooks, resolver: res, self: self, log: log, workers: map[string]*workerProc{}}, nil
 }
@@ -426,15 +405,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	case "open":
 		req.Flags, err = flagsOf(a["flags"], openFlagNames)
 	case "fallocate":
-		var m uint64
-		m, err = parseFlags(a["mode"], fallocNames)
-		if err == nil {
-			if m > math.MaxUint32 {
-				err = fmt.Errorf("fallocate mode %q", a["mode"])
-			} else {
-				req.Mode = uint32(m)
-			}
-		}
+		var m int
+		m, err = flagsOf(a["mode"], fallocNames)
+		req.Mode = uint32(m)
 	case "lseek":
 		req.Whence, err = flagsOf(a["whence"], whenceNames)
 	case "rename":
@@ -478,7 +451,7 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		var d *sd.SD
 		d, err = r.resolver.Parse(a["sd"])
 		if err == nil {
-			req.SD, err = d.Marshal()
+			req.SD = d.Marshal()
 		}
 	case "aceadd":
 		req.Part, req.Index = a["part"], a["index"]
@@ -491,7 +464,7 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		var d *sd.SD
 		d, err = r.resolver.Parse(list + a["ace"])
 		if err == nil {
-			req.SD, err = d.Marshal()
+			req.SD = d.Marshal()
 		}
 	case "acedel":
 		req.Part, req.Index = a["part"], a["index"]
@@ -511,7 +484,7 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		var d *sd.SD
 		d, err = r.resolver.Parse("O:" + a["owner"] + "G:" + a["group"])
 		if err == nil {
-			req.SD, err = d.Marshal()
+			req.SD = d.Marshal()
 		}
 	case "chown":
 		req.UID, req.GID = r.localID(a["owner"]), r.localID(a["group"])
@@ -796,10 +769,6 @@ func (r *Runner) setupRound(dir, root string) error {
 	if err != nil {
 		return err
 	}
-	sdBytes, err := d.Marshal()
-	if err != nil {
-		return err
-	}
 	// A member server may still be settling just after a mount, so a setup
 	// call retries a refusal for a short time every round. Five seconds is
 	// bounded far below the cell's budget even when a reference stays broken,
@@ -812,7 +781,7 @@ func (r *Runner) setupRound(dir, root string) error {
 		if rep := setupCall(&Request{Side: side, Op: "mkdir", Path: path, Mode: 0o777}); rep.Errno != 0 || rep.Fatal != "" {
 			return fmt.Errorf("%s: mkdir %s: %s%s", side, dir, errName(rep.Errno), rep.Fatal)
 		}
-		if rep := setupCall(&Request{Side: side, Op: "setacl", Path: path, Part: "dacl", SD: sdBytes}); rep.Errno != 0 || rep.Fatal != "" {
+		if rep := setupCall(&Request{Side: side, Op: "setacl", Path: path, Part: "dacl", SD: d.Marshal()}); rep.Errno != 0 || rep.Fatal != "" {
 			return fmt.Errorf("%s: set round root: %s%s", side, errName(rep.Errno), rep.Fatal)
 		}
 	}
@@ -857,10 +826,8 @@ func (r *Runner) cleanup(dir string) {
 func (r *Runner) adminTakeOver(side, path string) {
 	own, _ := r.resolver.Parse("O:AdministratorG:DU")
 	full, _ := r.resolver.Parse("D:(A;OICI;FA;;;Administrator)(A;OICI;FA;;;WD)")
-	ownBin, _ := own.Marshal()
-	fullBin, _ := full.Marshal()
-	r.call("admin", &Request{Side: side, Op: "setowner", Path: path, Part: "owner", SD: ownBin})
-	r.call("admin", &Request{Side: side, Op: "setacl", Path: path, Part: "dacl", SD: fullBin})
+	r.call("admin", &Request{Side: side, Op: "setowner", Path: path, Part: "owner", SD: own.Marshal()})
+	r.call("admin", &Request{Side: side, Op: "setacl", Path: path, Part: "dacl", SD: full.Marshal()})
 	r.call("admin", &Request{Side: side, Op: "setdosattr", Path: path, Attrs: 0x80})
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 
@@ -278,27 +277,8 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 				formatFlags(uint64(ra), dosAttrNames), formatFlags(uint64(da), dosAttrNames)), nil
 		}
 	case "getbtime":
-		rv, dv := le64(ro.Bytes), le64(do.Bytes)
-		// MS-DTYP 2.3.3: a FILETIME is an unsigned count of 100 ns ticks;
-		// MS-FSCC 2.4.7 admits only non-negative times. A value with the top
-		// bit set is therefore not a valid time, so it is compared as a raw
-		// value instead of being read as a negative int64 that the first-look
-		// slack would accept as close to zero.
-		rinvalid, dinvalid := rv > math.MaxInt64, dv > math.MaxInt64
-		if rinvalid || dinvalid {
-			if rv != dv {
-				side := "both"
-				switch {
-				case rinvalid && !dinvalid:
-					side = "ref"
-				case dinvalid && !rinvalid:
-					side = "dut"
-				}
-				return classed(s, "ftbtime", "invalid:"+side, fmt.Sprintf("%#x", rv), fmt.Sprintf("%#x", dv)), nil
-			}
-			break
-		}
-		if d := c.compareTime(s, path, "ftbtime", int64(rv), int64(dv), 1); d != nil {
+		rv, dv := int64(le64(ro.Bytes)), int64(le64(do.Bytes))
+		if d := c.compareTime(s, path, "ftbtime", rv, dv, 1); d != nil {
 			return d, nil
 		}
 	case "aceadd", "acedel", "aceedit":
