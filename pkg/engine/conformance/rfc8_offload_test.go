@@ -47,6 +47,9 @@ const (
 	carverMax = 4 * (256 << 10)
 	// pageSize is a small extent inside one chunk: a page.
 	pageSize = 4096
+	// removalBackoff is the removal loop's wait before it runs an unfinished
+	// item again.
+	removalBackoff = time.Second
 	// listPage is the names one list of the remote store asks for.
 	listPage = 1000
 	// backstop bounds every wait on an event, so a row whose event never
@@ -101,9 +104,10 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 	const size, cut = mebi, pageSize
 	offWrite(t, f, id, 0, pattern(size, 2))
 	// The writes' existence commits first. The pass's capture commits
-	// existence only through the offer's versions, so it finds them covered
-	// and never waits on the stalled removal: the offload guard alone holds
-	// the offer back, and the row fails if the pass skips it.
+	// existence through the newest content write's version, never a pending
+	// removal's, so it finds them covered and never waits on the stalled
+	// removal: the offload guard alone holds the offer back, and the row fails
+	// if the pass skips it.
 	if err := f.E.CommitExistence(t.Context(), f.Share.ID, id); err != nil {
 		t.Fatalf("CommitExistence: %v", err)
 	}
@@ -118,6 +122,7 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 		t.Fatalf("CommitExistence: %v", err)
 	}
 	ageOut(f)
+	before := stored(t, f.Remote()) // the first pass's block
 
 	stall := newHold(t, "set", "F‖*‖rm‖*", nil)
 	f.FaultStore(stall)
@@ -133,8 +138,8 @@ func TestRFC8A_GuardAcrossARemoval(t *testing.T) {
 		t.Fatalf("the pass returned %v while the truncate was between its journal step and its transaction; want the offer to wait", err)
 	case <-time.After(time.Second):
 	}
-	if objs := stored(t, f.Remote()); len(objs) != 0 {
-		t.Fatalf("the pass stored %v while the truncate was stalled; want the offer to wait", objs)
+	if objs := stored(t, f.Remote()); !slices.Equal(objs, before) {
+		t.Fatalf("the pass stored %v while the truncate was stalled, the store held %v before it; want the offer to wait", objs, before)
 	}
 
 	f.Heal()
@@ -337,6 +342,9 @@ func TestRFC8A_Widening(t *testing.T) {
 	go func() { passed <- f.RunPass(t.Context(), f.Share.ID) }()
 	recv(t, entered, "the widened pass's upload")
 	// The neighbours are offloaded, so their release succeeds at once.
+	if got := f.Offloaded(id); len(got) == 0 {
+		t.Fatal("the journal marks no neighbour offloaded mid-pass, so the release releases nothing")
+	}
 	if err := f.Evict(id); err != nil {
 		t.Fatalf("the release of the offloaded neighbours while the pass widened over them uploaded: %v, want it to succeed", err)
 	}
@@ -345,11 +353,18 @@ func TestRFC8A_Widening(t *testing.T) {
 	if err := recv(t, passed, "the widened pass"); err != nil {
 		t.Fatalf("the widened pass: %v", err)
 	}
-	// Evicted again, so the read reaches the new refs' blocks, the
-	// neighbours' bytes among them as the pass read them.
-	if err := f.Evict(id); err != nil {
-		t.Fatalf("Evict after the widened pass: %v", err)
+	// Re-tiled: the file chunks as one pass over its current bytes does,
+	// which a run carving only the dirty bytes would not.
+	_, whole := f.File("whole")
+	offWrite(t, f, whole, 0, want)
+	ageOut(f)
+	offPass(t, f)
+	if got, w := extentsOf(t, f, id, n), extentsOf(t, f, whole, n); !slices.Equal(got, w) {
+		t.Errorf("after the widened pass the chunking is %v, want one pass's over the same bytes %v: the run re-tiled over its neighbours", got, w)
 	}
+	// Evicted whole, so the read reaches the new refs' blocks, the
+	// neighbours' bytes among them as the pass read them.
+	evictMarked(t, f, id, n)
 	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, want) {
 		t.Error("the re-tiled refs read other than the file's bytes")
 	}
@@ -450,7 +465,10 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name)); err != nil {
 				return fmt.Errorf("unlink: %w", err)
 			}
-			_, err := f.E.Delete(t.Context(), f.Share.ID, id)
+			retry, err := f.E.Delete(t.Context(), f.Share.ID, id)
+			if err == nil && retry != nil {
+				return errors.New("the release is pending on the removal loop, want it finished in the call")
+			}
 			return err
 		}, nil},
 		{"clone", func(t *testing.T, f *enginetest.Fixture, source, id entity.FileID, _ string) error {
@@ -1069,7 +1087,8 @@ func refsFrom(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 
 // refsGone waits until no ref record of file id starts at or past off: a
 // removal masks the refs at once and its second phase drops their keys on the
-// removal loop after the call returns. Polling the store's keys is waiting on
+// removal loop after the call returns, advancing the clock so an item retried
+// after the loop's backoff runs. Polling the store's keys is waiting on
 // that condition; the row fails naming the refs left once the backstop
 // passes.
 func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) {
@@ -1079,6 +1098,9 @@ func refsGone(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64) 
 		if len(got) == 0 {
 			return
 		}
+		// A phase-2 item that did not finish waits out the loop's backoff on
+		// the fixture's clock.
+		f.Clock.Advance(removalBackoff)
 		if time.Now().After(deadline) {
 			t.Fatalf("refs of file %v at %v, at or past %d, remain %v after the removal", id, got, off, backstop)
 		}

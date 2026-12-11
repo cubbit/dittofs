@@ -56,6 +56,10 @@ func (f *Fixture) CrashStore() {
 // entries joined into one extent. The engine's Handle declares no call that
 // reads the bits, so the fixture reads them through the journal's own
 // inspection. It fails the row over the fake journal.
+//
+// decision: it reports held entries only: a retained entry is superseded
+// content a read no longer serves, so its bit marks nothing evictable. Report
+// retained entries too if a row ever needs to see a bit an overwrite left.
 func (f *Fixture) Offloaded(id entity.FileID) []entity.Extent {
 	f.t.Helper()
 
