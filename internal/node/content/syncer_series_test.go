@@ -14,6 +14,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/syncer"
 )
 
@@ -112,13 +113,13 @@ func value(m *dto.Metric) float64 {
 	}
 }
 
-// Over a zero Stats with one store per half, the export is exactly RFC 3
+// Over a zero Stats with two stores per half, the export is exactly RFC 3
 // §2.12's names, each of its type and labels, every closed-label value of
-// every series present at 0 in both halves, retries_total{reason="verify"}
-// included, and nothing else.
+// every series present at 0 in both halves and for each store under its
+// Name, retries_total{reason="verify"} included, and nothing else.
 func TestSyncerSeriesMatchRFC(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	fams := gatherSyncer(t, statsOf(withStores(1)))
+	fams := gatherSyncer(t, statsOf(withStores(2)))
 	got := map[string]*dto.MetricFamily{}
 	for _, f := range fams {
 		got[f.GetName()] = f
@@ -141,6 +142,9 @@ func TestSyncerSeriesMatchRFC(t *testing.T) {
 			t.Errorf("series %s: a histogram not in seconds", name)
 		}
 		want := max(1, len(row.closed)) * 2
+		if slices.Contains(row.labels, "store") {
+			want *= 2
+		}
 		if len(f.GetMetric()) != want {
 			t.Errorf("series %s: %d label sets, want %d", name, len(f.GetMetric()), want)
 		}
@@ -151,16 +155,17 @@ func TestSyncerSeriesMatchRFC(t *testing.T) {
 				t.Errorf("series %s: labels %v, want %v", name, names, row.labels)
 			}
 			if v := value(m); v != 0 {
-				t.Errorf("series %s%v: %v, want 0 at registration", name, l, v)
+				t.Errorf("series %s%v: %v, want 0 over a zero Stats", name, l, v)
 			}
 			if row.closed != nil {
-				seen[l["half"]+"/"+l[row.labels[len(row.labels)-1]]] = true
+				seen[l["half"]+"/"+l["store"]+"/"+l[row.labels[len(row.labels)-1]]] = true
 			}
 		}
-		for _, half := range []string{"upload", "fetch"} {
+		for _, store := range []string{"up-0", "up-1", "fetch-0", "fetch-1"} {
+			half := map[bool]string{true: "upload", false: "fetch"}[strings.HasPrefix(store, "up-")]
 			for _, v := range row.closed {
-				if !seen[half+"/"+v] {
-					t.Errorf("series %s: no %s=%q in half %s", name, row.labels[len(row.labels)-1], v, half)
+				if !seen[half+"/"+store+"/"+v] {
+					t.Errorf("series %s: no %s=%q for store %s in half %s", name, row.labels[len(row.labels)-1], v, store, half)
 				}
 			}
 		}
@@ -247,26 +252,26 @@ func syncerLeaves(prefix string, v reflect.Value, f func(path string, leaf refle
 	}
 }
 
-// Each leaf of a half, set alone to a value no other leaf holds, moves
-// exactly the one series its row names, in that half and store, to that
-// value: seconds for a duration, 1 for true, a histogram's count. A leaf with
-// no row, such as a field added to Stats and not exported, fails.
+// Each leaf of a half, set alone on the second of two stores to a value no
+// other leaf holds, moves exactly the one series its row names, in that half
+// and under that store's name, to that value: seconds for a duration, 1 for
+// true, a histogram's count. The first store's series stay as they were. A
+// leaf with no row, such as a field added to Stats and not exported, fails.
 func TestSyncerSeriesFieldWalk(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	base := sampleMap(gatherSyncer(t, statsOf(withStores(1))))
+	base := sampleMap(gatherSyncer(t, statsOf(withStores(2))))
+	shape := reflect.ValueOf(withStores(1).Upload)
 	n := 0
 	for _, half := range []string{"upload", "fetch"} {
-		probe := withStores(1)
-		halves := map[string]*syncer.Half{"upload": &probe.Upload, "fetch": &probe.Fetch}
-		syncerLeaves("", reflect.ValueOf(halves[half]).Elem(), func(path string, _ reflect.Value) {
+		syncerLeaves("", shape, func(path string, _ reflect.Value) {
 			n++
 			want := float64(n + 1)
-			s := withStores(1)
+			s := withStores(2)
 			h := map[string]*syncer.Half{"upload": &s.Upload, "fetch": &s.Fetch}[half]
 			leaf := reflect.ValueOf(h).Elem()
 			for _, p := range strings.Split(path, ".") {
 				if leaf.Kind() == reflect.Slice {
-					leaf = leaf.Index(0)
+					leaf = leaf.Index(1)
 				}
 				leaf = leaf.FieldByName(p)
 			}
@@ -290,12 +295,15 @@ func TestSyncerSeriesFieldWalk(t *testing.T) {
 			}
 			key := "dittofs_" + row.name + "|half=" + half
 			if strings.HasPrefix(path, "Stores.") {
-				key += "|store=" + h.Stores[0].Name
+				key += "|store=" + h.Stores[1].Name
 			}
 			if row.label != "" {
 				key += "|" + row.label + "=" + row.value
 			}
 			got := sampleMap(gatherSyncer(t, statsOf(s)))
+			if len(got) != len(base) {
+				t.Errorf("leaf %s.%s: %d samples, want %d", half, path, len(got), len(base))
+			}
 			var moved []string
 			for k, v := range got {
 				if v != base[k] {
@@ -368,13 +376,16 @@ func TestSyncerSeriesHistogram(t *testing.T) {
 		t.Errorf("sum: %v, want 1.5 seconds", got.GetSampleSum())
 	}
 	bounds := syncer.Histogram{}.Bounds()
-	if len(got.GetBucket()) != len(bounds) {
-		t.Fatalf("buckets: %d, want %d", len(got.GetBucket()), len(bounds))
+	if len(bounds) != len(metrics.Request.Bounds()) || len(got.GetBucket()) != len(bounds) {
+		t.Fatalf("buckets: %d exported over %d bounds, want RFC 25's %d request buckets", len(got.GetBucket()), len(bounds), len(metrics.Request.Bounds()))
 	}
 	for i, b := range got.GetBucket() {
 		want := uint64(2)
 		if i >= 9 {
 			want = 5
+		}
+		if bounds[i].Seconds() != metrics.Request.Bounds()[i] {
+			t.Errorf("bound %d: %v, want RFC 25's request bucket %v", i, bounds[i].Seconds(), metrics.Request.Bounds()[i])
 		}
 		if b.GetUpperBound() != bounds[i].Seconds() || b.GetCumulativeCount() != want {
 			t.Errorf("bucket %d: le=%v count %d, want le=%v count %d", i, b.GetUpperBound(), b.GetCumulativeCount(), bounds[i].Seconds(), want)
@@ -395,6 +406,7 @@ func TestSyncerSeriesUnreadOmits(t *testing.T) {
 // _sum and _count included; the largest, queue_wait_seconds, has 8,064.
 func TestSyncerSeriesBudget(t *testing.T) {
 	prof.Watch(t, prof.Options{})
+	sawQueueWait := false
 	for _, f := range gatherSyncer(t, statsOf(withStores(64))) {
 		n := 0
 		for _, m := range f.GetMetric() {
@@ -406,8 +418,59 @@ func TestSyncerSeriesBudget(t *testing.T) {
 		if n > 10000 {
 			t.Errorf("series %s: %d samples at 64 stores, want at most 10000", f.GetName(), n)
 		}
-		if f.GetName() == "dittofs_syncer_queue_wait_seconds" && n != 8064 {
-			t.Errorf("series %s: %d samples at 64 stores, want 8064", f.GetName(), n)
+		if f.GetName() == "dittofs_syncer_queue_wait_seconds" {
+			sawQueueWait = true
+			if n != 8064 {
+				t.Errorf("series %s: %d samples at 64 stores, want 8064", f.GetName(), n)
+			}
 		}
+	}
+	if !sawQueueWait {
+		t.Error("series dittofs_syncer_queue_wait_seconds: missing at 64 stores")
+	}
+}
+
+// A half with no stores still exports its pool-wide gauges, and nothing else.
+func TestSyncerSeriesNoStores(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	s := syncer.Stats{Upload: syncer.Half{Workers: 3, DetachedBuffers: 2}}
+	got := sampleMap(gatherSyncer(t, statsOf(s)))
+	want := map[string]float64{
+		"dittofs_syncer_workers|half=upload": 3, "dittofs_syncer_detached_buffers|half=upload": 2,
+		"dittofs_syncer_workers|half=fetch": 0, "dittofs_syncer_detached_buffers|half=fetch": 0,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("no stores: exported %v, want %v", got, want)
+	}
+}
+
+// A store whose name is empty or not valid UTF-8 exports none of its series,
+// without panicking the scrape; the other store in its half is unaffected.
+func TestSyncerSeriesBadNameOmitsStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	for _, bad := range []string{"", "bad\xff"} {
+		s := withStores(2)
+		s.Upload.Stores[0].Name = bad
+		got := sampleMap(gatherSyncer(t, statsOf(s)))
+		for k := range got {
+			if strings.Contains(k, "|half=upload|store=") && !strings.Contains(k, "|store=up-1") {
+				t.Errorf("name %q: exported %s, want none of its series", bad, k)
+			}
+		}
+		if _, ok := got["dittofs_syncer_bytes_total|half=upload|store=up-1"]; !ok {
+			t.Errorf("name %q: the other store's bytes_total is missing", bad)
+		}
+	}
+}
+
+// Two stores under one name make Gather fail, naming the duplicate.
+func TestSyncerSeriesDuplicateNameFailsGather(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	s := withStores(2)
+	s.Upload.Stores[1].Name = s.Upload.Stores[0].Name
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(content.SyncerSeries(statsOf(s)))
+	if _, err := reg.Gather(); err == nil {
+		t.Error("Gather over two stores named alike: no error, want one naming the duplicate series")
 	}
 }
