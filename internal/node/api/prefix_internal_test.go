@@ -42,6 +42,8 @@ func TestEndpointKey(t *testing.T) {
 		{"https://s3.example/base", "https://s3.example", false},
 		{"https://s3.other", "https://s3.example", false},
 		{"https://[::1]:443", "https://[::1]", true},
+		{"https://%zz", "https://%zz", true},
+		{"https://%zz", "https://%ZZ", false},
 	} {
 		if got := endpointKey(tc.a) == endpointKey(tc.b); got != tc.want {
 			t.Errorf("endpointKey(%q) == endpointKey(%q): %v (%q, %q), want %v",

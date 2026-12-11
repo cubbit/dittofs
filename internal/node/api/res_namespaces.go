@@ -42,12 +42,8 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // others at their default, encoded by the settings table, beside the rows
 // that carry the effective values.
 //
-// decision: a namespace's prefix is judged against every other namespace on
-// the same endpoint and bucket, through prefixFree, at the create alone,
-// rather than by the namespace claim (RFC 27 section 2.1), which no plan
-// orders before the remote tier's first put. Two stores must not share a
-// namespace (RFC 4 section 4.2) and share a bucket only under different
-// prefixes (RFC 4 C.2). Withdrawn once the store's open proves the claim.
+// decision: a prefix overlapping another namespace's is refused; see
+// prefixFree.
 //
 // decision: encrypts is stated by the operator and checked here against the
 // store's chain, read tracked in the write's transaction, since only the
@@ -115,39 +111,34 @@ const (
 
 // prefixFree refuses prefix, a new namespace's on store, when another
 // namespace's prefix overlaps it on the same endpoint and bucket, naming
-// spec.settings.remote.prefix and the other namespace. It reads every
-// namespace tracked, so two creates racing each other read each other's
-// record, and the second one retries and is refused.
+// spec.settings.remote.prefix, the other namespace and its prefix. It reads
+// every namespace tracked, so of two creates racing each other the second
+// retries and is refused. A stored prefix, endpoint or bucket row that exists
+// but is no JSON string is refused as corrupt rather than skipped, so a
+// damaged row never lets an overlap through; an absent row, or an absent or
+// malformed stated prefix, which the settings table refuses first, is
+// skipped.
 //
-// decision: only the create is judged, never the namespaces already stored:
-// two created before this check may overlap each other, and nothing refuses
-// or reports them. A prefix and a bucket never change after their first
-// value (the location gate refuses them), and an endpoint changes only to one
-// proven to reach the same content, already the same bucket under another
-// spelling (see endpointKey), so the create is the one place a new overlap
-// can start.
-// A deleted namespace's prefix is free once its record goes, though its
-// objects stay in the bucket until something drains them; once a deletion
-// keeps the record under a drain mark, the record keeps its prefix taken
-// here until the drain removes it.
-//
-// decision: an absent prefix is not judged, since the node's table declares
-// the key required and refuses its absence first; only a test's table
-// without it reaches this with none.
-//
-// ponytail: reads every namespace's prefix row, O(N) in the namespace count
-// per create. Index namespaces by endpoint, bucket and prefix once a create
-// must not read them all.
+// decision: the prefix is judged here rather than by the namespace claim
+// (RFC 27 section 2.1), which no plan orders before the remote tier's first
+// put: two stores must not share a namespace (RFC 4 section 4.2) and share a
+// bucket only under different prefixes (RFC 4 C.2). Only the create is
+// judged, never the namespaces already stored: two created before this check
+// may overlap each other, and nothing refuses or reports them. A prefix and
+// a bucket never change after their first value, and an endpoint never
+// changes after its first value either (the location gate refuses each), so
+// the create is the one place a new overlap can start. A deleted namespace's
+// prefix is freed at once, with its record, though its objects stay in the
+// bucket until something drains them. Any other path that creates a
+// namespace, a provisioning apply among them, must run this check in its
+// transaction. Withdrawn once the store's open proves the claim.
 func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
-	if stated == nil {
+	var prefix string
+	if json.Unmarshal(stated, &prefix) != nil {
 		return nil
 	}
-	var prefix string
-	if err := json.Unmarshal(stated, &prefix); err != nil {
-		return &fieldError{field: "spec.settings." + keyPrefix, detail: "not a string"}
-	}
-	at, err := locationOf(tx, store)
-	if err != nil {
+	at, ok, err := locationOf(tx, store)
+	if err != nil || !ok {
 		return err
 	}
 	all, err := tx.EveryNamespace()
@@ -155,48 +146,57 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 		return err
 	}
 	for _, n := range all {
-		row, ok, err := tx.Setting(namespaceScope(n.ID), keyPrefix)
+		theirs, ok, err := stringRow(tx, namespaceScope(n.ID), keyPrefix)
 		if err != nil {
 			return err
 		}
-		var theirs string
-		if !ok || json.Unmarshal(row.Value, &theirs) != nil || !prefixesOverlap(prefix, theirs) {
+		if !ok || !prefixesOverlap(prefix, theirs) {
 			continue
 		}
-		there, err := locationOf(tx, n.Store)
+		there, ok, err := locationOf(tx, n.Store)
 		if err != nil {
 			return err
 		}
-		if there == at {
+		if ok && there == at {
 			return &fieldError{field: "spec.settings." + keyPrefix, detail: fmt.Sprintf(
-				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another (RFC 4 §4.2, C.2)",
+				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another",
 				prefix, theirs, idString(n.ID))}
 		}
 	}
 	return nil
 }
 
+// stringRow is the setting key at scope as a string, read tracked; false
+// when the row is absent, and vfserr.ErrCorrupt when it is present but no
+// JSON string.
+func stringRow(tx entity.ControlPlaneTx, scope entity.SettingScope, key string) (string, bool, error) {
+	row, ok, err := tx.Setting(scope, key)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	var v string
+	if err := json.Unmarshal(row.Value, &v); err != nil {
+		return "", false, fmt.Errorf("%s at %s %s is no string: %w", key, scope.Kind, idString(scope.ID), vfserr.ErrCorrupt)
+	}
+	return v, true, nil
+}
+
 // location is where a store's objects live: its endpoint, as endpointKey
 // spells it, and its bucket.
 type location struct{ endpoint, bucket string }
 
-// locationOf reads store's endpoint and bucket, tracked. A row that is
-// absent or no string reads as empty, which matches only another store's
-// equally empty row: the table requires both and checks their form.
-func locationOf(tx entity.ControlPlaneTx, store [16]byte) (location, error) {
-	var at location
-	ep, _, err := tx.Setting(storeScope(store), storeEndpoint)
-	if err != nil {
-		return location{}, err
+// locationOf reads store's endpoint and bucket, tracked; false when either
+// row is absent.
+func locationOf(tx entity.ControlPlaneTx, store [16]byte) (location, bool, error) {
+	ep, ok, err := stringRow(tx, storeScope(store), storeEndpoint)
+	if err != nil || !ok {
+		return location{}, false, err
 	}
-	b, _, err := tx.Setting(storeScope(store), keyBucket)
-	if err != nil {
-		return location{}, err
+	b, ok, err := stringRow(tx, storeScope(store), keyBucket)
+	if err != nil || !ok {
+		return location{}, false, err
 	}
-	_ = json.Unmarshal(ep.Value, &at.endpoint) // absent or malformed reads as empty
-	_ = json.Unmarshal(b.Value, &at.bucket)
-	at.endpoint = endpointKey(at.endpoint)
-	return at, nil
+	return location{endpoint: endpointKey(ep), bucket: b}, true, nil
 }
 
 // prefixesOverlap reports whether one prefix is the other or begins with
@@ -212,10 +212,11 @@ func prefixesOverlap(a, b string) bool {
 // its host lowercased, the https default port 443 dropped, and its path
 // without a trailing "/". An endpoint url.Parse refuses is kept as written.
 //
-// decision: only the spelling of one URL is folded. Two names of one service
-// (an alias, an IP beside its host name, a virtual-hosted beside a
-// path-style address) compare different, so namespaces on them are not
-// judged against each other. Withdrawn by the namespace claim, which finds
+// decision: only these three foldings of one URL's spelling are made. Other
+// spellings of it (a port written :0443, a trailing dot on the host, a path
+// holding "//") and two names of one service (an alias, an IP beside its host
+// name, a virtual-hosted beside a path-style address) compare different, so
+// namespaces on them are not judged against each other. Withdrawn by the namespace claim, which finds
 // the other namespace's objects wherever its endpoint is spelled.
 func endpointKey(endpoint string) string {
 	u, err := url.Parse(endpoint)

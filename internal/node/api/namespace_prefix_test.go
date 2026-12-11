@@ -18,7 +18,7 @@ func locatedStore(endpoint, bucket string) string {
 // namespace's on the same endpoint and bucket, whichever store states them
 // and however the endpoint is spelled; another bucket, another endpoint or a
 // sibling prefix is created, and so is a prefix once its namespace is
-// deleted.
+// deleted. The refusal names the other namespace and its prefix.
 func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	s := remoteServe(t, entity.RoleOperator)
 	first := s.createStore(t, locatedStore("https://s3.example", "b1"))
@@ -37,7 +37,7 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	} {
 		before := s.written(t)
 		refusedAs(t, tc.name, create(tc.name, tc.store, tc.prefix),
-			http.StatusBadRequest, "invalid", "spec.settings.remote.prefix")
+			http.StatusBadRequest, "invalid", "spec.settings.remote.prefix", taken, `overlaps \"a/b/\"`)
 		if after := s.written(t); after != before {
 			t.Errorf("%s: the refused create wrote:\n got %s\nwant %s", tc.name, after, before)
 		}
@@ -61,4 +61,16 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	if r := create("after the deletion", same, "a/b/"); r.status != http.StatusCreated {
 		t.Errorf("the prefix of a deleted namespace: answered %d %s, want 201", r.status, r.body)
 	}
+
+	// A stored row that is present but no string is refused as corrupt,
+	// never skipped: a bucket row of another namespace's store, read when
+	// the prefixes overlap, and then any namespace's prefix row, which
+	// refuses every create until it is repaired.
+	third := s.createStore(t, locatedStore("https://s3.example", "b3"))
+	s.apiNamespace(t, third, `{"remote.prefix":"d/","encrypts":false}`)
+	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `1`)
+	refusedAs(t, "a bucket row that is no string", create("corrupt bucket", same, "d/"), http.StatusInternalServerError, "corrupt", "")
+	ns := s.apiNamespace(t, first, `{"remote.prefix":"c/","encrypts":false}`)
+	s.putSetting(t, namespaceAt(idOf(t, ns)), "remote.prefix", `{"x":1}`)
+	refusedAs(t, "a prefix row that is no string", create("corrupt prefix", same, "c/"), http.StatusInternalServerError, "corrupt", "")
 }
