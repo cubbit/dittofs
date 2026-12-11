@@ -21,7 +21,10 @@
     # cgit serves only git's dumb http protocol, which cannot fetch shallow,
     # and Nix fetches a locked git input shallow when the lock records its
     # revCount. So their flake.lock entries carry no revCount: drop it again
-    # after `nix flake update` writes one back.
+    # after `nix flake update` writes one back. Upstream Nix fetches a locked
+    # git input shallow even then, so only Determinate Nix fetches these; any
+    # Nix substitutes them by narHash from the CI binary cache, which holds
+    # their sources (.github/actions/nix-cache, docs/internals/testing.md).
     cthon04-src = {
       url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git";
       flake = false;
