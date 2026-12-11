@@ -427,7 +427,9 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 }
 
 // next serves class k: the store at the cursor gives one of its flows its
-// turn. It walks no store or flow that may not run, but for the one capped
+// turn. The store level has no deficit of its own: each visit gives one flow
+// on the store its turn, so a store's share is one flow turn a round whatever
+// its number of flows, and a round is counted per level. It walks no store or flow that may not run, but for the one capped
 // store a pool's caps allow.
 func (s *Sched) next(k *class) *Entry {
 	skips := 0
@@ -575,7 +577,7 @@ func (s *Sched) jump(k *class) {
 }
 
 // spliceStores splices the store-wheel slot of the current round onto the
-// ring in one step, its stores' bucket bits with it. Each store settles,
+// ring in one step. Each store settles,
 // catching up the rounds it sat out, at its first visit or touch.
 func (s *Sched) spliceStores(k *class) {
 	i := k.round % 64
@@ -588,14 +590,9 @@ func (s *Sched) spliceStores(k *class) {
 	spliceBefore(&k.ring, h)
 	s.ops++
 
-	for m := k.slotBits[i]; m != 0; m &= m - 1 {
-		b := bits.TrailingZeros64(m)
-		k.count[b] += k.slotCount[i][b]
-		k.slotCount[i][b] = 0
-	}
-
-	k.buckets |= k.slotBits[i]
-	k.slotBits[i] = 0
+	// The slot's bits drop with it: a spliced store enters its bucket at its
+	// first visit, so one still in debt raises no other store's quantum.
+	k.slotBits[i], k.slotCount[i] = 0, [64]int32{}
 	k.ringLen += k.slotLen[i]
 	k.slotLen[i] = 0
 }
@@ -634,7 +631,8 @@ func (s *Sched) settle(sc *storeClass) {
 	sc.where = onRing
 	s.catchUp(sc)
 	s.spliceFlows(sc)
-	s.rebucket(sc)
+	sc.bbit = bitOf(sc.st.est)
+	s.bucketAdd(k, sc.bbit)
 
 	if sc.ring.empty() {
 		s.leaveRing(sc)
@@ -976,7 +974,11 @@ func (s *Sched) rebucket(sc *storeClass) {
 // only for flows that keep work queued: a caller with one transfer
 // outstanding at a time never parks. A flow's slot is fixed by the quantum it
 // parked at, so a quantum that rises meanwhile can keep it parked past the
-// round its debt was paid. Revisit when a profile shows flows whose queues
+// round its debt was paid. A store spliced back from its wheel enters its
+// quantum bucket and the count of waiting stores only at its first visit, so
+// both can lag by up to one round, in which a store can reach its cap; revisit
+// that when a profile shows a store above its fair share across rounds. Revisit
+// the forgiveness when a profile shows flows whose queues
 // empty between overruns taking more than their share of worker-time.
 //
 // ponytail: a debt over 63 rounds re-parks once per 63 rounds, and a Next

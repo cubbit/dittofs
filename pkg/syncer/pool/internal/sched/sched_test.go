@@ -26,6 +26,11 @@ func newRig(t *testing.T, pool, cp int) *rig {
 	t.Helper()
 	prof.Watch(t, prof.Options{})
 
+	return bareRig(t, pool, cp)
+}
+
+// bareRig is newRig without the leak watch, for a test that builds several.
+func bareRig(t *testing.T, pool, cp int) *rig {
 	return &rig{t: t, s: New(Config{Pool: pool, Cap: cp, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: block})}
 }
 
@@ -258,9 +263,11 @@ func TestStoreLevelRoundRobin(t *testing.T) {
 	r.store(1, 1, 2, 3, 4, 5, 6, 7, 8)
 	r.store(2, 9)
 
-	for f := FlowKey(1); f <= 9; f++ {
+	for f := FlowKey(1); f <= 8; f++ {
 		r.add(f, Background, block, 4)
 	}
+
+	r.add(9, Background, block, 32)
 
 	for i := range 32 {
 		e := r.serve()
@@ -299,7 +306,7 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 			r.s.AddStore(1, rate)
 			for f := range n {
 				r.s.AddFlow(1, FlowKey(f))
-				r.add(FlowKey(f), Background, block, 2)
+				r.add(FlowKey(f), Background, block, 3)
 			}
 
 			return r.opsOf()
@@ -308,7 +315,7 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 			r.s.AddStore(1, rate)
 			for f := range n {
 				r.s.AddFlow(1, FlowKey(f))
-				r.add(FlowKey(f), Background, block, 2)
+				r.add(FlowKey(f), Background, block, 3)
 			}
 
 			return r.indebted(n)
@@ -316,7 +323,7 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 		{"stores fresh", func(r *rig, n int) uint64 {
 			for i := range n {
 				r.store(StoreKey(i), FlowKey(i))
-				r.add(FlowKey(i), Background, block, 2)
+				r.add(FlowKey(i), Background, block, 3)
 			}
 
 			return r.opsOf()
@@ -324,19 +331,21 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 		{"stores in debt", func(r *rig, n int) uint64 {
 			for i := range n {
 				r.store(StoreKey(i), FlowKey(i))
-				r.add(FlowKey(i), Background, block, 2)
+				r.add(FlowKey(i), Background, block, 3)
 			}
 
 			return r.indebted(n)
 		}},
 	}
 
+	prof.Watch(t, prof.Options{})
+
 	for _, tc := range setups {
 		t.Run(tc.name, func(t *testing.T) {
 			var want uint64
 
 			for _, n := range []int{1, 10, 100, 500, 1000} {
-				got := tc.run(newRig(t, 1<<20, 1<<20), n)
+				got := tc.run(bareRig(t, 1<<20, 1<<20), n)
 				if n == 1 {
 					want = got
 				} else if got != want {
@@ -589,8 +598,9 @@ func TestClosedParkedFlowLeavesStoreWheel(t *testing.T) {
 }
 
 // Store S estimating 1 s and store F 100 ms, S overrunning by 8 s: when S
-// next dispatches, the two stores' worker-time is within one quantum, its
-// debt paid in the smaller quanta its rounds gave.
+// next dispatches, the two stores' worker-time is within one quantum, the
+// quantum with S waiting: its debt was paid in the smaller quanta its rounds
+// gave, not at the quantum current when it returns.
 func TestSlowStorePaysInQuantaGiven(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	r := &rig{t: t, s: New(Config{Pool: 1 << 20, Cap: 1 << 20, MaxBlock: 1 << 20})}
@@ -598,7 +608,7 @@ func TestSlowStorePaysInQuantaGiven(t *testing.T) {
 	r.s.AddStore(2, 10<<20)
 	r.s.AddFlow(1, 1)
 	r.s.AddFlow(2, 2)
-	r.add(1, Background, 1<<20, 2)
+	r.add(1, Background, 1<<20, 3)
 	r.add(2, Background, 1<<20, 400)
 
 	s := r.next()
