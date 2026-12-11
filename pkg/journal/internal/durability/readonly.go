@@ -151,9 +151,17 @@ type observedFS struct {
 	fs storage.FS
 }
 
+// wrap observes f's calls. A file that takes vectored writes is wrapped in
+// one that passes them through, so the wrapper never turns a vectored write
+// into a copy; one that does not is wrapped in one that offers none.
 func (o *observedFS) wrap(f storage.File, err error) (storage.File, error) {
 	if f != nil {
-		f = &observedFile{d: o.d, f: f}
+		of := &observedFile{d: o.d, f: f}
+		if vw, ok := f.(storage.VectorWriter); ok {
+			f = &observedVectorFile{observedFile: of, vw: vw}
+		} else {
+			f = of
+		}
 	}
 	return f, o.d.observe(err)
 }
@@ -187,6 +195,18 @@ func (o *observedFile) ReadAtDirect(p []byte, off int64) (int, error) {
 
 func (o *observedFile) WriteAt(p []byte, off int64) (int, error) {
 	n, err := o.f.WriteAt(p, off)
+	return n, o.d.observe(err)
+}
+
+// observedVectorFile is an observedFile over a file that takes vectored
+// writes.
+type observedVectorFile struct {
+	*observedFile
+	vw storage.VectorWriter
+}
+
+func (o *observedVectorFile) WritevAt(bufs [][]byte, off int64) (int, error) {
+	n, err := o.vw.WritevAt(bufs, off)
 	return n, o.d.observe(err)
 }
 
