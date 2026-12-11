@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -751,40 +752,66 @@ func TestTruncateCommitsPendingExistenceInPhase1(t *testing.T) {
 	}
 }
 
-// A truncate whose pending existence the store has committed already, as on
-// a phase 1 retried after its split commit landed, writes only phase 1's
-// keys, and is marked as freeing space: below the store's floor and above
-// its freeing floor it still commits.
-func TestATruncateOverCommittedExistencePassesBelowTheFloor(t *testing.T) {
-	var free, seen atomic.Int64
-	free.Store(1 << 50)
-	var db *badgerkv.Store
-	f := newContentFixWith(t, badgerkv.Options{Dir: t.TempDir(), FreeSpace: func(string) (int64, error) {
-		n := free.Load()
-		seen.Store(n)
-		return n, nil
-	}}, func(s kv.KV) kv.KV { db = s.(*badgerkv.Store); return s })
-	file := f.file(0)
-	pending := []PendingOp{write(2, 0, mib)}
-	f.exist(file, pending...)
+// Below the store's floor and above its freeing floor, a truncate commits
+// only when it writes nothing but phase 1's keys: one whose pending existence
+// the store has committed already, as on a phase 1 retried after its split
+// commit landed, is marked as freeing space and passes; one whose pending
+// existence phase 1 still commits writes its keys, is not marked, and is
+// refused with no space, leaving the file as it was.
+func TestATruncateBelowTheFloorPassesOnlyOverCommittedExistence(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		committed bool // the pending existence is committed before the truncate
+		refused   bool
+	}{
+		{"existence committed", true, false},
+		{"existence pending", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var free, seen atomic.Int64
+			free.Store(1 << 50)
+			var db *badgerkv.Store
+			f := newContentFixWith(t, badgerkv.Options{Dir: t.TempDir(), FreeSpace: func(string) (int64, error) {
+				n := free.Load()
+				seen.Store(n)
+				return n, nil
+			}}, func(s kv.KV) kv.KV { db = s.(*badgerkv.Store); return s })
+			file := f.file(0)
+			pending := []PendingOp{write(2, 0, mib)}
+			if c.committed {
+				f.exist(file, pending...)
+			}
+			before := f.get(file)
 
-	floor, freeing := db.Floors()
-	room := (floor + freeing) / 2
-	free.Store(room)
-	// The store reads its free space only on a commit, at most once a
-	// period; a removal passes every floor, so one is committed until it has.
-	for deadline := time.Now().Add(10 * time.Second); seen.Load() != room; time.Sleep(10 * time.Millisecond) {
-		if err := db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete([]byte("probe")) }); err != nil {
-			t.Fatalf("a removal below the floor: %v", err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the store never read %d bytes free", room)
-		}
-	}
-	if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(3, mib/2), pending); err != nil {
-		t.Fatalf("a truncate over committed existence, %d bytes free between the freeing floor %d and the floor %d: %v, want nil", room, freeing, floor, err)
-	}
-	if got := f.get(file); got.Size != mib/2 || got.Applied != entity.VersionOf(3) {
-		t.Errorf("after the truncate: size %d, applied %d; want size %d, applied 3", got.Size, got.Applied.Counter(), mib/2)
+			floor, freeing := db.Floors()
+			room := (floor + freeing) / 2
+			free.Store(room)
+			// The store reads its free space only on a commit, at most once a
+			// period; a removal passes every floor, so one is committed until it has.
+			for deadline := time.Now().Add(10 * time.Second); seen.Load() != room; time.Sleep(10 * time.Millisecond) {
+				if err := db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete([]byte("probe")) }); err != nil {
+					t.Fatalf("a removal below the floor: %v", err)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the store never read %d bytes free", room)
+				}
+			}
+			err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(3, mib/2), pending)
+			if c.refused {
+				if !errors.Is(err, syscall.ENOSPC) {
+					t.Fatalf("a truncate committing pending existence, %d bytes free between the freeing floor %d and the floor %d: %v, want ENOSPC", room, freeing, floor, err)
+				}
+				if got := f.get(file); got.Size != before.Size || got.Applied != before.Applied {
+					t.Errorf("after the refused truncate: size %d, applied %d; want size %d, applied %d", got.Size, got.Applied.Counter(), before.Size, before.Applied.Counter())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a truncate over committed existence, %d bytes free between the freeing floor %d and the floor %d: %v, want nil", room, freeing, floor, err)
+			}
+			if got := f.get(file); got.Size != mib/2 || got.Applied != entity.VersionOf(3) {
+				t.Errorf("after the truncate: size %d, applied %d; want size %d, applied 3", got.Size, got.Applied.Counter(), mib/2)
+			}
+		})
 	}
 }
