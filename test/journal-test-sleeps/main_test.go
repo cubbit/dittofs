@@ -102,6 +102,16 @@ func TestCheck(t *testing.T) {
 			name:  "a sleep inside a polling loop is still a sleep",
 			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; i++ {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
 			want:  "x_test.go:7",
+		}, {
+			name:  "a block comment's marker does not exempt the line it ends on",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\t/* bounded wait is the assertion\n\t*/ time.Sleep(time.Millisecond)\n}\n"},
+			want:  "x_test.go:7",
+		}, {
+			name:  "a block comment carrying the marker on the call's line",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { time.Sleep(time.Millisecond) /* bounded wait is the assertion */ }\n"},
+		}, {
+			name:  "a block comment opening on the call's line",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { time.Sleep(time.Millisecond) /* bounded wait is the assertion\n*/ }\n"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -111,8 +111,13 @@ func checkFile(path string) ([]finding, error) {
 
 	marked := make(map[int]bool)
 	for _, group := range file.Comments {
-		if strings.Contains(strings.ToLower(group.Text()), marker) {
-			marked[fset.Position(group.End()).Line] = true
+		for _, c := range group.List {
+			start := fset.Position(c.Slash).Line
+			for i, text := range strings.Split(c.Text, "\n") {
+				if strings.Contains(strings.ToLower(text), marker) {
+					marked[start+i] = true
+				}
+			}
 		}
 	}
 
