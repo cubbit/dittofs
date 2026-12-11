@@ -357,8 +357,8 @@ nfstest's `baseline-knfsd.sh` stays too, though it is an entry point, with `nfs-
 a dispatch-only evidence job outside the registry, which nfstest's known list cites. Its export goes
 to namespaced clients and its report compares each known-failure row, so it stays until a `knfsd`
 fixture has `clients` and `dt` has a per-row comparison. What it runs stays with it: nfstest's
-`run.sh` and grader, `grade.sh`, `common/known-failures.sh`, the helpers they source, `fetch.sh`
-for nfstest alone, and nfstest's Markdown tables, which it grades knfsd against. Which tables grade
+`run.sh` and grader, `grade.sh`, `common/known-failures.sh`, the helpers they source, and
+nfstest's Markdown tables, which it grades knfsd against. Which tables grade
 which option set moves from `suites.json` into it.
 
 ### Getting `dt`

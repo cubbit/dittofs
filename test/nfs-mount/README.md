@@ -125,14 +125,19 @@ gh workflow run nfs-knfsd-baseline.yml            # every option set
 gh workflow run nfs-knfsd-baseline.yml -f variants=v4.0,v4.1
 ```
 
-The workflow uploads each set's results and the report. Commit the report from the artifact, and
-cite the run's URL in each `known.yaml` entry it shows to be the client's. After
-editing a known-failure table, rebuild the report from those results instead of running again,
-which needs neither Linux nor root:
+The workflow uploads each set's results, one artifact per option set, and the report. Commit the
+report from its artifact, and cite the run's URL in each `known.yaml` entry it shows to be the
+client's. After editing a known-failure table, rebuild the report from those results instead of
+running again, which needs neither Linux nor root. A set's artifact holds
+`baseline-knfsd-<time>/`, that set's results and a `meta` file, so one artifact reports that set
+alone:
 
 ```bash
-test/nfs-mount/nfstest/baseline-knfsd.sh --report-only <artifact>/results/baseline-knfsd-<time>
+test/nfs-mount/nfstest/baseline-knfsd.sh --report-only <artifact>/baseline-knfsd-<time>
 ```
+
+For every set, download all the set artifacts, copy each set's directory into one directory
+beside one of their `meta` files, and pass that directory, as the workflow's `report` job does.
 
 A row's pattern can cover assertions knfsd fails and others it passes, and one assertion name
 recurs within a module, so a row knfsd fails only in part does not cover every DittoFS failure
