@@ -34,11 +34,12 @@ const (
 	// a control object (RFC 4 §4.13 leaves the bound to the profile),
 	// checked here before any put; a profile with a lower bound needs it
 	// taken from the store. A data-key rotation grows the object by about
-	// 195 bytes, so it refuses at about the 1,340th rotation, and since no
-	// record is ever deleted, a namespace rotating its data key daily
-	// reaches it in about three years and eight months. The reader refuses past
-	// the same bound, so raising it is a version 2, or older binaries refuse
-	// genuine larger objects; so is splitting the object.
+	// 195 bytes, measured under a key file, so it refuses at about the
+	// 1,340th rotation, and since no record is ever deleted, a namespace
+	// rotating its data key daily reaches it in about three years and eight
+	// months; under a key service it can fill sooner. The reader refuses
+	// past the same bound, so raising it is a version 2, or older binaries
+	// refuse genuine larger objects; so is splitting the object.
 	maxKeysObject = 256 << 10
 )
 
