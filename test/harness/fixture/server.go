@@ -421,7 +421,8 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 // configure creates the users User and User2, with their UIDs, and the
 // fixture's users, each with its UID, all with the password {password}
 // names; the remote store and namespace the shares are in; each of the
-// fixture's shares with its grants; and, for a fixture
+// fixture's shares with its grants; the fixture's lease, as the node's
+// open_state.lease, waiting until the node applied it; and, for a fixture
 // serving NFS, enables the NFS adapter on a port the system picks, and reads
 // that port.
 func (s *Server) configure(ctx context.Context) error {
@@ -460,6 +461,15 @@ func (s *Server) configure(ctx context.Context) error {
 			return err
 		}
 	}
+	if s.f.Lease != "" {
+		spec := apiv1.SettingSpec{Value: json.RawMessage(strconv.Quote(s.f.Lease))}
+		if _, err := s.client.Settings(client.ScopeInstallation, "").Put(ctx, leaseSetting, spec, "*"); err != nil {
+			return fmt.Errorf("setting the lease %s: %w", s.f.Lease, err)
+		}
+		if err := s.waitSettingApplied(ctx, leaseSetting); err != nil {
+			return err
+		}
+	}
 	if !s.f.NFS.Serves() {
 		return nil
 	}
@@ -471,9 +481,6 @@ func (s *Server) configure(ctx context.Context) error {
 	// beside a server already on the default port. It is set as the
 	// adapter's own, not left 0, so a Restart binds it again and a client
 	// mounted before the restart reaches the server after it.
-	//
-	// decision: the fixture's lease is not set, since the node has no lease
-	// setting. Set it once the node takes one.
 	port, err := freePort()
 	if err != nil {
 		return err
@@ -651,6 +658,10 @@ func (s *Server) kerberos(ctx context.Context, out string) error {
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: KDC for %s on port %d, %s's ticket in %s\n", strings.Join(principals(s.server), " "), port, User, ccacheFile)
 	return nil
 }
+
+// leaseSetting is the installation's setting the fixture's lease is
+// written to: open state's client lease, NFSv4's lease_time.
+const leaseSetting = "open_state.lease"
 
 // keytabSetting is the installation's setting that names the keytab's
 // secret, which setting the keytab writes.

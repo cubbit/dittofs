@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -176,6 +177,9 @@ func (fs *Filesystem) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bo
 
 // ChannelDown marks cl's back channel lost when the record names this node
 // as holding it, and changes nothing when it names another.
+// Lease is open state's client lease, as the node last set it.
+func (fs *Filesystem) Lease() time.Duration { return fs.open.Lease() }
+
 func (fs *Filesystem) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {

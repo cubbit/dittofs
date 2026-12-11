@@ -13,6 +13,7 @@ package vfstest
 import (
 	"context"
 	"net/netip"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -50,6 +51,10 @@ func (Null) ClientByName(ctx context.Context, c vfs.Call, p vfs.Protocol, name [
 func (Null) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (bool, error) {
 	return false, nil
 }
+
+// Lease is the default lease, so a proposal held against it lives as it
+// would on a node, not the zero value's no time at all.
+func (Null) Lease() time.Duration { return vfs.DefaultLease }
 
 func (Null) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
 	return nil

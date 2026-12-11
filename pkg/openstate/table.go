@@ -3,9 +3,11 @@ package openstate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -17,6 +19,10 @@ import (
 // state and freed with its last, so a file with none costs nothing.
 type Table struct {
 	d Deps
+
+	// period is the client lease, as SetLease last set it: DefaultLease
+	// until then.
+	period atomic.Int64
 
 	// files is split 256 ways by a FileID's first byte, which is random, so
 	// steps on different files rarely share a stripe's mutex. A stripe's mutex
@@ -242,7 +248,40 @@ func New(d Deps) (*Table, error) {
 	for i := range t.files {
 		t.files[i].entries = map[entity.FileID]*entry{}
 	}
+	t.period.Store(int64(DefaultLease))
 	return t, nil
+}
+
+// CheckLease refuses a lease outside [MinLease, MaxLease] or not a whole
+// number of seconds, which NFSv4's lease_time cannot report.
+func CheckLease(d time.Duration) error {
+	if d < MinLease || d > MaxLease || d%time.Second != 0 {
+		return fmt.Errorf("a client lease is whole seconds from %s to %s, got %s", MinLease, MaxLease, d)
+	}
+	return nil
+}
+
+// Lease is the client lease the table arms now, and every period derived
+// from it: grace, the grant fence, a delegation's recall deadline, a poll
+// waiter's reservation, a proposal's life and an ended session's memory.
+func (t *Table) Lease() time.Duration { return time.Duration(t.period.Load()) }
+
+// SetLease sets the client lease to d, refused as CheckLease refuses it.
+//
+// decision: a new period applies to what is armed after it, never to what
+// is already running: a client's lease keeps the end it was armed with until
+// its next renewal re-arms it with d, and a grace, a fence, a recall or a
+// reservation already counting keeps its end. Shortening the lease under a
+// client that renewed within the old one could otherwise expire it at once,
+// for a silence its lease allowed. The cost is that a shorter lease reaches
+// every client only one old lease after the change. Overturned if an
+// operator must cut every running lease at once, as in an outage drill.
+func (t *Table) SetLease(d time.Duration) error {
+	if err := CheckLease(d); err != nil {
+		return err
+	}
+	t.period.Store(int64(d))
+	return nil
 }
 
 // step runs fn under file f's step, creating the file's entry if it has none

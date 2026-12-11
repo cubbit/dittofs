@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/bytesize"
 	"github.com/cubbit/dittofs/internal/identity"
@@ -15,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -26,6 +28,7 @@ const (
 	adaptersSMB        = "adapters.smb"
 	connectionLimitKey = "connection_limit"
 	journalLimitKey    = "journal_limit"
+	openStateKey       = "open_state"
 )
 
 // nfsSection is the NFS adapter's part of the settings table: the protocol's
@@ -180,6 +183,36 @@ func (n *Node) applyConnLimit(snap *settings.Snapshot, wk settingsRead) ([]refus
 	n.limited = true
 
 	return nil, nil
+}
+
+// openStateSection is the open_state section of the settings table: the
+// client lease open state arms, NFSv4's lease_time, from which grace, the
+// grant fence, a delegation's recall deadline and a poll waiter's
+// reservation are derived (RFC 14 section 4.1). It is the installation's
+// one value, as every node must grant the same lease a client is told.
+type openStateSection struct {
+	Lease time.Duration `json:"lease" class:"live"`
+}
+
+// Validate refuses a lease outside open state's bounds, naming the key.
+func (s openStateSection) Validate() error {
+	if err := openstate.CheckLease(s.Lease); err != nil {
+		return fmt.Errorf("settings: %s.lease: %w", openStateKey, err)
+	}
+	return nil
+}
+
+// applyLease sets open state's lease to the open_state section of the
+// published snapshot. A refused row is the settings walk's to report: the
+// section keeps what was last published, which Validate passed.
+func (n *Node) applyLease(snap *settings.Snapshot) {
+	v, err := settings.Get[openStateSection](snap, openStateKey, n.cfg.Bootstrap.Node.ID)
+	if err != nil {
+		return
+	}
+	if err := n.open.SetLease(v.Lease); err != nil {
+		n.cfg.Logger.Error("node: open state refused a lease its section passed", "lease", v.Lease, "error", err)
+	}
 }
 
 // journalLimitSection is a share's journal_limit row of the settings table:
@@ -354,6 +387,8 @@ func newTable(node entity.NodeID, keys *content.Keys) settings.Table {
 			settings.CheckTx(checkPortsFor[smbSection](node))),
 		settings.Of(connectionLimitKey, settings.At(entity.ScopeNode),
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
+		settings.Of(openStateKey, settings.At(entity.ScopeInstallation),
+			openStateSection{Lease: openstate.DefaultLease}),
 		settings.Of(journalLimitKey, settings.At(entity.ScopeShare),
 			journalLimitSection{}, settings.SelfKey()),
 	}, content.Sections(keys)...)
@@ -413,6 +448,10 @@ func rebuilt() reach {
 // connection_limit is read at use by each pass, which sets the node's
 // connection count from it (applyConnLimit).
 //
+// open_state is read at use by each pass, which sets open state's lease from
+// it (applyLease): the first pass runs before open state starts, so a
+// restart's grace already runs the lease set.
+//
 // journal_limit is read at use by each pass, which binds again each running
 // share whose limit changed (applyJournalLimits), and by each Bind of a
 // share, which hands the engine the share's limit.
@@ -461,6 +500,7 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
+		openStateKey:       usedAt(),
 		journalLimitKey:    usedAt(),
 
 		"remote":            {atUse: true, unheld: true},

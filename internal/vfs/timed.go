@@ -127,6 +127,9 @@ func (tm timed) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ bool, 
 	return tm.fs.Owns(ctx, c, cl)
 }
 
+// Lease reads a value and makes no call worth timing.
+func (tm timed) Lease() time.Duration { return tm.fs.Lease() }
+
 func (tm timed) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) (err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpChannelDown, tm.fs.clock.Elapsed(), &err)

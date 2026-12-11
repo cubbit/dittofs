@@ -402,7 +402,6 @@ func exclCreat(v uint32) [3]uint32 {
 // The fixed values (RFC 21 sections 5.1, 7.1, 7.3 and 8.1, Appendix B).
 const (
 	fh4Persistent   = 0         // fh_expire_type: FH4_PERSISTENT
-	leaseSeconds    = 90        // lease_time
 	maxFileSize     = 1<<63 - 1 // maxfilesize
 	maxLink         = 1<<32 - 1 // maxlink: Nlink's range
 	changeUndefined = 4         // change_attr_type: NFS4_CHANGE_TYPE_IS_UNDEFINED
@@ -530,6 +529,7 @@ func statFSFor(mask [3]uint32, f vfs.File) bool {
 func (h *Handlers) attrsIn(ctx context.Context, r *core.Request, mask [3]uint32, fh vfs.Handle, f vfs.File, info vfs.FilesystemInfo) (fattr, error) {
 	var err error
 	a := newFattr(mask, r.Version, fh, f, info)
+	a.LeaseTime = uint32(h.VFS.Lease() / time.Second) // open state's lease, as the node set it
 	if overlaps(mask, quotaAttrs) {
 		if err = h.quota(ctx, r.Call, fh, &a); err != nil {
 			return fattr{}, err
@@ -640,7 +640,6 @@ func newFattr(mask [3]uint32, v uint32, fh vfs.Handle, f vfs.File, info vfs.File
 		SymlinkSupport: true,
 		FSID:           fsid{Major: major, Minor: minor},
 		UniqueHandles:  true,
-		LeaseTime:      leaseSeconds,
 		// decision: rdattr_error, a REQUIRED attribute that reports a
 		// listing's failure to read an entry, is NFS4_OK wherever the
 		// attributes were read, a GETATTR's reply included: a server returns

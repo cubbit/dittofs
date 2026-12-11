@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"net/netip"
+	"time"
 	"unicode"
 )
 
@@ -145,6 +146,9 @@ type Clients interface {
 	// the service holds those reports, and delivers them to cb once it is; a
 	// nil cb holds them again. The latest call's cb replaces any earlier.
 	NoticeCallbacks(ctx context.Context, cb Callbacks) error
+	// Lease is the client lease open state arms now: NFSv4's lease_time, and
+	// how long a proposal the adapter holds waits for its confirm.
+	Lease() time.Duration
 }
 
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.

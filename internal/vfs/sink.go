@@ -72,22 +72,22 @@ const callbackDeadline = 35 * time.Second
 // alike, with no backoff. Each resend waits for the send before it to end,
 // answered or not, bounded by callbackDeadline, so a host that stays silent
 // is sent at most one grant per grantRetry plus the send's own wait, and
-// resending stops at grantResendFor or nlmGrantFor; a backoff would only
+// resending stops at a lease period or nlmGrantFor; a backoff would only
 // delay the grant reaching a host that comes back, while its lock is held for
 // it. Grow the interval with each resend if hosts or clients are seen
 // flooded by resends, or the resends' own load shows up on the node.
 const grantRetry = 10 * time.Second
 
-// grantResendFor is how long after its first send an unanswered lock grant
-// to a client other than an NLM host is sent again: one lease period. Past it
-// the grant stays offered, unsent, until the client answers it or ends.
+// An unanswered lock grant to a client other than an NLM host is sent again
+// for one lease period after its first send, as open state's lease stands at
+// each resend. Past it the grant stays offered, unsent, until the client
+// answers it or ends.
 //
 // ponytail: one goroutine per unanswered grant, resending each grantRetry:
-// an SMB client's for up to grantResendFor, or until it ends or its record is
+// an SMB client's for up to a lease period, or until it ends or its record is
 // released, after which an SMB client that signs in again is not told of its
 // grant; an NLM host's for up to nlmGrantFor. Resend at the client's next
 // Connect if hosts that stay down are seen missing their grants.
-const grantResendFor = 90 * time.Second
 
 // nlmGrantFor is how long after its first send an NLM host's unanswered
 // grant is sent again. Past it the grant is withdrawn: the host's waiting
@@ -117,7 +117,7 @@ func (fs *Filesystem) ClientEnded(c entity.ClientID, shards []openstate.ShardID,
 // grant back to open state, under the file's admission lock. A grant the
 // client gives no answer to is sent again each grantRetry, through the
 // client's Callbacks as they are then, until the client ends or its record is
-// gone, or grantResendFor has passed, the lock staying granted, the grant
+// gone, or a lease period has passed, the lock staying granted, the grant
 // offered, until it answers or ends; an NLM host's until nlmGrantFor has
 // passed, when its grant is withdrawn as refused.
 func (fs *Filesystem) LockWaitOver(w openstate.LockWaiter, granted bool) {
@@ -133,7 +133,7 @@ func (fs *Filesystem) LockWaitOver(w openstate.LockWaiter, granted bool) {
 			case <-fs.clock.After(fs.retry):
 			}
 			nlm, since := fs.reg.isNLM(c), fs.clock.Elapsed()-start
-			if since > grantResendFor && !nlm || fs.ended(c) {
+			if since > fs.open.Lease() && !nlm || fs.ended(c) {
 				return
 			}
 			if cb = fs.counted("LockWaitOver", fs.reg.latest(c)); cb == nil {

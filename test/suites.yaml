@@ -768,12 +768,14 @@ suites:
     # on. Drop badger once a badger-s3 cell runs.
     matrix: { profile: [badger, badger-s3], minor: ["0", "1"] }
     # uid 1 is pynfs's second client; ACL5 and ACL10 set an ACL naming uids 123 and 10000 to
-    # 10019, and an owner no user record holds is refused. The node's lease is 90 s, which it
-    # takes no setting for.
+    # 10019, and an owner no user record holds is refused. The lease is 30 s, as knfsd's below,
+    # rather than the node's 90 s default: nine minor-0 tests, and minor 1's courtesy and
+    # delegation tests, wait out one and a half or two leases, which at 90 s take most of a cell.
     fixture:
       profile: "{profile}"
       nfs: export
       squash: none
+      lease: 30s
       users: [1, 123,
               10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
               10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
@@ -814,6 +816,7 @@ suites:
           profile: "{profile}"
           nfs: export
           squash: none
+          lease: 30s
           users: [1, 123,
                   10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
                   10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]

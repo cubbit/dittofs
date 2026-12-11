@@ -250,3 +250,10 @@ func (t *Table) onNameRead(f func()) { t.nameRead = f }
 // onChecked has f run while each numbered request is between its owner's
 // check and its answer.
 func (t *Table) onChecked(f func()) { t.checked = f }
+
+// The default lease and its renewal interval, under the names the tests
+// read them by: a table the test does not set a lease on arms these.
+const (
+	leasePeriod     = DefaultLease
+	renewalInterval = DefaultLease / renewalDivisor
+)

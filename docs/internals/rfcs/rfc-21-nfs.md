@@ -155,7 +155,7 @@ primary, reply cache in memory.
 
 **build01 is paused for two minutes while holding a lock on `builds/.lock`.**
 
-1. Its lease is 90 s, renewed by each request; for two minutes it sends none
+1. Its lease is 90 s, the default, renewed by each request; for two minutes it sends none
    ([§5.1](#5.1%20Client%20ID%2C%20lease%20time%2C%20expiry)).
 2. The lease expires, and every open, lock and delegation it held is released
    at once, whether or not another client wants them: there are no courtesy
@@ -952,7 +952,7 @@ state.
 What a client holds — client ID, opens, locks, delegations, layouts — is
 [RFC 14](rfc-14-open-state.md)'s records, kept at each file's primary. The
 server chooses how long a silent client keeps them, how their tokens are built,
-which delegations to offer and how recovery is signalled. Here: a 90 s lease
+which delegations to offer and how recovery is signalled. Here: a 90 s lease by default
 with no courtesy, tokens any node resolves, file delegations but no directory
 ones, grace per shard.
 
@@ -960,7 +960,8 @@ ones, grace per shard.
 
 A **lease** is how long a client's state is kept while it is silent.
 
-- `lease_time` is **90 s**, fixed ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)). Every `SEQUENCE`, and
+- `lease_time` is the node setting `open_state.lease`, **90 s** by default,
+  whole seconds from 10 s to 1 h ([RFC 14 §4.1](rfc-14-open-state.md#4.1%20A%20client%20lease)). Every `SEQUENCE`, and
   every NFSv4.0 `RENEW` or stateful operation, renews it, in the lease owner's
   memory and never by a write (§3.3).
 - The client ID is minted from the client record and is valid on every node.
@@ -1118,7 +1119,7 @@ lock or close. It has two parts: `other`, 12 bytes saying *which* state, and
    > raises of the incarnation, not after 32 losses: a stateid minted before a
    > loss reads as current, and is `NFS4ERR_BAD_STATEID`, only when the
    > incarnation rose by an exact multiple of 32 between its instance and the
-   > current one. Its client's lease, 90 s, ends long before 32 raises
+   > current one. Its client's lease, 90 s by default, ends long before 32 raises
    > normally pass. Take bits from the shard number if a shard's incarnation is
    > ever seen to rise 32 times within one lease.
 2. **`other` cannot be guessed.** At least **64 bits** of it **MUST** come from

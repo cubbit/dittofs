@@ -1533,21 +1533,28 @@ same part for a client that has no lease.
 
 ![A client's life: a proposal is held pending until confirmed, or a one-step protocol connects at once; the current client is renewed at its lease owner and leaves by reboot, expiry, an administrator's revoke or a lost back channel, each as §2.9, §4.1, §4.3 and §5.3 say.](img/rfc14-client-lifecycle.svg)
 
-The lease period is fixed, not a setting ([RFC 13](rfc-13-configuration.md)):
-90 s, which the adapter advertises; an SMB-durable open is kept for the
+The lease period is a node setting, `open_state.lease`
+([RFC 13 Appendix B](rfc-13-configuration.md)), 90 s by default, which the
+adapter advertises; a value is whole seconds from 10 s to 1 h, and one outside
+is refused. A change applies to each lease, grace, fence, recall and poll
+reservation armed after it: one already running keeps its end, and a client's
+lease takes the new period at its next renewal. An SMB-durable open is kept for the
 `Timeout` its request negotiated, within the bounds its adapter enforces. A
 lease runs on `Deps.Clock.Elapsed`: `Client.Expires` is a monotonic reading,
 never a wall time, and is never written.
 
-> decision: the client lease is 90 s, and every period this document states as
-> "one lease period" — grace, the grant fence, a poll waiter's deadline, a
-> pending confirmation's life — is derived from it. The protocols leave the
-> value to the server; 90 s is long enough that a client is not expired across a
-> brief network or suspend gap, and short enough that a failover's grace stays
-> near a minute and a half. It is not measured. Shorten it if
-> failover-to-writable time is measured to be dominated by grace; lengthen it
-> if clients are measured being expired by gaps they survive elsewhere. Either
-> is a change to one value, not a setting.
+> decision: the client lease is 90 s by default, and every period this document
+> states as "one lease period" — grace, the grant fence, a poll waiter's
+> deadline, a pending confirmation's life — is derived from it. The protocols
+> leave the value to the server; 90 s is long enough that a client is not
+> expired across a brief network or suspend gap, and short enough that a
+> failover's grace stays near a minute and a half. It is not measured. Shorten
+> the default if failover-to-writable time is measured to be dominated by
+> grace; lengthen it if clients are measured being expired by gaps they survive
+> elsewhere. It is a setting so that a run which waits out leases on purpose,
+> as the protocol conformance suites do, can shorten it; the floor, 10 s, and
+> the ceiling, 1 h, are knfsd's own. A change never cuts a running lease short,
+> so no client is expired for a silence its lease allowed when it began.
 
 The client lease shares no record with RFC 11's
 [node lease](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)

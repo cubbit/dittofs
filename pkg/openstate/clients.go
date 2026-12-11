@@ -19,17 +19,10 @@ import (
 )
 
 const (
-	// leasePeriod is the client lease, and every period derived from it.
-	//
-	// decision: 90 s, long enough that a client is not expired across a brief
-	// network or suspend gap, short enough that a failover's grace stays near a
-	// minute and a half. It is not measured. Change the one value, not a
-	// setting, if failover time or clients expired by survivable gaps say so.
-	leasePeriod = 90 * time.Second
-
-	// renewalInterval is how often a client's activity renews its lease:
-	// RFC 14 §4.1's renewal interval, a ninth of the lease.
-	renewalInterval = 10 * time.Second
+	// renewalDivisor makes the renewal interval, how often a client's
+	// activity renews its lease, RFC 14 §4.1's ninth of the lease: 10 s of
+	// the default 90 s.
+	renewalDivisor = 9
 
 	// maxName is the longest name a client may give itself, the protocols'
 	// own opaque limit.
@@ -419,7 +412,7 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 		t.uncharge(old.source)
 	}
 	t.sources[src]++
-	p.Expires = t.d.Clock.Elapsed() + leasePeriod
+	p.Expires = t.d.Clock.Elapsed() + t.Lease()
 	t.pending[key] = pending{p, src, known, c.Proved}
 	return Proposal{Client: p.ID, Confirm: p.Confirm}, nil
 }
@@ -744,7 +737,7 @@ func (t *Table) leaseEnd(k entity.RecoveryKind) time.Duration {
 	if !k.RenewsLease() {
 		return 0
 	}
-	return t.d.Clock.Elapsed() + leasePeriod
+	return t.d.Clock.Elapsed() + t.Lease()
 }
 
 func (v clients) Idle(ctx context.Context, c entity.ClientID) {
@@ -849,15 +842,18 @@ func (v clients) Renew(ctx context.Context, c entity.ClientID) (ClientStatus, er
 // again, is ErrStaleClient, its lease left where it was; otherwise its lease
 // runs another period from now, unless it was renewed within every, and c
 // counts as back. Its last renewal is read from its lease's end, as every
-// lease is armed one period long. The caller holds cmu.
+// lease is armed one period long; a lease armed before the period changed
+// reads as renewed earlier or later than it was, which only moves when the
+// next renewal re-arms it, never its end. The caller holds cmu.
 func (t *Table) renewLocked(c entity.ClientID, end, every time.Duration) error {
+	lease := t.Lease()
 	switch now := t.d.Clock.Elapsed(); {
 	case end != 0 && now >= end, t.mustConnectLocked(c):
 		return ErrStaleClient
-	case end != 0 && now < end-leasePeriod+every:
+	case end != 0 && now < end-lease+every:
 		return nil
 	case end != 0:
-		t.leases[c] = now + leasePeriod
+		t.leases[c] = now + lease
 	}
 	delete(t.adopted, c) // it came back: its installed state is its own again
 	return nil
@@ -886,7 +882,7 @@ func (t *Table) active(who Caller) error {
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
 	if end := t.leases[who.Client]; end != 0 {
-		return t.renewLocked(who.Client, end, renewalInterval)
+		return t.renewLocked(who.Client, end, t.Lease()/renewalDivisor)
 	}
 	return nil
 }
@@ -1258,7 +1254,7 @@ func (t *Table) sweep(ctx context.Context) time.Duration {
 	}
 	var lapsed []entity.ClientID
 	t.cmu.Lock()
-	now := t.d.Clock.Elapsed()
+	now, lease := t.d.Clock.Elapsed(), t.Lease()
 	for c, end := range t.leases {
 		if end != 0 && now >= end {
 			lapsed = append(lapsed, c)
@@ -1279,7 +1275,7 @@ func (t *Table) sweep(ctx context.Context) time.Duration {
 	serve := slices.Collect(maps.Keys(due))
 	watched := slices.Collect(maps.Keys(t.watched))
 	maps.DeleteFunc(t.recalled, func(_ entity.FileID, until time.Duration) bool { return now >= until })
-	maps.DeleteFunc(t.ended, func(_ sessionKey, at time.Duration) bool { return now >= at+leasePeriod })
+	maps.DeleteFunc(t.ended, func(_ sessionKey, at time.Duration) bool { return now >= at+lease })
 	t.idx.Unlock()
 	for _, c := range lapsed {
 		// A failed expiry is tried again at the next sweep: the lease stays
