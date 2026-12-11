@@ -90,11 +90,3 @@ PrintMotd no
 EOF
     echo "$dir/sshd_config"
 }
-
-# test_user_copy SRC DEST — a copy of SRC at DEST, a path that must not exist
-# yet, owned by the user. The suites are fetched into the checkout, which an
-# ordinary user may not be able to reach when the home directory above it is
-# not world-readable.
-test_user_copy() {
-    cp -a "$1" "$2" && chown -R "$TEST_USER_NAME:$TEST_USER_NAME" "$2"
-}

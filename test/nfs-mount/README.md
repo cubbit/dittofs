@@ -111,19 +111,22 @@ Many nfstest `dio`, `delegation` and `cache` assertions check what the kernel *c
 sees: which WRITEs, whether it caches them, when it returns a delegation, when it notices another
 client's change. `cache` runs on NFSv3 only, as in the DittoFS cells. A failure there only points at
 DittoFS if the Linux kernel server passes the same assertion on the same kernel.
-[`nfstest/baseline-knfsd.sh`](nfstest/baseline-knfsd.sh) runs those modules through
-[`nfstest/run.sh`](nfstest/run.sh), which stays for it, against knfsd, under every option set,
-grades each set against the Markdown tables beside it (`nfstest/KNOWN_FAILURES*.md`), and
+[`nfstest/baseline-knfsd.sh`](nfstest/baseline-knfsd.sh) runs every module the DittoFS cells run,
+with their flags ([`nfstest/tests.txt`](nfstest/tests.txt)) and the flake's nfstest package,
+through [`nfstest/run.sh`](nfstest/run.sh), which stays for it, against knfsd, under every option
+set, grades each set against the Markdown tables beside it (`nfstest/KNOWN_FAILURES*.md`), and
 writes [`nfstest/baseline-knfsd.md`](nfstest/baseline-knfsd.md). A row knfsd fails every time is
 about the client; a row knfsd passes is ours. It needs the in-kernel nfsd, so it runs on a Linux
-host, or in CI on demand:
+host with Nix, or in CI on demand, one job per option set on the nightly's runner label:
 
 ```bash
+sudo test/nfs-mount/nfstest/baseline-knfsd.sh --nfstest "$(nix build .#nfstest --no-link --print-out-paths)"
 gh workflow run nfs-knfsd-baseline.yml            # every option set
 gh workflow run nfs-knfsd-baseline.yml -f variants=v4.0,v4.1
 ```
 
-The workflow uploads the report and the run's results. Commit the report from the artifact. After
+The workflow uploads each set's results and the report. Commit the report from the artifact, and
+cite the run's URL in each `known.yaml` entry it shows to be the client's. After
 editing a known-failure table, rebuild the report from those results instead of running again,
 which needs neither Linux nor root:
 
