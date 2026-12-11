@@ -24,8 +24,13 @@ const recallDeadlineSweeps = int(leaseFor / memory.SweepEvery)
 
 // sweeps moves mem's clock n sweeps on, one memory.SweepEvery at a time,
 // each waited for until the next is armed, and after each sends a SEQUENCE of
-// every client in renew, so their leases stay renewed and the next SEQUENCE
-// reads the status a sweep left: a sweep is one renewal interval long.
+// every client in renew, so their leases stay renewed: a sweep is one renewal
+// interval long, so each of those SEQUENCEs claims a renewal. The next sweep
+// armed shows only the sweep's own pass ran: the serving it hands to a
+// goroutine of its own, where a recall past its deadline is revoked, may still
+// be running, so a SEQUENCE sent here can read the status from before it. A
+// test that needs that serving's effect in a client's flags waits on it, as
+// recallRevoked does, before the client's renewal.
 func sweeps(t *testing.T, mem *memory.Service, n int, renew ...*v4client) {
 	t.Helper()
 
@@ -51,6 +56,37 @@ func sweeps(t *testing.T, mem *memory.Service, n int, renew ...*v4client) {
 		for _, c := range renew {
 			c.do()
 		}
+	}
+}
+
+// recallPoll is the pause between recallRevoked's polls: each renewal is a
+// call the service records, so a poll that never sees the revoke stays within
+// a bounded count of them up to the backstop.
+const recallPoll = time.Millisecond
+
+// recallRevoked waits until the service reports a grant of c revoked at its
+// recall deadline, polling the status a renewal of c reads: the revoke the
+// deadline sweep made on its own goroutine has then landed, and c's next
+// SEQUENCE that claims a renewal reports it.
+func recallRevoked(t *testing.T, mem *memory.Service, c *v4client) {
+	t.Helper()
+
+	bound := time.Now().Add(time.Minute)
+	for {
+		st, err := mem.Renew(t.Context(), mem.Admin(), vfs.ClientID(c.id))
+		if err != nil {
+			t.Fatalf("the service's renewal of the client whose recall lapsed: %v", err)
+		}
+
+		if st.RecallableRevoked {
+			return
+		}
+
+		if time.Now().After(bound) {
+			t.Fatal("the service revoked no grant of the client whose recall lapsed")
+		}
+
+		time.Sleep(recallPoll)
 	}
 }
 
@@ -113,7 +149,11 @@ func TestLoopbackUnansweredRecallRevokesTheDelegation(t *testing.T) {
 	n := newCallbackNode(t)
 	a, b, h, sid := recallUnacted(t, n)
 
-	sweeps(t, n.mem, recallDeadlineSweeps, a, b)
+	// A renews up to the sweep before the deadline, and sends its first
+	// SEQUENCE of the deadline sweep's interval only once the revoke landed.
+	sweeps(t, n.mem, recallDeadlineSweeps-1, a, b)
+	sweeps(t, n.mem, 1, b)
+	recallRevoked(t, n.mem, a)
 
 	for _, op := range []struct {
 		name string
