@@ -237,7 +237,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R43 | §6.6 minted names and intents: a retried put keeps its name and bytes, a new pass mints a new name, a removed intent fails the commit and the content is re-offered, a delayed delete touches no committed block | test row | RFC 8 §15.1 | T16.10 |
-| R44 | §6.7 widening: a release of an offloaded neighbour waits for the pass widened over it, and the new refs read correctly | test row | RFC 8 §15.1 | T16.10 |
+| R44 | §6.7 widening: a release of an offloaded neighbour succeeds mid-pass, the pass widened over it reads the neighbour's frozen old bytes, and the new refs read correctly | test row | RFC 8 §15.1 | T16.10 |
 | R45 | §6.7 stretch ends: passes cut by `limit` report no byte past `consumed`, the next starts at a content boundary, the chunking equals one pass over the whole file, and the tail is offloaded within the age ceiling | test row | RFC 8 §15.1 | T16.10 |
 | R46 | §6.8 per-block reporting: with the second of three block commits failed, the journal marks exactly the first and third blocks' extents | test row | RFC 8 §15.1 | T16.10 |
 | R47 | §5.1 overwrite waits for existence, the offload half: an overwrite inside an offloaded extent answers only after its existence commit wrote the overwrite record, and once the journal's record is dropped the range fails as **Lost**, never the offloaded bytes | test row | RFC 8 §15.1 | T16.10 |
@@ -369,11 +369,12 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   writer of a held tenant, epic 14's pressure cap included, goes through it. A `decision:` at
   `retune`. Prior art: Kubernetes controllers' single reconcile of desired state
   (from memory).
-- **D14, the capture commits existence only through the offer's versions.** The pass's capture
-  commits a file's pending existence through the offer's `Newest` (`commitThrough`), never every
-  pending operation of the file (`commitNow`). So it never waits on an operation the offer does not
-  carry, a removal stalled between its journal step and its transaction among them, and what holds
-  the offer back across such a removal is the offload guard alone (RFC 8 §6.4).
+- **D14, the capture commits existence through the newest content write's version.** The pass's
+  capture commits a file's pending existence through the version of its newest content write, never
+  a pending removal's (`commitThrough`, not `commitNow`), and that version is the offer's `Through`
+  (epic 15 R11, T15.5). So it never waits on a removal stalled between its journal step and its
+  transaction, and what holds the offer back across such a removal is the offload guard alone (RFC 8
+  §6.4).
   `TestRFC8A_GuardAcrossARemoval` relies on this: with the writes' existence committed first, it fails
   if the guard is skipped. Prior art: `commitThrough` in `groupcommit.go`, which `Commit` already
   uses for its range.
@@ -517,7 +518,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 - **Track:** B. **Depends on:** T16.2.
 - **Covers:** R10, R11, R12, R13 (`Throttled`), R14, R15, R16, R48 (the passes' series); D14.
 - **Deliverables:**
-  - The capture commits each file's pending existence through the offer's `Newest` alone (D14).
+  - The capture commits each file's pending existence through its newest content write's version (D14).
   - In `pass.go`, the offload source's `Run`, replacing epic 14's D7 body and its `decision:`: it
     reads the batch's shard binding, gathers each file's dirty figures, calls `offloadDue` with
     `uploadWorkers` in `journalStats.Workers` (D8) and runs each pass it returns through `offload.Run`, one goroutine per pass

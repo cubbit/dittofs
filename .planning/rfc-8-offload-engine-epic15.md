@@ -100,7 +100,7 @@ the RFC 8 §2.1 and §6.7 and RFC 6 §10.1 amendments (D12).
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Stats` and the declarations recorded in
   its T11.5.
 - **E2**, epic 12, red rows and test foundations: the fixture's component options and the rows
-  listed in `test/engine/known.yaml`.
+  listed in `test/engine/offload-known.yaml`.
 - **S1**, interfaces frozen: the end of epic 11.
 - **S2**, red rows in CI: the end of epic 12; this epic starts here.
 - **S3**, a pass runs end to end: the end of epic 16, over S5 and S6.

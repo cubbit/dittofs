@@ -1138,7 +1138,7 @@ it after, as RFC 8 §2.6 orders.
 `test/engine/offload-known.yaml` burnt down to empty but #6580's entry, as S5 and S6 land, and the
 benchmarks RFC 8 §15.4 names. Its size follows the components' and the journal's, not this part's
 (§6 point 2). **Owns:** RFC 8 §15.4 (B1 to B4, B6, B8; B5, B7 and B9 again with offload composed).
-**Done when:** every row of §1.4 is green over the real journal and the composed components, and each
+**Done when:** every row of §1.4 but #6580's is green over the real journal and the composed components, and each
 benchmark has a recorded baseline against LocalStack. A LocalStack baseline does not replace §15.4's
 proposed targets: the first real-service run does (§6.1).
 
