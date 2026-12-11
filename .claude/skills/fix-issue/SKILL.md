@@ -266,6 +266,13 @@ and, until their scripts go, cthon04's and nfstest's
 `test/nfs-mount/*/KNOWN_FAILURES*.md` beside theirs. Flakes get fixed, never
 retried.
 
+If the change adds or changes a test, run the `flaky-hunt` skill in pre-pr mode
+and open the PR on `VERDICT: CLEAN`; run it again if step 7 changes a test.
+On `VERDICT: NOT RUN`, open the PR with the verdict's note in its Testing section,
+for the reviewer to decide.
+A flaky issue gets the fix of the scenario it matches in
+`docs/internals/testing-flaky.md`.
+
 ## 7. Simplify and review before the PR
 
 Two agents, in this order, every time. They catch different things and both

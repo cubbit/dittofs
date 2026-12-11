@@ -94,6 +94,7 @@ func serveWith(t *testing.T, authenticate func(*http.Request) (auth.Caller, erro
 			_, _, err := content.ParseCredential(v)
 			return err
 		},
+		Encrypting: content.Encrypting,
 	}
 	for _, e := range edit {
 		e(&d)

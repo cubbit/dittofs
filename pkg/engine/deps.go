@@ -51,9 +51,17 @@ type Journal interface {
 	Forget(ctx context.Context, tag journal.ShareTag) error
 	Strand(tag journal.ShareTag) error
 	Stats() journal.Stats
+	// LossGeneration is the journal's loss generation without the rest of
+	// Stats: the write verifier samples it on every write and commit.
+	LossGeneration() uint64
 	// SparesReady reports whether the journal's spare pool has reached every
 	// target at least once since it started.
 	SparesReady() bool
+	// Reconciled runs the journal's metadata-reconcile steps: the loss
+	// records of its unrecorded pieces, the per-range reconciled records
+	// and the settling record (RFC 1 §3.3). The engine calls it at start
+	// when the open proved every lost record's identity.
+	Reconciled(ctx context.Context) error
 	// Losses returns the journal's published losses, oldest first, and is
 	// the read that takes them away: the engine's drain is the journal's
 	// genuine reader, whose read marks the events served, so an

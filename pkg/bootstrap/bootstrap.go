@@ -6,9 +6,19 @@ import (
 	"github.com/cubbit/dittofs/pkg/keyprovider"
 )
 
-// Journal is one journal device: the directory its journal lives in.
+// defaultJournalStreams is the append streams a journal opens with when its
+// entry names none: RFC 13 Appendix C's proposed 16, the journal's own
+// default. It is here so a spare_target is checked against the streams the
+// journal will really have.
+const defaultJournalStreams = 16
+
+// Journal is one journal device: the directory its journal lives in, and
+// the spare stock its journal keeps. Streams and SpareTarget are zero when
+// the file names neither, which leaves the journal's own defaults.
 type Journal struct {
-	Path string `mapstructure:"path" yaml:"path" jsonschema:"required"`
+	Path        string `mapstructure:"path" yaml:"path" jsonschema:"required"`
+	Streams     int    `mapstructure:"streams" yaml:"streams"`
+	SpareTarget int    `mapstructure:"spare_target" yaml:"spare_target"`
 }
 
 // WrappingKey is one role's wrapping key, under the keys RFC 13 Appendix C

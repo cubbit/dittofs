@@ -23,14 +23,6 @@ var (
 	// own state.
 	ErrSegmentGone = errors.New("segment: segment is closed for reclamation")
 
-	// ErrNoDescriptor is returned by Acquire when every descriptor the budget
-	// allows is held by a reference or pinned by writes a sync has not yet
-	// covered, so no descriptor can be opened for this segment. It is not
-	// waited on or retried: the bound is meant to exceed what the process's
-	// streams, seals and spare fills hold at once, so it means the bound is
-	// set too low.
-	ErrNoDescriptor = errors.New("segment: descriptor limit reached")
-
 	// ErrCacheClosed is returned by Acquire after Shutdown. Nothing is
 	// opened; the journal's operations are refused by its own close before
 	// they reach here.
@@ -86,6 +78,13 @@ type Descriptors struct {
 	// shutFinished is made by the first Shutdown and closed when it returns,
 	// so a concurrent or later Shutdown waits for the files to be closed.
 	shutFinished chan struct{}
+
+	// By descKind: opens made past the bound, and opens the system refused.
+	overruns     [2]atomic.Uint64
+	openFailures [2]atomic.Uint64
+	// slotless counts the open descriptors that hold no budget slot, so a
+	// miss closes one before it opens another (RFC 1 §7.4).
+	slotless atomic.Int64
 }
 
 // descEntry is one segment's descriptor state: the file, nil when the
@@ -109,6 +108,9 @@ type descEntry struct {
 	opening  *openCall    // non-nil while an open is in flight
 	everOpen bool         // opened by this cache before, so the next miss is a reopen
 	gone     bool         // Close(id) started: no new reference, never reopened
+	// slot is false for an open made past the bound: its close gives no
+	// budget slot back.
+	slot bool
 
 	// absent is set when an open failed not-exist: the file is proven gone,
 	// so the entry drops from the map once its last reference releases — a
@@ -174,13 +176,15 @@ type Ref struct {
 	e *descEntry
 }
 
-// DescriptorStats is the cache's view of the descriptor gauges: how many
-// descriptors this journal holds open, the bound the process's journals hold
-// them under together, and how many reads reopened a closed segment.
+// DescriptorStats is the cache's descriptor figures: open descriptors, their
+// shared bound, reopens, and the overrun and open-failure counters by kind.
 type DescriptorStats struct {
 	Open    int
 	Limit   int
 	Reopens uint64
+
+	OverrunsRead, OverrunsWrite         uint64
+	OpenFailuresRead, OpenFailuresWrite uint64
 }
 
 // NewDescriptors returns a cache over fs, naming a segment's file with name,
@@ -229,11 +233,28 @@ func (c *Descriptors) drainRelease(e *descEntry) {
 // locks, so the request itself is what the recorder sees.
 //
 // It returns ErrSegmentGone when the segment's Close has started or its file
-// no longer exists, ErrCacheClosed after Shutdown, and ErrNoDescriptor when
-// the budget's slots are all held by references or pinned by dirty
-// descriptors and none of the process's caches can close one for this
-// acquire. The refusal performs no I/O and waits for nothing.
+// no longer exists, and ErrCacheClosed after Shutdown. An open that finds no
+// descriptor it may close under the budget opens one past the bound, counted
+// as an overrun; only the system's refusal fails the call for want of a
+// descriptor (RFC 1 §7.4).
 func (c *Descriptors) Acquire(id core.SegmentID) (Ref, error) {
+	return c.acquire(id, kindRead)
+}
+
+// AcquireWrite is Acquire for a file opened for writing; its overruns and
+// system refusals carry kind="write".
+func (c *Descriptors) AcquireWrite(id core.SegmentID) (Ref, error) {
+	return c.acquire(id, kindWrite)
+}
+
+type descKind uint8
+
+const (
+	kindRead descKind = iota
+	kindWrite
+)
+
+func (c *Descriptors) acquire(id core.SegmentID, kind descKind) (Ref, error) {
 	c.rec.Load().AcquireRef(id)
 	c.mu.Lock()
 	if c.shut {
@@ -282,10 +303,14 @@ func (c *Descriptors) Acquire(id core.SegmentID) (Ref, error) {
 	// The budget slot and the open run with no lock held: a reclaimer, the
 	// budget's own count or another cache's reclaim must not wait on this
 	// mutex, and a fault installed for the leaf-lock check must never see it.
-	if !c.takeSlot() {
-		c.openFailed(e, op, ErrNoDescriptor)
-		return Ref{}, ErrNoDescriptor
+	//
+	// RFC 1 §7.4: no descriptor under the bound to close means the open
+	// goes one past it, counted by kind. An idle overrun descriptor is
+	// closed first, so the open does not add to the overrun.
+	if c.slotless.Load() > 0 {
+		c.reclaimSlotless()
 	}
+	slot := c.takeSlot()
 	f, err := c.fs.Open(c.name(id))
 	notExist := errors.Is(err, fs.ErrNotExist)
 	if notExist {
@@ -294,6 +319,9 @@ func (c *Descriptors) Acquire(id core.SegmentID) (Ref, error) {
 
 	c.mu.Lock()
 	if err != nil {
+		if !notExist {
+			c.openFailures[kind].Add(1)
+		}
 		op.err = err
 		if notExist {
 			// The file is gone, which no retry undoes: an id is never reused,
@@ -308,14 +336,18 @@ func (c *Descriptors) Acquire(id core.SegmentID) (Ref, error) {
 		}
 		c.mu.Unlock()
 		close(op.done)
-		c.budget.Give()
+		if slot {
+			c.budget.Give()
+		}
 		c.dropRef(e)
 		return Ref{}, err
 	}
+	if !slot {
+		c.overruns[kind].Add(1)
+	}
 
-	// Close(id) or Shutdown started while the open ran: the file is not
-	// cached, so it is closed after the mutex is released, and its slot
-	// given back.
+	// Close(id) or Shutdown started while the open ran: the file is closed
+	// after the mutex is released, and its slot, when it took one, given back.
 	if e.gone || c.shut {
 		gone := e.gone
 		op.err = ErrCacheClosed
@@ -328,12 +360,18 @@ func (c *Descriptors) Acquire(id core.SegmentID) (Ref, error) {
 		c.mu.Unlock()
 		close(op.done)
 		_ = f.Close()
-		c.budget.Give()
+		if slot {
+			c.budget.Give()
+		}
 		c.dropRef(e)
 		return Ref{}, op.err
 	}
 
 	e.file = f
+	e.slot = slot
+	if !slot {
+		c.slotless.Add(1)
+	}
 	c.open.Add(1)
 	if e.everOpen {
 		c.reopens.Add(1)
@@ -448,12 +486,12 @@ func (c *Descriptors) lastRefLocked(e *descEntry) {
 // takeSlot draws one descriptor slot from the budget, reclaiming across every
 // cache the process holds until one yields. It returns false when the
 // budget's slots are all held by references and no cache can close one,
-// which Acquire answers with ErrNoDescriptor.
+// which Acquire answers by opening one past the bound (RFC 1 §7.4).
 //
-// decision: Acquire refuses rather than waiting when every slot is pinned,
-// because the bound is meant to exceed what the process's journals hold at
-// once: a refusal means the bound is set too low or the journal leaks
-// references, and a wait would turn that misconfiguration into a hang.
+// decision: Acquire does not wait when every slot is pinned: a wait would
+// turn a misconfiguration into a hang. It opens one past the bound, counted
+// as an overrun, and the bound holds again once that descriptor closes
+// (RFC 1 §7.4).
 func (c *Descriptors) takeSlot() bool {
 	for !c.budget.TryTake() {
 		if !c.reclaimOne() && !c.budget.Reclaim() {
@@ -546,12 +584,10 @@ func (r Ref) Sync() error {
 // decision: a descriptor with an unsynced write is not closed to make room
 // under the bound until a sync through it has covered every such write or has
 // failed, because a reopened descriptor may never see a writeback error the
-// platform dropped along with the file's in-memory state — so the bound
-// counts such descriptors, and Acquire refuses with ErrNoDescriptor rather
-// than evicting one. The pin is the reclaimer's dirty check alone; the entry
-// itself stays linked. Withdraw the exemption only if a close ever reaches a
-// segment whose writes are not yet covered (Close(id) and Shutdown are it:
-// below).
+// platform dropped along with the file's in-memory state. The pin is the
+// reclaimer's dirty check alone; the entry itself stays linked. Withdraw the
+// exemption only if a close ever reaches a segment whose writes are not yet
+// covered (Close(id) and Shutdown are it: below).
 func (r Ref) Release() {
 	c, e := r.c, r.e
 
@@ -638,6 +674,11 @@ func (c *Descriptors) reclaimOne() bool {
 
 	file := victim.file
 	victim.file = nil
+	slot := victim.slot
+	victim.slot = false
+	if !slot {
+		c.slotless.Add(-1)
+	}
 	c.idleRemove(victim)
 	c.open.Add(-1)
 	// The close runs with no lock held, so a Close of this very segment can
@@ -651,9 +692,43 @@ func (c *Descriptors) reclaimOne() bool {
 	c.mu.Unlock()
 
 	_ = file.Close()
-	c.budget.Give()
+	if slot {
+		c.budget.Give()
+	}
 	c.dropRef(victim)
 	return true
+}
+
+// reclaimSlotless closes every idle descriptor opened past the bound, so the
+// open that follows does not add to the overrun. A dirty overrun is a pinned
+// writer and stays until a sync covers it.
+func (c *Descriptors) reclaimSlotless() {
+	var files []storage.File
+	var entries []*descEntry
+	c.mu.Lock()
+	for el := c.idle.Back(); el != nil; {
+		prev := el.Prev()
+		e := el.Value.(*descEntry)
+		if e.refs == 0 && e.file != nil && !e.slot && !e.dirty() {
+			files = append(files, e.file)
+			entries = append(entries, e)
+			e.file = nil
+			c.slotless.Add(-1)
+			c.idleRemove(e)
+			c.open.Add(-1)
+			e.refs++
+			c.totalRefs++
+		}
+		el = prev
+	}
+	c.mu.Unlock()
+
+	// As in reclaimOne, the close's error is ignored: the descriptor is
+	// gone from this process either way.
+	for i, f := range files {
+		_ = f.Close()
+		c.dropRef(entries[i])
+	}
 }
 
 // Close starts the segment's reference drain and returns once the segment's
@@ -739,8 +814,14 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 	// The descriptor, if the cache still holds it, is closed outside the
 	// mutex, and its slot returned.
 	file := e.file
+	slot := false
 	if file != nil {
 		e.file = nil
+		slot = e.slot
+		e.slot = false
+		if !slot {
+			c.slotless.Add(-1)
+		}
 		c.open.Add(-1)
 		// The reference held across the close is what makes a second
 		// Close of this segment — or the cache's Shutdown — wait it out:
@@ -762,24 +843,11 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 	// path orders it: the process never holds a descriptor past its bound
 	// while a close runs.
 	err := file.Close()
-	c.budget.Give()
+	if slot {
+		c.budget.Give()
+	}
 	c.dropRef(e)
 	return err
-}
-
-// openFailed records that an Acquire's open did not come to it — the slot was
-// refused — releasing the reference the Acquire took and ending the in-flight
-// open with the refusal, so its waiters see it and the entry is left with no
-// file and no error state, ready for a later Acquire's retry.
-func (c *Descriptors) openFailed(e *descEntry, op *openCall, err error) {
-	c.mu.Lock()
-	op.err = err
-	if e.opening == op {
-		e.opening = nil
-	}
-	c.mu.Unlock()
-	close(op.done)
-	c.dropRef(e)
 }
 
 // Forget drops the cache's entry for a segment whose Close returned, so the
@@ -879,13 +947,19 @@ func (c *Descriptors) Shutdown() error {
 	var errs []error
 	var files []storage.File
 	var entries []*descEntry
+	var slots []bool
 	for _, e := range c.entries {
 		if e.file == nil {
 			continue
 		}
 		files = append(files, e.file)
 		entries = append(entries, e)
+		slots = append(slots, e.slot)
+		if !e.slot {
+			c.slotless.Add(-1)
+		}
 		e.file = nil
+		e.slot = false
 		c.open.Add(-1)
 		e.refs++
 		c.totalRefs++
@@ -901,20 +975,25 @@ func (c *Descriptors) Shutdown() error {
 		if err := f.Close(); err != nil {
 			errs = append(errs, err)
 		}
-		c.budget.Give()
+		if slots[i] {
+			c.budget.Give()
+		}
 		c.dropRef(entries[i])
 	}
 	return errors.Join(errs...)
 }
 
-// Stats returns the cache's descriptor gauges: the descriptors this journal
-// holds open, the bound the process's journals hold them under together, and
-// the reads that reopened a closed segment. They are counters the cache
-// maintains, never a walk of its entries (R60).
+// Stats returns the cache's descriptor figures: open descriptors, their
+// shared bound, reopens, and the overrun and open-failure counters by kind.
+// They are maintained counters, never a walk of its entries (R60).
 func (c *Descriptors) Stats() DescriptorStats {
 	return DescriptorStats{
-		Open:    int(c.open.Load()),
-		Limit:   c.budget.Limit(),
-		Reopens: c.reopens.Load(),
+		Open:              int(c.open.Load()),
+		Limit:             c.budget.Limit(),
+		Reopens:           c.reopens.Load(),
+		OverrunsRead:      c.overruns[kindRead].Load(),
+		OverrunsWrite:     c.overruns[kindWrite].Load(),
+		OpenFailuresRead:  c.openFailures[kindRead].Load(),
+		OpenFailuresWrite: c.openFailures[kindWrite].Load(),
 	}
 }

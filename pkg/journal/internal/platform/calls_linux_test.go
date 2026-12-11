@@ -39,6 +39,7 @@ func TestSyscallTableIsReal(t *testing.T) {
 		{"pread", "unix.Pread", got.pread, unix.Pread},
 		{"openat", "unix.Openat", got.openat, unix.Openat},
 		{"fstatfs", "unix.Fstatfs", got.fstatfs, unix.Fstatfs},
+		{"statfs", "unix.Statfs", got.statfs, unix.Statfs},
 		{"fstat", "unix.Fstat", got.fstat, unix.Fstat},
 		{"statx", "unix.Statx", got.statx, unix.Statx},
 		{"ioctlGetUint32", "unix.IoctlGetUint32", got.ioctlGetUint32, unix.IoctlGetUint32},

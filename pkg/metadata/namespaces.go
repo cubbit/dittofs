@@ -160,6 +160,20 @@ func (c controlTx) Node(id entity.NodeID) (entity.Node, bool, error) {
 	return nodeIn(c.tx, id)
 }
 
+// NodeIDs lists the node records' IDs by an untracked scan.
+func (c controlTx) NodeIDs() ([]entity.NodeID, error) {
+	var ids []entity.NodeID
+	for kvp, err := range c.tx.Scan([]byte{keys.KindN}, nil) {
+		if err != nil {
+			return nil, err
+		}
+		if len(kvp.Key) == nodeRecordKeyLen {
+			ids = append(ids, entity.NodeID(kvp.Key[1:]))
+		}
+	}
+	return ids, nil
+}
+
 // StoreNamed reports whether any namespace names the remote store, guarding
 // the store's whole index range, so a namespace created on the store
 // concurrently conflicts with the caller.

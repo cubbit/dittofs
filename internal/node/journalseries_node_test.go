@@ -335,9 +335,37 @@ func TestJournalSeriesMoveWithEachCondition(t *testing.T) {
 		t.Parallel()
 		t.Skip("needs the offload pass that marks an extent offloaded, which the node never runs: the synced-side share of this counter reaches a node test with the syncer and offload work")
 	})
-	t.Run("descriptor overruns", func(t *testing.T) {
+	t.Run("descriptor counters", func(t *testing.T) {
 		t.Parallel()
-		t.Skip("the journal maintains no descriptor_overruns or descriptor_open_failures counters yet, so no drive exists: the series lands with its source")
+		h, _ := seamed(t, 8<<20)
+		started(t, h)
+
+		// A node's descriptor budget is the process default, so the overrun
+		// behaviour is driven at the journal tier. This tier proves both
+		// counters reach the listener, one sample per kind.
+		scr := jscrape(t, h)
+		for _, series := range []string{
+			"dittofs_journal_descriptor_overruns_total",
+			"dittofs_journal_descriptor_open_failures_total",
+		} {
+			vals, ok := scr[series]
+			if !ok {
+				t.Errorf("the scrape has no series %s", series)
+				continue
+			}
+			if len(vals) != 2 {
+				t.Errorf("%s holds %d samples, want one per kind: %v", series, len(vals), vals)
+			}
+			for _, kind := range []string{"read", "write"} {
+				found := false
+				for labels := range vals {
+					found = found || strings.Contains(labels, "kind="+kind+",")
+				}
+				if !found {
+					t.Errorf("%s has no kind=%s sample: %v", series, kind, vals)
+				}
+			}
+		}
 	})
 	t.Run("fill", func(t *testing.T) {
 		t.Parallel()

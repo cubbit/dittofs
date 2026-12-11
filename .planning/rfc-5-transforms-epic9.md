@@ -383,7 +383,9 @@ tests can cite them. Where another epic does the rest, the row says so.
   and nothing is stored for it. A fill that fails is retried in the background, with backoff on the
   content wiring's clock, until it succeeds, and an absent ID answered `true` wakes that retry
   without waiting for it (a non-blocking signal, so the decode path still reads nothing), so the
-  map is corrected with no new open. The map is an `atomic.Pointer` to a map each fill copies and
+  map is corrected with no new open. After a retry round that failed, a wake waits out the
+  backoff too, so a fill that fails for good costs one round per backoff, not rounds back to back
+  (the `decision:` at `Encrypts.Run`). The map is an `atomic.Pointer` to a map each fill copies and
   replaces, so the decode path reads it with no lock and never sees one half written. Its
   plaintext bodies are refused
   rather than trusted until then, since failing closed costs a refused read that should not happen
@@ -441,7 +443,7 @@ internal/node/content/
                             the reach's apply (D12); the conversion to transform.Config and
                             provider.Config
   encrypts.go         T9.2  the encrypts section, in Sections(); the Encrypts lookup (D9) and
-                            Deps.Encrypting over StageOf
+                            Encrypting, which Deps.Encrypting is wired to
   keys.go             T9.1  Keys: MasterKeysNamed, KeyFileID; T9.3 VerifyEscrow; T9.4 CreateKeys, CurrentDataKey;
                       T9.5  RotateDataKey, RotateMasterKey, CurrentKeyFile, the
                             primary-version reader
@@ -458,7 +460,8 @@ internal/identity/
 internal/node/api/
   res_settings.go     T9.1  ownKeys rows for remote.materials and remote.escrowed
   problems.go         T9.3  rows for pkg/transform/keys' errors
-  res_stores.go       T9.1  createStore refuses remote.escrowed; T9.3 verify-escrow
+  res_stores.go       T9.1  createStore refuses remote.escrowed
+  res_escrow.go       T9.3  verify-escrow
   res_namespaces.go   T9.2  encrypts checked against the store's chain; T9.4 key creation
                             before the write, the current data key on the read
   res_domain.go       T9.5  action and noneRunning over any target
@@ -583,17 +586,23 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
   - `res_namespaces.go`: `createNamespace` reads the store's `remote.transforms` tracked and refuses
     an `encrypts` that differs from whether they hold an encrypt-stage transform, naming
     `spec.settings.encrypts` (D5). It asks `Deps.Encrypting(transforms json.RawMessage) (bool,
-    error)`, which the content wiring builds over `chain.StageOf`, so the API imports no `chain`.
+    error)`, which the node wires to `content.Encrypting`, so the API imports no `chain`. That
+    counts a transform as encrypting when `chain.StageOf` places it in the encrypt stage or does
+    not register its name, as the store's own encrypt-stage check counts it (the `decision:` at
+    `content.Encrypting`); `StageOf` alone answers false for an unregistered name.
   - Namespaces created before this subtask, through `POST /namespaces` while the table declared
     only `remote.prefix` (the `decision:` at `createNamespace`), hold no `encrypts` row: once the
-    key is required their section is refused at every settings walk. This subtask sets each
-    one's `encrypts` once, as false, in the change that declares the key, so none is left refused
+    key is required their section is refused at every settings walk. `content.BackfillEncrypts`,
+    run at each `node.New` before anything reads the key, writes each such namespace's
+    `encrypts` once, as whether its store's chain encrypts, which is what it was at the
+    namespace's creation (the first `decision:` at `BackfillEncrypts`), so none is left refused
     or behind a `409 bound_setting` (a required key's first value passes the bound gate,
-    `pkg/settings/gates.go`), and rewrites its `Namespace.Bound` to hold the key, since the
-    record is written only by `createNamespace` and a store's open compares it with the settings
-    (RFC 13 §5.3). The metadata store refuses any change of an existing namespace's `Bound`
-    today (`PutNamespace`, `pkg/metadata/kvstore/namespaces.go`), so the subtask also lets it take
-    a bound key the record lacks, never a changed one. It withdraws that `decision:`.
+    `pkg/settings/gates.go`). It writes only the setting: the namespace's `Bound`, written by
+    `createNamespace`, is left without the key, and `PutNamespace` still refuses any change of
+    an existing namespace's `Bound` (`pkg/metadata/kvstore/namespaces.go`). A store's open that
+    compares `Bound` with the settings (RFC 13 §5.3), which none does yet, reads a bound key
+    missing from `Bound` as one declared after the namespace's creation, judged by its setting
+    alone (the second `decision:` at `BackfillEncrypts`; the RFC 13 config plan's epic 5, R34).
   - Every existing namespace create made to state `encrypts`: the API's and the client's tests, the
     fixtures under `internal/node/testdata`, `clisuite`'s rows, and `dfsctl namespace create`, which
     gains `--encrypts`; `go run ./cmd/gendocs`; `docs/guide/configuration.md`'s entry.
@@ -601,7 +610,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
 - **Acceptance criteria:**
   - A namespace created with `encrypts` omitted is `400` `required`; with `encrypts: true` on a store
     whose chain does not encrypt, or `false` on one that does, it is refused naming the field (R10).
-  - Any later change of `encrypts` is `409` `bound_setting` (R10, R12).
+  - A later change of `encrypts`'s value is `409` `bound_setting` (R10, R12). Its removal is
+    `400` `required`, naming the key: the section's required check refuses it before the bound
+    gate is reached, and either refusal keeps the row (the `decision:` at the section's
+    declaration in `remote_settings.go`).
   - Compression added to a store holding a namespace is accepted, and bodies written before decode
     (R12).
 - **Tests:**
@@ -638,14 +650,18 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     from the section's `Validate`, so `pkg/transform`'s errors take no row.
   - `internal/node/content/keys.go`: `Keys`, one per node over its stores' providers, which T9.1
     declares with `MasterKeysNamed` and `KeyFileID` and the API reaches through an interface it declares (`Deps.Keys`), now with
-    `VerifyEscrow(ctx, store [16]byte, copy []byte) (masterKeyID string, fingerprint [32]byte, err
-    error)`, plain values, so the API imports no `provider`; the section decodes the entry into
-    `provider.Escrow`.
+    `VerifyEscrow(ctx, store [16]byte, copy []byte) (materials, pass []byte, err error)` and
+    `AppendEscrow(row, pass []byte) ([]byte, error)`, plain values, so the API imports no `provider`
+    and never decodes a pass: `pass` is the entry as `remote.escrowed` holds it (the master key's ID,
+    fingerprint and proof, the proof being what `provider.Escrow` needs to open the gate), and
+    `materials` the `remote.materials` row the check judged. A copy of any key file the store
+    holds passes, its key file or a retired one, so the next key file's pass is recorded before
+    the rotation that makes it current (D2); the section decodes the entry into `provider.Escrow`.
   - The route `POST /stores/{id}:verify-escrow`, `admin`'s, body `{"copy": <base64>}`: its pre-write
-    step calls `Keys.VerifyEscrow`, and on a pass the transaction appends the master key's ID and
-    fingerprint to
-    `remote.escrowed` with `tx.PutSetting`, with its audit record naming the master key's ID and
-    fingerprint and never the copy (D4).
+    step calls `Keys.VerifyEscrow`, and on a pass the transaction, re-reading `remote.materials`
+    tracked and refusing `409 record_changed` if a rotation changed it since the check, appends the
+    pass to `remote.escrowed` with `tx.PutSetting`, with its audit record naming the master key's ID
+    and fingerprint and never the copy (D4).
   - `dfsctl store verify-escrow <store> --copy <file>`, its `clisuite` row, and `go run
     ./cmd/gendocs`.
 - **Acceptance criteria:**

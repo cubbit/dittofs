@@ -150,7 +150,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `metadata.foundationdb.tls.cert_file` | path | none | The client certificate for FoundationDB's TLS. Name it with the key and CA files, or none of them. |
 | `metadata.foundationdb.tls.key_file` | path | none | The client certificate's key. Name it with the certificate and CA files, or none of them. |
 | `metadata.foundationdb.tls.ca_file` | path | none | The CA file for FoundationDB's TLS. Name it with the certificate and key files, or none of them. |
-| `journals` | list of entries, each with a `path` | required | The journal devices, one directory each. A path listed twice, or two paths for one directory, is refused. `DITTOFS_JOURNALS` replaces the list with a comma-separated list of paths; an empty entry, such as a trailing comma, is refused. |
+| `journals` | list of entries, each with a `path` and optional `streams` and `spare_target` | required | The journal devices, one directory each. A path listed twice, or two paths for one directory, is refused. `streams` and `spare_target` size that journal's append streams and ready spare segments; omitted, they leave the journal's defaults (16 streams and one spare per stream). `spare_target` must be at least `streams`, and an open refuses a first stock larger than its device. `DITTOFS_JOURNALS` replaces the list with a comma-separated list of paths, and sets no stock; an empty entry, such as a trailing comma, is refused. |
 | `adapters.listen` | list of IP addresses | every interface | The addresses the NFS and SMB adapters bind. Unset, they bind `0.0.0.0`, plus `::` when the host has IPv6. A written list binds as written. Overlapping entries, such as `0.0.0.0` beside `192.0.2.10`, or one address twice, stop the start. Each adapter's port is a setting, not a key. |
 | `api.listen` | list of `ip:port` | `127.0.0.1:8080` | The management API's address. Write a full address: `:8080` is refused; use `0.0.0.0:8080` or `[::]:8080` for every interface. One address only today. |
 | `api.tls.cert_file` | path | required off loopback | The API's TLS certificate. Required when `api.listen` or `metrics.listen` is not a loopback IP (`127.0.0.0/8` or `::1`). A host name, `localhost` included, and `0.0.0.0` or `::` are not loopback. |
@@ -185,6 +185,19 @@ What the two keys protect:
 
 `dfs init` creates the storage key file. Nothing creates the protocol key file for
 you; the next section shows how.
+
+A journal's stock is a host fact, since it depends on the device, so it is set
+in the file rather than through the management API:
+
+```yaml
+journals:
+  - path: /data/j1
+    streams: 2
+    spare_target: 2
+```
+
+`spare_target` must be at least `streams`; omitted, they default to 16 streams
+and one spare per stream.
 
 ## Adding the protocol key
 
@@ -546,6 +559,7 @@ reach it; each namespace on the store adds the prefix its objects live under.
 | `remote.escrowed` | remote store | live | none | the passed escrow checks of key-file master keys, written by `verify-escrow` only |
 | `remote.prefix` | namespace | bound | required | the key prefix of the namespace's objects; ends in `/` |
 | `remote.block_format_version` | namespace | next write | `1` | the block format version written |
+| `encrypts` | namespace | bound | required | whether the namespace encrypts: must match whether its store's `remote.transforms` hold an encrypt-stage transform when it is created |
 
 The class says when a change takes effect:
 
@@ -585,6 +599,15 @@ clamped or replaced by its default:
   characters.
 - `remote.block_format_version` takes only a version this binary's codec writes,
   which is `1` today.
+- `encrypts` is stated when the namespace is created and never changes. It must
+  be `true` on a store whose `remote.transforms` hold `aes-gcm` (or another
+  encryption transform), and `false` otherwise. A namespace created without it
+  is refused as `required`, naming `encrypts`; one created with the other value
+  is refused as `invalid`, naming `spec.settings.encrypts`. Once the
+  node reads blocks from the remote store, which it does not yet, a namespace
+  that encrypts will refuse any block written without encryption.
+  Namespaces made before the key existed are given it when the node starts,
+  from their store's chain.
 
 No key sets how many connections the client opens to the service, and no key turns
 off certificate verification.
@@ -598,7 +621,19 @@ $ dfsctl store create \
     --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
     --setting remote.region=eu-west-1 \
     --credential-file s3-credential.json
-$ dfsctl namespace create --store <store-id> --setting remote.prefix=builds/
+$ dfsctl namespace create --store <store-id> --setting remote.prefix=builds/ --encrypts=false
+```
+
+On a store whose chain encrypts, the namespace says so:
+
+```console
+$ dfsctl store create \
+    --setting remote.endpoint=https://s3.example.com \
+    --setting remote.bucket=dittofs-vault \
+    --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' \
+    --setting 'remote.transforms=[{"name":"aes-gcm"}]' \
+    --credential-file s3-credential.json
+$ dfsctl namespace create --store <store-id> --setting remote.prefix=vault/ --encrypts
 ```
 
 #### Transforms and the material provider

@@ -287,12 +287,16 @@ func (s *keySpec) fromNode(n *yaml.Node, path string, rep *report) (any, bool) {
 }
 
 // journalsFromNode reads the file's journals: a list of entries, each a
-// mapping whose path names one directory.
+// mapping whose path names one directory and whose streams and spare_target
+// size the stock its journal keeps. The path is checked by the key's own
+// rule, as the environment's list is; the two counts are optional and zero
+// leaves the journal's default.
 func (s *keySpec) journalsFromNode(n *yaml.Node, c check) (any, bool) {
 	if n.Kind != yaml.SequenceNode {
 		return c.typeRefusal(s, n)
 	}
 
+	journals := make([]Journal, 0, len(n.Content))
 	paths := make([]string, 0, len(n.Content))
 	ok := true
 
@@ -306,7 +310,7 @@ func (s *keySpec) journalsFromNode(n *yaml.Node, c check) (any, bool) {
 			continue
 		}
 
-		path, seen := "", map[string]bool{}
+		j, seen := Journal{}, map[string]bool{}
 
 		for i := 0; i+1 < len(e.Content); i += 2 {
 			name, v := e.Content[i].Value, deref(e.Content[i+1])
@@ -320,33 +324,91 @@ func (s *keySpec) journalsFromNode(n *yaml.Node, c check) (any, bool) {
 
 			seen[name] = true
 
-			if name != "path" {
+			switch name {
+			case "path":
+				if !isString(v) {
+					c.rep.add(c.where, c.key, "each entry's path must be a string, got "+typeName(v))
+
+					ok = false
+
+					continue
+				}
+
+				j.Path = v.Value
+			case "streams", "spare_target":
+				count, why := journalCount(v)
+				if why != "" {
+					c.rep.add(c.where, "journals."+name, why)
+
+					ok = false
+
+					continue
+				}
+
+				if name == "streams" {
+					j.Streams = count
+				} else {
+					j.SpareTarget = count
+				}
+			default:
 				refuseUndeclared(v, "journals."+name, c.where, c.rep)
 
 				ok = false
-
-				continue
 			}
-
-			if !isString(v) {
-				c.rep.add(c.where, c.key, "each entry's path must be a string, got "+typeName(v))
-
-				ok = false
-
-				continue
-			}
-
-			path = v.Value
 		}
 
-		paths = append(paths, path)
+		// A spare target below the streams leaves a stream's first roll
+		// without a spare, so the journal refuses the entry here rather
+		// than at the roll. An omitted count takes the journal's default.
+		streams, spare := j.Streams, j.SpareTarget
+		if streams == 0 {
+			streams = defaultJournalStreams
+		}
+		if spare == 0 {
+			spare = streams
+		}
+		if spare < streams {
+			c.rep.add(c.where, "journals.spare_target",
+				"must be at least the entry's streams ("+strconv.Itoa(streams)+")")
+
+			ok = false
+		}
+
+		journals = append(journals, j)
+		paths = append(paths, j.Path)
 	}
 
 	if !ok {
 		return nil, false
 	}
 
-	return s.check(paths, c)
+	checked, ok := s.check(paths, c)
+	if !ok {
+		return nil, false
+	}
+
+	// The path rule builds the entries; the counts ride along by position.
+	out := checked.([]Journal)
+	for i := range out {
+		out[i].Streams, out[i].SpareTarget = journals[i].Streams, journals[i].SpareTarget
+	}
+
+	return out, true
+}
+
+// journalCount reads one of a journal entry's optional counts: a positive
+// integer, or the reason it is refused.
+func journalCount(n *yaml.Node) (int, string) {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" {
+		return 0, "must be an integer, got " + typeName(n)
+	}
+
+	i, err := strconv.Atoi(n.Value)
+	if err != nil || i < 1 {
+		return 0, "must be an integer of at least 1"
+	}
+
+	return i, ""
 }
 
 // fromEnv reads and checks the variable's value of the key. No refusal of a
@@ -691,7 +753,6 @@ var settingKeys = []string{
 	"identity.oidc",
 	"journal.headroom_records",
 	"journal.idle_seal_bytes",
-	"journal.spare_target",
 	"metrics.top_shares",
 	"migration.freeze_timeout",
 	"migration.hold_reply",

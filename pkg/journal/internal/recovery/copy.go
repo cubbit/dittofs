@@ -212,7 +212,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 	marker := int64(len(buf))
 
 	cache := segment.NewDescriptors(c.deps.FS, format.SegmentName, core.NewDescriptorBudget(1))
-	ref, aerr := cache.Acquire(id)
+	ref, aerr := cache.AcquireWrite(id)
 	if aerr != nil {
 		_ = cache.Shutdown() // no file opened: the release only drops the cache's bookkeeping
 		return nil, aerr
