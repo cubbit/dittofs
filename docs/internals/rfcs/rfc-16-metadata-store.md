@@ -738,7 +738,7 @@ type NodeLease struct {
 type Shard struct {
 	ID           ShardID
 	Share        ShareID
-	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused. Written when the shard is created; its journal identity is rewritten by RecordJournal when that journal's device is re-initialised (§3.2)
+	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused. Its journal identity is also rewritten by RecordJournal when that journal's device is re-initialised (§3.2)
 	PrimaryEpoch uint64  // node epoch Primary was named under; a node whose lease lapsed is primary of nothing (RFC 11 §3.1)
 	Epoch        uint64  // ownership epoch: fences (RFC 10 §2.1)
 	Incarnation  uint64  // shard incarnation: raised each time a node or journal begins serving the shard as primary; feeds the write verifier (RFC 11 §3.1)
@@ -1058,7 +1058,7 @@ SMB share-name limit (MS-SRVS `NNLEN`), has no
   `S‖id‖shs‖shard` and `SH‖shard`. Shard numbers are installation-wide and never
   reused, because a stateid names its shard and no share
   ([RFC 14 §2.11](rfc-14-open-state.md#2.11%20State%20references)): two shares in one shard number could not tell
-  which open table a stateid belongs to. Its `Primary` names the journal the share is
+  which open table a stateid belongs to. The shard's `Primary` names the journal the share is
   placed on: how a node with several journal devices chooses one is not specified yet, and a
   shard created without one has a zero journal identity ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding); proposal).
 - **An import is a create for these rules.** An import ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically))
@@ -1702,7 +1702,7 @@ else answers size or times, and `Existence` offers no read of them.
 `Tags` answers every share record of the installation, attached or not, with how
 far its removal has gone, so start can forget the tag of a share whose removal
 reads forgotten, leave unattached one at offloaded or later, and strand only a tag
-no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). It is keyed by `ShareID`, because a
+no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). Its `Journals` names the primary journal identities the share's shards name, `ShareJournals` answers the same for the one share `Bind` attaches, and `Reinitialised` says whether a journal's re-initialisation marker stands ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding), [§5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It is keyed by `ShareID`, because a
 resumed removal's `Drop` names only the share. The two raises differ only in the
 grace instance ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)): `RaiseAtStart` sets `GraceInstance` to the new
 incarnation, since a restart lost the shard's open state, and `RaiseAtAttach`
@@ -1815,7 +1815,7 @@ device, and `JD‖node‖device` with the journal identity, which `Lifecycle`'s
 device calls it too, overwriting the device's index key and deleting the
 `J‖journal` of the identity it named, so no record is left of a journal that no
 longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). When it replaces a device's recorded identity it also rewrites, in the same transaction and
-by compare-and-swap on each, the primary journal identity of every shard record with no replica naming the replaced identity, and writes the
+by compare-and-swap on each, the primary journal identity of every shard record with no replica naming the replaced identity (found by a scan of `SH‖`, since no key indexes shards by journal), and writes the
 empty marker `J‖journal‖reinit` under the new journal, which a start reads to know it is past
 an acknowledged loss ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It raises neither the shard's epoch nor its
 incarnation: the start or attach that next serves the shard raises the incarnation ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). A shard with

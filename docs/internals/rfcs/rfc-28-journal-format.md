@@ -1904,7 +1904,7 @@ a deleted directory: opening it as new would answer every unoffloaded extent of
 every share on it as never written, and the shares would then serve stale
 remote content or zeros where acknowledged writes were. Only the caller, once
 an operator has acknowledged the loss, runs the explicit initialisation step
-again ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)); on a finished installation that rerun writes that directory's journal, its `node-id` copy and what `RecordJournal` writes in the store for that device ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)), and nothing else ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
+again ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)); on a finished installation that rerun writes that directory's journal, its `node-id` copy and what `RecordJournal` writes ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)), and nothing else ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)).
 
 **A journal its caller has no record of means the metadata store is lost, or
 does not record this directory.** `expect` zero says the caller's metadata
