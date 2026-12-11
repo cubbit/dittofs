@@ -74,6 +74,34 @@ func TestCheck(t *testing.T) {
 		}, {
 			name:  "a testdata fixture is not a test",
 			files: map[string]string{"pkg/journal/testdata/x_test.go": sleep},
+		}, {
+			name:  "a standalone timer wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { <-time.After(time.Millisecond) }\n"},
+			want:  "x_test.go:5",
+		}, {
+			name:  "a marked standalone timer wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() { <-time.After(time.Millisecond) // bounded wait is the assertion: the span is the check\n}\n"},
+		}, {
+			name:  "a timer pause in a loop body",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; i++ {\n\t\t<-time.After(time.Millisecond)\n\t}\n}\n"},
+		}, {
+			name:  "a timer pause in a for post",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; <-time.After(time.Millisecond) {\n\t\ti++\n\t}\n}\n"},
+		}, {
+			name:  "a timer backstop in a select",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tselect {\n\tcase <-time.After(time.Second):\n\t}\n}\n"},
+		}, {
+			name:  "an assigned timer wait",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\td := <-time.After(time.Second)\n\t_ = d\n}\n"},
+			want:  "x_test.go:6",
+		}, {
+			name:  "a named and dot-imported time",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport (\n\t\"time\"\n\t. \"time\"\n)\n\nfunc f() { time.Sleep(time.Millisecond) }\n"},
+			want:  "x_test.go:8",
+		}, {
+			name:  "a sleep inside a polling loop is still a sleep",
+			files: map[string]string{"pkg/journal/x_test.go": "package p\n\nimport \"time\"\n\nfunc f() {\n\tfor i := 0; i < 3; i++ {\n\t\ttime.Sleep(time.Millisecond)\n\t}\n}\n"},
+			want:  "x_test.go:7",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

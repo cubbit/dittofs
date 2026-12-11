@@ -32,7 +32,7 @@ type finding struct {
 }
 
 func (f finding) String() string {
-	return fmt.Sprintf("%s:%d: time.Sleep stands in for an event; wait on the event, or mark the line %q", f.path, f.line, marker)
+	return fmt.Sprintf("%s:%d: a fixed wait stands in for an event; wait on the event, or mark the line %q", f.path, f.line, marker)
 }
 
 func main() {
@@ -117,27 +117,66 @@ func checkFile(path string) ([]finding, error) {
 	}
 
 	var findings []finding
+	var stack []ast.Node
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || !isSleep(call.Fun, timeName, dot) {
-			return true
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return false
 		}
-		line := fset.Position(call.Pos()).Line
-		if !marked[line] {
-			findings = append(findings, finding{path: path, line: line})
+		stack = append(stack, n)
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			if isSleep(n.Fun, timeName, dot) {
+				findings = appendUnmarked(findings, marked, fset, path, n.Pos())
+			}
+		case *ast.UnaryExpr:
+			// A receive on time.After is a fixed wait wherever it stands,
+			// except as a poll's pause inside a loop or a select's backstop.
+			if n.Op == token.ARROW && isTimeAfter(n.X, timeName, dot) && fixedWait(stack) {
+				findings = appendUnmarked(findings, marked, fset, path, n.Pos())
+			}
 		}
 		return true
 	})
 	return findings, nil
 }
 
+func appendUnmarked(findings []finding, marked map[int]bool, fset *token.FileSet, path string, pos token.Pos) []finding {
+	line := fset.Position(pos).Line
+	if !marked[line] {
+		findings = append(findings, finding{path: path, line: line})
+	}
+	return findings
+}
+
+// fixedWait reports whether the receive at the top of stack stands on its
+// own: a poll's pause has a for statement around it, and a select's backstop
+// a comm clause.
+func fixedWait(stack []ast.Node) bool {
+	for _, n := range stack[:len(stack)-1] {
+		switch n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt, *ast.CommClause:
+			return false
+		}
+	}
+	return true
+}
+
 func isSleep(fun ast.Expr, timeName string, dot bool) bool {
-	if dot {
-		id, ok := fun.(*ast.Ident)
-		return ok && id.Name == "Sleep"
+	return isTimeFunc(fun, "Sleep", timeName, dot)
+}
+
+func isTimeAfter(fun ast.Expr, timeName string, dot bool) bool {
+	call, ok := fun.(*ast.CallExpr)
+	return ok && isTimeFunc(call.Fun, "After", timeName, dot)
+}
+
+func isTimeFunc(fun ast.Expr, name, timeName string, dot bool) bool {
+	if id, ok := fun.(*ast.Ident); ok {
+		return dot && id.Name == name
 	}
 	sel, ok := fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Sleep" {
+	if !ok || sel.Sel.Name != name {
 		return false
 	}
 	id, ok := sel.X.(*ast.Ident)

@@ -1,6 +1,14 @@
 package kit
 
-import "github.com/cubbit/dittofs/pkg/sim"
+import (
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/sim"
+)
+
+// FaultDelay waits out a simulated slow design's latency. It is the fault's
+// own duration, not a test's wait on an event.
+func FaultDelay(d time.Duration) { <-time.After(d) }
 
 // Rule selects some of the seam's calls and what the seam does with them: the
 // calls of an op on a file whose name matches a key pattern, as sim.Match
