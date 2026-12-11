@@ -32,6 +32,15 @@ const (
 // take that claims the spare being conditioned waits (awaitRelease).
 const condChunk = 1 << 20
 
+// condPiece is how many bytes of a conditioned spare are written between two
+// syncs, the piece a conditioned make fills in (fillPiece). A sync cannot be
+// cut short, and one over a whole cap of dirty zeros holds the device, and
+// every commit on it, for as long as the device takes to write that cap. A
+// piece bounds what a store or a stream syncing on the same device waits
+// behind to one piece's write, at the cost of one sync per piece where one
+// sync a cap would do.
+const condPiece = fillPiece
+
 // condZeros is the one buffer every conditioning write reads from. Nothing
 // writes to it.
 var condZeros [condChunk]byte
@@ -166,11 +175,13 @@ func (p *Pool) takeAtLocked(c Class, i int) (core.SegmentID, <-chan struct{}) {
 //
 // decision: a take handed the spare being conditioned waits for the one
 // conditioning write in flight, at most condChunk bytes into the page cache,
-// never for the conditioning's sync: the write and the stream's own
-// would otherwise race over the same bytes, and a zero landing after a
-// record would erase it. Only a take that finds no other spare of its class
+// and for the piece's sync it may be running, at most condPiece: the write
+// and the stream's own would otherwise race over the same bytes, and a zero
+// landing after a record would erase it, where a sync adds no byte and only
+// cannot be cut short. Only a take that finds no other spare of its class
 // ready meets it, for pickLocked hands out every other one first and the
-// conditioner works on the newest. Overturned by a trace showing takes
+// conditioner works on the newest, and the pay-off rule pauses the
+// conditioner under frequent takes. Overturned by a trace showing takes
 // parked here, which would ask for writes into the spare's tail first, so
 // that the write in flight never overlaps the stream's head.
 func awaitRelease(claimed <-chan struct{}) {
@@ -291,7 +302,8 @@ func (p *Pool) conditioner() {
 }
 
 // condition writes zeros over every byte of spare id, condChunk at a time,
-// and syncs it, then marks it conditioned. Between two writes it stops if a
+// syncing each condPiece as a conditioned make does, and marks it conditioned
+// once the last write is synced. Between two writes it stops if a
 // take claimed the spare, the pay-off rule paused, or the pool stopped: the
 // spare is then of the allocated grade still, whatever share of its blocks
 // the writes reached, for a block written with zeros and one unwritten both
@@ -314,7 +326,7 @@ func (p *Pool) condition(id core.SegmentID) bool {
 
 	size := p.m.set.cap
 	off := int64(0)
-	for off < size {
+	for piece := int64(0); off < size; {
 		p.mu.Lock()
 		stop := p.cond.claimed || p.cond.paused || p.stopped
 		p.mu.Unlock()
@@ -327,23 +339,29 @@ func (p *Pool) condition(id core.SegmentID) bool {
 		if err != nil {
 			break
 		}
+		// Sync each piece as it fills, as a conditioned make does, so no
+		// sync holds the device for a whole cap. The last piece is covered by
+		// the sync below.
+		if off-piece >= condPiece && off < size {
+			if err = f.Sync(); err != nil {
+				break
+			}
+			piece = off
+		}
 	}
 
 	// No write follows this point: a take that claims the spare from here
 	// on, or claimed it already, waits for nothing more.
-	// A stopping pool skips the sync: the spare stays of the allocated
-	// grade, and Stop does not wait for a cap's flush.
+	// A stopping pool skips the last sync: the spare stays of the allocated
+	// grade, and Stop does not wait for one piece's flush.
 	p.mu.Lock()
 	whole := off == size && err == nil && !p.cond.claimed && !p.stopped
 	p.releaseLocked()
 	p.mu.Unlock()
 
-	// ponytail: one sync over the whole cap, so a Stop that lands while it
-	// runs waits for every zero the conditioning wrote to reach the device,
-	// where the pool's conditioned make waits for one fillPiece. Syncing here
-	// piece by piece would hold a take that claims the spare for a piece's
-	// sync rather than a chunk's write. Sync in pieces released to a take, or
-	// start each piece's writeback early, once a stop is seen to wait here.
+	// The pieces before the last synced as they filled, so this covers at
+	// most one piece: a Stop or a take that lands while it runs waits for one
+	// piece, never for a cap.
 	if whole {
 		err = f.Sync()
 	}

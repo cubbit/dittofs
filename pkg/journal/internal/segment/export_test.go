@@ -92,11 +92,13 @@ func (s *Stream) EntriesCapForTest() int {
 	return cap(s.entries)
 }
 
-// CondChunk is the most one write of zeros covers, and FillPiece how many
-// bytes of a conditioned make's zeros are written between two syncs.
+// CondChunk is the most one write of zeros covers, FillPiece how many bytes
+// of a conditioned make's zeros are written between two syncs, and
+// ConditionPiece the same for a conditioning.
 const (
-	CondChunk = condChunk
-	FillPiece = fillPiece
+	CondChunk      = condChunk
+	FillPiece      = fillPiece
+	ConditionPiece = condPiece
 )
 
 // MakeConditioned is the pool's conditioned make, halted once halt is done.
