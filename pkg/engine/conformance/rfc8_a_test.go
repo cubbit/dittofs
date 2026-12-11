@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -925,27 +926,41 @@ func attachedTag(js engine.JournalStats, id entity.ShareID) journal.ShareTag {
 }
 
 // overwriteTwice writes mebibytes of 'a' then of 'b' over the same range of
-// file id of share sh, so that many mebibytes are superseded once synced.
+// file id of share sh, so that many mebibytes are superseded once synced. The
+// channel it returns is closed once every one of those writes is done: its
+// existence committed, or the write dropped.
 func overwriteTwice(
 	t *testing.T,
 	f *enginetest.Fixture,
 	sh entity.ShareID,
 	id entity.FileID,
 	mebibytes int,
-) {
+) <-chan struct{} {
 	t.Helper()
+
+	var dones sync.WaitGroup
 
 	for _, c := range []byte{'a', 'b'} {
 		for i := range mebibytes {
 			p := bytes.Repeat([]byte{c}, mib)
 
-			opts := engine.WriteOpts{Done: func() {}}
+			dones.Add(1)
+			opts := engine.WriteOpts{Done: dones.Done}
 
 			if _, err := f.E.Write(t.Context(), sh, id, int64(i*mib), p, opts); err != nil {
 				t.Fatalf("write %d of %c: %v", i, c, err)
 			}
 		}
 	}
+
+	done := make(chan struct{})
+
+	go func() {
+		dones.Wait()
+		close(done)
+	}()
+
+	return done
 }
 
 // RFC 8 §15.2's "scoped repack": share A at its limit with unreclaimed bytes
@@ -1278,11 +1293,21 @@ func TestRFC8A_CapacityRefusalWhileAWindowIsUnresolved(t *testing.T) {
 	limitedSecond(t, f, 4*mib)
 
 	fa := secondFile(t, f, "a")
-	overwriteTwice(t, f, f.Second.ID, fa, 2)
+	committed := overwriteTwice(t, f, f.Second.ID, fa, 2)
 	f.Clock.Advance(time.Minute)
 
+	// The clock moves a minute again below, past the self-fence's bound, so
+	// the existence commit this move set off must have ended first: a store
+	// transaction outstanding across that move fences the node, and the write
+	// would answer ErrDelay(DelayCommit) before it reached the share's limit.
+	within(t, "the existence commit of A's writes", committed)
+
 	_, fb := f.File("b")
-	write(t, f, fb, 0, bytes.Repeat([]byte{'w'}, 4<<10))
+	bDone := make(chan struct{})
+
+	if _, err := f.E.Write(t.Context(), f.Share.ID, fb, 0, bytes.Repeat([]byte{'w'}, 4<<10), engine.WriteOpts{Done: func() { close(bDone) }}); err != nil {
+		t.Fatalf("write of B: %v", err)
+	}
 
 	f.FailNextWindow()
 
@@ -1299,6 +1324,10 @@ func TestRFC8A_CapacityRefusalWhileAWindowIsUnresolved(t *testing.T) {
 	}
 
 	hold.Release()
+
+	// So must the existence commit of B's write, which the held sync stopped:
+	// the loop below moves the clock a minute at a time.
+	within(t, "the existence commit of B's write", bDone)
 
 	// The window resolves in the journal's own workers once the sync is let
 	// go, and no figure says when: until it has, a pass cannot repack the
