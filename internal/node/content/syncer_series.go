@@ -2,6 +2,7 @@ package content
 
 import (
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -48,7 +49,7 @@ var (
 	syncerFirstByte        = syncerDesc("first_byte_seconds", "Time to the first byte.", "half", "store")
 	syncerRetries          = syncerDesc("retries_total", "Attempts beyond the first, by reason.", "half", "store", "reason")
 	syncerBudgetExhausted  = syncerDesc("retry_budget_exhausted_total", "Failed attempts reported rather than retried because the retry budget was empty.", "half", "store")
-	syncerThrottleWindow   = syncerDesc("throttle_window", "The store's throttle limit in this direction.", "half", "store")
+	syncerThrottleWindow   = syncerDesc("throttle_window", "The store's throttle limit per direction, against its cap.", "half", "store")
 	syncerThrottled        = syncerDesc("throttled_seconds_total", "Time flows spent held after a throttling response.", "half", "store")
 	syncerThroughput       = syncerDesc("store_throughput_bytes_per_second", "The store's aggregate throughput in this direction.", "half", "store")
 	syncerJoined           = syncerDesc("fetch_joined_total", "Callers that joined a fetch already in flight.", "half", "store")
@@ -96,7 +97,7 @@ func collectSyncerHalf(ch chan<- prometheus.Metric, half string, h *syncer.Half)
 	// decision: one series set per entry of Stores, under its Name, with no
 	// merge, so the composer must register unique, non-empty, valid UTF-8
 	// names. A store whose name is empty or not valid UTF-8 exports nothing
-	// rather than panic the scrape. Two stores under one name emit the same
+	// rather than panic the scrape or pass for a pool-wide series. Two stores under one name emit the same
 	// series twice: Gather reports it as an error, and the node's handler,
 	// with promhttp.ContinueOnError, serves the first store's series and
 	// silently drops the second's. RFC 25 §2.4's 64-value cap on store, with
@@ -104,41 +105,27 @@ func collectSyncerHalf(ch chan<- prometheus.Metric, half string, h *syncer.Half)
 	// register one name twice or a node exceeds 64 stores.
 	// Flows are not read: the per-flow gauges are exported by share by the
 	// node, and the store's totals already sum them.
-	var buf []prometheus.Metric
 	for i := range h.Stores {
-		buf = appendSyncerStore(buf[:0], half, &h.Stores[i])
-		for _, m := range buf {
-			ch <- m
-		}
+		collectSyncerStore(ch, half, &h.Stores[i])
 	}
 }
 
-// appendSyncerStore appends st's series to dst, or returns dst empty when
-// any of them cannot be built, such as for a name not valid UTF-8.
-func appendSyncerStore(dst []prometheus.Metric, half string, st *syncer.StoreStats) []prometheus.Metric {
-	if st.Name == "" {
-		return dst
-	}
-	var err error
-	add := func(m prometheus.Metric, e error) {
-		if e != nil {
-			err = e
-			return
-		}
-		dst = append(dst, m)
+func collectSyncerStore(ch chan<- prometheus.Metric, half string, st *syncer.StoreStats) {
+	if st.Name == "" || !utf8.ValidString(st.Name) {
+		return
 	}
 	labels := func(extra ...string) []string { return append([]string{half, st.Name}, extra...) }
 	gauge := func(d *prometheus.Desc, v float64, extra ...string) {
-		add(prometheus.NewConstMetric(d, prometheus.GaugeValue, v, labels(extra...)...))
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels(extra...)...)
 	}
 	counter := func(d *prometheus.Desc, v uint64, extra ...string) {
-		add(prometheus.NewConstMetric(d, prometheus.CounterValue, float64(v), labels(extra...)...))
+		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(v), labels(extra...)...)
 	}
 	seconds := func(d *prometheus.Desc, v time.Duration) {
-		add(prometheus.NewConstMetric(d, prometheus.CounterValue, v.Seconds(), labels()...))
+		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, v.Seconds(), labels()...)
 	}
 	histogram := func(d *prometheus.Desc, h *syncer.Histogram, extra ...string) {
-		add(syncerHistogram(d, h, labels(extra...)))
+		ch <- syncerHistogram(d, h, labels(extra...))
 	}
 
 	gauge(syncerWorkersBusy, float64(st.WorkersBusy))
@@ -192,16 +179,12 @@ func appendSyncerStore(dst []prometheus.Metric, half string, st *syncer.StoreSta
 	seconds(syncerUnhealthy, st.Unhealthy)
 	counter(syncerTransitions, st.Transitions)
 	histogram(syncerProbeDuration, &st.ProbeDuration)
-	if err != nil {
-		return dst[:0]
-	}
-	return dst
 }
 
 // syncerHistogram turns h's per-bucket counts into the exposition's
 // cumulative buckets over h's own bounds; the last count, above every bound,
 // is left to the +Inf bucket the count stands for.
-func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) (prometheus.Metric, error) {
+func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) prometheus.Metric {
 	bounds := h.Bounds()
 	buckets := make(map[float64]uint64, len(bounds))
 	var count uint64
@@ -210,5 +193,5 @@ func syncerHistogram(d *prometheus.Desc, h *syncer.Histogram, labels []string) (
 		buckets[b.Seconds()] = count
 	}
 	count += h.Counts[len(bounds)]
-	return prometheus.NewConstHistogram(d, count, h.Sum.Seconds(), buckets, labels...)
+	return prometheus.MustNewConstHistogram(d, count, h.Sum.Seconds(), buckets, labels...)
 }

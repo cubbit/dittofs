@@ -161,8 +161,10 @@ func TestSyncerSeriesMatchRFC(t *testing.T) {
 				seen[l["half"]+"/"+l["store"]+"/"+l[row.labels[len(row.labels)-1]]] = true
 			}
 		}
-		for _, store := range []string{"up-0", "up-1", "fetch-0", "fetch-1"} {
-			half := map[bool]string{true: "upload", false: "fetch"}[strings.HasPrefix(store, "up-")]
+		for _, c := range []struct{ half, store string }{
+			{"upload", "up-0"}, {"upload", "up-1"}, {"fetch", "fetch-0"}, {"fetch", "fetch-1"},
+		} {
+			half, store := c.half, c.store
 			for _, v := range row.closed {
 				if !seen[half+"/"+store+"/"+v] {
 					t.Errorf("series %s: no %s=%q for store %s in half %s", name, row.labels[len(row.labels)-1], v, store, half)
@@ -463,14 +465,17 @@ func TestSyncerSeriesBadNameOmitsStore(t *testing.T) {
 	}
 }
 
-// Two stores under one name make Gather fail, naming the duplicate.
+// Two stores under one name make Gather fail with the registry's duplicate
+// error: the series "was collected before with the same name and label
+// values".
 func TestSyncerSeriesDuplicateNameFailsGather(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := withStores(2)
 	s.Upload.Stores[1].Name = s.Upload.Stores[0].Name
 	reg := prometheus.NewPedanticRegistry()
 	reg.MustRegister(content.SyncerSeries(statsOf(s)))
-	if _, err := reg.Gather(); err == nil {
-		t.Error("Gather over two stores named alike: no error, want one naming the duplicate series")
+	const want = "was collected before with the same name and label values"
+	if _, err := reg.Gather(); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Gather over two stores named alike: error %v, want one containing %q", err, want)
 	}
 }
