@@ -33,6 +33,9 @@ import (
 // key is ErrMaterialUnavailable and writes no record; under a key file its
 // wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
+	if err := p.refuseClosed(); err != nil {
+		return keys.MaterialID{}, err
+	}
 	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
 		return keys.MaterialID{}, err
@@ -146,6 +149,9 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // current stops it there too, since the gate no longer judges
 // the key under wrap; a run after it moves what that left behind.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	type nsRows struct {
 		ns   entity.NamespaceID
 		rows []Row

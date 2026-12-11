@@ -51,6 +51,9 @@ func (p *Provider) setConfig(cfg Config, key []byte) {
 // restart; RFC 16 has no row for it. Withdraw this split if RFC 16 gains a row
 // the provider writes itself.
 func (p *Provider) VerifyEscrow(ctx context.Context, copy []byte) (Escrow, error) {
+	if err := p.refuseClosed(); err != nil {
+		return Escrow{}, err
+	}
 	if p.kf == nil {
 		return Escrow{}, errors.New("provider: a key-service master key lives off the host and has no key file to escrow")
 	}
@@ -213,6 +216,9 @@ func (p *Provider) wrapGate(encrypts bool) (*fileKey, error) {
 // fails, and an unchanged one is taken without a call. Calls take effect in
 // the order they return, so the caller makes them in its commits' order.
 func (p *Provider) Reconfigure(ctx context.Context, cfg Config) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	if err := ValidateConfig(cfg); err != nil {
 		return err
 	}

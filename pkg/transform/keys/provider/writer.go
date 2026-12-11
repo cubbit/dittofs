@@ -160,6 +160,9 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 // export key too, or refuse while the key that made the planted version is
 // still current.
 func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.NamespaceID) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{})
 }
 

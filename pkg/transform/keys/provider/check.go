@@ -438,6 +438,9 @@ func (p *Provider) mark(ctx context.Context, id string) error {
 // queues its repair passes, and nothing puts those keys objects until Run
 // starts.
 func (p *Provider) Run(ctx context.Context) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {

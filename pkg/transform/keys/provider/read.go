@@ -71,6 +71,42 @@ type cache struct {
 	// namespaces wait on each other's transactions. Take one per namespace
 	// when concurrent key creations or rotations contend on it.
 	updateMu sync.Mutex
+
+	closed bool // set by Close: nothing is installed or cached after it
+}
+
+// ErrClosed is the refusal of a call on a provider after its Close.
+var ErrClosed = errors.New("provider: closed")
+
+// Close clears every key the cache holds and drops every namespace's cached
+// records, and every later call that serves, wraps, writes or checks a key,
+// or reconfigures, refuses with ErrClosed. A call under way when Close runs
+// may finish, returning its own copy of a key, which its caller clears, but
+// caches nothing. Status, Calls and DestroyedSince still answer, from records
+// that hold no key. Close is idempotent.
+//
+// ponytail: the held master keys' ciphers stay in memory until the provider
+// is collected, since crypto/cipher's AEAD has no way to wipe its key
+// schedule. Hold master keys in a cipher this package can clear if a closed
+// provider must hold no master key either.
+func (p *Provider) Close() {
+	p.cache.mu.Lock()
+	defer p.cache.mu.Unlock()
+	for _, set := range p.cache.sets {
+		clearKeys(set)
+	}
+	clear(p.cache.sets)
+	p.cache.closed = true
+}
+
+// refuseClosed is ErrClosed once Close has run, and nil before.
+func (p *Provider) refuseClosed() error {
+	p.cache.mu.RLock()
+	defer p.cache.mu.RUnlock()
+	if p.cache.closed {
+		return ErrClosed
+	}
+	return nil
 }
 
 // Open loads ns's key records, lists every destroyed one in the notice, and
@@ -79,6 +115,9 @@ type cache struct {
 // Current refuses, so a namespace whose keys cannot be reached does not open.
 // The content wiring calls it as it opens each namespace.
 func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	set, err := p.load(ctx, ns)
 	if err != nil {
 		p.missUnlessCancelled(ctx, keys.MaterialID{Namespace: ns})
@@ -113,6 +152,9 @@ func (p *Provider) Open(ctx context.Context, ns entity.NamespaceID) error {
 // it is found.
 func (p *Provider) Current(ctx context.Context, ns entity.NamespaceID, kind string) (keys.MaterialID, error) {
 	p.calls.Add(1)
+	if err := p.refuseClosed(); err != nil {
+		return keys.MaterialID{}, err
+	}
 
 	set, err := p.set(ctx, ns)
 	if err != nil {
@@ -238,6 +280,9 @@ func (p *Provider) failing(e *entry) bool {
 // it is found.
 func (p *Provider) Get(ctx context.Context, id keys.MaterialID) ([]byte, error) {
 	p.calls.Add(1)
+	if err := p.refuseClosed(); err != nil {
+		return nil, err
+	}
 	s := slot{id.Kind, id.ID}
 
 	p.cache.mu.RLock()
@@ -307,6 +352,10 @@ func (p *Provider) load(ctx context.Context, ns entity.NamespaceID) (map[slot]*e
 		p.misses.settle(keys.MaterialID{Namespace: ns})
 
 		p.cache.mu.Lock()
+		if p.cache.closed {
+			p.cache.mu.Unlock()
+			return nil, ErrClosed
+		}
 		if p.cache.epochs[ns] == epoch {
 			set := newSet(rows, p.cache.sets[ns])
 			p.cache.sets[ns] = set
@@ -408,6 +457,11 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	p.cache.mu.Lock()
 	defer p.cache.mu.Unlock()
 
+	if p.cache.closed {
+		// The commit landed or failed as Update says, but a closed provider
+		// caches nothing.
+		return err
+	}
 	p.cache.epochs[ns]++
 	if err != nil {
 		if fnErr == nil {
