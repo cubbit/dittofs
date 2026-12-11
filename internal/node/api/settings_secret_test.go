@@ -514,7 +514,7 @@ func (a *apartSetting) Write(
 	meta entity.WriteMeta,
 	fn func(entity.ControlPlaneTx) error,
 ) error {
-	if !a.armed || meta.Audit == nil { // the managed check's read-only write passes
+	if !a.armed {
 		return a.ControlPlane.Write(ctx, meta, fn)
 	}
 
@@ -776,7 +776,7 @@ func (a *driftStore) Write(
 	meta entity.WriteMeta,
 	fn func(entity.ControlPlaneTx) error,
 ) error {
-	if !a.armed || meta.Audit == nil { // the managed check's read-only write passes
+	if !a.armed {
 		return a.ControlPlane.Write(ctx, meta, fn)
 	}
 

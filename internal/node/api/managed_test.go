@@ -334,6 +334,10 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 	type row struct {
 		op, path, body string
 		read           string // where the record is read; path when empty
+		// code is the refusal's, managed when empty: the credential's PUT
+		// is refused by its pre-write step, which runs before the managed
+		// check, since its step refuses a PUT over a held credential.
+		code apiv1.Code
 	}
 	rows := []row{
 		{op: "PATCH /api/v1/shares/{id}", path: f.share, body: `{"spec":{"path":"/other"}}`},
@@ -350,8 +354,8 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 		{op: "DELETE /api/v1/groups/{id}", path: f.group},
 		{op: "PATCH /api/v1/stores/{id}", path: f.store, body: `{"spec":{"settings":{"remote.bucket":"b2"}}}`},
 		{op: "DELETE /api/v1/stores/{id}", path: f.store},
-		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`},
 		{op: "DELETE /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store},
+		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`, code: "exist"},
 		{op: "DELETE /api/v1/namespaces/{id}", path: f.namespace},
 		{op: "PUT /api/v1/stores/{id}/settings/{sub}", path: unmarked, body: `{"spec":{"value":"y"}}`},
 		{op: "PUT /api/v1/adapters/{sub}", path: adapter, body: `{"spec":{"enabled":false,"settings":{}}}`},
@@ -394,15 +398,18 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 			t.Errorf("%s %s: answered %d %s, want 409", tc.op, tc.path, r.status, r.body)
 			continue
 		}
-		want := f.source(read)
-		if p := r.problem(t); p.Code != apiv1.CodeManaged || !slices.Equal(p.Names, []string{want}) {
-			t.Errorf("%s %s: problem code %q names %v, want %q naming %q", tc.op, tc.path, p.Code, p.Names, apiv1.CodeManaged, want)
+		code, names := cmp.Or(tc.code, apiv1.CodeManaged), []string{f.source(read)}
+		if code != apiv1.CodeManaged {
+			names = nil
+		}
+		if p := r.problem(t); p.Code != code || !slices.Equal(p.Names, names) {
+			t.Errorf("%s %s: problem code %q names %v, want %q naming %v", tc.op, tc.path, p.Code, p.Names, code, names)
 		}
 		if after := s.do(t, http.MethodGet, read, ""); after.status != before.status || !bytes.Equal(after.body, before.body) || after.header.Get("ETag") != before.header.Get("ETag") {
 			t.Errorf("%s %s: %s reads %d %s after the refusal, want %d %s", tc.op, tc.path, read, after.status, after.body, before.status, before.body)
 		}
-		if got := outcomes(s.audits(t)[audits:]); !slices.Equal(got, []string{"refused: managed"}) {
-			t.Errorf("%s %s: audit records %v after the refusal, want one refused: managed", tc.op, tc.path, got)
+		if got, want := outcomes(s.audits(t)[audits:]), []string{"refused: " + string(code)}; !slices.Equal(got, want) {
+			t.Errorf("%s %s: audit records %v after the refusal, want %v", tc.op, tc.path, got, want)
 		}
 		if got := len(s.operations(t)); got != ops {
 			t.Errorf("%s %s: %d operations after the refusal, want %d", tc.op, tc.path, got, ops)

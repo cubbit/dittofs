@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -42,6 +41,14 @@ func writesSpec(rt *route) bool {
 // provisioning file declares a record's whole spec, a field it leaves out
 // taking its default, so every spec write of a managed record is refused,
 // one that would leave the spec as it is among them.
+//
+// decision: the check runs in the write's own transaction, after the
+// pre-write step, as every API write is one audited transaction; so a
+// step's own refusal answers first (a credential PUT over a held one
+// answers exist), and a step that seals a secret or probes a remote store
+// runs for a write then refused managed, committing nothing. Overturned if
+// a step's cost or effect on a managed record shows: read the mark in the
+// step then, as an input the transaction checks again.
 func refuseManaged(rt *route, read markReader, tx entity.ControlPlaneTx, id [16]byte, sub string) error {
 	if read == nil || !writesSpec(rt) {
 		return nil
@@ -60,26 +67,6 @@ func managedRefusal(m entity.Managed) error {
 		return nil
 	}
 	return &refusal{code: apiv1.CodeManaged, detail: "the record is declared by the provisioning source " + m.Source + ": change it there and reload", names: []string{m.Source}}
-}
-
-// precheckManaged is refuseManaged in a transaction of its own, run before
-// a write's pre-write step, so a managed record's refusal answers ahead of
-// a step that seals a secret or reaches a remote store, and ahead of a
-// step's own refusal. A record hidden from the caller is left to the
-// write's own transaction, which answers it 404. The write's transaction
-// checks again, tracked, since a record may be marked between the two.
-func (s *Server) precheckManaged(ctx context.Context, rt *route, read markReader, hidden func(context.Context, entity.ControlPlaneTx, [16]byte) (bool, error), id [16]byte, sub string) error {
-	if read == nil || !writesSpec(rt) {
-		return nil
-	}
-	return s.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		if hidden != nil {
-			if hide, err := hidden(ctx, tx, id); err != nil || hide {
-				return nil
-			}
-		}
-		return refuseManaged(rt, read, tx, id, sub)
-	})
 }
 
 // declaresNothing is the mark reader of a row whose write reaches no field

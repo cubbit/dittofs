@@ -113,8 +113,7 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // row does not take is refused, 400 naming it; the body is decoded;
 // the request's idempotency key is looked up, a recorded one answering its
 // replay or 422; the headers its method requires are required, 428, or
-// refused when they contradict each other, 400; a spec write of a managed
-// record is refused 409 managed; prepare runs; then, inside
+// refused when they contradict each other, 400; prepare runs; then, inside
 // the store's Write, the key is looked up again, the record's tag is
 // compared, read tracked, 412, a spec write of a managed record is refused
 // 409 managed, and h runs. So a key recorded for another request answers
@@ -276,9 +275,6 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 		// the commit, so h re-reads in the transaction the record the step
 		// depended on. Overturned if a step's answer must be fresher than
 		// one request.
-		if err := s.precheckManaged(ctx, rt, w.managed, w.hidden, id, sub); err != nil {
-			return answer{}, err
-		}
 		var in I
 		prepared = true
 		if prepare != nil {
