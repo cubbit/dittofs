@@ -3,7 +3,8 @@ description: >
   Set up Go and restore its module and build caches on every run. Nothing here
   saves: the job saves with actions/cache/save at its end, on push runs only,
   since the build cache fills in the steps after this one and a composite
-  action has no post step.
+  action has no post step. A flavor's key names the commit, so a push saves
+  what it built; the plain key stays shared.
 
 inputs:
   go-version-file:
@@ -15,8 +16,9 @@ inputs:
   flavor:
     description: >
       A name for the builds the job compiles, appended to the key, so a job
-      whose builds differ from the others' (-race) saves an entry of
-      its own. On a miss it restores the shared entry, for its modules.
+      whose builds differ from the others' (-race) saves entries of
+      its own. A miss restores the newest entry of the same flavor, then the
+      plain one.
     default: ''
 
 outputs:
@@ -47,29 +49,47 @@ runs:
         go-version-file: ${{ inputs.go-version == '' && inputs.go-version-file || '' }}
         cache: false
 
-    # ImageOS is the runner's variable, not in the env context.
+    # ImageOS is the runner's variable, not in the env context. A cache entry is
+    # immutable, so a flavor key naming only go.sum stopped learning the first
+    # time it was saved; the commit makes each of the flavor's pushes save a
+    # fresh entry. The plain key stays shared: with one per commit, every plain
+    # job would miss and only the first save would win.
     - name: Find the cache directories
       id: paths
       shell: bash
+      env:
+        FLAVOR: ${{ inputs.flavor }}
+        GO_SUM_HASH: ${{ hashFiles('go.sum') }}
+        GO_VERSION: ${{ steps.go.outputs.go-version }}
+        SOURCE: ${{ github.sha }}
       run: |
         set -euo pipefail
+        base="go-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS:-}-${GO_VERSION}-${GO_SUM_HASH}"
+        prefix="${base}-${FLAVOR:-plain}"
         {
-          echo "shared=go-${{ runner.os }}-${{ runner.arch }}-${ImageOS:-}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}"
+          if [ -n "$FLAVOR" ]; then
+            echo "key=${prefix}-${SOURCE}"
+            echo 'restore<<EOF'
+            echo "${prefix}-"
+            echo "${base}-${FLAVOR}"
+            echo "$base"
+            echo 'EOF'
+          else
+            echo "key=${base}"
+          fi
           echo 'path<<EOF'
           go env GOMODCACHE
           go env GOCACHE
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
-    # setup-go's key parts: the image, since cgo builds link its libraries, and
-    # the Go release, since each has a build cache of its own. An entry is
-    # saved once per key and never updated. Without a flavor, exact match
-    # only. With one, a miss falls back to the shared entry, and cache-hit
-    # stays false (it is true on an exact match only), so the job still saves.
+    # A flavored miss falls back through the restore keys; the plain key is
+    # exact only. cache-hit stays false on a fallback, so a flavor's push saves
+    # a new entry.
     - name: Restore the Go caches
       id: restore
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.paths.outputs.path }}
-        key: ${{ steps.paths.outputs.shared }}${{ inputs.flavor != '' && format('-{0}', inputs.flavor) || '' }}
-        restore-keys: ${{ inputs.flavor != '' && steps.paths.outputs.shared || '' }}
+        key: ${{ steps.paths.outputs.key }}
+        restore-keys: ${{ steps.paths.outputs.restore }}
