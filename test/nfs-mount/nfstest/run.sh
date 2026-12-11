@@ -3,10 +3,12 @@
 # option set, then grade the result.
 #
 # Usage:
-#   sudo ./run.sh --variant v4.1 [--modules posix,lock]
+#   sudo NFSTEST=<dir> ./run.sh --variant v4.1 [--modules posix,lock]
 #
-# Expects a provisioned server: baseline-knfsd.sh, its only caller, sets up knfsd.
-# nfstest mounts and unmounts the
+# NFSTEST is the flake's nfstest package, the one dt's nfstest cells run
+# (nix build .#nfstest --print-out-paths), so both run one nfstest on one
+# Python. Expects a provisioned server: baseline-knfsd.sh, its only caller,
+# sets up knfsd. nfstest mounts and unmounts the
 # export itself for every module, with the option set under test.
 #
 # The client is a network namespace of its own (see ../netns.sh), and nfstest
@@ -72,7 +74,9 @@ KNOWN_FAILURES="${DITTOFS_KNOWN_FAILURES:-}"
     exit 2
 }
 
-# The modules that apply to this option set, unless --modules narrowed them.
+# The modules that apply to this option set, unless --modules narrowed them:
+# the split dt's nfstest cells make (tests.txt), so a knfsd run and a DittoFS
+# cell of one option set run the same modules with the same flags.
 if [[ -z "$MODULES" ]]; then
     MODULES="posix,dio"
     # nfstest_cache times attribute caching against a change from the second
@@ -99,12 +103,14 @@ extra="$(option_set_extra_opts "$VARIANT")"
 [[ "$VERSION" == 3 && -n "$NFSTEST_MOUNTPORT" ]] && MTOPTS+=",mountport=$NFSTEST_MOUNTPORT"
 
 if [[ -z "${DITTOFS_CLIENT_NS:-}" ]]; then
-    FETCHED="$("$SUITE_DIR/fetch.sh" nfstest)" || { echo "could not fetch nfstest" >&2; exit 2; }
+    [[ -x "${NFSTEST:-}/bin/nfstest_posix" ]] || {
+        echo "NFSTEST must name the flake's nfstest package: nix build .#nfstest --print-out-paths" >&2
+        exit 2
+    }
     # A fresh private directory, not a fixed path another user could have
     # prepared; it is opened to reading only once it is this script's own.
     WORKBASE="$(mktemp -d /tmp/dittofs-nfs-mount.XXXXXX)" || exit 2
     chmod 0755 "$WORKBASE"
-    NFSTEST="$WORKBASE/nfstest"
     SSHD_DIR="$WORKBASE/sshd"
     teardown() {
         client_ns_down_all
@@ -114,7 +120,6 @@ if [[ -z "${DITTOFS_CLIENT_NS:-}" ]]; then
     trap teardown EXIT
     client_ns_down_all
     test_user_ensure || { echo "could not create the test user" >&2; exit 2; }
-    test_user_copy "$FETCHED" "$NFSTEST" || { echo "could not copy nfstest" >&2; exit 2; }
     client_ns_up 1 || exit 2
     client_ns_up 2 || exit 2
     client_ns_mirror 2 1 || { echo "could not mirror the second client's traffic" >&2; exit 2; }
@@ -189,7 +194,7 @@ module_args() {
 
 COUNT=0
 {
-    echo "nfstest $(git -c safe.directory="*" -C "$NFSTEST" rev-parse --short HEAD), option set $VARIANT: vers=$VERSION,$MTOPTS"
+    echo "nfstest $NFSTEST, option set $VARIANT: vers=$VERSION,$MTOPTS"
     echo "client $(ns_addr 1), second client $CLIENT2, run as $TEST_USER_NAME (uid $TEST_USER_UID)"
     IFS=',' read -ra mods <<<"$MODULES"
     for m in "${mods[@]}"; do
@@ -207,8 +212,7 @@ COUNT=0
         # SIGKILL, so from outside it would end sudo and leave a module stuck
         # on a hung mount running.
         (cd "$WORKDIR" && sudo -u "$TEST_USER_NAME" -H \
-            timeout --kill-after=30 "$MODULE_TIMEOUT" env PYTHONPATH="$NFSTEST" \
-            python3 "$NFSTEST/test/nfstest_$m" \
+            timeout --kill-after=30 "$MODULE_TIMEOUT" "$NFSTEST/bin/nfstest_$m" \
             --server "$SERVER" --port "$NFS_PORT" --export "$NFSTEST_EXPORT" \
             --nfsversion "$VERSION" --mtpoint "$MOUNT_POINT" \
             --mtopts "$MTOPTS" --rmtraces --notty $(module_args "$m"))
