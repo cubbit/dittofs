@@ -151,13 +151,15 @@ func TestFenceCauseOfAStallAfterARecoveredFailure(t *testing.T) {
 // when one is failing.
 func TestFenceCauseOfAOneShot(t *testing.T) {
 	errA, errB := errors.New("owner store error"), errors.New("one-shot store error")
-	t.Run("stall after a recovered owner", func(t *testing.T) {
+	t.Run("one-shot failure after a recovered owner", func(t *testing.T) {
 		f, clock := newClockFence()
 		owner := withRetryingOwner(context.Background())
 		f.begin()
 		f.end(owner, errA)
 		f.begin()
 		f.end(owner, nil)
+		f.begin()
+		f.end(context.Background(), errB)
 		clock.Advance(time.Minute)
 		f.begin()
 		clock.Advance(fenceAfter + time.Second)
