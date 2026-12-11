@@ -24,10 +24,9 @@ func syncerDesc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 // decision: syncer_workers and syncer_detached_buffers are labelled half
-// alone, though RFC 3 §2.12 says every metric carries store: no store owns
-// a pool or the detached-buffer cap, and an empty or invented store value
-// would read as a store a query by store could match. Withdraw if the pool
-// ever becomes per store.
+// alone: no store owns a pool or the detached-buffer cap, and an empty or
+// invented store value would read as a store a query by store could match.
+// Withdraw if the pool ever becomes per store.
 var (
 	syncerWorkers         = syncerDesc("workers", "The pool size.", "half")
 	syncerDetachedBuffers = syncerDesc("detached_buffers", "Chunk buffers held by detached callers, against the detached-buffer cap.", "half")
