@@ -740,6 +740,100 @@ func TestAcknowledgeAnswersARetirementWhoseSyncFailed(t *testing.T) {
 	})
 }
 
+// ackBehindAClaim starts Acknowledge of segment two while another path holds
+// its retirement claim, runs enter either as the wait starts (after false,
+// inside the parked hook, before the call blocks) or once the call is
+// parked, and returns the channel the call answers on.
+func ackBehindAClaim(t *testing.T, enter func(*Journal), after bool) (*Journal, <-chan error) {
+	t.Helper()
+	p := truncatePlant(t)
+	j, _ := p.open(t)
+	claimRetirement(t, j)
+
+	parked := make(chan struct{})
+
+	var once sync.Once
+
+	j.core.SetAckParked(func(core.SegmentID) {
+		once.Do(func() {
+			if !after {
+				enter(j)
+			}
+
+			close(parked)
+		})
+	})
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := j.Acknowledge(context.Background(), segmentTwo)
+		done <- err
+	}()
+
+	select {
+	case <-parked:
+	case err := <-done:
+		select {
+		case <-parked:
+			// The call parked and answered before this select ran.
+			done <- err
+		default:
+			t.Fatalf("Acknowledge answered %v before waiting on the claimed retirement", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatalf("Acknowledge never waited within a minute") // a backstop bound
+	}
+
+	if after {
+		enter(j)
+	}
+
+	return j, done
+}
+
+// An acknowledgement waiting on another path's retirement answers when the
+// journal turns read-only, under a context that never ends and with no close:
+// a read-only journal runs no retirement, so the wait would never end. It
+// names the segment and wraps ErrJournalReadOnly and the cause.
+func TestAcknowledgeWaitingOnAClaimAnswersReadOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after bool
+	}{
+		{name: "entered while parked", after: true},
+		{name: "entered as the wait starts", after: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause := errors.New("the device failed")
+			enter := func(j *Journal) { j.core.Durability().Enter(cause) }
+
+			j, done := ackBehindAClaim(t, enter, tc.after)
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrJournalReadOnly) {
+					t.Fatalf("Acknowledge = %v, want it to wrap ErrJournalReadOnly", err)
+				}
+
+				if !errors.Is(err, cause) {
+					t.Fatalf("Acknowledge = %v, want it to wrap the cause %v", err, cause)
+				}
+
+				if !strings.Contains(err.Error(), "segment 2") {
+					t.Fatalf("Acknowledge = %q, want it to name segment 2", err)
+				}
+
+				if _, err := j.core.Set().State(2); err != nil {
+					t.Fatalf("segment 2 after the answer: %v, want it still in the set", err)
+				}
+			case <-time.After(time.Minute):
+				// a backstop bound, no time the code waits on
+				t.Fatalf("Acknowledge did not answer within a minute of the switch")
+			}
+		})
+	}
+}
+
 // A file whose dropped extent lies at or below a live hold mark is named in
 // HoldFiles: a readable hold of the file at a version at or above the older
 // write the acknowledged truncate drops.

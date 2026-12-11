@@ -346,6 +346,12 @@ type Durability struct {
 	// value is immutable and replaced whole, so reads take no lock.
 	ro atomic.Pointer[roState]
 
+	// readOnlyCh is closed once, by the Enter that makes the journal
+	// read-only, so a caller parked on something only a writing journal can
+	// do wakes on the switch. It is never reopened: read-only is sticky until
+	// the journal is closed and opened again.
+	readOnlyCh chan struct{}
+
 	// afterAppend, afterPass, beforeWait, beforeSync, beforeFail and afterFail
 	// are test hooks, nil in production. beforeFail runs on the worker once per
 	// window, before its records are failed, and afterFail once they are
@@ -637,6 +643,7 @@ func New(cfg Config) (*Durability, error) {
 		made:             map[uint32]*stream{},
 		done:             make(chan struct{}),
 		change:           make(chan struct{}),
+		readOnlyCh:       make(chan struct{}),
 
 		check:     cfg.Check,
 		makeSpare: cfg.MakeSpare,
