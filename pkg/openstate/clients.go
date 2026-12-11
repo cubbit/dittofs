@@ -121,15 +121,20 @@ type Clients interface {
 	// and holds the proposal at this node until Connect confirms it, a later
 	// proposal for the name replaces it, or a lease period passes. A name a
 	// record holds under another owner is refused ErrClientInUse, and so is
-	// one a protected record holds when c.Proved is not set; a proposal past this node's or its source's cap ErrDelay.
+	// one a protected record holds when c.Proved is not set, while the
+	// record's client holds state; one holding none is proposed as a new
+	// owner, under a new ID (RFC 8881 §2.4.3, RFC 7530 §9.1.2). A proposal
+	// past this node's or its source's cap is ErrDelay.
 	Propose(ctx context.Context, c Client, from netip.Addr) (Proposal, error)
 	// Connect makes a client current: a confirm of p, or with a nil p a
 	// one-step client's call or a two-step client's rebind (below);
 	// Propose's refusal holds here too, by c.Proved for a nil p. A new Boot
 	// under a known name is a reboot: the old ID ends as the new one appears,
-	// and a known name whose lease has lapsed ends its old ID first. The waiters
-	// the ended ID's release frees are served under each file's admission lock,
-	// which the table takes itself: the service must not hold one when calling.
+	// and a known name whose lease has lapsed ends its old ID first, as does
+	// the confirm of a new owner's proposal over a record that refuses it and
+	// whose client holds no state. The waiters the ended ID's release frees
+	// are served under each file's admission lock, which the table takes
+	// itself: the service must not hold one when calling.
 	// An SMB client's Connect also lists this node in its Reach.Sessions, as
 	// AddSession does, and returns the entry's Gen; any other's gen is zero.
 	//
@@ -171,7 +176,9 @@ type Clients interface {
 	// there is none or its lease has lapsed. sameOwner is whether who is
 	// the record's Owner, or the record has none, and the record comes
 	// back either way so the caller can answer a verifier before a
-	// principal. It changes nothing and holds no proposal.
+	// principal; where sameOwner is false or the record has Protect, its
+	// HoldsState says whether its client holds state, as Propose judges it.
+	// It changes nothing and holds no proposal.
 	ByName(ctx context.Context, p entity.Protocol, name []byte, who entity.Principal) (c Client, found, sameOwner bool, err error)
 	// AddSession records node's session, listing node in Reach.Sessions
 	// under this node's epoch with its Gen raised, replacing the entry it
@@ -319,30 +326,6 @@ func refuses(rec entity.ClientRecord, p entity.Principal) bool {
 	return !rec.Owner.IsZero() && rec.Owner != p
 }
 
-// taken reports whether rec's name is refused to a proposal or confirm from
-// p: another principal's, while the record is protected, its client holds
-// state or still owes a reclaim in grace, or the record is not an NFSv4.0
-// client's. A name whose NFSv4.0 client holds none is p's to take (RFC 7530
-// §9.1.2); a lapsed lease is expired before this is asked.
-//
-// decision: the exemption is the NFSv4.0 client ID's alone, the record
-// SETCLIENTID made (RecoverRefusal). SETCLIENTID and EXCHANGE_ID share one
-// name space, and an NFSv4.1 client can hold sessions with no open, so
-// taking its name would end it while its own EXCHANGE_ID still refuses
-// another principal. RFC 7530 §9.1.2 speaks of the NFSv4.0 client ID only.
-func (t *Table) taken(rec entity.ClientRecord, p entity.Principal) bool {
-	if !refuses(rec, p) {
-		return false
-	}
-	if rec.Recovery != entity.RecoverRefusal {
-		return true
-	}
-	t.cmu.Lock()
-	owes := t.owesLocked(rec.ID)
-	t.cmu.Unlock()
-	return rec.Protect || owes || t.holdsAny(rec.ID)
-}
-
 // source is the source a proposal is charged to: an IPv6 /64 is one, since
 // one host holds a whole prefix.
 func source(a netip.Addr) netip.Prefix {
@@ -355,8 +338,34 @@ func source(a netip.Addr) netip.Prefix {
 	return p
 }
 
+// holdsState reports whether rec's client holds state, which keeps its name
+// from a caller its record refuses, whichever operation made the record (RFC
+// 8881 §2.4.2 and §2.4.3, RFC 7530 §9.1.2): a session listed in its
+// Reach.Sessions under a live epoch, as Destroy counts one, an open, lock,
+// grant or watch here, a reclaim a grace here waits on, or a mark on a shard
+// this table does not serve. A revoked reference is no state. The caller holds
+// the client step.
+//
+// decision: a mark on a shard this table does not serve counts as state, as
+// what the client holds there cannot be read in this step. On one node that
+// is a shard not served yet, before Start serves every share's, or a removed
+// share's after a restart, which keeps its client's name refused, as before
+// this rule. In a cluster it refuses a name whose client holds state only on
+// other nodes, or held it there and released it, until its lease lapses. Ask
+// each such shard's node whether the client holds state there once a second
+// node serves shards.
+func (t *Table) holdsState(rec entity.ClientRecord) bool {
+	t.cmu.Lock()
+	unseen := slices.ContainsFunc(rec.Shards, func(m entity.ShardMark) bool { return t.shards[m.Shard] == nil })
+	owes := t.owesLocked(rec.ID)
+	t.cmu.Unlock()
+	return unseen || owes || t.liveReach(rec.Reach.Sessions) > 0 || t.holdsAny(rec.ID)
+}
+
 // Propose answers ErrClientInUse for a name another principal holds, and for a
-// name whose record is protected when c.Proved is false.
+// name whose record is protected when c.Proved is false, while the record's
+// client holds state; one holding none is proposed as a new owner, under a new
+// ID, and its confirm ends the old one.
 func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Proposal, error) {
 	t := v.t
 	if _, err := t.running(); err != nil {
@@ -387,20 +396,22 @@ func (v clients) Propose(ctx context.Context, c Client, from netip.Addr) (Propos
 		}
 	}
 	found = found && !t.lapsed(cur.ID) // its confirm expires it first
+	refused := found && (refuses(cur, rec.Owner) || cur.Protect && !c.Proved)
+	inUse := err == nil && refused && t.holdsState(cur)
 	t.cstep.Unlock()
 	switch {
 	case err != nil:
 		return Proposal{}, err
-	case found && (t.taken(cur, rec.Owner) || cur.Protect && !c.Proved):
+	case inUse:
 		// decision: the caller's proof is checked here too, from a flag the
 		// service sets, though the adapter reads the stored record by name
 		// first and checks it: that read can be stale, and the Connect that
 		// confirms a proposal reads the same flag. Overturned when the
 		// adapter's check and the Connect's are the table's own, in one step.
 		return Proposal{}, ErrClientInUse
-	case found && cur.Boot == rec.Boot && !refuses(cur, rec.Owner):
+	case found && !refused && cur.Boot == rec.Boot:
 		p.ID, known = cur.ID, true
-	default:
+	default: // a new name or Boot, or a refused caller's over a client holding no state
 		if p.ID, err = t.nextClientID(ctx); err != nil {
 			return Proposal{}, err
 		}
@@ -535,14 +546,6 @@ func (t *Table) connect(
 			ended = &gone
 		}
 	}
-	if err == nil && found && p != nil && refuses(cur, rec.Owner) && !t.taken(cur, rec.Owner) {
-		// Another principal's confirm takes a name whose client holds no
-		// state: the old ID ends first, and the name then has no record.
-		gone, ok, xerr := t.endLocked(ctx, cur.ID, out)
-		if err, found = xerr, false; ok {
-			ended = &gone
-		}
-	}
 
 	rebind := rebinds(*rec, p)
 	// decision: a rebind that holds an unprotected record's ID is admitted
@@ -553,12 +556,23 @@ func (t *Table) connect(
 	// rebind again if a two-step protocol is served whose rebind checks the
 	// principal without protection.
 	holds := rebind && found && !cur.Protect && cur.ID == held
+	refused := found && (refuses(cur, rec.Owner) && !holds || cur.Protect && !proved)
+	if err == nil && refused && p != nil && !known && !t.holdsState(cur) {
+		// The confirm of a new owner's proposal ends a record it is refused
+		// whose client holds no state, as an expiry ends it, so the name then
+		// has no record (RFC 8881 §18.35.5 case 3, RFC 7530 §9.1.2). A rebind
+		// takes no name.
+		gone, ok, xerr := t.endLocked(ctx, cur.ID, out)
+		if err, found, refused = xerr, false, false; ok {
+			ended = &gone
+		}
+	}
 	switch {
 	case err != nil:
 		return nil, err
 	case rebind && !found:
 		return ended, ErrStaleClient // no record, or its lease lapsed: nothing is created
-	case found && (refuses(cur, rec.Owner) && !holds || cur.Protect && !proved):
+	case refused:
 		// the second term catches a record protected between the proposal and now
 		return nil, ErrClientInUse
 	case rebind && (cur.ID != held || cur.Boot != rec.Boot):
@@ -771,7 +785,9 @@ func (v clients) Record(ctx context.Context, c entity.ClientID) (Client, error) 
 
 // ByName reads the record as Propose does, a lapsed lease counting as no
 // record, and compares who with its Owner by the same rule: the anonymous
-// principal is the zero one. It reads the record and its lease under the
+// principal is the zero one. Where who is not the Owner, or the record has
+// Protect, it reports whether the record's client holds state as Propose
+// judges it, HoldsState. It reads the record and its lease under the
 // client step, as adopt does: an expiry deletes the record and then drops the
 // lease, and between the two a record read before would show no lease, which
 // reads as one that never lapses.
@@ -796,7 +812,12 @@ func (v clients) ByName(ctx context.Context, p entity.Protocol, name []byte, who
 	if who == entity.AnonymousPrincipal {
 		who = entity.Principal{}
 	}
-	return Client{ClientRecord: cur, Expires: end}, true, !refuses(cur, who), nil
+	same := !refuses(cur, who)
+	cl := Client{ClientRecord: cur, Expires: end}
+	if !same || cur.Protect {
+		cl.HoldsState = t.holdsState(cur) // a scan of the table's state, made only where the answer may refuse
+	}
+	return cl, true, same, nil
 }
 
 func (v clients) AddSession(ctx context.Context, c entity.ClientID, node entity.NodeID, prev, next []byte) (Client, error) {

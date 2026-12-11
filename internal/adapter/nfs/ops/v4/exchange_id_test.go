@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -392,14 +393,115 @@ func TestExchangeIDSeqWrap(t *testing.T) {
 	}
 }
 
-// A second principal asking for a confirmed owner's name is refused
-// CLID_INUSE with its own verifier or another, holds no proposal and leaves
-// the record as it was (RFC 8881 section 18.35.4, item 6).
+// holdOpen opens a new file for client cl through the service, as call on
+// a session of the client, so the client holds state.
+func holdOpen(t *testing.T, rn *adaptertest.Runner, call vfs.Call, cl vfs.ClientID) {
+	t.Helper()
+
+	call.Client, call.Session = cl, vfs.SessionRef{ID: 1}
+	opened(t, rn, call, newFile(t, rn, "held", regularFile))
+}
+
+// endSession runs DESTROY_SESSION as call for the session created, over the
+// connection list b it was created on, as a client's unmount sends it: the
+// node's last session of the client ends, and the service stops listing the
+// node.
+func (n *node) endSession(t *testing.T, call vfs.Call, b *protocol.Bound, created []byte) {
+	t.Helper()
+
+	r := request(call, b)
+	r.Level = core.NeedsNegotiated
+	r.State.(*protocol.State).Sole = true
+	sess := sessionOf(created)
+
+	wantStatus(t, nfsharness.Member(t, n.rn, n.members, opDestroySession, r, sess[:], disconnects), statusOK)
+}
+
+// A name another principal confirmed passes to the caller when that client
+// holds no state, as one host's mount under AUTH_SYS following its Kerberos
+// mount under the same co_ownerid and verifier sends it once the first
+// mount's session has ended: EXCHANGE_ID answers a new client ID, not
+// CONFIRMED_R, and the caller's CREATE_SESSION confirms it, ending the old
+// client ID. While the old client holds a session, or an open, the name is
+// refused CLID_INUSE, no proposal held: a session is state (RFC 8881
+// sections 2.4.2, 2.4.3 and 18.35.5, case 3).
+func TestExchangeIDOtherPrincipalTakesANameHoldingNoState(t *testing.T) {
+	for name, c := range map[string]struct{ ends, opens bool }{
+		"no state":  {ends: true},
+		"a session": {},
+		"an open":   {ends: true, opens: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			old, seq := n.propose(t, plain(rn), "client-a")
+			b := new(protocol.Bound)
+			created := n.createOn(t, request(plain(rn), b), plainAsk(old, seq), builds)
+			wantCreated(t, created)
+
+			if c.opens {
+				holdOpen(t, rn, plain(rn), old) // the client ID's, so it outlives the session
+			}
+
+			if c.ends {
+				n.endSession(t, plain(rn), b, created)
+			}
+
+			other := alice(t, rn)
+			got := n.do(t, other, args("client-a", verifier2, 0, spNone()))
+
+			if !c.ends || c.opens {
+				wantStatus(t, got, statusInUse)
+
+				if n.holds() {
+					t.Error("the table holds a proposal after CLID_INUSE, want none")
+				}
+
+				return
+			}
+
+			wantStatus(t, got, statusOK)
+
+			id := clientID(got)
+			if id == old || field(got, offFlags) != flagsNonPNFS {
+				t.Fatalf(
+					"the other principal was answered client %d, flags %#x; want a new client, %#x",
+					id,
+					field(got, offFlags),
+					flagsNonPNFS,
+				)
+			}
+
+			wantCreated(t, n.create(t, other, plainAsk(id, field(got, offSeq)), builds))
+
+			if _, err := rn.Mem.Record(t.Context(), plain(rn), old); !errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
+				t.Errorf("the old client's record after the confirm: %v, want StaleClient", err)
+			}
+
+			cur, found, same, err := rn.Mem.ClientByName(t.Context(), other, vfs.ProtocolNFSv4, []byte("client-a"))
+			if err != nil || !found || !same || cur.ID != id {
+				t.Errorf(
+					"the name holds client %d (found %v, the caller's %v, %v), want %d of the caller",
+					cur.ID,
+					found,
+					same,
+					err,
+					id,
+				)
+			}
+		})
+	}
+}
+
+// A second principal asking for the name of a confirmed owner that holds an
+// open is refused CLID_INUSE with its own verifier or another, holds no
+// proposal and leaves the record as it was (RFC 8881 section 18.35.5, case 3).
 func TestExchangeIDOtherPrincipal(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
 	other := alice(t, rn)
 	id := seed(t, rn, plain(rn), "client-a", boot2Minor1, recBytes(t, 1, 7))
+	holdOpen(t, rn, plain(rn), id)
 
 	for name, v := range map[string][8]byte{
 		"same verifier":    verifier2,
@@ -666,9 +768,10 @@ func TestExchangeIDUpdConfirmed(t *testing.T) {
 	e.noPending(t, id)
 }
 
-// A confirmed owner under a machine credential, asked by a caller that does
-// not prove one, is another principal, whatever the flag: CLID_INUSE, or
-// PERM under UPD_CONFIRMED_REC_A. The new verifier has its own test below.
+// A confirmed owner under a machine credential whose client holds an open,
+// asked by a caller that does not prove one, is another principal, whatever
+// the flag: CLID_INUSE, or PERM under UPD_CONFIRMED_REC_A. The new verifier
+// has its own test below.
 func TestExchangeIDProtectedOwner(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
@@ -694,6 +797,7 @@ func TestExchangeIDProtectedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	holdOpen(t, rn, call, id)
 	wantStatus(t, e.do(t, plain(rn), args("client-a", verifier2, 0, spNone())), statusInUse)
 	wantStatus(
 		t,
@@ -715,12 +819,12 @@ func TestExchangeIDProtectedOwner(t *testing.T) {
 	}
 }
 
-// A confirmed owner under a machine credential, asked with a new verifier by
-// a caller of the same principal that proves no machine credential, is not
-// replaced: CLID_INUSE, or NOT_SAME under UPD_CONFIRMED_REC_A (the verifier
-// differs, which is answered before the principal), no proposal is held and
-// the stored record is untouched. The owner under its credential still
-// replaces it.
+// A confirmed owner under a machine credential whose client holds an open,
+// asked with a new verifier by a caller of the same principal that proves no
+// machine credential, is not replaced: CLID_INUSE, or NOT_SAME under
+// UPD_CONFIRMED_REC_A (the verifier differs, which is answered before the
+// principal), no proposal is held and the stored record is untouched. The
+// owner under its credential still replaces it.
 func TestExchangeIDProtectedOwnerNewVerifier(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
@@ -746,6 +850,7 @@ func TestExchangeIDProtectedOwnerNewVerifier(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	holdOpen(t, rn, call, id)
 	wantStatus(t, e.do(t, plain(rn), args("client-a", verifier2, 0, spNone())), statusInUse)
 	wantStatus(
 		t,

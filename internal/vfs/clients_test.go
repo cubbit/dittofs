@@ -783,7 +783,7 @@ func TestARevokeReachesTheClient(t *testing.T) {
 }
 
 // An NFSv4 client's Owner is the principal its caller maps to, so another
-// principal naming it is refused ClientInUse.
+// principal naming it, while it holds state, is refused ClientInUse.
 func TestAnNFSv4ClientIsOwnedByItsMappedPrincipal(t *testing.T) {
 	s := newShares(t, nil, nil)
 	alice := s.user(t, "alice", "1000", s.share, entity.AccessReadWrite)
@@ -806,6 +806,10 @@ func TestAnNFSv4ClientIsOwnedByItsMappedPrincipal(t *testing.T) {
 	}
 	if rec.Owner != alice.Principal || !rec.Protect {
 		t.Errorf("the record's Owner is %v (protect %v), want alice's principal, protected", rec.Owner, rec.Protect)
+	}
+	if _, err := s.tab.Opens().Open(ctx, openstate.Caller{Client: id},
+		openstate.FileKey{Share: s.share, ID: entity.NewFileID()}, openstate.OpenRequest{Access: entity.ReadData}); err != nil {
+		t.Fatalf("alice's open: %v", err)
 	}
 	info.Proposal = nil
 	if _, err := s.Propose(ctx, s.as(t, 1001, outside), info); !clientInUse(err) {
