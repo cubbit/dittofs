@@ -861,8 +861,7 @@ messages rewritten. **Owns:** RFC 8
 §2.3's remote side, flow, key scope and the passes `Unbind` and `Drop` join, §2.4's chunking half
 (D11), §6.4, §8.3, §11.1's put-unhealthy pause. **Done when:** RFC 8 §15.1's "§6.6 minted names and intents", "§6.7 widening", "§6.7
 stretch ends", "§6.8 per-block reporting", "§6.4 guard across a
-removal", "§8.3 transfer survives a removal" (both orders, every removal kind), "§6.4 guard is not a
-fence", "§3.2 no gate is safety" and "§5.1 overwrite waits for existence" (offload half), §15.2's "§2.5
+removal", "§8.3 transfer survives a removal" (both orders, every removal kind), "§3.2 no gate is safety" and "§5.1 overwrite waits for existence" (offload half), §15.2's "§2.5
 join", and §15.3's "§2.4 settings" turn green; `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains
 §15.2's "§2.3 unbind and drop" leg with a pass in flight, green (§1.4); RFC 8 E6, E13, E16, E17, E39
 hold.

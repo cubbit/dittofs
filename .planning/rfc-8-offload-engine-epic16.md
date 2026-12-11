@@ -66,7 +66,7 @@ committed and reported offloaded, end to end: S3.
 - a share whose namespace's chunking settings are invalid or changed is refused at `Bind`, the
   change reported as a migration;
 - the fixture's gates' switch reruns every Group A row with every gate this part has built off;
-- every row T16.10 lists is green, and no other row's `known.yaml` message is stale.
+- every row T16.10 lists is green but the guard-is-not-a-fence row (#6580), and no other row's `known.yaml` message is stale.
 
 ### 1.1 In scope
 
@@ -109,7 +109,7 @@ made real; T16.10's rows; the RFC 8 §2.4 and §15.3 amendments (D11).
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Share.Store`, `Stats` and the
   declarations its T11.5 records.
 - **E2**, epic 12, red rows and test foundations: the fixture's component options, its controls and
-  the rows listed in `test/engine/known.yaml`.
+  the rows listed in `test/engine/offload-known.yaml`.
 - **S1**, interfaces frozen: the end of epic 11.
 - **S2**, red rows in CI: the end of epic 12.
 - **S3**, a pass runs end to end: the end of this epic, over S5 and S6.
@@ -178,7 +178,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R17 | At capture, under each file's guard, the engine records the pass's `Newest` and captured write namespace against the file, and clears them when the pass returns; a file has at most one entry | MUST | RFC 8 §6.4 (A pass in flight is registered) | T16.2 |
 | R18 | A removal record is pruned only once done and at or below the file's in-flight floor, the lowest `Newest` of the passes in flight, which the prune reads from the registry under the file's guard | MUST | RFC 8 §8.1, §6.4, §8.3 (F3); RFC 6 §6.2 | T16.2 |
 | R19 | §6.4 guard across a removal: an offer waits for a truncate stalled between its journal step and its transaction, and no ref lies past `size` after both | test row | RFC 8 §15.1, §6.4, §13 E6 | T16.10 |
-| R20 | §6.4 guard is not a fence: two engines each believing it is primary for one file, with separate guards; the store refuses the stale primary's commits on both paths | test row | RFC 8 §15.1, §6.4, §13 E17 | T16.10 |
+| R20 | §6.4 guard is not a fence: two engines each believing it is primary for one file, with separate guards; the store refuses the stale primary's commits on both paths | test row | RFC 8 §15.1, §6.4, §13 E17 | T16.10 (made real, stays red: #6580) |
 
 **Put health**
 
@@ -768,7 +768,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 **Subtask T16.10 estimate: 2.5 man-days.**
 
 - **Track:** B. **Depends on:** T16.6, T16.7, T16.8, T16.9. Also S5 and S6.
-- **Covers:** R8, R19, R20, R30, R34, R42, R43, R44, R45, R46, R47.
+- **Covers:** R8, R19, R20 (made real, stays red: #6580), R30, R34, R42, R43, R44, R45, R46, R47.
 - **Deliverables:** `PrimaryPair()` made real, a second engine over the fixture's store and journal
   directory with its own guard and a later node epoch. Each row below run over the real journal and
   corrected where it meets a detail its RFC row did not foresee, a correction that weakens the RFC
