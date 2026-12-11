@@ -28,6 +28,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/internal/node/api/auth"
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/internal/tlsconfig"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
@@ -205,33 +206,36 @@ func TestLocalSocket(t *testing.T) {
 	}
 }
 
-// freeAddr is a loopback address a listener bound and released. Another
-// process taking it before the test binds it fails the test rather than
-// passing it.
-func freeAddr(t *testing.T) string {
+// refusedStart calls s.Start, which the test expects to refuse, and fails the
+// test if the process holds more listening sockets once it returns than
+// before it, as it would with a listener the refused Start left open. It
+// returns Start's error.
+//
+// decision: the process's listeners are counted rather than the Start's
+// addresses bound again, because a released loopback port belongs to the
+// whole host: another process may bind it between the release and the
+// rebind, and its listener says nothing about this one's. Listeners, not all
+// descriptors, because a refused Start can dial a live node's socket, and
+// that node closes the connection it accepted at a moment of its own. Only a
+// rise fails, so a listener an earlier test closes meanwhile can hide a leak
+// but never report one. Where the platform lists no descriptors the count is
+// not checked, and the test logs that.
+func refusedStart(t *testing.T, s *api.Server) error {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	before, listed := prof.Listeners()
+	_, _, err := s.Start()
+	if !listed {
+		t.Log("the process's descriptors cannot be listed here; the listeners a refused Start left open are not counted")
+		return err
 	}
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
+	after, listed := prof.Listeners()
+	switch {
+	case !listed:
+		t.Error("the process's descriptors could not be listed after the refused Start")
+	case after > before:
+		t.Errorf("listening sockets after the refused Start: got %d, want at most the %d before it; a listener it opened is still open", after, before)
 	}
-	return l.Addr().String()
-}
-
-// bindable fails the test for each of addrs that cannot be bound at once,
-// which a listener a refused Start left open would hold.
-func bindable(t *testing.T, addrs ...string) {
-	t.Helper()
-	for _, a := range addrs {
-		l, err := net.Listen("tcp", a)
-		if err != nil {
-			t.Errorf("bind %s after the refused Start: %v, want it free", a, err)
-			continue
-		}
-		_ = l.Close()
-	}
+	return err
 }
 
 // A socket a node that did not stop left at the path is replaced; a socket
@@ -267,14 +271,17 @@ func TestStaleSocket(t *testing.T) {
 		path   string
 		starts bool
 	}{{stale, true}, {locked, false}, {plain, false}} {
-		addr, maddr := freeAddr(t), freeAddr(t)
-		s := api.New(api.Deps{Addr: addr, MetricsAddr: maddr, Socket: tc.path, Metrics: metrics.New("test", "test")})
-		_, _, err := s.Start()
+		s := api.New(api.Deps{Addr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", Socket: tc.path, Metrics: metrics.New("test", "test")})
+		var err error
+		if tc.starts {
+			_, _, err = s.Start()
+		} else {
+			err = refusedStart(t, s)
+		}
 		if (err == nil) != tc.starts {
 			t.Errorf("Start with the socket at %s: got %v, want it to start: %v", filepath.Base(tc.path), err, tc.starts)
 		}
 		if !tc.starts {
-			bindable(t, addr, maddr)
 			if _, err := os.Lstat(tc.path); err != nil {
 				t.Errorf("%s after the refused start: %v, want it left in place", filepath.Base(tc.path), err)
 			}
@@ -408,12 +415,10 @@ func TestNeverReadyRefusesCalls(t *testing.T) {
 func TestLiveSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s")
 	serve(t, as(entity.RoleViewer, false), func(d *api.Deps) { d.Socket = path })
-	addr, maddr := freeAddr(t), freeAddr(t)
-	second := api.New(api.Deps{Addr: addr, MetricsAddr: maddr, Socket: path, Metrics: metrics.New("test", "test")})
-	if _, _, err := second.Start(); err == nil || !strings.Contains(err.Error(), "a node is serving the local socket "+path) {
+	second := api.New(api.Deps{Addr: "127.0.0.1:0", MetricsAddr: "127.0.0.1:0", Socket: path, Metrics: metrics.New("test", "test")})
+	if err := refusedStart(t, second); err == nil || !strings.Contains(err.Error(), "a node is serving the local socket "+path) {
 		t.Errorf("a second Start on a live socket: got %v, want a refusal naming the socket", err)
 	}
-	bindable(t, addr, maddr)
 	if err := second.Stop(context.Background()); err != nil {
 		t.Errorf("the second's Stop: %v", err)
 	}

@@ -166,26 +166,19 @@ func TestMetricsListener(t *testing.T) {
 }
 
 // A metrics address that cannot be bound fails Start and leaves the API
-// listener closed: its address can be bound again at once. The address is
-// released and rebound, so another process taking it in that window fails
-// the test rather than passing it.
+// listener it had already opened closed: Start returns holding no
+// listener it did not hold before.
 func TestStartLeavesNothingOpen(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	addr := freeAddr(t)
 	held, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	s := api.New(api.Deps{Addr: addr, MetricsAddr: held.Addr().String(), Metrics: metrics.New("test", "test")})
-	if _, _, err := s.Start(); err == nil {
-		t.Fatal("Start on a held metrics address: got nil, want an error")
+	s := api.New(api.Deps{Addr: "127.0.0.1:0", MetricsAddr: held.Addr().String(), Metrics: metrics.New("test", "test")})
+	if err := refusedStart(t, s); err == nil || !strings.Contains(err.Error(), held.Addr().String()) {
+		t.Errorf("Start on a held metrics address: got %v, want an error naming %s", err, held.Addr())
 	}
-	again, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatalf("bind the API address after the failed Start: %v, want it free", err)
-	}
-	_ = again.Close()
 }
 
 // A stopped server does not start again: Start answers an error rather than
