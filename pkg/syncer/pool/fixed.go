@@ -2,9 +2,12 @@ package pool
 
 import "time"
 
-// The fixed values of RFC 3 §2.10 the syncer reads. None is a setting: each
-// stands under that section's decision note, which names the measurement that
-// would move it.
+// The fixed values of RFC 3 §2.10 the syncer reads. None is a setting.
+//
+// decision: each value was chosen from round-trip arithmetic for a 4 MiB
+// block on a working link, not measured on a service (RFC 3 §2.10). A store
+// or link a value is wrong for is a bug to fix here, not a knob for an
+// operator; RFC 3 §2.10 names the measurements that would move each one.
 
 // The retry bound: four attempts per transfer, the first and three retries,
 // and apart from them up to eight attempts ended by throttling, the eighth

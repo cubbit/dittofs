@@ -25,7 +25,7 @@ const (
 type verdict struct {
 	retry  retryKind
 	counts bool
-	cause  error // a *remote.DeniedError, remote.ErrTransient or remote.ErrCorrupt; nil when uncounted
+	cause  error // a *remote.DeniedError, remote.ErrDenied for a denial without one, remote.ErrTransient or remote.ErrCorrupt; nil when uncounted
 }
 
 // classify reads a try's error as RFC 3 §1.3's table does, over RFC 4's error
@@ -60,15 +60,28 @@ func classify(err error, d remote.Direction) verdict {
 }
 
 // tries counts a transfer's ended attempts by kind: those ended by an error or
-// a slow tail, and those ended by throttling, each under its own bound.
-type tries struct{ errors, throttled int }
+// a slow tail, and those ended by throttling, each under its own bound. It
+// carries one field beyond the plan's errors and throttled: slowTail, set by
+// the transfer's one slow-tail retry, so a second is refused (RFC 3 §2.4).
+type tries struct {
+	errors, throttled int
+	slowTail          bool
+}
 
 // next records an attempt ended with retry kind k and reports whether another
 // attempt may follow: the second to fourth after error and slow-tail endings,
-// and the second to eighth after throttled ones, counted apart (RFC 3 §2.4).
+// and the second to eighth after throttled ones, counted apart; a slow tail is
+// retried at most once per transfer (RFC 3 §2.4).
 func (t *tries) next(k retryKind) bool {
 	switch k {
-	case errorRetry, slowTailRetry:
+	case slowTailRetry:
+		if t.slowTail {
+			return false
+		}
+		t.slowTail = true
+		t.errors++
+		return t.errors < maxErrorAttempts
+	case errorRetry:
 		t.errors++
 		return t.errors < maxErrorAttempts
 	case throttledRetry:
@@ -79,16 +92,18 @@ func (t *tries) next(k retryKind) bool {
 	return false
 }
 
-// backoff is the wait before a retry: a full-jitter draw in
-// [0, min(5 s, 100 ms × 2^attempt)], attempt counting the retry's own kind
-// from one.
+// backoff is the wait before an error or throttled retry: a full-jitter draw
+// in [0, min(5 s, 100 ms × 2^attempt)], attempt counting the retry's own kind
+// from one; an attempt below zero is read as zero. A slow-tail retry starts at
+// once and draws no backoff.
 //
 // decision: the draw is FNV-1a 64 over the store, the block name, the retry
 // kind and the attempt, with no random source, so the same inputs wait the
 // same time on every run. The block name spreads transfers of one store that
-// failed together; two transfers of one block on one store, which a fetch's
-// single flight normally joins, share their delays.
+// failed together; two concurrent gets of one block on one store share their
+// delays until the fetch single flight joins concurrent gets.
 func backoff(store syncer.StoreID, name remote.Name, k retryKind, attempt int) time.Duration {
+	attempt = max(attempt, 0)
 	ceiling := min(backoffCap, backoffBase<<min(attempt, 6)) // 100 ms << 6 already passes the cap
 
 	var b [8]byte
@@ -96,7 +111,8 @@ func backoff(store syncer.StoreID, name remote.Name, k retryKind, attempt int) t
 	_, _ = h.Write(binary.LittleEndian.AppendUint64(b[:0], uint64(store)))
 	_, _ = h.Write(name[:])
 	_, _ = h.Write([]byte{byte(k)})
-	_, _ = h.Write(binary.LittleEndian.AppendUint64(b[:0], uint64(attempt)))
+	_, _ = h.Write(binary.AppendVarint(b[:0], int64(attempt)))
 
-	return time.Duration(h.Sum64() % uint64(ceiling+1))
+	// The draw keeps 62 bits, so it and the ceiling are both non-negative int64s.
+	return time.Duration(int64(h.Sum64()>>2) % int64(ceiling+1))
 }
