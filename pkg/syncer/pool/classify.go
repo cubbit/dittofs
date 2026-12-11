@@ -1,0 +1,102 @@
+package pool
+
+import (
+	"encoding/binary"
+	"errors"
+	"hash/fnv"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/syncer"
+)
+
+// retryKind is how an ended try may be retried.
+type retryKind uint8
+
+const (
+	noRetry        retryKind = iota // the call fails with the try's error
+	errorRetry                      // retried within the four-attempt bound, taking a budget token
+	throttledRetry                  // retried after backoff within the eight-throttled bound, taking no token
+	slowTailRetry                   // retried once, counted as an error attempt, taking no token
+)
+
+// verdict is what one ended try says: how it may be retried, whether it counts
+// toward its direction's health (RFC 3 §2.8), and the cause health keeps.
+type verdict struct {
+	retry  retryKind
+	counts bool
+	cause  error // a *remote.DeniedError, remote.ErrTransient or remote.ErrCorrupt; nil when uncounted
+}
+
+// classify reads a try's error as RFC 3 §1.3's table does, over RFC 4's error
+// set. ErrThrottled is matched before ErrTransient, which it wraps, and
+// ErrMalformed before ErrCorrupt. Any other error, a context's ending, a local
+// failure or a transform's material error, is neither retried nor counted, and
+// the caller returns it as it is.
+func classify(err error, d remote.Direction) verdict {
+	switch {
+	case errors.Is(err, remote.ErrThrottled):
+		return verdict{retry: throttledRetry}
+	case errors.Is(err, remote.ErrTransient):
+		return verdict{retry: errorRetry, counts: true, cause: remote.ErrTransient}
+	case errors.Is(err, remote.ErrDenied):
+		var de *remote.DeniedError
+		if errors.As(err, &de) {
+			return verdict{counts: true, cause: de}
+		}
+		return verdict{counts: true, cause: remote.ErrDenied}
+	// decision: ErrMalformed fails the call at once in either direction. It
+	// names a recorded range past a stored block's end, which neither a re-get
+	// nor a re-put cures, so it is not the put's in-transit ErrCorrupt and says
+	// nothing about the path to the store. Only the codec's reads raise it;
+	// revisit if a put ever reports it.
+	case errors.Is(err, remote.ErrMalformed):
+		return verdict{}
+	case errors.Is(err, remote.ErrCorrupt) && d == remote.DirPut:
+		return verdict{retry: errorRetry, counts: true, cause: remote.ErrCorrupt}
+	}
+
+	return verdict{}
+}
+
+// tries counts a transfer's ended attempts by kind: those ended by an error or
+// a slow tail, and those ended by throttling, each under its own bound.
+type tries struct{ errors, throttled int }
+
+// next records an attempt ended with retry kind k and reports whether another
+// attempt may follow: the second to fourth after error and slow-tail endings,
+// and the second to eighth after throttled ones, counted apart (RFC 3 §2.4).
+func (t *tries) next(k retryKind) bool {
+	switch k {
+	case errorRetry, slowTailRetry:
+		t.errors++
+		return t.errors < maxErrorAttempts
+	case throttledRetry:
+		t.throttled++
+		return t.throttled < maxThrottledAttempts
+	}
+
+	return false
+}
+
+// backoff is the wait before a retry: a full-jitter draw in
+// [0, min(5 s, 100 ms × 2^attempt)], attempt counting the retry's own kind
+// from one.
+//
+// decision: the draw is FNV-1a 64 over the store, the block name, the retry
+// kind and the attempt, with no random source, so the same inputs wait the
+// same time on every run. The block name spreads transfers of one store that
+// failed together; two transfers of one block on one store, which a fetch's
+// single flight normally joins, share their delays.
+func backoff(store syncer.StoreID, name remote.Name, k retryKind, attempt int) time.Duration {
+	ceiling := min(backoffCap, backoffBase<<min(attempt, 6)) // 100 ms << 6 already passes the cap
+
+	var b [8]byte
+	h := fnv.New64a()
+	_, _ = h.Write(binary.LittleEndian.AppendUint64(b[:0], uint64(store)))
+	_, _ = h.Write(name[:])
+	_, _ = h.Write([]byte{byte(k)})
+	_, _ = h.Write(binary.LittleEndian.AppendUint64(b[:0], uint64(attempt)))
+
+	return time.Duration(h.Sum64() % uint64(ceiling+1))
+}
