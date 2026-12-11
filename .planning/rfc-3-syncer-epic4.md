@@ -181,7 +181,7 @@ cite them. Sections are RFC 3's unless named.
 | R17 | At most four attempts per transfer, the first and three retries, not counting attempts ended by throttling; at most eight throttled attempts, the first seven retried after their backoff under the lowered limit and the eighth reported as `ErrThrottled` | bound | §2.4; §2.10, "retry bound"; §6, RFC 3 S21 | T4.1, T4.6, T4.9 |
 | R18 | So an `Upload` reads `src` at most twenty times through the codec, and, derived from R17 (4 + 8), calls `attempt` at most twelve times | bound | §2.4; §7.1, "§3.4 measuring pass" | T4.6, T4.8 |
 | R19 | A transfer whose attempts are exhausted is reported with its last error | invariant | §7.2, "§2.4 retry budget" | T4.6, T4.9 |
-| R20 | Each retry waits a full-jitter backoff, uniform in [0, min(5 s, 100 ms × 2^attempt)], a uniform draw, so transfers that failed together do not retry together (how the draw is made is D3); a slow-tail retry starts at once, with no backoff (D3) | invariant | §2.4; §2.10, "retry backoff"; §1.4; §7.2, "§2.4 retry budget" | T4.1, T4.9 |
+| R20 | Each retry waits a full-jitter backoff, uniform in [0, min(5 s, 100 ms × 2^attempt)], a uniform draw, so transfers that failed together do not retry together (how the draw is made is D3) | invariant | §2.4; §2.10, "retry backoff"; §1.4; §7.2, "§2.4 retry budget" | T4.1, T4.9 |
 | R21 | The syncer is the only layer that retries a transfer, and a retry is the same attempt: the same name and the same bytes | invariant | §2.4 | T4.6 |
 
 **The retry budget**
@@ -312,9 +312,7 @@ field (E1's R18).
   2015), whose full jitter is this distribution (from memory); none found for a hash-derived draw.
   Not chosen: a sequence number the half mints per transfer, whose value depends on the order
   concurrent calls arrive, so a run is not repeatable; the store ID and attempt alone, which
-  retries a failing store's burst in lockstep. A slow-tail retry draws no backoff and starts at
-  once: its try already waited past the 90th percentile of its store's first-byte times, and it
-  follows no failure of the store, so a `decision:` marker at `backoff` says so.
+  retries a failing store's burst in lockstep.
 - **D4, a put's try runs on a goroutine of its own; a get's tries run in turn on the caller's.**
   RFC 3 §7.1's measuring-pass row holds a slow-tail-cancelled `attempt` until its retry has
   started, so the retry cannot wait for the cancelled call: each put try is started on its own
