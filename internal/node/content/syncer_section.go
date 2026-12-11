@@ -40,10 +40,9 @@ func (w workers) Validate() error {
 // SyncerSections declares upload_workers and fetch_workers (RFC 3 §2.10, RFC
 // 13 Appendix B): each a section of its own key at node scope, class restart.
 //
-// decision: the node's settings table leaves these sections out until the
-// node builds the syncer, behind the offload flag, so no user can set a count
-// that nothing reads. Withdraw it when the node passes SyncerWorkers to
-// pool.New.
+// decision: the node's settings table leaves these sections out, so no user
+// can set a count that nothing reads. Withdraw this when the offload flag
+// registers these sections; register them only under that flag.
 func SyncerSections() []settings.Section {
 	return []settings.Section{
 		settings.Of(keyUploadWorkers, settings.At(entity.ScopeNode), workers{Count: defaultWorkers}, settings.SelfKey()),

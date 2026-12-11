@@ -37,13 +37,14 @@ amended RFC 0 §1.2 lets only a composer import it.
   counter at zero from the store's registration.
 - `SyncerSections` declares `upload_workers` and `fetch_workers` as RFC 13 Appendix B writes them,
   and `SyncerWorkers` reads both counts from a settings snapshot for `pool.Config`.
-- `docs/guide/configuration.md` states each setting's memory per worker at the default and the
-  ceiling `Max`, and `docs/guide/faq.md` warns of the bucket-setting gap until `SetDrift` lands.
+- Deferred (user decision 2026-12-10): `docs/guide/configuration.md` states each setting's memory
+  per worker at the default and the ceiling `Max`, and `docs/guide/faq.md` warns of the
+  bucket-setting gap until `SetDrift` lands; see the RFC 3 plan's §6 row "Epic 8's guide work".
 
 ### 1.1 In scope
 
 The collector, the two settings sections and their reader, the Appendix B check over the two
-sections, and the two guide pages.
+sections. The two guide pages are deferred (the RFC 3 plan's §6 row "Epic 8's guide work").
 
 ### 1.2 Out of scope
 
@@ -135,8 +136,8 @@ and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R19 | The documentation of each setting states the memory it implies per worker, `Max + MaxDecodeLen(Max) + header cap`, in both directions, at the default `Max`, 1 MiB, and at the ceiling `Max`, 16 MiB | MUST | RFC 3 §2.10, §2.2 | T8.2 |
-| R20 | Until `SetDrift` lands, the guide says that a bucket setting changed after the store opened is seen only at its next open, and that a put into the drifted store may be expired or kept as a version nothing deletes | invariant | RFC 3 §1.3, "What lands with its first caller" | T8.2 |
+| R19 | The documentation of each setting states the memory it implies per worker, `Max + MaxDecodeLen(Max) + header cap`, in both directions, at the default `Max`, 1 MiB, and at the ceiling `Max`, 16 MiB | MUST | RFC 3 §2.10, §2.2 | deferred, see the RFC 3 plan's §6 row "Epic 8's guide work" (RFC 8 offload plan epic 21) |
+| R20 | Until `SetDrift` lands, the guide says that a bucket setting changed after the store opened is seen only at its next open, and that a put into the drifted store may be expired or kept as a version nothing deletes | invariant | RFC 3 §1.3, "What lands with its first caller" | deferred, see the RFC 3 plan's §6 row "Epic 8's guide work" (RFC 8 offload plan epic 21) |
 
 ## 4. Decisions this epic takes
 
@@ -254,12 +255,12 @@ internal/node/content/
                                   (E5's StoreHealth beside them, T5.3)
   syncer_series_test.go     T8.1  the series table, the field walk, histograms, the budget
   syncer_section.go         T8.2  SyncerSections, SyncerWorkers, the workers type
-  syncer_section_test.go    T8.2  defaults, one rule with pool.New, the guide's text
+  syncer_section_test.go    T8.2  defaults, one rule with pool.New (the guide's text deferred)
 internal/node/
   appendixb_test.go         T8.2  one test over the two sections, and a stored bad count
 pkg/settings/
   section.go                T8.2  SelfKey's decision: marker names its second user
-docs/guide/
+docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row "Epic 8's guide work")
   configuration.md          T8.2  the two settings and the memory they imply
   faq.md                    T8.2  the bucket-setting line
 ```
@@ -316,7 +317,7 @@ docs/guide/
 **Subtask T8.2 estimate: 1.75 man-days.**
 
 - **Track:** C. **Depends on:** none (E1's T1.3).
-- **Covers:** R14 to R20.
+- **Covers:** R14 to R18 (R19 and R20 deferred with the guide work).
 - **Deliverables:**
   - `syncer_section.go` (D7, D8): `SyncerSections` and `SyncerWorkers` as D7 gives them; an
     unexported `workers` struct, one field `Count int` with `json:"count" class:"restart"`, its
@@ -386,7 +387,7 @@ Checkpoint after both: everything epic 21 registers exists.
 | PR | Subtasks | Man-days | After | Why together |
 | --- | --- | --- | --- | --- |
 | 1 | T8.1 | 2.25 | — | the collector, which RFC 4 plan epic 7 waits on |
-| 2 | T8.2 | 1.75 | — | the settings and the guide that documents them, which name the same two keys; open beside PR 1 |
+| 2 | T8.2 | 1.75 | — | the settings, unregistered; the guide that documents them is deferred to RFC 8 offload plan epic 21; open beside PR 1 |
 
 A suggestion only: one pull request for both works as well, once E1's T1.3 has landed.
 

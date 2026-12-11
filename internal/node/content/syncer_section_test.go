@@ -126,6 +126,28 @@ func TestSyncerWorkersRefusesStoredBadCount(t *testing.T) {
 	}
 }
 
+// A count of 0 stored beneath the check under both keys is refused naming
+// both, so an operator sees every bad key at once.
+func TestSyncerWorkersJoinsBothRefusals(t *testing.T) {
+	t.Parallel()
+	st := workersStore(t)
+
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		if err := put(t, st, workersRow(key, "0"), false); err != nil {
+			t.Fatalf("write %s 0 beneath the check: %v", key, err)
+		}
+	}
+	_, _, err := read(t, st)
+	if !errors.Is(err, settings.ErrInvalid) {
+		t.Fatalf("both 0: refusal %v is not settings.ErrInvalid", err)
+	}
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		if !strings.Contains(err.Error(), key) {
+			t.Errorf("both 0: refusal %q does not name %s", err, key)
+		}
+	}
+}
+
 // Each count, under either key, is accepted by both the section's check and
 // pool.New at that key's own field, or refused by both, so the copied rule
 // cannot drift from the syncer's.

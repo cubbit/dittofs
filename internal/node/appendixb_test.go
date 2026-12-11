@@ -710,7 +710,7 @@ func TestAppendixBMatchesTheTable(t *testing.T) {
 
 // The syncer's two sections agree with Appendix B: each key bare, at node
 // scope, class restart, written by an operator. The node's table leaves them
-// out until the node wires the syncer, when TestAppendixBMatchesTheTable
+// out until the offload flag registers them, when TestAppendixBMatchesTheTable
 // covers them and this test goes.
 func TestAppendixBSyncerSections(t *testing.T) {
 	t.Parallel()
@@ -735,7 +735,7 @@ func TestAppendixBSyncerSections(t *testing.T) {
 
 	for _, k := range tableKeys(t, tableStore(t), newTable(probeNode, nil)) {
 		if k.Key == "upload_workers" || k.Key == "fetch_workers" {
-			t.Errorf("the node's table holds %s before the node wires the syncer; drop this check when it does", k.Key)
+			t.Errorf("the node's table holds %s; withdraw this check when the offload flag registers these sections, and register them only under that flag", k.Key)
 		}
 	}
 }
