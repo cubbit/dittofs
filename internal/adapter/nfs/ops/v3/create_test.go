@@ -366,11 +366,9 @@ func TestCreatesOwnerAndGroup(t *testing.T) {
 	}
 }
 
-// A create's sattr3 naming a uid or a gid no principal holds is
-// NFS3ERR_INVAL and makes nothing: the name stays free, never taken by a file
-// owned by the caller or by anonymous, since an attribute the client asked
-// for is never dropped and NFSv3 has no BADOWNER.
-func TestCreatesRefuseAnIDNoPrincipalHolds(t *testing.T) {
+// A create's sattr3 naming a uid or a gid no record holds makes a file owned
+// by that bare number, which its attributes show, as on a POSIX filesystem.
+func TestCreatesOwnAnIDNoRecordHolds(t *testing.T) {
 	g := newRig(t)
 	root := g.rn.Mem.Store.Root
 	const unheld = 4242 // a uid and gid no principal of the rig holds
@@ -391,22 +389,19 @@ func TestCreatesRefuseAnIDNoPrincipalHolds(t *testing.T) {
 			return procMknod, &mknod3Args{Where: w, What: mknoddata3{Type: nf3Fifo, Fifo: s}}
 		}},
 	} {
-		for _, id := range []struct {
-			field string
-			set   sattr3
-		}{
-			{"uid", sattr3{UID: &setUint32{Value: unheld}}},
-			{"gid", sattr3{GID: &setUint32{Value: unheld}}},
-		} {
-			name := c.name + "-" + id.field
-			proc, args := c.args(diropargs3{Dir: nfsFH3{Data: root}, Name: []byte(name)}, id.set)
-			got := g.call(t, proc, args, adaptertest.Expect{NamesPrincipal: true})
-			if want := refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
-				t.Errorf("%s naming %s %d no principal holds answered %x, want %x", c.name, id.field, unheld, got, want)
-			}
-			if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte(name)); !errors.Is(err, vfs.ErrNotFound) {
-				t.Errorf("%s naming %s %d no principal holds: the name looks up %v, want ErrNotFound", c.name, id.field, unheld, err)
-			}
+		name := []byte(c.name)
+		proc, args := c.args(diropargs3{Dir: nfsFH3{Data: root}, Name: name}, sattr3{UID: &setUint32{Value: unheld}, GID: &setUint32{Value: unheld}})
+		if got := g.call(t, proc, args, creating); !bytes.Equal(got[:4], words(0)) {
+			t.Errorf("%s naming uid and gid %d no record holds answered %x, want NFS3_OK", c.name, unheld, got)
+			continue
+		}
+		h, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, name)
+		if err != nil {
+			t.Fatalf("%s: lookup: %v", c.name, err)
+		}
+		f := g.file(t, h)
+		if uid, gid := g.spelled(t, f.Owner, vfs.SchemeUID), g.spelled(t, f.Group, vfs.SchemeGID); uid != unheld || gid != unheld {
+			t.Errorf("%s naming uid and gid %d no record holds made a file of uid %d, gid %d", c.name, unheld, uid, gid)
 		}
 	}
 }
@@ -469,5 +464,21 @@ func TestParallelCreatesChainDirectoryBefores(t *testing.T) {
 	}
 	if end := time3Of(g.file(t, root).Change); at != end {
 		t.Errorf("the chain of directory befores ends at ctime %v, want the directory's %v", at, end)
+	}
+}
+
+// A create whose sattr3 names a uid Find answers no principal for, as it
+// does an unheld one with a directory configured, is NFS3ERR_INVAL and makes
+// nothing: the name stays free, since NFSv3 has no BADOWNER.
+func TestCreateRefusedByFindMakesNothing(t *testing.T) {
+	g := newRig(t)
+	root := g.rn.Mem.Store.Root
+	g.rn.Faults.Fail(vfs.OpFind, vfs.ErrUnknownPrincipal)
+	args := &create3Args{Where: diropargs3{Dir: nfsFH3{Data: root}, Name: []byte("f")}, How: createhow3{Mode: createUnchecked, Unchecked: sattr3{UID: &setUint32{Value: 4242}}}}
+	if got, want := g.call(t, procCreate, args, adaptertest.Expect{NamesPrincipal: true}), refused(22); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+		t.Errorf("CREATE naming a uid Find refuses answered %x, want %x", got, want)
+	}
+	if _, _, err := g.rn.Mem.Lookup(t.Context(), g.admin, root, []byte("f")); !errors.Is(err, vfs.ErrNotFound) {
+		t.Errorf("CREATE refused for its uid: the name looks up %v, want ErrNotFound", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -93,6 +94,31 @@ func (f *fs) create(id entity.Identity, dir entity.Handle, name string, nf metad
 	h, file, err := f.s.Namespace().Create(ctx, id, dir, []byte(name), nf)
 	must(f.t, err)
 	return h, file
+}
+
+// wrote commits a write of n bytes at the start of h, as a flush does.
+func (f *fs) wrote(h entity.Handle, n int64) {
+	f.t.Helper()
+	_, id, err := h.Parse()
+	must(f.t, err)
+	file, err := f.s.Files().Get(ctx, f.admin, h)
+	must(f.t, err)
+	failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: id,
+		Ops: []metadata.PendingOp{{Version: entity.VersionOf(file.Version.Counter() + 1), Kind: metadata.OpWrite,
+			Extent: entity.Extent{Length: n}, Mtime: time.Now(), Ctime: time.Now()}}}}, nil)
+	must(f.t, err)
+	must(f.t, failed[id])
+}
+
+// foldUsage folds every usage delta of the share's one shard: a fold takes
+// as many as the backend's key budget allows.
+func (f *fs) foldUsage() {
+	f.t.Helper()
+	for more := true; more; {
+		var err error
+		more, err = f.s.Capacity().FoldUsage(ctx, f.share.ID, 0)
+		must(f.t, err)
+	}
 }
 
 func regular(mode uint32) metadata.NewFile   { return metadata.Regular(mode) }

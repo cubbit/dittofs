@@ -321,6 +321,49 @@ func TestStatusCurrentSince(t *testing.T) {
 	}
 }
 
+// Status().MasterKeyNamespaces maps a master key the provider cannot use to
+// the namespaces whose records it wraps, in order, and to no namespace under
+// a key it can use; once the key is held and read active, it maps nothing. A
+// map that names every loaded namespace, or one left unsorted, fails here.
+func TestStatusMasterKeyNamespaces(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	a, c := newMasterKey(t), newMasterKey(t)
+	r := newCheckRig(t, keystest.NewRecords())
+	other, _ := r.open(t, configOf(c, nil, c.pass), nil)
+	p, _ := r.open(t, configOf(a, nil, a.pass), nil)
+	var underC []entity.NamespaceID
+	for i := range 8 {
+		ns := entity.NewNamespaceID()
+		if i%2 == 0 {
+			r.create(t, other, ns, true)
+			underC = append(underC, ns)
+		} else {
+			r.create(t, p, ns, true)
+		}
+		if err := p.Open(context.Background(), ns); err != nil && i%2 != 0 {
+			t.Fatalf("Open of a namespace under A: %v", err)
+		}
+	}
+	slices.SortFunc(underC, func(x, y entity.NamespaceID) int { return bytes.Compare(x[:], y[:]) })
+
+	st := p.Status()
+	if !sameIDs(st.MasterKeysUnavailable, c.id) {
+		t.Fatalf("Status().MasterKeysUnavailable = %x, want the unowned C %x", st.MasterKeysUnavailable, c.id)
+	}
+	if got := st.MasterKeyNamespaces; len(got) != 1 || !slices.Equal(got[string(c.id[:])], underC) {
+		t.Errorf("Status().MasterKeyNamespaces has %d keys, C %x on %v; want C alone on %v", len(got), c.id, got[string(c.id[:])], underC)
+	}
+
+	if err := p.Reconfigure(context.Background(), configOf(a, []masterKey{c}, a.pass)); err != nil {
+		t.Fatalf("Reconfigure with C retired: %v", err)
+	}
+	r.run(t, p).period()
+	if st := p.Status(); len(st.MasterKeysUnavailable) != 0 || len(st.MasterKeyNamespaces) != 0 {
+		t.Errorf("Status() once C is held and read = unavailable %x on %d keys, want none", st.MasterKeysUnavailable, len(st.MasterKeyNamespaces))
+	}
+}
+
 // Current and Get from 64 goroutines over two namespaces, on a provider that
 // has loaded neither, give what sequential calls give, and Calls counts every
 // one. An unguarded cache, or a count that loses calls, fails here under

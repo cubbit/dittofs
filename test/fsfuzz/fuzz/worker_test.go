@@ -320,3 +320,16 @@ func TestSeekDataENXIOIsANote(t *testing.T) {
 		t.Errorf("SEEK_DATA EINVAL/OK: got %+v", d)
 	}
 }
+
+// An expired budget stops before the first new replay and says it was incomplete.
+func TestMinimizeBudgetExpires(t *testing.T) {
+	old := MinimiseBudget
+	MinimiseBudget = 0
+	t.Cleanup(func() { MinimiseBudget = old })
+	p, _ := Generate("smb", 1, 7)
+	first := &Result{Plan: p, Diverge: &Divergence{Sig: "x"}}
+	m := Minimize(fakeExec(func(*Plan) string { return "x" }), first, &bytes.Buffer{})
+	if !m.Incomplete || m.Runs != 0 {
+		t.Errorf("expired budget: Incomplete=%v Runs=%d, want true, 0", m.Incomplete, m.Runs)
+	}
+}

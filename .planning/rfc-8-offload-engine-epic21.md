@@ -437,10 +437,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     resolved. It withdraws the `decision:`s in `newTable` and `newReaches`. If the RFC 5 plan's
     T9.1 landed first, its apply has already replaced the reach and removed `unheld`: T21.1 then
     adds the client's keys to that apply.
-    The first put under a namespace's prefix ships with the namespace claim written and proven
-    at the store's open (RFC 27 §2.1), in the same release, or with a check in `createNamespace`
-    against the bucket's other prefixes: the `decision:` there accepts two namespaces on one
-    prefix only until then (#7121).
+    T21.1 owes no prefix overlap check: the API's namespace create refuses a prefix equal to,
+    or nested with, another namespace's on the same endpoint and bucket (`prefixFree`, RFC 23
+    §3.3), before any put.
   - `engine_settings.go`: the engine's section, every RFC 13 Appendix B key both parts of the engine
     read, node scope decoded into `engine.Settings` and passed through `Apply` by the node's `apply`
     (replacing `engineDefaults`), share scope decoded into `engine.ShareSettings` for each share's

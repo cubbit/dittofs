@@ -106,6 +106,38 @@ defect. Then what used to happen, what happens now, and how to see it.
 A plain `bug`: what happens, what should happen, and how to make it happen, with the
 version or the commit.
 
+## Assignee
+
+Every issue opened here gets an assignee the moment it is opened: the person best placed to
+fix it, who knows the code. Take the first that applies:
+
+1. **Whoever wrote the code the defect lives in.** For a `regression`, the author of the
+   `Introduced by` pull request; for a `flaky` test, the author of the pull request the
+   body's `Introduced by` names; for any other defect, the author of the lines that do the
+   wrong thing, found with `git blame` or `git log -L` on them. `develop` squash-merges, so
+   a commit's author is its pull request's author.
+2. **The area's main contributor**, when nobody fits 1, when that author is no longer on
+   the team, or when others have reworked the code since: whoever has the most commits to
+   the affected package over the last six months.
+3. **An issue that is not a defect** goes to the area's main contributor, as in 2.
+
+```bash
+git blame -L <from>,<to> -- <file>                    # the commit that wrote the lines
+gh api repos/cubbit/dittofs/commits/<sha> --jq .author.login
+gh pr view <PR> -R cubbit/dittofs --json author --jq .author.login
+git shortlog -sne --since=6.months -- <dir>           # the area's contributors
+```
+
+- The assignee is a team member, never a bot (Copilot, dependabot) or an outside
+  contributor: when one of those wrote the code, go to the area's main contributor.
+- Opening the issue does not make you its assignee: assign yourself only when the rules
+  above name you.
+- Name the reason on its own line in the triage comment (below): `Assignee: <login>, author
+  of #<PR>` or `Assignee: <login>, main contributor to <dir>`, without the `@`, since
+  assigning already notifies them.
+- Nobody fits: leave it unassigned and say so in the triage comment, `Assignee: none found;
+  a person needs to assign it.`
+
 ## Priority
 
 Every issue opened here gets its `Priority` on the project board (cubbit, project 20) from
@@ -124,7 +156,8 @@ that already has a priority keeps it, and a pinned item is left alone.
 The board needs a token with the `project` scope; `gh auth refresh -s project` adds it.
 
 ```bash
-url=$(gh issue create -R cubbit/dittofs --title "..." --label bug,flaky,<area> --body-file <file>)
+url=$(gh issue create -R cubbit/dittofs --title "..." --label bug,flaky,<area> \
+  --assignee <login> --body-file <file>)
 project=$(gh project view 20 --owner cubbit --format json --jq .id)
 field=$(gh project field-list 20 --owner cubbit --format json \
   --jq '.fields[] | select(.name == "Priority") | .id')
@@ -135,7 +168,8 @@ item=$(gh project item-add 20 --owner cubbit --url "$url" --format json --jq .id
 # Priority first and leave a set one alone.
 gh project item-edit --project-id "$project" --id "$item" --field-id "$field" \
   --single-select-option-id "$option"
-gh issue comment "$url" --body "Triage: **P1** — Bugs P1.6: <why>"
+gh issue comment "$url" --body "Triage: **P1** — Bugs P1.6: <why>
+Assignee: <login>, author of #<PR>"
 ```
 
 ## After opening

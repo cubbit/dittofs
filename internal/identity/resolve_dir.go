@@ -108,7 +108,8 @@ func (s *Server) dirStep(ctx context.Context, st *State, p entity.Principal, ent
 	// written, and the 30-second negative answer refuses the calls after it
 	// without a query.
 	if disabled {
-		return nil, time.Time{}, &refusal{reasonDisabled, fmt.Errorf("%w: the directory account is disabled or gone", vfserr.ErrAccess)}
+		gone := fmt.Errorf("%w: the directory account is disabled or gone", vfserr.ErrAccess)
+		return nil, time.Time{}, &refusal{reasonDisabled, &identity.ReleaseOnly{Mapped: p, Err: gone}}
 	}
 	oldest = e.at
 	if queried {

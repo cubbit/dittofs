@@ -443,10 +443,16 @@ in the test cannot be reproduced on Linux: say so in the issue rather than guess
 
 - **Looks like**: "1 allocations over 256 Reads, want 0"; a goroutine count one off.
 - **Example**: `MemStats.Mallocs` counted a runtime allocation (#7150, fixed by #7151); a goroutine
-  count read before the host's connection was served (#7201).
+  count read before the host's connection was served (#7201); Badger's compactors, on a 50 ms
+  ticker, counted in every 1 MiB round because it ran longer than the 4 KiB one, and a store read
+  allocated more once the store clock's commit, each second, had landed since its key was
+  written (#7867).
 - **Fix**: `testing.AllocsPerRun`, or one P with the collector off and the lowest of several
-  batches (noise only adds), restored in `t.Cleanup` and never with `t.Parallel`. Count goroutines
-  by identity, after an event proves they exist.
+  batches (noise only adds), restored in `t.Cleanup` and never with `t.Parallel`. When the fixture
+  runs work on timers, the lowest batch still holds it in proportion to its length: count only the
+  call's allocations, the heap profile's records at `runtime.MemProfileRate` 1 whose stack holds
+  the measured loop's frame, less those of the one dependency function whose cost follows the clock
+  (`internal/vfs/allocs_test.go`). Count goroutines by identity, after an event proves they exist.
 - **Refused**: a wider bound.
 
 ```go

@@ -71,3 +71,35 @@ func putRecordBuf(p *[]byte) {
 	*p = (*p)[:0]
 	recordBufs[c].Put(p)
 }
+
+// recordWriteBufs is the buffers of a content record's vectored write: its
+// prefix, its payload and its padding.
+const recordWriteBufs = 3
+
+// recordPrefix is a content record's pooled prefix: b holds its header and a
+// write's modification time, and bufs the three buffers of its vectored
+// write, kept here so the slice the write takes is not allocated per call.
+type recordPrefix struct {
+	b    []byte
+	bufs [recordWriteBufs][]byte
+}
+
+// recordPrefixes holds the prefixes of content records, shared by every
+// stream as recordBufs is: a prefix never outlives the append that drew it.
+var recordPrefixes = sync.Pool{New: func() any {
+	return &recordPrefix{b: make([]byte, 0, recordOverhead)}
+}}
+
+// getRecordPrefix returns an empty prefix, to be handed back through
+// putRecordPrefix.
+func getRecordPrefix() *recordPrefix {
+	return recordPrefixes.Get().(*recordPrefix)
+}
+
+// putRecordPrefix hands p back emptied, its buffers cleared so the pool holds
+// no caller's payload alive. The caller keeps no slice of it.
+func putRecordPrefix(p *recordPrefix) {
+	p.b = p.b[:0]
+	p.bufs = [recordWriteBufs][]byte{}
+	recordPrefixes.Put(p)
+}

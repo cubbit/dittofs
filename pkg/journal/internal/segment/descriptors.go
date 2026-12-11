@@ -528,6 +528,56 @@ func (r Ref) WriteAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// WritevAt writes bufs, in order, at offset off as one write, numbered as
+// WriteAt numbers one: through the file's vectored write when it takes one
+// (storage.VectorWriter), and otherwise through one WriteAt of their
+// concatenation, joined in a pooled record buffer.
+func (r Ref) WritevAt(bufs [][]byte, off int64) (int, error) {
+	var (
+		n   int
+		err error
+	)
+	if vw, ok := r.e.file.(storage.VectorWriter); ok {
+		n, err = vw.WritevAt(bufs, off)
+	} else {
+		n, err = writeJoined(r.e.file, bufs, off)
+	}
+	r.e.written.Add(1)
+	return n, err
+}
+
+// writeJoined writes bufs to f at off as one WriteAt of their concatenation,
+// joined in a buffer drawn from the record pool and handed back once the
+// write returns, or allocated for a record above the pool's largest class.
+//
+// ponytail: a file with no vectored write copies every content record's
+// payload here, as the platform file on Windows does, and a record above
+// maxPooledRecord allocates. Give the Windows file a vectored write when a
+// profile there shows the copy; WriteFileGather takes only page-aligned
+// buffers on an unbuffered handle, so it may need a copy of its own.
+func writeJoined(f storage.File, bufs [][]byte, off int64) (int, error) {
+	size := 0
+	for _, b := range bufs {
+		size += len(b)
+	}
+	pooled := getRecordBuf(int64(size))
+	var joined []byte
+	if pooled != nil {
+		joined = *pooled
+	} else {
+		joined = make([]byte, 0, size)
+	}
+	for _, b := range bufs {
+		joined = append(joined, b...)
+	}
+	n, err := f.WriteAt(joined, off)
+	if pooled != nil {
+		*pooled = joined
+		putRecordBuf(pooled)
+	}
+	return n, err
+}
+
 // ReadAhead passes a read-ahead hint over the n bytes at off to the
 // reference's file when it takes one (storage.ReadAheader), and does nothing
 // when it does not. It writes nothing, so it numbers no write.

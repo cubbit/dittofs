@@ -108,9 +108,13 @@ const (
 	ReasonMaterialUnknown
 	ReasonMaterialDestroyed
 	ReasonTooLarge
+
+	// NumReasons is how many reasons there are: every FailureReason is
+	// below it, and a reason added above it sizes reasonLabels.
+	NumReasons = int(iota)
 )
 
-var reasonLabels = [...]string{
+var reasonLabels = [NumReasons]string{
 	ReasonMalformed:           "malformed",
 	ReasonMaterialUnavailable: "material_unavailable",
 	ReasonMaterialUnknown:     "material_unknown",

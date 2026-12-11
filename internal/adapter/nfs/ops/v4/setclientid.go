@@ -72,9 +72,9 @@ type setClientIDResOk struct {
 // 3.5): it proposes the client and writes nothing. The owner is read with
 // ClientByName first; a name another principal holds while its client holds
 // state, as the service judges it, is NFS4ERR_CLID_INUSE and holds no
-// proposal (RFC 7530 section 9.1.2), and otherwise the proposal waits in the adapter's
-// table, with the confirm the reply carries, for SETCLIENTID_CONFIRM to
-// connect. A confirmed owner that asks again keeps its record, callback
+// proposal (RFC 7530 section 9.1.2), and otherwise the proposal waits in the
+// adapter's table, with the confirm the reply carries, for SETCLIENTID_CONFIRM
+// to connect. A confirmed owner that asks again keeps its record, callback
 // included, until its confirm comes.
 func (h *Handlers) SetClientID(
 	ctx context.Context,
@@ -100,9 +100,11 @@ func (h *Handlers) SetClientID(
 		sameOwner = false
 	}
 
-	// Another principal is judged by Propose, which alone sees whether the
-	// name's client holds state.
-	if found && !sameOwner && cur.Protect {
+	// Another owner's name is refused only while its client holds state, the
+	// rule EXCHANGE_ID's check applies: one holding none is proposed to the
+	// caller as a new owner, and its confirm ends the old client ID (RFC 7530
+	// section 9.1.2, RFC 8881 section 2.4.3).
+	if found && !sameOwner && cur.HoldsState {
 		return inUse(cur), &vfs.StateError{Kind: vfs.StateClientInUse}
 	}
 

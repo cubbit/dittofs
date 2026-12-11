@@ -572,15 +572,19 @@ func TestARotationStampsCurrentSince(t *testing.T) {
 	}
 }
 
-// opensAnother is a fault over a real custody: a data key's wrap opens to
-// another key than it sealed, as under a key service that cannot decrypt
-// with the version it encrypts with. Export keys open as they should, so the
-// writer still authenticates its keys object.
-type opensAnother struct{ custody }
+// opensAnother is a fault over a real custody: a wrap whose associated data
+// names the kind `of` opens to another key than it sealed, as under a key
+// service that cannot decrypt with the version it encrypts with. Keys of other kinds, an
+// export key among them, open as they should, so the writer still
+// authenticates its keys object.
+type opensAnother struct {
+	custody
+	of string // the kind whose wraps open to another key
+}
 
 func (o opensAnother) unwrap(ctx context.Context, stored, aad []byte) ([]byte, error) {
 	k, err := o.custody.unwrap(ctx, stored, aad)
-	if err == nil && bytes.Contains(aad, []byte(keys.KindDataKey)) {
+	if err == nil && bytes.Contains(aad, []byte(o.of)) {
 		k[0] ^= 0xff
 	}
 	return k, err
@@ -599,7 +603,7 @@ func TestANewWrapIsOpenedBeforeItIsUsed(t *testing.T) {
 		t.Fatalf("CreateKeys: %v", err)
 	}
 	old := currentIDs(t, f.p, ns, []string{keys.KindDataKey})[keys.KindDataKey]
-	f.p.setCustody(opensAnother{f.p.custody})
+	f.p.setCustody(opensAnother{custody: f.p.custody, of: keys.KindDataKey})
 
 	if _, err := f.leaks.id(f.p.RotateDataKey(ctx, ns)); !isOnly(err, keys.ErrMaterialUnavailable) {
 		t.Errorf("RotateDataKey whose wrap opens to another key = %v, want ErrMaterialUnavailable", err)

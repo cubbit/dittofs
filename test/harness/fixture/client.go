@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cubbit/dittofs/test/harness/needs"
 )
 
 // clients are a fixture's namespaced clients. Each is a network namespace of
@@ -221,7 +223,7 @@ func (c *clients) claimBridge(ctx context.Context) error {
 // reap removes the clients of every bridge whose alias names a dt that no
 // longer runs, as claimBridge writes it.
 func (c *clients) reap() {
-	out, err := command(context.Background(), "ip", "-j", "link", "show", "type", "bridge").Output()
+	out, err := needs.Command(context.Background(), "ip", "-j", "link", "show", "type", "bridge").Output()
 	var links []struct{ Ifname, Ifalias string }
 	if err != nil || json.Unmarshal(out, &links) != nil {
 		return
@@ -304,7 +306,7 @@ func (c *clients) identify(ctx context.Context, i int) error {
 	// ip netns exec mounts the namespace's own /sys, where the file is its own.
 	argv := asRoot("ip", "netns", "exec", c.name(i), "tee", id)
 	_, _ = fmt.Fprintf(c.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	cmd := command(ctx, argv...)
+	cmd := needs.Command(ctx, argv...)
 	cmd.Stdin = strings.NewReader(secret())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("`%s`: %w: %s", strings.Join(argv, " "), err, bytes.TrimSpace(out))
@@ -325,7 +327,7 @@ func (c *clients) startSSHD(ctx context.Context, log string) error {
 	}
 	argv := c.in(2, "", sshd, "-D", "-e", "-f", filepath.Join(c.dir, "sshd_config"))
 	_, _ = fmt.Fprintf(c.out, "[dt] fixture: $ %s\n", strings.Join(argv, " "))
-	cmd := command(context.Background(), argv...)
+	cmd := needs.Command(context.Background(), argv...)
 	cmd.Stdout, cmd.Stderr = f, f
 	if err := cmd.Start(); err != nil {
 		_ = f.Close()
@@ -353,7 +355,7 @@ func (c *clients) down() {
 		// empty, for clientWaits.
 		pids := asRoot("ip", "netns", "pids", c.name(i))
 		for end := time.Now().Add(clientWaits[0]); time.Now().Before(end); {
-			out, err := command(context.Background(), pids...).Output()
+			out, err := needs.Command(context.Background(), pids...).Output()
 			if err != nil || len(bytes.TrimSpace(out)) == 0 {
 				break
 			}

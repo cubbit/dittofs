@@ -1,12 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cubbit/dittofs/test/harness/flaky"
+	"github.com/cubbit/dittofs/test/harness/needs"
 )
 
 func newFlaky() *cobra.Command {
@@ -112,7 +113,7 @@ func testFiles(warn io.Writer, paths []string, base string) ([]string, error) {
 		// a hidden folder) is not one it would read once committed.
 		// -z keeps a path with a space or a non-ASCII byte unquoted, so the name is
 		// quoted here: a name with a newline cannot forge a line of the output.
-		if out, err := exec.Command("git", "-C", root, "status", "--porcelain", "-z", "--", "*_test.go").Output(); err == nil {
+		if out, err := needs.Command(context.Background(), "git", "-C", root, "status", "--porcelain", "-z", "--", "*_test.go").Output(); err == nil {
 			var open []string
 			entries := strings.Split(string(out), "\x00")
 			for i := 0; i < len(entries); i++ {

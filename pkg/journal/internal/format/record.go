@@ -91,95 +91,12 @@ func RecordSize(k Kind, length int64) int64 {
 // wrong kind — a fill's modification time, a write's cut — which encode
 // nothing: what the layout does not write cannot reach the disk.
 func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body RecordBody) []byte {
-	if !h.Kind.known() {
-		panic(fmt.Sprintf("format: unknown kind %d", uint8(h.Kind)))
-	}
-	if h.Offset < 0 {
-		panic(fmt.Sprintf("format: record offset %d is below 0", h.Offset))
-	}
-	if h.Offset > math.MaxUint32 {
-		panic(fmt.Sprintf("format: record offset %d is above MaxUint32", h.Offset))
-	}
-	if h.Offset%8 != 0 {
-		panic(fmt.Sprintf("format: record offset %d is not a multiple of 8", h.Offset))
-	}
-	if h.Extent.Off < 0 {
-		panic(fmt.Sprintf("format: file offset %d is below 0", h.Extent.Off))
-	}
-	if h.Extent.Len < 0 {
-		panic(fmt.Sprintf("format: length %d is below 0", h.Extent.Len))
-	}
-	if h.SyncedThrough < 0 {
-		panic(fmt.Sprintf("format: synced-through offset %d is below 0", h.SyncedThrough))
-	}
-	// The bounds the decoder refuses as damage are panics here too: a header
-	// no reader of this format could take back never reaches the disk.
-	if h.Extent.Off+h.Extent.Len < 0 {
-		panic(fmt.Sprintf("format: file offset %d plus the length %d overflows", h.Extent.Off, h.Extent.Len))
-	}
-	if h.Offset+h.Size() < 0 {
-		panic(fmt.Sprintf("format: the record's size %d leaves no room for itself at %d", h.Size(), h.Offset))
-	}
-	if h.Version.Epoch != 0 {
-		panic(fmt.Sprintf("format: version epoch %d is above 0", h.Version.Epoch))
-	}
-
-	// Only a write and a fill carry content, so every other kind refuses a
-	// payload before the switch: no kind's body may also carry one.
-	if h.Kind != KindWrite && h.Kind != KindFill && len(body.Payload) != 0 {
-		panic(fmt.Sprintf("format: kind %d carries a payload, want none", uint8(h.Kind)))
-	}
-
-	switch h.Kind {
-	case KindWrite, KindFill:
-		if int64(len(body.Payload)) != h.Extent.Len {
-			panic(fmt.Sprintf("format: payload of %d bytes, want the length %d", len(body.Payload), h.Extent.Len))
-		}
-	case KindLoss:
-		if !body.Loss.Reason.known() {
-			panic(fmt.Sprintf("format: loss reason %d is outside 1-5", uint8(body.Loss.Reason)))
-		}
-	case KindCloneTarget:
-		if body.Clone.AsOf.Epoch != 0 {
-			panic(fmt.Sprintf("format: clone AsOf epoch %d is above 0", body.Clone.AsOf.Epoch))
-		}
-		if body.Clone.Off < 0 {
-			panic(fmt.Sprintf("format: clone source offset %d is below 0", body.Clone.Off))
-		}
-		if body.Clone.Off+h.Extent.Len < 0 {
-			panic(fmt.Sprintf("format: clone source offset %d plus the length %d overflows", body.Clone.Off, h.Extent.Len))
-		}
-	}
-
-	// The kinds table's zero-field rules, which the decoder refuses as damage:
-	// a reader of this format could never take such a record back.
-	if err := checkFields(h); err != nil {
-		panic(err)
-	}
+	checkRecord(h, body)
 
 	start := len(dst)
 	seed := identitySeed(identity)
 
-	dst = append(dst, 'D', 'J', 'R', '1')
-	dst = append(dst, uint8(h.Kind))
-	dst = append(dst, 0, 0, 0) // reserved
-	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Segment))
-	file := h.File.Bytes()
-	dst = append(dst, file[:]...)
-	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Off))
-	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Len))
-	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Seq))
-	dst = binary.LittleEndian.AppendUint64(dst, h.Version.Epoch)
-	dst = binary.LittleEndian.AppendUint64(dst, h.Version.Counter)
-	dst = binary.LittleEndian.AppendUint32(dst, uint32(h.Tag))
-	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.SyncedThrough))
-
-	// The payload checksum's slot at [84,88) is written zero first, then
-	// redone from the body once appended, so the header checksum covers
-	// what the finished header names.
-	dst = binary.LittleEndian.AppendUint32(dst, 0)
-	dst = binary.LittleEndian.AppendUint32(dst, uint32(h.Offset))
-	dst = binary.LittleEndian.AppendUint32(dst, 0) // the header checksum's slot
+	dst = appendHeaderFields(dst, h)
 
 	bodyStart := len(dst)
 
@@ -219,12 +136,12 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 	// over slices of dst from start, never over a caller's prefix, and
 	// derived from the seed, never a slice of the identity.
 	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], crc32cSeeded(seed, dst[bodyStart:]))
-	binary.LittleEndian.PutUint32(dst[start+92:start+96], crc32cSeeded(seed, dst[start:start+92]))
+	binary.LittleEndian.PutUint32(dst[start+headerCRCOff:start+RecordHeaderSize], crc32cSeeded(seed, dst[start:start+headerCRCOff]))
 
 	// The padding lines the record up within its segment, not within dst:
 	// the caller's prefix is never a part of it, so it is counted from
 	// the record's own start.
-	for (len(dst)-start)%8 != 0 {
+	for (len(dst)-start)%recordAlign != 0 {
 		dst = append(dst, 0)
 	}
 	return dst
@@ -233,6 +150,14 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 // payloadCRCOff is where a record header keeps its seeded payload checksum, at
 // [84,88).
 const payloadCRCOff = 84
+
+// headerCRCOff is where a record header keeps its seeded header checksum, at
+// [92,96), the header's last four bytes: it covers the 92 before it.
+const headerCRCOff = 92
+
+// recordAlign is the grid a record's padding lines it up to within its
+// segment.
+const recordAlign = 8
 
 // DecodeRecordHeader reads a record header, opened under journal's identity,
 // at the given segment and offset. An error matching ErrDamaged means the
@@ -451,4 +376,131 @@ func RecordPayloadCRC(rec []byte) uint32 {
 		panic("format: a record is shorter than its header")
 	}
 	return binary.LittleEndian.Uint32(rec[payloadCRCOff : payloadCRCOff+4])
+}
+
+// checkRecord panics on every record AppendRecord refuses to encode.
+func checkRecord(h RecordHeader, body RecordBody) {
+	if !h.Kind.known() {
+		panic(fmt.Sprintf("format: unknown kind %d", uint8(h.Kind)))
+	}
+	if h.Offset < 0 {
+		panic(fmt.Sprintf("format: record offset %d is below 0", h.Offset))
+	}
+	if h.Offset > math.MaxUint32 {
+		panic(fmt.Sprintf("format: record offset %d is above MaxUint32", h.Offset))
+	}
+	if h.Offset%8 != 0 {
+		panic(fmt.Sprintf("format: record offset %d is not a multiple of 8", h.Offset))
+	}
+	if h.Extent.Off < 0 {
+		panic(fmt.Sprintf("format: file offset %d is below 0", h.Extent.Off))
+	}
+	if h.Extent.Len < 0 {
+		panic(fmt.Sprintf("format: length %d is below 0", h.Extent.Len))
+	}
+	if h.SyncedThrough < 0 {
+		panic(fmt.Sprintf("format: synced-through offset %d is below 0", h.SyncedThrough))
+	}
+	// The bounds the decoder refuses as damage are panics here too: a header
+	// no reader of this format could take back never reaches the disk.
+	if h.Extent.Off+h.Extent.Len < 0 {
+		panic(fmt.Sprintf("format: file offset %d plus the length %d overflows", h.Extent.Off, h.Extent.Len))
+	}
+	if h.Offset+h.Size() < 0 {
+		panic(fmt.Sprintf("format: the record's size %d leaves no room for itself at %d", h.Size(), h.Offset))
+	}
+	if h.Version.Epoch != 0 {
+		panic(fmt.Sprintf("format: version epoch %d is above 0", h.Version.Epoch))
+	}
+
+	// Only a write and a fill carry content, so every other kind refuses a
+	// payload before the switch: no kind's body may also carry one.
+	if h.Kind != KindWrite && h.Kind != KindFill && len(body.Payload) != 0 {
+		panic(fmt.Sprintf("format: kind %d carries a payload, want none", uint8(h.Kind)))
+	}
+
+	switch h.Kind {
+	case KindWrite, KindFill:
+		if int64(len(body.Payload)) != h.Extent.Len {
+			panic(fmt.Sprintf("format: payload of %d bytes, want the length %d", len(body.Payload), h.Extent.Len))
+		}
+	case KindLoss:
+		if !body.Loss.Reason.known() {
+			panic(fmt.Sprintf("format: loss reason %d is outside 1-5", uint8(body.Loss.Reason)))
+		}
+	case KindCloneTarget:
+		if body.Clone.AsOf.Epoch != 0 {
+			panic(fmt.Sprintf("format: clone AsOf epoch %d is above 0", body.Clone.AsOf.Epoch))
+		}
+		if body.Clone.Off < 0 {
+			panic(fmt.Sprintf("format: clone source offset %d is below 0", body.Clone.Off))
+		}
+		if body.Clone.Off+h.Extent.Len < 0 {
+			panic(fmt.Sprintf("format: clone source offset %d plus the length %d overflows", body.Clone.Off, h.Extent.Len))
+		}
+	}
+
+	// The kinds table's zero-field rules, which the decoder refuses as damage:
+	// a reader of this format could never take such a record back.
+	if err := checkFields(h); err != nil {
+		panic(err)
+	}
+}
+
+// appendHeaderFields appends a record header's 96 bytes, both checksum slots
+// zero.
+func appendHeaderFields(dst []byte, h RecordHeader) []byte {
+	dst = append(dst, 'D', 'J', 'R', '1')
+	dst = append(dst, uint8(h.Kind))
+	dst = append(dst, 0, 0, 0) // reserved
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Segment))
+	file := h.File.Bytes()
+	dst = append(dst, file[:]...)
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Off))
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Len))
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.Seq))
+	dst = binary.LittleEndian.AppendUint64(dst, h.Version.Epoch)
+	dst = binary.LittleEndian.AppendUint64(dst, h.Version.Counter)
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(h.Tag))
+	dst = binary.LittleEndian.AppendUint64(dst, uint64(h.SyncedThrough))
+
+	// The payload checksum's slot at [84,88) is written zero first, then
+	// redone from the body once appended, so the header checksum covers
+	// what the finished header names.
+	dst = binary.LittleEndian.AppendUint32(dst, 0)
+	dst = binary.LittleEndian.AppendUint32(dst, uint32(h.Offset))
+	dst = binary.LittleEndian.AppendUint32(dst, 0) // the header checksum's slot
+	return dst
+}
+
+// recordPad is the zeros a record's padding is written from. Nothing writes
+// to it, so every record's padding slices the same zeros.
+var recordPad [recordAlign]byte
+
+// AppendRecordPrefix encodes a write or a fill as AppendRecord would, split
+// so its payload is never copied: it appends the header and, for a write, the
+// modification time, with both checksums computed over the payload where it
+// lies, and returns them with the padding the record ends with. prefix,
+// body.Payload and pad, written in order, are AppendRecord's bytes for the
+// same arguments. It panics on what AppendRecord panics on, and on a kind
+// that carries no payload.
+func AppendRecordPrefix(dst []byte, identity core.JournalID, h RecordHeader, body RecordBody) (prefix, pad []byte) {
+	if h.Kind != KindWrite && h.Kind != KindFill {
+		panic(fmt.Sprintf("format: kind %d carries no payload to split off", uint8(h.Kind)))
+	}
+	checkRecord(h, body)
+	start := len(dst)
+	seed := identitySeed(identity)
+	dst = appendHeaderFields(dst, h)
+	bodyStart := len(dst)
+	if h.Kind == KindWrite {
+		dst = binary.LittleEndian.AppendUint64(dst, uint64(body.MTime))
+	}
+	// The seeded checksum chains: over the modification time, then on over
+	// the payload, as AppendRecord's one pass over the body would run.
+	crc := crc32cSeeded(crc32cSeeded(seed, dst[bodyStart:]), body.Payload)
+	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], crc)
+	binary.LittleEndian.PutUint32(dst[start+headerCRCOff:start+RecordHeaderSize], crc32cSeeded(seed, dst[start:start+headerCRCOff]))
+	n := len(dst) - start + len(body.Payload)
+	return dst, recordPad[:(recordAlign-n%recordAlign)%recordAlign]
 }

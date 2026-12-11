@@ -958,7 +958,20 @@ check of its own beside that one.
 A **remote store** is a store configuration ([RFC 13 §3](rfc-13-configuration.md#3.%20Scopes)): endpoint,
 bucket, credential reference, transform chain and the rest. A **namespace** is
 created on one, with its bound fields — prefix, chunking settings, whether it
-encrypts — fixed at creation. The API applies RFC 13's classes and nothing else:
+encrypts — fixed at creation. The API applies RFC 13's classes and two rules of
+its own, the first two below:
+
+- a namespace's create is refused `400` `invalid`, naming
+  `spec.settings.encrypts`, when its stated `encrypts` differs from whether its
+  store's transform chain encrypts;
+- a namespace's create is refused `400` `invalid`, naming
+  `spec.settings.remote.prefix`, when its prefix is, holds or is held by another
+  namespace's prefix on the same endpoint and bucket, the prefixes compared as
+  bytes, as S3 compares keys, and the endpoints as the spelling of one URL (two
+  names for one service are not judged): two stores never share a namespace
+  ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)) and share a bucket only under different prefixes
+  ([RFC 4 C.2](rfc-4-remote-tier.md#C.2%20Layout%20in%20the%20bucket)). Only the create is judged: namespaces created before the rule
+  may overlap, and a deleted namespace's prefix is free once its record goes;
 
 - a bound field is refused `409` `bound_setting` while content exists, naming the
   field ([RFC 13 §5.1](rfc-13-configuration.md#5.1%20A%20bound%20setting%20refuses%20change));
@@ -1481,6 +1494,11 @@ against, and every node computes the same digest:
   answers `422` even when the request would also fail them; a body that does
   not decode, an unknown field included, is refused before the key is read;
 - records are kept 24 h, then deleted;
+- an answer whose record would pass 64 KiB, below the smallest metadata
+  backend's value limit, is kept without its body and marked cut; a replay of
+  it answers the recorded status and headers, `ETag` and `Location`
+  included, with no body, so the client reads the resource back rather than
+  taking the retry as refused;
 - the digest is keyed by the signing key's current version, so a retry first
   answered before a rotation computes another digest and is refused `422`,
   never applied twice; a client that must replay across a rotation is the
@@ -1971,7 +1989,7 @@ Every management action leaves an **audit record**:
 | node, source | the node that took the request; the client's address |
 | request | method, path, the request ID, the idempotency key |
 | target | the resource's kind and ID, and the generation before and after |
-| change | the `spec` fields changed, with old and new values; a secret field as "set", never a value |
+| change | the `spec` fields changed, with old and new values; a secret field as "set", never a value; past 64 KiB, each field as "cut" in place of its values, and the whole change as `{"": "cut"}` when its field names alone pass it |
 | outcome | applied, refused with its problem code, or the operation's ID |
 
 - **An applied change and its audit record commit together.** The record is

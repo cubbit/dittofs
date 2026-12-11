@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"net"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
@@ -39,17 +42,8 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // others at their default, encoded by the settings table, beside the rows
 // that carry the effective values.
 //
-// decision: a namespace's prefix is judged alone, never against the other
-// namespaces of its bucket, so two of them may state one prefix, where two
-// stores must not share a namespace (RFC 4 section 4.2) and share a bucket
-// only under different prefixes (RFC 4 C.2), or one nested in another's,
-// whose listing would then walk both. Nothing puts under a prefix yet. The
-// rule is the namespace claim's to hold (RFC 27 section 2.1): the store's
-// open refuses a prefix another namespace's claim holds. Withdrawn in the
-// release that ships the remote tier's first put, which must ship that
-// claim, written and proven at the open, with it; if the put would
-// ship first, by a check here against the prefixes of the bucket's other
-// namespaces.
+// decision: a prefix overlapping another namespace's is refused; see
+// prefixFree.
 //
 // decision: encrypts is stated by the operator and checked here against the
 // store's chain, read tracked in the write's transaction, since only the
@@ -85,6 +79,9 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 	if err := encryptsMatches(rq.d, tx, st, spec.Settings[keyEncrypts]); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
+	if err := prefixFree(tx, st, spec.Settings[keyPrefix]); err != nil {
+		return apiv1.Namespace{}, id, err
+	}
 
 	rows := make([]entity.Setting, 0, len(spec.Settings))
 	for _, k := range slices.Sorted(maps.Keys(spec.Settings)) {
@@ -103,6 +100,150 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 	gen, err := tx.PutNamespace(entity.Namespace{ID: id, Store: st, Bound: b}, 0)
 
 	return apiv1.Namespace{ID: idString(id), Generation: gen, Spec: spec}, id, err
+}
+
+// keyPrefix and keyBucket are a namespace's prefix and its store's bucket,
+// the content wiring's names, copied for the reason keyEncrypts is.
+const (
+	keyPrefix = "remote.prefix"
+	keyBucket = "remote.bucket"
+)
+
+// prefixFree refuses prefix, a new namespace's on store, when another
+// namespace's prefix overlaps it on the same endpoint and bucket, naming
+// spec.settings.remote.prefix, the other namespace and its prefix. It reads
+// every namespace tracked, so of two creates racing each other the second
+// retries and is refused. An absent row, or an absent or malformed stated
+// prefix, which the settings table refuses first, is skipped.
+//
+// decision: the prefix is judged here rather than by the namespace claim
+// (RFC 27 section 2.1), which no plan orders before the remote tier's first
+// put: two stores must not share a namespace (RFC 4 section 4.2) and share a
+// bucket only under different prefixes (RFC 4 C.2). Only the create is
+// judged, never the namespaces already stored: two created before this check
+// may overlap each other, and nothing refuses or reports them. A prefix, a
+// bucket and an endpoint never change after their first value while the
+// location gate holds (pkg/settings/gates.go), so the create is the one place
+// a new overlap can start. A deleted namespace's prefix is freed at once,
+// with its record, though its objects stay in the bucket until something
+// drains them. Any other path that creates a namespace, a provisioning apply
+// among them, must run this check in its transaction. Withdrawn once the
+// store's open proves the claim.
+//
+// decision: a corrupt row stops only what it configures (RFC 13 section 6).
+// A namespace's prefix row is decoded only once its store is found on this
+// create's endpoint and bucket, so a corrupt one refuses only creates at its
+// own location; a corrupt endpoint or bucket row on any store refuses every
+// create, since it could name this location. The API cannot repair a bound
+// prefix row (the location gate refuses its change): an operator deletes the
+// namespace once no share names it, or edits the row in the store directly.
+func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
+	var prefix string
+	if json.Unmarshal(stated, &prefix) != nil {
+		return nil
+	}
+	at, ok, err := locationOf(tx, store)
+	if err != nil || !ok {
+		return err
+	}
+	all, err := tx.EveryNamespace()
+	if err != nil {
+		return err
+	}
+	// Many namespaces share a store, so each store's location is read once.
+	type found struct {
+		at location
+		ok bool
+	}
+	seen := map[[16]byte]found{}
+	for _, n := range all {
+		f, read := seen[n.Store]
+		if !read {
+			there, ok, err := locationOf(tx, n.Store)
+			if err != nil {
+				return err
+			}
+			f = found{there, ok}
+			seen[n.Store] = f
+		}
+		if !f.ok || f.at != at {
+			continue
+		}
+		theirs, ok, err := stringRow(tx, namespaceScope(n.ID), keyPrefix)
+		if err != nil {
+			return err
+		}
+		if ok && prefixesOverlap(prefix, theirs) {
+			return &fieldError{field: "spec.settings." + keyPrefix, detail: fmt.Sprintf(
+				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another",
+				prefix, theirs, idString(n.ID))}
+		}
+	}
+	return nil
+}
+
+// stringRow is the setting key at scope as a string, read tracked; false
+// when the row is absent, and a corrupt refusal naming key when it is
+// present but no JSON string.
+func stringRow(tx entity.ControlPlaneTx, scope entity.SettingScope, key string) (string, bool, error) {
+	row, ok, err := tx.Setting(scope, key)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	var v string
+	if err := json.Unmarshal(row.Value, &v); err != nil {
+		return "", false, &componentError{field: key, detail: "the stored value is not a JSON string", err: vfserr.ErrCorrupt}
+	}
+	return v, true, nil
+}
+
+// location is where a store's objects live: its endpoint, as endpointKey
+// spells it, and its bucket.
+type location struct{ endpoint, bucket string }
+
+// locationOf reads store's endpoint and bucket, tracked; false when either
+// row is absent.
+func locationOf(tx entity.ControlPlaneTx, store [16]byte) (location, bool, error) {
+	ep, ok, err := stringRow(tx, storeScope(store), storeEndpoint)
+	if err != nil || !ok {
+		return location{}, false, err
+	}
+	b, ok, err := stringRow(tx, storeScope(store), keyBucket)
+	if err != nil || !ok {
+		return location{}, false, err
+	}
+	return location{endpoint: endpointKey(ep), bucket: b}, true, nil
+}
+
+// prefixesOverlap reports whether one prefix is the other or begins with
+// it, compared as bytes, as S3 compares keys: case and Unicode form count.
+// Every prefix is non-empty and ends in "/", which the prefix's own check
+// holds, so no prefix names the whole bucket and a byte prefix is a whole
+// path segment's: ns/ does not overlap ns2/.
+func prefixesOverlap(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// endpointKey is endpoint spelled so two spellings of one URL compare equal:
+// its host lowercased, the https default port 443 dropped, and its path
+// without a trailing "/". An endpoint url.Parse refuses is kept as written.
+//
+// decision: only these three foldings of one URL's spelling are made. Other
+// spellings of it (a port written :0443, a trailing dot on the host, a path
+// holding "//") and two names of one service (an alias, an IP beside its host
+// name, a virtual-hosted beside a path-style address) compare different, so
+// namespaces on them are not judged against each other. Withdrawn by the namespace claim, which finds
+// the other namespace's objects wherever its endpoint is spelled.
+func endpointKey(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return endpoint
+	}
+	host := strings.ToLower(u.Hostname())
+	if p := u.Port(); p != "" && p != "443" {
+		host = net.JoinHostPort(host, p)
+	}
+	return host + strings.TrimSuffix(u.EscapedPath(), "/")
 }
 
 // keyEncrypts and keyTransforms are the namespace's bound encrypts and the

@@ -26,6 +26,17 @@ import (
 // maxKey bounds an Idempotency-Key, in bytes.
 const maxKey = 255
 
+// maxKept bounds, in bytes, an audit record's change and an idempotency
+// record's answer, each of which follows the request's size. FoundationDB,
+// the backend with the smallest value limit, refuses a value past 100,000
+// bytes; 64 KiB leaves about 34 kB of it for the rest of either record: the
+// request line and key, the actor, the target, and the answer's headers.
+const maxKept = 64 << 10
+
+// changeCut is what a change past maxKept holds in place of each field's old and
+// new values, and of the whole change when its paths alone pass it.
+const changeCut = "cut"
+
 // errCredentialKey refuses an Idempotency-Key on a keyless row, one whose
 // call carries or issues a credential.
 var errCredentialKey = &fieldError{field: "Idempotency-Key", detail: "this call carries a credential, so it keeps no idempotency record and takes no key"}
@@ -373,7 +384,7 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 				a.header.Set("Location", location)
 			}
 			if idem != nil {
-				idem.Answer, err = json.Marshal(recorded{a.status, a.header, a.body})
+				idem.Answer, err = keep(a)
 			}
 			return err
 		})
@@ -459,7 +470,26 @@ func (s *Server) replayed(err error) (answer, error) {
 	if err := json.Unmarshal(replay.Answer, &rc); err != nil {
 		return answer{}, fmt.Errorf("%w: the stored answer of an idempotent write: %w", vfserr.ErrCorrupt, err)
 	}
+	// decision: an answer kept cut, its body past maxKept, is replayed as its
+	// status and headers, ETag and Location included, with no body and no
+	// Content-Type: the write applied, so its retry is answered as applied
+	// and never refused, and the client reads the record at its path. A
+	// refusal would read as a write that failed. Overturned if a client must
+	// have the body of a replayed write it cannot read back.
 	return answer{status: rc.Status, header: rc.Header, body: rc.Body}, nil
+}
+
+// keep is a as an idempotency record holds it: whole, or, when that passes
+// maxKept, its status and headers alone, marked cut, Content-Type dropped
+// with the body it named.
+func keep(a answer) ([]byte, error) {
+	b, err := json.Marshal(recorded{Status: a.status, Header: a.header, Body: a.body})
+	if err != nil || len(b) <= maxKept {
+		return b, err
+	}
+	h := a.header.Clone()
+	h.Del("Content-Type")
+	return json.Marshal(recorded{Status: a.status, Header: h, Cut: true})
 }
 
 // condition is what a write requires of its record's tag: none, that no
@@ -565,11 +595,13 @@ func digest(signing []byte, r *http.Request, body []byte) ([32]byte, error) {
 	return [32]byte(h.Sum(nil)), nil
 }
 
-// recorded is an answer as an idempotency record holds it.
+// recorded is an answer as an idempotency record holds it; Cut marks one
+// kept without its body, which passed maxKept.
 type recorded struct {
 	Status int         `json:"status"`
 	Header http.Header `json:"header"`
 	Body   []byte      `json:"body"`
+	Cut    bool        `json:"cut,omitempty"`
 }
 
 // present is doc when its record exists, and nil when it does not.
@@ -582,7 +614,9 @@ func present(doc any, ok bool) any {
 
 // change is what differs between the JSON of old and new, each field that
 // does named by its dotted path with its old and new values, or with "set"
-// when secret names the path, nil when nothing does; a nil side, a record
+// when secret names the path, nil when nothing does. A change past maxKept
+// names each field with "cut" in place of its values, and one whose paths
+// alone pass it is {"": "cut"}. A nil side, a record
 // that does not exist, has every field null. A spec is named as, when as is
 // not empty. A write that sealed a secret, set, names a secret path as set
 // whether or not it moved, so the version its step sealed is named: the
@@ -608,7 +642,19 @@ func change(old, new any, as string, secret func(path string) bool, set bool) ([
 	if len(out) == 0 {
 		return nil, nil
 	}
-	return json.Marshal(out)
+	b, err := json.Marshal(out)
+	if err != nil || len(b) <= maxKept {
+		return b, err
+	}
+	for p, v := range out {
+		if _, ok := v.([2]any); ok {
+			out[p] = changeCut
+		}
+	}
+	if b, err = json.Marshal(out); err != nil || len(b) <= maxKept {
+		return b, err
+	}
+	return json.Marshal(map[string]string{"": changeCut})
 }
 
 func asJSON(v any) (any, error) {

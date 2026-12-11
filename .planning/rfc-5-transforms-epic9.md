@@ -151,7 +151,7 @@ title and not copied.
 | rule 1, **independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | real chains from E3's `NewChain` over E4's and E5's registered transforms; the real provider over `kvstore` and Badger under `t.TempDir()`, or E2's in-memory `keys.Provider` (kind 2) where the provider is not the subject; the real API over an in-memory control-plane store, called through `pkg/node/apiv1/client`; the operation runner on an injected clock (kind 1); a fault wrapper around the control-plane store (kind 3, T9.4). The sections run through the real `settings.Table`. No double answers in a dependency's place |
 | rule 2, **fuzz every decoder of bytes this component did not just write** | none | no new decoder: settings are decoded by `pkg/settings`' strict decode, transform settings by E4's and E5's factories, the API body by its strict JSON decode |
 | rule 3, **observability follows RFC 25** | T9.6, T9.3 | the series, conditions and rules as plain values in `chain` (D8), built by the content wiring over the root's registry and health evaluator (R32); the planted-key check on `verify-escrow`'s body and on every series, condition and audit record (R35) |
-| rule 4, **profiling** | T9.6 | the recorder is on the encode and decode path: `TestAllocsRecorder` holds it at zero allocations per call, in `transform-allocs`, whose command T9.6 extends to `internal/node/content` |
+| rule 4, **profiling** | T9.6 | the recorder is on the encode and decode path: `TestAllocsRecorder` holds it at zero allocations per call, in `remote-allocs`, whose command already runs `internal/node/content`'s `TestAllocs*` |
 | rule 5, **public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each rule is asserted where its consumer meets it: a refusal through the API's write and the generic setting route, not only through `Validate`; T15's plant through a chain built with the content wiring's `Encrypts`; a series read back from a scrape of the registry, not from the recorder's state; an escrow pass read by a provider the node built after the commit |
 | rule 6, **known failures shrink** | none | every test here lands green in `unit` or `integration`, neither of which keeps a `known.yaml` |
 | rule 7, **v2 ignores v1, and imports only what RFC 0 §1.2 allows** | T9.1, T9.6 | `chain` gains plain values only and imports nothing new; `pkg/settings`, `pkg/metrics` and `pkg/health` are imported by the content wiring and the node alone; the API reaches the provider and the chain only through `Deps` it declares, over plain values (`Deps.Keys`, `Deps.Encrypting`), so it imports neither `provider` nor `chain`. The API imports `pkg/transform/keys`, a contract, for its error values only, which T9.3 adds to `internal/node`'s `componentAllowed`. E1's import test holds `chain`'s side and `internal/node`'s `TestImportRules` and `TestAPIClosure` the API's |
@@ -224,10 +224,10 @@ tests can cite them. Where another epic does the rest, the row says so.
 | --- | --- | --- | --- | --- |
 | R28 | Each transform is labelled by its name, so a custom transform gets RFC 5 §6's series without writing any | MUST | RFC 5 §6 | T9.6 |
 | R29 | `transform_chunks_total` (counter, `applied`), `transform_bytes_total` (counter, `direction`, and the label D10 adds), `transform_seconds` (histogram, by direction) and `transform_decode_failures_total` (counter, `error` = `malformed`, `material_unavailable`, `material_unknown`, `material_destroyed` or `too_large`) exist as RFC 5 §6 states them; `transform_census_blocks` is E10's | MUST | RFC 5 §6 | T9.6 |
-| R30 | `encryption_chunks_total` (counter) counts chunks encrypted; `encryption_current_key_age_seconds` (gauge, labelled `namespace`) is how long the namespace's current data key has been current, its ID read through the management API; `encryption_keys_unavailable` (gauge) counts configured keys the provider cannot return with a matching fingerprint | MUST | RFC 5 Appendix B.6 | T9.6, T9.4 |
+| R30 | `encryption_chunks_total` (counter) counts chunks encrypted; `encryption_current_key_age_seconds` (gauge, labelled `namespace`) is how long the namespace's current data key has been current, its ID read through the management API; `encryption_keys_unavailable` (gauge) counts configured keys the provider cannot return with a matching fingerprint, and master keys it cannot use, each key once | MUST | RFC 5 Appendix B.6 | T9.6, T9.4 |
 | R31 | No single metric exceeds 10,000 series at the reference profile | bound | RFC 25 §2.5 | T9.6 |
 | R32 | Names carry the `transform_` or `encryption_` prefix, shown without the deployment's; each series is resolved once and recorded with an atomic add or an observe; the registry and logger come from the root, never a global | MUST | RFC 25 §2.1, §2.9, §8; RFC 5 §6 | T9.6 |
-| R33 | `material_unavailable` and `material_unknown` are namespace conditions naming the material, raised from what the provider reports; `material_destroyed` names the material too, and the engine evaluates it (the RFC 8 offload plan) | MUST | RFC 5 Appendix B.4, B.6; RFC 25 §3.9 | T9.6 |
+| R33 | `material_unavailable` and `material_unknown` are namespace conditions naming the material, raised from what the provider reports, and a master key the provider cannot use raises `material_unavailable` on the store too, applying to the store alone (RFC 25 §3.3); `material_destroyed` names the material too, and the engine evaluates it (the RFC 8 offload plan) | MUST | RFC 5 Appendix B.4, B.6; RFC 25 §3.9 | T9.6 |
 | R34 | Alerts are on conditions wherever one exists: `material_unavailable` and `material_unknown` page at 5 min, `material_destroyed` pages at once; `transform_decode_failures_total{error="malformed"}`, net of the syncer's recovered re-gets, is a ticket | MUST | RFC 25 §3.9, §7; RFC 5 §6 | T9.6 |
 | R35 | No key byte, unwrapped material, derived key or passphrase reaches a log line, an error string, an audit record, a label or a condition: IDs and fingerprints only | MUST NOT | RFC 5 plan §1.5 rule 3; RFC 13 §7, §9 ("§7 no secret out") | T9.3, T9.6 |
 
@@ -902,12 +902,13 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
       add or an observe; an encode by an encrypt-stage transform (`chain.StageOf`) with `applied`
       also adds to `encryption_chunks_total`;
     - a collector reading each provider's `Status` at scrape: `encryption_keys_unavailable` as
-      `len(Unavailable)`, `encryption_current_key_age_seconds{namespace}` as now minus
-      `CurrentSince`;
+      the namespace keys of `Unavailable` and the master keys of `MasterKeysUnavailable`, each
+      once, `encryption_current_key_age_seconds{namespace}` as now minus `CurrentSince`;
     - a `health.Source` raising `material_unavailable` and `material_unknown` per material in
       `Status`, on its namespace, the material ID in the detail; each of E8's
-      `Status.MasterKeysUnavailable` as `material_unavailable` on every namespace the store's
-      provider has opened. `MasterKeysDestroyed` raises nothing here: E8 marks the records it wraps
+      `Status.MasterKeysUnavailable` as `material_unavailable` on the store, raised before any
+      namespace loads and applying to the store alone, not its shares (RFC 25 §3.3), and on each
+      namespace whose records it wraps (`Status.MasterKeyNamespaces`). `MasterKeysDestroyed` raises nothing here: E8 marks the records it wraps
       before listing it, and the engine's `material_destroyed` reports them, so the condition keeps
       one owner (RFC 25 §2.7);
     - the rules, as `Rules()` gives them, for the RFC 8 offload plan's epic 21 to register.
@@ -923,13 +924,13 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
   scrape (catches a series under the wrong name, type or label, which the registry's own checks
   refuse, R29, R32); a test transform registered under a custom name gets the four series (R28); the
   gauge and the conditions from the real provider with a replaced key and an unknown one (catch a
-  gauge read from a stale copy, R30, R33); a master-key material in `Status` raised on each opened
-  namespace (catches a condition with no namespace to carry it, R33); the rule test, each rule's
+  gauge read from a stale copy, R30, R33); a master key the provider cannot use raised on the store and on each
+  namespace whose records it wraps, never on one under another key (catches a condition with no
+  subject to carry it, or one fanned over every namespace, R33); the rule test, each rule's
   name looked up in the two lists (catches a rule on a series that does not exist, R34); a scrape
   after a chain with `aes-gcm` is built and before any decode holds the five `error` series of
   `transform_decode_failures_total{transform="aes-gcm"}` at 0 (catches a counter an alert reads
-  that first appears at 1, R29); `TestAllocsRecorder` at zero allocations per call, which T9.6 adds
-  `internal/node/content` to `transform-allocs`' package list to run (R32); the planted key,
+  that first appears at 1, R29); `TestAllocsRecorder` at zero allocations per call, which `remote-allocs` already runs (R32); the planted key,
   searched for in every label, condition and detail (R35). R31 holds by construction:
   `encryption_current_key_age_seconds{namespace}` is the one per-namespace series, and `namespace`
   is an entity label RFC 25 §2.4 caps at 64 values per metric; §9 names who applies the cap.
@@ -975,8 +976,7 @@ A suggestion only: one pull request per subtask works as well.
   Appendix B should gain both rows ("verified escrow passes | RFC 5 Appendix B.2 | remote store |
   live, written by `verify-escrow` only | none"). Not edited here; for RFC 13's
   author.
-- **`transform_bytes_total`'s `side` label (D10).** RFC 5 §6's row should name it, so RFC 25 §2.4's
-  closed set holds. For RFC 5's author.
+- **`transform_bytes_total`'s `side` label (D10).** Settled by T9.6: RFC 5 §6's row names it.
 - **"Net of the syncer's recovered re-gets" has no series to subtract.** RFC 25 §7 and RFC 5 §6 make
   the `malformed` ticket net of them; RFC 3 §2.12 counts verification re-gets
   (`syncer_retries_total{reason="verify"}`), not the ones that recovered. `Rule` carries no
@@ -984,8 +984,9 @@ A suggestion only: one pull request per subtask works as well.
   a rule's form, which its §6 point 6 leaves open; if that form differs from `Rule`, only the content
   wiring's builder changes.
 - **RFC 5 Appendix B.4 calls the material conditions "of the store", RFC 25 §3.9 scopes them by
-  namespace.** This epic follows RFC 25 and raises a store-wide material on each opened namespace
-  (T9.6). For RFC 5's author.
+  namespace.** Settled by T9.6: a master key the provider cannot use raises `material_unavailable`
+  on the store, applying to the store alone, and on each namespace whose records it wraps; RFC 5
+  B.4 and RFC 25 §3.3 and §3.9 say so.
 - **What E6 already provides.** `ValidateConfig` (its R52, D17), which the section's `Validate`
   calls; `Reconfigure` (its R53, D16), which the section's reach calls; `VerifyEscrow` returning a
   pass and recording nothing, so the gate opens only from the passes `New` and `Reconfigure` are

@@ -93,8 +93,10 @@ func (rp *Report) Write(dir string) (string, error) {
 	fmt.Fprintf(&sum, "signature: %s\n", rp.Original.Signature())
 	if rp.Stable {
 		fmt.Fprintf(&sum, "stable over %d runs\n", Replays)
-	} else {
+	} else if len(rp.Sigs) > 0 {
 		fmt.Fprintf(&sum, "UNSTABLE: %s\n", strings.Join(rp.Sigs, " | "))
+	} else {
+		fmt.Fprintf(&sum, "stability not checked (run interrupted)\n")
 	}
 	if rp.Original.DutLog != "" {
 		fmt.Fprintf(&sum, "\nDittoFS was not running; log tail:\n%s\n", rp.Original.DutLog)
@@ -106,17 +108,41 @@ func (rp *Report) Write(dir string) (string, error) {
 	if m := rp.Minimized; m != nil {
 		files["minimized.plan"] = m.Plan.Format()
 		files["minimized.trace"] = Trace(m.Result)
-		fmt.Fprintf(&sum, "minimised to %d steps in %d runs\n", len(m.Plan.Steps), m.Runs)
+		if m.Incomplete {
+			fmt.Fprintf(&sum, "minimisation incomplete after %d runs (budget exhausted)\n", m.Runs)
+		} else {
+			fmt.Fprintf(&sum, "minimised to %d steps in %d runs\n", len(m.Plan.Steps), m.Runs)
+		}
 		if len(m.Leads) > 0 {
 			fmt.Fprintf(&sum, "leads (other divergences met while minimising): %s\n", strings.Join(m.Leads, ", "))
 		}
 		fmt.Fprintf(&sum, "\nreplay: fsfuzz run --plan %s\n\n%s", filepath.Join(d, "minimized.plan"), m.Plan.Format())
+	} else {
+		_ = os.Remove(filepath.Join(d, "minimized.plan"))
+		_ = os.Remove(filepath.Join(d, "minimized.trace"))
 	}
 	files["summary.txt"] = sum.String()
+	// Write summary last: a kill between renames must not leave a summary that
+	// names a plan or trace the directory does not hold.
+	summary := files["summary.txt"]
+	delete(files, "summary.txt")
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0o644); err != nil {
+		// Write beside the target and rename, so a killed rewrite never leaves a
+		// truncated plan or trace where a complete earlier write had succeeded.
+		tmp := filepath.Join(d, "."+name+".tmp")
+		if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
 			return "", err
 		}
+		if err := os.Rename(tmp, filepath.Join(d, name)); err != nil {
+			return "", err
+		}
+	}
+	tmp := filepath.Join(d, ".summary.txt.tmp")
+	if err := os.WriteFile(tmp, []byte(summary), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, filepath.Join(d, "summary.txt")); err != nil {
+		return "", err
 	}
 	return d, nil
 }

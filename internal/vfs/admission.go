@@ -149,8 +149,9 @@ func (fs *Filesystem) servedShard(ctx context.Context, sh entity.Share) error {
 // otherwise block every other client until its lease or host ends. The share's
 // state, the minimums and resolution still gate it, and open state still
 // refuses a caller that does not own the state. Close, Unlock and CancelLock
-// are the calls that pass it; another release-only call passes it once it is
-// written.
+// are the calls that pass it, and resolution's release-only refusal of a
+// disabled or deleted principal passes them too (see released); another
+// release-only call passes it once it is written.
 //
 // decision: HostCall lowers the minimums only for the calls a host's mount or
 // lock service makes, which w names: Root and ListShares, the lock calls,
@@ -343,7 +344,9 @@ func (n netgroups) Members(ctx context.Context, name string) ([]string, bool, er
 // before any read of the grants resolution makes. The caller comes from
 // admission's cache where one built under the current State is held for the
 // same key. With releases, a call that only releases state, an unsquashed
-// caller's grant of none is not refused (see acting).
+// caller's grant of none is not refused (see acting), and a caller whose
+// account is disabled or deleted acts as its mapped principal alone (see
+// released).
 func (fs *Filesystem) resolve(ctx context.Context, id vfs.Identity, sh entity.Share, p entity.ExportPolicy, ro identity.ReadOnlyCause, releases bool) (entity.Identity, entity.Principal, error) {
 	k := callerKey{proof: id.Key(), policy: p.SharePolicy(sh.GrantVersion), narrowed: ro}
 	// A Claimed caller's key carries its address as a client rule's does:
@@ -356,6 +359,9 @@ func (fs *Filesystem) resolve(ctx context.Context, id vfs.Identity, sh entity.Sh
 	c, err := fs.callers.resolve(ctx, k, func(ctx context.Context) (*identity.Caller, error) {
 		return fs.identity.Resolve(ctx, id, k.policy, k.narrowed)
 	})
+	if p, ok := released(err, releases); ok {
+		return entity.Identity{Principal: p}, p, nil
+	}
 	if err != nil {
 		return entity.Identity{}, entity.Principal{}, err
 	}
