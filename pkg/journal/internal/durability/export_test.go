@@ -6,6 +6,10 @@ import "github.com/cubbit/dittofs/pkg/journal/internal/segment"
 // one-probe CAS and before it starts the goroutine. The hook must not block.
 func (d *Durability) SetProbeLaunchHook(f func()) { d.probeLaunchHook = f }
 
+// SetAfterFiredPass installs a hook the worker runs at the end of each pass
+// its timer fired. The hook must not block.
+func (d *Durability) SetAfterFiredPass(f func()) { d.afterFiredPass = f }
+
 // SetAfterAppend installs a hook Lose runs once its append step is over, that
 // is once the record is appended and synced or the append was refused or
 // failed, before anything else of the loss takes effect.

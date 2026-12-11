@@ -35,6 +35,14 @@ func (r *rig) strand(t *testing.T, f, g core.FileID) (older, newer segment.Locat
 	return a, b
 }
 
+// timerArmed reports whether the stream's worker has a timer outstanding.
+func (r *rig) timerArmed(no int) bool {
+	st := r.d.made[uint32(no)]
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.armed
+}
+
 // TestEndedOlderSegmentDoesNotSpinTheTimer pins that a record of an ended
 // older segment, which no sync of the active segment can cover, does not make
 // the timer fire back to back: with the clock frozen, the active segment's
@@ -42,17 +50,23 @@ func (r *rig) strand(t *testing.T, f, g core.FileID) (older, newer segment.Locat
 func TestEndedOlderSegmentDoesNotSpinTheTimer(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	r := newRigUnstarted(t, 1)
-	var passes atomic.Int64
+	var passes, firedPasses atomic.Int64
 	r.d.afterPass = func() { passes.Add(1) }
+	r.d.SetAfterFiredPass(func() { firedPasses.Add(1) })
 	r.d.Start(r.streams)
 	_, b := r.strand(t, file(1), file(2))
-	r.clock.Advance(core.SyncBound)
-	// Settle whatever the advance woke, so the baseline is read with the
-	// worker idle and the clock frozen.
+	// Settle whatever the strand left in flight, then let the advance's own
+	// timer pass run before the baseline, when a timer is armed at all.
 	for range 2 {
 		settled := passes.Load()
 		r.d.made[0].wake()
 		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
+	armed := r.timerArmed(0)
+	fired := firedPasses.Load()
+	r.clock.Advance(core.SyncBound)
+	if armed {
+		eventually(t, "the timer's pass", func() bool { return firedPasses.Load() > fired })
 	}
 	c1 := r.syncsOf(b.Segment)
 	time.Sleep(50 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
@@ -143,9 +157,10 @@ func TestClosedStreamIsNotAFailedSync(t *testing.T) {
 func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	r := newRigUnstarted(t, 1)
-	var calls, passes atomic.Int64
+	var calls, passes, firedPasses atomic.Int64
 	r.d.afterSync = func() { calls.Add(1) }
 	r.d.afterPass = func() { passes.Add(1) }
+	r.d.SetAfterFiredPass(func() { firedPasses.Add(1) })
 	// The layer registers its end consumer on Start, which must precede the
 	// stream's first append.
 	r.d.Start(r.streams)
@@ -179,19 +194,36 @@ func TestRollToAnUntrackedSegmentDoesNotSpin(t *testing.T) {
 	// and the new segment tracks nothing.
 	eventually(t, "the ledger to hold no entry", func() bool { return r.ledgerLen(0) == 0 })
 
+	// Settle whatever the strand left in flight, then let the first
+	// advance's own timer pass run before the Sync.
+	for range 2 {
+		settled := passes.Load()
+		r.d.made[0].wake()
+		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
+	armed := r.timerArmed(0)
+	fired := firedPasses.Load()
 	r.clock.Advance(core.SyncBound)
+	if armed {
+		eventually(t, "the first timer's pass", func() bool { return firedPasses.Load() > fired })
+	}
 	// A Sync waiter on r1 leads the same way the timer does; it ends at the
 	// deadline, r1 never being durable.
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, _ = r.d.Sync(ctx, f)
-	r.clock.Advance(core.SyncBound)
-	// Settle whatever the advances and the Sync woke, so the baseline is
-	// read with the worker idle and the clock frozen.
+	// Settle the Sync's passes, then let the second advance's own timer
+	// pass run before the baseline.
 	for range 2 {
 		settled := passes.Load()
 		r.d.made[0].wake()
 		eventually(t, "the settling pass", func() bool { return passes.Load() > settled })
+	}
+	armed = r.timerArmed(0)
+	fired = firedPasses.Load()
+	r.clock.Advance(core.SyncBound)
+	if armed {
+		eventually(t, "the second timer's pass", func() bool { return firedPasses.Load() > fired })
 	}
 	c1 := calls.Load()
 	time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the clock is frozen, so only a bug can sync again
