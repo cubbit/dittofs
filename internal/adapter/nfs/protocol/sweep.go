@@ -86,9 +86,9 @@ type sweptClient struct {
 // and its client's ChannelDown made owed, the calls a silent channel holds
 // carried, the calls an ended session left sent on the latest live channel);
 // then the owed ChannelDowns, one at a time under one context, each under its
-// client's lock as a close's is. The
-// registry's lock is held only to collect the clients, never across a service
-// call, and a client busy, a bind of it running, is left to the next run.
+// client's lock as a close's is. The registry's lock is held only to collect
+// the clients, never across a service call, and a client busy, a bind of it
+// running, is left to the next run.
 //
 // decision: a silent client's path, a ChannelDown the service failed, or the
 // one a failed back bind leaves owed, since its request makes no second call

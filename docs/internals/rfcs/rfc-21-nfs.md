@@ -3334,7 +3334,7 @@ a name, an owner string, a principal or a client address
 | N3 | Sessions, reply caches and GSS contexts live on one gateway node and are never stored; a session is never bound to connections on two nodes. |
 | N4 | A stateid's `other` names an RFC 14 record, resolvable on any node; its `seqid` is held with the state at the primary. |
 | N5 | An expired client's state is released at expiry; nothing is kept as a courtesy. |
-| N6 | A client's latest back-channel registration receives every later callback. |
+| N6 | A client's latest back-channel registration receives every later callback; on the node it names, the callback goes on the client's latest back channel that is not silent. A back channel is silent when no slot was granted to it, every slot is retired, or its last two calls were refused at the RPC level with no answer between. |
 | N7 | `change` is `Version`: it moves on every write the primary accepts, never on an operation that changed nothing, and never backward. |
 | N8 | A READDIR cookie is RFC 7's 63-bit digest of the entry, valid on every node; a resume returns the entries after it; no reply ends inside a collision chain; the cookie verifier is a constant of the share. |
 | N9 | No referral or `fs_locations` names a server outside the installation. |

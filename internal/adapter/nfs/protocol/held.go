@@ -100,17 +100,19 @@ type heldRecall struct {
 	sent  bool
 }
 
-// carriedCall is one call a session's end or a silent channel left held, kept by the client's
-// limiter: the operation it carries past CB_SEQUENCE and its first sending's reading on the
-// sessions' clock, which its deadline counts from.
+// carriedCall is one call a session's end or a silent channel left held,
+// kept by the client's limiter: the operation it carries past CB_SEQUENCE and
+// its first sending's reading on the sessions' clock, which its deadline
+// counts from.
 type carriedCall struct {
 	op    cb.Argop
 	first time.Duration
 }
 
-// carryList is the calls a client's ended or silent sessions left held, oldest first, for the
-// client's live back channels to send as new calls. Its mutex is the last lock of all, taken under
-// a channel's: a slot that frees on an answer takes from it there.
+// carryList is the calls a client's ended or silent sessions left held,
+// oldest first, for the client's live back channels to send as new calls. Its
+// mutex is the last lock of all, taken under a channel's: a slot that frees
+// on an answer takes from it there.
 type carryList struct {
 	mu    sync.Mutex
 	calls []carriedCall
