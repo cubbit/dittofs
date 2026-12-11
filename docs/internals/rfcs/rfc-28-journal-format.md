@@ -1457,7 +1457,7 @@ whose existence had not committed is not an overwrite of committed content; its
 loss falls under RFC 8 §2.5's supersede `decision:` ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)). On a device that loses acknowledged syncs, records synced
 since the last mark can still vanish undetected.
 
-> decision: an append or hole fill whose existence has not committed can vanish
+> decision: an append, hole fill or truncate up whose existence has not committed can vanish
 > even below a mark, because nothing in metadata names it for the metadata
 > reconcile to find. The file reads as it did before the write. The raised loss
 > generation tells clients only of their unstable writes, so a stable one gives its
