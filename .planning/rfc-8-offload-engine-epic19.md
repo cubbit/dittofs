@@ -127,7 +127,7 @@ cited by number and title and not copied.
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T19.3, T19.5, T19.10 to T19.12 | the crash legs and the reconcile rows run over the real journal with its crash seam once S6 lands; the census and the acknowledgement over `kvstore` on every backend `kvstoretest` runs |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T19.1, T19.5, T19.6, T19.8, T19.10, T19.11 | RFC 8 §2.5's four reconcile `decision:`s and its `newest` `ponytail:` at their sites; this epic's markers named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test names the break that fails it on its assertion; each row is reverted to its red message once before its entry goes |
-| rule 11, **A symbol is exported only if the RFC's interface uses it** | T19.1, T19.2, T19.6, T19.8 | exported: RFC 6's `EncodingCount` and views, RFC 16's `Refs`, the store calls `Lifecycle` gains (D6), `entity`'s new fields; the reseed and the reconcile are unexported |
+| rule 11, **A symbol is exported only if the RFC's interface uses it** | T19.1, T19.2, T19.6, T19.8 | exported: RFC 6's `EncodingCount` and views, RFC 16's `Refs`, the store calls `Lifecycle` gains (D5, D6, D7), `entity`'s new fields; the reseed and the reconcile are unexported |
 | rule 12, **Each subtask creates only what it declares** | all | `Deps.Refs` joins with T19.3, the reseed, which reuses epic 18's `Content.Materials`, `unmarkCovered` and `Handle.Unmark` and declares no second destroyed read; `Handle.MarkOffloaded` with T19.3, after its journal suite row; `DropOlder` and `Reconciled` with T19.10, after 7b's rows |
 
 ## 3. Requirements and invariants
@@ -312,7 +312,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   row); with several, a share whose
   `Journals` lists no device's journal, zero included, is refused by name, and so is one whose
   `Journals` lists more than one identity, whatever the device count. The re-initialisation's
-  `RecordJournal` rewrites, as a compare-and-swap on each, the shards with no replica naming the replaced identity, in
+  `RecordJournal` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
   its one transaction; a shard with replicas is left as it is (RFC 10 §2.2). `ShareJournals(ctx, share)` on
   `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
   matches them. A `ponytail:` at `RecordJournal`: more shards on one device than `K` fail the
@@ -403,11 +403,11 @@ pkg/metadata/kvstore/
   inspect.go              T19.2  the Inspect view and its Refs
   blocks.go               T19.5  AbandonShardIntents paged within K
   shards.go, shares.go    T19.6  the shard's journal identity, written at creation
-  lifecycle.go            T19.6  Tags' journals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck
+  lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck
   versions.go             T19.9  Existence.Versions
   kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
 pkg/engine/
-  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.8 Lifecycle's two acknowledgement calls and `Reinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
+  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's two acknowledgement calls and `Reinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
   reseed.go               T19.3  the reseed walk; T19.4 the asked-first queue and the gates
   recover.go              T19.5  intents abandoned; T19.6 every device, the retry per refused device; T19.7 steps 6 and 7 at a late attach; T19.8 the lost journal's retry and its acknowledgement
   loss.go                 T19.8  the journal's loss floor at 1 while the reinit marker stands (D7)

@@ -440,7 +440,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
   new identity (D3), while its shards' `Shard.Primary` still names the old one, and RFC 10
   §2.2 says "A lost device therefore loses the node's place in every shard that journal
   held". So the operator's step, out of scope here (§1.2) and the fixture's re-init in its
-  place, rewrites the primary journal identity of every shard with no replica naming the old identity in
+  place, rewrites the primary journal identity of every shard whose primary names the old identity and that has no replica, in
   `RecordJournal`'s transaction, as a compare-and-swap on each shard record; until then
   the device's shares are refused by name. A `ponytail:` marker at `RecordJournal` names
   the ceiling, more shards on one device than `K` in that one transaction, as D8's did for
@@ -526,8 +526,8 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
   to `entity.Shard` and its codec (D10); `RecordJournal(ctx, id, node, device)` on the
   opened store, writing `J‖journal` and `JD‖node‖device`, deleting the `J‖journal` the
   overwritten key named and the older index key of a journal recorded again (D3), and
-  rewriting, in the same transaction, the primary journal identity of every shard with no replica that names
-  the deleted one (D10), with its `ponytail:`; the engine's `Lifecycle` declaring the seven
+  rewriting, in the same transaction, the primary journal identity of every shard whose primary names
+  the deleted one and that has no replica (D10), with its `ponytail:`; the engine's `Lifecycle` declaring the seven
   calls. The in-memory `kv.KV`'s own record (`Counts`) gains a count of Updates and the most
   keys one Update wrote, its first consumer here. In E2's fixture, the real view replaces
   `unbuiltLifecycle`, a fault answer refusing every call until this epic replaces it, and the

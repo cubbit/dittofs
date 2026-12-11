@@ -1815,7 +1815,7 @@ device, and `JD‖node‖device` with the journal identity, which `Lifecycle`'s
 device calls it too, overwriting the device's index key and deleting the
 `J‖journal` of the identity it named, so no record is left of a journal that no
 longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). When it replaces a device's recorded identity it also rewrites, in the same transaction and
-by compare-and-swap on each, the primary journal identity of every shard record with no replica naming the replaced identity (found by a scan of `SH‖`, since no key indexes shards by journal), and writes the
+by compare-and-swap on each, the primary journal identity of every shard record whose primary names the replaced identity and that has no replica (found by a scan of `SH‖`, since no key indexes shards by journal), and writes the
 empty marker `J‖journal‖reinit` under the new journal, which a start reads to know it is past
 an acknowledged loss ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It raises neither the shard's epoch nor its
 incarnation: the start or attach that next serves the shard raises the incarnation ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). A shard with
