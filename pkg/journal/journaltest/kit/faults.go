@@ -6,8 +6,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/sim"
 )
 
-// FaultDelay waits out a simulated slow design's latency. It is the fault's
-// own duration, not a test's wait on an event.
+// FaultDelay waits out a simulated slow design's latency.
+//
+// decision: FaultDelay is only for a fault's own latency, never for a test's
+// wait on an event; the check cannot see a non-test file, so the rule lives
+// here. Overturned if a caller uses it to wait for the code under test.
 func FaultDelay(d time.Duration) { <-time.After(d) }
 
 // Rule selects some of the seam's calls and what the seam does with them: the
