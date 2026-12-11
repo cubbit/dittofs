@@ -969,8 +969,8 @@ commit's failing file reported through `Stats`. Counters: `engine_write_refusals
   failing. Failing is D7's, read from the retrying-owner context mark T4.4 or T7.2 builds, whichever lands first, and the
   other owners set: the latest attempt of an owner that retries (the group commit, a
   removal's batches, the version limit's raise, the late attach, a resumed clone's phase 1)
-  failed at the store as a whole; a file's own failure (RFC 8 §5.2) is not one, a failed
-  one-shot call counts only while it runs, and a call ended by its caller's context is
+  failed at the store as a whole; a file's own failure (RFC 8 §5.2) is not one, a one-shot
+  call is outstanding while it runs and never failing, and a call ended by its caller's context is
   neither. Tested: a one-shot failure on an idle node does not fence, and a fence a stalled
   one-shot raised lifts once it fails.
 - T7.3 `Stats` per share and journal, with its counters and conditions (rule 3).
