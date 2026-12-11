@@ -75,20 +75,24 @@ type cache struct {
 	closed bool // set by Close: nothing is installed or cached after it
 }
 
-// ErrClosed is the refusal of a call on a provider after its Close.
-var ErrClosed = errors.New("provider: closed")
+// ErrClosed is the refusal of a call on a provider after its Close. It is
+// keys.ErrMaterialUnavailable, as the keys.Provider contract requires of
+// every refusal of Current and Get.
+var ErrClosed = fmt.Errorf("provider: closed: %w", keys.ErrMaterialUnavailable)
 
 // Close clears every key the cache holds and drops every namespace's cached
 // records, and every later call that serves, wraps, writes or checks a key,
 // or reconfigures, refuses with ErrClosed. A call under way when Close runs
 // may finish, returning its own copy of a key, which its caller clears, but
-// caches nothing. Status, Calls and DestroyedSince still answer, from records
-// that hold no key. Close is idempotent.
+// caches nothing and commits nothing. Run returns ErrClosed at its next
+// period. Status, Calls and DestroyedSince still answer, from records that
+// hold no key. Close is idempotent.
 //
-// ponytail: the held master keys' ciphers stay in memory until the provider
-// is collected, since crypto/cipher's AEAD has no way to wipe its key
-// schedule. Hold master keys in a cipher this package can clear if a closed
-// provider must hold no master key either.
+// ponytail: the held master keys' ciphers and the configured passphrase stay
+// in memory until the provider is collected, since crypto/cipher's AEAD has
+// no way to wipe its key schedule and a Go string cannot be wiped. Hold
+// master keys in a cipher this package can clear, and the passphrase in a
+// byte slice, if a closed provider must hold neither.
 func (p *Provider) Close() {
 	p.cache.mu.Lock()
 	defer p.cache.mu.Unlock()
@@ -99,11 +103,16 @@ func (p *Provider) Close() {
 	p.cache.closed = true
 }
 
-// refuseClosed is ErrClosed once Close has run, and nil before.
-func (p *Provider) refuseClosed() error {
+// isClosed reports whether Close has run.
+func (p *Provider) isClosed() bool {
 	p.cache.mu.RLock()
 	defer p.cache.mu.RUnlock()
-	if p.cache.closed {
+	return p.cache.closed
+}
+
+// refuseClosed is ErrClosed once Close has run, and nil before.
+func (p *Provider) refuseClosed() error {
+	if p.isClosed() {
 		return ErrClosed
 	}
 	return nil
@@ -394,7 +403,7 @@ func (p *Provider) loadRecords(ctx context.Context, ns entity.NamespaceID) ([]Ro
 // load stopped because ctx ended: a caller's cancel says nothing of the
 // material, and must not reach the health condition.
 func (p *Provider) missUnlessCancelled(ctx context.Context, id keys.MaterialID) {
-	if ctx.Err() == nil {
+	if ctx.Err() == nil && !p.isClosed() {
 		p.misses.miss(id, false)
 	}
 }
@@ -443,6 +452,11 @@ func (p *Provider) commit(ctx context.Context, ns entity.NamespaceID, fn func(se
 	p.cache.updateMu.Lock()
 	defer p.cache.updateMu.Unlock()
 
+	// A closed provider commits nothing: every write refuses here, its own
+	// repair passes and a call under way when Close ran among them.
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	var seen, out []Row
 	var fnErr error
 	err := p.records.Update(ctx, ns, func(seq uint64, rows []Row) (uint64, []Row, error) {

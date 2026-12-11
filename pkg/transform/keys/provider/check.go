@@ -454,6 +454,9 @@ func (p *Provider) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		}
+		if err := p.refuseClosed(); err != nil {
+			return err
+		}
 		// A period's check never fails: each failed read is logged and kept.
 		_ = p.checkMasterKeys(ctx, false)
 	}
@@ -489,6 +492,9 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 	defer c.mu.Unlock()
 	switch {
 	case err == nil:
+		delete(c.repairs, ns)
+	case errors.Is(err, ErrClosed):
+		// A closed provider writes nothing more, so the repair stops quietly.
 		delete(c.repairs, ns)
 	case errors.Is(err, keys.ErrMaterialDestroyed):
 		p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)

@@ -239,6 +239,10 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
+		if err := p.refuseClosed(); err != nil {
+			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
+			return errors.Join(failed...)
+		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
 			// Named, since a joined ctx or wrap-count error names no
 			// namespace; a ctx that ends inside it fails this namespace.
