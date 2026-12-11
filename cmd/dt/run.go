@@ -230,10 +230,7 @@ func dtc(cmd *cobra.Command, out io.Writer, root string, argv []string) error {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigs)
-	// decision: dtc inherits dt's whole environment, LocalStack's credentials
-	// included, because it starts the services in its container and they read
-	// the token there; dt inside dtc withholds it again from what it starts.
-	c := exec.Command(filepath.Join(root, "test", "harness", "bin", "dtc"), argv...)
+	c := needs.Command(context.Background(), append([]string{filepath.Join(root, "test", "harness", "bin", "dtc")}, argv...)...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if err := c.Start(); err != nil {
 		return err

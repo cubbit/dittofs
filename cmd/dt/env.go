@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os/exec"
 	"path/filepath"
 
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/spf13/cobra"
 )
 
@@ -32,10 +34,7 @@ func newEnv() []*cobra.Command {
 					return err
 				}
 				script := filepath.Join(root, "test", "harness", "env.sh")
-				// decision: env.sh inherits dt's whole environment, LocalStack's
-				// credentials included, because it starts the services and they
-				// read the token; it is dt's own script, not a cell's process.
-				sh := exec.Command("bash", append([]string{script, c.name}, args...)...)
+				sh := needs.Command(context.Background(), append([]string{"bash", script, c.name}, args...)...)
 				sh.Stdin, sh.Stdout, sh.Stderr = cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr()
 				err = sh.Run()
 				var exit *exec.ExitError
