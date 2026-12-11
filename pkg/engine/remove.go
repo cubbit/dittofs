@@ -187,7 +187,7 @@ func (e *Engine) release(r *removal, settle bool) {
 // commits it, with no phase 1. Below, it is a removal: the guard is held
 // across the journal's Truncate and phase 1, which commits the file's pending
 // existence below the truncate with it, and it answers once phase 1 commits
-// and its marks wait returns (removalMarksWait records the schedule it leaves
+// and its marks wait returns (removalMarksWait records the schedules it leaves
 // uncovered).
 //
 // decision: a grow needs no phase 1, since it masks nothing: it is one more
@@ -549,8 +549,9 @@ func replaySize(committed int64, ops []pendingOp) (size int64, byWrite bool) {
 // is released; then it answers once a read of the journal's marks taken after
 // that sync is recorded, or with the marks wait's own error as Commit's
 // answers it: ErrDelay at ctx's deadline, a cancel as itself, or
-// ErrUnavailable once the journal is closed or lost (removalMarksWait records
-// the schedule a recorded mark does not cover). Such an
+// ErrUnavailable once the journal is closed or lost, unless the marks
+// stopped, when it answers nil (removalMarksWait records the schedules a
+// recorded mark does not cover). Such an
 // error comes after phase 1 committed, so the size or hole is already in
 // metadata. A failure before that releases the hold and answers the store's
 // error, a conflict at ctx's end DelayConflict.
@@ -613,25 +614,24 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 }
 
 // removalMarksWait returns once the group commit has recorded a read of the
-// journal's sync marks taken after r's phase 1 sync returned. When that sync
-// still named the removal's record -- it was pending when the sync took its
-// targets -- the per-stream figure carries the stream's synced end past the
-// record, so a recorded mark covers it whichever sync made it durable, and
-// the next open counts its loss. The marks a Sync returns for the file are
-// not enough on their own: where an earlier sync already covered the record,
-// the Sync names the file's newest record a held piece comes from, and a
-// removal's record holds no piece.
+// journal's sync marks taken after r's phase 1 sync returned. The record is
+// already durable when that sync runs, since the journal's removal waits for
+// it, so the sync does not name it: the mark that can cover it is the one the
+// sync takes from the fallback for the file's newest record a held or
+// retained piece comes from. That mark covers the removal's record when the
+// piece sits in the same segment, still unsealed, and the stream's synced end
+// there reaches past the record. The wait records a read either way; it does
+// not check that the marks cover the record.
 //
-// decision: the wait proves no coverage when another sync completed the
-// record before phase 1's, the journal's timer's or another file's, and the
-// file's newest held piece then sits in a sealed segment: the Sync returns no
-// mark for the stream, and the recorded figure can name an older segment,
-// which a mark does not cover. The wait still returns once a read is
-// recorded, so a record lost in that schedule goes uncounted and a later grow
-// or write serves the bytes the removal dropped as current. Overturned by a
-// journal that names a header-only removal record in a Sync's marks, or that
-// hands the engine the record's place so the wait can require a covering
-// mark.
+// decision: the wait proves no coverage when the file holds no held or
+// retained piece after the removal -- a truncate to zero, or a deallocate of
+// the whole file -- when the newest piece's segment is sealed, and when the
+// figure does not adopt the mark as its segment seals. The wait still returns
+// once a read is recorded, so a record lost in those schedules goes uncounted
+// and a later grow or write serves the bytes the removal dropped as current.
+// Overturned by a journal that raises a mark naming the removal record
+// itself, or that hands the engine the record's place so the wait can require
+// a covering mark.
 //
 // decision: once another open of the journal stopped this process's marks,
 // a removal waits for none, as no marks write is ever recorded again and the
