@@ -1126,28 +1126,31 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		if placed < int64(len(body.Payload)) {
 			body.Payload = body.Payload[:placed]
 		}
-		// A content record encodes into a pooled buffer, handed back below
-		// once the write and the payload CRC have read it. A header-only
-		// record's buffer goes to the sink, which keeps it, so it is
-		// allocated per call.
-		//
-		// ponytail: records above maxPooledRecord, 1 MiB + 128 bytes whole,
-		// bypass the pool and allocate per call; add classes when a profile of
-		// larger writes shows the allocation. The payload is still copied into
-		// the buffer, which only a vectored write would avoid.
-		var pooled *[]byte
+		// A content record is written as one vectored write of three
+		// buffers (Ref.WritevAt): its header, with a write's modification
+		// time, encoded into a pooled prefix; the caller's payload where it
+		// lies, never copied; and its padding. The prefix goes back to its
+		// pool below, once the write and the payload CRC have read it. A
+		// header-only record's buffer goes to the sink, which keeps it, so
+		// it is allocated per call.
+		var (
+			buf    []byte
+			prefix *recordPrefix
+			n      int
+			werr   error
+		)
 		if hasPayload {
-			pooled = getRecordBuf(size)
-		}
-		var buf []byte
-		if pooled != nil {
-			buf = *pooled
+			prefix = getRecordPrefix()
+			var pad []byte
+			buf, pad = format.AppendRecordPrefix(prefix.b[:0], s.identity, h, body)
+			prefix.b = buf
+			prefix.bufs = [...][]byte{buf, body.Payload, pad}
+			n, werr = ref.WritevAt(prefix.bufs[:], off)
 		} else {
-			buf = make([]byte, 0, size)
+			buf = format.AppendRecord(make([]byte, 0, size), s.identity, h, body)
+			n, werr = ref.WriteAt(buf, off)
 		}
-		buf = format.AppendRecord(buf, s.identity, h, body)
-		n, werr := ref.WriteAt(buf, off)
-		if werr == nil && n != len(buf) {
+		if werr == nil && int64(n) != size {
 			werr = io.ErrShortWrite
 		}
 
@@ -1166,17 +1169,17 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			if !hasPayload {
 				// decision: the sink keeps buf without a copy, because a
 				// header-only record's buffer is allocated per call and never
-				// reused; only content records draw from the pool, and their
-				// buffers never reach the sink. Withdraw this and copy here if
+				// reused; only content records draw a pooled prefix, and it
+				// never reaches the sink. Withdraw this and copy here if
 				// header-only records are ever pooled.
 				written.Bytes = buf
 			}
 		}
-		// The one return of a pooled buffer, on every path past the write —
+		// The one return of a pooled prefix, on every path past the write —
 		// success, a short write and a failed one — and nothing above keeps
 		// a slice of it.
-		if pooled != nil {
-			putRecordBuf(pooled)
+		if prefix != nil {
+			putRecordPrefix(prefix)
 		}
 
 		s.appendMu.Lock()

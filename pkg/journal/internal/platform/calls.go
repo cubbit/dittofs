@@ -22,6 +22,7 @@ type calls struct {
 	fallocate      func(fd int, mode uint32, off int64, n int64) error
 	fadvise        func(fd int, off int64, n int64, advice int) error
 	pwrite         func(fd int, p []byte, off int64) (n int, err error)
+	pwritev        func(fd int, iovs [][]byte, off int64) (n int, err error)
 	pread          func(fd int, p []byte, off int64) (n int, err error)
 	fstatfs        func(fd int, buf *unix.Statfs_t) error
 	statfs         func(path string, buf *unix.Statfs_t) error
@@ -45,6 +46,7 @@ var realTable = calls{
 	fallocate:      unix.Fallocate,
 	fadvise:        unix.Fadvise,
 	pwrite:         unix.Pwrite,
+	pwritev:        unix.Pwritev,
 	pread:          unix.Pread,
 	fstatfs:        unix.Fstatfs,
 	statfs:         unix.Statfs,

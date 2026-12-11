@@ -17,6 +17,7 @@ type calls struct {
 	ftruncate   func(fd int, length int64) error
 	close       func(fd int) error
 	pread       func(fd int, p []byte, off int64) (n int, err error)
+	pwritev     func(fd int, iovs [][]byte, off int64) (n int, err error)
 }
 
 // realTable is the table NewOS gives every OS.
@@ -29,6 +30,7 @@ var realTable = calls{
 	ftruncate:   unix.Ftruncate,
 	close:       unix.Close,
 	pread:       unix.Pread,
+	pwritev:     unix.Pwritev,
 }
 
 // unsynced returns c with fcntl's F_FULLFSYNC answering at once, without

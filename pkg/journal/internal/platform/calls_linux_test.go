@@ -36,6 +36,7 @@ func TestSyscallTableIsReal(t *testing.T) {
 		{"fallocate", "unix.Fallocate", got.fallocate, unix.Fallocate},
 		{"fadvise", "unix.Fadvise", got.fadvise, unix.Fadvise},
 		{"pwrite", "unix.Pwrite", got.pwrite, unix.Pwrite},
+		{"pwritev", "unix.Pwritev", got.pwritev, unix.Pwritev},
 		{"pread", "unix.Pread", got.pread, unix.Pread},
 		{"openat", "unix.Openat", got.openat, unix.Openat},
 		{"fstatfs", "unix.Fstatfs", got.fstatfs, unix.Fstatfs},
