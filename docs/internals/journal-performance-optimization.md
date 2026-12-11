@@ -43,6 +43,13 @@ These came out of the 2026-11-26 round the hard way; they apply to every future 
 - **`-bench` patterns containing `/` skip top-level benchmarks** that lack sub-benches: run
   row families as separate invocations. Median tools that pool every file given to them
   misgrade: parse per row, per file.
+- **On Linux, trim before a full-scale run, and read count 1 apart.** A full-scale run writes and
+  deletes hundreds of GiB; on a volume mounted without `discard` the next runs then meet a device
+  that, most likely, is short of erased blocks, and the journal rows fall by half while the raw 1-writer twin stays inside its
+  ±25% gate, so the gate alone does not catch it (iteration 6). The `ditto-run --bench` queue
+  trims and drops the page cache before each job, not before each count, so the first count of
+  a job runs on a fresh device and an empty cache and is the fastest of the job: compare count 1
+  with count 1, or run one count per job.
 
 ## Iteration 1 — 2026-11-26: page faults, seals, locks, spares
 
@@ -181,7 +188,8 @@ from `journal-bench-results.md`, not from these developer-box figures.
 
 *Later rounds:* iteration 3 corrected dead end 9's mechanism (the deferral never moved the
 make). Its test of recommendation 1 did not run as intended (see iteration 3), so recommendation
-1 is unsettled, neither confirmed nor withdrawn.
+1 is unsettled, neither confirmed nor withdrawn. Iteration 6 measured the lever table's sparse
+spare and 512 MiB cap on Linux: as the table predicted, neither carries over.
 
 **Context.** Measured at the merged stack, `33e01b49d` (the read-ahead hint #6472, the record
 buffer pool #6473 and the opening spare #6511 all in), on the same MacBook (APFS,
@@ -303,6 +311,10 @@ above waited on it. Untested: several streams, full scale, and J2/J3 at the
 merged tip.
 
 ## Iteration 2b — 2026-11-27: on Linux at full scale the large row runs at the Maker's rate
+
+*Later rounds:* iteration 6 found candidate 2 unavailable on the PM9A1 RAID 1 hosts, whose queue
+reports `write_zeroes_max_bytes` 0. At iteration 6's tip the one-writer large row refuses no spare
+at all, so the spare-bound picture below describes `7e3505d0e`, not the current code.
 
 **Context.** This round read the dedicated Linux benchmark host (a Linux ext4 volume)
 instead of the MacBook. It used three runs: the small pre-merge run with
@@ -1364,3 +1376,91 @@ p99 does not rise materially; and the dominant open-loop tail, the backlog behin
 the seal, predates this PR. Two follow-ups carry what is left: the stream append lock's queue
 under saturation, and the roll and seal stall, which needs an RFC ruling on sealing before the
 successor opens.
+
+## Iteration 6 — 2026-12-10: bigger and sparse spares on Linux
+
+*Neither lever is adopted. The sparse spare is a dead end on Linux; the 512 MiB cap is parked
+with its trigger below.*
+
+**Context.** Iteration 2's lever table measured a sparse spare (2.03×) and a 512 MiB
+`SegmentCap` (1.65×) on the MacBook, and predicted that neither carries over to Linux, where a
+make zero-fills the whole cap. This round tested both on Linux at full scale, on three builds of
+`c09940c19`:
+
+- **base**: the journal unchanged. The bench gained `BenchmarkJ1_LargeSequential4` and its twin
+  `BenchmarkRawLargeSequential4`: the large row split across four writers, each writing a quarter
+  of the span to its own file and syncing it at its end.
+- **512m**: `SegmentCap = 512 << 20`.
+- **sparse**: the Maker only truncates a new spare to the cap (no allocation, no zeros), and the
+  pool's background conditioner is off, so no spare is ever zero-filled.
+
+The host is the `ditto-run --bench` host (Ryzen 7 PRO 8700GE, 61 GiB, two Samsung PM9A1 512 GB
+in md RAID 1, ext4 without `discard`), the whole machine to itself, without `-race`. The rows are
+`J1_LargeSequential` and `J1_LargeSequential4` with their twins, 30 GiB in 1 MiB blocks,
+`-benchtime=1x -count=3` per job, six jobs interleaved base, 512m, sparse, twice: n=6 per build.
+
+### The first run was void: the device's state, not the builds
+
+The first run (2026-12-09) had no trim between jobs. Each job writes and deletes 360 GiB, and the
+volume trims only weekly. The first job's one-writer row ran 660–710 MB/s; the five after it ran
+275–455 MB/s, whatever the build, while the raw one-writer twin held 725–955 MB/s, inside its gate.
+The drift followed the job order, so that run's throughput comparisons (sparse +33%) are noise.
+Its p99 and refusal figures agree with the second run's below (512m: four-writer refusals −61%,
+p99 −11%; sparse: p99 +19% and +37%), so those survive the device's state.
+
+The second run (2026-12-10) ran after the queue began to trim every filesystem and drop the page
+cache before each job (1–15 s, up to 200 GiB trimmed). Its two base jobs agree: the one-writer
+row 670–711 MB/s after count 1, the four-writer row 920–991 MB/s. Count 1 of each job is the
+fastest (one-writer: 755–1,680 MB/s). Counts 2–3 settle at 670–720 MB/s in four jobs of six; in
+the other two (one 512m, one sparse) count 2 stayed fast as well (874 and 1,362 MB/s). A
+fresh trim and an empty page cache both precede count 1, and this round cannot separate them.
+
+### Results (second run, benchstat, n=6)
+
+| Metric | base | 512m | sparse |
+| --- | --- | --- | --- |
+| J1_LargeSequential MiB/s | 665 ± 43% | 760 ± 111% (~, p=0.18) | 948 ± 37% (~, p=0.24) |
+| J1_LargeSequential4 MiB/s | 893 ± 6% | 850 ± 11% (~, p=0.49) | 930 ± 10% (~, p=0.49) |
+| p99-write-µs, one writer | 523 | 514 (~, p=0.09) | 629 (**+20%**, p=0.002) |
+| p99-write-µs, four writers | 593 | 543 (**−8.5%**, p=0.002) | 708 (**+19%**, p=0.002) |
+| spare-refusals/iter, four writers | 18.5 | 6.5 (**−65%**, p=0.002) | 18.5 (~) |
+| spare-wait-ms/iter, four writers | 3,532 | 1,701 (**−52%**, p=0.004) | 2,800 (−21%, p=0.037) |
+
+The one-writer row's wide spreads are count 1 (above). The raw twins show no change, except the
+sparse build's raw one-writer row at +3% (p=0.009), which runs no journal code. The one-writer row
+refuses no spare in any build.
+
+### Discovered
+
+- **A sparse spare buys no throughput on Linux and costs a fifth of the p99**, at one writer and
+  at four. Each write lands where the make wrote nothing, so the filesystem allocates on the write
+  path, the cost RFC 28 Appendix A's fill exists to keep off it (inferred from the p99, not
+  profiled). It also drops the make's space guarantee
+  (ENOSPC would arrive at a record write). Its four-writer refusals do not fall: each wait is a
+  fifth shorter, since a make no longer writes zeros, but the count stays at 18.5. Four writers
+  rolling together exhaust the stock whatever a make costs, so the zero-fill is not what the
+  four-writer row waits on.
+- **A 512 MiB cap halves the rolls, and with them the four-writer refusals and wait, but not the
+  throughput.** The four-writer p99 falls 8.5%; the one-writer row, which never refuses, does not
+  move. The stock's footprint doubles (16 × 512 MiB), which needs RFC 28 §5 Q2 and RFC 1 §6.
+- **Iteration 2b's candidate 2, `fallocate(FALLOC_FL_WRITE_ZEROES)`, is dead on this hardware.**
+  The volume's queue reports `write_zeroes_max_bytes` 0, the check that candidate names.
+
+### Not built
+
+- **A 512 MiB `SegmentCap`.** The gain is in the four-writer tail of a row already at ~90% of its
+  twin, and it costs the doubled footprint and two RFC rulings. Reopen on a production profile
+  where spare refusals under several writers dominate the tail. Measure a deeper stock
+  (`SpareTarget`) on Linux first: it lowers refusals without changing the cap, and iteration 2
+  measured it only on macOS.
+
+### Dead ends added
+
+14. **A sparse spare on Linux**, with or without the conditioner: p99 +20%, no throughput, no fewer
+    refusals. Retry only on a filesystem with no unwritten-extent conversion cost, and only with an
+    RFC ruling on the make's space guarantee.
+15. **`FALLOC_FL_WRITE_ZEROES` on the PM9A1 RAID 1 hosts**: the device does not offer it. Retry on
+    hardware whose volume and devices report a non-zero `write_zeroes_max_bytes`.
+
+**Artifacts**: the three builds, the four-writer rows and both runs' raw outputs are not in the
+repository; the conclusions above are all they supported.
