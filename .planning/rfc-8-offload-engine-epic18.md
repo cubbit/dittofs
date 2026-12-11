@@ -1011,13 +1011,10 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - a writer retrying with the store's fault switched from outage to quota mid-way: the next retry
     answers `ErrNoSpace` (R25).
   Doubles: `Remote()`, RFC 4's in-memory store under its fault wrapper, with `memory` rules (kind 3; epic 12's D2 amendment).
-- **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheShareLimit`,
-  `TestRFC8A_RetryLaterAtTheStore`, `TestRFC8A_CloneResumedAtAFullLimit`,
-  `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
-  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20OffloadHalf` removed, or a row over
-  the real journal rewritten until S6 if any still fails there; rule 9: the deleted and kept
-  markers. #5757's four rows, the first, third, fifth and sixth named above, keep their entries: see
-  T18.9's tests.
+- **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheStore`,
+  `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` and `TestV20OffloadHalf` removed, or a
+  row over the real journal rewritten until S6 if any still fails there; #5757's four keep theirs:
+  see T18.9. Rule 9: the deleted and kept markers.
 
 ## 7. Order of work
 
