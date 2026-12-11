@@ -734,7 +734,10 @@ the wire:
   repeated `SETCLIENTID`, a loop after every restart.
 - One whose owner a confirmed record holds under another principal **MUST** be
   `NFS4ERR_CLID_INUSE` (`ErrState` (`ClientInUse`)), whatever its verifier, and leaves no
-  `Pending` proposal (RFC 8881 §18.35.5).
+  `Pending` proposal (RFC 8881 §18.35.5), while the record is protected or its
+  client holds state. A `SETCLIENTID` for a record whose client holds none is
+  proposed as a new owner's, and its confirm ends the old client ID (RFC 7530
+  §9.1.2).
 - An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` **MUST** make no
   proposal. The adapter reads the owner with `ClientByName`
   ([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)), which changes no state and
@@ -884,7 +887,10 @@ beside the new lock owner's first one (`open_to_lock_owner4`), and is
 sequenced and advanced against the open owner; every later `LOCK` of that lock
 owner, and every `LOCKU`, is numbered per lock owner
 ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)). The
-server replays the last reply to a retransmission.
+server replays the last reply to a retransmission. A `LOCK` through
+`open_to_lock_owner4` for a lock owner that already holds lock state under the
+open is `NFS4ERR_BAD_SEQID`, whatever its lock seqid, as RFC 7530 §16.10.4
+has it; NFSv4.1 serves it (RFC 8881 §18.10.3).
 
 - The **next expected sequence ID** of each owner **MUST** be held in RFC 14's
   owner sequence record (`Sequence.Next`, at the owner's home primary,
@@ -3479,6 +3485,7 @@ expects these and the one cluster entry below the table.
 | pynfs courtesy-client tests: each test that lets a client's lease expire with no conflicting client and then uses its open or lock, listed by its pynfs code in the harness's known-failure list | no courtesy clients (§5.1) |
 | pynfs tests that expect `NFS4ERR_EXPIRED` once a conflicting client has taken an expired client's state, or once `SETCLIENTID_CONFIRM` has purged it (`CID1`, `CLOSE8`, `CLOSE9`, `LKU10`, `RENEW3`) | `NFS4ERR_EXPIRED` is never answered: an expired client's stateid is `NFS4ERR_BAD_STATEID` and its `RENEW` `NFS4ERR_STALE_CLIENTID` (§5.1) |
 | pynfs tests that build a stale stateid in Linux's layout (`WRT11`, `RD10`, `OPDG6`, `OPCF6`, `CLOSE6`) | in this server's layout that `other` names no state, so it is `NFS4ERR_BAD_STATEID` (§5.2) |
+| pynfs `nfs4.0` `LOCK24`: a `LOCK` naming its lock owner new, at the owner's next lock seqid, after a `LOCK` and `LOCKU` of that owner under the same open | a lock owner named new while it holds lock state is `NFS4ERR_BAD_SEQID`, by RFC 7530 §16.10.4 (§4.2), where knfsd serves it |
 | pynfs `WRT2`: a `WRITE` under the all-ones stateid | the all-ones stateid is refused where data changes, by §5.2's decision against RFC 8881 §8.2.3 |
 | pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID1`, `EID1b`, `EID2`, `EID5a`–`EID5h`, `EID6a`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
