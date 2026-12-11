@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,10 +47,11 @@ const (
 // Of three block commits of one pass, the middle block's fails: the journal
 // marks exactly the first and third blocks' extents. The middle block is
 // picked by the refs its commit writes, not by the order commits reach the
-// store. A block may pass T by up to one chunk (RFC 2 §5.2's P2), and the
-// carver's chunks are at most a quarter of T, so the first block ends before
-// 5T/4 and the second runs past 3T/2: a chunk starting in [5T/4, 3T/2) is
-// carried by the second block alone.
+// store. The key budget K and the block's chunk-count cap both exceed one
+// block of fresh chunks, so the first block closes at or after T; it passes T
+// by at most one chunk (RFC 2 §5.2's P2), and the carver's chunks are at most
+// a quarter of T, so it ends before 5T/4 and the second runs past 3T/2: a
+// chunk starting in [5T/4, 3T/2) is carried by the second block alone.
 func TestRFC8A_PerBlockReporting(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
@@ -173,7 +175,11 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 	_, a := f.File("a")
 	offWrite(t, f, a, 0, p)
 	ageOut(f)
-	dropLose := r.Inject(memory.Rule{Op: "put", Count: 1}, memory.Lose())
+	lost := make(chan remote.Name, 16)
+	dropLose := r.Inject(memory.Rule{Op: "put", Count: 1, When: func(m memory.Match) bool {
+		announce(lost, m.Name)
+		return true
+	}}, memory.Lose())
 	retried, held := make(chan remote.Name, 16), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release) // a row failing first leaves no put held
@@ -186,6 +192,14 @@ func TestRFC8A_MintedNamesAndIntents(t *testing.T) {
 	}}, memory.Hold(0, held))
 	passed := make(chan error, 1)
 	go func() { passed <- f.RunPass(t.Context(), f.Share.ID) }()
+	// The clock moves only once the first put has stored and its reply is
+	// lost, so no step of the pass before it meets a deadline.
+	firstPut := recv(t, lost, "the put whose reply is lost")
+	for deadline := time.Now().Add(backstop); !slices.Contains(stored(t, r), firstPut); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the put of %v whose reply is lost never stored within %v", firstPut, backstop)
+		}
+	}
 	name := awaitRetry(t, f, retried)
 	if objs := stored(t, r); !slices.Equal(objs, []remote.Name{name}) {
 		t.Fatalf("before the retry the store holds %v, want the lost reply's copy of %v alone", objs, name)
@@ -413,18 +427,26 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			// held upload; a limit cut at a file's end is then real by age.
 			ageOut(f)
 
-			// RunPass passes over the share's dirty files, so each pass is
-			// cut at one file's bytes: the first offers one file whole, and
-			// the second the other, the first being in a pass already.
+			// A pass's limit bounds its offer across files, and a pass skips
+			// a file a running pass holds (RunPassUpTo's promises): the
+			// first pass offers one file whole, the second the other. A pass
+			// that offered nothing returns before any upload is released,
+			// so each records whether it returned after the release.
 			entered, releasePuts := holdPuts(t, f.Remote())
+			var released atomic.Bool
 			passed := make(chan error, 2)
+			late := make(chan bool, 2)
 			var held []remote.Name
 			for range 2 {
-				go func() { passed <- f.RunPassUpTo(t.Context(), f.Share.ID, n) }()
+				go func() {
+					err := f.RunPassUpTo(t.Context(), f.Share.ID, n)
+					late <- released.Load()
+					passed <- err
+				}()
 				held = append(held, recv(t, entered, "a pass's upload"))
 			}
-			if held[0] == held[1] || len(passed) != 0 {
-				t.Fatalf("held puts %v with %d passes returned, want two blocks of two passes in flight", held, len(passed))
+			if held[0] == held[1] {
+				t.Fatalf("held puts %v, want two blocks", held)
 			}
 
 			// a: the removal records before the commit, and never waits for
@@ -438,6 +460,7 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			// removal's journal step can run.
 			commitB := newHold(t, "set", "F‖*‖file="+hex.EncodeToString(b[:4])+"‖ref‖*", nil)
 			f.FaultStore(commitB)
+			released.Store(true)
 			releasePuts()
 			recv(t, commitB.entered, "b's block commit")
 			removed := make(chan error, 1)
@@ -446,6 +469,9 @@ func TestRFC8A_TransferSurvivesARemoval(t *testing.T) {
 			commitB.open()
 
 			for range 2 {
+				if !recv(t, late, "a pass under a removal") {
+					t.Error("a pass returned before any upload was released: it offered nothing, so one pass held both files")
+				}
 				if err := recv(t, passed, "a pass under a removal"); err != nil {
 					t.Fatalf("a pass under a removal: %v, want both uploads to complete", err)
 				}
@@ -583,7 +609,8 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 		t.Errorf("before the crash object %v has an intent %v and a block record %v, want its intent and no record", first, intent, block)
 	}
 	// The dead process's commit fails, so it never lands, and the stop does
-	// not wait on a hold.
+	// not wait on a hold; its retries fail at once until Heal, which is
+	// harmless, as the crash follows.
 	commit.open()
 	f.Crash()
 	f.Heal()
@@ -792,8 +819,9 @@ func pattern(n int64, seed uint64) []byte {
 	return p
 }
 
-// offWrite, offRead and dropAsCorrupt are write, read and corrupt of the engine_conformance rows: this file builds under its own
-// tag, which sees none of theirs.
+// offWrite, offRead and dropAsCorrupt are write, read and corrupt of the
+// engine_conformance rows: this file builds under its own tag, which sees
+// none of theirs.
 func offWrite(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64, p []byte) {
 	t.Helper()
 	if _, err := f.E.Write(t.Context(), f.Share.ID, id, off, p, engine.WriteOpts{Done: func() {}}); err != nil {

@@ -404,7 +404,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   deletes through the store's own `Delete` and reads what is stored through `List` and `Get` (D2's
   amendment); `RunPass(ctx context.Context, share entity.ShareID) error` and `RunPassUpTo(ctx,
   share, limit int64) error`, the offer cut at `limit`, both answering their refusal as an error,
-  never failing the test, so a row may run them in a goroutine; `PrimaryPair() *Fixture`, a second
+  never failing the test, so a row may run them in a goroutine, and both promising that the limit
+  bounds the offer's total across files (RFC 1 §3.3), that a pass skips a file a running pass
+  already holds (RFC 8 §6.1, one run per key), and that a pass leaves no re-run behind; `PrimaryPair() *Fixture`, a second
   engine over the same metadata store and remote store, with a journal directory and a guard of its
   own; `CrashStore()`, a power loss of the metadata store's host, the store keeping only what it made
   durable, refusing with `fixture: the metadata store host's crash is not built` until epic 19 builds it

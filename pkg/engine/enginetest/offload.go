@@ -11,15 +11,20 @@ import (
 
 // RunPass runs one offload pass over share's dirty files, at the pass's own
 // limit, and returns once every file it offered has committed or failed,
-// with the first failure. It never fails the test itself, so a row may call
-// it from a goroutine: it answers the fixture's refusal as its error until
-// the fixture composes the offload path.
+// with the first failure. It promises what a row's pass relies on: the limit
+// bounds the offer's total across files (RFC 1 §3.3); a pass skips a file a
+// running pass already holds (RFC 8 §6.1, one run per key); and a pass
+// leaves no re-run behind, so no pass runs that a row did not start. It never
+// fails the test itself, so a row may call it from a goroutine: it answers
+// the fixture's refusal as its error until the fixture composes the offload
+// path.
 func (f *Fixture) RunPass(ctx context.Context, share entity.ShareID) error {
 	return errors.New(refuse("the offload pass"))
 }
 
-// RunPassUpTo is RunPass with the offer's limit set to limit bytes, so a
-// pass over a longer file is cut short there. It refuses as RunPass does.
+// RunPassUpTo is RunPass with the offer's limit set to limit bytes, across
+// every file it offers, so a pass over a longer file is cut short there. It
+// keeps RunPass's promises and refuses as RunPass does.
 func (f *Fixture) RunPassUpTo(ctx context.Context, share entity.ShareID, limit int64) error {
 	return errors.New(refuse("the offload pass"))
 }
