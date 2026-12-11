@@ -41,9 +41,9 @@ const (
 	kindDeallocate
 	kindDelete
 	kindCloneTarget
-	// kindSuperseded is a DropOlder cut: the durable, markerless drop of
-	// the content of its extent strictly below its version, which Since
-	// never yields and nothing settles (RFC 1 section 3.3).
+	// kindSuperseded is a DropOlder cut: the markerless drop of the content
+	// of its extent strictly below its version, which Since never yields
+	// and nothing settles (RFC 1 section 3.3).
 	kindSuperseded
 )
 
@@ -75,8 +75,8 @@ type record struct {
 
 	// durable is set once a Sync covering the record returns, on return for
 	// a removal, when an offer captures the record's bytes, and when a crash
-	// it was uncertain in is resolved with it kept. A record that is not
-	// durable when the journal crashes may or may not survive the crash.
+	// is resolved with it kept: the crash writes what it keeps into the file
+	// image, so every later crash keeps it too.
 	durable bool
 
 	// uncertain marks a record not durable at a crash, until Compare learns
@@ -87,6 +87,11 @@ type record struct {
 	// holds none of its bytes, and serves what it superseded again. It still
 	// counts in the file's change version.
 	dropped bool
+
+	// unrecorded marks a record the journal never wrote: a DropOlder cut no
+	// loss record backs, or an offload mark set in memory alone on a
+	// read-only journal. A crash loses it.
+	unrecorded bool
 
 	// settled, for a removal, records that Settle covered its marker.
 	settled bool
@@ -178,20 +183,36 @@ type Model struct {
 	// crashKind is the kind of the crash that set crashed.
 	crashKind CrashKind
 
-	// readOnly is set once the journal refused a call as read-only, and
-	// cleared by Reopen: the journal enters that state for good, and only
-	// closing and opening it again leaves it.
+	// readOnly is set once the journal is known to be read-only, by a
+	// refusal or by the target's own report, and cleared by Reopen: the
+	// journal enters that state for good, and only closing and opening it
+	// again leaves it.
 	readOnly bool
+
+	// marksUnrecorded is set once the journal is known to be read-only: an
+	// offload report that raced the transition may have set its bits in
+	// memory alone, so no Sync makes such a mark durable. Cleared by Reopen.
+	marksUnrecorded bool
 
 	// forgotten are, per file a forget dropped, the versions and extents of its
 	// unsynced writes and fills: records the journal's segment still holds, which a
 	// failed window drops and reports as it does any other, until a restart.
 	forgotten map[fileID][]forgottenRec
 
+	// forgottenUndone are the files a forget dropped whose header-only
+	// records the transition may undo: the journal keeps the mark across a
+	// forget, until a reopen.
+	forgottenUndone map[fileID]bool
+
 	// unreported are the files a failed sync window dropped a write of, until
 	// the next Sync that names one returns the failure. It is the file's, not
 	// the share's: forgetting a share's tag does not clear it.
 	unreported map[fileID]bool
+
+	// roLosses are the files whose unsynced records the read-only transition
+	// failed: their report is the bare refusal, or a SyncError wrapping it
+	// when no undone record is named (RFC 1 §5.4).
+	roLosses map[fileID]bool
 }
 
 // New returns a model of an empty journal.

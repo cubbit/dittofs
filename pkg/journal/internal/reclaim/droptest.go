@@ -74,6 +74,10 @@ func (t *Tracker) Droppable(rec Rec) bool {
 // droppableLocked is Droppable with the registry lock held by the caller, so
 // the re-test's walk can ask after each record without taking the lock a
 // second time.
+//
+// The per-kind reach below is mirrored by recovery.cutsCopiedWhole, which
+// keeps a record whose bytes an emptying copies whole: a kind added here
+// needs its guard there too.
 func (t *Tracker) droppableLocked(rec Rec) bool {
 	e := covered(rec)
 	switch rec.Kind {

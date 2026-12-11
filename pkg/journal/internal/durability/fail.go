@@ -202,7 +202,7 @@ func (d *Durability) failFile(st *stream, win uint64, f core.FileID, entries []e
 
 	for _, e := range entries {
 		if isContent(e.w) {
-			d.loseRecord(e, dropped)
+			d.loseRecord(e, dropped, ro)
 		}
 		if ro && !isLoss(e.w) {
 			// The read-only failure's report is the refusal itself, the
@@ -275,20 +275,21 @@ func (d *Durability) hasEntry(st *stream, file core.FileID, c index.Cover) bool 
 // of e that the failure dropped. A record with no piece left, overwritten
 // since it was appended, is named once by its header extent, so that every
 // failed record has a loss record.
-func (d *Durability) loseRecord(e entry, dropped []index.Piece) {
+func (d *Durability) loseRecord(e entry, dropped []index.Piece, ro bool) {
 	at := recordAt(e.w)
 	// The window's index cut already emptied the lost record's own segment;
 	// the loss record named below is the causality record a retirement of
 	// that segment waits on: each report is gated on the record's place.
 	moved := []core.SegmentID{e.w.Loc.Segment}
 	l := Loss{
-		Share:   e.w.Tag,
-		File:    e.w.File,
-		Extent:  e.w.Extent,
-		Version: e.w.Version,
-		Seq:     e.w.Seq,
-		Reason:  core.LossFailedWindow,
-		Raised:  true,
+		Share:    e.w.Tag,
+		File:     e.w.File,
+		Extent:   e.w.Extent,
+		Version:  e.w.Version,
+		Seq:      e.w.Seq,
+		Reason:   core.LossFailedWindow,
+		Raised:   true,
+		ReadOnly: ro,
 	}
 	named := false
 	for _, p := range dropped {

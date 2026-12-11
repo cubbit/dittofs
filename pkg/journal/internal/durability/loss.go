@@ -34,6 +34,11 @@ type Loss struct {
 	// Synced is whether the dropped record was synced when dropped.
 	Synced bool
 
+	// ReadOnly marks a record the read-only transition failed: its report is
+	// a SyncError wrapping the refusal, or the bare refusal when a named file
+	// also has an undone header-only record.
+	ReadOnly bool
+
 	// AtOpen marks an open's own loss.
 	AtOpen bool
 
@@ -330,6 +335,7 @@ func (d *Durability) loseMoved(ctx context.Context, l Loss, moved []core.Segment
 			Reason:    l.Reason,
 			Offloaded: l.Offloaded,
 			Synced:    l.Synced,
+			ReadOnly:  l.ReadOnly,
 			AtOpen:    l.AtOpen,
 			Deferred:  l.Deferred,
 		})

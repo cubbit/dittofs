@@ -391,6 +391,11 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 	}
 
 	var ins []carriedCopy
+	// whole holds the content records the copy below takes whole: a record
+	// that still serves a piece is copied with every byte it carries, so an
+	// aside record that cuts the rest has to ride along, and the target has
+	// to be noted for the whole extent.
+	var whole []index.Record
 	// The content records: a payload kind whose placement still serves a
 	// piece, read whole and verified; a record whose copy verifies in a
 	// standing segment is not copied but its served pieces move there.
@@ -480,6 +485,7 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 					Bytes: b, Segment: other.Segment, At: int64(other.Offset),
 					Seq: rec.Numbers.Seq, Version: rec.Numbers.Version,
 				}, file: rec.File, repoint: true, from: from})
+				whole = append(whole, rec)
 				continue
 			}
 			// No other copy verifies: the loss record rides the copy, and the
@@ -541,6 +547,7 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 			Bytes: bytes, Segment: id, At: int64(rec.At),
 			Seq: rec.Numbers.Seq, Version: rec.Numbers.Version,
 		}, file: rec.File, repoint: true, from: from})
+		whole = append(whole, rec)
 	}
 	// The aside records the tracker registered live: judged by the tracker's
 	// own drop test, a record that answers droppable is dead weight the
@@ -550,7 +557,10 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		if rec.Seg != id {
 			continue
 		}
-		if deps.Liveness.Droppable(rec) {
+		// The target is not noted until the copy is placed below, so the
+		// drop test cannot see it yet: a record that cuts a whole copy is
+		// kept here instead.
+		if deps.Liveness.Droppable(rec) && !cutsCopiedWhole(rec, whole) {
 			continue // a loss, a release or a marker the registry and the index already answer dead
 		}
 		if e.carried[asideKey{rec.Kind, rec.Seq, rec.File, rec.Ext}] || e.asideCopyVerifies(rec, id) {
@@ -686,6 +696,22 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 	}
 	if err := repoint(); err != nil {
 		return err
+	}
+	// A whole copy carries the record's dead bytes too, so the target is
+	// noted for the whole extent: a removal, release or loss in another
+	// segment must still outrank it there, and the repoint alone leaves the
+	// target rangeless.
+	for _, rec := range whole {
+		// The range is the file's, not the record tag's: a rivalled
+		// file's second tag would fail the claim, and the rebuild already
+		// recorded the rivalry.
+		tag, ok := st.Rebuilt.Index.Owner(rec.File)
+		if !ok {
+			tag = rec.Tag
+		}
+		if err := st.Rebuilt.Index.NotePlaced(tag, rec.File, target, core.Extent{Off: rec.Off, Len: rec.Len}, rec.Numbers); err != nil {
+			return fmt.Errorf("noting the whole copy of the record of file %v seq %d: %w", rec.File, rec.Numbers.Seq, err)
+		}
 	}
 	// The stream marks the open reports read where each record the segment
 	// held verifies now: at the copy, the segment being unlinked no longer
@@ -1138,6 +1164,40 @@ func forgetSnapshot(st *State, rec reclaim.Rec) []core.SegmentID {
 		}
 	}
 	return nil
+}
+
+// cutsCopiedWhole reports whether the emptying copies whole a content
+// record of rec's file that rec outranks and overlaps. The copy carries the
+// record's dead bytes too, so a removal, release or loss that cuts them has
+// to be carried with it: dropped, the next open serves those bytes again.
+// Its per-kind reach mirrors reclaim.droppableLocked; keep the two in step.
+func cutsCopiedWhole(rec reclaim.Rec, whole []index.Record) bool {
+	e := coveredRec(rec)
+	if e.Len == 0 {
+		return false
+	}
+	switch rec.Kind {
+	case format.KindTruncate, format.KindDeallocate, format.KindDelete, format.KindCloneTarget, format.KindRelease:
+	case format.KindLoss:
+		if !rec.Synced {
+			// An unsynced loss reaches only the record it names.
+			for _, c := range whole {
+				if c.File == rec.File && c.Numbers.Seq == rec.Named {
+					return true
+				}
+			}
+			return false
+		}
+	default:
+		return false
+	}
+	for _, c := range whole {
+		if c.File == rec.File && c.Numbers.Compare(rec.Pair) < 0 &&
+			c.Off < e.Off+e.Len && e.Off < c.Off+c.Len {
+			return true
+		}
+	}
+	return false
 }
 
 // coveredRec spells the extent the record rec covers, the way the index's
