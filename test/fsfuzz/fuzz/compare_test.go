@@ -5,6 +5,7 @@ package fuzz
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"testing"
 )
 
@@ -18,12 +19,22 @@ func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 	}
 	s := Step{Op: "getbtime", Args: map[string]string{"path": "f0"}}
 
-	c := newComparer("sd", testResolver())
-	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: zero}}, Reply{Out: &Output{Bytes: all}}); d == nil || d.Sig != "getbtime:ftbtime:invalid" {
-		t.Fatalf("all-ones vs zero: got %+v, want getbtime:ftbtime:invalid", d)
+	for _, tc := range []struct {
+		name     string
+		ref, dut []byte
+		sig      string
+	}{
+		{"valid ref, invalid dut", zero, all, "getbtime:ftbtime:invalid:dut"},
+		{"invalid ref, valid dut", all, zero, "getbtime:ftbtime:invalid:ref"},
+		{"two different invalid values", all, tick(math.MaxInt64 + 1), "getbtime:ftbtime:invalid:both"},
+	} {
+		c := newComparer("sd", testResolver())
+		if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tc.ref}}, Reply{Out: &Output{Bytes: tc.dut}}); d == nil || d.Sig != tc.sig {
+			t.Errorf("%s: got %+v, want %s", tc.name, d, tc.sig)
+		}
 	}
 
-	c = newComparer("sd", testResolver())
+	c := newComparer("sd", testResolver())
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: all}}, Reply{Out: &Output{Bytes: all}}); d != nil {
 		t.Fatalf("all-ones vs all-ones: got %+v, want agreement", d)
 	}

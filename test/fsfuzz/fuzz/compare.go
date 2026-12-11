@@ -284,11 +284,17 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		// bit set is therefore not a valid time, so it is compared as a raw
 		// value instead of being read as a negative int64 that the first-look
 		// slack would accept as close to zero.
-		if rv > math.MaxInt64 || dv > math.MaxInt64 {
+		rinvalid, dinvalid := rv > math.MaxInt64, dv > math.MaxInt64
+		if rinvalid || dinvalid {
 			if rv != dv {
-				d := div(s, "ftbtime", fmt.Sprintf("%#x", rv), fmt.Sprintf("%#x", dv))
-				d.Sig = "getbtime:ftbtime:invalid"
-				return d, nil
+				side := "both"
+				switch {
+				case rinvalid && !dinvalid:
+					side = "ref"
+				case dinvalid && !rinvalid:
+					side = "dut"
+				}
+				return classed(s, "ftbtime", "invalid:"+side, fmt.Sprintf("%#x", rv), fmt.Sprintf("%#x", dv)), nil
 			}
 			break
 		}

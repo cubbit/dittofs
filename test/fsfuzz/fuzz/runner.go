@@ -42,10 +42,9 @@ type UserCred struct {
 	Keytab   string `json:"keytab,omitempty"`
 }
 
-// validate refuses a uid or gid that cannot be passed to setresuid/setresgid
-// as itself: a negative value wraps, 0xFFFFFFFF means "unchanged", and 0
-// would leave the worker running as root, where a domain user is expected
-// (DESIGN.md §4.1).
+// validate refuses a uid or gid that cannot name a fixture user: a negative
+// value or 0xFFFFFFFF is rejected when the worker starts, and 0 would leave
+// it running as root, where a domain user is expected (DESIGN.md §4.1).
 func (c UserCred) validate(name string) error {
 	const maxID = int64(math.MaxUint32)
 	if int64(c.UID) <= 0 || int64(c.UID) >= maxID {

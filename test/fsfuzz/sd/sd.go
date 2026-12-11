@@ -198,19 +198,13 @@ func (l *ACL) size() int {
 	return n
 }
 
-// validate reports an ACL whose 16-bit size, entry count or entry size field
-// would wrap. Every size the binary form records is 16 bits (MS-DTYP 2.4.5).
+// validate refuses an ACL whose 16-bit size field would wrap (MS-DTYP 2.4.5).
+// That bound also caps the entry count and every entry's size: the ACL is
+// 8 bytes plus the sum of its entries, and each entry is at least 4 bytes.
 func (l *ACL) validate() error {
-	if n := l.size(); n > math.MaxUint16 {
+	n := l.size()
+	if n > math.MaxUint16 {
 		return fmt.Errorf("sd: ACL of %d bytes exceeds %d", n, math.MaxUint16)
-	}
-	if n := len(l.ACEs); n > math.MaxUint16 {
-		return fmt.Errorf("sd: ACL of %d entries exceeds %d", n, math.MaxUint16)
-	}
-	for _, a := range l.ACEs {
-		if n := a.size(); n > math.MaxUint16 {
-			return fmt.Errorf("sd: ACE of %d bytes exceeds %d", n, math.MaxUint16)
-		}
 	}
 	return nil
 }
