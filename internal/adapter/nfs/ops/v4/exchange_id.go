@@ -233,7 +233,10 @@ func (h *Handlers) ExchangeID(
 		return h.update(r, a, info, cur, found, sameOwner)
 	}
 
-	if found && !sameOwner {
+	// Another owner's name is refused only while its client holds state: one
+	// holding none is proposed to the caller as a new owner, and its confirm
+	// ends the old client ID (RFC 8881 sections 2.4.3 and 18.35.5, case 3).
+	if found && !sameOwner && cur.HoldsState {
 		return exchangeIDRes{}, &vfs.StateError{Kind: vfs.StateClientInUse}
 	}
 

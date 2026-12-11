@@ -15,9 +15,15 @@ type Client struct {
 	// Proved is an input of Propose and Connect, held in a proposal for its
 	// confirm: the caller proves the machine credential a Protect record
 	// stands on. Without it a caller of the record's own principal is still
-	// refused the name of one, at Propose, at a Connect with no proposal, and
-	// at the Connect that confirms a proposal (by what Propose was given).
+	// refused the name of one, at a Connect with no proposal, and, while the
+	// record's client holds state, at Propose and at the Connect that
+	// confirms a proposal (by what Propose was given).
 	Proved bool
+	// HoldsState is an output of ByName, read only for a record whose Owner
+	// is not the caller or that has Protect, and false otherwise: the
+	// record's client holds state, which keeps its name from a caller the
+	// record refuses until its lease lapses.
+	HoldsState bool
 	// Existing is an input of Connect: find the name's current record of a
 	// client whose Recovery is notice and create none, answering not found
 	// when there is none.

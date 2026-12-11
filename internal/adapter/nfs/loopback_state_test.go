@@ -1737,14 +1737,9 @@ func TestTheReadOnlyMarkerOverLoopback(t *testing.T) {
 	}
 }
 
-// Another principal's SETCLIENTID of a confirmed name whose client holds no
-// state is NFS4_OK, under the owner's own verifier as pynfs's CID2 sends it,
-// and its confirm takes the name: the old client ID ends, so its RENEW is
-// NFS4ERR_STALE_CLIENTID. Once a name's client holds an open, the same
-// SETCLIENTID is NFS4ERR_CLID_INUSE (RFC 7530 sections 9.1.2 and 16.33.5).
-// An NFSv4.1 client's name is never another principal's to take through
-// SETCLIENTID, even with no open: SETCLIENTID and EXCHANGE_ID share one name
-// space, and RFC 7530 §9.1.2's exemption is an NFSv4.0 client ID's alone.
+// An NFSv4.1 client holding a session keeps its name from another
+// principal's SETCLIENTID, even with no open: SETCLIENTID and EXCHANGE_ID
+// share one name space, and a session is state (RFC 8881 section 2.4.2).
 func TestNFSv40CannotTakeAnNFSv41ClientsNameOverLoopback(t *testing.T) {
 	n := newStateNode(t, only4)
 	n.user("alice", aliceUID)
@@ -1756,6 +1751,11 @@ func TestNFSv40CannotTakeAnNFSv41ClientsNameOverLoopback(t *testing.T) {
 	a.do() // alice's session still answers its SEQUENCE
 }
 
+// Another principal's SETCLIENTID of a confirmed name whose client holds no
+// state is NFS4_OK, under the owner's own verifier as pynfs's CID2 sends it,
+// and its confirm takes the name: the old client ID ends, so its RENEW is
+// NFS4ERR_STALE_CLIENTID. Once a name's client holds an open, the same
+// SETCLIENTID is NFS4ERR_CLID_INUSE (RFC 7530 sections 9.1.2 and 16.33.5).
 func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
 	n := newStateNode(t, only4)
 	n.user("alice", aliceUID)
@@ -1775,4 +1775,33 @@ func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
 	b := n.client40(aliceUID, "holding", 1)
 	b.opened("f", "oo", shareAccessBoth)
 	m.do(setClientID4("holding", 1)).want(t, "mallory's SETCLIENTID of a name whose client holds an open", statusInUse)
+}
+
+// Another principal's EXCHANGE_ID of a confirmed name whose client holds a
+// session and no open is NFS4ERR_CLID_INUSE, and the owner's session still
+// answers: a session is state (RFC 8881 section 2.4.2). Once the owner's
+// DESTROY_SESSION has ended its last session, and it holds nothing else, the
+// same EXCHANGE_ID is answered a new client ID, whose CREATE_SESSION takes
+// the name: the old client ID ends, so its DESTROY_CLIENTID is
+// NFS4ERR_STALE_CLIENTID (RFC 8881 sections 2.4.3 and 18.35.5, case 3).
+func TestNFSv41OtherPrincipalTakesANameOnceItsSessionsEndOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	a := n.client41(aliceUID, "shared", 1, fewOps)
+	m := n.conn(malloryUID, 1)
+
+	m.lone(exchangeID4("shared", 1)).want(t, "mallory's EXCHANGE_ID of a name whose client holds a session", statusInUse)
+	a.do() // alice's session still answers its SEQUENCE
+
+	a.lone(destroySession4(a.sess)).want(t, "alice's DESTROY_SESSION", nfs4OK)
+
+	id, seq := m.exchangeID("shared", 1)
+	if id == a.id {
+		t.Errorf("mallory's EXCHANGE_ID of a name whose client ended its sessions answered alice's client ID %d, want a new one", id)
+	}
+
+	m.id = id
+	m.createSession(seq, fewOps)
+	a.lone(destroyClientID4(a.id)).want(t, "alice's DESTROY_CLIENTID once mallory took her name", nfs4StaleClient)
 }
