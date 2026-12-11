@@ -369,6 +369,14 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   writer of a held tenant, epic 14's pressure cap included, goes through it. A `decision:` at
   `retune`. Prior art: Kubernetes controllers' single reconcile of desired state
   (from memory).
+- **D14, the capture commits existence only through the offer's versions.** The pass's capture
+  commits a file's pending existence through the offer's `Newest` (`commitThrough`), never every
+  pending operation of the file (`commitNow`). So it never waits on an operation the offer does not
+  carry, a removal stalled between its journal step and its transaction among them, and what holds
+  the offer back across such a removal is the offload guard alone (RFC 8 §6.4).
+  `TestRFC8A_GuardAcrossARemoval` relies on this: with the writes' existence committed first, it fails
+  if the guard is skipped. Prior art: `commitThrough` in `groupcommit.go`, which `Commit` already
+  uses for its range.
 
 ## 5. Target tree
 
@@ -507,8 +515,9 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
 **Subtask T16.3 estimate: 3.25 man-days.**
 
 - **Track:** B. **Depends on:** T16.2.
-- **Covers:** R10, R11, R12, R13 (`Throttled`), R14, R15, R16, R48 (the passes' series).
+- **Covers:** R10, R11, R12, R13 (`Throttled`), R14, R15, R16, R48 (the passes' series); D14.
 - **Deliverables:**
+  - The capture commits each file's pending existence through the offer's `Newest` alone (D14).
   - In `pass.go`, the offload source's `Run`, replacing epic 14's D7 body and its `decision:`: it
     reads the batch's shard binding, gathers each file's dirty figures, calls `offloadDue` with
     `uploadWorkers` in `journalStats.Workers` (D8) and runs each pass it returns through `offload.Run`, one goroutine per pass
