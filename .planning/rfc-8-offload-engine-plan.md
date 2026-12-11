@@ -888,9 +888,10 @@ hold.
 - The chunking settings' validation and migration report (D11).
 - "§3.2 no gate is safety" over the first part's Group A rows with no v1.0 edit: a build tag,
   `engine_ungated`, makes the fixture default to `WithoutGates()`, an option of `engine-offload`
-  (`engine-offload/ungated`, tags `engine_conformance`, `engine_offload` and `engine_ungated`) reruns
-  them with an anchored `-run` naming them, and `engine_ungated` joins lint-go's `go vet -tags=`
-  list.
+  (`engine-offload/ungated`, tags `engine_conformance` and `engine_ungated`, `-run='^TestRFC8A_'`)
+  reruns them, so a new row joins with no edit, and `engine_ungated` joins lint-go's `go vet -tags=`
+  list. The option composes offload only from epic 21's T21.9, whose `offload_on.go` builds under
+  `engine_offload || engine_ungated`; R42 is fully proven from then.
 
 ### Epic 17 — Remote reads, fill and speculation
 
