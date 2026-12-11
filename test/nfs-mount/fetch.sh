@@ -4,7 +4,7 @@
 # Usage:
 #   ./fetch.sh nfstest     # prints its directory on stdout
 #
-# git.linux-nfs.org serves it over git:// only (https answers 403). It is
+# git.linux-nfs.org serves it over https under /cgit/. It is
 # pinned to a commit and the checkout is verified against it, so a moved
 # branch upstream cannot change what a run grades. Override the cache location
 # with NFS_MOUNT_CACHE.
@@ -21,7 +21,7 @@ CACHE="${NFS_MOUNT_CACHE:-${SCRIPT_DIR}/.cache}"
 
 # nfstest's newest tag, v3.2, is ten months older than master, which carries
 # only fixes since, so master.
-NFSTEST_URL="git://git.linux-nfs.org/projects/mora/nfstest.git"
+NFSTEST_URL="https://git.linux-nfs.org/cgit/mora/nfstest.git"
 NFSTEST_REV="94089545caa18bbe4be1b055125d0721fe8dee80"
 
 log() { echo "[fetch] $*" >&2; }

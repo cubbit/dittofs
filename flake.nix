@@ -17,13 +17,13 @@
       flake = false;
     };
     # Connectathon and NetApp's nfstest: what a kernel client sees through an
-    # untuned mount. git.linux-nfs.org serves them over git:// only.
+    # untuned mount, from git.linux-nfs.org over https (its cgit path).
     cthon04-src = {
-      url = "git+git://git.linux-nfs.org/projects/steved/cthon04.git";
+      url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git";
       flake = false;
     };
     nfstest-src = {
-      url = "git+git://git.linux-nfs.org/projects/mora/nfstest.git";
+      url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git";
       flake = false;
     };
   };

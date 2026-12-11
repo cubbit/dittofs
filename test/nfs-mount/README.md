@@ -10,11 +10,11 @@ sees. These suites mount the way a user would, and vary one option at a time.
 
 | Suite | What it is | Upstream |
 |---|---|---|
-| `cthon04` | The Connectathon suite: basic, general, special and lock tests. Run once per option set, which is how interop events use it. | `git://git.linux-nfs.org/projects/steved/cthon04.git` |
-| `nfstest` | NetApp's NFS test modules. They mount with given options themselves and check the result, many of them against a packet capture. | `git://git.linux-nfs.org/projects/mora/nfstest.git` |
+| `cthon04` | The Connectathon suite: basic, general, special and lock tests. Run once per option set, which is how interop events use it. | `https://git.linux-nfs.org/cgit/steved/cthon04.git` |
+| `nfstest` | NetApp's NFS test modules. They mount with given options themselves and check the result, many of them against a packet capture. | `https://git.linux-nfs.org/cgit/mora/nfstest.git` |
 
-Both are pinned in `flake.lock`, and `dt` builds them with Nix. The server answers `git://` only;
-`https` returns 403.
+Both are pinned in `flake.lock`, and `dt` builds them with Nix. The server answers `https` under
+`/cgit/`; its `/projects/` paths answer 403 over `https`.
 
 ## Option sets
 

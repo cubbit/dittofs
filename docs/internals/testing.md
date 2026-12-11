@@ -213,7 +213,7 @@ test/harness/bin/dtc clean                        # remove the image and its cac
 
 - **Image:** `dittofs-dtc`, from `test/harness/docker/dev.Dockerfile`, built for the Docker host's
   own architecture on first use (about a minute), and rebuilt whenever the Dockerfile changes.
-  The first build clones two test suites over `git://`, so it needs TCP port 9418 out.
+  The first build clones two test suites over `https`.
 - **Mounts:** your checkout at the same path, so paths in output match; the Docker socket, so a
   suite can start containers beside it; and three volumes that keep the Go module, build and lint
   caches between runs.
