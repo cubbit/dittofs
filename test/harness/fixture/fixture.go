@@ -60,6 +60,8 @@ type Server struct {
 	clients *clients  // its namespaced clients, when it has them
 	kdc     *kdc      // its KDC, when it has Kerberos
 	out     io.Writer // dt's lines on the setup and the teardown
+	cell    string    // the cell's slug, which names its output directory
+	target  string    // the file naming the node's metrics listener, once publishMetrics wrote it
 
 	bin          string            // the directory holding dfs
 	config       string            // the bootstrap's path

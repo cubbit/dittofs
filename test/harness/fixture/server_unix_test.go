@@ -159,9 +159,12 @@ func TestJournalStockIsSmall(t *testing.T) {
 func TestServer(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	targets := t.TempDir()
+	t.Setenv(targetsEnv, targets)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	s := start(t, ctx, bin)
+	namedTarget(t, targets, s, "after Start")
 	if got, want := s.Placeholders()["share"], strings.TrimPrefix(Share, "/"); got != want {
 		t.Errorf("{share} is %q, want %q", got, want)
 	}
@@ -223,6 +226,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
+	namedTarget(t, targets, s, "after Kill and Restart")
 	if got := configured(t, s, "after Kill and Restart", squashed); got != reset {
 		t.Errorf("after Kill and Restart the share is %s, want %s, the one before", got, reset)
 	}
@@ -241,6 +245,9 @@ func TestServer(t *testing.T) {
 	}
 	if err := s.Stop(); err != nil {
 		t.Errorf("Stop: %v, want dfs stopped with exit 0", err)
+	}
+	if entries, _ := os.ReadDir(targets); len(entries) != 0 {
+		t.Errorf("after Stop the targets directory holds %d files, want none", len(entries))
 	}
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart after Stop: accepted, want it refused")
