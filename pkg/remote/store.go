@@ -65,7 +65,8 @@ type Store interface {
 	GetControl(ctx context.Context, role Role) (body []byte, v Version, err error)
 
 	// Close releases the client. Stores are shared across shares; only the
-	// holder that opened one closes it (RFC 4 §4.10). Every other call after
-	// Close is refused with ErrInvalid; Close again returns nil.
+	// holder that opened one closes it (RFC 4 §4.10). Every other call that
+	// returns an error is refused with ErrInvalid after Close; Close again
+	// returns nil.
 	Close() error
 }
