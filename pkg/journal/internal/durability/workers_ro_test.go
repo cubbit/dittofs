@@ -170,7 +170,7 @@ func runWorkers(t *testing.T, enter bool, mutate func(*workerChecks)) (delta, ma
 		})
 		// A refusal leaves nothing to wait for, so give the workers a bounded
 		// window to prove they stay still.
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the workers run on their own goroutines, so only a bug can act in the window
 	} else {
 		if retireErr != nil && !errors.Is(retireErr, segment.ErrNotInSet) && !errors.Is(retireErr, segment.ErrClaimed) {
 			t.Errorf("Retire in a writable journal = %v", retireErr)

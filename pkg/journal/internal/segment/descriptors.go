@@ -79,6 +79,12 @@ type Descriptors struct {
 	// so a concurrent or later Shutdown waits for the files to be closed.
 	shutFinished chan struct{}
 
+	// closeWaitHook is a test hook Close runs each time it parks on a
+	// segment's drain, holding mu. It is set per cache through the package's
+	// test exports before any goroutine uses the cache and never in
+	// production; it must not call back.
+	closeWaitHook func()
+
 	// By descKind: opens made past the bound, and opens the system refused.
 	overruns     [2]atomic.Uint64
 	openFailures [2]atomic.Uint64
@@ -855,6 +861,9 @@ func (c *Descriptors) Close(id core.SegmentID) error {
 			e.drained = make(chan struct{})
 		}
 		drained := e.drained
+		if c.closeWaitHook != nil {
+			c.closeWaitHook()
+		}
 		c.mu.Unlock()
 		<-drained
 		c.mu.Lock()

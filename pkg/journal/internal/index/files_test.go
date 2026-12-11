@@ -346,9 +346,20 @@ func TestWaiterHoldsNoShardLock(t *testing.T) {
 	inside, release := make(chan struct{}), make(chan struct{})
 	go func() { _, _ = fs.update(id, func(*file) error { close(inside); <-release; return nil }) }()
 	<-inside
+	waiting := make(chan struct{}, 1)
+	fs.SetBeforeFileLock(func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	})
 	waiter := make(chan struct{})
 	go func() { defer close(waiter); _, _ = fs.update(id, func(*file) error { return nil }) }()
-	time.Sleep(10 * time.Millisecond) // let the waiter reach the file's lock
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter never reached the file's lock")
+	}
 	close(release)
 	select {
 	case <-waiter:

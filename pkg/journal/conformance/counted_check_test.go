@@ -342,7 +342,7 @@ func (f *fakeMixed) fsync(name string) {
 	f.mu.Unlock()
 	f.gate.At(kit.OpSync, []byte(name))
 	if f.design == designSlowRoll {
-		time.Sleep(fakeSlowFsync)
+		kit.FaultDelay(fakeSlowFsync)
 	}
 	f.mu.Lock()
 	f.waited += arrived
@@ -433,7 +433,7 @@ func (f *fakeMixed) Append() (more bool, err error) {
 		<-h.release
 	}
 	if f.design == designSlowRoll {
-		time.Sleep(fakeSlowWrite)
+		kit.FaultDelay(fakeSlowWrite)
 	}
 	f.mu.Lock()
 	// The plain-field floor variant's snapshot, taken under the lock and
@@ -458,7 +458,7 @@ func (f *fakeMixed) Append() (more bool, err error) {
 		// The first window's fed interval: the measured sync answers at
 		// once, so the window closes with this append still in flight.
 		f.mu.Unlock()
-		time.Sleep(fakeSlowConfirm)
+		kit.FaultDelay(fakeSlowConfirm)
 		f.mu.Lock()
 	}
 	f.landed += fakeRecordBytes(fakeIntervalBytes)
@@ -470,7 +470,7 @@ func (f *fakeMixed) Append() (more bool, err error) {
 			// with mu released, a freed measured sync can flush without
 			// covering it, and its confirmation is late.
 			f.mu.Unlock()
-			time.Sleep(fakeSlowPostRoll)
+			kit.FaultDelay(fakeSlowPostRoll)
 			f.mu.Lock()
 		}
 	}
@@ -658,7 +658,7 @@ func (f *fakeMixed) SyncSmall() error {
 			}
 		}
 		f.mu.Unlock()
-		time.Sleep(fakeSlowArrival)
+		kit.FaultDelay(fakeSlowArrival)
 		f.mu.Lock()
 		f.fsync(f.active)
 		f.flush()

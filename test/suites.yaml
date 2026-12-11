@@ -62,6 +62,7 @@ suites:
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest
       - test/new-package-tests.sh {base}       # a new package carries a test of its own
+      - go run ./test/journal-test-sleeps pkg/journal   # no fixed sleep stands in for an event in the journal's tests
       # A docs: commit changes only documentation, and no commit credits an AI tool. Both run
       # on pushes too, since planning commits reach develop without a pull request. The PR title
       # workflow runs the first on a pull request's title, which the merge queue squashes under.

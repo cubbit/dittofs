@@ -1268,11 +1268,13 @@ func TestStreamClosesUnderDenseAppendsRacingAppendsDoesNotPanic(t *testing.T) {
 		}()
 
 		stop := make(chan struct{})
+		ready := make(chan struct{}, 8)
 		var wg sync.WaitGroup
 		for i := 0; i < 8; i++ {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
+				first := true
 				for {
 					select {
 					case <-stop:
@@ -1280,13 +1282,24 @@ func TestStreamClosesUnderDenseAppendsRacingAppendsDoesNotPanic(t *testing.T) {
 					default:
 					}
 					h, body := streamWriteHeader(streamFileID(i), 0, payload, 7, core.Version{Counter: 1})
-					if _, err := s.Append(h, body); err != nil {
+					_, err := s.Append(h, body)
+					if first {
+						ready <- struct{}{}
+						first = false
+					}
+					if err != nil {
 						return // ErrStreamClosed or a fault: the round's close
 					}
 				}
 			}(i)
 		}
-		time.Sleep(500 * time.Microsecond)
+		for i := 0; i < 8; i++ {
+			select {
+			case <-ready:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("only %d of 8 appenders started", i)
+			}
+		}
 		if err := s.Close(); err != nil {
 			t.Errorf("round %d's Close under dense appends = %v, want nil", round, err)
 		}

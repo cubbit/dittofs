@@ -356,10 +356,13 @@ type Durability struct {
 	// something still pending. None is called with a lock held.
 	afterAppend func()
 	afterPass   func()
-	beforeWait  func([]work)
-	beforeFail  func(*window)
-	afterFail   func()
-	beforeSync  func()
+	// afterFiredPass is a test hook the worker runs at the end of a pass its
+	// timer fired, after afterPass. Nil in production.
+	afterFiredPass func()
+	beforeWait     func([]work)
+	beforeFail     func(*window)
+	afterFail      func()
+	beforeSync     func()
 
 	// afterCorruptDrop is a test hook, nil in production: Corrupt runs it
 	// under the file's domain on what the index dropped, before it reads the
@@ -551,6 +554,10 @@ type Durability struct {
 	// Stop, so no probe starts after Stop and Stop joins the one that did.
 	probe     atomic.Int32
 	probeDone chan struct{}
+	// probeLaunchHook is a test hook startProbe runs after it wins the
+	// one-probe CAS and before it starts the goroutine. It is set before any
+	// goroutine uses the layer and is nil in production.
+	probeLaunchHook func()
 
 	done chan struct{}
 	stop sync.Once

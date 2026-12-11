@@ -261,7 +261,10 @@ counts as waiting on it; sleeping a fixed time and then checking does not. A dur
 under test waits on is advanced on the injected clock, not slept; to show something does not
 happen, advance the clock past its deadline and assert. Where no clock can be injected, a bounded
 wait is the assertion, and a comment says so. On a loaded CI box, a sleep is long enough until
-the day it isn't.
+the day it isn't. Under `pkg/journal` the rule is enforced: a `time.Sleep` or `<-time.After`
+in a `_test.go` fails `test/journal-test-sleeps` in `lint-repo` unless it is a polling loop's
+pause, a `select`'s backstop, or its own line carries `// bounded wait is the assertion` — the
+wait *is* the assertion and no clock reaches it, never "the event was not found".
 
 **No fixed ports, paths or global state.** Bind to `127.0.0.1:0`, write under `t.TempDir()`, and clean
 up with `t.Cleanup`, so tests run in parallel and on any host.

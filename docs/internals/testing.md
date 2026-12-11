@@ -89,7 +89,7 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | Suite | What it tests | Tier | Runs on |
 |---|---|---|---|
 | `lint-go` | `go mod verify`, `gofmt -s`, `go vet` with every build tag, spec citations, the pinned tests, golangci-lint (the "Go Checks" job) | pr | any machine |
-| `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the commit checks (the "Repo Checks" job) | pr | any machine |
+| `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the journal's fixed-wait check (`test/journal-test-sleeps`), the commit checks (the "Repo Checks" job) | pr | any machine |
 | `shellcheck` | every tracked shell script, at `--severity=warning` (the "ShellCheck" job) | pr | any machine |
 | `lint-extra` | gosec G115 (integer-overflow conversion) on the default build, the rule `lint-go` leaves off, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
 | `unit` | `go test -race` over every package; `-short` on pull requests | pr | any machine; `unit/windows` on Windows |
