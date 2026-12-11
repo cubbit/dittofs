@@ -22,12 +22,73 @@ func TestSuite(t *testing.T) {
 	suite.Run(t, func(t *testing.T) vfs.Service { return compose(t).fs })
 }
 
+// A run is lost by a byte flipped in its journal record, and carved by a
+// chunk's ref committed to the store, so a read meets both in this process.
 func TestSuiteOnFile(t *testing.T) {
 	suite.RunOnFile(t, func(t *testing.T) suite.File {
 		c := compose(t)
-		h, _ := c.File("f")
-		return suite.File{Service: c.fs, Call: c.admin, H: h}
+		h, id := c.File("f")
+		return suite.File{
+			Service: c.fs, Call: c.admin, H: h,
+			Lose: func(t *testing.T, off, n int64) {
+				p := make([]byte, n)
+				if got, err := c.E.Read(t.Context(), c.Share.ID, id, off, p); err != nil || got != len(p) {
+					t.Fatalf("read the run to lose: %d bytes, %v; want %d", got, err, len(p))
+				}
+				corrupt(t, c, h, id, p)
+			},
+			Carve: func(t *testing.T, off, n int64) { carveRun(t, c, id, off, n) },
+		}
 	})
+}
+
+// carveRun makes [off, off+n) of file id a run another writer's chunk holds,
+// which the engine does not fetch: the run's existence is committed to the
+// store alone, and a block commit records the chunk's ref over it.
+func carveRun(t *testing.T, c *composition, id entity.FileID, off, n int64) {
+	t.Helper()
+	ctx := t.Context()
+	v := entity.VersionOf(1 << 62) // another writer's
+	if _, err := c.FS.Store.Existence().Commit(ctx, []metadata.PendingExistence{{
+		Share: c.Share.ID,
+		File:  id,
+		Ops:   []metadata.PendingOp{{Version: v, Kind: metadata.OpWrite, Extent: entity.Extent{Offset: off, Length: n}}},
+	}}, nil); err != nil {
+		t.Fatalf("commit another writer's existence: %v", err)
+	}
+	var ns entity.NamespaceID
+	for sh, err := range c.FS.Store.ControlPlane().Shares(ctx) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sh.ID == c.Share.ID && len(sh.Namespaces) > 0 {
+			ns = sh.Namespaces[0].Namespace
+		}
+	}
+	if ns == (entity.NamespaceID{}) {
+		t.Fatal("the fixture's share has no namespace in the control plane")
+	}
+	var name entity.BlockName
+	name[31] = 1
+	var chunk entity.ChunkHash
+	chunk[31] = 1
+	if err := c.FS.Store.Content().Intend(ctx, ns, name, metadata.Intent{Domain: metadata.DomainShard}); err != nil {
+		t.Fatalf("Intend: %v", err)
+	}
+	res, err := c.FS.Store.Content().Commit(ctx, metadata.BlockCommit{
+		Namespace: ns,
+		Name:      name,
+		Size:      n,
+		Chunks:    []metadata.ChunkAt{{Hash: chunk, Length: n}},
+		Files: []metadata.FileCommit{{
+			Share: c.Share.ID,
+			File:  id,
+			Refs:  []entity.ChunkRef{{Offset: off, Length: n, Chunk: chunk, Oldest: v, Newest: v}},
+		}},
+	})
+	if err != nil || len(res[id]) != 1 {
+		t.Fatalf("commit the chunk's ref: %v, %v; want the file's run recorded", res, err)
+	}
 }
 
 // The filesystem's Stop closes nothing it was handed: after it, the engine

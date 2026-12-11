@@ -115,6 +115,9 @@ func (r *reader) Read(ctx context.Context) (*resources.Buf, error) {
 			rec.Release()
 			return nil, fmt.Errorf("%w: %w: %d bytes past %d", errFrame, errCap, total+n, reserve)
 		}
+		// The record grows by each body, which fills it whole, or fails and
+		// the record is released: no byte of it is another holder's.
+		rec.B = rec.B[:total+n]
 		if err := r.body(rec.B[total:], n); err != nil {
 			rec.Release()
 			return nil, err
@@ -138,7 +141,6 @@ func (r *reader) Read(ctx context.Context) (*resources.Buf, error) {
 		}
 		r.off += r.framer.HeaderLen()
 	}
-	rec.B = rec.B[:total]
 	r.disarm()
 	// The record is whole and in hand, not yet served: held counts it until
 	// the loop has handed it to the pipeline, so the whole of serve, a

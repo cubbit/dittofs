@@ -27,6 +27,15 @@ type File struct {
 	vfs.Service
 	Call vfs.Call
 	H    vfs.Handle
+	// Lose loses the file's run [off, off+n), which one Write wrote, as a
+	// record that no longer verifies does: a Read stops before it. nil: the
+	// case reading up to a lost run is skipped, naming it.
+	Lose func(t *testing.T, off, n int64)
+	// Carve makes [off, off+n) of the file, past its end or over a hole, a
+	// run another writer's chunk holds, which the service cannot fetch: a
+	// Read stops before it. nil: the case reading up to a carved run is
+	// skipped, naming it.
+	Carve func(t *testing.T, off, n int64)
 }
 
 // RunOnFile runs the cases that act on one file against the files newFile
@@ -34,4 +43,5 @@ type File struct {
 func RunOnFile(t *testing.T, newFile func(t *testing.T) File) {
 	t.Run("Attributes", func(t *testing.T) { attributes(t, newFile) })
 	t.Run("Clients", func(t *testing.T) { clients(t, newFile) })
+	t.Run("Data", func(t *testing.T) { data(t, newFile) })
 }

@@ -28,7 +28,9 @@ import (
 // Read reads the file ref names into dst from off, and answers how many
 // verified bytes it read and whether they reach the file's end. The engine
 // may answer n bytes and then the error for the chunk after them; both are
-// answered, and the bytes that failed are never padded.
+// answered, and the bytes that failed are never padded. The engine writes
+// every byte of dst[:n], as vfs.Data's Read promises; past n, dst may hold
+// what the engine wrote before it stopped.
 func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (n int, eof bool, err error) {
 	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
 		n, eof, err = fs.read(ctx, c, ref, off, dst)
