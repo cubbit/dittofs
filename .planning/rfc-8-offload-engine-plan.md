@@ -1192,6 +1192,7 @@ proposed targets: the first real-service run does (§6.1).
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
+| A delete fault in RFC 4's in-memory fault wrapper, which epic 22's soak needs for its refused delete | `memory.Wrapper`'s `Rule.Op` covers only put, get and health | the RFC 4 plan | epic 22 starts |
 | GC composed in the node, a namespace added to GC, GC's scheduler instance, the collection of the first object in §15.1's "§2.5 restart re-offer" (header; D3; #4276's GC half) | GC is planned later. Ceiling while it is: orphaned objects (§8.3's dropped refs, the abandoned intents of a restart, an `Abandon` after a put that landed) and dead blocks stay in the bucket and only grow, and no metric reports their rate; bucket-setting drift goes undetected while epic 18 evicts (the drift row below), so a loss it causes is permanent | RFC 9 | GC is built |
 | Snapshot-hold ordering in the pipeline, `Unbind`'s `keepHolds` offload, the cut's `PrepareCut` and `CommitCut`, `Deps.Gate` (RFC 8 §16 Q7), the clone across a cut and between batches (D7), the snapshot-capture visit of §15.1's "§2.5 metadata reconcile" | no snapshot exists before RFC 12 | RFC 12 | snapshots are built |
 | A re-home `Bind` joining the old namespace's passes, `State: Closing`'s clone counting, a re-home's switch, a copied image's `Fenced` state and §11.2's copied-image row (D8) | re-homes and namespace claims are RFC 27's | RFC 27 | RFC 27 is built |

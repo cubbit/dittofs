@@ -251,8 +251,9 @@ the emulator, by hand, which §1.2 records.
 - **D3, the `pr` soak's remote faults are rules on the fixture's own fault points, and an error
   is excused only where the fault log puts one.** The soak's store rules (`soakStoreRules`, already
   on every store update) and journal rules stay; it gains `memory` rules on `Remote()` (epic 12's D2 amendment): a put failed (`Fail`), lost
-  (`Lose`), held (`Hold`) or cut (`Cut`), a get failed, cut or corrupted (`Flip`); the wrapper
-  matches no delete, so a refused delete is not among them and partitions, rules with `From` and `Count` and no
+  (`Lose`), held (`Hold`) or cut (`Cut`), a get failed, cut or corrupted (`Flip`); and a refused delete,
+  once RFC 4's in-memory fault wrapper can fault deletes (its `Rule.Op` covers put, get and health
+  today; the offload plan's §6 ledger) and partitions, rules with `From` and `Count` and no
   `Prob` over every op of the remote store or the store, so each fires on calls the seed fixes and the
   test asserts from the fault log that it fired. All of it goes through the seed's `sim.NewSchedule`,
   so a flag replays it, and none delays (the first part's rule: a delay waits on the test clock only
