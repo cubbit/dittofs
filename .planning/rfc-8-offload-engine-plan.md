@@ -548,7 +548,7 @@ What each point means for this plan's epics:
   epic 17's tests open a flow over RFC 4's in-memory store themselves), E19 (the reseed gates the
   re-offer) and E20 (pass outcomes feed offload health).
 - **E15 and E16 block E17's finish.** Its conformance rows ask the carver, chain and syncer options
-  and `FaultRemote`, which epics 15 and 16 make real, so epic 17 builds from S2 but turns its rows
+  and `Remote()` with its `memory` rules (epic 12's D2 amendment), which epics 15 and 16 make real, so epic 17 builds from S2 but turns its rows
   green, and meets its "Done when", only after E16.
 - **E17** blocks E18 partly (speculation is cancelled on pressure), and E19 through track C's order
   only.

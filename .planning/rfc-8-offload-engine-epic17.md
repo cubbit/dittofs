@@ -21,7 +21,8 @@ speculation budget, the `Stats` fields `Fetches`, `FetchBytes`, `Fills`, `Specul
 `SpeculationUsedBytes`, `Reresolves`, and the recorded declarations `Handle.Fill` and the flow's
 `Fetch` and `Prefetch`; **epic 16's T16.1**: the binding's `flow`, opened at attach as a demand flow, and
 every engine the fixture and the in-package tests build composing RFC 3's syncer over two in-memory
-stores, with `FaultRemote` real (its D9, D10), which T17.2's tests stand in for with a flow they open
+stores, with `Remote()` and `RemoteOf` real, faulted with `memory` rules (`Fail`, `Lose`, `Hold`, `Cut`,
+`Flip`; epic 12's D2 amendment) (its D9, D10), which T17.2's tests stand in for with a flow they open
 themselves until it lands (the offload plan's §3.3); **epic 16's T16.6**, the gates' switch
 `Deps.Gates policy.Gates` (its D6), which `fill` reads from T17.9;
 **S5's first half, partly**: RFC 3's syncer (`pkg/syncer/pool`) over RFC 4's in-memory store through
