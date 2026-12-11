@@ -270,6 +270,15 @@ gateway, so its port may equal any of theirs. If the host already runs a node
 exporter of its own on `9100`, ours cannot bind and `start` fails saying so:
 give ours another port.
 
+**Several nodes on one stack.** `MONITORING_NODE_METRICS_TARGETS` takes a
+comma-separated list of `name=host:port` entries (e.g.
+`host1=10.0.0.1:9090,host2=10.0.0.2:9090`) and renders one scrape target per
+entry into the collector's config, each labelled `instance: name`. The name is
+what every dashboard's `Instance` selector lists, and it defaults to the host
+part when you write a bare `host:port`. `MONITORING_NODE_EXPORTER_TARGETS`
+does the same for node-exporter targets. Empty, each is the one local target
+named after this host, so the default stack lists exactly one instance.
+
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
 overrides it:
 
@@ -411,29 +420,46 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Seven dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
-`VFS and NFS`, `Metadata Store` and `Engine`) are provisioned from
-`scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
-import. `Journal` (`journal.json`) follows the journal's limits, performance
-and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
-virtual-root spans, their duration heatmap and quantiles, and a trace
-waterfall filtered to the journal. NFS and SMB mounts are deliberately left
-out of the node-exporter panels, by the flags our node exporter is started
-with rather than by the panels: a DittoFS mount under benchmark doesn't get
-FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
+Eight dashboards are provisioned from the folders under
+`scripts/monitoring/grafana/dashboards/` — no manual import. Each title starts
+with a number, so the list sorts:
 
-`VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
-adapter from the node's own `dittofs_*` series: memory pools and other limits,
+- `10. Overview`: `10 Node State`, `20 Performance`, `30 System Limits`;
+- `20. Components`: `40 Engine`, `50 Journal`, `60 Journal Traces`,
+  `70 Metadata Store`, `80 VFS and NFS`.
+
+`30 System Limits` is the one place a value is charted against its bound:
+the host's RAM, filesystem, inodes and device utilisation; the journal's
+capacity, index entries, descriptors, share usage and spare levels; the
+store's file descriptors, transaction entries and bytes, and LSM size against
+the store filesystem; and the request-path memory pools. The component
+dashboards link to it where their limit rows used to be. Every dashboard has
+an `Instance` selector over the scraped DittoFS nodes (`dittofs_build_info`),
+multi-select with All, and names its instance (or, for node-exporter panels,
+its host) in every legend.
+
+`50 Journal` (`50-journal.json`) follows the journal's throughput, sync,
+reclaim and errors; `60 Journal Traces` (`journal-traces.json`) shows the
+journal's virtual-root spans, their duration heatmap and quantiles, and a
+trace waterfall filtered to the journal. NFS and SMB mounts are deliberately
+left out of the node-exporter panels, by the flags our node exporter is
+started with rather than by the panels: a DittoFS mount under benchmark
+doesn't get FSSTAT'd on every scrape and can't hang a scrape on a stuck
+mount.
+
+`80 VFS and NFS` (`80-vfs-nfs.json`) shows the filesystem service and the NFS
+adapter from the node's own `dittofs_*` series: requests in flight, caches,
 request rate, throughput, per-stage wire latency and per-operation service
 latency, then errors and refusals.
 
-`Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
-performance and errors.
+`70 Metadata Store` (`70-metadata-store.json`) shows the metadata store's
+process series, its list of instances, and its performance and errors.
 
-`Engine` (`engine.json`) shows the engine's performance (reads, lock waits, stability
-points, removal runs) and its errors and refusals, with a link to the Journal dashboard
-for the limits the engine works under. It has no limit ratio of its own: the engine
-exports no used and limit pair yet.
+`40 Engine` (`40-engine.json`) shows the engine's performance (reads, lock
+waits, stability points, removal runs) and its errors and refusals, with a
+link to `30 System Limits` for the journal's capacity the engine works under.
+It has no limit ratio of its own: the engine exports no used and limit pair
+yet.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a

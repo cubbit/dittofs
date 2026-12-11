@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-engine",
-  "title": "Engine",
+  "title": "40 Engine",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,7 +13,7 @@
     "engine"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 3,
   "templating": {
     "list": [
       {
@@ -26,39 +26,12 @@
         },
         "definition": "label_values(dittofs_build_info, instance)",
         "query": "label_values(dittofs_build_info, instance)",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false,
-        "sort": 1,
-        "regex": "",
-        "options": [],
-        "current": {}
-      },
-      {
-        "name": "class",
-        "label": "Read class",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "definition": "label_values(dittofs_engine_reads_total{instance=\"$instance\"}, class)",
-        "query": "label_values(dittofs_engine_reads_total{instance=\"$instance\"}, class)",
-        "refresh": 1,
+        "refresh": 2,
         "multi": true,
         "includeAll": true,
         "sort": 1,
-        "regex": "",
         "options": [],
-        "current": {
-          "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        },
+        "current": {},
         "allValue": ".*"
       },
       {
@@ -69,8 +42,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_engine_removal_runs_total{instance=\"$instance\"}, result)",
-        "query": "label_values(dittofs_engine_removal_runs_total{instance=\"$instance\"}, result)",
+        "definition": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\"}, result)",
+        "query": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\"}, result)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -94,7 +67,7 @@
     {
       "id": 1,
       "type": "row",
-      "title": "Limits: how close is the engine to a limit?",
+      "title": "Limits",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -107,8 +80,8 @@
     {
       "id": 2,
       "type": "text",
-      "title": "Journal capacity",
-      "description": "The engine refuses and paces writes on the journal's capacity, which the Journal dashboard shows. The engine exports no limit of its own yet, so this row has no ratio: it holds that link and the two checks that tell whether the other panels can be trusted.",
+      "title": "Where the engine's limits are charted",
+      "description": "The engine refuses and paces writes on the journal's capacity, which the System Limits dashboard charts. The engine exports no limit of its own yet, so this row holds that link beside the export check below.",
       "gridPos": {
         "h": 4,
         "w": 12,
@@ -117,154 +90,11 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Writes are paced and refused on the **journal's capacity**: see the [Journal dashboard](/d/dittofs-journal) (used and limit, as a ratio).\n\nThe engine exports no used and limit pair of its own yet, so no engine ratio is drawn here."
+        "content": "All limit charts moved to the **[System Limits](/d/dittofs-system-limits)** dashboard (`10. Overview`): one place for every value drawn against its bound."
       }
     },
     {
       "id": 3,
-      "type": "stat",
-      "title": "Engine export omissions",
-      "description": "Scrapes in the dashboard time range where the engine's stats missed their 5 s deadline, so every engine panel lost a point. Worry when above 0: the engine is stalled or overloaded. It reads 0 while the node is scraped and nothing was omitted. The first omission since the node started is not counted, because the counter's first value is its first increment.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum(increase(dittofs_health_export_partial_total{component=\"engine\",instance=\"$instance\"}[$__range])) or (vector(0) and on() (max(up{job=\"dittofs\",instance=\"$instance\"}) == 1))",
-          "legendFormat": "omitted scrapes",
-          "interval": "5s",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 4,
-      "type": "stat",
-      "title": "Metrics scrape",
-      "description": "Whether the collector can scrape the node. Down means every panel on this dashboard is empty: check the node's metrics.listen and MONITORING_NODE_METRICS_PORT, or an engine stall (see Engine export omissions).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "green",
-                "value": 1
-              }
-            ]
-          },
-          "color": {
-            "mode": "thresholds"
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "DOWN",
-                  "color": "red"
-                },
-                "1": {
-                  "text": "UP",
-                  "color": "green"
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "up{job=\"dittofs\",instance=\"$instance\"}",
-          "legendFormat": "scrape",
-          "interval": "5s",
-          "refId": "A",
-          "instant": true,
-          "range": false
-        }
-      ]
-    },
-    {
-      "id": 5,
       "type": "row",
       "title": "Performance",
       "collapsed": false,
@@ -277,10 +107,10 @@
       "panels": []
     },
     {
-      "id": 6,
+      "id": 4,
       "type": "timeseries",
       "title": "Reads by class",
-      "description": "Reads per second by outcome: journal (data held), hole (no data written). Worry if lost, corrupt or unavailable ever rise.",
+      "description": "Reads per second by outcome: journal (data held) and hole (no data written). The failure classes (lost, corrupt, unavailable) are charted only under Errors and refusals.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -300,7 +130,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -326,8 +159,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (class) (rate(dittofs_engine_reads_total{instance=\"$instance\",class=~\"$class\"}[$__rate_interval]))",
-          "legendFormat": "{{class}}",
+          "expr": "sum by (class) (rate(dittofs_engine_reads_total{instance=~\"$instance\",class=~\"journal|hole\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{class}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -335,10 +168,10 @@
       ]
     },
     {
-      "id": 7,
+      "id": 5,
       "type": "timeseries",
       "title": "Mean read latency",
-      "description": "Mean time a read took over the interval. Only a mean: the series has no buckets yet. Worry when it climbs under a steady load.",
+      "description": "Mean time a read took over the interval. Only a mean: the series has no buckets yet. Investigate when it climbs under a steady load.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -358,7 +191,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -384,8 +220,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_read_seconds_sum{instance=\"$instance\"}[$__rate_interval]) / rate(dittofs_engine_read_seconds_count{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "mean read",
+          "expr": "rate(dittofs_engine_read_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / rate(dittofs_engine_read_seconds_count{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} mean read",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -393,10 +229,10 @@
       ]
     },
     {
-      "id": 8,
+      "id": 6,
       "type": "timeseries",
       "title": "File lock waits",
-      "description": "Contended takes of a file's state lock per second. Uncontended takes are not counted. Worry when it grows with the load.",
+      "description": "Contended takes of a file's state lock per second. Uncontended takes are not counted. Investigate when it grows with the load.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -416,7 +252,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -442,8 +281,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_lock_wait_seconds_count{instance=\"$instance\",area=\"file_state\"}[$__rate_interval])",
-          "legendFormat": "file_state",
+          "expr": "rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} file_state",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -451,10 +290,10 @@
       ]
     },
     {
-      "id": 9,
+      "id": 7,
       "type": "timeseries",
       "title": "Mean file lock wait",
-      "description": "Mean wait of a contended take. Worry when it nears the read latency: callers are queued on one file.",
+      "description": "Mean wait of a contended take. Investigate when it nears the read latency: callers are queued on one file.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -474,7 +313,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -500,8 +342,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_lock_wait_seconds_sum{instance=\"$instance\",area=\"file_state\"}[$__rate_interval]) / rate(dittofs_engine_lock_wait_seconds_count{instance=\"$instance\",area=\"file_state\"}[$__rate_interval])",
-          "legendFormat": "mean wait",
+          "expr": "rate(dittofs_engine_lock_wait_seconds_sum{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval]) / rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} mean wait",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -509,7 +351,7 @@
       ]
     },
     {
-      "id": 10,
+      "id": 8,
       "type": "timeseries",
       "title": "Stability points",
       "description": "Stability points the engine reached, per second. It counts when a commit starts, before its sync has succeeded, so a failing sync still moves it. Flat at zero under writes means clients are not committing.",
@@ -532,7 +374,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -558,8 +403,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_stability_points_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "stability points",
+          "expr": "rate(dittofs_engine_stability_points_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} stability points",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -567,10 +412,10 @@
       ]
     },
     {
-      "id": 12,
+      "id": 9,
       "type": "timeseries",
       "title": "Group commit splits",
-      "description": "Batches split after a failed multi-file commit. Should stay at zero: worry when it moves.",
+      "description": "Batches split after a failed multi-file commit. It reads 0 on a healthy node; a non-zero value means a commit failed and its batch was retried in pieces.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -590,7 +435,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -616,8 +464,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_group_commit_splits_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "splits",
+          "expr": "rate(dittofs_engine_group_commit_splits_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} splits",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -625,7 +473,7 @@
       ]
     },
     {
-      "id": 13,
+      "id": 10,
       "type": "timeseries",
       "title": "Removal runs by result",
       "description": "Removal runs per second by result. Empty until a share is bound. done and advanced are progress; the errors row shows the rest.",
@@ -648,7 +496,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -674,8 +525,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (result) (rate(dittofs_engine_removal_runs_total{instance=\"$instance\",result=~\"$result\"}[$__rate_interval]))",
-          "legendFormat": "{{result}}",
+          "expr": "sum by (result) (rate(dittofs_engine_removal_runs_total{instance=~\"$instance\",result=~\"$result\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{result}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -683,7 +534,7 @@
       ]
     },
     {
-      "id": 14,
+      "id": 11,
       "type": "row",
       "title": "Errors and refusals",
       "collapsed": false,
@@ -696,7 +547,71 @@
       "panels": []
     },
     {
-      "id": 15,
+      "id": 12,
+      "type": "stat",
+      "title": "Engine export omissions",
+      "description": "Scrapes in the dashboard time range where the engine's stats missed their 5 s deadline, so every engine panel lost a point. It reads 0 while the node is scraped and nothing was omitted. Investigate a non-zero value: the engine is stalled or overloaded. The first omission since the node started is not counted, because the counter's first value is its first increment.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 31
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (instance) (increase(dittofs_health_export_partial_total{component=\"engine\",instance=~\"$instance\"}[$__range])) or (dittofs_build_info{instance=~\"$instance\"} * 0)",
+          "legendFormat": "{{instance}} omitted",
+          "interval": "5s",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 13,
       "type": "timeseries",
       "title": "Write refusals",
       "description": "Writes the engine held back at a capacity limit over the interval. Nearly all are a retry-later answer (NFS JUKEBOX): the client retries by itself and no write is lost. A rising count means capacity is holding writes back: look at the Journal dashboard. A write is a client error (no space) only when nothing can free space without an operator, such as a full device.",
@@ -708,7 +623,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 31
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -722,7 +637,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -763,8 +681,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(increase(dittofs_engine_write_refusals_total{instance=\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "refusals",
+          "expr": "sum(increase(dittofs_engine_write_refusals_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} refusals",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -772,7 +690,7 @@
       ]
     },
     {
-      "id": 16,
+      "id": 14,
       "type": "timeseries",
       "title": "Self-fences",
       "description": "Times the node fenced because the metadata store committed no write transaction for 30 s. Any value is an outage. Counted over the interval.",
@@ -784,7 +702,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 31
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -798,7 +716,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -839,8 +760,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (reason) (increase(dittofs_engine_self_fences_total{instance=\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{reason}}",
+          "expr": "sum by (reason) (increase(dittofs_engine_self_fences_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{reason}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -848,10 +769,10 @@
       ]
     },
     {
-      "id": 17,
+      "id": 15,
       "type": "timeseries",
       "title": "Failing removal runs",
-      "description": "Removal runs that made no progress and will retry. error is a store or record failure: worry at any value. conflict is a lost optimistic race: single ones are normal, a steady rise is not. Five such runs in a row on one removal, of either kind, raise removal_stalled. This counter covers the whole node, so it cannot show which removal is stuck. Unbinding a share lowers it and reads as a counter reset. Counted over the interval.",
+      "description": "Removal runs that made no progress and will retry. error is a store or record failure: investigate any value. conflict is a lost optimistic race: single ones are normal, a steady rise is not. Five such runs in a row on one removal, of either kind, raise removal_stalled. This counter covers the whole node, so it cannot show which removal is stuck. Unbinding a share lowers it and reads as a counter reset. Counted over the interval.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -860,7 +781,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 31
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -871,7 +792,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -930,8 +854,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (result) (increase(dittofs_engine_removal_runs_total{instance=\"$instance\",result=~\"error|conflict\"}[$__rate_interval]))",
-          "legendFormat": "{{result}}",
+          "expr": "sum by (result) (increase(dittofs_engine_removal_runs_total{instance=~\"$instance\",result=~\"error|conflict\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{result}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -939,7 +863,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 16,
       "type": "timeseries",
       "title": "Bad reads",
       "description": "Reads that found data lost, corrupt or unavailable. Any value means a client got an error. Counted over the interval.",
@@ -951,7 +875,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 31
+        "y": 35
       },
       "fieldConfig": {
         "defaults": {
@@ -965,7 +889,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "color": {
             "mode": "palette-classic"
@@ -1006,8 +933,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (class) (increase(dittofs_engine_reads_total{instance=\"$instance\",class=~\"lost|corrupt|unavailable\"}[$__rate_interval]))",
-          "legendFormat": "{{class}}",
+          "expr": "sum by (class) (increase(dittofs_engine_reads_total{instance=~\"$instance\",class=~\"lost|corrupt|unavailable\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{class}}",
           "interval": "5s",
           "refId": "A",
           "range": true

@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-metadata-store",
-  "title": "Metadata Store",
+  "title": "70 Metadata Store",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,12 +13,12 @@
     "metadata"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 3,
   "templating": {
     "list": [
       {
         "name": "instance",
-        "label": "Node",
+        "label": "Instance",
         "type": "query",
         "datasource": {
           "type": "prometheus",
@@ -26,12 +26,13 @@
         },
         "definition": "label_values(dittofs_build_info, instance)",
         "query": "label_values(dittofs_build_info, instance)",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false,
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
         "sort": 1,
         "options": [],
-        "current": {}
+        "current": {},
+        "allValue": ".*"
       },
       {
         "name": "host",
@@ -43,23 +44,6 @@
         },
         "definition": "label_values(node_uname_info, instance)",
         "query": "label_values(node_uname_info, instance)",
-        "refresh": 1,
-        "multi": false,
-        "includeAll": false,
-        "sort": 1,
-        "options": [],
-        "current": {}
-      },
-      {
-        "name": "mountpoint",
-        "label": "Store filesystem",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "definition": "label_values(node_filesystem_size_bytes{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}, mountpoint)",
-        "query": "label_values(node_filesystem_size_bytes{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}, mountpoint)",
         "refresh": 1,
         "multi": false,
         "includeAll": false,
@@ -100,8 +84,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_metadata_unfolded_deltas{instance=\"$instance\"}, kind)",
-        "query": "label_values(dittofs_metadata_unfolded_deltas{instance=\"$instance\"}, kind)",
+        "definition": "label_values(dittofs_metadata_unfolded_deltas{instance=~\"$instance\"}, kind)",
+        "query": "label_values(dittofs_metadata_unfolded_deltas{instance=~\"$instance\"}, kind)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -125,8 +109,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_api_requests_total{instance=\"$instance\"}, op)",
-        "query": "label_values(dittofs_api_requests_total{instance=\"$instance\"}, op)",
+        "definition": "label_values(dittofs_api_requests_total{instance=~\"$instance\"}, op)",
+        "query": "label_values(dittofs_api_requests_total{instance=~\"$instance\"}, op)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -146,284 +130,152 @@
   },
   "panels": [
     {
-      "type": "row",
-      "title": "Limits: is the store close to any limit?",
-      "collapsed": false,
       "id": 1,
+      "type": "text",
+      "title": "Limits",
+      "description": "Where the store's used-against-bound charts moved.",
       "gridPos": {
-        "h": 1,
+        "h": 3,
         "w": 24,
         "x": 0,
         "y": 0
       },
-      "panels": []
+      "options": {
+        "mode": "markdown",
+        "content": "All limit charts moved to the **[System Limits](/d/dittofs-system-limits)** dashboard (`10. Overview`): one place for every value drawn against its bound. The process-wide series below stay here."
+      }
     },
     {
-      "type": "gauge",
-      "title": "Store filesystem used %",
-      "description": "Fraction of the filesystem holding the store's directory (metadata.badger.path; pick its mountpoint above) that is in use, from node-exporter. Badger lives in that directory, and the store refuses every commit that writes a key once the free space under it falls below its floor: twice the memtable size, plus the largest value one commit writes, plus 64 MiB, about 200 MiB at the defaults. The floor is not exported, so this reads used / size. Yellow above 70%, red above 90%.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "id": 2,
+      "type": "stat",
+      "title": "Instances",
+      "description": "Number of instances selected, the DittoFS processes every per-process series on this dashboard is drawn for. The table beside it names them.",
       "gridPos": {
-        "h": 8,
-        "w": 6,
+        "h": 4,
+        "w": 4,
         "x": 0,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          },
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
+        "y": 3
       },
       "options": {
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
           ],
           "fields": "",
           "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "1 - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} / node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{mountpoint}}",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        }
-      ],
-      "id": 2
-    },
-    {
-      "type": "stat",
-      "title": "Store filesystem free",
-      "description": "Bytes free to an unprivileged writer on the store's filesystem (node_filesystem_avail_bytes). Below the store's floor, about 200 MiB at the default memtable size, a commit that writes a key is refused; a commit that only removes keys still passes. Red below 256 MiB, yellow below 1 GiB.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 6,
-        "y": 1
+        },
+        "textMode": "value",
+        "colorMode": "none",
+        "graphMode": "none"
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
-          "color": {
-            "mode": "thresholds"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "count(dittofs_build_info{instance=~\"$instance\"})",
+          "instant": true,
+          "legendFormat": "instances",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Instances drawn",
+      "description": "One row per selected instance: its host, the build's version and commit, and when its process started. A legend that repeats is one row per instance in this list.",
+      "gridPos": {
+        "h": 4,
+        "w": 20,
+        "x": 4,
+        "y": 3
+      },
+      "options": {
+        "showHeader": true
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "instance",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "pattern": "^(instance|version|commit|Value #B)$"
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {},
+            "renameByName": {
+              "instance": "Instance",
+              "version": "Version",
+              "commit": "Commit",
+              "Value #B": "Started"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Started"
+            },
+            "properties": [
               {
-                "color": "red",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 268435456
-              },
-              {
-                "color": "green",
-                "value": 1073741824
+                "id": "unit",
+                "value": "dateTimeAsIso"
               }
             ]
           }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "auto",
-        "textMode": "auto"
+        ]
       },
       "targets": [
         {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{mountpoint}}",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
+          "expr": "dittofs_build_info{instance=~\"$instance\"}",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "A"
+        },
+        {
+          "expr": "process_start_time_seconds{instance=~\"$instance\"} * 1000",
+          "format": "table",
+          "instant": true,
+          "legendFormat": "",
+          "refId": "B"
         }
-      ],
-      "id": 3
+      ]
     },
     {
-      "type": "gauge",
-      "title": "Open file descriptors %",
-      "description": "The node's open file descriptors over its limit (process_open_fds / process_max_fds). Badger holds one descriptor per table and value-log file, in the node's own process, beside the protocol connections and the journals. At the limit an open fails, a new table or a new connection with it. Yellow above 70%, red above 90%.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "type": "row",
+      "title": "Performance",
+      "collapsed": false,
+      "id": 4,
       "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 12,
-        "y": 1
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 7
       },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          },
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
-      },
-      "options": {
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_open_fds{instance=\"$instance\"} / process_max_fds{instance=\"$instance\"}",
-          "legendFormat": "fds",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        }
-      ],
-      "id": 4
-    },
-    {
-      "type": "gauge",
-      "title": "Node RSS / host RAM",
-      "description": "The node's resident memory (process_resident_memory_bytes) over the host's RAM (node-exporter's MemTotal). Badger's memtables, block cache and mapped tables count here, in the node's process. Yellow above 70%, red above 90%: past that the host swaps or the kernel kills the node.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 18,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          },
-          "min": 0,
-          "max": 1
-        },
-        "overrides": []
-      },
-      "options": {
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_resident_memory_bytes{instance=\"$instance\"} / scalar(node_memory_MemTotal_bytes{instance=\"$host\"})",
-          "legendFormat": "rss",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        }
-      ],
-      "id": 5
+      "panels": []
     },
     {
       "type": "timeseries",
@@ -437,7 +289,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 9
+        "y": 8
       },
       "fieldConfig": {
         "defaults": {
@@ -448,7 +300,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -471,441 +326,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_unfolded_deltas{instance=\"$instance\",kind=~\"$kind\"}",
-          "legendFormat": "{{kind}}",
+          "expr": "dittofs_metadata_unfolded_deltas{instance=~\"$instance\",kind=~\"$kind\"}",
+          "legendFormat": "{{instance}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 6
-    },
-    {
-      "type": "timeseries",
-      "title": "Store filesystem size and used",
-      "description": "Size and used bytes of the store's filesystem, to read the trend the used % gauge shows: the slope says how long until the free space reaches the store's floor.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 9
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "size",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "used",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        }
-      ],
-      "id": 7
-    },
-    {
-      "type": "timeseries",
-      "title": "Process memory",
-      "description": "The node's resident memory and the Go heap in use (go_memstats_heap_inuse_bytes). Badger's memtables and caches sit in the heap; mapped tables show in RSS but not in the heap. A heap that grows without falling back after a workload ends is a leak or a cache without a bound.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 17
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_resident_memory_bytes{instance=\"$instance\"}",
-          "legendFormat": "rss",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "go_memstats_heap_inuse_bytes{instance=\"$instance\"}",
-          "legendFormat": "heap in use",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        }
-      ],
-      "id": 8
-    },
-    {
-      "type": "timeseries",
-      "title": "Goroutines",
-      "description": "Goroutines in the node (go_goroutines). Each in-flight store transaction, call and connection holds some; a count that climbs and stays up after the load ends means calls are stuck, often on a store that has stopped answering.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 17
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "go_goroutines{instance=\"$instance\"}",
-          "legendFormat": "goroutines",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        }
-      ],
-      "id": 9
-    },
-    {
-      "type": "timeseries",
-      "title": "Open file descriptors",
-      "description": "The node's open descriptors against its limit (process_open_fds, process_max_fds), the counts behind the gauge above.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 17
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_open_fds{instance=\"$instance\"}",
-          "legendFormat": "open",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "process_max_fds{instance=\"$instance\"}",
-          "legendFormat": "max",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        }
-      ],
-      "id": 10
-    },
-    {
-      "type": "timeseries",
-      "title": "Transaction entries against the limit",
-      "description": "Keys one update's last attempt set or deleted (dittofs_metadata_txn_entries), p99 and the largest bucket reached, against the backend's limit (dittofs_metadata_txn_entries_limit). A transaction past the limit fails with the backend's too-large error, so the store sizes its batches from it; a p99 near the line means a batch size is wrong. A limit of 0 is a backend with none. The histogram's top bucket is 4,096 keys, so a quantile past it reads 4,096.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 0,
-        "y": 25
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "p99",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "max (bucket)",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_txn_entries_limit{instance=\"$instance\"}",
-          "legendFormat": "limit",
-          "interval": "5s",
-          "refId": "C",
-          "range": true
-        }
-      ],
-      "id": 23
-    },
-    {
-      "type": "timeseries",
-      "title": "Transaction bytes against the limit",
-      "description": "Bytes one update's last attempt counted toward the backend's transaction size limit, conflict ranges included (dittofs_metadata_txn_bytes), p99 and the largest bucket reached, against that limit (dittofs_metadata_txn_bytes_limit).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 25
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "p99",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "max (bucket)",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_txn_bytes_limit{instance=\"$instance\"}",
-          "legendFormat": "limit",
-          "interval": "5s",
-          "refId": "C",
-          "range": true
-        }
-      ],
-      "id": 24
-    },
-    {
-      "type": "row",
-      "title": "Performance",
-      "collapsed": false,
-      "id": 11,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 33
-      },
-      "panels": []
+      "id": 5
     },
     {
       "type": "timeseries",
@@ -918,8 +346,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 34
+        "x": 12,
+        "y": 8
       },
       "fieldConfig": {
         "defaults": {
@@ -933,7 +361,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "thresholds": {
             "mode": "absolute",
@@ -973,14 +404,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_config_generation_lag_seconds{instance=\"$instance\"}",
-          "legendFormat": "{{kind}}",
+          "expr": "dittofs_config_generation_lag_seconds{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 12
+      "id": 6
     },
     {
       "type": "timeseries",
@@ -993,8 +424,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 34
+        "x": 0,
+        "y": 16
       },
       "fieldConfig": {
         "defaults": {
@@ -1005,7 +436,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1028,14 +462,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_node_reconciled_position{instance=\"$instance\"}",
-          "legendFormat": "{{kind}}",
+          "expr": "dittofs_node_reconciled_position{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 13
+      "id": 7
     },
     {
       "type": "timeseries",
@@ -1048,8 +482,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 42
+        "x": 12,
+        "y": 16
       },
       "fieldConfig": {
         "defaults": {
@@ -1060,7 +494,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1083,14 +520,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (op) (rate(dittofs_api_requests_total{instance=\"$instance\",op=~\"$op\"}[$__rate_interval]))",
-          "legendFormat": "{{op}}",
+          "expr": "sum by (op) (rate(dittofs_api_requests_total{instance=~\"$instance\",op=~\"$op\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{op}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 14
+      "id": 8
     },
     {
       "type": "timeseries",
@@ -1103,8 +540,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 42
+        "x": 0,
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -1118,7 +555,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "thresholds": {
             "mode": "absolute",
@@ -1158,8 +598,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (le, op) (rate(dittofs_api_request_seconds_bucket{instance=\"$instance\",op=~\"$op\"}[$__rate_interval])))",
-          "legendFormat": "{{op}} p50",
+          "expr": "histogram_quantile(0.5, sum by (le, op) (rate(dittofs_api_request_seconds_bucket{instance=~\"$instance\",op=~\"$op\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{op}} p50",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1170,14 +610,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(dittofs_api_request_seconds_bucket{instance=\"$instance\",op=~\"$op\"}[$__rate_interval])))",
-          "legendFormat": "{{op}} p99",
+          "expr": "histogram_quantile(0.99, sum by (le, op) (rate(dittofs_api_request_seconds_bucket{instance=~\"$instance\",op=~\"$op\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{op}} p99",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 15
+      "id": 9
     },
     {
       "type": "timeseries",
@@ -1189,9 +629,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 0,
-        "y": 50
+        "w": 12,
+        "x": 12,
+        "y": 24
       },
       "fieldConfig": {
         "defaults": {
@@ -1202,10 +642,27 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "axisLabel": "above: read · below: write",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "write$"
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -1226,7 +683,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_reads_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read",
+          "legendFormat": "{{instance}} {{device}} read",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1238,13 +695,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_writes_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write",
+          "legendFormat": "{{instance}} {{device}} write",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 16
+      "id": 10
     },
     {
       "type": "timeseries",
@@ -1256,9 +713,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 50
+        "w": 12,
+        "x": 0,
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -1272,7 +729,11 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "axisLabel": "above: read · below: write",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "thresholds": {
             "mode": "absolute",
@@ -1292,7 +753,20 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "write await$"
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -1313,7 +787,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_read_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{device}} read await",
+          "legendFormat": "{{instance}} {{device}} read await",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1325,13 +799,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_write_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{device}} write await",
+          "legendFormat": "{{instance}} {{device}} write await",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 17
+      "id": 11
     },
     {
       "type": "timeseries",
@@ -1343,9 +817,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 50
+        "w": 12,
+        "x": 12,
+        "y": 32
       },
       "fieldConfig": {
         "defaults": {
@@ -1359,7 +833,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "thresholds": {
             "mode": "absolute",
@@ -1399,8 +876,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(go_gc_duration_seconds_sum{instance=\"$instance\"}[$__rate_interval]) / (rate(go_gc_duration_seconds_count{instance=\"$instance\"}[$__rate_interval]) > 0)",
-          "legendFormat": "mean",
+          "expr": "rate(go_gc_duration_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / (rate(go_gc_duration_seconds_count{instance=~\"$instance\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{instance}} mean",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1411,14 +888,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "go_gc_duration_seconds{instance=\"$instance\",quantile=~\"1|1.0\"}",
-          "legendFormat": "max",
+          "expr": "go_gc_duration_seconds{instance=~\"$instance\",quantile=~\"1|1.0\"}",
+          "legendFormat": "{{instance}} max",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 18
+      "id": 12
     },
     {
       "type": "timeseries",
@@ -1432,7 +909,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 58
+        "y": 40
       },
       "fieldConfig": {
         "defaults": {
@@ -1443,7 +920,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1466,8 +946,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.5, sum by (le, call) (rate(dittofs_metadata_kv_seconds_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "p50 {{call}}",
+          "expr": "histogram_quantile(0.5, sum by (le, call) (rate(dittofs_metadata_kv_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} p50 {{call}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1478,14 +958,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, call) (rate(dittofs_metadata_kv_seconds_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "p99 {{call}}",
+          "expr": "histogram_quantile(0.99, sum by (le, call) (rate(dittofs_metadata_kv_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} p99 {{call}}",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 25
+      "id": 13
     },
     {
       "type": "timeseries",
@@ -1499,7 +979,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 58
+        "y": 40
       },
       "fieldConfig": {
         "defaults": {
@@ -1510,7 +990,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1533,8 +1016,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_fold_seconds_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "p99",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_fold_seconds_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} p99",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1545,19 +1028,19 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_metadata_fold_seconds_sum{instance=\"$instance\"}[$__rate_interval]) / (rate(dittofs_metadata_fold_seconds_count{instance=\"$instance\"}[$__rate_interval]) > 0)",
-          "legendFormat": "mean",
+          "expr": "rate(dittofs_metadata_fold_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / (rate(dittofs_metadata_fold_seconds_count{instance=~\"$instance\"}[$__rate_interval]) > 0)",
+          "legendFormat": "{{instance}} mean",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 26
+      "id": 14
     },
     {
       "type": "timeseries",
-      "title": "Transaction retries and conflicts",
-      "description": "Update attempts run again after a conflict, by op, the kind of the transaction's first key (dittofs_metadata_txn_retries_total), and attempts that ended in a conflict, by key layout group: file, share, namespace or server (dittofs_metadata_txn_conflicts_total). A conflict whose call ran out of time is counted, but not retried.",
+      "title": "Transaction retries",
+      "description": "Update attempts run again after a conflict, by op, the kind of the transaction's first key (dittofs_metadata_txn_retries_total). A retry is normal under contention; the conflicts that caused it are charted under Errors and refusals.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1566,7 +1049,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 66
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -1577,7 +1060,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1600,26 +1086,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (op) (rate(dittofs_metadata_txn_retries_total{instance=\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "retries {{op}}",
+          "expr": "sum by (op) (rate(dittofs_metadata_txn_retries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} retries {{op}}",
           "interval": "5s",
           "refId": "A",
           "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "sum by (area) (rate(dittofs_metadata_txn_conflicts_total{instance=\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "conflicts {{area}}",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
         }
       ],
-      "id": 27
+      "id": 15
     },
     {
       "type": "timeseries",
@@ -1633,7 +1107,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 66
+        "y": 48
       },
       "fieldConfig": {
         "defaults": {
@@ -1644,7 +1118,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1667,25 +1144,25 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, op, kind) (rate(dittofs_metadata_txn_keys_bucket{instance=\"$instance\"}[$__rate_interval])))",
-          "legendFormat": "{{op}} {{kind}}",
+          "expr": "histogram_quantile(0.99, sum by (le, op, kind) (rate(dittofs_metadata_txn_keys_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} {{op}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 28
+      "id": 16
     },
     {
       "type": "row",
       "title": "Errors and refusals",
       "collapsed": false,
-      "id": 19,
+      "id": 17,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 74
+        "y": 56
       },
       "panels": []
     },
@@ -1699,9 +1176,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 12,
         "x": 0,
-        "y": 75
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1715,7 +1192,10 @@
             "lineWidth": 1,
             "thresholdsStyle": {
               "mode": "line"
-            }
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "thresholds": {
             "mode": "absolute",
@@ -1751,14 +1231,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_node_reconcile_errors_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{kind}}",
+          "expr": "rate(dittofs_node_reconcile_errors_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 20
+      "id": 18
     },
     {
       "type": "timeseries",
@@ -1770,9 +1250,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 75
+        "w": 12,
+        "x": 12,
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1783,7 +1263,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1806,14 +1289,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (op, outcome) (rate(dittofs_api_requests_total{instance=\"$instance\",op=~\"$op\",outcome!=\"ok\"}[$__rate_interval]))",
-          "legendFormat": "{{op}} {{outcome}}",
+          "expr": "sum by (op, outcome) (rate(dittofs_api_requests_total{instance=~\"$instance\",op=~\"$op\",outcome!=\"ok\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{op}} {{outcome}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 21
+      "id": 19
     },
     {
       "type": "stat",
@@ -1825,9 +1308,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 75
+        "w": 12,
+        "x": 0,
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1871,8 +1354,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_node_restart_pending{instance=\"$instance\"}",
-          "legendFormat": "restart pending",
+          "expr": "dittofs_node_restart_pending{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} restart pending",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1883,14 +1366,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "increase(dittofs_api_unmapped_errors_total{instance=\"$instance\"}[$__range])",
-          "legendFormat": "unmapped errors",
+          "expr": "increase(dittofs_api_unmapped_errors_total{instance=~\"$instance\"}[$__range])",
+          "legendFormat": "{{instance}} unmapped errors",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 22
+      "id": 20
     },
     {
       "type": "stat",
@@ -1903,8 +1386,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 83
+        "x": 12,
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1964,8 +1447,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (kind) (increase(dittofs_metadata_codec_errors_total{instance=\"$instance\"}[$__range]))",
-          "legendFormat": "{{kind}}",
+          "expr": "sum by (kind) (increase(dittofs_metadata_codec_errors_total{instance=~\"$instance\"}[$__range]))",
+          "legendFormat": "{{instance}} {{kind}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1976,52 +1459,37 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_format_version{instance=\"$instance\"}",
-          "legendFormat": "format",
+          "expr": "dittofs_metadata_format_version{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} format",
           "interval": "5s",
           "refId": "B",
           "range": true
         }
       ],
-      "id": 29
-    },
-    {
-      "type": "row",
-      "title": "Badger: the embedded backend",
-      "collapsed": false,
-      "id": 30,
-      "gridPos": {
-        "h": 1,
-        "w": 24,
-        "x": 0,
-        "y": 91
-      },
-      "panels": []
+      "id": 21
     },
     {
       "type": "timeseries",
-      "title": "LSM size against the store filesystem",
-      "description": "Bytes of the store's LSM tables (dittofs_metadata_badger_lsm_bytes) beside the store filesystem's used bytes and size. Every metadata value lives in the LSM tree, so this line is the store's data; the value log holds none (Open caps every value below Badger's value threshold) and is not shown. The gap between the LSM line and used is everything else on the filesystem, the memtable logs included.",
+      "title": "Transaction conflicts",
+      "description": "Attempts that ended in a conflict, by key layout group: file, share, namespace or server (dittofs_metadata_txn_conflicts_total). A conflict whose call ran out of time is counted, but not retried. Single conflicts are normal; a steady rate means callers keep colliding on one key layout and their transactions are being re-run.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
+        "w": 12,
         "x": 0,
-        "y": 92
+        "y": 73
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes",
+          "unit": "short",
           "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -2039,139 +1507,25 @@
       },
       "targets": [
         {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_badger_lsm_bytes{instance=\"$instance\"}",
-          "legendFormat": "lsm",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "filesystem used",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "filesystem size",
-          "interval": "5s",
-          "refId": "C",
-          "range": true
+          "expr": "sum by (area) (rate(dittofs_metadata_txn_conflicts_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{instance}} {{area}}",
+          "refId": "A"
         }
       ],
-      "id": 31
+      "id": 22
     },
     {
-      "type": "timeseries",
-      "title": "LSM level shape",
-      "description": "Bytes in each level of the LSM tree (dittofs_metadata_badger_level_bytes) against the size compaction aims it at (dittofs_metadata_badger_level_bytes_limit), with level 0's table count on the right axis (dittofs_metadata_badger_level_tables). A level that stays above its target, or level 0 piling up tables, means compaction is falling behind the writes, and Badger stalls writes once level 0 holds too many tables.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
+      "type": "row",
+      "title": "Badger: the embedded backend",
+      "collapsed": false,
+      "id": 23,
       "gridPos": {
-        "h": 8,
-        "w": 8,
-        "x": 8,
-        "y": 92
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 81
       },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "L0 tables"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "short"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
-              }
-            ]
-          }
-        ]
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_bytes{instance=\"$instance\"} > 0",
-          "legendFormat": "L{{level}} bytes",
-          "interval": "5s",
-          "refId": "A",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=\"$instance\"} and on(level) dittofs_metadata_badger_level_bytes{instance=\"$instance\"} > 0",
-          "legendFormat": "L{{level}} target",
-          "interval": "5s",
-          "refId": "B",
-          "range": true
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_tables{instance=\"$instance\",level=\"0\"}",
-          "legendFormat": "L0 tables",
-          "interval": "5s",
-          "refId": "C",
-          "range": true
-        }
-      ],
-      "id": 32
+      "panels": []
     },
     {
       "type": "timeseries",
@@ -2183,9 +1537,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 8,
-        "x": 16,
-        "y": 92
+        "w": 12,
+        "x": 0,
+        "y": 82
       },
       "fieldConfig": {
         "defaults": {
@@ -2196,7 +1550,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "min": 0,
           "max": 1
@@ -2221,14 +1578,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=\"$instance\"}[$__rate_interval])) / (sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=\"$instance\"}[$__rate_interval]) + rate(dittofs_metadata_badger_cache_misses_total{instance=\"$instance\"}[$__rate_interval])) > 0)",
-          "legendFormat": "{{cache}}",
+          "expr": "sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=~\"$instance\"}[$__rate_interval])) / (sum by (cache) (rate(dittofs_metadata_badger_cache_hits_total{instance=~\"$instance\"}[$__rate_interval]) + rate(dittofs_metadata_badger_cache_misses_total{instance=~\"$instance\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{instance}} {{cache}}",
           "interval": "5s",
           "refId": "A",
           "range": true
         }
       ],
-      "id": 33
+      "id": 24
     }
   ]
 }
