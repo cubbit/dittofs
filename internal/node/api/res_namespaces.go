@@ -150,12 +150,23 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 	if err != nil {
 		return err
 	}
+	// Many namespaces share a store, so each store's location is read once.
+	type found struct {
+		at location
+		ok bool
+	}
+	seen := map[[16]byte]found{}
 	for _, n := range all {
-		there, ok, err := locationOf(tx, n.Store)
-		if err != nil {
-			return err
+		f, read := seen[n.Store]
+		if !read {
+			there, ok, err := locationOf(tx, n.Store)
+			if err != nil {
+				return err
+			}
+			f = found{there, ok}
+			seen[n.Store] = f
 		}
-		if !ok || there != at {
+		if !f.ok || f.at != at {
 			continue
 		}
 		theirs, ok, err := stringRow(tx, namespaceScope(n.ID), keyPrefix)
