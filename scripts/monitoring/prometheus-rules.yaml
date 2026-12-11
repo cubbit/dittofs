@@ -1,0 +1,32 @@
+# Recording rules for the local monitoring stack.
+#
+# Grafana warns "This metric may not be a counter" on a panel that applies
+# rate() or increase() to a series whose name does not end in _total, _sum,
+# _count or _bucket. That is a name heuristic, not a unit check: node-exporter
+# exports the cumulative /proc counters below under their kernel names, so
+# each is copied here to the _total name the heuristic expects. The values do
+# not change; the dashboards query the copied names.
+#
+# Keep this file beside prometheus.yaml, which names it in rule_files.
+#
+# interval matches the scrape interval: a recording rule produces one sample
+# per evaluation, and a panel's rate() over two samples needs them closer
+# together than its window. At Prometheus's default one minute the copied
+# series would be too sparse to rate, and the panels reading them would go
+# empty between samples.
+groups:
+  - name: node-exporter-counter-names
+    interval: 5s
+    rules:
+      - record: node_vmstat_pswpin_total
+        expr: node_vmstat_pswpin
+      - record: node_vmstat_pswpout_total
+        expr: node_vmstat_pswpout
+      - record: node_vmstat_pgmajfault_total
+        expr: node_vmstat_pgmajfault
+      - record: node_netstat_Tcp_RetransSegs_total
+        expr: node_netstat_Tcp_RetransSegs
+      - record: node_netstat_TcpExt_ListenDrops_total
+        expr: node_netstat_TcpExt_ListenDrops
+      - record: node_netstat_TcpExt_ListenOverflows_total
+        expr: node_netstat_TcpExt_ListenOverflows

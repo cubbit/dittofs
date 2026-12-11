@@ -1,0 +1,1870 @@
+{
+  "uid": "dittofs-system-limits",
+  "title": "30. System Limits",
+  "editable": false,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "tags": [
+    "dittofs",
+    "limits"
+  ],
+  "schemaVersion": 41,
+  "version": 4,
+  "templating": {
+    "list": [
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_build_info, instance)",
+        "query": "label_values(dittofs_build_info, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "host",
+        "label": "Host",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(node_uname_info, instance)",
+        "query": "label_values(node_uname_info, instance)",
+        "refresh": 2,
+        "multi": false,
+        "includeAll": false,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "journal",
+        "label": "Journal",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "share",
+        "label": "Share",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "query": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "mountpoint",
+        "label": "Filesystem",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(node_filesystem_size_bytes{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}, mountpoint)",
+        "query": "label_values(node_filesystem_size_bytes{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}, mountpoint)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "disk",
+        "label": "Disk",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+        "query": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "regex": "",
+        "options": [],
+        "current": {}
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Node and host",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "gauge",
+      "title": "RAM used %",
+      "description": "Fraction of physical memory in use (total minus available), shared with the performance dashboard until it moved here. Yellow above 70%, red above 90%.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.8
+              },
+              {
+                "color": "red",
+                "value": 0.95
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(node_memory_MemTotal_bytes{instance=\"$host\"} - node_memory_MemAvailable_bytes{instance=\"$host\"}) / node_memory_MemTotal_bytes{instance=\"$host\"}",
+          "instant": false,
+          "range": true,
+          "interval": "5s",
+          "legendFormat": "{{instance}} used",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Filesystem size, used and used %",
+      "description": "Size and used bytes of each selected mountpoint (left axis) with the 70% and 90% used fraction (right axis). The store's filesystem is one of these mountpoints: pick it with the Filesystem selector. NFS and SMB mounts are excluded at the exporter, not here.",
+      "gridPos": {
+        "h": 8,
+        "w": 16,
+        "x": 8,
+        "y": 1
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "used %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.thresholdsStyle",
+                "value": {
+                  "mode": "line+area"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 70
+                    },
+                    {
+                      "color": "red",
+                      "value": 90
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "{{instance}} {{mountpoint}} size",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
+        },
+        {
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "{{instance}} {{mountpoint}} used",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
+        },
+        {
+          "expr": "100 * (node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}) / node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "{{instance}} {{mountpoint}} used %",
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Inode usage %",
+      "description": "Percentage of each filesystem's inodes in use (same mount exclusions as the space panels). A file server can run out of inodes before it runs out of bytes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "100 * (node_filesystem_files{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_files_free{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}) / (node_filesystem_files{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} > 0)",
+          "legendFormat": "{{instance}} {{mountpoint}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A",
+          "format": "time_series"
+        }
+      ],
+      "id": 4
+    },
+    {
+      "type": "timeseries",
+      "title": "Storage device util %",
+      "description": "Percentage of wall-clock time each disk spent servicing I/O (dm-*/md* device-mapper and raid devices excluded).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "100 * rate(node_disk_io_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{device}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "id": 5
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "Journal",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "panels": []
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Allocated journal bytes as a fraction of the configured maximum. Yellow at 70%, red at 90%. With no maximum configured the panel says so rather than drawing a ratio.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "noValue": "no metrics",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit",
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "text": "no maximum configured",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 0,
+        "y": 18
+      },
+      "id": 7,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} * 0 - 1)",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Capacity used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Index entries as a fraction of their limit. Content writes and fills are refused at the bound; removals and splits can carry the count above it.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 6,
+        "y": 18
+      },
+      "id": 8,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Index entries used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Open segment descriptors as a fraction of their limit.",
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 12,
+        "y": 18
+      },
+      "id": 9,
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showThresholdMarkers": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} used",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Descriptors used",
+      "type": "gauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Version numbers left below the journal's version limit. The bound itself is not exported, so this is a level, not a ratio.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 6,
+        "x": 18,
+        "y": 18
+      },
+      "id": 10,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_versions_left{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} versions left",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Versions left",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Per-share journal usage against the share's journal_limit. A share whose limit series is present and zero shows 'unbounded'; a missing limit sample shows 'no data'. Only the 20 largest shares per figure are labelled, so a small share near its own limit can have no row; the unlabelled total is deliberately excluded.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "used / limit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "noValue",
+                "value": "no data"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "options": {
+                      "-1": {
+                        "color": "green",
+                        "text": "unbounded"
+                      }
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.7
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.9
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.displayMode",
+                "value": "gradient-gauge"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 24
+      },
+      "id": 11,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_join(label_replace(label_replace(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_held_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Share usage",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "row",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "stream": true
+            },
+            "renameByName": {
+              "row\\metric": "Share / journal"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Spare-pool levels, segment states and removal bookkeeping. Headroom short above zero means an open borrowed a spare it has not made again.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
+      "id": 12,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_drop_ranges{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Spares and segments",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "journal",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "share": true,
+              "stream": true
+            },
+            "renameByName": {
+              "journal\\metric": "Journal"
+            }
+          }
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Where journal capacity is held: in-flight reservations, held and dirty extents, unreclaimed storage, the repack reserve and unused headroom.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "id": 13,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} reserved",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_held_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} held",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} dirty",
+          "range": true,
+          "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} unreclaimed",
+          "range": true,
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_unreclaimed_ended_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} unreclaimed ended",
+          "range": true,
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_repack_reserve_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} repack reserve",
+          "range": true,
+          "refId": "F"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_journal_headroom_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} headroom",
+          "range": true,
+          "refId": "G"
+        }
+      ],
+      "title": "Capacity detail",
+      "type": "timeseries"
+    },
+    {
+      "id": 14,
+      "type": "row",
+      "title": "Metadata store",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 48
+      },
+      "panels": []
+    },
+    {
+      "type": "gauge",
+      "title": "Open file descriptors %",
+      "description": "The node's open file descriptors over its limit (process_open_fds / process_max_fds). Badger holds one descriptor per table and value-log file, in the node's own process, beside the protocol connections and the journals. At the limit an open fails, a new table or a new connection with it. Yellow above 70%, red above 90%.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "process_open_fds{instance=~\"$instance\"} / process_max_fds{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} fds",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 15
+    },
+    {
+      "type": "gauge",
+      "title": "Node RSS / host RAM",
+      "description": "The node's resident memory (process_resident_memory_bytes) over the host's RAM (node-exporter's MemTotal). Badger's memtables, block cache and mapped tables count here, in the node's process. Yellow above 70%, red above 90%: past that the host swaps or the kernel kills the node.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 6,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "showThresholdLabels": false,
+        "showThresholdMarkers": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "process_resident_memory_bytes{instance=~\"$instance\"} / scalar(node_memory_MemTotal_bytes{instance=\"$host\"})",
+          "legendFormat": "{{instance}} rss / host RAM",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Transaction entries against the limit",
+      "description": "Keys one update's last attempt set or deleted (dittofs_metadata_txn_entries), p99 and the largest bucket reached, against the backend's limit (dittofs_metadata_txn_entries_limit). A transaction past the limit fails with the backend's too-large error, so the store sizes its batches from it; a p99 near the line means a batch size is wrong. A limit of 0 is a backend with none. The histogram's top bucket is 4,096 keys, so a quantile past it reads 4,096.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} p99",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} max (bucket)",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_txn_entries_limit{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} limit",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "Transaction bytes against the limit",
+      "description": "Bytes one update's last attempt counted toward the backend's transaction size limit, conflict ranges included (dittofs_metadata_txn_bytes), p99 and the largest bucket reached, against that limit (dittofs_metadata_txn_bytes_limit).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 57
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} p99",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "legendFormat": "{{instance}} max (bucket)",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_txn_bytes_limit{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} limit",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 18
+    },
+    {
+      "type": "timeseries",
+      "title": "LSM size against the store filesystem",
+      "description": "Bytes of the store's LSM tables (dittofs_metadata_badger_lsm_bytes) beside the store filesystem's used bytes and size. Every metadata value lives in the LSM tree, so this line is the store's data; the value log holds none and is not shown. The gap between the LSM line and used is everything else on the filesystem, the memtable logs included.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 57
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_lsm_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} lsm",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "{{instance}} filesystem used",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "legendFormat": "{{instance}} filesystem size",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 19
+    },
+    {
+      "type": "timeseries",
+      "title": "LSM level shape",
+      "description": "Bytes in each level of the LSM tree (dittofs_metadata_badger_level_bytes) against the size compaction aims it at (dittofs_metadata_badger_level_bytes_limit), with level 0's table count on the right axis (dittofs_metadata_badger_level_tables). A level that stays above its target, or level 0 piling up tables, means compaction is falling behind the writes, and Badger stalls writes once level 0 holds too many tables.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 65
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "L0 tables"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_bytes{instance=~\"$instance\"} > 0",
+          "legendFormat": "{{instance}} L{{level}} bytes",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=~\"$instance\"} and on(level) dittofs_metadata_badger_level_bytes{instance=~\"$instance\"} > 0",
+          "legendFormat": "{{instance}} L{{level}} target",
+          "interval": "5s",
+          "refId": "B",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "dittofs_metadata_badger_level_tables{instance=~\"$instance\",level=\"0\"}",
+          "legendFormat": "{{instance}} L0 tables",
+          "interval": "5s",
+          "refId": "C",
+          "range": true
+        }
+      ],
+      "id": 20
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "VFS and NFS",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 73
+      },
+      "panels": []
+    },
+    {
+      "id": 22,
+      "type": "stat",
+      "title": "Memory pools: reserved / ceiling (latest in range)",
+      "description": "Each pool's reserved share of its ceiling, at the latest sample in the dashboard time range (lastNotNull, the value on the right) with a sparkline of the range. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 74
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "spanNulls": 300000
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "showPercentChange": false,
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{pool}}",
+          "range": false,
+          "interval": "5s",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Memory pools over time",
+      "description": "Each pool's reserved share of its ceiling over time. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 74
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{pool}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Hold pool: charged / ceiling",
+      "description": "Bytes the adapters charged to the hold pool, as a share of the hold pool's ceiling. Held requests wait here for a retry; near 100% a connection past its floor has its requests refused (hold refusals on the VFS and NFS dashboard). Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 74
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            },
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 70
+              },
+              {
+                "color": "red",
+                "value": 90
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "100 * sum by (instance) (dittofs_adapter_hold_pool_bytes{instance=~\"$instance\"}) / on (instance) sum by (instance) (dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\",pool=\"hold\"})",
+          "legendFormat": "{{instance}} hold pool",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "type": "row",
+      "title": "Engine",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 82
+      },
+      "panels": []
+    },
+    {
+      "id": 26,
+      "type": "text",
+      "title": "Engine limits",
+      "description": "Why the engine has no ratio on this dashboard.",
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 83
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "The engine exports no used-against-bound pair yet. Its binding constraint is the journal's capacity, charted in the Journal row above, where the engine's write refusals are answered."
+      }
+    }
+  ]
+}

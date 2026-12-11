@@ -2,6 +2,12 @@
 # (scripts/monitoring.sh). The dashboards directory is bind-mounted at
 # /otel-lgtm/dittofs-dashboards; the dashboards are repo files, so UI edits
 # are refused to keep them in sync with the tree.
+#
+# Every dashboard goes into the "DittoFS" folder, and each title carries its
+# number with a dot ("10. Node State", "20. Performance", ...), so the list
+# sorts in reading order. Disabling deletion means a dashboard the tree no
+# longer has stays in Grafana until someone removes it; a dashboard renamed in
+# the repo replaces the old one by uid.
 apiVersion: 1
 
 providers:

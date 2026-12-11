@@ -57,7 +57,7 @@
           },
           "filters": [],
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | histogram_over_time(span:duration)",
+          "query": "{ resource.service.instance.id =~ ${instance:doublequote} &&  span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | histogram_over_time(span:duration)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -76,7 +76,8 @@
           "custom": {
             "fillOpacity": 10,
             "lineWidth": 1,
-            "showPoints": "never"
+            "showPoints": "never",
+            "spanNulls": 300000
           },
           "unit": "s"
         },
@@ -109,7 +110,7 @@
           "filters": [],
           "legendFormat": "{{name}} p{{p}}",
           "metricsQueryType": "range",
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
+          "query": "{ resource.service.instance.id =~ ${instance:doublequote} &&  span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | quantile_over_time(span:duration, .5, .95, .99) by (span:name)",
           "queryType": "traceql",
           "refId": "A"
         }
@@ -180,7 +181,7 @@
           },
           "filters": [],
           "limit": 50,
-          "query": "{ span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | select(span:name, span:duration, span.journal)",
+          "query": "{ resource.service.instance.id =~ ${instance:doublequote} &&  span.journal =~ ${journal:doublequote} && span.journal.root = true && span:name =~ \"journal[.](?:$op)$\" } | select(span:name, span:duration, span.journal)",
           "queryType": "traceql",
           "refId": "A",
           "tableType": "spans"
@@ -261,6 +262,32 @@
   "templating": {
     "list": [
       {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_build_info, instance)",
+        "query": "label_values(dittofs_build_info, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
         "name": "journal",
         "label": "Journal (regex; [0-9] not \\d)",
         "type": "textbox",
@@ -333,7 +360,7 @@
     "to": "now"
   },
   "timezone": "browser",
-  "title": "Journal Traces",
+  "title": "60. Journal Traces",
   "uid": "dittofs-journal-traces",
-  "version": 1
+  "version": 2
 }
