@@ -159,9 +159,12 @@ func TestJournalStockIsSmall(t *testing.T) {
 func TestServer(t *testing.T) {
 	bin := buildDfs(t)
 	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	targets := t.TempDir()
+	t.Setenv(targetsEnv, targets)
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	s := start(t, ctx, bin)
+	namedTarget(t, targets, s, "after Start")
 	if got, want := s.Placeholders()["share"], strings.TrimPrefix(Share, "/"); got != want {
 		t.Errorf("{share} is %q, want %q", got, want)
 	}
@@ -223,6 +226,7 @@ func TestServer(t *testing.T) {
 	if err := s.Restart(ctx); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
+	namedTarget(t, targets, s, "after Kill and Restart")
 	if got := configured(t, s, "after Kill and Restart", squashed); got != reset {
 		t.Errorf("after Kill and Restart the share is %s, want %s, the one before", got, reset)
 	}
@@ -241,6 +245,9 @@ func TestServer(t *testing.T) {
 	}
 	if err := s.Stop(); err != nil {
 		t.Errorf("Stop: %v, want dfs stopped with exit 0", err)
+	}
+	if entries, _ := os.ReadDir(targets); len(entries) != 0 {
+		t.Errorf("after Stop the targets directory holds %d files, want none", len(entries))
 	}
 	if err := s.Restart(ctx); err == nil {
 		t.Errorf("Restart after Stop: accepted, want it refused")
@@ -792,7 +799,7 @@ func writeThroughServer(t *testing.T, s *Server) uint32 {
 	// The share squashes nobody, so root keeps root and may create at its
 	// root, which a new share leaves owned by root and not world-writable.
 	cred := nfsclient.AuthSys(0, 0)
-	fh := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "spares-write")
+	fh, _ := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "spares-write")
 	var w nfswire.Writer
 	w.Opaque(fh)
 	w.Uint64(0)
@@ -842,8 +849,8 @@ func mountRoot(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, path stri
 }
 
 // createOverNFS creates name in dir over NFSv3 and returns the new file's
-// handle.
-func createOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir []byte, name string) []byte {
+// handle and the gid its attributes carry.
+func createOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir []byte, name string) ([]byte, uint32) {
 	t.Helper()
 	var w nfswire.Writer
 	w.Opaque(dir)
@@ -882,5 +889,53 @@ func createOverNFS(t *testing.T, c *nfsclient.Client, cred nfsclient.Auth, dir [
 	if err != nil {
 		t.Fatalf("reading CREATE %s's handle: %v", name, err)
 	}
-	return fh
+	// post_op_attr: attributes_follow, then fattr3's type, mode, nlink, uid
+	// and gid.
+	const attrFollows, attrGID = 0, 5
+	var attr [attrGID + 1]uint32
+	for i := range attr {
+		if attr[i], err = r.Uint32(); err != nil {
+			t.Fatalf("reading CREATE %s's attributes: %v", name, err)
+		}
+	}
+	if attr[attrFollows] == 0 {
+		t.Fatalf("CREATE %s: the reply carries no attributes", name)
+	}
+	return fh, attr[attrGID]
+}
+
+// A fixture with the user self holds a group for dt's own gid, so a file
+// self creates over AUTH_SYS carries that gid, as a suite run as self
+// expects, rather than the anonymous one a gid no group holds falls back to.
+func TestServerSelfCreatesWithItsGID(t *testing.T) {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	if uid == 0 || gid == 0 {
+		t.Skip("the fixture user self needs an ordinary user's uid and gid; run the test as one")
+	}
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	s, err := Start(ctx, registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Users: []string{"self"}}, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	vals := s.Placeholders()
+	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
+	if err != nil {
+		t.Fatalf("the NFS address: %v", err)
+	}
+	c, err := nfsclient.Dial(ctx, addr)
+	if err != nil {
+		t.Fatalf("dialling the NFS adapter: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	cred := nfsclient.AuthSys(uid, gid)
+	if _, got := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "self-gid"); got != gid {
+		t.Errorf("a file self created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)
+	}
 }

@@ -68,6 +68,8 @@ suites:
       - test/commit-type-matches-diff_test.sh
       - test/commit-type-matches-diff.sh {base}
       - test/pr-bug-issue_test.sh              # pr-issue.yml's judge of a fix's linked issues
+      - test/grafana-dashboards_test.sh        # the dashboard check's own refusals
+      - test/grafana-dashboards.sh             # every provisioned dashboard: JSON, uids, variables, descriptions, engine series
       - .github/scripts/notify-outsiders_test.sh   # the Slack notice for an issue or pull request from outside the team
       - .github/scripts/p0-alerts_test.sh   # the Slack notice for an issue set to P0 on the board
       - test/no-ai-attribution.sh {base}
@@ -209,8 +211,8 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
-      # The remote tier's allocation checks, the recorders' and the block codec's, which skip
-      # under -race.
+      # The remote tier's and the transforms' allocation checks, their recorders' and the block
+      # codec's, which skip under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
@@ -252,6 +254,24 @@ suites:
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 105m, cell: 110m }
+  # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
+  # cell, because it runs on tmpfs and is non-blocking: it currently finds a deterministic
+  # "acknowledged writes lost" divergence on develop (#7939), so it would turn the
+  # night red until the engine or the model is fixed. It still runs and keeps its
+  # crashers under {out}.
+  # decision: non-blocking until #7939 is fixed; until then it stops at the first
+  # crasher, so it spends about a minute of its ten on new inputs. Make it blocking
+  # once #7939 is fixed.
+  fuzz-engine:
+    tier: nightly
+    blocking: false
+    needs: [linux]
+    cmd:
+      # FuzzEngine's own advice: on tmpfs, where some inputs that take seconds on ext4 don't.
+      # Some hosts mount /dev/shm noexec: probe it, else use TMPDIR.
+      - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; go test -list "^$t$" $p | grep -qx $t && TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
+      - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
+    timeout: { test: 15m, cell: 20m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
@@ -302,9 +322,8 @@ suites:
   # J1 to J3, the journal's write path, scaling and point lookups; J4 the offload offer
   # and the index insertion beside it, with the pin-bound row; J5 reclamation under
   # load; J8 the eviction-heavy cage's repack write amplification; and J7, the reseed
-  # after a reopen, shared with RFC 28 §4.3, whose stub-marks twin
-  # BenchmarkJ7_ReseedPlantedBits lives on its own unmerged row, while the row here
-  # measures the reseed against real recorded marks. Interpretable only beside the raw figures of the same
+  # after a reopen, shared with RFC 28 §4.3, measured against real recorded marks.
+  # Interpretable only beside the raw figures of the same
   # device, so run by hand with DITTOFS_BENCH_DIR on it, gating nothing, as engine-bench:
   # JOURNAL_BENCH_COUNT=1 in the environment takes one count. The pattern takes the raw
   # twins (BenchmarkRaw*) with the J rows, since a J row is read only as a fraction of its
@@ -951,28 +970,50 @@ suites:
   # comparer's control.
   # dt builds {bin}/fsfuzz as the user, and root copies it to /var/tmp: the workers run
   # under the domain users' uids, which may not reach {bin} inside the user's results.
-  # `fixture down` runs after a failed command too, and removes the containers, network,
-  # mounts and state it left.
-  # decision: manual until a round's cost is measured.
+  # `fixture down` runs after a failed command too, but not after a timeout, which
+  # returns before the remaining commands. It removes the containers, network, mounts
+  # and state the fixture left.
+  # decision: nightly, as a random block of rounds. The start round is drawn from
+  # /dev/urandom and logged with the range, so a failure replays from its round;
+  # a round is its seed (DESIGN.md §5.1). Two hosted samples measured 1.13 s a
+  # round over 50 rounds and 0.73 s over 800; at the slower figure 900 rounds are
+  # about 17 min, plus 66 s for the fixture and 40 s to build, an ~19-min cell.
+  # FuzzEngine has its own non-blocking cell until its known divergence is fixed;
+  # then it adds about 12, keeping the pair near 30 runner-minutes. Re-size n when
+  # dt history's p90 for this cell nears the 30m test limit, or the per-round cost
+  # changes.
+  # decision: the samba control is non-blocking until it has a green streak. A
+  # ref-vs-ref divergence is a fixture or comparer bug, or Samba nondeterminism,
+  # not a DittoFS one: the 900-round runs of 2026-12-11 diverged on
+  # readdir:listing (#7999), at rounds 501959099 and 771280224. A command-list cell is not retried, so a flake has no
+  # flaky grade; it is triaged from its report. Make it blocking once it holds.
+  # decision: a random round's failure is triaged by hand from its report. The
+  # tracker keys by test name, and round-N is not drawn again, so a deterministic
+  # divergence shows on one night and opens no per-test issue (DESIGN.md §12.4).
   # decision: the base has no fixture, since an option cannot drop one it inherits.
-  # decision: 200 rounds unminimised while known-smb.yaml is untriaged; raise both once the
-  # known set is in.
+  # decision: the base stays unminimised while known-smb.yaml is untriaged, and
+  # stops at its first divergence: the cell is skipped in CI, and an untriaged
+  # known set could otherwise fill the block once it turns on.
   fs-fuzz:
-    tier: manual
+    tier: nightly
+    blocking: false
     format: junit
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+      - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
-    timeout: { test: 60m, cell: 120m }
+    # The normal block is ~19m including the build; the test limit covers the
+    # block, and minimisation stops starting new replays after five minutes
+    # (fuzz.MinimiseBudget).
+    timeout: { test: 30m, cell: 35m }
     options:
       samba:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - /var/tmp/fsfuzz-bin run --proto smb --dut ref --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan (complete or capped), otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
         blocking: false
 

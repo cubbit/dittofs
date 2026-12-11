@@ -4,13 +4,13 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cubbit/dittofs/test/harness/needs"
 	"github.com/cubbit/dittofs/test/harness/plan"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/run"
@@ -49,7 +50,7 @@ func newRoot(out io.Writer) *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
-	root.AddCommand(newList(), newPlan(), newRun(), newReport(), newHistory(), newDoctor(), newKnown(), newDocs(), newCoverage(), newFlaky(), alias("unit"), alias("integration"), alias("e2e"))
+	root.AddCommand(newList(), newPlan(), newRun(), newReport(), newScore(), newHistory(), newDoctor(), newKnown(), newDocs(), newCoverage(), newFlaky(), alias("unit"), alias("integration"), alias("e2e"))
 	root.AddCommand(newEnv()...)
 	return root
 }
@@ -262,7 +263,7 @@ func shardCells(cells []plan.Cell, spec string) ([]plan.Cell, error) {
 func changedFiles(root, base string) ([]string, error) {
 	// --no-renames lists both sides of a rename, so a file moved out of a
 	// suite's paths still touches them.
-	out, err := exec.Command("git", "-C", root, "diff", "-z", "--no-renames", "--name-only", base+"...HEAD").Output()
+	out, err := needs.Command(context.Background(), "git", "-C", root, "diff", "-z", "--no-renames", "--name-only", base+"...HEAD").Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff %s...HEAD: %w", base, err)
 	}

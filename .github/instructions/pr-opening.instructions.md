@@ -133,16 +133,15 @@ A stacked PR targets the branch below it (`--base <branch-below>`) and says
 
 Prefer adding it to a GitHub stack on the PR below: when that one merges, GitHub retargets
 the upper PR onto the integration branch and rebases it, but auto-merge does not carry over,
-so enable it again then. A plain branch-on-branch PR gets no auto-merge until it targets the
-integration branch, since nothing gates a merge into the branch below, and its retarget is
-manual:
+so arm it again then, under the rule below. A plain branch-on-branch PR gets no auto-merge until
+it targets the integration branch, since nothing gates a merge into the branch below, and its
+retarget is manual:
 
 ```bash
 git fetch origin
 git rebase -S --onto origin/<target> origin/<branch-below>
 git push --force-with-lease
 gh pr edit <PR> --base <target>
-gh pr merge <PR> --auto
 ```
 
 ## Commands
@@ -151,11 +150,48 @@ gh pr merge <PR> --auto
 git fetch origin && git rebase -S origin/<target>
 git push -u origin <branch>
 gh pr create --base <target> --assignee @me --title "..." --body-file <file>
-gh pr merge <PR> --auto
 ```
 
-Always assign the PR to yourself, and always enable auto-merge. Before a push that changes an
-approved PR's own commits, disarm it (`gh pr merge <PR> --disable-auto`), and arm it again after the
-delta round ([`REVIEW.md`](../../REVIEW.md) §3). Both integration branches
-have a squash merge queue that also requires an approving review, green checks and signed
-commits, so `--auto` queues the PR once those are in place; it does not skip the review.
+Always assign the PR to yourself. Do not enable auto-merge when you open it. Arm it only once
+its current head is approved and it has no open review thread. Arm it with the script, from the
+checkout:
+
+```bash
+scripts/arm-pr.sh <PR>          # check, print the verdict, and arm on a pass
+scripts/arm-pr.sh --check <PR>  # check and print the verdict only
+```
+
+It prints `{"approved":...,"blocked":[...],"head":...,"open":...}` and arms only on `"approved":true`,
+`"blocked":[]` and `"open":0`,
+with `--match-head-commit` on the head it checked, so a push between the check and the arm
+cannot be armed unchecked. Do not arm with a bare `gh pr merge <PR> --auto`.
+
+The check counts each writer's latest verdict, so an approval from an account without write
+access does not count, and neither does one followed by a request for changes. It counts any
+thread it did not fetch as open. It is necessary, not sufficient: it matches only the exact tag,
+and reads no bot's review body and no Conversation-tab comment, so read those for a blocking
+point before you arm. Resolve each answered thread that is not an
+`issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
+the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
+writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. An `objection (blocking)` thread is
+resolved by its objector (`REVIEW.md` §2a). The script reads the bodies too: it refuses while
+a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
+no later approval of theirs follows; a re-requested reviewer still counts, and a dismissed
+review does not. A bot never approves, so its blocking points reach the check as threads
+instead. Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review
+body and thread yourself, and arm with `gh pr merge <PR> --auto --match-head-commit <head>`.
+
+Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
+(`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new
+head and no thread is open. After a rebase whose `git range-diff` shows no change to the PR's
+own commits, the reviewer re-approves without a new round (`REVIEW.md` §3). GitHub sends the
+reviewer no notice of a rebase, so ask for it: `gh pr edit <PR> --add-reviewer <login>`, with the
+approved SHA and the new head in a comment, so the reviewer can run the `git range-diff`.
+
+Why: the repository keeps an approval of an older head, and the merge queue requires
+an approving review, green checks and signed commits, but not resolved threads. So a PR
+armed at open, or before a delta round, merges on a stale approval or with a thread still
+open. Arming on the approved head with no open thread narrows both gaps; a thread opened
+while the PR is armed still merges open, so disarm the PR when one opens. A thread naming a
+security finding's class (`REVIEW.md` §2) stays open, and holds the PR, until a maintainer
+resolves it.

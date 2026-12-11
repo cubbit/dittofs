@@ -63,11 +63,7 @@ func startOrFail(t *testing.T, h *nodetest.Harness, what string) {
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start with %s: %v, want it started", what, err)
 	}
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 }
 
 // A node whose bootstrap names an api.listen address but loopback and

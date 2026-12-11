@@ -119,7 +119,10 @@ func (n *Node) secretsPass(ctx context.Context, wk settingsRead) secretsRead {
 			// since the provider's error does not tell a store error from a
 			// version that does not open. Retry it on reconcile's backoff
 			// once the two can be told apart.
-			out.refused[u.Section] = err
+			n.cfg.Logger.Warn("a secret does not read; its section is refused",
+				"key", u.Key, "kind", u.Kind.String(), "scope", u.Scope.Kind.String(),
+				"scope_id", fmt.Sprintf("%x", u.Scope.ID[:]), "error", err)
+			out.refused[u.Section] = unopened(u.Scope, u.Key, u.Kind)
 
 			continue
 		}
@@ -386,4 +389,13 @@ func (n *Node) pruneSecrets(ctx context.Context, held []entity.SecretVersion) {
 		n.cfg.Logger.Info("pruned a rotated secret's old versions below the reported one",
 			"secret", fmt.Sprintf("%x", ref[:]), "below", sv.Version)
 	}
+}
+
+// unopened is the refusal of the setting key at scope, whose reference names
+// a secret of kind that could not be read or opened. It names the field and
+// the rule and never the provider's error, which prints the reference's ID
+// and does not tell a store error from a version that does not open.
+func unopened(scope entity.SettingScope, key string, kind entity.SecretKind) error {
+	return settings.Write{Scope: scope, Key: key}.Refuse(
+		"names a secret of kind " + kind.String() + " that could not be read or opened")
 }

@@ -11,4 +11,5 @@ type Namespace struct {
 	Store      [16]byte // the remote store's scope ID; zero names none
 	Bound      []byte   // the bound fields, encoded by the settings schema
 	Generation uint64   // raised by every put
+	Managed    Managed  // the provisioning source that declares it; zero for none
 }

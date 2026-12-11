@@ -189,11 +189,7 @@ func TestAWalkTheSettingsMovedUnderIsReadAgain(t *testing.T) {
 	if err := answered(t, started); err != nil {
 		t.Fatalf("Start with a setting written during the walk: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 	select {
 	case got := <-first:
 		if got != "OTHER" {

@@ -305,12 +305,20 @@ func v26(t *testing.T, opts ...enginetest.Option) {
 // invalid reports whether err is ErrInvalid.
 func invalid(err error) bool { return errors.Is(err, vfs.ErrInvalid) }
 
-// loseRun makes the journal lose src's run p: the file, id its ID, is
-// committed and a group commit runs after it, so a recorded sync mark proves
-// the run synced; then a byte of p's record is flipped in the segment's
-// durable image and the process crashed, so the restart replays the loss over
+// loseRun makes the journal lose src's run p: corrupt flips a byte of p's
+// record, and the process is crashed, so the restart replays the loss over
 // the synced run.
 func loseRun(t *testing.T, c *composition, src vfs.Handle, id entity.FileID, p []byte) {
+	t.Helper()
+	corrupt(t, c, src, id, p)
+	c.Crash()
+}
+
+// corrupt makes src's run p fail to verify: the file, id its ID, is
+// committed and a group commit runs after it, so a recorded sync mark proves
+// the run synced; then a byte of p's record is flipped in the segment's
+// durable image, which the journal's next read of p meets.
+func corrupt(t *testing.T, c *composition, src vfs.Handle, id entity.FileID, p []byte) {
 	t.Helper()
 	if _, err := c.fs.Commit(t.Context(), c.admin, vfs.Anonymous(src), 0, 0); err != nil {
 		t.Fatal(err)
@@ -351,7 +359,6 @@ func loseRun(t *testing.T, c *composition, src vfs.Handle, id entity.FileID, p [
 	if !flipped {
 		t.Fatal("the journal's segments hold no record of the run")
 	}
-	c.Crash()
 }
 
 // A clone the engine or the store would refuse is refused before setuid and

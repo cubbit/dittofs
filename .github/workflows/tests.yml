@@ -5,7 +5,8 @@
 # dt run CELL, on the runner the plan names: the blocking cells in run, the
 # others in non-blocking, which nothing waits for. gate waits for plan and run,
 # always runs, and is the check that decides. post, after a push to develop,
-# posts the blocking cells' failures to the develop-status issue.
+# posts the blocking cells' failures to the develop-status issue; score, on the
+# schedule, posts the nightly conformance score to #dittofs-ci.
 #
 # The suites move in from their own workflows one at a time. A conformance
 # suite runs here beside its old job until their results match on 5
@@ -148,7 +149,10 @@ jobs:
           # nothing. Each comes off the list with its first green test;
           # delete the skip once the adapters run on vfs.Service.
           # unit/windows moves no file bytes but is skipped for its cost;
-          # journal-platforms.yml covers the journal on Windows. The select
+          # journal-platforms.yml covers the journal on Windows. fs-fuzz's base
+          # cell compares DittoFS over SMB, which the node does not serve yet,
+          # so it is skipped while the node serves no SMB; its samba control
+          # compares the reference against itself and runs. The select
           # after the skip keeps only the suites that have moved in (the
           # header), so a new suite runs only once it is named there.
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
@@ -156,6 +160,7 @@ jobs:
                   "clients", "fio-verify", "system")
                   or (.name | test("^(cthon04|nfstest)/badger-s3/"))
                   or IN(.name; "unit/windows", "e2e/cross-protocol",
+                    "fs-fuzz",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
@@ -166,6 +171,8 @@ jobs:
                 or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
+                or .suite == "fuzz-engine"
+                or .suite == "fs-fuzz"
                 or .suite == "lint-extra"
                 or .suite == "settings-scan-smoke"
                 or .suite == "remote-bench"
@@ -972,3 +979,80 @@ jobs:
           runs=("$RUNNER_TEMP"/results/dt-run-*/*/summary.json)
           cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
           "$RUNNER_TEMP/dt" report --failures --post "$cells" "${runs[@]%/summary.json}"
+
+  # On the schedule only, after gate, one conformance score for the whole run:
+  # the share of conformance tests that passed, by protocol and cell, and the
+  # change since a recent scheduled run. It reads the runs every job gate waits
+  # for uploaded, and posts to #dittofs-ci through the incoming webhook the P0
+  # alerts already use. A missing webhook or no run posts nothing; the job is
+  # continue-on-error, so the score never turns the run red.
+  score:
+    name: score
+    needs: [plan, gate]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/develop' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build dt
+        run: go build -o "$RUNNER_TEMP/dt" ./cmd/dt
+
+      - name: Download the results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dt-run-*
+          path: ${{ runner.temp }}/results
+
+      - name: Compute the conformance score
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BLOCKING: ${{ needs.plan.outputs.blocking }}
+          FIXED: ${{ needs.plan.outputs.fixed }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          runs=("$RUNNER_TEMP"/results/dt-run-*/*/summary.json)
+          if [ "${#runs[@]}" -eq 0 ]; then
+            echo "No conformance run uploaded results." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
+          planned=()
+          [ -z "$cells" ] || planned=(--planned "$cells")
+          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack --md "$RUNNER_TEMP/score.md" \
+            "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.txt"
+          cat "$RUNNER_TEMP/score.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # The webhook is only in this step, so a compute failure never has it.
+      - name: Post the conformance score
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_P0_WEBHOOK }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/score.txt" ]; then
+            exit 0
+          fi
+          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+            echo "SLACK_P0_WEBHOOK is not set; not posting the conformance score"
+            exit 0
+          fi
+          jq -n --rawfile text "$RUNNER_TEMP/score.txt" \
+            '{text: $text, unfurl_links: false, unfurl_media: false}' > "$RUNNER_TEMP/slack.json"
+          if ! curl -q --silent --show-error --fail-with-body --globoff --proto '=https' \
+            --connect-timeout 5 --max-time 10 --retry 0 \
+            -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/slack.json" \
+            --url "$SLACK_WEBHOOK_URL"; then
+            echo "::warning::Slack did not accept the conformance score"
+          fi

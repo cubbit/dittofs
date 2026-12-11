@@ -363,11 +363,13 @@ are three kinds of allowed label, and a list of forbidden ones.
    are summed into `_other`, which only ever adds, and the node raises
    `metrics_label_capped` naming the metric (§3.9). When an entity is removed, the
    component that created its series deletes them, freeing its place. An entity label
-   takes the object's name, not an internal ID, with one exception: a journal has
+   takes the object's name, not an internal ID, with three exceptions: a journal has
    no name, only its identity, so the `journal` label is that identity as 32
    lower-case hex digits, the value its conditions name (§3.9). The `share` label of §2.5's
    gauges takes the share's ID until the engine's share bindings carry the share's
-   name. A share re-homed into a namespace of its
+   name. The `namespace` label of the remote tier's and the transforms' metrics takes the
+   namespace's ID, which a rename leaves unchanged, since the components that record them
+   know a namespace by its ID alone. A share re-homed into a namespace of its
    own ([RFC 27](rfc-27-namespace-migration.md)) makes `namespace` grow with shares, so
    on namespace-labelled metrics ([RFC 9 §10](rfc-9-gc.md#10.%20Observability)) the cap is
    the bound that holds.
@@ -381,7 +383,7 @@ a span attribute (§5, §6).
 
 **No share or shard label on any counter or histogram.** This generalises
 [RFC 16 §8.1](rfc-16-metadata-store.md#8.1%20Metrics): at 10⁴ shares, a share
-label on `vfs_op_seconds` multiplies its 8,500 series by 10⁴. A per-share count of
+label on `vfs_op_seconds` multiplies its 5,100 series by 10⁴. A per-share count of
 events is read through the management API from the component that keeps it, or
 from traces.
 
@@ -418,8 +420,12 @@ its cap of 64 values, every protocol in use — a node **MUST** export no more t
 all and no single metric more than **10,000**, histogram buckets included. Both
 are fixed design limits, checked by counting after the reference workload (§12);
 a table whose metric cannot fit is a defect in that table. `vfs_op_seconds` sets
-the scale: about 45 operations × 3 protocols × 3 outcomes × 21 series per
-histogram (18 boundaries, `+Inf`, `_sum`, `_count`) is 8,505.
+the scale, each of its series resolved on first use (§2.9), so only the
+operations a protocol reaches count: today 28 under `nfs3` (NFSv3, MOUNT, NLM
+and NSM, `SignIn` and `MoveTarget` included), 50 under `nfs4`, none under
+`smb`, and 3 under `none` (`SignIn`, `ChannelDown`, `NoticeCallbacks`), 81 in
+all, × 3 outcomes × 21 series per histogram (18 boundaries, `+Inf`, `_sum`,
+`_count`) is 5,103. Once SMB reaches all 61 operations it is 142 × 63, 8,946.
 
 > ponytail: the budget is checked by one count at one profile. Past it, add a
 > per-metric series limit in the exporter that drops and counts new series,
@@ -483,8 +489,8 @@ misses what the other saw. §11 lists the duplicates in the set today.
 
 ### 2.9 Recording
 
-- A series a request touches is resolved once, at construction or when its entity is
-  added; recording is an atomic add or an observe, with no label lookup and no
+- A series a request touches is resolved once, at construction, when its entity is
+  added or on its first use; recording is an atomic add or an observe, with no label lookup and no
   allocation.
 - The registry refuses a metric whose name, unit word, prefix or labels break §2.1–§2.4
   when it is registered, so every unit test that builds a component checks its names.
@@ -545,7 +551,7 @@ owner.
 
 | Scope | Raised by | Applies to |
 | --- | --- | --- |
-| store | the syncer, the remote store | itself, and every share whose flow uses it |
+| store | the syncer, the remote store, the transforms | itself, and every share whose flow uses it, except the transforms' `material_unavailable`, which applies to the store alone: a share reads a master key's outage from its namespace's condition (§3.9) |
 | namespace | GC, transforms, the claim | itself, and every share in it |
 | journal | the journal, the engine | itself, and every share it serves |
 | share | the engine, snapshots, backups, the service | itself |
@@ -555,7 +561,7 @@ owner.
 - **A subject's status is the worst severity among its conditions** — its own and
   those that apply to it — and healthy with none.
 - **A share's status reads its own conditions and those of the store, namespace
-  and journal behind it.** So a store denial shows on `profiles`, named as the
+  and journal behind it that apply to it (the table above).** So a store denial shows on `profiles`, named as the
   store's, with no second condition raised.
 - **A share's conditions never set its node's status.** The node reports how many
   of its shares are degraded and unhealthy, and lists the worst. A node serving
@@ -740,7 +746,7 @@ row.
 | `copied_image` | [RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model) | node | unhealthy; waits for an operator, and clears once no namespace answers copy | page at once |
 | `namespace_unclaimed` | [RFC 27 §2.1](rfc-27-namespace-migration.md#2.1%20One%20installation%20per%20namespace%2C%20proven%20by%20a%20claim), [RFC 23 §2.2](rfc-23-control-plane.md#2.2%20Start%20and%20stop) | namespace, naming the answer: copy, foreign, pending or unread | unhealthy: a copy's shares serve reads only and wait for an operator's `:accept-copy`; the others' shares are not attached | page at once; `pending` and `unread` only after 5 min |
 | `clock_unsynchronised` | [RFC 0 §10](rfc-0-data-lifecycle.md#10.%20Failure%20model) | node | degraded | ticket |
-| `material_unavailable` | [RFC 5 §6](rfc-5-transforms.md#6.%20Observability) | namespace | unhealthy: behaves as an unavailable remote | page at 5 min |
+| `material_unavailable` | [RFC 5 §6](rfc-5-transforms.md#6.%20Observability) | namespace, naming the material ID; for a master key the provider cannot use, the store too, raised before any namespace loads, and each namespace whose key records the master key wraps | unhealthy: behaves as an unavailable remote; on the store, the store alone, not its shares (§3.3) | page at 5 min |
 | `material_unknown` | [RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data) | namespace, naming the material ID the census lists and the provider was never given | unhealthy: behaves as an unavailable remote | page at 5 min |
 | `material_destroyed` | [RFC 5 Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data) | namespace, naming the material ID | unhealthy, `data_loss`, while a census entry or a journal-held chunk depends on the material, or while that is not yet known: every remote-only chunk it covered is Lost. The engine evaluates it, since only it sees the census and the journal. Material nothing depends on, such as a retired key whose census was empty, raises nothing; the condition clears once nothing depends on it | page at once |
 | `config_generation_behind` | [RFC 13 §8](rfc-13-configuration.md#8.%20Observability) | node | degraded, past the 5 s propagation bound | ticket at 5 min |

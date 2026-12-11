@@ -372,6 +372,11 @@ func TestOffload_WidenCarriesNeighboursFrozen(t *testing.T) {
 			t.Fatalf("the widened offer's versions run %v..%v, want %v..%v", o.Oldest, o.Newest, v, v)
 		}
 		offloadWrite(t, h, id, 0, bytes.Repeat([]byte{'x'}, 64<<10))
+		// The overwrite's behind-seal lifts retained pieces; sync it before
+		// the first read, or the lift can land between the two reads.
+		if _, err := h.Sync(t.Context(), id); err != nil {
+			t.Fatalf("sync the overwrite: %v", err)
+		}
 		if got := offeredAt(t, o, 0, 64<<10); !bytes.Equal(got, left) {
 			t.Fatalf("the offer's reader returned other bytes for a neighbour overwritten during the offer")
 		}

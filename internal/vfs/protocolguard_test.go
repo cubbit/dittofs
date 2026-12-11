@@ -15,8 +15,9 @@ import (
 )
 
 // emitters is every file allowed to read a call's protocol label: the
-// access event's emitter. The label is for observability alone.
-var emitters = map[string]bool{"internal/vfs/authz/authz.go": true}
+// access event's emitter and vfs_op_seconds'. The label is for
+// observability alone.
+var emitters = map[string]bool{"internal/vfs/authz/authz.go": true, "internal/vfs/timed.go": true}
 
 // guarded is every package directory, relative to the module root, whose
 // rules must read a capability the caller states, never a protocol kind;

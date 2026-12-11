@@ -228,7 +228,8 @@ func TestWellKnownSpellings(t *testing.T) {
 }
 
 // No principal behind a SID, an API-only account and a deleted user are
-// each ErrUnknownPrincipal; an unmapped uid, gid or SID is counted by scheme.
+// each ErrUnknownPrincipal; a uid no record holds, with no directory, is the
+// number's own principal; an unmapped uid, gid or SID is counted by scheme.
 func TestFindUnknown(t *testing.T) {
 	r := naming(t)
 	ctx := context.Background()
@@ -255,8 +256,8 @@ func TestFindUnknown(t *testing.T) {
 		t.Errorf("Spell(deleted bob, sid) = %+v, %v; want ErrUnknownPrincipal", sp, err)
 	}
 
-	if _, err := r.srv.Find(ctx, pid.Spelling{Scheme: pid.SchemeUID, Num: 4242}, pid.FindOpts{}); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
-		t.Fatalf("Find(uid 4242): %v, want ErrUnknownPrincipal", err)
+	if p, err := r.srv.Find(ctx, pid.Spelling{Scheme: pid.SchemeUID, Num: 4242}, pid.FindOpts{}); err != nil || p != entity.NumericUser(4242) {
+		t.Fatalf("Find(uid 4242) = %v, %v; want the number's own principal", p, err)
 	}
 	for scheme, want := range map[string]float64{"uid": 1, "gid": 0, "sid": 1} {
 		if got := r.counter(t, "identity_unmapped_total", "scheme", scheme); got != want {
@@ -307,6 +308,18 @@ func TestDeferredSchemes(t *testing.T) {
 		}
 		if sp, err := r.srv.Spell(ctx, entity.Everyone, scheme); !errors.Is(err, vfserr.ErrInvalid) {
 			t.Errorf("Spell in scheme %d = %+v, %v; want ErrInvalid", scheme, sp, err)
+		}
+	}
+}
+
+// Before any State is applied, a uid or gid no record holds is
+// ErrUnavailable, never a bare number: the server cannot yet tell whether a
+// directory is configured, under which the number is refused.
+func TestFindUnheldNumberBeforeApply(t *testing.T) {
+	r := newResolving(t)
+	for _, sp := range []pid.Spelling{{Scheme: pid.SchemeUID, Num: 4242}, {Scheme: pid.SchemeGID, Num: 4242}} {
+		if p, err := r.srv.Find(context.Background(), sp, pid.FindOpts{}); !errors.Is(err, vfserr.ErrUnavailable) {
+			t.Errorf("Find(%+v) before Apply = %v, %v; want ErrUnavailable", sp, p, err)
 		}
 	}
 }

@@ -1613,7 +1613,8 @@ that gauge's name with `_limit`, labelled `half` alone ([RFC 25 §2.2](rfc-25-ob
 per-store cap, three quarters of it rounded down, at least one and, with a pool of more than
 one, at most the pool less one; and the bound on bytes in flight, `syncer_workers` times the
 per-worker figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), which depends on `Max` and so cannot be derived from
-`syncer_workers`. The throttle limit is exported as `syncer_throttle_window`, so its cap is
+`syncer_workers`. `syncer_workers` and `syncer_detached_buffers` are also labelled `half` alone, since no
+store owns the pool or the detached-buffer cap. The throttle limit is exported as `syncer_throttle_window`, so its cap is
 `syncer_throttle_window_limit`. The syncer
 **MUST** make every metric below observable:
 

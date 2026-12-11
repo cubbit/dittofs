@@ -778,6 +778,39 @@ func TestARenameBetweenTwoNamesOfOneFileLeavesItsOpensAlone(t *testing.T) {
 	}
 }
 
+// A rename that changes nothing, of a directory or a file onto its own name
+// or of a file onto another of its names, answers each directory's WCC with
+// a Before, equal to its After and to the directory as it was, so a client
+// sees no change (RFC 8881 section 18.26.3).
+func TestARenameThatChangesNothingAnswersAnUnchangedWCC(t *testing.T) {
+	n := newNames(t)
+	ctx := t.Context()
+	root := n.fs.Root
+	n.create(t, n.admin, root, "dir", vfs.CreateDir)
+	f := n.create(t, n.admin, root, "file", vfs.CreateRegular)
+	_, err := n.Link(ctx, n.admin, root, []byte("link"), f.Handle)
+	n.must(t, err)
+	for _, c := range []struct{ name, from, to string }{
+		{"a directory onto itself", "dir", "dir"},
+		{"a file onto itself", "file", "file"},
+		{"a file onto its hard link", "file", "link"},
+	} {
+		was, err := n.GetAttr(ctx, n.admin, root)
+		n.must(t, err)
+		r, err := n.Rename(ctx, n.admin, vfs.Target{H: root}, []byte(c.from), root, []byte(c.to), false)
+		if err != nil {
+			t.Fatalf("rename %s: %v", c.name, err)
+		}
+		for side, w := range map[string]vfs.WCC{"source": r.From, "target": r.To} {
+			if w.Before == nil {
+				t.Errorf("rename %s: %s WCC has no Before, want the directory's at version %v", c.name, side, was.Version)
+			} else if w.Before.Version != was.Version || w.After.Version != was.Version {
+				t.Errorf("rename %s: %s WCC Before version %v, After %v; want both %v, the directory's", c.name, side, w.Before.Version, w.After.Version, was.Version)
+			}
+		}
+	}
+}
+
 // Every right a rename needs is decided before open state is asked: a
 // rename the sticky rule refuses on the file it would replace recalls no
 // lease on the file it would move.

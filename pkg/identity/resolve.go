@@ -13,8 +13,8 @@ import (
 // GrantVersion and its export policy; narrowed is why admission held the call
 // to read-only before resolution: ReadOnlyNotNarrowed, ReadOnlyShare or
 // ReadOnlyClient, never ReadOnlyGrant, which resolution sets itself. Resolve
-// answers vfserr.ErrAccess for a disabled or deleted principal, a deleted
-// Anonymous, a principal over the group cap, or a Secret identity while NTLM
+// answers vfserr.ErrAccess for a disabled or deleted principal, as a
+// *ReleaseOnly, a deleted Anonymous, a principal over the group cap, or a Secret identity while NTLM
 // is off, and vfserr.ErrUnavailable for
 // an undecidable lookup or an incomplete group closure.
 type Resolver interface {
@@ -37,6 +37,20 @@ type Resolver interface {
 	// itself.
 	Current() uint64
 }
+
+// ReleaseOnly is Resolve's refusal of a caller mapped to a user or machine
+// whose record is disabled or deleted, a directory account gone included
+// (RFC 18 §3.7). It is Err, a vfserr.ErrAccess, under errors.Is, so every
+// call that grants state or reads or writes data is refused as before; only
+// a call that gives state back, which the filesystem names, takes it as an
+// answer and acts as Mapped, the principal the state is held under.
+type ReleaseOnly struct {
+	Mapped entity.Principal
+	Err    error
+}
+
+func (e *ReleaseOnly) Error() string { return e.Err.Error() }
+func (e *ReleaseOnly) Unwrap() error { return e.Err }
 
 // Caller is what one call acts as on one share. Every field any check reads
 // is here.

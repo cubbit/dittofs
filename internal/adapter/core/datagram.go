@@ -127,7 +127,8 @@ func (s *Server) datagramLoop(b *bound) {
 			s.dropDatagram(b, src, "the receive pool")
 			continue
 		}
-		copy(rec.B, buf[:n])
+		// TryGet(n) gives cap(rec.B) >= n: the append stays in charged bytes.
+		rec.B = append(rec.B, buf[:n]...)
 		d := datagram{rec: rec, src: src, local: b.addr.Addr().Unmap()}
 		if b.pktinfo {
 			d.local = pktinfoDst(oob[:oobn])

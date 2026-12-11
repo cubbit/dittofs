@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,14 +64,16 @@ func testWriteAllOrNothing(t *testing.T, kvo Opener) {
 
 // What fn sets in meta's audit record is what the record holds, and a field
 // set only by an attempt that conflicted is not: each attempt starts from
-// the record as it was passed in.
+// the records as they were passed in, a further record among them, and a
+// further record the conflicted attempt appended is not written.
 func testWriteRestoresMeta(t *testing.T, kvo Opener) {
 	for _, b := range kvo.backends() {
 		t.Run(b.name, func(t *testing.T) {
 			s, h := heldStore(t, b)
 			cp := s.ControlPlane()
 			must(t, errOf(cp.PutSetting(ctx, entity.Setting{Scope: instScope, Key: "k", Value: []byte("1")}, 0)))
-			meta := entity.WriteMeta{Audit: &entity.AuditRecord{Source: "client", Target: entity.ResourceRef{Kind: entity.ResourceNetgroup}}}
+			more := []entity.AuditRecord{{Source: "further", Target: entity.ResourceRef{Kind: entity.ResourceNetgroup}}}
+			meta := entity.WriteMeta{Audit: &entity.AuditRecord{Source: "client", Target: entity.ResourceRef{Kind: entity.ResourceNetgroup}}, More: &more}
 			attempts := 0
 			outer, inner := race(h,
 				func() error {
@@ -81,6 +84,8 @@ func testWriteRestoresMeta(t *testing.T, kvo Opener) {
 						}
 						if attempts == 1 {
 							meta.Audit.Change = []byte("first attempt only")
+							more[0].Change = []byte("first attempt only")
+							more = append(more, entity.AuditRecord{Source: "appended", Target: entity.ResourceRef{Kind: entity.ResourceNetgroup}})
 						}
 						meta.Audit.After, meta.Audit.Outcome = 7, []byte("applied")
 						return errOf(tx.PutNetgroup(entity.Netgroup{Name: "lab"}, 0))
@@ -95,9 +100,14 @@ func testWriteRestoresMeta(t *testing.T, kvo Opener) {
 				t.Fatalf("attempts of a write whose read moved: got %d, want 2", attempts)
 			}
 			got := audits(t, cp, entity.AuditFilter{})
-			if len(got) != 1 {
-				t.Fatalf("audit records: got %d, want 1", len(got))
+			further := slices.IndexFunc(got, func(a entity.AuditRecord) bool { return a.Source == "further" })
+			if len(got) != 2 || further < 0 {
+				t.Fatalf("audit records: got %+v, want the first and the one further record passed in", got)
 			}
+			if got[further].Change != nil {
+				t.Errorf("further record's change set only by the conflicted attempt: got %q, want unset", got[further].Change)
+			}
+			got = slices.Delete(got, further, further+1)
 			if got[0].Change != nil {
 				t.Errorf("audit change set only by the conflicted attempt: got %q, want unset", got[0].Change)
 			}

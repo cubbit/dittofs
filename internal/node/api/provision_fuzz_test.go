@@ -67,6 +67,14 @@ func checkProvisioned(t *testing.T, f provisioningFile) {
 	if f.Source == "" || f.Revision == 0 {
 		t.Fatalf("source, revision = %q, %d, want both set", f.Source, f.Revision)
 	}
+	for kind, empty := range map[string]bool{
+		"nodes": hasKey(f.Nodes, ""), "stores": hasKey(f.Stores, ""), "namespaces": hasKey(f.Namespaces, ""),
+		"grants": hasKey(f.Grants, ""), "quotas": hasKey(f.Quotas, ""),
+	} {
+		if empty {
+			t.Fatalf("%s holds an empty key, want it refused", kind)
+		}
+	}
 	for k, u := range f.Users {
 		if u.Name != k || k == "" {
 			t.Fatalf("users[%q].name = %q, want its key", k, u.Name)
@@ -136,4 +144,9 @@ func checkProvisioned(t *testing.T, f provisioningFile) {
 			}
 		}
 	}
+}
+
+func hasKey[T any](m map[string]T, k string) bool {
+	_, ok := m[k]
+	return ok
 }

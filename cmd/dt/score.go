@@ -1,0 +1,131 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/cubbit/dittofs/test/harness/history"
+	"github.com/cubbit/dittofs/test/harness/report"
+)
+
+func newScore() *cobra.Command {
+	var format, results, mdFile string
+	var ci bool
+	var previous, planned []string
+	cmd := &cobra.Command{
+		Use:   "score [RUN...]",
+		Short: "Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run",
+		Long: "Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run.\n\n" +
+			"Known failures count as failures; expected skips are left out of the total and shown beside it. RUN is a run's directory, as dt report takes one. Several runs, as each CI job uploads one, merge by cell, the last run's cell winning.",
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case !slices.Contains(history.ScoreFormats, format):
+				return fmt.Errorf("--format %q is not one of %s", format, strings.Join(history.ScoreFormats, ", "))
+			case ci && cmd.Flags().Changed("previous"):
+				return errors.New("give --ci or --previous, not both")
+			}
+			root, err := repoRoot()
+			if err != nil {
+				return err
+			}
+			dir := resultsDir(root, results)
+			if len(args) == 0 {
+				run, err := runDir(dir, "")
+				if errors.Is(err, errNoRun) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				args = []string{run}
+			}
+			current, err := readRuns(dir, args, cmd.ErrOrStderr())
+			if err != nil {
+				return err
+			}
+			var prev []report.Run
+			switch {
+			case len(previous) > 0:
+				prev, err = readRuns(dir, previous, cmd.ErrOrStderr())
+				if err != nil {
+					return err
+				}
+				if !history.HasConformance(prev) {
+					_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "no previous conformance result: the runs given have none")
+					prev = nil
+				}
+			case ci:
+				prev, err = history.NewestConformance(cmd.Context(), scoreBaselineRuns, "develop", "schedule", cmd.ErrOrStderr())
+				if err == nil && prev == nil {
+					err = errors.New("no completed scheduled run of tests.yml on develop has a readable conformance result")
+				}
+				if err != nil {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "no previous run: %v\n", err)
+					prev = nil
+				}
+			}
+			rep := history.ScorePlanned(current, prev, planned)
+			if mdFile != "" {
+				f, err := os.Create(mdFile)
+				if err != nil {
+					return err
+				}
+				err = rep.Write(f, "md")
+				if cerr := f.Close(); err == nil {
+					err = cerr
+				}
+				if err != nil {
+					return err
+				}
+			}
+			return rep.Write(cmd.OutOrStdout(), format)
+		},
+	}
+	cmd.Flags().StringVar(&format, "format", "text", "text, md, slack or json")
+	cmd.Flags().StringVar(&results, "results", "", "where the runs are, relative to the checkout's root (default test/harness/results)")
+	cmd.Flags().StringVar(&mdFile, "md", "", "also write the report as Markdown to this file, as the job summary needs it")
+	cmd.Flags().BoolVar(&ci, "ci", false, "compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN")
+	cmd.Flags().StringSliceVar(&previous, "previous", nil, "compare with these runs, as RUN names or paths")
+	cmd.Flags().StringSliceVar(&planned, "planned", nil, "the conformance cells the run planned; one no run wrote is listed as not run")
+	cmd.ValidArgsFunction = completeRuns
+	_ = cmd.RegisterFlagCompletionFunc("format", fixed(history.ScoreFormats...))
+	return cmd
+}
+
+// scoreBaselineRuns is how many scheduled runs --ci looks back through for
+// the newest one with a readable conformance result.
+const scoreBaselineRuns = 5
+
+// readRuns reads each run named, by its directory name in results or its path.
+// A run that can't be read is skipped with a warning, as the baseline is: one
+// lost artifact must not stop the score.
+func readRuns(results string, names []string, warn io.Writer) ([]report.Run, error) {
+	runs := make([]report.Run, 0, len(names))
+	for _, name := range names {
+		dir, err := runDir(results, name)
+		if err == nil {
+			var r report.Run
+			r, err = report.Read(dir)
+			if err == nil {
+				runs = append(runs, r)
+				continue
+			}
+		}
+		_, _ = fmt.Fprintf(warn, "skipped the run %s: %v\n", name, err)
+	}
+	// A run's name begins with the time it started, so this is oldest first;
+	// Score merges a cell from the last run that has it.
+	if len(runs) == 0 && len(names) > 0 {
+		return nil, fmt.Errorf("no run could be read from %s", strings.Join(names, ", "))
+	}
+	slices.SortFunc(runs, func(a, b report.Run) int { return strings.Compare(a.Name, b.Name) })
+	return runs, nil
+}

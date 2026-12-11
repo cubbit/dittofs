@@ -422,7 +422,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	server := adapter.Server{Installation: inst.ID, Node: cfg.Bootstrap.Node.ID}
 	n.retry = newRetrier(cfg.Clock)
 	n.drains, n.endDrains = context.WithCancel(context.Background())
-	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
+	ad := adapterDeps(n.fs.Timed(), server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
 	ad.DialClient = in.dialClient
 	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)

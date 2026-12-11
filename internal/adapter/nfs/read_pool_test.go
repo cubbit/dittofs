@@ -112,3 +112,72 @@ func TestAReadsPooledBufferIsReusedOnlyOnceNothingHoldsIt(t *testing.T) {
 		t.Errorf("the COMPOUND's retransmission answered %d bytes ending %x, want the %d bytes it was first answered, ending %x", len(again), again[max(len(again)-tail, 0):], len(first), first[len(first)-tail:])
 	}
 }
+
+// A READ that reaches its file's end answers the file's bytes and nothing
+// past them, though its data's buffer, from the read pool, last held a longer
+// file's: over loopback, NFSv3 READs of B leave B's bytes in the pool's
+// buffers; then an NFSv3 READ and an NFSv4.0 COMPOUND's READ of A, shorter,
+// each asking B's length, answer A's bytes alone, at its end (RFC 1813
+// section 3.3.6, RFC 7530 section 16.23). Catches a handler that sends its
+// data's buffer at the count it asked rather than cut to the bytes the
+// service read: its data would run past A's end into what the buffer held,
+// B's bytes or, under the race detector, the poison.
+func TestAReadAtTheEndAnswersOnlyTheFilesBytes(t *testing.T) {
+	const (
+		long      = 1 << 10 // B's length, and every READ's count
+		short     = 100     // A's length
+		readsOfB  = 8       // enough to draw the pool's free buffers and leave B's bytes in them
+		procRead3 = 6       // NFSv3's READ, RFC 1813 section 3.3.6
+		eofTrue   = 1
+	)
+	d := leakChecked(t)
+	c := client(t, serving(t, serve(t, d, nfsSettings(allVersions))))
+	mem := d.VFS.(*memory.Service)
+	exportAs(t, mem, "none", "none", "sys")
+	file := func(name string, seed byte, n int) (vfs.Handle, []byte) {
+		t.Helper()
+		made, err := mem.Create(t.Context(), mem.Admin(), mem.Store.Root, []byte(name), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, n)
+		for i := range data {
+			data[i] = seed + byte(i)
+		}
+		if _, err := mem.Write(t.Context(), mem.Admin(), vfs.Anonymous(made.Handle), 0, data, vfs.FileSync); err != nil {
+			t.Fatal(err)
+		}
+		return made.Handle, data
+	}
+	fileA, dataA := file("a", 'a', short)
+	fileB, dataB := file("b", 'B', long)
+	do := func(what string, call nfsclient.Call) []byte {
+		t.Helper()
+		call.Prog, call.Cred = progNFS, nfsclient.AuthSys(plainUID, plainUID)
+		rep, err := c.Do(within(t), call)
+		if err != nil || rep.Denied || rep.Stat != 0 {
+			t.Fatalf("%s = %+v, %v; want an accepted reply", what, rep, err)
+		}
+		return rep.Body
+	}
+	read3 := func(what string, fh vfs.Handle) read3Reply {
+		t.Helper()
+		var r read3Reply
+		decodeAll(t, &r, do(what, nfsclient.Call{Vers: 3, Proc: procRead3, Args: append(opaque(fh), words(0, 0, long)...)}))
+		return r
+	}
+
+	for i := range readsOfB {
+		if r := read3("an NFSv3 READ of B", fileB); r.Status != 0 || !bytes.Equal(r.OK.Data, dataB) {
+			t.Fatalf("NFSv3 READ %d of B answered status %d and %d bytes, want NFS3_OK and B's %d", i, r.Status, len(r.OK.Data), long)
+		}
+	}
+	if r := read3("an NFSv3 READ of A", fileA); r.Status != 0 || !r.OK.EOF || !bytes.Equal(r.OK.Data, dataA) {
+		t.Errorf("an NFSv3 READ of %d bytes of A answered status %d, eof %v and %d bytes %x, want NFS3_OK, eof and A's %d bytes alone", long, r.Status, r.OK.EOF, len(r.OK.Data), r.OK.Data, short)
+	}
+	args := append(append(words(0, 0, 2), putFH(fileA)...), readOf(0, long)...)
+	got := do("an NFSv4.0 COMPOUND reading A", nfsclient.Call{Vers: 4, Proc: procCompound, Args: args})
+	if want := append(words(0, 0, 2, codePutFH, 0, codeRead, 0, eofTrue), opaque(dataA)...); !bytes.Equal(got, want) {
+		t.Errorf("an NFSv4.0 READ of %d bytes of A answered\n%x\nwant A's %d bytes alone, at its end\n%x", long, got, short, want)
+	}
+}

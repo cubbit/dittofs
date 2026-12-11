@@ -1059,7 +1059,7 @@ without writing any: the chain exports them around each call.
 | Answers | Metric | Type |
 | --- | --- | --- |
 | chunks encoded, labelled `applied` = `true` or `false` | `transform_chunks_total` | counter |
-| bytes in and out, labelled `direction` = `encode` or `decode`; their ratio is what the transform costs or saves | `transform_bytes_total` | counter |
+| bytes in and out, labelled `direction` = `encode` or `decode` and `side` = `in` or `out`; their ratio is what the transform costs or saves | `transform_bytes_total` | counter |
 | time per call, by direction | `transform_seconds` | histogram |
 | decode failures, labelled `error` = `malformed`, `material_unavailable`, `material_unknown`, `material_destroyed` or `too_large`. `malformed`, `material_unknown` and `material_destroyed` are alerts, `malformed` net of the failures the syncer's single re-get recovered ([RFC 3 §2.12](rfc-3-syncer.md#2.12%20What%20the%20syncer%20makes%20observable)), as `codec_verify_failures_total` is | `transform_decode_failures_total` | counter |
 | bodies written per transform ID and version, from block metadata ([§5.3](#5.3%20Retiring%20material%20or%20a%20transform%20needs%20a%20census)); the census per material is read through the management API, not exported, so rotations add no series | `transform_census_blocks` | gauge |
@@ -2102,7 +2102,10 @@ holding it commits ([RFC 8 §10.4](rfc-8-engine.md#10.4%20Nothing%20but%20dirty%
 Without this, destroying a key would also let eviction drop the one readable copy
 of every chunk it covered.
 
-Each of these is a health condition of the store, not only a log line:
+Each of these is a health condition, not only a log line, raised on the
+namespace whose material it is; a master key the provider cannot use is raised
+on the store, even before any namespace loads, where it applies to the store
+alone and not its shares, and on each namespace whose key records it wraps:
 `material_unavailable` for material the provider cannot return now,
 `material_unknown` for material the census lists and the provider was never
 given, and `material_destroyed`, with `data_loss`, for material lost for good
@@ -2178,7 +2181,7 @@ What a bucket reader can still see:
 | --- | --- | --- |
 | chunks encrypted | `encryption_chunks_total` | counter |
 | how long the namespace's current data key has been current; the key ID itself is read through the management API | `encryption_current_key_age_seconds` | gauge, labelled `namespace` |
-| configured keys the provider cannot currently return with a matching fingerprint, a count; the `material_unavailable` health condition names the keys (RFC 25) | `encryption_keys_unavailable` | gauge |
+| configured keys the provider cannot currently return with a matching fingerprint, and master keys it cannot use, a count, each key once; the `material_unavailable` health condition names the keys (RFC 25) | `encryption_keys_unavailable` | gauge |
 
 ## Appendix C — example, a parity transform
 

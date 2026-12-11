@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 )
 
 func truncate(v uint64, size int64) RemoveOp {
@@ -705,6 +709,202 @@ func TestHoleCreditOtherPaths(t *testing.T) {
 				t.Errorf("Charged %d once done, holes give %d, want %d; holes %s", got, want, c.exact, f.holeRecords(file))
 			}
 			f.checkUsage()
+		})
+	}
+}
+
+// RFC 8 §8.1 step 3: a truncate's phase 1 commits the file's pending
+// existence in its own transaction, one store sync, and, when that existence
+// does not fit one transaction's key budget, commits it in transactions of
+// its own first and still leaves the same file.
+func TestTruncateCommitsPendingExistenceInPhase1(t *testing.T) {
+	// Each write leaves a hole before it, so three of them overrun a budget
+	// of two keys beyond the File and its fence.
+	pending := []PendingOp{write(2, mib, mib), write(3, 3*mib, mib), write(4, 5*mib, mib)}
+	for _, c := range []struct {
+		name        string
+		budget      int // zero keeps the store's
+		wantUpdates int
+	}{
+		{"fits", 0, 1},
+		// The phase 1 that found it does not fit, aborted, a commit per write
+		// and phase 1.
+		{"split", fileKeys + 1, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var cnt *kv.Counting
+			f := newContentFix(t, func(db kv.KV) kv.KV { cnt = &kv.Counting{KV: db}; return cnt })
+			if c.budget > 0 {
+				f.s.SetKeyBudget(c.budget)
+			}
+			file := f.file(0)
+			cnt.TakeUpdates()
+			if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(5, 4*mib), pending); err != nil {
+				t.Fatalf("Remove: %v", err)
+			}
+			if got := cnt.TakeUpdates().Updates; got != c.wantUpdates {
+				t.Errorf("Remove's transactions = %d, want %d", got, c.wantUpdates)
+			}
+			if got := f.get(file); got.Size != 4*mib || got.Applied != entity.VersionOf(5) || got.Charged != 2*mib {
+				t.Errorf("after the truncate: size %d, applied %d, charged %d; want size %d, applied 5, charged %d",
+					got.Size, got.Applied.Counter(), got.Charged, 4*mib, 2*mib)
+			}
+		})
+	}
+}
+
+// Below the store's floor and above its freeing floor, a truncate commits
+// only when it writes nothing but phase 1's keys: one whose pending existence
+// the store has committed already, as on a phase 1 retried after its split
+// commit landed, is marked as freeing space and passes; one whose pending
+// existence phase 1 still commits writes its keys, is not marked, and is
+// refused with no space, leaving the file as it was.
+func TestATruncateBelowTheFloorPassesOnlyOverCommittedExistence(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		committed bool // the pending existence is committed before the truncate
+		refused   bool
+	}{
+		{"existence committed", true, false},
+		{"existence pending", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var free, seen atomic.Int64
+			free.Store(1 << 50)
+			var db *badgerkv.Store
+			f := newContentFixWith(t, badgerkv.Options{Dir: t.TempDir(), FreeSpace: func(string) (int64, error) {
+				n := free.Load()
+				seen.Store(n)
+				return n, nil
+			}}, func(s kv.KV) kv.KV { db = s.(*badgerkv.Store); return s })
+			file := f.file(0)
+			pending := []PendingOp{write(2, 0, mib)}
+			if c.committed {
+				f.exist(file, pending...)
+			}
+			before := f.get(file)
+
+			floor, freeing := db.Floors()
+			room := (floor + freeing) / 2
+			free.Store(room)
+			// The store reads its free space only on a commit, at most once a
+			// period; a removal passes every floor, so one is committed until it has.
+			for deadline := time.Now().Add(10 * time.Second); seen.Load() != room; time.Sleep(10 * time.Millisecond) {
+				if err := db.Update(context.Background(), func(tx kv.Txn) error { return tx.Delete([]byte("probe")) }); err != nil {
+					t.Fatalf("a removal below the floor: %v", err)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("the store never read %d bytes free", room)
+				}
+			}
+			err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(3, mib/2), pending)
+			if c.refused {
+				if !errors.Is(err, syscall.ENOSPC) {
+					t.Fatalf("a truncate committing pending existence, %d bytes free between the freeing floor %d and the floor %d: %v, want ENOSPC", room, freeing, floor, err)
+				}
+				if got := f.get(file); got.Size != before.Size || got.Applied != before.Applied {
+					t.Errorf("after the refused truncate: size %d, applied %d; want size %d, applied %d", got.Size, got.Applied.Counter(), before.Size, before.Applied.Counter())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("a truncate over committed existence, %d bytes free between the freeing floor %d and the floor %d: %v, want nil", room, freeing, floor, err)
+			}
+			if got := f.get(file); got.Size != mib/2 || got.Applied != entity.VersionOf(3) {
+				t.Errorf("after the truncate: size %d, applied %d; want size %d, applied 3", got.Size, got.Applied.Counter(), mib/2)
+			}
+		})
+	}
+}
+
+// dropKV, once drop is set, commits every update with its writes dropped and
+// answers it committed, as a crashed process's store does, and closes landed
+// on the first such update.
+type dropKV struct {
+	kv.KV
+	drop   atomic.Bool
+	landed chan struct{}
+	once   sync.Once
+}
+
+func (d *dropKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	if !d.drop.Load() {
+		return d.KV.Update(ctx, fn)
+	}
+	d.once.Do(func() { close(d.landed) })
+	return d.KV.Update(ctx, func(tx kv.Txn) error { return fn(droppedTxn{tx}) })
+}
+
+type droppedTxn struct{ kv.Txn }
+
+func (droppedTxn) Set([]byte, []byte) error { return nil }
+func (droppedTxn) Delete([]byte) error      { return nil }
+
+// A batched removal loop whose batches never land, as under a crashed
+// process's store, still returns once its context is cancelled: phase 2's
+// Resume and a released file's prune each report more work after every
+// batch, so only the cancel can end them.
+func TestBatchLoopsStopOnCancelWhenNothingLands(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(f *cfix, file entity.FileID) func(context.Context) error
+	}{
+		{"Resume", func(f *cfix, file entity.FileID) func(context.Context) error {
+			f.exist(file, write(1, 0, 4*mib))
+			for i := range int64(4) {
+				h := chunk(byte(10 + i))
+				f.commit(file, carry(h), ref(i*mib, mib, h, 1, 1))
+			}
+			f.remove(file, truncate(2, 0))
+			f.s.SetKeyBudget(batchItemKeys + 4)
+			return func(ctx context.Context) error {
+				_, err := f.s.Content().Resume(ctx, f.share, file)
+				return err
+			}
+		}},
+		{"PruneRemovals", func(f *cfix, file entity.FileID) func(context.Context) error {
+			f.exist(file, write(1, 0, mib))
+			var kvs [][]byte
+			for i := range 20 {
+				unique := [32]byte{0: byte(i + 1)}
+				d := delta{Modify: f.clk.now(), Change: f.clk.now(), Version: entity.VersionOf(uint64(i + 2))}
+				kvs = append(kvs, append(deltasPrefix(f.share, file), unique[:]...), encodeDelta(d),
+					deltaFloorKey(f.share, file, d.Version, unique), encodeEmpty())
+			}
+			rows(t, f.s, kvs...)
+			f.unlinked(file)
+			f.remove(file, release(30))
+			f.resume(file)
+			f.s.SetKeyBudget(10)
+			return func(ctx context.Context) error {
+				return f.s.Content().PruneRemovals(ctx, f.share, file, entity.VersionOf(99))
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := &dropKV{landed: make(chan struct{})}
+			f := newContentFix(t, func(db kv.KV) kv.KV { d.KV = db; return d })
+			run := c.run(f, f.file(0))
+			d.drop.Store(true)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- run(ctx) }()
+			select {
+			case <-d.landed:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s: no update reached the store within 10s", c.name)
+			}
+			cancel()
+			// No event marks a loop that never ends, so a bounded wait is the
+			// assertion: a loop that ignores the cancel spins past it.
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("%s after the cancel: %v, want context.Canceled", c.name, err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatalf("%s did not return within 10s of its context's cancel, with no batch landing", c.name)
+			}
 		})
 	}
 }

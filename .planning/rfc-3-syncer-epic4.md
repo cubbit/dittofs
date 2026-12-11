@@ -243,7 +243,8 @@ field (E1's R18).
 
 - **D1, classification is one pure function, matched in the order of RFC 4's wrapping.**
   `classify(err error, d remote.Direction) verdict` returns whether to retry and as what kind
-  (none, error, throttled), whether the outcome counts toward health, and the cause E5 keeps.
+  (none, error, throttled), whether the outcome counts toward health, and the cause E5 keeps: a
+  `*remote.DeniedError`, `remote.ErrDenied` for a denial without one, `ErrTransient` or `ErrCorrupt`.
   `ErrThrottled` is tested before `ErrTransient`, which it wraps, and `ErrMalformed` before
   `ErrCorrupt`; a `*remote.DeniedError` is read with `errors.As`. The syncer's own trips (D6,
   first byte) carry their verdict from the rule that raised them, not from the error a cancelled
@@ -450,11 +451,15 @@ pkg/syncer/
   type verdict struct {
       retry  retryKind
       counts bool  // toward the direction's health (RFC 3 §2.8)
-      cause  error // the error class E5 keeps: a *remote.DeniedError, ErrTransient or ErrCorrupt
+      cause  error // the error class E5 keeps: a *remote.DeniedError, ErrDenied, ErrTransient or ErrCorrupt
   }
   func classify(err error, d remote.Direction) verdict
-  type tries struct{ errors, throttled int } // attempts made, by kind
-  func (t tries) next(k retryKind) (retry bool) // a slow tail counts as an error attempt, no token
+  type tries struct { // attempts made, by kind
+      errors, throttled int
+      slowTail          bool // the one slow-tail retry was taken (RFC 3 §2.4)
+  }
+  func (t tries) slowTailAllowed() bool // may a slow try be ended and retried? changes nothing
+  func (t *tries) next(k retryKind) (retry bool) // a slow tail counts as an error attempt, no token, once
   func backoff(store syncer.StoreID, name remote.Name, k retryKind, attempt int) time.Duration
   ```
 
@@ -464,6 +469,10 @@ pkg/syncer/
   - Each error of RFC 4's set, in each direction, gets §1.3's row; `ErrThrottled` never reads as
     `ErrTransient`, nor `ErrMalformed` as a plain `ErrCorrupt`; a `*remote.DeniedError` keeps its
     cause; an error wrapping none of the set, and `context.Canceled`, get no retry and no count.
+  - `slowTailAllowed`, which changes nothing, is true only while the transfer has taken no
+    slow-tail retry and has an error attempt left; when it is false the slow-tail rule waits the try
+    out under the floor and the first-byte bound and never ends the transfer. `next` records the
+    one slow-tail retry and refuses a second.
   - `next` allows attempts 2 to 4 after error verdicts and 2 to 8 after throttled ones, counted
     apart, and refuses the fifth error attempt and the eighth throttled reply's retry.
   - `backoff` lies in [0, min(5 s, 100 ms × 2^attempt)], returns the same value for the same
@@ -627,7 +636,8 @@ pkg/syncer/
   - `attempt.go`: the loop on T3.5's slot (D2, D4). Each try on its own goroutine with a
     `remote.Meter` whose `Moved` adds to the try's atomic byte count and stamps its first byte,
     and whose `Sent` restarts the first-byte bound to the acknowledgement; the first-byte and
-    slow-tail timers on `Config.Clock`; the half's floor watchdog (D6); after a try, `classify`,
+    slow-tail timers on `Config.Clock`, the slow-tail rule asking `tries.slowTailAllowed` before it
+    cancels a try and waiting the try out when it says no; the half's floor watchdog (D6); after a try, `classify`,
     `tries.next`, the budget, `backoff` on the clock, or `Throttle` and `Requeue`, then `Release`
     once the backoff runs; `Recover` on a success; the outcome hook (D10); D11's trip
     errors.

@@ -49,15 +49,15 @@ func quotaKey(share entity.ShareID, sub byte, suffix []byte) []byte {
 // A quota's value: the principal's kind, which its key's ID lacks, then the
 // limits. A project quota's kind is zero.
 func encodeQuota(q entity.Quota) []byte {
-	w := codec.NewWriter(v1).Uint8(uint8(q.Principal.Kind))
+	w := codec.NewWriter(markedV2).Uint8(uint8(q.Principal.Kind))
 	for _, l := range []entity.Limit{q.Hard, q.Soft, q.Advisory} {
 		w.Int64(l.Bytes).Int64(l.Files)
 	}
-	return w.Int64(int64(q.Grace)).Uint64(q.Version).Encode()
+	return putManaged(w.Int64(int64(q.Grace)).Uint64(q.Version), q.Managed).Encode()
 }
 
 func decodeQuota(share entity.ShareID, suffix, b []byte) (entity.Quota, error) {
-	r, err := open(b)
+	r, ver, err := openMarked(b)
 	if err != nil {
 		return entity.Quota{}, err
 	}
@@ -68,6 +68,7 @@ func decodeQuota(share entity.ShareID, suffix, b []byte) (entity.Quota, error) {
 		l.Bytes, l.Files = r.Int64(), r.Int64()
 	}
 	q.Grace, q.Version = time.Duration(r.Int64()), r.Uint64()
+	q.Managed = readManaged(r, ver)
 	if len(suffix) == 0 {
 		return q, errMalformed
 	}
@@ -144,6 +145,24 @@ func (c controlTx) SetQuota(share entity.ShareID, q entity.Quota, expect uint64)
 	if err := expected(old.Version, expect); err != nil {
 		return 0, err
 	}
+	ref := q.Share[:]
+	if q.Principal != (entity.Principal{}) {
+		ref = pairRef(q.Share, q.Principal.ID)
+	}
+	now := q.Managed
+	if q.Unlimited() {
+		now = entity.Managed{}
+	}
+	// decision: a project quota is refused a mark, since a provisioning file
+	// declares a quota only on a user, a group or the share, and a mark needs
+	// a reference ID, which no form gives a project. Withdraw it when a file
+	// can declare a project quota.
+	if q.Project != 0 && !now.IsZero() {
+		return 0, merrs.NewInvalidArgumentError("a project quota is never provisioned")
+	}
+	if err := remark(c.tx, entity.ResourceQuota, ref, key, old.Managed, now); err != nil {
+		return 0, err
+	}
 	if q.Unlimited() {
 		if err := c.tx.Delete(key); err != nil {
 			return 0, err
@@ -151,11 +170,11 @@ func (c controlTx) SetQuota(share entity.ShareID, q entity.Quota, expect uint64)
 		return 0, c.tx.Delete(since)
 	}
 	if !ok || old.Soft != q.Soft {
-		d, err := usageIn(c.tx, q.Share)
+		u, err := targetUsageIn(c.tx, q.Share, t)
 		if err != nil {
 			return 0, err
 		}
-		if above(d.of(t), q.Soft) {
+		if above(u, q.Soft) {
 			err = c.tx.Set(since, encodeSince(c.tx.Now()))
 		} else {
 			err = c.tx.Delete(since)

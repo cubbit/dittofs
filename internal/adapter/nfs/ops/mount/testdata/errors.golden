@@ -37,6 +37,7 @@ vfs: sign-in credential wrong, or its account cannot sign in -> SYSTEM_ERR
 vfs: no principal holds the spelling, or none in the scheme asked -> SYSTEM_ERR
 vfs: access denied: read-only -> MNT3ERR_ACCES
 vfs: arguments cannot be honoured as given: too big -> MNT3ERR_INVAL
+vfs: arguments cannot be honoured as given: bad name -> MNT3ERR_INVAL
 vfs: quota exceeded: share -> SYSTEM_ERR
 vfs: quota exceeded: project -> SYSTEM_ERR
 vfs: quota exceeded: user -> SYSTEM_ERR

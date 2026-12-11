@@ -109,6 +109,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
 | `fuzz` | the fuzz targets it lists, past their seeds, ten minutes each; a crasher lands in the cell's output, to commit as a seed | nightly | any machine |
+| `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
+| `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped | nightly | Linux, root, Docker, `smb-client` |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
 | `remote-service` | the remote tier's rows against one production S3 service, in disposable namespaces of a bucket the runner names, and a fresh bucket for each row that sets a bucket setting; it greps its output for the credentials, raw and URL-encoded, and a signature before printing it, and deletes a file the grep hits. To check the grep, run it once with `DITTOFS_TEST_S3_PLANT=dittofs-remote-service-canary-6b1f0c2e`, the string a passing row logs: every row passes and the cell fails on the grep alone, naming `remote-service.txt` | manual | Docker with LocalStack up, and the six `DITTOFS_TEST_S3_*` variables naming the service: `_SERVICE`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_BUCKET`. The credential must create and delete buckets, list them and read their location, set versioning, lifecycle, intelligent-tiering and default encryption on them, and list and delete object versions; the runner's bucket holds no object-lock retention, which would keep the swept versions |
 | `remote-bench` | RFC 4 §7.5's benchmarks of the remote tier, each beside its raw SDK call: the codec's encode and decode beside the plaintext hash, and its put with and without a measuring pass; the put at 1 to 16 workers; ranged gets of 4 KiB to 1 MiB with p50 and p99, and the whole-block get; the health probe; the listing of 100,000 blocks; and the steady-load row with its planted twin. One test per group (`codec`, `put`, `get`, `list`, `steady`), its figures in dt history; it fails on a count (a ranged get sending a second request, a listing holding a second page, the steady-load bound broken, its twin not breaking it), on an op that errs, since the client does not retry, and on a group any of whose benchmarks skipped, never on a throughput or latency figure. With the `DITTOFS_TEST_S3_*` variables it runs against that service and greps each group's output for the credentials before printing it | merge | Docker with LocalStack up |
@@ -354,9 +356,10 @@ run can exit 0 having skipped most of what you asked for. Read the table it prin
 | Variable | Effect |
 |---|---|
 | `LOCALSTACK_ENDPOINT`, `DITTOFS_TEST_KMIP*` | Use these services instead of the local ones |
-| `GITHUB_TOKEN` | Lets `dt history --ci`, `dt plan --estimate --ci` and `dt known prune --ci` read CI's results |
+| `GITHUB_TOKEN` | Lets `dt history --ci`, `dt plan --estimate --ci`, `dt known prune --ci` and `dt score --ci` read CI's results |
 | `DITTOFS_REPO` | Points `dtc` and the environment commands at another checkout |
 | `DITTOFS_E2E_*`, `DT_*` | Passed through into dtc |
+| `DT_METRICS_TARGETS` | A directory where each DittoFS fixture names its node's metrics listener, in `dt-<cell>.json`, while the node runs, for a Prometheus agent's file service discovery ([RFC 29 §4.2](rfcs/rfc-29-test-harness.md#42-fixtures-the-dittofs-a-suite-runs-against)) |
 | `NO_COLOR` | Set to anything but empty, turns `dt run`'s colors off, as `--no-color` does; passed through into dtc |
 | `DITTOFS_SKIP_PREPUSH`, `DITTOFS_SKIP_*`, `DITTOFS_PREPUSH_BASE` | Git hook switches (see [Git hooks](#git-hooks)) |
 
@@ -1493,6 +1496,25 @@ Flags:
       --vfs-allocs[=true|false]                   run the suite's vfs-allocs option
       --whole-tree[=true|false]                   run the suite's whole-tree option
       --windows[=true|false]                      run the suite's windows option
+```
+
+### `dt score`
+
+Score a run's conformance cells: the share of tests that passed, by protocol and cell, and the change since a previous run
+
+```text
+dt score [RUN...] [flags]
+```
+
+Flags:
+
+```text
+      --ci[=true|false]    compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN
+      --format string      text, md, slack or json (default "text")
+      --md string          also write the report as Markdown to this file, as the job summary needs it
+      --planned strings    the conformance cells the run planned; one no run wrote is listed as not run
+      --previous strings   compare with these runs, as RUN names or paths
+      --results string     where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
 ### `dt services`

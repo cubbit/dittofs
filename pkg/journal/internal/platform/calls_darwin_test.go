@@ -30,6 +30,7 @@ func TestSyscallTableIsReal(t *testing.T) {
 		{"ftruncate", "unix.Ftruncate", got.ftruncate, unix.Ftruncate},
 		{"close", "unix.Close", got.close, unix.Close},
 		{"pread", "unix.Pread", got.pread, unix.Pread},
+		{"pwritev", "unix.Pwritev", got.pwritev, unix.Pwritev},
 	}
 
 	if n := reflect.TypeOf(calls{}).NumField(); n != len(pins) {

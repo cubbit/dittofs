@@ -175,6 +175,10 @@ func deleteUnder(tx kv.Txn, prefix []byte) error {
 func (s *Store) pruneReleased(ctx context.Context, share entity.ShareID, file entity.FileID, m entity.Removal) error {
 	limit := max(2, s.k-4) // a delta and its index entry are two deletes
 	for {
+		// As Resume's loop: one whose deletes never land still stops on cancel.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var more bool
 		err := s.kv.Update(ctx, func(tx kv.Txn) error {
 			if _, _, err := get(tx, offloadFenceKey(share, file)); err != nil {

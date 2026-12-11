@@ -411,8 +411,8 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Six dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
-`VFS and NFS` and `Metadata Store`) are provisioned from
+Seven dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
+`VFS and NFS`, `Metadata Store` and `Engine`) are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
 import. `Journal` (`journal.json`) follows the journal's limits, performance
 and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
@@ -424,10 +424,16 @@ FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
 
 `VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: memory pools and other limits,
-request rate, throughput and per-stage wire latency, then errors and refusals.
+request rate, throughput, per-stage wire latency and per-operation service
+latency, then errors and refusals.
 
 `Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
 performance and errors.
+
+`Engine` (`engine.json`) shows the engine's performance (reads, lock waits, stability
+points, removal runs) and its errors and refusals, with a link to the Journal dashboard
+for the limits the engine works under. It has no limit ratio of its own: the engine
+exports no used and limit pair yet.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a

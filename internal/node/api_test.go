@@ -203,11 +203,7 @@ func TestTheAPIHealthNamesAFailedStart(t *testing.T) {
 		t.Fatal("Start with the counters' read failing: succeeded, want it refused")
 	}
 	f.SetFault(nil)
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 	addr, _ := h.Node().Addrs()
 	var got apiv1.Health
 	getJSON(t, addr, "/api/v1/health", &got)

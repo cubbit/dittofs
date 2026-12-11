@@ -212,7 +212,9 @@ The service **MUST NOT**:
 
 `vfs.Service` (§3.1) is the one interface the adapters call. Two types in
 `internal/vfs` implement it, and a third function receives what one of them
-sends:
+sends. On a single node the filesystem reaches the adapters through `Timed()`,
+a wrapper that passes each call unchanged and records `vfs_op_seconds` (§7,
+§2.3); it decides nothing, so the table leaves it out:
 
 | Piece | What it is | Does | Never |
 | --- | --- | --- | --- |
@@ -234,7 +236,7 @@ reaches, then admits, authorises and runs the call. An adapter is handed a
 
 | Deployment | Builds | Adapters are handed |
 | --- | --- | --- |
-| a single node | `*vfs.Filesystem` | the filesystem |
+| a single node | `*vfs.Filesystem` | the filesystem, through `Timed()` (§2.3) |
 | each node of a cluster | the filesystem, `Serve` over it, and the gateway over the checked `Service` `Serve` returns | the gateway, whose local `Service` is that checked `Service`, never the bare filesystem |
 
 Every node runs the whole filesystem, so the identity resolver runs on every
@@ -456,8 +458,9 @@ names through `Peers.ClientState`
 > `Serve` then takes that and a `Service`. The adapters are not this RFC's to build: `node.New` builds
 each one last, as [RFC 20 §3.4](rfc-20-adapters.md#3.4%20Interface) and
 [§4.7](rfc-20-adapters.md#4.7%20Wiring%3A%20what%20a%20protocol%20plugs%20into%20%60core%60)
-say, and hands it the filesystem or the gateway as `adapter.Deps.VFS` (§2), and
-nothing else of the service.
+say, and hands it the filesystem, through `Timed()`, which passes each call
+unchanged and records `vfs_op_seconds` (§7), or the gateway as
+`adapter.Deps.VFS` (§2), and nothing else of the service.
 
 ### 2.4 Package layout
 
@@ -789,7 +792,7 @@ states `MountCaps` on `MNT` and `EXPORT` alone, and `NFSv3Caps` otherwise.
 | `WantOpenID` | SMB | The open is issued an `OpenID`, which the `FileId`'s persistent half carries; an NFSv4 `OPEN` is named by its stateid and draws none ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)). |
 | `GrantBelongsToOpen` | SMB | A batch oplock covers its one open, and a second open of the file by the same machine breaks it; an NFSv4 read delegation is the client's, covers none of its opens, is not broken by its own client's opens, and never caches handles ([RFC 14 §2.4](rfc-14-open-state.md#2.4%20CachingGrant)). |
 | `SeesPseudoFS` | NFSv4 | `Lookup` of `..` at a share's root answers the pseudo directory the share is mounted in, so an NFSv4 `LOOKUPP` from `/data` walks up to `/`; an NFSv3 or SMB caller's `..` there answers the share's root itself, as a share is its own top. |
-| `ClientIsMachine` | SMB, NLM | The record names no owner, so a second user signing in from the same Windows machine joins it; an NFSv4 `EXCHANGE_ID` of the same name from another principal is refused ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). |
+| `ClientIsMachine` | SMB, NLM | The record names no owner, so a second user signing in from the same Windows machine joins it; an NFSv4 `EXCHANGE_ID` of the same name from another principal is refused while the client holds state ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)). |
 | `SpellsReservedNames` | NFSv3, NFSv4 | On a share under the `windows` name rule, an NFS create of `a:b` is stored and listed as `a` U+F022 `b`, and a lookup of either spelling finds it; an SMB create of `a:b` fails `ErrInvalid` ([RFC 7 §3.8](rfc-7-namespace-metadata.md#3.8%20Names%20every%20protocol%20of%20a%20share%20can%20use)). |
 | `ListsEveryEntry` | NFSv3, NFSv4 | On a share asking access-based enumeration, bob's SMB listing of `home/` shows only `bob/`, and his NFS `READDIR` of it shows `alice/` and `bob/` ([RFC 19 §3.7](rfc-19-authorization.md#3.7%20Listings%20hide%20what%20the%20caller%20cannot%20read)). |
 
@@ -890,7 +893,7 @@ type Clients interface {
 	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error) // SETCLIENTID_CONFIRM, the confirming CREATE_SESSION, SMB's first authenticated SESSION_SETUP on each node (never a null or guest one), which lists that node in Reach.Sessions and returns its entry's Gen, again at each new node epoch, after which the adapter sends Disconnect with Last and that Gen if the node then holds no session of the client (RFC 14 §2.1), an NLM host's first lock or share reservation, and any other NLM call with info.Existing set; a client whose Recovery is notice, read by that capability and never by its kind, connected under a zero Boot gets its name's current record, created under 0 unless Existing is set, and one held under Boot 0 takes the first nonzero Boot it is connected with, with no reboot, while any other change of Boot is a reboot; a Connect that keeps such a record writes the nonempty Adapter bytes it carries (RFC 14 §4.5); a two-step client's Connect with no Proposal never creates a record or reboots it: it is a rebind of info.HeldID only, which answers `StateError` `StaleClient` when the name has no record, or its record is lapsed or holds another ID or another Boot, and `ErrInvalid` when HeldID is zero (RFC 14 §2.9); for NFSv4.1, again to re-register the back channel, naming its held ID, on another node or this one: the latest wins and Reach.Down is cleared (RFC 14 Rebind); an SMB break never follows it (§3.2)
 	AddSession(ctx context.Context, c Call, cl ClientID, prev, next []byte) (ClientRecord, error) // records this node's session and writes next as the record's adapter bytes if they still equal prev; otherwise writes nothing and returns the current record (RFC 14 §2.1)
 	Record(ctx context.Context, c Call, cl ClientID) (ClientRecord, error) // the record as written, its adapter bytes included; changes nothing
-	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error) // the confirmed record held under (p, name), found false when there is none; sameOwner is whether the call's mapped principal ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)) is the record's `Owner`, or the record has none, and the record comes back either way, so the caller reads its verifier and `Protect` before it answers a principal (RFC 21 §3.5). No proposal is made or replaced. Changes nothing
+	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error) // the confirmed record held under (p, name), found false when there is none; sameOwner is whether the call's mapped principal ([RFC 18 §6.1](rfc-18-identity.md#6.1%20From%20Identity%20to%20caller)) is the record's `Owner`, or the record has none, and the record comes back either way, so the caller reads its verifier and `Protect` before it answers a principal (RFC 21 §3.5); where sameOwner is false or the record has `Protect`, `rec.HoldsState` is whether its client holds state, which alone keeps the name from such a caller ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)). No proposal is made or replaced. Changes nothing
 	Renew(ctx context.Context, c Call, cl ClientID) (ClientStatus, error)
 	Owns(ctx context.Context, c Call, cl ClientID) (bool, error) // whether cl's record has Protect set and the call's mapped principal (RFC 18 §6.1) is its Owner: NFSv4.1's SP4_MACH_CRED check, which the adapter makes after its own check of the call's proof, before each operation the client's state protection names; StateError StaleClient for a record ended or gone; changes nothing
 	ChannelDown(ctx context.Context, c Call, cl ClientID) error // the node holding cl's back channel, when that connection goes: sets RFC 14 §4.1's Reach.Down if the record's Reach.Callback names this node, and changes nothing otherwise; cl is offered no grant until a Connect re-registers the channel (§3.2); StateError StaleClient once the record is released
@@ -1506,8 +1509,8 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 
 | Method | Metadata calls (RFC 7, RFC 6, RFC 14, RFC 16, RFC 12) | Engine calls (RFC 8) | Runs at |
 | --- | --- | --- | --- |
-| `Propose` | `openstate.Clients.Propose`, which looks the (protocol, name) up through the table, never the store's `metadata.Clients`: an existing client's ID, or `ErrClientInUse` for another principal ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | — | lease owner; it holds the `Client.Pending` proposal in memory, so the confirm must reach the same node |
-| `ClientByName` | `openstate.Clients.ByName`, passing the call's mapped principal, which looks the (protocol, name) up through the table and compares that principal with `Owner`, as `Propose` does, never through the store's `metadata.Clients`; a name held only by a `Client.Pending` is not found, since a proposal is out of the index ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | none | the node that answers: it reads the record and holds nothing |
+| `Propose` | `openstate.Clients.Propose`, which looks the (protocol, name) up through the table, never the store's `metadata.Clients`: an existing client's ID, or `ErrClientInUse` for another principal while the record's client holds state, a new ID when it holds none ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | — | lease owner; it holds the `Client.Pending` proposal in memory, so the confirm must reach the same node |
+| `ClientByName` | `openstate.Clients.ByName`, passing the call's mapped principal, which looks the (protocol, name) up through the table and compares that principal with `Owner`, as `Propose` does, and where that may refuse reports whether the client holds state (`HoldsState`), never through the store's `metadata.Clients`; a name held only by a `Client.Pending` is not found, since a proposal is out of the index ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) | none | the node that answers: it reads the record and holds nothing |
 | `Owns` | `openstate.Clients.Record`, the call's mapped principal compared with the record's `Owner` when `Protect` is set, as `ClientByName` compares it | none | lease owner |
 | `Connect`, `AddSession`, `Renew`, `Destroy` | `openstate.Clients.Connect` (and `Rebind`), `AddSession`, `Renew`, `Destroy` | — | lease owner, which keeps the callback registry |
 | `ChannelDown` | `openstate.Clients.ChannelDown`, where the record's `Reach.Callback` names the calling node | — | lease owner |
@@ -1627,7 +1630,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 | `ErrStale` | a handle to nothing, or of another share than the one asked ([RFC 7 §11.3](rfc-7-namespace-metadata.md#11.3%20Neutral%20errors)'s `ErrWrongShare`), or to a share being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share)) | none |
 | `ErrReadOnly` | a mutation where only reading is admitted: a share or a client rule narrowed to read-only ([§4.9](#4.9%20Shares%2C%20mounts%20and%20trees)), a snapshot ([RFC 12](rfc-12-snapshots.md)), the pseudo-filesystem, a journal whose filesystem turned read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)) | — |
 | `ErrNameTooLong` | a name past the share's length limit ([RFC 7 §3.2](rfc-7-namespace-metadata.md#3.2%20A%20name%20is%20bytes%2C%20and%20it%20is%20validated%20at%20the%20boundary)), or an extended attribute's name past the store's bound for one (below); any other name the store refuses is `ErrInvalid` | — |
-| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, an entry, of any kind, naming a well-known principal [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table lacks ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)), an extended attribute's value past its bound (below), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value past its bound; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
+| `ErrInvalid` | the arguments cannot be honoured as given: a name the store refuses, an overlapping copy or clone within one file, a clone longer than `clone_max_len`, an entry, of any kind, naming a well-known principal [RFC 18 §2.1](rfc-18-identity.md#2.1%20Kinds%20and%20well-known%20principals)'s table lacks ([RFC 19 §2.8](rfc-19-authorization.md#2.8%20What%20a%20stored%20ACL%20may%20hold)), an extended attribute's value past its bound (below), a call on content (I/O, a size set, a copy, a clone, a lock) on a file that holds none and is no directory: a symbolic link, a device, a FIFO or a socket | `*InvalidError{Cause}`: `TooBig` for an extended attribute's value past its bound; `BadName` for a name the store refuses; `*TypeError{Err; Symlink}` for a call on content on such a file, below; absent otherwise |
 | `ErrGuardFailed` | a `SetAttr` whose ctime guard (`AttrChange.Guard`) no longer holds. It wraps `ErrInvalid`, so a table with no row of its own answers it as `ErrInvalid`, and one that tells the guard apart matches it ahead of `ErrInvalid`; a guarded `SetAttr` refused for any other cause, a size change of a file that is not regular say, is `ErrInvalid` (a `TypeError` for that one, as above) | — |
 | `ErrNoSpace` | a permanent capacity refusal: no space comes without operator action ([RFC 8 §10.2](rfc-8-engine.md#10.2%20A%20capacity%20refusal%20comes%20back%20here)'s second row), including bytes held unread after a failed bounded retry; or a new extended attribute on a file already holding as many as its bound allows (below); answered at once | — |
 | `ErrQuota` | a logical quota refused; answered at once | `*QuotaError{Scope}`: `QuotaShare`, `QuotaProject`, `QuotaUser`, `QuotaGroup`, the first exceeded in that order — four, though adapters map only two classes, because the metric label and the refusal's message name the scope |
@@ -1653,7 +1656,7 @@ adapters' tables ([RFC 20 §4.5](rfc-20-adapters.md#4.5%20One%20error%20table%20
 refusals (`Sessioned` is set only on a `NotYours` for state created on a
 session, presented by a call with none, [§3.1](#3.1%20Operations), which
 RFC 14 returns as `ErrNotYoursSessioned`; since it wraps `ErrNotYours`, the
-mapper tests it first, or the mark is lost): `ClientInUse` (a client name another principal holds), `ClientBusy`
+mapper tests it first, or the mark is lost): `ClientInUse` (a client name another principal holds, while its client holds state), `ClientBusy`
 (`Destroy` with state left), `RecordChanged` (a client record's adapter bytes
 changed since the adapter read them: reread and decide again), `AdapterVersion`
 (adapter bytes of a version this node cannot read), `StaleClient` (a client
@@ -1690,7 +1693,8 @@ type InvalidCause uint8
 
 const (
 	// Zero is no cause: every InvalidError names one of these.
-	TooBig InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+	TooBig  InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+	BadName                         // a name the share's name rule refuses: an entry's, or an extended attribute's
 )
 
 type Delay struct {
@@ -1790,7 +1794,7 @@ gives the extended attribute operations: `NFS4ERR_NOXATTR` for an absent name,
 widens `ErrNoSpace` past RFC 8 §10.2's capacity causes rather than taking a
 cause of its own: like them it is permanent until something is removed, and
 every adapter answers it at once. An `InvalidError`'s kind is its `Cause`, as
-an `AccessError`'s is, and `vfs.Errors()` returns `ErrInvalid` with `TooBig`.
+an `AccessError`'s is, and `vfs.Errors()` returns `ErrInvalid` with `TooBig` and with `BadName`.
 
 **Every call carries the pipeline's per-attempt deadline**
 ([RFC 20 §6.4](rfc-20-adapters.md#6.4%20Deadlines%20and%20limits)); the service

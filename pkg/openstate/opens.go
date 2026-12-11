@@ -330,6 +330,41 @@ type open struct {
 	owedTo  *served // the grace waiting for its reconnect, as it was installed when its shard was begun; nil: none
 	adopted bool    // installed when its shard was begun, its client made known here for it
 	unsaved bool    // a persistent open's change its record lacks, which the timer writes again
+	// asks is the access and deny each request that made or widened it
+	// asked, which a downgrade must be the union of some of; nil for an
+	// installed open, whose record keeps only its mode.
+	//
+	// ponytail: asks is not written in the open's record, so an installed
+	// open downgrades to any mode within its own, and an upgrade Abandon
+	// rewinds keeps its ask. Write it as a record field, if a client is seen
+	// downgrading a reclaimed open to a mode it never asked.
+	asks []shareAsk
+}
+
+// shareAsk is the access and deny one open request asked.
+type shareAsk struct{ access, deny entity.AccessMask }
+
+// mayDowngrade reports whether access and deny are the union of some of o's asks,
+// as a downgrade must be (RFC 7530 section 16.19.4): the asks within them
+// cover them. An open whose asks are not kept takes any mode within its own.
+//
+// decision: NFSv4.0's rule is applied at every minor version, access and deny
+// from the same subset of asks, though RFC 8881 section 18.18.3 lets NFSv4.1
+// take them from different subsets (a SHOULD). The two differ only for an
+// open whose asks name a deny, and Linux's client asks DENY_NONE on every
+// OPEN, so no downgrade it sends is refused. Overturned if an NFSv4.1 client
+// is seen downgrading, under a deny, to a mode only the looser rule allows.
+func (o *open) mayDowngrade(access, deny entity.AccessMask) bool {
+	if o.asks == nil {
+		return true
+	}
+	var a, d entity.AccessMask
+	for _, k := range o.asks {
+		if k.access&^access == 0 && k.deny&^deny == 0 {
+			a, d = a|k.access, d|k.deny
+		}
+	}
+	return a == access && d == deny
 }
 
 // sessioned is whether the call that created o had a session: the session
@@ -452,7 +487,7 @@ func (t *Table) grantOpen(ctx context.Context, who Caller, f FileKey, r OpenRequ
 		ID: id, Client: who.Client, Principal: who.Principal, File: f.ID, Stream: r.Stream, Via: r.Via, Name: slices.Clone(r.Name), Owner: r.Owner,
 		Mode: OpenMode{Access: r.Access, Deny: r.Deny, Privileged: r.Privileged}, LossSeen: r.Loss,
 		Durability: r.Durability, Session: r.Session, Durable: r.Durable, Channel: Channel{Seq: r.Channel},
-	}}
+	}, asks: []shareAsk{{r.Access, r.Deny}}}
 	if r.DeleteOnClose {
 		o.Delete = DeleteMark{OnClose: true, By: who.Principal}
 	}
@@ -925,6 +960,9 @@ func (t *Table) upgrade(e *entry, up *open, who Caller, r OpenRequest, access, d
 		return err
 	}
 	up.Mode.Access, up.Mode.Deny, up.Ref.Seq = access, deny, seq
+	if k := (shareAsk{r.Access, r.Deny}); up.asks != nil && !slices.Contains(up.asks, k) {
+		up.asks = append(up.asks, k) // an ask already held adds nothing to the unions
+	}
 	if r.DeleteOnClose {
 		up.Delete = DeleteMark{OnClose: true, By: who.Principal}
 	}
@@ -1383,13 +1421,16 @@ func (v opens) Downgrade(ctx context.Context, who Caller, ref OpenRef, q Seqs, a
 		if err := t.active(who); err != nil {
 			return err
 		}
-		if access&^o.Mode.Access != 0 || deny&^o.Mode.Deny != 0 {
+		if access&^o.Mode.Access != 0 || deny&^o.Mode.Deny != 0 || !o.mayDowngrade(access, deny) {
 			return ErrInvalid
 		}
 		if seq, err = t.advance(e, o.Ref); err != nil {
 			return err
 		}
 		o.Mode.Access, o.Mode.Deny = access, deny
+		if o.asks != nil {
+			o.asks = slices.DeleteFunc(o.asks, func(k shareAsk) bool { return k.access&^access != 0 || k.deny&^deny != 0 })
+		}
 		o.Ref.Seq = seq
 		return nil
 	})

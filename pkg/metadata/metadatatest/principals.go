@@ -27,7 +27,8 @@ func machine(ids ...entity.ProtocolID) entity.User {
 	return entity.User{Principal: entity.Principal{Kind: entity.PrincipalMachine, ID: entity.NewPrincipalID()}, IDs: ids}
 }
 
-// A well-known principal is never created: no user record holds one.
+// A well-known principal or a bare number's is never created: no user or
+// group record holds one.
 func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 	s, _ := newStore(t, kvo)
 	cp := s.ControlPlane()
@@ -35,6 +36,17 @@ func testWellKnownUserRefused(t *testing.T, kvo Opener) {
 		if _, err := cp.PutUser(ctx, entity.User{Principal: p, Name: "root"}, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
 			t.Errorf("PutUser of %v: %v, want invalid argument", p, err)
 		}
+	}
+	// Nor is a bare number's principal, which is spelled from its ID alone.
+	u := user("n4242", uid("4242"))
+	u.Principal = entity.NumericUser(4242)
+	if _, err := cp.PutUser(ctx, u, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("PutUser of the bare number's %v: %v, want invalid argument", u.Principal, err)
+	}
+	g := group("g4242")
+	g.Principal = entity.NumericGroup(4242)
+	if _, err := cp.PutGroup(ctx, g, 0, entity.Alloc{}); !isCode(err, merrs.ErrInvalidArgument) {
+		t.Errorf("PutGroup of the bare number's %v: %v, want invalid argument", g.Principal, err)
 	}
 }
 

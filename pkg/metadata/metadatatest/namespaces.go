@@ -1,10 +1,12 @@
 package metadatatest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
@@ -346,5 +348,80 @@ func testNamespaceDeleteRacesShare(t *testing.T, kvo Opener) {
 				}
 			})
 		}
+	}
+}
+
+// everyNamespace is EveryNamespace's IDs, each checked against the store
+// the namespace was put on, read in a write that commits nothing.
+func everyNamespace(t *testing.T, cp metadata.ControlPlane) (ids []entity.NamespaceID) {
+	t.Helper()
+	read(t, cp, func(tx entity.ControlPlaneTx) error {
+		all, err := tx.EveryNamespace()
+		for _, n := range all {
+			if rec, ok, rerr := tx.Namespace(n.ID); rerr != nil || !ok || rec.Store != n.Store {
+				t.Errorf("namespace %v: EveryNamespace names store %x, its record %x (found %v, %v)", n.ID, n.Store, rec.Store, ok, rerr)
+			}
+			ids = append(ids, n.ID)
+		}
+		return err
+	})
+	slices.SortFunc(ids, func(a, b entity.NamespaceID) int { return bytes.Compare(a[:], b[:]) })
+	return ids
+}
+
+// EveryNamespace lists the namespaces of every store, and drops one once
+// it is deleted.
+func testEveryNamespace(t *testing.T, kvo Opener) {
+	s, _ := newStore(t, kvo)
+	cp := s.ControlPlane()
+	if got := everyNamespace(t, cp); len(got) != 0 {
+		t.Fatalf("every namespace of an empty store: got %v, want none", got)
+	}
+	a := entity.Namespace{ID: entity.NamespaceID{15: 1}, Store: [16]byte{15: 0xA}}
+	b := entity.Namespace{ID: entity.NamespaceID{15: 2}, Store: [16]byte{15: 0xB}}
+	must(t, errOf(cp.PutNamespace(ctx, a, 0)))
+	must(t, errOf(cp.PutNamespace(ctx, b, 0)))
+	if got, want := everyNamespace(t, cp), []entity.NamespaceID{a.ID, b.ID}; !slices.Equal(got, want) {
+		t.Errorf("every namespace on two stores: got %v, want %v", got, want)
+	}
+	must(t, cp.DeleteNamespace(ctx, a.ID, 1))
+	if got, want := everyNamespace(t, cp), []entity.NamespaceID{b.ID}; !slices.Equal(got, want) {
+		t.Errorf("every namespace after %v's deletion: got %v, want %v", a.ID, got, want)
+	}
+}
+
+var errNamespaceSeen = errors.New("a namespace exists")
+
+// A write that reads EveryNamespace and creates a namespace only when it
+// finds none runs again when a namespace is created after its read, on
+// another store too, and then finds it.
+func testNamespaceCreateRacesEveryNamespace(t *testing.T, kvo Opener) {
+	for _, b := range kvo.backends() {
+		t.Run(b.name, func(t *testing.T) {
+			s, h := heldStore(t, b)
+			cp := s.ControlPlane()
+			first := entity.Namespace{ID: entity.NewNamespaceID(), Store: testStore}
+			other := entity.Namespace{ID: entity.NewNamespaceID(), Store: [16]byte{15: 0xB}}
+			createIfNone := func() error {
+				return cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+					all, err := tx.EveryNamespace()
+					if err != nil {
+						return err
+					}
+					if len(all) > 0 {
+						return errNamespaceSeen
+					}
+					return errOf(tx.PutNamespace(first, 0))
+				})
+			}
+			outer, inner := race(h, createIfNone, func() error { return errOf(cp.PutNamespace(ctx, other, 0)) })
+			must(t, inner)
+			if !errors.Is(outer, errNamespaceSeen) {
+				t.Errorf("create raced by a namespace's create on another store: %v, want %v", outer, errNamespaceSeen)
+			}
+			if got, want := everyNamespace(t, cp), []entity.NamespaceID{other.ID}; !slices.Equal(got, want) {
+				t.Errorf("namespaces after the race: got %v, want %v", got, want)
+			}
+		})
 	}
 }

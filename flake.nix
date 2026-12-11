@@ -128,7 +128,16 @@
         pynfs =
           let
             python = pkgs.python312;
-            runtime = python.withPackages (ps: [ ps.gssapi ]);
+            # gssapi's own test_initiate_accept_steps bounds the acceptor's
+            # context lifetime at 700 s by wall clock and reads 701 when a
+            # second ticks on a loaded builder; it tests the library, not
+            # DittoFS. Drop the skip once gssapi comes from a binary cache, or
+            # upstream allows the extra second.
+            runtime = python.withPackages (ps: [
+              (ps.gssapi.overridePythonAttrs (old: {
+                disabledTests = (old.disabledTests or [ ]) ++ [ "test_initiate_accept_steps" ];
+              }))
+            ]);
           in
           # stdenvNoCC: pynfs is pure Python, and a plain mkDerivation would pull
           # the whole C toolchain (on darwin, clang plus the Apple SDK — the best

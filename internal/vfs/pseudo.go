@@ -100,8 +100,12 @@ func (fs *Filesystem) pseudoNode(ctx context.Context, h vfs.Handle) (*pseudofs.N
 // parent, and the tree it is in. ".." at the pseudo-root is ErrNotFound for
 // a call that sees the pseudo-filesystem, as NFSv4's LOOKUPP at the top of a
 // server's namespace is answered, and the pseudo-root itself for any other
-// (RFC 17 §5.10).
+// (RFC 17 §5.10). A name longer than a pseudo directory reports it carries is
+// ErrNameTooLong, as a share's store refuses one.
 func (fs *Filesystem) pseudoChild(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (*pseudofs.Node, *pseudofs.Tree, error) {
+	if len(name) > pseudoCapabilities.MaxNameBytes {
+		return nil, nil, vfs.ErrNameTooLong
+	}
 	t, err := fs.tree(ctx)
 	if err != nil {
 		return nil, nil, err

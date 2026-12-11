@@ -4,7 +4,6 @@ package node_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -56,11 +55,7 @@ func startWarns(t *testing.T, h *nodetest.Harness, logs *lockedBuffer, want ...s
 	if err := h.Node().Start(t.Context()); err != nil {
 		t.Fatalf("Start over a store beside a journal: got %v, want a start", err)
 	}
-	t.Cleanup(func() {
-		if err := h.Node().Stop(context.Background()); err != nil {
-			t.Errorf("Stop: %v", err)
-		}
-	})
+	t.Cleanup(func() { h.Stop(t) })
 	for line := range strings.Lines(logs.String()) {
 		if !strings.Contains(line, "level=WARN") {
 			continue

@@ -1123,16 +1123,22 @@ func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 				t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
 			}
 
-			// The append that triggered the roll lands in the successor: the
-			// seal runs behind the roll. Its failure ends the successor too,
-			// so the Sync that waits the seal out answers ended and no sync
-			// of the successor is ever issued.
+			// A seal that finishes first ends the successor and the rest
+			// rolls onto a fresh segment, whose Sync answers nil: park it
+			// until the rest lands.
+			stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 			rest := straddle[p2.N:]
 			h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
 			p2r, err := e.s.AppendRoll(h2, b2, segment.Roll{})
 			if err != nil {
 				t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", err)
 			}
+			select {
+			case <-stop.Reached():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the seal never reached its first sync")
+			}
+			stop.Release()
 			succ := p2r.Loc.Segment
 			if succ == p1.Loc.Segment {
 				t.Fatalf("the rest stayed in segment %d, want the successor", succ)
@@ -1872,11 +1878,21 @@ func TestRollASegmentItsSealEndedIsReportedNotRolledPast(t *testing.T) {
 	if p1.N >= int64(len(straddle)) {
 		t.Fatalf("the straddling AppendRoll placed the whole %d, want a piece", len(straddle))
 	}
+	// The seal's first sync parks until the rest has landed in the
+	// successor: an append that raced the seal's failure would roll past
+	// the ended successor onto a fresh segment, whose Sync answers nil.
+	stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(seg1))
 	rest := straddle[p1.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), p1.N, rest, 7, core.Version{Counter: 2})
-	if _, err = e.s.AppendRoll(h2, b2, segment.Roll{}); err != nil {
+	p2, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+	if err != nil {
 		t.Fatalf("the rolling append = %v, want nil: its seal runs behind it", err)
 	}
+	if p2.Loc.Segment == seg1 {
+		t.Fatalf("the rest stayed in segment %d, want the successor the seal ends", seg1)
+	}
+	<-stop.Reached()
+	stop.Release()
 
 	// The next Sync waits the seal out and reports the ended successor
 	// rather than answering nil for the records the failed window lost.

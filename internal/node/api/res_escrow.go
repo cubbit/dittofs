@@ -128,7 +128,7 @@ func recordEscrow(_ context.Context, rq request[apiv1.VerifyEscrow], in escrowCh
 		return apiv1.EscrowPasses{}, rq.ID, err
 	}
 	if !bytes.Equal(v, old) {
-		if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: storeEscrowed, Value: v}, row.Generation); err != nil {
+		if _, err := tx.PutSetting(entity.Setting{Scope: scope, Key: storeEscrowed, Value: v, Managed: row.Managed}, row.Generation); err != nil {
 			return apiv1.EscrowPasses{}, rq.ID, err
 		}
 	}

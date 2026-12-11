@@ -56,3 +56,23 @@ func TestIdentityNamesNoClient(t *testing.T) {
 	}
 	walk("", reflect.TypeFor[vfs.Identity]())
 }
+
+// An operation's label is its name in snake case, a run of capitals one
+// word, and no two operations share one.
+func TestOpLabel(t *testing.T) {
+	for op, want := range map[vfs.Op]string{
+		vfs.OpRead: "read", vfs.OpReadDir: "read_dir", vfs.OpSetACL: "set_acl",
+		vfs.OpClientByName: "client_by_name", vfs.OpGetAttr: "get_attr",
+	} {
+		if got := op.Label(); got != want {
+			t.Errorf("%v.Label() = %q, want %q", op, got, want)
+		}
+	}
+	seen := map[string]vfs.Op{}
+	for op := vfs.Op(1); op.String() != "Op(?)"; op++ {
+		if prev, ok := seen[op.Label()]; ok {
+			t.Errorf("%v and %v share the label %q", prev, op, op.Label())
+		}
+		seen[op.Label()] = op
+	}
+}

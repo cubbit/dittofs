@@ -542,6 +542,54 @@ func TestReplay(t *testing.T) {
 	}
 }
 
+// A write whose change and answer each pass the smallest backend's value
+// limit is stored, on Badger on disk, not refused too_large: its audit
+// record names the changed field "cut" in place of its values, and its
+// retry under the same key is answered as applied, its status and ETag,
+// with no body and no Content-Type, since the answer was kept without it.
+func TestOversizedChangeAndAnswerAreCut(t *testing.T) {
+	disk := newOnDisk(t)
+	caller, _ := one(entity.RoleOperator)
+	s := serve(t, caller, disk.use)
+	// valueBytes is a knob value whose record fits under Badger's 1 MiB value
+	// cap but whose answer, base64 in the idempotency record, does not, nor
+	// does a change holding it twice, old and new; a body carrying it stays
+	// under the API's 1 MiB body bound.
+	const valueBytes = 800 << 10
+	id := uuid.NewString()
+	first := s.do(t, http.MethodPut, knobAt(id), `{"spec":{"value":"`+strings.Repeat("a", valueBytes)+`"}}`, "If-None-Match", "*")
+	if first.status != http.StatusOK {
+		t.Fatalf("create of a %d-byte knob: answered %d %.200s, want 200", valueBytes, first.status, first.body)
+	}
+	put := func() reply {
+		return s.do(t, http.MethodPut, knobAt(id), `{"spec":{"value":"`+strings.Repeat("b", valueBytes)+`"}}`,
+			"If-Match", first.header.Get("ETag"), "Idempotency-Key", "big")
+	}
+	applied := put()
+	if applied.status != http.StatusOK {
+		t.Fatalf("PUT whose change and answer pass the value limit: answered %d %.200s, want 200", applied.status, applied.body)
+	}
+	recs := s.audits(t)
+	if len(recs) != 2 {
+		t.Fatalf("audit records after a create and a PUT: %d, want 2", len(recs))
+	}
+	for i, r := range recs {
+		if got, want := string(r.Change), `{"spec.value":"cut"}`; got != want {
+			t.Errorf("audit record %d's change: %.200s, want %s", i, got, want)
+		}
+	}
+	again := put()
+	if again.status != applied.status || again.header.Get("ETag") != applied.header.Get("ETag") {
+		t.Errorf("replay of a cut answer: answered %d ETag %q, want the first answer's %d ETag %q", again.status, again.header.Get("ETag"), applied.status, applied.header.Get("ETag"))
+	}
+	if len(again.body) != 0 || again.header.Get("Content-Type") != "" {
+		t.Errorf("replay of a cut answer: body %.200s Content-Type %q, want no body and no Content-Type", again.body, again.header.Get("Content-Type"))
+	}
+	if got := len(s.audits(t)); got != 2 {
+		t.Errorf("audit records after the replay: %d, want 2, the replay changing nothing", got)
+	}
+}
+
 // signingKey is an installation's signing key, the same at every version.
 func signingKey(k string) func(context.Context) ([]byte, error) {
 	return func(context.Context) ([]byte, error) { return []byte(k), nil }

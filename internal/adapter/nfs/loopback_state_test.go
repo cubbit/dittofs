@@ -252,9 +252,10 @@ type v4client struct {
 	minor uint32
 	id    uint64
 	sess  protocol.SessionID
-	seq   uint32        // the sequence ID of the session's next SEQUENCE
-	next  uint32        // the sequence ID of the client's next CREATE_SESSION
-	guard time.Duration // how long a COMPOUND may go unanswered, within's when zero
+	seq   uint32         // the sequence ID of the session's next SEQUENCE
+	next  uint32         // the sequence ID of the client's next CREATE_SESSION
+	guard time.Duration  // how long a COMPOUND may go unanswered, within's when zero
+	gss   *nfsclient.GSS // the Kerberos context its compounds go on in uid's place, if set
 }
 
 // conn is a client of minor version minor as uid that holds no client ID yet.
@@ -402,9 +403,15 @@ func (cl *v4client) lone(ops ...[]byte) reply4 {
 		guard = callGuard
 	}
 
-	rep, err := cl.c.Do(withinFor(t, guard), nfsclient.Call{
-		Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(cl.uid, cl.uid), Args: args,
-	})
+	call := nfsclient.Call{Prog: progNFS, Vers: 4, Proc: procCompound, Cred: nfsclient.AuthSys(cl.uid, cl.uid), Args: args}
+
+	var rep nfsclient.Reply
+	var err error
+	if cl.gss != nil {
+		rep, err = cl.c.DoGSS(withinFor(t, guard), cl.gss, nfsclient.GSSSvcNone, call)
+	} else {
+		rep, err = cl.c.Do(withinFor(t, guard), call)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1095,18 +1102,22 @@ func quoteRef(ref vfs.StateRef) []byte {
 func (n *stateNode) delegate(c *v4client, h vfs.Handle, uid uint32) []byte {
 	n.t.Helper()
 
+	return n.delegateAs(c, h, vfs.Identity{
+		Proof: vfs.ProofClaimed, Protection: vfs.ProtectionNone,
+		Claims: vfs.Claims{UID: uid, GID: uid}, Client: netip.AddrFrom4([4]byte{127, 0, 0, 1}),
+	})
+}
+
+// delegateAs is delegate for a caller of identity id.
+func (n *stateNode) delegateAs(c *v4client, h vfs.Handle, id vfs.Identity) []byte {
+	n.t.Helper()
+
 	sess, ok := n.reg.Get(c.sess)
 	if !ok {
 		n.t.Fatal("the node holds no session of the client to delegate to")
 	}
 
-	call := vfs.Call{
-		Identity: vfs.Identity{
-			Proof: vfs.ProofClaimed, Protection: vfs.ProtectionNone,
-			Claims: vfs.Claims{UID: uid, GID: uid}, Client: netip.AddrFrom4([4]byte{127, 0, 0, 1}),
-		},
-		Caps: vfs.NFSv4Caps, Client: sess.Client, Session: sess.Ref,
-	}
+	call := vfs.Call{Identity: id, Caps: vfs.NFSv4Caps, Client: sess.Client, Session: sess.Ref}
 
 	r, err := n.mem.Open(n.t.Context(), call, vfs.OpenRequest{
 		H: h, Disposition: vfs.OpenExisting, Access: vfs.ReadData | vfs.WriteData,
@@ -1735,4 +1746,73 @@ func TestTheReadOnlyMarkerOverLoopback(t *testing.T) {
 			}
 		}
 	}
+}
+
+// An NFSv4.1 client holding a session keeps its name from another
+// principal's SETCLIENTID, even with no open: SETCLIENTID and EXCHANGE_ID
+// share one name space, and a session is state (RFC 8881 section 2.4.2).
+func TestNFSv40CannotTakeAnNFSv41ClientsNameOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	a := n.client41(aliceUID, "shared", 1, fewOps)
+	m := n.conn(malloryUID, 0)
+
+	m.do(setClientID4("shared", 1)).want(t, "mallory's SETCLIENTID of alice's NFSv4.1 name", statusInUse)
+	a.do() // alice's session still answers its SEQUENCE
+}
+
+// Another principal's SETCLIENTID of a confirmed name whose client holds no
+// state is NFS4_OK, under the owner's own verifier as pynfs's CID2 sends it,
+// and its confirm takes the name: the old client ID ends, so its RENEW is
+// NFS4ERR_STALE_CLIENTID. Once a name's client holds an open, the same
+// SETCLIENTID is NFS4ERR_CLID_INUSE (RFC 7530 sections 9.1.2 and 16.33.5).
+func TestNFSv40OtherPrincipalTakesAStatelessNameOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	n.file("f", []byte("held"))
+	a := n.client40(aliceUID, "stateless", 1)
+	m := n.conn(malloryUID, 0)
+
+	id, confirm := m.setClientID("stateless", 1)
+	if id == a.id {
+		t.Errorf("mallory's SETCLIENTID of alice's stateless name answered alice's client ID %d, want a new one", id)
+	}
+
+	m.do(setClientIDConfirm4(id, confirm)).want(t, "mallory's SETCLIENTID_CONFIRM of the name", nfs4OK)
+	a.do(renew4(a.id)).want(t, "alice's RENEW once mallory took her name", nfs4StaleClient)
+
+	b := n.client40(aliceUID, "holding", 1)
+	b.opened("f", "oo", shareAccessBoth)
+	m.do(setClientID4("holding", 1)).want(t, "mallory's SETCLIENTID of a name whose client holds an open", statusInUse)
+}
+
+// Another principal's EXCHANGE_ID of a confirmed name whose client holds a
+// session and no open is NFS4ERR_CLID_INUSE, and the owner's session still
+// answers: a session is state (RFC 8881 section 2.4.2). Once the owner's
+// DESTROY_SESSION has ended its last session, and it holds nothing else, the
+// same EXCHANGE_ID is answered a new client ID, whose CREATE_SESSION takes
+// the name: the old client ID ends, so its DESTROY_CLIENTID is
+// NFS4ERR_STALE_CLIENTID (RFC 8881 sections 2.4.3 and 18.35.5, case 3).
+func TestNFSv41OtherPrincipalTakesANameOnceItsSessionsEndOverLoopback(t *testing.T) {
+	n := newStateNode(t, only4)
+	n.user("alice", aliceUID)
+	n.user("mallory", malloryUID)
+	a := n.client41(aliceUID, "shared", 1, fewOps)
+	m := n.conn(malloryUID, 1)
+
+	m.lone(exchangeID4("shared", 1)).want(t, "mallory's EXCHANGE_ID of a name whose client holds a session", statusInUse)
+	a.do() // alice's session still answers its SEQUENCE
+
+	a.lone(destroySession4(a.sess)).want(t, "alice's DESTROY_SESSION", nfs4OK)
+
+	id, seq := m.exchangeID("shared", 1)
+	if id == a.id {
+		t.Errorf("mallory's EXCHANGE_ID of a name whose client ended its sessions answered alice's client ID %d, want a new one", id)
+	}
+
+	m.id = id
+	m.createSession(seq, fewOps)
+	a.lone(destroyClientID4(a.id)).want(t, "alice's DESTROY_CLIENTID once mallory took her name", nfs4StaleClient)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metrics"
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -80,7 +81,9 @@ type Content interface {
 	// LossSeq is the file's loss sequence now, with no sync; 0 for a share
 	// with no binding.
 	LossSeq(s entity.ShareID, f entity.FileID) uint64
-	// Read answers the verified bytes read, then the error.
+	// Read answers the verified bytes read, then the error. It writes every
+	// byte of dst[:n], n the bytes it answers, a hole's as zeros; past n it
+	// promises nothing.
 	Read(ctx context.Context, s entity.ShareID, f entity.FileID, off int64, dst []byte) (int, error)
 	Truncate(ctx context.Context, s entity.ShareID, f entity.FileID, size int64) error
 	Deallocate(ctx context.Context, s entity.ShareID, f entity.FileID, off, n int64) error
@@ -192,6 +195,8 @@ type Filesystem struct {
 	inflight       prometheus.Gauge
 	callbackErrors *prometheus.CounterVec
 	refusals       prometheus.Counter
+	opSeconds      *prometheus.HistogramVec
+	opObs          *opTable // opSeconds' series, each resolved on first use
 
 	clock Clock
 	retry time.Duration // grantRetry but in tests
@@ -266,6 +271,11 @@ func New(d Deps) (*Filesystem, error) {
 			Namespace: "dittofs", Name: "vfs_deferred_unlink_refusals_total",
 			Help: "Deletes on close refused after their client closed: each file kept its name.",
 		}),
+		opSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "dittofs", Name: "vfs_op_seconds",
+			Help:    "How long each Service call takes, by operation, protocol and outcome.",
+			Buckets: metrics.Request.Bounds(),
+		}, []string{"op", "protocol", "outcome"}),
 	}
 	if fs.events == nil {
 		fs.events = noEvents{}
@@ -273,6 +283,7 @@ func New(d Deps) (*Filesystem, error) {
 	if fs.clock == nil {
 		fs.clock = hostClock{time.Now()}
 	}
+	fs.opObs = newOpTable(fs.opSeconds)
 	fs.callers = newCallers(d.Identity, fs.clock.Now, maxCallers, maxCallerGroups)
 	fs.engine, fs.checks, fs.opens, fs.log = d.Engine, d.Open.Checks(), d.Open.Opens(), d.Logger
 	if fs.log == nil {
@@ -281,7 +292,7 @@ func New(d Deps) (*Filesystem, error) {
 	fs.quota = quota.New(capacity{d.Meta.Capacity()}, fs.events.Quota)
 	fs.authz = authz.Authz{Files: d.Meta.Files(), Policy: d.Audit, Emit: fs.events.Access}
 	if d.Metrics != nil {
-		for _, c := range append([]prometheus.Collector{fs.inflight, fs.callbackErrors, fs.refusals}, fs.callers.collectors()...) {
+		for _, c := range append([]prometheus.Collector{fs.inflight, fs.callbackErrors, fs.refusals, fs.opSeconds}, fs.callers.collectors()...) {
 			if err := d.Metrics.Register(c); err != nil {
 				return nil, fmt.Errorf("vfs: %w", err)
 			}

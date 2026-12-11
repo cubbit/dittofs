@@ -897,7 +897,8 @@ internal/vfs/
     `Spell` answers past D21's limit is written in its decimal form.
   - With usage above a lowered limit, `space_avail`, `space_free` and `files_avail` are 0.
   - `quota_used` over `AUTH_SYS` reports the claimed uid's usage; for a uid no principal holds, the
-    reply is `NFS4_OK` without the quota attributes.
+    bare number's (RFC 18 §4.3) with no directory configured, and with one the reply is `NFS4_OK`
+    without the quota attributes.
 - **Tests:** on `nfsharness` against `memory.New`: a file with every field set, its `GETATTR`
   reply compared with the hand-written attribute table's golden file, each field from the RFC's
   XDR (catches a field mapped from the wrong source, R21, R22, R5); `supported_attrs` per minor

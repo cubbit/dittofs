@@ -555,7 +555,8 @@ func TestTheReportedVersionNeverPassesTheHeldOne(t *testing.T) {
 // refused, the component keeps its last value and is not applied again, the
 // status keeps the held version, and nothing is pruned.
 func TestASecretThatNoLongerOpensRefusesItsSection(t *testing.T) {
-	h := nodetest.New(t, nodetest.Watch())
+	build, logged := loggedNode(node.New)
+	h := nodetest.New(t, nodetest.Watch(), nodetest.WithNew(build))
 	c := &passSecret{}
 	declaredPass(t, h, c)
 	ch := watchStatus(h)
@@ -610,6 +611,29 @@ func TestASecretThatNoLongerOpensRefusesItsSection(t *testing.T) {
 		t.Fatalf("refused records: got %s, want the row %s alone",
 			describe(refused), want)
 	}
+
+	var prob apiv1.Problem
+
+	if err := json.Unmarshal(refused[0].Error, &prob); err != nil {
+		t.Fatalf("the refusal %s is no problem: %v", refused[0].Error, err)
+	}
+
+	const wantDetail = "setting (installation): pass.token: " +
+		"names a secret of kind password that could not be read or opened"
+
+	if prob.Detail != wantDetail {
+		t.Fatalf(
+			"the refusal's detail: got %q, want %q, the field and the rule",
+			prob.Detail,
+			wantDetail,
+		)
+	}
+
+	wantLogged(t, logged(),
+		`msg="a secret does not read; its section is refused" `+
+			"key=pass.token kind=password scope=installation "+
+			"scope_id=00000000000000000000000000000000",
+		`error="secrets: `)
 
 	if got := c.passValues(); len(got) != 1 {
 		t.Fatalf(

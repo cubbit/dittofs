@@ -91,7 +91,7 @@ func Start(ctx context.Context, f registry.Fixture, bin, out string, w io.Writer
 		}
 	}
 	s := &Server{f: f, data: filepath.Join(out, "dfs"), server: server, shares: []string{strings.TrimPrefix(Share, "/")},
-		out: w, bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
+		out: w, cell: filepath.Base(out), bin: bin, password: secret(), userPassword: secret(), users: map[string]string{}, shareIDs: map[string]string{}}
 	var err error
 	if s.log, err = os.Create(filepath.Join(out, "dfs.log")); err != nil {
 		return nil, err
@@ -258,6 +258,7 @@ func (s *Server) run(ctx context.Context) error {
 		return ctx.Err()
 	}
 	_, _ = fmt.Fprintf(s.out, "[dt] fixture: dfs started, pid %d, API at %s, output in %s\n", cmd.Process.Pid, s.api, s.log.Name())
+	s.publishMetrics()
 	if err := s.waitReady(ctx); err != nil {
 		return err
 	}
@@ -420,10 +421,10 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 
 // configure creates the users User and User2, with their UIDs, and the
 // fixture's users, each with its UID, all with the password {password}
-// names; the remote store and namespace the shares are in; each of the
-// fixture's shares with its grants; and, for a fixture
-// serving NFS, enables the NFS adapter on a port the system picks, and reads
-// that port.
+// names; for the fixture user self, a group holding dt's own gid; the
+// remote store and namespace the shares are in; each of the fixture's
+// shares with its grants; and, for a fixture serving NFS, enables the NFS
+// adapter on a port the system picks, and reads that port.
 func (s *Server) configure(ctx context.Context) error {
 	users := []apiv1.UserSpec{{Name: User, UID: new(UserUID)}, {Name: User2, UID: new(User2UID)}}
 	for _, u := range s.f.Users {
@@ -450,6 +451,18 @@ func (s *Server) configure(ctx context.Context) error {
 		s.users[u.Name] = res.Resource.ID
 		if err := s.client.Users().SetPassword(ctx, res.Resource.ID, []byte(s.userPassword)); err != nil {
 			return fmt.Errorf("setting the password of %s: %w", u.Name, err)
+		}
+	}
+	// A claimed gid no group holds is dropped, and a create then stamps the
+	// owner's principal, shown as 65534, where the suite expects its own
+	// gid. Gid 0 needs no record: it maps to root by rule.
+	//
+	// decision: only self's gid gets a group, since a numeric fixture user
+	// names a uid alone and so no gid. Give those users groups too once a
+	// suite running as them is to stop failing for want of one.
+	if gid := uint32(os.Getgid()); slices.Contains(s.f.Users, "self") && gid != 0 {
+		if _, err := s.client.Groups().Create(ctx, apiv1.GroupSpec{Name: "dt-gid-self", GID: &gid}); err != nil {
+			return fmt.Errorf("creating the group of gid %d: %w", gid, err)
 		}
 	}
 	if err := s.addNamespace(ctx); err != nil {
@@ -839,6 +852,7 @@ func (s *Server) Stop() error {
 			if s.clients != nil {
 				s.clients.down() // after the unmount, which runs in the first client
 			}
+			s.withdrawMetrics()
 			_ = s.log.Close()
 			_ = os.RemoveAll(s.data)
 			_ = os.RemoveAll(s.home)

@@ -84,7 +84,8 @@ func (c *check) index(ns entity.NamespaceID, rows []Row) {
 // toRead is the master keys a check reads the state of: the primary, and at
 // open every master key a record names, a destroyed record's kept ID
 // included, so a marking cut short under a key that is not the primary
-// resumes; on each period, every master key wrapping a current data key and
+// resumes; on each period, every master key a live record names, so a key
+// read unavailable is read again for as long as a record still names it, and
 // every one whose marking has not completed. c.mu must be held.
 func (c *check) toRead(atOpen bool) []string {
 	ids := make(map[string]struct{})
@@ -93,7 +94,7 @@ func (c *check) toRead(atOpen bool) []string {
 	}
 	for _, refs := range c.refs {
 		for _, r := range refs {
-			if atOpen || r.kind == keys.KindDataKey && r.state == stateCurrent {
+			if atOpen || r.state != stateDestroyed {
 				ids[r.id] = struct{}{}
 			}
 		}
@@ -433,11 +434,15 @@ func (p *Provider) mark(ctx context.Context, id string) error {
 // 5 minutes, on Deps.After, until ctx ends, and runs the repair pass that
 // puts each namespace's keys object a destroy's marks left behind, tried
 // again each period until it succeeds. It returns nil once ctx ends and
-// every repair pass it started has stopped. The content wiring runs one per
+// every repair pass it started has stopped; after Close it returns ErrClosed
+// at its next period, having waited for its repair passes. The content wiring runs one per
 // provider, started before the provider serves: a destroy New finds only
 // queues its repair passes, and nothing puts those keys objects until Run
 // starts.
 func (p *Provider) Run(ctx context.Context) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -450,6 +455,9 @@ func (p *Provider) Run(ctx context.Context) error {
 		case <-next:
 		case <-ctx.Done():
 			return nil
+		}
+		if err := p.refuseClosed(); err != nil {
+			return err
 		}
 		// A period's check never fails: each failed read is logged and kept.
 		_ = p.checkMasterKeys(ctx, false)
@@ -485,7 +493,8 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case err == nil:
+	case err == nil, errors.Is(err, ErrClosed):
+		// A closed provider writes nothing more, so the repair stops quietly.
 		delete(c.repairs, ns)
 	case errors.Is(err, keys.ErrMaterialDestroyed):
 		p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)
@@ -504,34 +513,47 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 // a live record names that the custody does not own, which is never read,
 // an owned one a live record names whose state read got no answer yet, which
 // Pin refuses, and, after a failed primary-version read, the last primary read or, before
-// any answered, every owned master key a live record names.
-func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
+// any answered, every owned master key a live record names. A key read
+// unavailable is listed only while a live record names it or it is the
+// primary. named maps each key it cannot use to the namespaces whose live
+// records name it, and is nil when there is none.
+func (p *Provider) masterKeysStatus() (unavailable [][]byte, named map[string][]entity.NamespaceID, destroyed [][]byte) {
 	c := &p.check
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	un := make(map[string]struct{})
-	if c.primaryFailed {
-		if c.primary != nil {
-			un[string(c.primary)] = struct{}{}
-		} else {
-			for _, refs := range c.refs {
-				for _, r := range refs {
-					if r.state != stateDestroyed && p.custody.owns([]byte(r.id)) {
-						un[r.id] = struct{}{}
-					}
-				}
-			}
-		}
-	}
-	for _, refs := range c.refs {
+	// One walk of the records: the namespaces each master key a live record
+	// names wraps, once each.
+	live := make(map[string][]entity.NamespaceID)
+	for ns, refs := range c.refs {
 		for _, r := range refs {
-			if r.state != stateDestroyed && (!p.custody.owns([]byte(r.id)) || c.states[r.id] == masterUnread) {
-				un[r.id] = struct{}{}
+			// A namespace's records all come in one pass, so it is listed
+			// already only if it is the last one listed.
+			if l := live[r.id]; r.state != stateDestroyed && (len(l) == 0 || l[len(l)-1] != ns) {
+				live[r.id] = append(l, ns)
 			}
 		}
 	}
+	un := make(map[string]struct{})
+	// decision: a failed primary-version read lists the primary, so each
+	// namespace its records name carries material_unavailable, though every
+	// record still unwraps. Unanswered state reads keep the last state, so
+	// this read is the main sign that the key service is down, and the
+	// namespaces it would stop serving are the ones to raise. Keep the key on
+	// the store alone if a separate signal of the key service's reach is built.
+	if c.primaryFailed && c.primary != nil {
+		un[string(c.primary)] = struct{}{}
+	}
+	for id := range live {
+		owned := p.custody.owns([]byte(id))
+		if !owned || c.states[id] == masterUnread || c.primaryFailed && c.primary == nil {
+			un[id] = struct{}{}
+		}
+	}
+	// A key read unavailable counts only while a live record names it or it
+	// is the primary: a period reads no other, so its last state would
+	// otherwise stay listed after a rotation away from it.
 	for id, st := range c.states {
-		if st == masterUnavailable {
+		if _, named := live[id]; st == masterUnavailable && (named || id == string(c.primary)) {
 			un[id] = struct{}{}
 		}
 	}
@@ -543,9 +565,15 @@ func (p *Provider) masterKeysStatus() (unavailable, destroyed [][]byte) {
 	}
 	for _, id := range slices.Sorted(maps.Keys(un)) {
 		unavailable = append(unavailable, []byte(id))
+		if nss := live[id]; len(nss) > 0 {
+			if named == nil {
+				named = make(map[string][]entity.NamespaceID)
+			}
+			named[id] = slices.SortedFunc(slices.Values(nss), func(a, b entity.NamespaceID) int { return slices.Compare(a[:], b[:]) })
+		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(c.destroyed)) {
 		destroyed = append(destroyed, []byte(id))
 	}
-	return unavailable, destroyed
+	return unavailable, named, destroyed
 }

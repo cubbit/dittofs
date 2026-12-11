@@ -56,8 +56,8 @@
   <text x="530" y="122" class="m">Renew</text>
   <text x="572" y="122" class="s">extends Expires; one node, the</text>
   <text x="530" y="137" class="s">lease owner (Lease.Node), renews and expires it</text>
-  <text x="530" y="155" class="s">with an Owner: another principal naming</text>
-  <text x="530" y="171" class="s">its Name is refused ErrClientInUse</text>
+  <text x="530" y="155" class="s">with an Owner and state: another principal</text>
+  <text x="530" y="171" class="s">naming its Name is refused ErrClientInUse</text>
   <text x="530" y="188" class="s">a call naming it: under its Owner or session only</text>
 
   <path d="M640,200 L640,212" class="ex" style="marker-end:none"/>

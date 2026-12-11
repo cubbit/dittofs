@@ -332,7 +332,7 @@ records, not entities: they stay behind the interfaces of §3.
 type (
 	FileID      [16]byte // RFC 0 §3: UUID, never reused, stable across rename and relink
 	ShareID     [16]byte
-	PrincipalID [16]byte // minted, never reissued, exactly as FileID is
+	PrincipalID [16]byte // minted, never reissued, exactly as FileID is; or fixed (below)
 )
 
 // Principal is a protocol-neutral identity: a user, a group, a machine or a
@@ -372,6 +372,21 @@ this table is only the encoding.
 | 0x0B | built-in users |
 | 0x0C | anonymous |
 | 0x0D | root |
+
+**A bare number has a fixed ID too.** A file a chown gives to a uid or gid no
+record holds is owned by that number
+([RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid)), a principal of
+kind user or group whose ID is eleven zero bytes, the kind's byte (`0x01` user,
+`0x02` group), then the number, big-endian. The kind keeps a uid and the gid of the same number apart,
+and a well-known ID holds a zero where the kind is, so no two of these share an
+ID, and no minted ID starts with eleven zero bytes. That ID is derived from the
+number, the one exception to "minted, never reissued": no record holds one, and
+a record that later takes the number is minted its own.
+
+**No record holds a fixed ID**, one starting with eleven zero bytes: a
+`PutUser`, `PutGroup` or `Minter` write naming one is refused `ErrInvalid`, so
+no group holds a well-known principal's grants and no record is spelled as a
+bare number.
 
 uid and gid 0 are root's and 65534 anonymous's, held by rule and never as `PX`
 rows; a `PutUser`, `PutGroup` or `Minter` write naming either is refused
@@ -795,7 +810,7 @@ type SettingKey struct {
 // range read.
 type Managed struct {
 	Source   string
-	Name     []byte   // the declaring name, as Retired's; what an apply finds the record by
+	Name     string   // the declaring name, spelled as Retired's; what an apply finds the record by
 	Revision uint64
 	Hash     [32]byte // SHA-256 of the file's canonical form
 }
@@ -1598,7 +1613,7 @@ type ControlPlane interface {
 // fields RFC 23 §6 lists, and the request's idempotency key and digest, if any.
 type WriteMeta struct {
 	Audit       *AuditRecord       // nil only for a caller that is not the API, and for a sign-in's count
-	More        []AuditRecord      // a provisioning apply's further records, one per record it writes beyond Audit's (RFC 23 §6); empty for every other caller
+	More        *[]AuditRecord     // a provisioning apply's further records, one per record it writes beyond Audit's (RFC 23 §6), which its function appends as it learns them; nil for every other caller
 	Idempotency *IdempotencyRecord // nil for a call RFC 23 §4.5 exempts
 }
 
@@ -2178,7 +2193,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `CFG‖scope‖key` | Setting. A backup location's record ([RFC 13 §2.5](rfc-13-configuration.md#2.5%20A%20backup%20location%20is%20its%20own%20record)) is one, and carries two system fields the control plane writes when it creates the record: the put-integrity outcome, and the **location health object's identity** — the version of `<location>control/health` at an immutable location, the nonce written in it at a mutable one ([RFC 4 §4.7](rfc-4-remote-tier.md#4.7%20Health%20is%20one%20probe%20call)) |
 | | `CFGGEN` | settings generation: one installation-wide counter, raised in the transaction of every `Setting` or `Secret` change and every write of `Installation.Join`; every node point-reads it each second and re-reads the records when it moved ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)) |
 | | `PV‖source` | ProvisionSource (§2.3): one per provisioning source name, written in each apply's transaction and never deleted; read by the next apply to refuse a stale revision or a second content at one revision (RFC 13 §2.4) |
-| | `PV‖source‖kind‖name` | managed index: one empty key per record the source manages, by its `ResourceKind` byte and its declaring name, written and deleted with the record's `Managed` mark, so an apply reads its source's records in one range |
+| | `PV‖source‖kind‖name` | managed index: one key per record the source manages, by its `ResourceKind` byte and its declaring name, its value the record's `ResourceRef` ID and its key, written and deleted with the record's `Managed` mark, so an apply reads its source's records in one range and finds each, a namespace among them, whose declaring name no other row holds; `ManagedBy` drops a row whose record a batched deletion removed |
 | | `RT‖kind‖name` | Retired (§2.3): one per managed record the control plane deleted by an allowed operation, keyed by its `ResourceKind` byte and its declaring name, written in the deleting transaction, never for a removal its source's own prune started, and deleted by the apply that no longer declares it (RFC 13 §2.4) |
 | | `SEC‖id‖version` | Secret (§2.3), one key per version, the previous one kept only until every node reports the current one, for a keytab or a machine password until RFC 18 §3.3's retention has passed, or for the management API's signing key until the last access token it signed has expired (RFC 13 §7): envelope-encrypted, never dumped or exported |
 | | `CL‖clientID`, `CL‖clientID‖sh‖shard` | durable Client record. Its fields are **exactly** these, and the store **MUST** write no other: protocol, name, boot, owner principal (zero when the client names a machine or host, or its principal maps to the anonymous one), whether state protection is on (`Protect`), recovery kind (`Recovery`), the `Adapter` bytes — opaque, at most 4 KiB, version first, never read by the store, written in the transaction of the change they belong to ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) — and (cluster) lease owner node, back-channel node, back-channel-down flag, session holders and the ended mark ([RFC 14 §8](rfc-14-open-state.md#8.%20What%20is%20durable)). `Client.Expires` **MUST NOT** be written: it is volatile, held by the lease owner, so a renewal writes nothing; written, it would make 10⁵ clients cost 10⁵ writes per lease period. A pending confirmation is never written. The record is rewritten only when one of its fields changes. One key per shard the client holds state in (`Client.Shards`), checked on reclaim, whose value is `Done`: the grace instance the client last finished reclaiming in there, or the shard's instance when it joined, so a client owes a reclaim while it is below the shard's `GraceInstance` and a failover writes no client record ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)). An administrator's revoke deletes every such key in its transaction, so a reclaim after a restart finds none ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)). (cluster) An expired record is kept, marked ended, until every shard it names has released the client's state ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)). A client that recovers by notice keeps where its notice goes in its `Adapter` bytes, so these records are the restart-notice monitor list ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)) |
