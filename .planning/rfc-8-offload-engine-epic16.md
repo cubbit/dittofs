@@ -662,11 +662,13 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   with its `decision:`; `retune`'s switch arm, under which no put-unhealthy store pauses, and
   `offloadDue`'s caller, which then treats every file with dirty bytes as due; RFC 8 §2.6's `Deps`
   sketch gains the field. `enginetest.WithoutGates()` made real. `internal/node`'s import walk refuses
-  `enginetest` in production code. Every `TestRFC8A_*` test becomes a function of the fixture's
-  options, each `enginetest.New` in it appending them, and `TestRFC8A_NoGateIsSafety` runs each as a
-  subtest under `WithoutGates()`; each subtest failing gets its own `known.yaml` entry, the first
-  part's red rows keeping their parents' issues (#5757, #5261), and the parent's entry rewritten
-  to name its subtests' (epic 12 D4). The suite's run time under `-race` measured against the cell's
+  `enginetest` in production code. Every `TestRFC8A_*` row in an `engine_offload` file becomes a
+  function of the fixture's options, each `enginetest.New` in it appending them, and
+  `TestRFC8A_NoGateIsSafety`, itself in an `engine_offload` file, runs each as a subtest under
+  `WithoutGates()` in `engine-offload` (epic 12's D9); each subtest failing gets its own
+  `offload-known.yaml` entry, and the parent's entry is rewritten to name its subtests' (epic 12 D4).
+  The first part's `TestRFC8A_*` tests in `engine_conformance` files are not changed and not rerun,
+  and their entries (#5757, #5261) stay in `test/engine/known.yaml`. The suite's run time under `-race` measured against the cell's
   30-minute timeout, and the timeout raised in `test/suites.yaml` if the rerun passes it.
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty

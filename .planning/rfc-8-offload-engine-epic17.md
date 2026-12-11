@@ -868,9 +868,11 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   added; `HoldNextRelease() (entered <-chan struct{}, release func())` on a clone's
   `CloneHold.Release`; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
   journal until S6. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
-  into `TestRFC8A_ReresolutionRelocation` with its own `known.yaml` entry (D2), whose `issue:`
+  into `TestRFC8A_ReresolutionRelocation`, in an `engine_offload` file, with its own
+  `offload-known.yaml` entry (D2), whose `issue:`
   names RFC 9's relocation issue, not epic 22's, so epic 22's burn-down never takes it as its own. "§7.1 the join"'s carved and stale rows
-  as a test of their own beside `TestRFC8A_TheJoin`, with refs written as T17.2's `carved`
+  as a test of their own in an `engine_offload` file, not beside `TestRFC8A_TheJoin` in v1.0's
+  `rfc8_cover_test.go`, run in `engine-offload` (epic 12's D9), with refs written as T17.2's `carved`
   helper writes them. Every row of R50 to R62 runs past its controls;
   each that passes leaves `test/engine/known.yaml`, and each still red has its `message:` rewritten
   to the check it now meets: the carver's refusal until epic 15, `RunPass`'s until epic 16's
