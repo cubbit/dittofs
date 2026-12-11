@@ -3,7 +3,6 @@ package carvetest
 import (
 	"fmt"
 	"math/bits"
-	"slices"
 	"testing"
 )
 
@@ -28,7 +27,7 @@ func tiles(target, length int, ends []int) error {
 }
 
 // The reference's chunks tile every input within C4's bounds, and cutting
-// again from any chunk's end gives the same later ends, so no cut depends on a
+// again from any chunk's end gives the same next end, so no cut depends on a
 // byte before its chunk's start. A fuzzed byte slice rarely grows past Min, so
 // the target fuzzes the generator's parameters instead: the input's seed, kind
 // and length, up to 4 × Max, the Target, and the seed of a random gear table,
@@ -48,13 +47,16 @@ func FuzzReferenceBounds(f *testing.F) {
 			t.Fatalf("Target %d, kind %d, %d bytes: %v (ends %v)", tg, k, n, err, ends)
 		}
 
-		for i, e := range ends {
-			again := Boundaries(&g, tg, p[e:])
-			for j := range again {
-				again[j] += e
-			}
-			if want := ends[i+1:]; !slices.Equal(again, want) {
-				t.Fatalf("Target %d, kind %d, %d bytes: cut again from chunk %d's end %d gives ends %v, want %v", tg, k, n, i, e, again, want)
+		// Cutting again from each end over the chunk and one byte past it
+		// finds the next end, or runs off that byte when the cut moved, so
+		// every end is checked over n bytes in all. Cutting the whole rest
+		// from every end took the square of the length, past the fuzz
+		// worker's deadline for one input at the largest lengths.
+		for i := 0; i+1 < len(ends); i++ {
+			e := ends[i]
+			again := Boundaries(&g, tg, p[e:min(len(p), ends[i+1]+1)])
+			if got, want := e+again[0], ends[i+1]; got != want {
+				t.Fatalf("Target %d, kind %d, %d bytes: cut again from chunk %d's end %d gives the next end %d, want %d", tg, k, n, i, e, got, want)
 			}
 		}
 	})
