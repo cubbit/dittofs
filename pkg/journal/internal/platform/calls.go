@@ -24,6 +24,7 @@ type calls struct {
 	pwrite         func(fd int, p []byte, off int64) (n int, err error)
 	pread          func(fd int, p []byte, off int64) (n int, err error)
 	fstatfs        func(fd int, buf *unix.Statfs_t) error
+	statfs         func(path string, buf *unix.Statfs_t) error
 	fstat          func(fd int, stat *unix.Stat_t) error
 	statx          func(dirfd int, path string, flags int, mask int, stat *unix.Statx_t) error
 	ioctlGetUint32 func(fd int, req uint) (uint32, error)
@@ -46,6 +47,7 @@ var realTable = calls{
 	pwrite:         unix.Pwrite,
 	pread:          unix.Pread,
 	fstatfs:        unix.Fstatfs,
+	statfs:         unix.Statfs,
 	fstat:          unix.Fstat,
 	statx:          unix.Statx,
 	getdents:       unix.Getdents,

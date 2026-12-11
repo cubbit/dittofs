@@ -259,7 +259,7 @@ func TestPlanOpenLossesSpendsTheReserveOnce(t *testing.T) {
 				return slices.Contains(c.unsynced, seq) && ext == planExtent(uint64(seq))
 			}
 
-			plan, _ := planOpenLosses(st, named, unsynced, c.reserve)
+			plan, _ := planOpenLosses(st, named, unsynced, noDeferred, c.reserve)
 
 			if len(plan) != len(c.want) {
 				t.Fatalf("the plan holds %d losses (%+v), want the %d of the reserve's arithmetic", len(plan), plan, len(c.want))
@@ -285,6 +285,34 @@ func TestPlanOpenLossesSpendsTheReserveOnce(t *testing.T) {
 				if !got.AtOpen {
 					t.Errorf("plan entry %d is not marked AtOpen", i)
 				}
+			}
+		})
+	}
+}
+
+// TestPlanOpenLossesSkipsKindsNoLossCanCarry holds the plan's kind rule: a
+// corrupt record whose effect is not a write's or fill's header cannot be
+// replaced by a loss record, so it draws no reserve and plans no loss — the
+// reconcile the open owes for it judges the effect instead.
+func TestPlanOpenLossesSkipsKindsNoLossCanCarry(t *testing.T) {
+	for _, kind := range []format.Kind{
+		format.KindTruncate, format.KindDeallocate, format.KindDelete,
+		format.KindRelease, format.KindCloneTarget, format.KindOffloaded,
+		format.KindUnmark, format.KindLoss, format.KindHold,
+		format.KindUnhold, format.KindStamp, format.KindForget,
+		format.KindReconcile, format.KindReconciled,
+	} {
+		t.Run(kind.String(), func(t *testing.T) {
+			st := State{}
+			st.Tails.Corrupt = []corruptRecord{{
+				Segment: 2,
+				Drop: droppedRecord{Header: format.RecordHeader{
+					Kind: kind, Segment: 2, Offset: format.SegmentHeaderSize,
+				}},
+			}}
+			plan, past := planOpenLosses(st, noPiece, noPiece, noDeferred, 4)
+			if len(plan) != 0 || len(past) != 0 {
+				t.Fatalf("plan = %+v past = %+v, want nothing: a %s's effect is not a loss record's", plan, past, kind)
 			}
 		})
 	}

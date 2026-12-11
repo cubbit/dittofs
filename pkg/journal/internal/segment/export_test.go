@@ -13,6 +13,10 @@ func SetSyncAtGapHook(f func()) { syncAtGapHook = f }
 // its read of the old segment: the staging a racing seal needs.
 func (s *Stream) SetRollTakeHook(f func()) { s.rollTakeHook = f }
 
+// SetAfterSealBroadcastHook sets the instance's hook right after the
+// broadcast that releases the successor's syncs in sealBehind.
+func (s *Stream) SetAfterSealBroadcastHook(f func()) { s.afterSealBroadcast = f }
+
 // SetRollWaitHook sets the instance's hook where the roll has just read a
 // sealing state and is about to park on the drain: the confirmation a row
 // holds a finishing seal on.

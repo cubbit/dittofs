@@ -175,3 +175,57 @@ func TestSweepRangeHeadersWindowsARefusedRunWiderThanItsWindow(t *testing.T) {
 		t.Fatalf("the sweep found %d headers in the garbage run, want none: %+v", len(drops), drops)
 	}
 }
+
+// TestAppendReconcileLandsForUnaccountedCorruption holds the other trigger
+// of the append: a corrupt record whose effect its replacement loss does not
+// carry owes the reconcile even with no counted range, so the debt outlives
+// the corrupt record's segment. No range is raised for, the record lands in
+// the spare, and the state owes.
+func TestAppendReconcileLandsForUnaccountedCorruption(t *testing.T) {
+	r := newRig(t)
+	r.writeFormat()
+	spare := core.SegmentID(2)
+	r.plantSeg(spare, make([]byte, testCap))
+
+	st := State{}
+	st.Unaccounted = true
+	st.Rebuilt.Counters = &index.Counters{}
+	if err := st.Rebuilt.Counters.Observe(index.Numbers{Seq: 41}); err != nil {
+		t.Fatalf("the counters: %v", err)
+	}
+	set := segment.NewSet(testCap, nil)
+	if err := set.AdoptSpare(spare); err != nil {
+		t.Fatalf("the planted spare: %v", err)
+	}
+
+	raised := 0
+	if err := AppendReconcile(context.Background(), &st, ReconcileAppend{
+		Set:          set,
+		FS:           r.seam.FS(),
+		RaiseCounted: func(n int) { raised += n },
+		Identity:     journalID,
+		NextSeq: func() (core.Seq, error) {
+			return st.Rebuilt.Counters.NextSeq()
+		},
+		TakeSpare: func(context.Context) (core.SegmentID, error) {
+			if err := set.Take(spare); err != nil {
+				return 0, err
+			}
+			return spare, nil
+		},
+	}); err != nil {
+		t.Fatalf("the append: %v", err)
+	}
+
+	if raised != 0 {
+		t.Errorf("the append raised the generation %d times, want no raise: no range was counted", raised)
+	}
+	if !st.Kinds.Owed {
+		t.Errorf("the state does not owe the reconcile its own record keeps")
+	}
+	b := r.fileBytes(format.SegmentName(spare))
+	h, ok := parseTestHeader(t, b[format.SegmentHeaderSize:], spare)
+	if !ok || h.Kind != format.KindReconcile {
+		t.Fatalf("the appended record's header = %+v (ok %v), want a reconcile record", h, ok)
+	}
+}

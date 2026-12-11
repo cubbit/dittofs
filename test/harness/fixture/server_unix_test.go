@@ -121,6 +121,33 @@ func start(t *testing.T, ctx context.Context, bin string) *Server {
 	return s
 }
 
+// The fixture's journal keeps the small stock its bootstrap names, not the
+// defaults' 34 segments of the format's 256 MiB: two append streams, and the
+// one spare per stream the journal defaults to, with the headroom, reserve
+// and reconcile spares, leave a handful of segment files once the node is
+// ready.
+func TestJournalStockIsSmall(t *testing.T) {
+	bin := buildDfs(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	s := start(t, ctx, bin)
+
+	entries, err := os.ReadDir(filepath.Join(s.data, "journal"))
+	if err != nil {
+		t.Fatalf("reading the journal's directory: %v", err)
+	}
+	segments := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".seg") {
+			segments++
+		}
+	}
+	t.Logf("the fixture's journal holds %d segment files", segments)
+	if segments > 8 {
+		t.Fatalf("the fixture's journal holds %d segment files, want at most 8: the bootstrap's small stock did not reach the journal", segments)
+	}
+}
+
 // The one real start: dfs built, initialised with dfs init and started with
 // dfs start under t.TempDir() on 127.0.0.1:0, holds its users, its share,
 // applied on the node, and exactly the grants RFC 29 gives, read back

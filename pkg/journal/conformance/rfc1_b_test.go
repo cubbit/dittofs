@@ -297,13 +297,32 @@ func headroom(t *testing.T, f *journaltest.Fixture) int64 {
 }
 
 // repackAll seals the segments left idle, then repacks scope until a pass
-// frees nothing, and returns the storage freed. A pass that frees nothing
-// before anything was freed is retried while the idle seals may still be
-// landing. Each pass is bounded as within bounds a call.
+// frees nothing, and returns the storage freed. It waits for the idle
+// sealer's pass and, after a freeing pass, for the pool to refill the repack
+// reserve, so a pass that frees nothing means the repack is done rather than
+// that its background work is still landing. A pass that frees nothing before
+// anything was freed is retried while the idle seals may still be landing.
+// Each pass is bounded as within bounds a call.
 func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) int64 {
 	t.Helper()
 
+	// The idle sealer runs on a goroutine of its own, so the advance alone
+	// does not mean the segments it seals are sealed. Wait until it is
+	// blocked on its timer, then for the pass the advance releases.
+	idleCtx, idleCancel := context.WithTimeout(t.Context(), callWait)
+	sealerDone, idleErr := f.WaitIdlePass(idleCtx)
+	idleCancel()
+	if idleErr != nil {
+		t.Fatalf("the idle sealer did not become idle: %v", idleErr)
+	}
 	f.Advance(2 * journaltest.IdleSealAge)
+	if sealerDone != nil {
+		select {
+		case <-sealerDone:
+		case <-time.After(callWait):
+			t.Fatal("the idle sealer did not finish a pass after the clock advanced")
+		}
+	}
 	var total int64
 	// deadline says when a pass that frees nothing gives up waiting for one
 	// that does; freeing counts only the passes that freed, so a parked offer
@@ -325,6 +344,24 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 		switch {
 		case freed > 0:
 			freeing++
+			// A pass copies through the one-segment repack reserve, so the
+			// pass after a freeing one finds the reserve empty until the
+			// pool refills it from the segments just retired. Wait for the
+			// refill. A pool that stands idle with none — a full device, a
+			// read-only journal, or the maximum refusing the make — can run
+			// no further pass, so that ends the repack rather than failing
+			// it.
+			reserveCtx, reserveCancel := context.WithTimeout(t.Context(), callWait)
+			reserveErr := f.WaitReserveSpare(reserveCtx)
+			reserveCancel()
+			var ns *journal.NoSpaceError
+			switch {
+			case reserveErr == nil:
+			case errors.As(reserveErr, &ns) && ns.Limit == journal.LimitSpare:
+				return total
+			default:
+				t.Fatalf("the repack reserve did not refill: %v", reserveErr)
+			}
 		case total > 0, time.Now().After(deadline):
 			return total
 		default:
@@ -1006,13 +1043,11 @@ func TestRFC1B_RepackAtCapacity(t *testing.T) {
 		t.Fatal("repack at capacity, over segments a third released, freed nothing")
 	}
 	// The write after the repack is the row's proof the freed storage is
-	// spendable, and under the known candidacy defect it is not, either
-	// way that defect stops: the loop churns full copies to its 256-pass
-	// fatal, or it ends first with the last copies holding the space the
-	// freed count claims and the headroom refuses this write. Both stops
-	// share what they mean — storage freed on paper, none of it spendable
-	// — so both carry the same graded prefix and the known row matches
-	// whichever runs.
+	// spendable. The marks and releases drew on the headroom while the
+	// journal was at its limit, and those draws come back only when the
+	// segments holding them retire, so the repack must run to the end: the
+	// helper waits out the idle seals and the reserve's refill between
+	// passes.
 	_, werr := tryWrite(t, f.Share(0), journaltest.File(0), 1<<30, pattern("after-repack", 128<<10))
 	var ns *journal.NoSpaceError
 	if errors.As(werr, &ns) && ns.Limit == journal.LimitHeadroom {

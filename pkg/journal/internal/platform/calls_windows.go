@@ -52,6 +52,12 @@ type calls struct {
 		volumeName *uint16,
 		bufferlength uint32,
 	) error
+	getDiskFreeSpaceEx func(
+		directoryName *uint16,
+		freeBytesAvailableToCaller *uint64,
+		totalNumberOfBytes *uint64,
+		totalNumberOfFreeBytes *uint64,
+	) error
 	deviceIoControl func(
 		handle windows.Handle,
 		ioControlCode uint32,
@@ -75,6 +81,7 @@ var realTable = calls{
 	readFile:                         windows.ReadFile,
 	getVolumePathName:                windows.GetVolumePathName,
 	getVolumeNameForVolumeMountPoint: windows.GetVolumeNameForVolumeMountPoint,
+	getDiskFreeSpaceEx:               windows.GetDiskFreeSpaceEx,
 	deviceIoControl:                  windows.DeviceIoControl,
 }
 

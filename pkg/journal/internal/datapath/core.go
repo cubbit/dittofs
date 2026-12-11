@@ -1057,6 +1057,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		return err == nil
 	})
 	state.Set.OnSeal(tr.SealObserved)
+	// A claim released without a retirement wakes the acknowledgement parked
+	// on it: the segment may be retirable now, or held and owed a repack.
+	state.Set.OnClaimRelease(func(id core.SegmentID) {
+		c.ackWaits.done(id, retiredReleased)
+	})
 
 	// The repack pass over the core's own pieces: the selector claims the
 	// candidates a pass runs over, the copier copies and carries under the
@@ -1338,6 +1343,11 @@ func deferredLossOf(l durability.Loss) reclaim.DeferredLoss {
 // Durability returns the durability layer.
 func (c *Core) Durability() *durability.Durability { return c.dur }
 
+// LossGeneration reads the directory's loss generation without collecting
+// the rest of the statistics: the engine's write verifier samples it on
+// every write and commit.
+func (c *Core) LossGeneration() uint64 { return c.dur.Generation() }
+
 // ReadOnlyRefusal is the refusal a call that would append a record answers
 // at once on a read-only journal (RFC 1 section 5.4), or nil: the durability
 // layer's own read-only check, the one the headroom's and the content
@@ -1528,6 +1538,24 @@ func (c *Core) SparesReady() bool { return c.pool.SparesReady() }
 // other half of the same hook, for a caller that must not time the pool's
 // makes and conditioning beside its own writes.
 func (c *Core) WaitIdle(ctx context.Context) error { return c.pool.WaitIdle(ctx) }
+
+// WaitReserveSpare blocks until the pool holds a ready spare of the repack
+// reserve, or reports the pool's word for why it stopped filling.
+func (c *Core) WaitReserveSpare(ctx context.Context) error {
+	return c.pool.WaitReserveSpare(ctx)
+}
+
+// WaitPass blocks until the journal's idle sealer is waiting on its timer
+// and returns a channel closed when the pass the next clock advance wakes
+// completes. A journal with no idle sealer returns a closed channel.
+func (c *Core) WaitPass(ctx context.Context) (<-chan struct{}, error) {
+	if c.sealer == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch, nil
+	}
+	return c.sealer.WaitPass(ctx)
+}
 
 // WaitRecordSpares blocks until the pool holds n spares a header-only
 // record's roll can take, or reports the pool's word for why it stopped

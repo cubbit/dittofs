@@ -145,7 +145,20 @@ func TestJournalAttachKnowsTheNodeIDFiles(t *testing.T) {
 		cfg.Journal = append(cfg.Journal, journal.WithLogger(slog.New(
 			slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelDebug}))))
 	})
-	startStop(t, h)
+	// The open runs its attach pass only over a directory holding a segment,
+	// and Stop abandons a spare still being made. So the first start waits
+	// for the node to answer ready, which waits for the spare pool's stock.
+	if err := h.Node().Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitReady(t, h)
+	if err := h.Node().Stop(t.Context()); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	// Glob fails only on a malformed pattern, and this one is fixed.
+	if segs, _ := filepath.Glob(filepath.Join(dev, "*.seg")); len(segs) == 0 {
+		t.Fatalf("the segments before the restart: got %v, want the first start's spares", segs)
+	}
 	for _, name := range []string{journal.NodeIDTmpName, "stray"} {
 		if err := os.WriteFile(filepath.Join(dev, name), []byte("left by a crash"), 0o600); err != nil {
 			t.Fatal(err)

@@ -154,7 +154,9 @@ func turn(h *nodetest.Harness) {
 	}
 }
 
-// ended turns h's node until operation id has ended, and returns it.
+// ended turns h's node until operation id has ended. It advances only
+// once the runner has ended a turn and armed its next wait, so the
+// simulated clock never outruns the runner's own schedule.
 func ended(t *testing.T, h *nodetest.Harness, id entity.OperationID) entity.Operation {
 	t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -166,7 +168,21 @@ func ended(t *testing.T, h *nodetest.Harness, id entity.OperationID) entity.Oper
 		if time.Now().After(deadline) {
 			t.Fatalf("operation %s within 30 s: %v at step %s, want it ended", op.Kind, op.State, op.Step)
 		}
-		turn(h)
+		// The advance must be the one the runner's armed wait spends.
+		for !h.Node().RunnerWaiting() {
+			if time.Now().After(deadline) {
+				t.Fatalf("operation %s: the runner armed no wait within 30 s", op.Kind)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		turns := h.Node().RunnerTurns()
+		h.Clock().Advance(time.Second)
+		for h.Node().RunnerTurns() == turns {
+			if time.Now().After(deadline) {
+				t.Fatalf("operation %s: the runner took no turn within 30 s of the clock advancing", op.Kind)
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 }
 

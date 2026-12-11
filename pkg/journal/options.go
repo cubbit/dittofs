@@ -47,10 +47,10 @@ func WithClock(c Clock) Option {
 
 // WithStorage makes the journal reach its directory and files through fs
 // instead of the operating system's. Its parameter type is internal, so only
-// code inside the journal's tree, such as the crash-simulating seam its tests
-// use, can build a value to pass. Without it the journal uses the operating
-// system's files. The journal does no file I/O yet, so it does not read fs
-// today.
+// code inside the journal's tree can build a value to pass: code outside it
+// takes one from the journaltest kit, as the crash-simulating seam and the
+// kit's HoldFS are. Without it the journal uses the operating
+// system's files.
 func WithStorage(fs storage.FS) Option {
 	return Option{func(cfg *core.Config) { cfg.Storage = fs }}
 }
@@ -65,13 +65,25 @@ func WithSettings(s Settings) Option {
 // would read it: the MaxBytes of the last WithSettings among them. Zero is no
 // maximum, a journal bounded by its filesystem's free space alone.
 func MaxBytesOf(opts ...Option) int64 {
+	return SettingsOf(opts...).MaxBytes
+}
+
+// SettingsOf returns the settings opts give a journal, before Open resolves
+// their defaults: the Settings of the last WithSettings among them.
+func SettingsOf(opts ...Option) Settings {
 	var cfg core.Config
 	for _, o := range opts {
 		if o.apply != nil {
 			o.apply(&cfg)
 		}
 	}
-	return cfg.MaxBytes
+	return cfg.Settings
+}
+
+// SegmentCapOf returns the segment cap s names: the test-only override, or
+// the format's constant when none is set.
+func SegmentCapOf(s Settings) int64 {
+	return core.SegmentCapOf(s)
 }
 
 // WithMountProbe makes Init and Open run the platform check over the inputs g
@@ -124,6 +136,14 @@ func WithLogger(l *slog.Logger) Option {
 // it still needs the wait, which a poll of that report cannot give it.
 func WithSparesReady(f func(core.SparesWait)) Option {
 	return Option{func(cfg *core.Config) { cfg.SparesReady = f }}
+}
+
+// WithIdlePassReady makes Open call f with the opened journal's idle-sealer
+// pass wait before it returns, so a test can advance the clock and wait for
+// the pass the advance releases. It is the idle sealer's counterpart of
+// WithSparesReady, and off the journal's public surface for the same reason.
+func WithIdlePassReady(f func(core.IdlePass)) Option {
+	return Option{func(cfg *core.Config) { cfg.IdlePassReady = f }}
 }
 
 // NewOption builds an Option from a configuration function. Its parameter

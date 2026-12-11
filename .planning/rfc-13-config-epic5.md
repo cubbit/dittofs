@@ -81,9 +81,8 @@ benchmark.
   and RFC 13 §9's "§5 adapter port": RFC 20's plan's T7.6.
 - RFC 13 §6's port rule at start, a port equal to the API's or the metrics listener's: the plan's
   deferral ledger row "RFC 13 §6's port rule at start", owner RFC 20's plan's epic 7.
-- RFC 13 §6's port rule on every node an installation write reaches, past this node (D8): the
-  plan's deferral ledger row "RFC 13 §6's port rule on every node a write reaches", owner RFC 16
-  §3 with RFC 15. The rule's `sidecars.portmap.port` (D8): the row "the port mapper's port in RFC
+- RFC 13 §6's port rule on every node an installation write reaches, past this node (D8): built
+  since, every node with a record judged, the nodes listed untracked (D8's last sentence). The rule's `sidecars.portmap.port` (D8): the row "the port mapper's port in RFC
   13 §6's port rule at write", owner the cutover with RFC 20's concrete sidecars. Both rows are
   added to the plan's ledger in this document's pull request (§9).
 - Pruning the OpenID Connect client secret and reporting its old version revocable: the plan's
@@ -315,7 +314,11 @@ store (E3's T3.1, RFC 23's epic 2).
   the overrides of the node a node-scope write names, or for an installation write those of the
   node serving the API (`Deps.Node`, the ID `node.New` builds the table with); on one node that is
   every node the write reaches. Each narrowing has its deferral-ledger row (§1.2), added to the plan in
-  this document's pull request (§9). Prior art: none found.
+  this document's pull request (§9). Prior art: none found. The second narrowing is since lifted:
+  `ControlPlaneTx.NodeIDs` lists the node records, and an installation write is judged on each.
+  The listing is untracked, so a node registered concurrently does not conflict with the check:
+  like a node registered later, it meets a clash at its own start, which refuses the adapter (the
+  `decision:` at `checkPorts`).
 - **D9, the prune's audit record is the revocation report.** RFC 13 §7 has "the control plane
   report that the old credential may be revoked at its service" once the old version is deleted.
   The prune commits inside an audited `Write` (E4's T4.5), so its audit record names the reference
@@ -686,7 +689,7 @@ internal/node/series_test.go                T5.9  RFC 13 §8's series on the reg
 - **Acceptance criteria:**
   - The benchmark fails itself when the pass reports a refused section or a position below the
     commit's, so its run in the `pr` tier can fail on code.
-  - Every RFC 13 §8 series but `config_provisioning_applied` and
+  - Every RFC 13 §8 series but `config_provisioning_applied_timestamp_seconds` and
     `config_provisioning_refused_total` is registered, and none has a label outside its closed
     set.
   - A refused write through the settings route raises `config_refused_total` on the node's
