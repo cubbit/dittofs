@@ -376,7 +376,11 @@ func (c Config) mount(ctx context.Context, opts map[string]string) error {
 			time.Sleep(2 * time.Second)
 		}
 		if err != nil {
-			return err
+			side := fuzz.SideRef
+			if m.dir == c.dutMount() {
+				side = fuzz.SideDut
+			}
+			return &fuzz.MountError{Side: side, Err: err}
 		}
 	}
 	return nil

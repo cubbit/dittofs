@@ -1,7 +1,9 @@
 # Accepted divergences between the Samba reference and DittoFS (DESIGN.md §12.2).
-# One entry per signature (signature, reason), each with an issue (a number or
-# a URL) or, when DittoFS differs by design, a spec citing the rule it follows:
+# One entry per signature and mount-option scope (signature, where, reason),
+# each with an issue (a number or a URL) or, when DittoFS differs by design, a
+# spec citing the rule it follows:
 #   - signature: getacl:owner:alice/local:user-1000
+#     where: {cache: strict}    # optional: only under this mount-option set
 #     reason: ...
 #     spec: RFC 22 §12.2
 divergences: []

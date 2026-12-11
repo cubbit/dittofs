@@ -92,7 +92,7 @@ func TestGeneratorV1IsFrozen(t *testing.T) {
 // round that failed with them replays with the same client.
 func TestMountOptionsRoundTrip(t *testing.T) {
 	p := &Plan{Proto: "smb", Gen: 1, Round: 7, Root: "open",
-		MountOptions: map[string]string{"cache": "none", "vers": "3.1.1"}}
+		MountOptions: map[string]string{"cache": "none", "rsize": "4096"}}
 	q, err := ParsePlan(strings.NewReader(p.Format()))
 	if err != nil {
 		t.Fatal(err)

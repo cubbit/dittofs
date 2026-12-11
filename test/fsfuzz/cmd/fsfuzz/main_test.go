@@ -149,10 +149,10 @@ func TestLoadKnown(t *testing.T) {
 	if err != nil || got != nil {
 		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
 	}
-	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Has("x") {
+	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("dfs default path = %v, %v; want the entry", got, err)
 	}
-	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Has("x") {
+	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
 	}
 }

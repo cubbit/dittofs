@@ -35,6 +35,7 @@ type comparer struct {
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
 	slotPath  map[string]string
+	dirty     map[string]bool // path written since its last attribute look
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
@@ -45,6 +46,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		prev:      [2]map[string]int64{{}, {}},
 		ino:       [2]map[string]uint64{{}, {}},
 		slotPath:  map[string]string{},
+		dirty:     map[string]bool{},
 	}
 	if len(opts) > 0 {
 		c.opts = opts[0]
@@ -55,18 +57,34 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 	return c
 }
 
-// cachingNote downgrades the one mtime relation a caching client makes
-// time-dependent: a look at a file with no write in the step may see
-// "unchanged" or "advanced" depending on when the client flushed, and that
-// is the client's cache, not a server difference. Size, type and errno are
-// still compared exactly, and a go-back is never excused.
-func (c *comparer) cachingNote(s Step, dv *Divergence) (string, bool) {
-	if !c.cached || dv == nil || dv.Field != "mtime" {
-		return "", false
-	}
-	switch s.Op {
+// isAttributeLook reports whether op reads attributes through the cache.
+func isAttributeLook(op string) bool {
+	switch op {
 	case "stat", "lstat", "fstat":
-	default:
+		return true
+	}
+	return false
+}
+
+// marksDirty reports whether op writes a path's data, so the next attribute
+// look must see the new mtime on both servers.
+func marksDirty(op string) bool {
+	switch op {
+	case "pwrite", "write", "truncate", "ftruncate", "fallocate",
+		"copy_file_range", "ficlone_range", "setsparse":
+		return true
+	}
+	return false
+}
+
+// cachingNote downgrades the one mtime relation a caching client makes
+// time-dependent: a look at a file with no write since its last look may see
+// "unchanged" or "advanced" depending on when the client flushed, and that is
+// the client's cache, not a server difference. Size, type and errno are still
+// compared exactly, and a go-back is never excused. dirty reports a write
+// since the last look: then the advance is the server's fact and stays strict.
+func (c *comparer) cachingNote(s Step, dv *Divergence, dirty bool) (string, bool) {
+	if !c.cached || dirty || dv == nil || dv.Field != "mtime" || !isAttributeLook(s.Op) {
 		return "", false
 	}
 	rel := strings.TrimPrefix(dv.Sig, s.Op+":mtime:")
@@ -234,6 +252,9 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		return nil, nil
 	}
 	path := c.pathOf(s)
+	if marksDirty(s.Op) && path != "" {
+		c.dirty[path] = true
+	}
 	switch s.Op {
 	case "open":
 		c.slotPath[s.Out] = s.Args["path"]
@@ -405,8 +426,13 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 			return classed(s, "owner", r.Type, fmt.Sprintf("%d:%d", r.UID, r.GID), fmt.Sprintf("%d:%d", d.UID, d.GID)), nil
 		}
 	}
+	dirty := false
+	if isAttributeLook(s.Op) && path != "" {
+		dirty = c.dirty[path]
+		delete(c.dirty, path)
+	}
 	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
-		if note, ok := c.cachingNote(s, dv); ok {
+		if note, ok := c.cachingNote(s, dv, dirty); ok {
 			notes = append(notes, note)
 		} else {
 			return dv, nil

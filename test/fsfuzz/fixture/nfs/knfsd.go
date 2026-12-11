@@ -634,7 +634,7 @@ func (c Config) mountAll(ctx context.Context, opts map[string]string) error {
 			return err
 		}
 		if _, err := run(ctx, "mount", "-t", "nfs", m.src, m.dir, "-o", MountOptions(c.Vers, "", opts)); err != nil {
-			return err
+			return &fuzz.MountError{Side: fuzz.SideRef, Err: err}
 		}
 	}
 	_, _ = run(ctx, "umount", c.dutMount())
@@ -652,8 +652,10 @@ func (c Config) mountAll(ctx context.Context, opts map[string]string) error {
 		}
 		src, port = c.Server+":"+c.Export, c.Port
 	}
-	_, err := run(ctx, "mount", "-t", "nfs", src, c.dutMount(), "-o", MountOptions(c.Vers, port, opts))
-	return err
+	if _, err := run(ctx, "mount", "-t", "nfs", src, c.dutMount(), "-o", MountOptions(c.Vers, port, opts)); err != nil {
+		return &fuzz.MountError{Side: fuzz.SideDut, Err: err}
+	}
+	return nil
 }
 
 // isMounted reads mountinfo, which, unlike mountpoint -q, never stats the

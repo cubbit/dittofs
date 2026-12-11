@@ -148,12 +148,18 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		}
 	}
 	// Mount options shrink towards the fixed set: each drawn deviation goes,
-	// one at a time, when the round diverges the same way without it.
+	// one at a time, when the round diverges the same way without it. A
+	// candidate that breaks a Needs rule is not a set the generator could
+	// draw, so it is not tried.
+	pr, _ := ProtocolFor(m.Plan.Proto)
 	for changed := true; changed; {
 		changed = false
 		for k := range m.Plan.MountOptions {
 			cand := m.Plan.Clone()
 			delete(cand.MountOptions, k)
+			if pr != nil && !pr.ValidMountOptions(cand.MountOptions) {
+				continue
+			}
 			if try(cand) {
 				_, _ = fmt.Fprintf(log, "  minimise: mount option %s back to default\n", k)
 				changed = true

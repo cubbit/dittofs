@@ -251,7 +251,7 @@ func TestKnownDivergenceEndsRoundWhenTreesMaySplit(t *testing.T) {
 		if got != c.ends {
 			t.Errorf("%s: ends %v, want %v", c.sig, got, c.ends)
 		}
-		if isNew := res.Diverge != nil; isNew == known.Has(c.sig) {
+		if isNew := res.Diverge != nil; isNew == known.Match(c.sig, nil) {
 			t.Errorf("%s: recorded as new %v", c.sig, isNew)
 		}
 	}

@@ -151,13 +151,13 @@ func TestStateDirRefusesForeignParent(t *testing.T) {
 // A drawn option replaces the fixed one on both shares' common string.
 func TestMountOptionsDrawOverFixedSet(t *testing.T) {
 	c := Config{Auth: "ntlm", Profile: "sd"}
-	o := c.mountOpts(445, map[string]string{"cache": "strict", "vers": "2.1", "nolease": "no"})
-	for _, want := range []string{"cache=strict", "vers=2.1"} {
+	o := c.mountOpts(445, map[string]string{"cache": "strict", "nolease": "no", "rsize": "4096"})
+	for _, want := range []string{"cache=strict", "rsize=4096"} {
 		if !strings.Contains(","+o+",", ","+want+",") {
 			t.Errorf("missing %s in %s", want, o)
 		}
 	}
-	for _, gone := range []string{"cache=none", "vers=3.1.1", "nolease"} {
+	for _, gone := range []string{"cache=none", "rsize=1048576", "nolease"} {
 		if strings.Contains(","+o+",", ","+gone+",") {
 			t.Errorf("%s survived in %s", gone, o)
 		}

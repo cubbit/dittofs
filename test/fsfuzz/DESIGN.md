@@ -334,16 +334,27 @@ with Administrator's credentials, so the mount's own session — the one the pas
 uses (§7.2) — is admin's.
 
 **Generator version 2 draws deviations from this set.** A round may change up to three of
-the options above that the client alone decides — `vers`, `cache`, `actimeo`, `nobrl`,
-`nolease`, `nohandlecache`, `noperm`, `rsize`, `wsize`, `seal` for SMB; `ac`, `actimeo`,
-`lookupcache`, `local_lock`, `sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS —
-and the plan's header prints them (`mount-options=...`). Both shares **MUST** still mount
-with the same set, so a divergence is the server's and not the client's; a combination the
-reference refuses is not run and is reported as such. Options fixed by the fixture rather
-than drawn are named with a `decision:` in `fuzz/protocol.go`: `multiuser`, `sec`, `cifsacl`,
-`serverino`, `soft`, NFS `vers` (the suite's matrix axis) and NFS `sec`. A run remounts only
-when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§12.3), so
+the options above whose only effect is on the client's transport or caching — `cache`,
+`actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB; `ac`, `lookupcache`,
+`sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's header prints
+them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
+divergence is the server's and not the client's; a combination the reference refuses is not
+run, and the DUT refusing what the reference accepted is a divergence. A run remounts only
+when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§5.1), so
 the nightly pays a remount per epoch rather than per round.
+
+Options that would make the **client** answer are not drawable, with a `decision:` each in
+`fuzz/protocol.go`:
+
+- SMB `vers`: the reference runs `server min protocol = SMB3_11`, so every older dialect is
+  refused; the SMB cells are all 3.1.1. Drawing dialects waits for a fixture that serves them.
+- SMB `nobrl`, NFS `nolock` and `local_lock`: a mount that locks locally compares two local
+  lock managers, not the servers (§7.5).
+- SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
+  every `EACCES` coming from the server.
+- `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
+  the inode and hung-server rules (§9.4, §9.5). NFS `vers` stays the suite's matrix axis
+  (only v3 is served) and NFS `sec` waits for Kerberos.
 
 **Two profiles**, chosen per run:
 
@@ -1152,7 +1163,7 @@ server's local accounts compare by role, not by machine.
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
 | uid, gid, permission bits | `posix` profile only, exact |
-| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path, each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
+| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path, each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0; NFS `ac`), a later look at a path the round wrote and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
 | atime | not compared (the reference's mount options decide when it moves) |
 | ctime | not compared: Samba reports a file's ChangeTime as its modification time, DittoFS as the time of its last change, metadata included, as Windows does, so every ACL, attribute or rename step would diverge on semantics alone |
 | blocks, `SEEK_DATA`, `SEEK_HOLE` | **allocation-dependent**: compared exactly; when they differ, the comparator checks each side's answer against the logical content both sides agree on (a reported hole must read as zeros, a reported data offset must not be past the size). If both are admissible, the difference is recorded as a note, not a divergence. `SEEK_DATA` answered `ENXIO` on one side and an offset on the other is the same difference: the client turns a sparse file's empty allocated range into `ENXIO`, so a server that reports written zeros as a hole answers `ENXIO` where the other answers an offset. `SEEK_HOLE`'s `ENXIO` is not: it means an offset at or past the size, which both sides agree on |
@@ -1303,13 +1314,18 @@ a new divergence wins over rounds not run, so a run that found one fails.
 
 ### 12.2 Known divergences and the corpus
 
-- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature, each with a
-  `reason` and either an `issue` (a number or a URL) or, when DittoFS differs by design, a
-  `spec` citing the rule it follows (`spec: RFC 22 §12.2`). `run` refuses a file with an
-  entry that has neither, an issue that is neither a number nor a URL, a field it does not
-  know, or a signature listed twice.
-  An entry excuses that signature only, wherever it occurs, per RFC 29's grading rule that a
-  known-failure entry names one check, not a class of outcomes.
+- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature and mount
+  option scope, each with a `reason` and either an `issue` (a number or a URL) or, when
+  DittoFS differs by design, a `spec` citing the rule it follows (`spec: RFC 22 §12.2`).
+  `run` refuses a file with an entry that has neither, an issue that is neither a number nor
+  a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
+  value outside the protocol's mount domain.
+  An entry excuses that signature only under the mount options it names, and only for a
+  signature whose class it matches, per RFC 29's grading rule that a known-failure entry
+  names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
+  scopes a known entry to a cell: every listed key must equal the round's effective value
+  (defaults included); an entry without `where` applies to every set. This keeps a
+  difference that only a drawn option explains from muting the signature everywhere.
 - So that a signature names one situation, not every difference in a field, an output field
   that could otherwise differ in many unrelated ways carries a class after it:
 

@@ -55,8 +55,8 @@ JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.
 Generator 2, the default, also draws the client's mount options from the round's seed and
 prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
-the end of a run the coverage of every option value is printed and written to
-`fsfuzz-reports/mount-options.txt`.
+the end of a run the coverage of every option value is written to
+`fsfuzz-reports/mount-options.txt`, and its path is printed.
 
 Test N is always the same plan for a generator version (`--gen`, default the newest). A
 diverging round is replayed three times; a stable one is minimised, and its report —

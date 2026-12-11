@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -101,6 +102,17 @@ type Backend interface {
 	Hooks() Hooks
 }
 
+// MountError is a fixture's failed mount, naming the side that refused.
+type MountError struct {
+	Side string
+	Err  error
+}
+
+func (e *MountError) Error() string {
+	return e.Side + " refused the mount: " + e.Err.Error()
+}
+func (e *MountError) Unwrap() error { return e.Err }
+
 // Hooks are the fixture's out-of-band actions (DESIGN.md §10).
 type Hooks interface {
 	// CleanRef removes a round directory on the reference server's disk.
@@ -156,8 +168,15 @@ func (r *Runner) EnsureMount(opts map[string]string) error {
 	}
 	r.Close()
 	if err := r.hooks.Remount(opts); err != nil {
-		// Put the fixed set back so the next round starts from a known mount.
-		_ = r.hooks.Remount(nil)
+		// Try to put the fixed set back. If even that fails, the mounts are
+		// unknown: record no set, so the next round mounts again instead of
+		// trusting a mount that may not be there.
+		r.mu.Lock()
+		r.mounted, r.mountedSet = nil, false
+		r.mu.Unlock()
+		if rerr := r.hooks.Remount(nil); rerr != nil {
+			return errors.Join(err, rerr)
+		}
 		r.mu.Lock()
 		r.mounted, r.mountedSet = nil, true
 		r.mu.Unlock()
@@ -714,6 +733,14 @@ func (r *Runner) Run(p *Plan) *Result {
 	r.mu.Unlock()
 	res := &Result{Plan: p, Dir: dir}
 	if err := r.ensureMount(p.MountOptions); err != nil {
+		// The reference refusing a set means the round cannot run; the DUT
+		// refusing what the reference accepted is a server difference.
+		var me *MountError
+		if errors.As(err, &me) && me.Side == SideDut {
+			res.Diverge = &Divergence{Sig: "mount:refused", Step: "S", Field: "mount",
+				Ref: "accepted", Dut: me.Err.Error()}
+			return res
+		}
 		res.Err = err
 		return res
 	}

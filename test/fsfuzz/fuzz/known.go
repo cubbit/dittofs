@@ -39,7 +39,7 @@ type KnownEntry struct {
 var issueRef = regexp.MustCompile(`^(#?[0-9]+|https?://\S+)$`)
 
 // LoadKnown reads the known-divergence file; a missing file is an empty list.
-func LoadKnown(path string) (*Known, error) {
+func LoadKnown(path string, proto ...string) (*Known, error) {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return &Known{}, nil
@@ -67,6 +67,19 @@ func LoadKnown(path string) (*Known, error) {
 		}
 		seen[entryKey(e)] = true
 	}
+	if len(proto) > 0 {
+		pr, err := ProtocolFor(proto[0])
+		if err != nil {
+			return nil, err
+		}
+		for i, e := range k.Entries {
+			for key, val := range e.Where {
+				if val == "" || !pr.HasMountValue(key, val) {
+					return nil, fmt.Errorf("%s: entry %d: where %s=%q is not a %s mount value", path, i+1, key, val, proto[0])
+				}
+			}
+		}
+	}
 	return &k, nil
 }
 
@@ -87,20 +100,6 @@ func entryKey(e KnownEntry) string {
 		b.WriteString("\x00" + k + "=" + e.Where[k])
 	}
 	return b.String()
-}
-
-// Has reports whether a signature is known under any option set.
-func (k *Known) Has(sig string) bool { return k.Reason(sig) != "" }
-
-// Reason returns the reason a signature is accepted under any option set, or
-// "".
-func (k *Known) Reason(sig string) string {
-	for _, e := range k.Entries {
-		if e.Signature == sig {
-			return e.Reason
-		}
-	}
-	return ""
 }
 
 // Match reports whether sig is accepted under the effective option set.

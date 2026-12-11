@@ -354,7 +354,9 @@ func runCmd(args []string) (int, error) {
 	}
 	fmt.Printf("\n%d passed, %d known, %d diverged, %d not run\n", passed, knownN, failed, notRun)
 	if err := cov.write(*reports); err != nil {
-		return 2, err
+		// The table is diagnostic: not writing it must not change the run's
+		// exit status, which reports the rounds themselves.
+		fmt.Fprintf(os.Stderr, "mount-option coverage: %v\n", err)
 	}
 	return exitCode(failed, notRun), nil
 }
@@ -495,8 +497,11 @@ func (c *coverage) write(dir string) error {
 		for _, v := range o.Values {
 			cell := c.cells[o.Name][v.V]
 			mark := ""
-			if cell.rounds == 0 {
+			switch {
+			case cell.rounds == 0:
 				mark = " (never drawn)"
+			case cell.notRun == cell.rounds:
+				mark = " (not mounted)"
 			}
 			fmt.Fprintf(&b, "%-14s %-10s %7d %7d %6d %8d %7d%s\n",
 				o.Name, v.V, cell.rounds, cell.passed, cell.known, cell.diverged, cell.notRun, mark)

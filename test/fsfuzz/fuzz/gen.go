@@ -43,7 +43,7 @@ const mountSalt = 0x4D4F554E54535A32 // "MOUNTSZ2"
 // MountEpoch is how many consecutive rounds share one drawn option set, so a
 // night remounts once per epoch instead of once per round. It is part of
 // generator 2 and so is frozen with it; the value is the trade-off DESIGN.md
-// §12.3 records: a remount costs as much as a round, and an epoch of 10 keeps
+// §5.1 records: a remount costs as much as a round, and an epoch of 10 keeps
 // the nightly inside its budget while still changing options night to night.
 const MountEpoch = 10
 

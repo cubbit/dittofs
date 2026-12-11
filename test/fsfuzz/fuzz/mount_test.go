@@ -3,6 +3,7 @@
 package fuzz
 
 import (
+	"errors"
 	"io"
 	"maps"
 	"reflect"
@@ -98,14 +99,14 @@ func TestMountEpochGroupsRounds(t *testing.T) {
 func TestMergeMountOptions(t *testing.T) {
 	base := []string{"vers=3.1.1", "cache=none", "nolease", "nohandlecache", "actimeo=0", "rsize=1048576", "noperm"}
 	got := strings.Join(MergeMountOptions(base, smbProtocol.MountEdits(map[string]string{
-		"cache": "strict", "nolease": "no", "vers": "2.1", "rsize": "4096",
+		"cache": "strict", "nolease": "no", "rsize": "4096",
 	})), ",")
-	for _, want := range []string{"cache=strict", "vers=2.1", "rsize=4096"} {
+	for _, want := range []string{"cache=strict", "rsize=4096"} {
 		if !strings.Contains(","+got+",", ","+want+",") {
 			t.Errorf("missing %s in %s", want, got)
 		}
 	}
-	for _, gone := range []string{"cache=none", "nolease", "vers=3.1.1", "rsize=1048576"} {
+	for _, gone := range []string{"cache=none", "nolease", "rsize=1048576"} {
 		if strings.Contains(","+got+",", ","+gone+",") {
 			t.Errorf("%s survived in %s", gone, got)
 		}
@@ -188,20 +189,20 @@ func TestRefusedMountRestoresFixedSet(t *testing.T) {
 // set; the same signature under another set stays a finding.
 func TestKnownWhere(t *testing.T) {
 	k := &Known{Entries: []KnownEntry{
-		{Signature: "open:errno:EACCES/OK", Reason: "v2.1 only", Issue: "#1", Where: map[string]string{"vers": "2.1"}},
+		{Signature: "open:errno:EACCES/OK", Reason: "cached writes only", Issue: "#1", Where: map[string]string{"cache": "strict"}},
 	}}
 	for _, mine := range []map[string]string{
-		{"vers": "2.1", "cache": "none"},
-		// Where scopes by the options it names, so another cache value under
-		// the same vers is still that entry's.
-		{"vers": "2.1", "cache": "strict"},
+		{"cache": "strict", "rsize": "1048576"},
+		// Where scopes by the options it names, so another rsize under the
+		// same cache is still that entry's.
+		{"cache": "strict", "rsize": "4096"},
 	} {
 		if !k.Match("open:errno:EACCES/OK", mine) {
-			t.Errorf("the entry did not match its own vers: %v", mine)
+			t.Errorf("the entry did not match its own cache: %v", mine)
 		}
 	}
-	if k.Match("open:errno:EACCES/OK", map[string]string{"vers": "3.1.1", "cache": "none"}) {
-		t.Error("the entry matched another vers")
+	if k.Match("open:errno:EACCES/OK", map[string]string{"cache": "none", "rsize": "1048576"}) {
+		t.Error("the entry matched another cache value")
 	}
 }
 
@@ -217,14 +218,21 @@ func TestCachingMtimeIsANote(t *testing.T) {
 		c.compareStat(s, "f0", f(100), f(100))
 		return c.compareStat(s, "f0", f(200), f(100))
 	}
-	if dv, notes := look(newComparer("smb", "sd", testResolver(), map[string]string{"cache": "strict"})); dv != nil || len(notes) == 0 {
+	if dv, notes := look(newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})); dv != nil || len(notes) == 0 {
 		t.Fatalf("caching: diverge %v, notes %v; want a note", dv, notes)
 	}
 	if dv, _ := look(newComparer("smb", "sd", testResolver())); dv == nil {
 		t.Fatal("without caching the advance must diverge")
 	}
+	// A write since the last look makes the advance the server's fact.
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.compareStat(s, "f0", f(100), f(100))
+	c.dirty["f0"] = true
+	if dv, _ := c.compareStat(s, "f0", f(200), f(100)); dv == nil {
+		t.Fatal("a write since the last look was excused as caching")
+	}
 	// A go-back is not a caching artefact.
-	c := newComparer("smb", "sd", testResolver(), map[string]string{"cache": "strict"})
+	c = newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
 	c.compareStat(s, "f0", f(100), f(100))
 	if dv, _ := c.compareStat(s, "f0", f(50), f(100)); dv == nil {
 		t.Fatal("a go-back was excused as caching")
@@ -241,11 +249,35 @@ func (d divergeAlways) Run(p *Plan) *Result {
 // diverges the same way without them.
 func TestMinimizeDropsMountOptions(t *testing.T) {
 	p := &Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open",
-		MountOptions: map[string]string{"cache": "strict", "vers": "2.1"},
+		MountOptions: map[string]string{"cache": "strict", "rsize": "4096"},
 		Steps:        []Step{{User: "alice", Op: "stat", Args: map[string]string{"path": "f0"}}, {User: "bob", Op: "stat", Args: map[string]string{"path": "f1"}}}}
 	first := &Result{Plan: p, Diverge: &Divergence{Sig: "stat:size"}}
 	m := Minimize(divergeAlways{"stat:size"}, first, io.Discard)
 	if len(m.Plan.MountOptions) != 0 {
 		t.Fatalf("options survived minimisation: %v", m.Plan.MountOptions)
+	}
+}
+
+// A plan whose options break a Needs rule, or carry an empty value, is
+// refused: the generator could never draw it.
+func TestParseRefusesImpossibleMountOptions(t *testing.T) {
+	for _, line := range []string{
+		"# fsfuzz plan proto=nfs gen=2 round=1 root=open mount-options=sync=no\n",
+		"# fsfuzz plan gen=2 round=1 root=open mount-options=cache=\n",
+	} {
+		if _, err := ParsePlan(strings.NewReader(line)); err == nil {
+			t.Errorf("%q was accepted", strings.TrimSpace(line))
+		}
+	}
+}
+
+// The DUT refusing a set the reference accepted is a divergence, not a round
+// that could not run.
+func TestDutRefusedMountIsADivergence(t *testing.T) {
+	h := &mountHooks{err: &MountError{Side: SideDut, Err: errors.New("nfs: bad option")}}
+	r := &Runner{hooks: h}
+	res := r.Run(&Plan{Proto: "smb", Gen: 2, Round: 1, Root: "open"})
+	if res.Diverge == nil || res.Diverge.Sig != "mount:refused" || res.Err != nil {
+		t.Fatalf("diverge %v, err %v; want mount:refused", res.Diverge, res.Err)
 	}
 }

@@ -4,6 +4,8 @@ package fuzz
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -71,12 +73,6 @@ func (p *Protocol) Can(op string) bool {
 // round. decision: serverino, nosharesock and soft stay fixed because the
 // inode relation (§9.4) and the hung-server error (§9.5) depend on them.
 var smbMountOptions = []MountOption{
-	{Name: "vers", Default: "3.1.1", Values: []MountValue{
-		{V: "2.1", Drop: []string{"vers"}, Add: []string{"vers=2.1"}, W: 1},
-		{V: "3.0", Drop: []string{"vers"}, Add: []string{"vers=3.0"}, W: 1},
-		{V: "3.02", Drop: []string{"vers"}, Add: []string{"vers=3.02"}, W: 1},
-		{V: "3.1.1", Drop: []string{"vers"}, Add: []string{"vers=3.1.1"}, W: 1},
-	}},
 	{Name: "cache", Default: "none", Values: []MountValue{
 		{V: "none", Drop: []string{"cache"}, Add: []string{"cache=none"}, W: 1},
 		{V: "strict", Drop: []string{"cache"}, Add: []string{"cache=strict"}, W: 1},
@@ -86,10 +82,6 @@ var smbMountOptions = []MountOption{
 		{V: "0", Drop: []string{"actimeo"}, Add: []string{"actimeo=0"}, W: 1},
 		{V: "600", Drop: []string{"actimeo"}, Add: []string{"actimeo=600"}, W: 1},
 	}},
-	{Name: "nobrl", Default: "no", Values: []MountValue{
-		{V: "no", Drop: []string{"nobrl"}, W: 1},
-		{V: "yes", Drop: []string{"nobrl"}, Add: []string{"nobrl"}, W: 1},
-	}},
 	{Name: "nolease", Default: "yes", Values: []MountValue{
 		{V: "yes", Drop: []string{"nolease"}, Add: []string{"nolease"}, W: 1},
 		{V: "no", Drop: []string{"nolease"}, W: 1},
@@ -97,10 +89,6 @@ var smbMountOptions = []MountOption{
 	{Name: "nohandlecache", Default: "yes", Values: []MountValue{
 		{V: "yes", Drop: []string{"nohandlecache"}, Add: []string{"nohandlecache"}, W: 1},
 		{V: "no", Drop: []string{"nohandlecache"}, W: 1},
-	}},
-	{Name: "noperm", Default: "yes", Values: []MountValue{
-		{V: "yes", Drop: []string{"noperm"}, Add: []string{"noperm"}, W: 1},
-		{V: "no", Drop: []string{"noperm"}, W: 1},
 	}},
 	{Name: "rsize", Default: "1048576", Values: []MountValue{
 		{V: "4096", Drop: []string{"rsize"}, Add: []string{"rsize=4096"}, W: 1},
@@ -112,9 +100,7 @@ var smbMountOptions = []MountOption{
 		{V: "65536", Drop: []string{"wsize"}, Add: []string{"wsize=65536"}, W: 1},
 		{V: "1048576", Drop: []string{"wsize"}, Add: []string{"wsize=1048576"}, W: 1},
 	}},
-	{Name: "seal", Default: "no", Needs: func(drawn map[string]string) bool {
-		return drawn["vers"] != "2.1"
-	}, Values: []MountValue{
+	{Name: "seal", Default: "no", Values: []MountValue{
 		{V: "no", Drop: []string{"seal"}, W: 1},
 		{V: "yes", Drop: []string{"seal"}, Add: []string{"seal"}, W: 1},
 	}},
@@ -161,24 +147,16 @@ var nfsMountOptions = []MountOption{
 		{V: "no", Drop: []string{"ac", "noac"}, Add: []string{"noac"}, W: 1},
 		{V: "yes", Drop: []string{"ac", "noac"}, Add: []string{"ac"}, W: 1},
 	}},
-	{Name: "actimeo", Default: "0", Needs: func(drawn map[string]string) bool {
-		return drawn["ac"] == "yes"
-	}, Values: []MountValue{
-		{V: "0", Drop: []string{"actimeo"}, Add: []string{"actimeo=0"}, W: 1},
-		{V: "600", Drop: []string{"actimeo"}, Add: []string{"actimeo=600"}, W: 1},
-	}},
 	{Name: "lookupcache", Default: "none", Values: []MountValue{
 		{V: "none", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=none"}, W: 1},
 		{V: "positive", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=positive"}, W: 1},
 		{V: "all", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=all"}, W: 1},
 	}},
-	{Name: "local_lock", Default: "none", Values: []MountValue{
-		{V: "none", Drop: []string{"local_lock"}, Add: []string{"local_lock=none"}, W: 1},
-		{V: "all", Drop: []string{"local_lock"}, Add: []string{"local_lock=all"}, W: 1},
-		{V: "flock", Drop: []string{"local_lock"}, Add: []string{"local_lock=flock"}, W: 1},
-		{V: "posix", Drop: []string{"local_lock"}, Add: []string{"local_lock=posix"}, W: 1},
-	}},
-	{Name: "sync", Default: "yes", Values: []MountValue{
+	{Name: "sync", Default: "yes", Needs: func(drawn map[string]string) bool {
+		// With noac, the client forces writes synchronous itself, so async
+		// would be overridden rather than exercised.
+		return drawn["ac"] == "yes"
+	}, Values: []MountValue{
 		{V: "yes", Drop: []string{"sync", "async"}, Add: []string{"sync"}, W: 1},
 		{V: "no", Drop: []string{"sync", "async"}, Add: []string{"async"}, W: 1},
 	}},
@@ -261,10 +239,32 @@ func (p *Protocol) mountValue(name, v string) (MountValue, bool) {
 	return MountValue{}, false
 }
 
-// HasMountValue reports whether v is a value option name may carry.
+// HasMountValue reports whether v is a value option name may carry. An empty
+// value is not a value: the plan's header always writes key=value.
 func (p *Protocol) HasMountValue(name, v string) bool {
+	if v == "" {
+		return false
+	}
 	_, ok := p.mountValue(name, v)
 	return ok
+}
+
+// ValidMountOptions reports whether opts is a set the protocol could draw:
+// every value in its domain and every Needs rule satisfied with defaults
+// filled in. A minimised or hand-written plan is held to it too.
+func (p *Protocol) ValidMountOptions(opts map[string]string) bool {
+	for k, v := range opts {
+		if !p.HasMountValue(k, v) {
+			return false
+		}
+	}
+	eff := p.Effective(opts)
+	for k := range opts {
+		if o := p.MountOption(k); o != nil && o.Needs != nil && !o.Needs(eff) {
+			return false
+		}
+	}
+	return true
 }
 
 // Effective fills every option's default and applies the drawn values, so a
@@ -288,8 +288,8 @@ func (p *Protocol) MountEdits(opts map[string]string) []MountEdit {
 		return nil
 	}
 	edits := make([]MountEdit, 0, len(opts))
-	for k, v := range opts {
-		mv, ok := p.mountValue(k, v)
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		mv, ok := p.mountValue(k, opts[k])
 		if !ok {
 			continue
 		}
@@ -337,9 +337,11 @@ func MountOptionsFor(proto string, base []string, opts map[string]string) []stri
 func (p *Protocol) CachesAttributes(opts map[string]string) bool {
 	e := p.Effective(opts)
 	if p.Name == "nfs" {
-		return e["ac"] == "yes" || (e["actimeo"] != "" && e["actimeo"] != "0")
+		return e["ac"] == "yes"
 	}
-	return e["cache"] != "none" || (e["actimeo"] != "" && e["actimeo"] != "0")
+	// actimeo is the attribute timeout; cache= alone leaves attribute
+	// validation to actimeo, so it does not by itself make a look stale.
+	return e["actimeo"] != "" && e["actimeo"] != "0"
 }
 
 // roundRootWeights are the roots a round directory may start from, by name.

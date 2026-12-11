@@ -295,7 +295,7 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 					p.MountOptions = map[string]string{}
 					for _, o := range strings.Split(v, ",") {
 						k, val, ok := strings.Cut(o, "=")
-						if !ok || k == "" {
+						if !ok || k == "" || val == "" {
 							return nil, fmt.Errorf("line %d: mount-option %q has no value", ln, o)
 						}
 						p.MountOptions[k] = val
@@ -343,6 +343,9 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		if !pr.HasMountValue(k, v) {
 			return nil, fmt.Errorf("mount-option %s=%s is not in the %s domain", k, v, p.Proto)
 		}
+	}
+	if !pr.ValidMountOptions(p.MountOptions) {
+		return nil, fmt.Errorf("mount-options %s do not satisfy the %s rules", FormatMountOptions(p.MountOptions), p.Proto)
 	}
 	return p, nil
 }
