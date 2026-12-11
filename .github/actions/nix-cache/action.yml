@@ -119,6 +119,25 @@ runs:
         # shellcheck disable=SC2086
         nix copy --to "file://$STAGE?secret-key=$KEY" $NIX_CACHE_PATHS
 
+        # The flake's git inputs come from git.linux-nfs.org, a cgit host with
+        # outages whose dumb http only Determinate Nix can fetch from. Nix
+        # substitutes a locked input by its narHash before fetching it, so
+        # publishing their sources lets every reader of this cache, CI or a
+        # host on upstream Nix, evaluate the flake without that host. The
+        # path follows from the lock's narHash; a job that evaluated no
+        # installable using an input does not hold it, and skips it rather
+        # than fetch it here.
+        SOURCES=()
+        for HASH in $(jq -r '.nodes[] | select(.locked.type == "git") | .locked.narHash' flake.lock); do
+          SOURCE=$(nix-store --print-fixed-path --recursive sha256 "$HASH" source)
+          if nix-store --check-validity "$SOURCE" 2>/dev/null; then
+            SOURCES+=("$SOURCE")
+          fi
+        done
+        if [ "${#SOURCES[@]}" -gt 0 ]; then
+          nix copy --to "file://$STAGE?secret-key=$KEY" "${SOURCES[@]}"
+        fi
+
         # --size-only: NARs are content-addressed, so a same-named object is
         # the same bytes; comparing mtimes would re-upload the whole cache on
         # every run because the staging directory is always fresh.
