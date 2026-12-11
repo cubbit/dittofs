@@ -1009,6 +1009,13 @@ holds the port until it is stopped by hand. Each cell's results go to its `{out}
 for every suite, where today five workflow steps look for the newest directory with `ls -td`, and
 its server's output goes beside them, to `{out}/dfs.log` (§4.6).
 
+With `DT_METRICS_TARGETS` set to a directory, a DittoFS fixture names its node's metrics listener
+there, for a host's Prometheus agent to scrape: `dt-<cell>.json`, a file for Prometheus's file
+service discovery whose one target carries the label `cell`. `dt` writes it once the node logs the
+listener, writes it again after a restart, which binds another port, and removes it when the
+fixture stops. A file it cannot write is reported on `dt`'s lines and the cell goes on. A `dt` that
+is killed leaves its file, which the cell's next run replaces.
+
 ### 4.3 Tiers
 
 | Tier | Runs on | Contains | Budget (wall clock) |
