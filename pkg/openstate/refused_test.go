@@ -289,7 +289,7 @@ func TestARevokedReferenceMovesItsOwner(t *testing.T) {
 			t.Errorf("after a close %s, the owner of locks' next number is %d, want %d", name, got, locksNext)
 		}
 	}
-	if _, err := f.Opens().Downgrade(ctx, a, again, num(opensNext), rd, 0); err != nil {
+	if _, err := f.Opens().Downgrade(ctx, a, again, num(opensNext), rd|wr, 0); err != nil {
 		t.Errorf("the owner's downgrade of its new open at %d: %v, want served", opensNext, err)
 	}
 }

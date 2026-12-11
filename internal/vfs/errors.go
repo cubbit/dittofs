@@ -67,7 +67,9 @@ func storeErr(err error) error {
 	// can reach the store with a share it chose apart from the handle.
 	case errors.Is(err, entity.ErrStale), errors.Is(err, entity.ErrWrongShare):
 		return fmt.Errorf("%w: %v", vfs.ErrStale, err)
-	case errors.Is(err, entity.ErrInvalidName), errors.Is(err, entity.ErrInvalidACL):
+	case errors.Is(err, entity.ErrInvalidName):
+		return fmt.Errorf("%w: %v", &vfs.InvalidError{Cause: vfs.BadName}, err)
+	case errors.Is(err, entity.ErrInvalidACL):
 		return fmt.Errorf("%w: %v", vfs.ErrInvalid, err)
 	case errors.Is(err, entity.ErrNameTooLong):
 		return fmt.Errorf("%w: %v", vfs.ErrNameTooLong, err)
