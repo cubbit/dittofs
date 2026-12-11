@@ -32,7 +32,12 @@
 #   so DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 is the value to use. A
 #   host-side OTel collector scrapes the node's own metrics listener on
 #   127.0.0.1:9090 and sends them to the same stack's Prometheus; it listens
-#   on no port. A random admin password is printed once on first start and
+#   on no port. To serve several nodes from one stack, set
+#   MONITORING_NODE_METRICS_TARGETS to a comma-separated list of
+#   name=host:port entries (e.g. host1=10.0.0.1:9090,host2=10.0.0.2:9090;
+#   the name is the Instance the dashboards select on and defaults to the
+#   host part), and MONITORING_NODE_EXPORTER_TARGETS the same way.
+#   A random admin password is printed once on first start and
 #   stored, mode 600, in the state directory.
 #
 # Docs: docs/internals/contributing.md, "Local monitoring stack".
@@ -52,6 +57,12 @@ GRAFANA_CONTAINER_PORT=3000
 OTLP_HTTP_CONTAINER_PORT=4318
 OTLP_GRPC_CONTAINER_PORT=4317
 METRICS_PORT="${MONITORING_NODE_METRICS_PORT:-9090}"
+# Comma-separated "name=host:port" lists. Empty means the one local target
+# named after this host, which is what every dashboard's Instance selector
+# shows. MONITORING_NODE_EXPORTER_TARGETS' default address is the bridge
+# gateway, known only once the network exists.
+METRICS_TARGETS_SPEC="${MONITORING_NODE_METRICS_TARGETS:-}"
+EXPORTER_TARGETS_SPEC="${MONITORING_NODE_EXPORTER_TARGETS:-}"
 # Set to keep the stack's time series off the disk under test: the default
 # named volume lives wherever the Docker daemon puts it (often the bench disk).
 DATA_DIR="${MONITORING_DATA_DIR:-}"
@@ -348,30 +359,85 @@ config_hostname() {
     printf '%s' "$host"
 }
 
+# A target list entry is "name=host:port" or "host:port". The name is the
+# Instance label the dashboards select on, and defaults to the host part.
+# Prints one "name<TAB>host:port" line per entry. Only IPv4, a host name or a
+# dotted address: an IPv6 address would need brackets in YAML and in the
+# scrape URL, which this does not render.
+parse_targets() {
+    local spec="${1:-}" default="$2" entry name hostport host port
+    local -a entries=()
+    spec="${spec:-$default}"
+    IFS=',' read -r -a entries <<<"$spec"
+    for entry in "${entries[@]}"; do
+        entry="${entry//[[:space:]]/}"
+        [ -n "$entry" ] || die "an empty entry in the target list '$spec'"
+        case "$entry" in
+            *=*) name="${entry%%=*}"; hostport="${entry#*=}" ;;
+            *)   hostport="$entry"; name="${entry%%:*}" ;;
+        esac
+        case "$name" in
+            ''|*[!A-Za-z0-9._-]*)
+                die "target instance name '$name' must be letters, digits, dots, hyphens or underscores" ;;
+        esac
+        host="${hostport%:*}"
+        port="${hostport##*:}"
+        [ "$host" != "$hostport" ] || die "target entry '$entry' has no port; write name=host:port or host:port"
+        [ -n "$host" ] || die "target entry '$entry' has no host"
+        case "$host" in
+            *[!A-Za-z0-9._-]*) die "target host '$host' must be letters, digits, dots, hyphens or underscores" ;;
+        esac
+        case "$port" in
+            ''|*[!0-9]*) die "target port '$port' in '$entry' is not a number" ;;
+        esac
+        if [ "${#port}" -gt 5 ] || [ "$((10#$port))" -lt 1 ] || [ "$((10#$port))" -gt 65535 ]; then
+            die "target port '$port' in '$entry' is out of range; a port is 1-65535"
+        fi
+        printf '%s\t%s:%s\n' "$name" "$host" "$((10#$port))"
+    done
+}
+
+# render_targets INDENT TARGETS: one static_configs entry per target, each
+# with its own instance label, indented for the template's insertion point.
+render_targets() {
+    local indent="$1" targets="$2" name addr out=""
+    while IFS=$'\t' read -r name addr || [ -n "$name" ]; do
+        [ -n "$name" ] || continue
+        out+="${indent}- targets: ['$addr']"$'\n'
+        out+="${indent}  labels:"$'\n'
+        out+="${indent}    instance: '$name'"$'\n'
+    done <<<"$targets"
+    printf '%s' "$out"
+}
+
+# insert_block FILE MARKER BLOCK: print FILE with the line that holds MARKER
+# (indentation and all) replaced by BLOCK, which carries its own indentation.
+insert_block() {
+    awk -v marker="$2" -v block="$3" \
+        'index($0, marker) { printf "%s", block; next } { print }' "$1"
+}
+
 render_prometheus_config() {
-    local target="$1" host escaped
-    host="$(config_hostname)"
-    escaped="${host//\\/\\\\}"   # \ is a sed replacement metachar
-    escaped="${escaped//&/\\&}"     # so is &
-    escaped="${escaped//|/\\|}"     # and | is the delimiter
+    local target="$1" default targets
+    default="$(config_hostname)=$target"
+    targets="$(parse_targets "${EXPORTER_TARGETS_SPEC:-}" "$default")"
+    printf '%s' "$targets" | as_state_user sh -c 'cat > "$1"' sh "$STATE_R/node-exporter-targets"
     # shellcheck disable=SC2016  # $1 is the inner shell's
-    sed -e "s|@NODE_EXPORTER_TARGET@|$target|" \
-        -e "s|@HOSTNAME@|$escaped|" \
-        "$MONITORING_DIR/prometheus.yaml.tmpl" \
+    insert_block "$MONITORING_DIR/prometheus.yaml.tmpl" @NODE_EXPORTER_TARGETS_BLOCK@ \
+        "$(render_targets '      ' "$targets")" \
         | as_state_user sh -c 'umask 022; cat > "$1"' sh "$STATE_R/prometheus.yaml"
 }
 
 render_metrics_config() {
-    local host escaped
-    host="$(config_hostname)"
-    escaped="${host//\\/\\\\}"
-    escaped="${escaped//&/\\&}"
-    escaped="${escaped//|/\\|}"
+    local default targets
+    default="$(config_hostname)=127.0.0.1:$METRICS_PORT"
+    targets="$(parse_targets "${METRICS_TARGETS_SPEC:-}" "$default")"
+    printf '%s' "$targets" | as_state_user sh -c 'cat > "$1"' sh "$STATE_R/node-metrics-targets"
     # shellcheck disable=SC2016  # $1 is the inner shell's
-    sed -e "s|@NODE_METRICS_PORT@|$METRICS_PORT|" \
-        -e "s|@OTLP_HTTP_PORT@|$OTLP_HTTP_PORT|" \
-        -e "s|@HOSTNAME@|$escaped|" \
+    sed -e "s|@OTLP_HTTP_PORT@|$OTLP_HTTP_PORT|" \
         "$MONITORING_DIR/otelcol-metrics.yaml.tmpl" \
+        | insert_block /dev/stdin @NODE_METRICS_TARGETS_BLOCK@ \
+            "$(render_targets '            ' "$targets")" \
         | as_state_user sh -c 'umask 022; cat > "$1"' sh "$STATE_R/otelcol-metrics.yaml"
 }
 
@@ -382,6 +448,7 @@ config_hash() {
     # container label, so a second `start` can warn about a stale config
     # without restarting (a second start must be a no-op).
     sha256sum "$MONITORING_DIR/prometheus.yaml.tmpl" \
+        "$MONITORING_DIR/prometheus-rules.yaml" \
         "$MONITORING_DIR/otelcol-metrics.yaml.tmpl" \
         "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml" \
         "$MONITORING_DIR/../monitoring.sh" \
@@ -389,6 +456,8 @@ config_hash() {
     echo "$LGTM_IMAGE $NODE_EXPORTER_IMAGE"
     echo "ports $GRAFANA_PORT $NODE_EXPORTER_PORT $OTLP_HTTP_PORT $OTLP_GRPC_PORT"
     echo "metrics $METRICS_PORT"
+    echo "node-metrics-targets ${METRICS_TARGETS_SPEC:-default}"
+    echo "node-exporter-targets ${EXPORTER_TARGETS_SPEC:-default}"
     echo "host $(uname -n)"
     echo "data ${DATA_DIR:-volume:$VOLUME}"
     echo "dir $MONITORING_DIR"
@@ -467,6 +536,10 @@ cmd_start() {
     # Refuse an unquotable host name before the bridge network exists: the
     # render functions run after it, and a failure there would leave it behind.
     config_hostname >/dev/null
+    # Both target lists are refused up front too, for the same reason: a bad
+    # entry must name itself before anything is created.
+    parse_targets "${METRICS_TARGETS_SPEC:-}" "$(config_hostname)=127.0.0.1:$METRICS_PORT" >/dev/null
+    parse_targets "${EXPORTER_TARGETS_SPEC:-}" "$(config_hostname)=127.0.0.1:$NODE_EXPORTER_PORT" >/dev/null
     # Normalise the spellings (04318 is 4318) so the config hash compares the
     # port the stack actually publishes, not the way it was written.
     GRAFANA_PORT="$((10#$GRAFANA_PORT))"
@@ -592,6 +665,7 @@ cmd_start() {
         -p "127.0.0.1:$OTLP_GRPC_PORT:$OTLP_GRPC_CONTAINER_PORT" \
         "${data_mount[@]}" \
         -v "$STATE_R/prometheus.yaml":/otel-lgtm/prometheus.yaml:ro \
+        -v "$MONITORING_DIR/prometheus-rules.yaml":/otel-lgtm/dittofs-prometheus-rules.yaml:ro \
         -v "$MONITORING_DIR/grafana/provisioning/dashboards/dittofs.yaml":/otel-lgtm/grafana/conf/provisioning/dashboards/dittofs.yaml:ro \
         -v "$MONITORING_DIR/grafana/dashboards":/otel-lgtm/dittofs-dashboards:ro \
         "${password_args[@]}" \
@@ -602,7 +676,7 @@ cmd_start() {
         -e GF_ANALYTICS_CHECK_FOR_UPDATES=false \
         -e GF_METRICS_ENABLED=false \
         -e ENABLE_LOGS_ALL=true \
-        -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/otel-lgtm/dittofs-dashboards/node-overview.json \
+        -e GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH='/otel-lgtm/dittofs-dashboards/10. Overview/10-node-state.json' \
         "$LGTM_IMAGE" >/dev/null \
         || { teardown; die "failed to start $LGTM_IMAGE — port $GRAFANA_PORT, $OTLP_HTTP_PORT or $OTLP_GRPC_PORT busy (override with MONITORING_GRAFANA_PORT, MONITORING_OTLP_HTTP_PORT or MONITORING_OTLP_GRPC_PORT), or $RUNTIME failed; everything that was started has been cleaned up."; }
 
@@ -860,6 +934,18 @@ published_port() {
 
 grafana_url_port() { published_port "$GRAFANA_CONTAINER_PORT"; }
 
+# The node-metrics targets the running collector was started with, as
+# "name (addr), ...", read from the state file the start wrote.
+metrics_targets_summary() {
+    local f="$STATE_R/node-metrics-targets" name addr out=""
+    if [ -f "$f" ]; then
+        while IFS=$'\t' read -r name addr || [ -n "$name" ]; do
+            [ -n "$name" ] && out+="${out:+, }$name ($addr)"
+        done <"$f"
+    fi
+    printf '%s' "${out:-127.0.0.1:$(metrics_target)}"
+}
+
 print_otlp_hint() {
     local http_port grpc_port
     http_port="$(published_port "$OTLP_HTTP_CONTAINER_PORT")"
@@ -880,8 +966,8 @@ print_urls() {
     port="${port:-$GRAFANA_PORT}"
     info "Grafana:       http://127.0.0.1:$port  (localhost only; ssh -L $port:localhost:$port <host> on remote machines)"
     print_otlp_hint
-    info "Metrics:       node 127.0.0.1:$(metrics_target) via the host-side collector (job dittofs)"
-    info "Dashboards:    'DittoFS' folder: Node Overview, Performance, Journal, Journal Traces, VFS and NFS, Metadata Store, Engine"
+    info "Metrics:       node $(metrics_targets_summary) via the host-side collector (job dittofs)"
+    info "Dashboards:    '10. Overview' — 10 Node State, 20 Performance, 30 System Limits; '20. Components' — 40 Engine, 50 Journal, 60 Journal Traces, 70 Metadata Store, 80 VFS and NFS"
     info "Stop with:     scripts/monitoring.sh stop   (stop --purge also wipes the data)"
 }
 
@@ -962,7 +1048,7 @@ cmd_status() {
         print_otlp_hint
     fi
     if metrics_running; then
-        info "Metrics:       node 127.0.0.1:$(metrics_target) via the host-side collector (job dittofs)"
+        info "Metrics:       node $(metrics_targets_summary) via the host-side collector (job dittofs)"
     fi
 }
 
