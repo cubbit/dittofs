@@ -55,12 +55,13 @@ const floorBuckets = 4096
 // consumer, the durability layer, and it holds only the operations that layer
 // calls; the rest are exported with the consumer that needs them.
 type files struct {
-	shards [fileShards]fileShard
-
 	// beforeFileLock is a test hook commit runs after it drops the shard
 	// lock and before it takes the file's lock, so a test can stage a
-	// waiter on the file's lock. Nil in production.
+	// waiter on the file's lock. It is set before any goroutine uses the
+	// index and is nil in production.
 	beforeFileLock func()
+
+	shards [fileShards]fileShard
 
 	// rec is the recorder every lock of the index is Init'ed with — each
 	// shard's under SetRecorder, and each entry's under the newFile call
