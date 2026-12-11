@@ -4,7 +4,6 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/cubbit/dittofs/internal/identity/identitymem"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -30,7 +29,7 @@ func (s *Service) RemoveUser(t testing.TB, p vfs.Principal) {
 	u, err := s.Store.Store.Principals().User(t.Context(), p)
 	must(t, err)
 	must(t, s.Store.Store.ControlPlane().DeleteUser(t.Context(), p, u.Generation))
-	identitymem.Reapply(t, s.ids, s.Store.Store, s.keytab)
+	s.reapply(t)
 }
 
 // DisableUser marks the user p disabled, so p names a disabled principal,
@@ -42,7 +41,7 @@ func (s *Service) DisableUser(t testing.TB, p vfs.Principal) {
 	u.Disabled = true
 	_, err = s.Store.Store.ControlPlane().PutUser(t.Context(), u, u.Generation, entity.Alloc{})
 	must(t, err)
-	identitymem.Reapply(t, s.ids, s.Store.Store, s.keytab)
+	s.reapply(t)
 }
 
 // MintUnnamedUser stores a user holding uid, the SID a user's record needs
