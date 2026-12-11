@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Checks the Grafana dashboards the local monitoring stack provisions.
 #
-# Every file in the dashboards directory:
+# Every file in the dashboards directory, and in the folders below it:
 #   1. is a valid JSON object;
 #   2. has a uid no other file has (and has one), and panel ids that are unique in the file (rows
 #      and the panels inside a collapsed row included);
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
 #   4. has a description on every panel that is not a row.
-# engine.json also names, in its queries, only series the node exports:
+#
+# The engine dashboard (uid dittofs-engine) also names, in its queries, only series the node
+# exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
 #      declared name lacks it), a histogram as name_sum, name_count or name_bucket, a gauge
@@ -61,12 +63,13 @@ declared() {
 	} | sort -u
 }
 
-files=("$DIR"/*.json)
-[ -e "${files[0]}" ] || { echo "FAIL: no dashboards in $DIR"; exit 1; }
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(find -- "$DIR" -type f -name '*.json' | sort)
+[ "${#files[@]}" -gt 0 ] || { echo "FAIL: no dashboards in $DIR"; exit 1; }
 
 uids=""
 for f in "${files[@]}"; do
-	name=$(basename -- "$f")
+	name="${f#"$DIR"/}"
 	if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
 		bad "$name: not valid JSON, or not a JSON object"
 		continue
@@ -100,7 +103,7 @@ for f in "${files[@]}"; do
 		[ -n "$t" ] && bad "$name: panel \"$t\" has no description"
 	done <<<"$titles"
 
-	if [ "$name" = engine.json ]; then
+	if [ "$uid" = dittofs-engine ]; then
 		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||

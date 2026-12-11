@@ -2,15 +2,24 @@
 # (scripts/monitoring.sh). The dashboards directory is bind-mounted at
 # /otel-lgtm/dittofs-dashboards; the dashboards are repo files, so UI edits
 # are refused to keep them in sync with the tree.
+#
+# foldersFromFilesStructure turns the directory tree into Grafana folders.
+# "10. Overview" holds the node state, performance and system-limits
+# dashboards; "20. Components" holds the per-component ones. Each dashboard
+# title carries its number, so the list sorts. Grafana requires the
+# provider's folder to be empty when the structure comes from the files.
+# A folder the tree no longer names is not deleted (disableDeletion): an
+# older volume keeps its "DittoFS" folder until `scripts/monitoring.sh stop
+# --purge` or a deletion in the UI.
 apiVersion: 1
 
 providers:
   - name: DittoFS
-    folder: DittoFS
+    folder: ''
     type: file
     disableDeletion: true
     allowUiUpdates: false
     updateIntervalSeconds: 10
     options:
       path: /otel-lgtm/dittofs-dashboards
-      foldersFromFilesStructure: false
+      foldersFromFilesStructure: true
