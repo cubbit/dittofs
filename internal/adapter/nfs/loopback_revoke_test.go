@@ -59,6 +59,11 @@ func sweeps(t *testing.T, mem *memory.Service, n int, renew ...*v4client) {
 	}
 }
 
+// recallPoll is the pause between recallRevoked's polls: each renewal is a
+// call the service records, so a poll that never sees the revoke stays within
+// a bounded count of them up to the backstop.
+const recallPoll = time.Millisecond
+
 // recallRevoked waits until the service reports a grant of c revoked at its
 // recall deadline, polling the status a renewal of c reads: the revoke the
 // deadline sweep made on its own goroutine has then landed, and c's next
@@ -81,7 +86,7 @@ func recallRevoked(t *testing.T, mem *memory.Service, c *v4client) {
 			t.Fatal("the service revoked no grant of the client whose recall lapsed")
 		}
 
-		runtime.Gosched()
+		time.Sleep(recallPoll)
 	}
 }
 
