@@ -809,6 +809,10 @@ store opened from one configuration shares that configuration's client
   ([§3.2](#3.2%20Layout)). No one holds the whole block: not the caller, not the store, and
   not a file on disk. The store reads the stream once; a retry is the syncer's,
   which streams the block again from the journal ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)).
+- **A put with no body or a negative size is refused.** Every put that takes a
+  reader (`Put`, `PutVersion`, `PutObject`) **MUST** fail with `ErrInvalid`
+  before any request is sent when it is given no body or a negative size, and
+  stores nothing; so it is `ErrInvalid` under an ended context too.
 - **The size, and a checksum when needed, come before the first byte.** Each
   transform declares the exact length it will produce for an input, when it can
   know it without encoding ([RFC 5 §3.1](rfc-5-transforms.md#3.1%20Interfaces)). When every transform in the chain can,
@@ -973,10 +977,9 @@ A get returns exactly the bytes asked for, or an error. There is no third outcom
   matches the request, ended early in transit and **MUST** fail with
   `ErrTransient`;
 - an absent block **MUST** fail with `ErrNotFound`;
-- a range other than the whole block that asks for no bytes, a length of zero
-  or less, or that starts before the block, a negative offset, **MUST** fail
-  with `ErrInvalid` before any request is sent, so it is `ErrInvalid` for an
-  absent block and under an ended context too;
+- a range that asks for no bytes or starts before the block **MUST** fail with
+  `ErrInvalid` before any request is sent, so it is `ErrInvalid` for an absent
+  block and under an ended context too;
 - a get's body yields no byte once it is closed: a read after its close
   **MUST** fail, with `ErrInvalid` or with the failure the body had already
   ended with, never with the end of the body;
@@ -1161,13 +1164,12 @@ NOT** need to interpret a native error. A caller that has to recognise a
 service's status codes contains a second store implementation, and gets wrong
 whichever service it was not written against.
 
-**A caller's mistake is refused before any request.** A put with no body,
-whether no reader at all or a reader that is a nil pointer, or with a negative
-size, **MUST** fail with `ErrInvalid` before a byte is sent, and stores nothing;
-so does a get whose range is refused by [§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly). A read of a get's body after its
-close fails (§4.4), and every call on a closed store but its close is
-`ErrInvalid`; a second close succeeds. None of these reaches the service, so
-none counts toward health.
+**A caller's mistake is `ErrInvalid`.** A put with no body or a negative size
+([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)), a range that asks for no bytes or starts before the block ([§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly)) and a
+call on a closed store ([§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers)) are `ErrInvalid`, which never counts toward
+health ([RFC 3 §2.8](rfc-3-syncer.md#2.8%20An%20unhealthy%20store%20refuses%20work)). A read of a get's body after its close is `ErrInvalid`
+too, or repeats the failure the body already reported (§4.4), which can be
+`ErrTransient`.
 
 **A refusal says why.** Every `ErrDenied` carries a cause, `access`, `quota`
 or `size`, which the backend profile derives from the service's reply. They
@@ -1264,6 +1266,9 @@ caller can see it. So:
 [Appendix B](#Appendix%20B%20%E2%80%94%20measurements) measured both on loopback. A cap below the callers cut throughput 4×. A
 small idle pool reopened 37 times more connections than needed, which cost
 nothing on loopback; its cost over a WAN is not yet measured, hence **SHOULD**.
+
+After its `Close`, every call on a store that can fail, other than its close,
+**MUST** fail with `ErrInvalid`; a second close succeeds.
 
 ### 4.11 A store checks its service before it opens
 
