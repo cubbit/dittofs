@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
@@ -704,6 +705,36 @@ func TestAppendixBMatchesTheTable(t *testing.T) {
 		if !slices.Contains(reported, key) {
 			t.Errorf("%s: not among the reported keys %v", key, reported)
 		}
+	}
+}
+
+// The syncer's two sections agree with Appendix B: each key bare, at node
+// scope, class restart, written by an operator. The node's table does not
+// hold them until the syncer is wired, when TestAppendixBMatchesTheTable
+// covers them and this test goes.
+func TestAppendixBSyncerSections(t *testing.T) {
+	t.Parallel()
+	rows, err := parseAppendixB(readRFC13(t))
+	if err != nil {
+		t.Fatalf("parse Appendix B: %v", err)
+	}
+
+	tb := settings.Table(content.SyncerSections())
+	if failures, _ := compareAppendixB(t, rows, tb); len(failures) > 0 {
+		t.Errorf("the syncer's sections and Appendix B disagree:\n%s", strings.Join(failures, "\n"))
+	}
+
+	var got []string
+	for _, k := range tableKeys(t, tableStore(t), tb) {
+		got = append(got, k.Key)
+		if !slices.Equal(k.scopes, []entity.ScopeKind{entity.ScopeNode}) || k.Class != settings.Restart || k.adminOnly {
+			t.Errorf("%s: scopes %v, class %v, admin only %v; want [node], restart, false",
+				k.Key, k.scopes, k.Class, k.adminOnly)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{content.KeyFetchWorkers, content.KeyUploadWorkers}; !slices.Equal(got, want) {
+		t.Errorf("declared keys %v, want %v", got, want)
 	}
 }
 
