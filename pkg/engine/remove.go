@@ -29,6 +29,10 @@ type removal struct {
 	// through, above v, is the newest version phase 1 committed with it, which
 	// release settles through: a clone's copies and the writes above it.
 	through journal.Version
+	// marksRead is the number of the group commit's last marks read when
+	// phase 1's sync returned: a marks write recorded from a later read
+	// carries the stream's synced end, past the removal's record, to disk.
+	marksRead uint64
 }
 
 // guard takes file f's guard for a removal of x and marks x in flight,
@@ -181,7 +185,8 @@ func (e *Engine) release(r *removal, settle bool) {
 // is a grow: the journal's Truncate gives it its version and the group commit
 // commits it, with no phase 1. Below, it is a removal: the guard is held
 // across the journal's Truncate and phase 1, which commits the file's pending
-// existence below the truncate with it, and it answers once phase 1 commits.
+// existence below the truncate with it, and it answers once phase 1 commits
+// and a recorded sync mark covers its record.
 //
 // decision: a grow needs no phase 1, since it masks nothing: it is one more
 // pending operation, the store's OpGrow, committed like a write. Revisit if
@@ -539,8 +544,28 @@ func replaySize(committed int64, ops []pendingOp) (size int64, byWrite bool) {
 // operations below the removal, syncs the file, and hands them to the
 // store's Remove with the removal. Once that commits, the held operations
 // and the removal's own leave the entry and their Dones run, and the guard
-// is released; a failure releases the hold and answers the store's error,
-// a conflict at ctx's end DelayConflict.
+// is released; then it answers once recorded sync marks cover those its sync
+// returned, or with the marks wait's own error as Commit's answers it:
+// ErrDelay at ctx's deadline, a cancel as itself, the journal's refusal of a
+// re-sync, or ErrUnavailable once the journal is closed or lost. Such an
+// error comes after phase 1 committed, so the size or hole is already in
+// metadata. A failure before that releases the hold and answers the store's
+// error, a conflict at ctx's end DelayConflict.
+//
+// decision: a removal answered ErrDelay after its record was staged is not
+// waited for again, whether its marks wait failed after phase 1 committed or
+// its phase 1 went to the loop, which answers no caller and waits for no
+// marks: the client's retry of the same truncate finds the size already set,
+// once the loop's phase 1 has committed and released the guard, and is
+// answered as a grow, which stages one more unsynced record and waits for no
+// mark. Until a later group commit records marks, a
+// device that loses the synced tail can still drop that removal's record
+// unseen. Making every truncate to the size the file already has wait for
+// the marks would charge that transaction to each of them, an O_TRUNC of an
+// empty file included, for a window that needs a phase 1 or a marks write
+// the call could not finish and then a device losing an acknowledged sync. Overturned if such
+// a stale read is traced in the field, or by a removal that remembers its
+// unrecorded marks until a group commit records them.
 //
 // decision: phase 1 holds only the operations below the removal's version.
 // One staged between the journal's removal and phase 1 is above it and stays
@@ -552,7 +577,17 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 	err := e.tryPhase1(ctx, r, op)
 	switch {
 	case err == nil:
-		return nil
+		// The removal changed committed content, as a stable overwrite does,
+		// and the journal's proof that its record is synced lives in this
+		// process alone. Unless a recorded mark carries that proof to disk,
+		// a device that loses the synced tail leaves the next open nothing
+		// to find: the file reads its committed size, the journal still
+		// holds the bytes the removal dropped, and a later grow or write
+		// past them serves them as current. Covered, a lost record is
+		// counted at the open, and the journal owes the metadata
+		// reconcile. The guard is already released, so the group commit the
+		// wait asks for is free to capture the file.
+		return e.removalMarksWait(ctx, r)
 	case undid(err):
 		return e.undone(r, err)
 	case terminal(err):
@@ -574,6 +609,35 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 	return &vfserr.Delay{Cause: vfserr.DelayCommit}
 }
 
+// removalMarksWait returns once the group commit has recorded sync marks
+// read after r's phase 1 sync returned. Those are the journal's per-stream
+// marks, each the end of its stream's last synced record, so they cover the
+// removal's record whichever sync made it durable. The marks a Sync returns
+// for the file are not enough: where an earlier sync already covered the
+// record, the Sync names the file's newest record a held piece comes from,
+// and a removal's record holds no piece, so that mark can name an older
+// write that marks recorded long ago already cover.
+//
+// decision: once another open of the journal stopped this process's marks,
+// a removal waits for none, as no marks write is ever recorded again and the
+// wait could only end at the caller's deadline; existence goes on committing
+// there, and a lost record goes uncounted as every record does in that
+// state. Overturned with the stopped marks' own decision in the group
+// commit.
+func (e *Engine) removalMarksWait(ctx context.Context, r *removal) error {
+	g := r.b.gc
+	g.mu.Lock()
+	stopped := g.marks.stopped
+	g.mu.Unlock()
+	if stopped {
+		return nil
+	}
+	if err := g.awaitMarks(ctx, r.marksRead); err != nil {
+		return e.waitErr(r.b, r.f, err)
+	}
+	return nil
+}
+
 // tryPhase1 runs r's phase 1 once: the hold, the sync, the store's Remove,
 // then, once it commits, the held operations and the removal's own out
 // of the entry, r finished and the Dones run. A failure releases the hold
@@ -584,6 +648,9 @@ func (e *Engine) tryPhase1(ctx context.Context, r *removal, op entity.RemoveOp) 
 		e.unhold(r)
 		return err
 	}
+	r.b.gc.mu.Lock()
+	r.marksRead = r.b.gc.marks.reads
+	r.b.gc.mu.Unlock()
 	if err := e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, e.held(r)); err != nil {
 		e.unhold(r)
 		return err
