@@ -1,0 +1,985 @@
+package sched
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+)
+
+// At rate, one byte per nanosecond, a charge in nanoseconds is the size it
+// charges. The largest block is one byte under a power of two, so the
+// quantum is q and a flow of whole blocks dispatches one a turn.
+const (
+	rate  = int64(time.Second)
+	q     = int64(1) << 21
+	block = q - 1
+)
+
+type rig struct {
+	t *testing.T
+	s *Sched
+}
+
+func newRig(t *testing.T, pool, cp int) *rig {
+	t.Helper()
+	prof.Watch(t, prof.Options{})
+
+	return &rig{t: t, s: New(Config{Pool: pool, Cap: cp, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: block})}
+}
+
+// store registers st at rate with flows on it.
+func (r *rig) store(st StoreKey, flows ...FlowKey) {
+	r.s.AddStore(st, rate)
+
+	for _, f := range flows {
+		r.s.AddFlow(st, f)
+	}
+}
+
+// add queues n entries of size on f in class c.
+func (r *rig) add(f FlowKey, c Class, size int64, n int) []*Entry {
+	r.t.Helper()
+
+	out := make([]*Entry, n)
+	for i := range out {
+		out[i] = &Entry{Flow: f, Class: c, Size: size}
+		if v, err := r.s.Add(out[i]); err != nil || v != nil {
+			r.t.Fatalf("Add on flow %d = %v, %v; want no victim and nil", f, v, err)
+		}
+	}
+
+	return out
+}
+
+func (r *rig) next() *Entry {
+	r.t.Helper()
+
+	e := r.s.Next()
+	if e == nil {
+		r.t.Fatal("Next returned nil, want an entry")
+	}
+
+	return e
+}
+
+// serve dispatches one entry and ends it at its charge, correcting nothing.
+func (r *rig) serve() *Entry {
+	r.t.Helper()
+
+	e := r.next()
+	r.s.Done(e, time.Duration(e.charge))
+
+	return e
+}
+
+// over ends e having held its charge plus n quanta.
+func (r *rig) over(e *Entry, n int64) { r.s.Done(e, time.Duration(e.charge+n*q)) }
+
+func (r *rig) fc(f FlowKey, c Class) *flowClass { return &r.s.flows[f].fc[c] }
+
+func (r *rig) sc(st StoreKey, c Class) *storeClass { return &r.s.stores[st].sc[c] }
+
+func (r *rig) round(c Class) uint64 { return r.s.cls[c].round }
+
+// A demand queued behind a thousand background entries, on the same flow,
+// comes first: a queue per flow and class, never one arrival order.
+func TestDemandBeforeBackground(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 1000)
+	d := r.add(1, Demand, block, 1)[0]
+
+	if e := r.next(); e != d {
+		t.Fatalf("Next dispatched a class %d entry, want the demand", e.Class)
+	}
+}
+
+// Two flows on one store, one of whole blocks and one of quarter blocks: at
+// every flow round's end their dispatched worker-time is within one quantum,
+// so turns are charged in worker-time, not per request.
+func TestChargesWorkerTimeNotRequests(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 400)
+	r.add(2, Background, block/4, 1600)
+
+	held := map[FlowKey]int64{}
+	checked := 0
+
+	for range 1000 {
+		before, a, b := r.sc(1, Background).round, held[1], held[2]
+		e := r.serve()
+
+		if r.sc(1, Background).round != before {
+			if d := a - b; d > q || d < -q {
+				t.Fatalf("at the end of flow round %d: flow 1 held %d ns, flow 2 %d ns; want within one quantum, %d", before, a, b, q)
+			}
+
+			checked++
+		}
+
+		held[e.Flow] += e.charge
+	}
+
+	if checked < 100 {
+		t.Fatalf("checked %d round ends, want at least 100", checked)
+	}
+}
+
+// Two flows with equal charges get equal turns: no weight.
+func TestEqualChargesEqualTurns(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 100)
+	r.add(2, Background, block, 100)
+
+	n := map[FlowKey]int{}
+	for range 100 {
+		n[r.serve().Flow]++
+	}
+
+	if n[1] != 50 || n[2] != 50 {
+		t.Fatalf("turns over 100 dispatches: flow 1 %d, flow 2 %d; want 50 each", n[1], n[2])
+	}
+}
+
+// A flow whose every transfer holds four times its charge gets a quarter of
+// the turns of a flow that holds its charge: the correction at Done counts.
+func TestOverrunCutsShareOfTurns(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 2000)
+	r.add(2, Background, block, 2000)
+
+	n := map[FlowKey]int{}
+
+	for range 2000 {
+		e := r.next()
+		if e.Flow == 1 {
+			r.s.Done(e, time.Duration(4*e.charge))
+		} else {
+			r.s.Done(e, time.Duration(e.charge))
+		}
+
+		n[e.Flow]++
+	}
+
+	if n[2] < 4*n[1]-4 || n[2] > 4*n[1]+4 {
+		t.Fatalf("turns: flow 1 %d, flow 2 %d; want flow 2 four times flow 1's", n[1], n[2])
+	}
+}
+
+// A lone flow whose Done reports a large overrun is dispatched at the next
+// Next: the jump credits the rounds nobody makes.
+func TestLoneFlowInDebtServedAtOnce(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	es := r.add(1, Background, block, 2)
+	r.over(r.next(), 10)
+
+	if e := r.s.Next(); e != es[1] {
+		t.Fatalf("after the lone flow's overrun Next = %v, want its head", e)
+	}
+}
+
+// A flow's speculation overrunning never delays its demand: debt is kept
+// per class.
+func TestSpeculationDebtDoesNotDelayDemand(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Speculation, block, 2)
+	r.over(r.next(), 10)
+	d := r.add(1, Demand, block, 1)[0]
+
+	if e := r.s.Next(); e != d {
+		t.Fatalf("after the flow's speculation overran Next = %v, want its demand", e)
+	}
+}
+
+// Entries queued while a store's rate is low are charged at the rate when
+// they are dispatched.
+func TestChargeReadsRateAtDispatch(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.s.AddStore(1, rate/4)
+	r.s.AddFlow(1, 1)
+	r.add(1, Background, block, 2)
+	r.s.SetRate(1, rate)
+
+	if e := r.next(); e.charge != block {
+		t.Fatalf("charge after SetRate raised the rate: %d ns, want %d", e.charge, block)
+	}
+}
+
+// Remove unlinks a queued entry and reports true; after Next returned it, or
+// after it was refused, it reports false and changes nothing.
+func TestRemove(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	es := r.add(1, Background, block, 3)
+
+	if !r.s.Remove(es[2]) {
+		t.Fatal("Remove of a queued entry = false, want true")
+	}
+
+	e := r.next()
+	if r.s.Remove(e) {
+		t.Fatal("Remove after Next returned the entry = true, want false")
+	}
+
+	r.s.Done(e, 0)
+
+	closed := r.add(2, Background, block, 1)[0]
+	if got := r.s.CloseFlow(2); len(got) != 1 || got[0] != closed || closed.Refused != Closed {
+		t.Fatalf("CloseFlow returned %v, refused %v; want the one queued entry refused as closed", got, closed.Refused)
+	}
+
+	ops, n := r.s.ops, r.fc(1, Background).len
+	for range 2 {
+		if r.s.Remove(closed) {
+			t.Fatal("Remove of a refused entry = true, want false")
+		}
+	}
+
+	if r.s.ops != ops || r.fc(1, Background).len != n {
+		t.Fatalf("Remove of a refused entry changed operations %d to %d, queue %d to %d", ops, r.s.ops, n, r.fc(1, Background).len)
+	}
+
+	if _, err := r.s.Add(&Entry{Flow: 2, Class: Background}); !errors.Is(err, Closed) {
+		t.Fatalf("Add on a closed flow = %v, want Closed", err)
+	}
+}
+
+// Eight flows on store A and one on B: B is served every other turn, and
+// A's flows in turn, one flow turn per store visit.
+func TestStoreLevelRoundRobin(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2, 3, 4, 5, 6, 7, 8)
+	r.store(2, 9)
+
+	for f := FlowKey(1); f <= 9; f++ {
+		r.add(f, Background, block, 4)
+	}
+
+	for i := range 32 {
+		e := r.serve()
+
+		want := FlowKey(9)
+		if i%2 == 0 {
+			want = FlowKey(i/2%8 + 1)
+		}
+
+		if e.Flow != want {
+			t.Fatalf("dispatch %d went to flow %d, want flow %d", i, e.Flow, want)
+		}
+	}
+}
+
+// opsOf is the operations one Next costs.
+func (r *rig) opsOf() uint64 {
+	r.t.Helper()
+
+	before := r.s.ops
+	r.next()
+
+	return r.s.ops - before
+}
+
+// One Next costs the same operations at 1, 10, 100 and 1,000 waiting flows
+// on one store, and stores of one flow each, every flow fresh and every flow
+// in debt, parked to one round: no scan, no skip past a flow in debt, and a
+// rejoin that splices a wheel slot in one step.
+func TestOperationsPerNextAreFlat(t *testing.T) {
+	setups := []struct {
+		name string
+		run  func(r *rig, n int) uint64
+	}{
+		{"flows fresh", func(r *rig, n int) uint64 {
+			r.s.AddStore(1, rate)
+			for f := range n {
+				r.s.AddFlow(1, FlowKey(f))
+				r.add(FlowKey(f), Background, block, 2)
+			}
+
+			return r.opsOf()
+		}},
+		{"flows parked to one round", func(r *rig, n int) uint64 {
+			r.s.AddStore(1, rate)
+			for f := range n {
+				r.s.AddFlow(1, FlowKey(f))
+				r.add(FlowKey(f), Background, block, 2)
+			}
+
+			return r.indebted(n)
+		}},
+		{"stores fresh", func(r *rig, n int) uint64 {
+			for i := range n {
+				r.store(StoreKey(i), FlowKey(i))
+				r.add(FlowKey(i), Background, block, 2)
+			}
+
+			return r.opsOf()
+		}},
+		{"stores in debt", func(r *rig, n int) uint64 {
+			for i := range n {
+				r.store(StoreKey(i), FlowKey(i))
+				r.add(FlowKey(i), Background, block, 2)
+			}
+
+			return r.indebted(n)
+		}},
+	}
+
+	for _, tc := range setups {
+		t.Run(tc.name, func(t *testing.T) {
+			var want uint64
+
+			for _, n := range []int{1, 10, 100, 500, 1000} {
+				got := tc.run(newRig(t, 1<<20, 1<<20), n)
+				if n == 1 {
+					want = got
+				} else if got != want {
+					t.Fatalf("one Next with %d: %d operations, want %d as with one", n, got, want)
+				}
+			}
+		})
+	}
+}
+
+// indebted dispatches one entry of each of n flows, ends each five quanta
+// over, so every flow parks to the same round, and returns the operations of
+// the Next that reaches them.
+func (r *rig) indebted(n int) uint64 {
+	r.t.Helper()
+
+	es := make([]*Entry, n)
+	for i := range es {
+		es[i] = r.next()
+	}
+
+	for _, e := range es {
+		r.over(e, 5)
+	}
+
+	if !r.s.cls[Background].ring.empty() {
+		r.t.Fatal("a store is on the ring with every flow parked")
+	}
+
+	return r.opsOf()
+}
+
+// A flow whose overrun needs about 200 rounds, beside a flow with work,
+// parks four times, three at the wheel's cap, and is dispatched at the round
+// its debt is paid.
+func TestDebtPastCapParksAgain(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 2)
+	r.add(2, Background, block, 400)
+
+	e := r.next()
+	r.over(e, 200)
+
+	f := r.fc(1, Background)
+	sc := r.sc(1, Background)
+	start := sc.round
+	paid := uint64((block - f.deficit + q - 1) / q)
+	dues := []uint64{f.due - start}
+
+	for range 300 {
+		e := r.next()
+		if e.Flow == 1 {
+			if sc.round != start+paid {
+				t.Fatalf("flow 1 dispatched at round %d after parking, want %d", sc.round-start, paid)
+			}
+
+			break
+		}
+
+		r.s.Done(e, time.Duration(e.charge))
+
+		if r.s.parked(f) && f.due-start != dues[len(dues)-1] {
+			dues = append(dues, f.due-start)
+		}
+	}
+
+	want := []uint64{63, 126, 189, paid}
+	if len(dues) != len(want) || dues[0] != want[0] || dues[1] != want[1] || dues[2] != want[2] || dues[3] != want[3] {
+		t.Fatalf("flow 1 parked to rounds %v, want %v", dues, want)
+	}
+}
+
+// Two stores of one flow each, one flow holding four times its charge: at
+// each round its debt is paid, the two stores' worker-time is within one
+// quantum.
+func TestStoresInDebtKeepTheirDifference(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(1, Background, block, 200)
+	r.add(2, Background, block, 800)
+
+	held := map[FlowKey]int64{}
+	checked := 0
+
+	for range 800 {
+		e := r.next()
+		if e.Flow == 1 {
+			if d := held[1] - held[2]; d > q || d < -q {
+				t.Fatalf("at flow 1's dispatch: store 1 held %d ns, store 2 %d ns; want within one quantum", held[1], held[2])
+			}
+
+			checked++
+			r.s.Done(e, time.Duration(4*e.charge))
+			held[1] += 4 * e.charge
+		} else {
+			r.s.Done(e, time.Duration(e.charge))
+			held[2] += e.charge
+		}
+	}
+
+	if checked < 100 {
+		t.Fatalf("checked %d dispatches of flow 1, want at least 100", checked)
+	}
+}
+
+// Pool 8, cap 6: store A holds 6 with more queued while store B's only flow
+// is parked. A parked flow is not work waiting, so A gets the next worker.
+func TestParkedFlowCapsNothing(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(2, Background, block, 2)
+	r.over(r.next(), 10)
+	r.add(1, Background, block, 10)
+
+	for i := range 7 {
+		if e := r.next(); e.Flow != 1 {
+			t.Fatalf("dispatch %d went to flow %d, want store A's flow 1", i, e.Flow)
+		}
+	}
+}
+
+// Two stores whose only flows are parked 3 and 5 rounds out: the jump serves
+// the first first and the second two rounds later.
+func TestJumpKeepsEachStoresDebt(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(1, Background, block, 2)
+	r.add(2, Background, block, 2)
+	a, b := r.next(), r.next()
+	r.over(a, 2)
+	r.over(b, 4)
+	start := r.round(Background)
+
+	if e := r.next(); e.Flow != 1 || r.round(Background)-start != 3 {
+		t.Fatalf("first after the jump: flow %d at round %d, want flow 1 at 3", e.Flow, r.round(Background)-start)
+	}
+
+	if e := r.next(); e.Flow != 2 || r.round(Background)-start != 5 {
+		t.Fatalf("second after the jump: flow %d at round %d, want flow 2 at 5", e.Flow, r.round(Background)-start)
+	}
+}
+
+// Pool 8, cap 6: store A holds 6 with flow 1 queued and flow 2 parked while
+// store C waits, so A is capped; a transfer of A's ends and A, which never
+// left the ring, is served, its flow rounds having moved only by its own
+// turns and flow 2 still parked where it was.
+func TestCappedStoreDoesNotSitOut(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.store(2, 3)
+	r.add(2, Background, block, 2)
+	r.over(r.next(), 29)
+	r.add(1, Background, block, 20)
+
+	var a []*Entry
+	for range 6 {
+		a = append(a, r.next())
+	}
+
+	r.add(3, Background, block, 20)
+
+	sc, f2 := r.sc(1, Background), r.fc(2, Background)
+	flowRound, due, classRound := sc.round, f2.due, r.round(Background)
+
+	for i := range 2 {
+		e := r.next()
+		if e.Flow != 3 {
+			t.Fatalf("dispatch %d with A at its cap went to flow %d, want C's flow 3", i, e.Flow)
+		}
+
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	for range 4 {
+		r.serve()
+	}
+
+	if r.round(Background) == classRound || sc.round != flowRound {
+		t.Fatalf("while capped, class rounds %d to %d and A's flow rounds %d to %d; want class rounds only to move", classRound, r.round(Background), flowRound, sc.round)
+	}
+
+	if sc.where != onRing || !r.s.parked(f2) || f2.due != due {
+		t.Fatalf("A capped: where %d, flow 2 parked %v due %d; want on the ring, flow 2 parked at %d", sc.where, r.s.parked(f2), f2.due, due)
+	}
+
+	r.s.Done(a[0], time.Duration(a[0].charge))
+
+	saw := false
+	for range 2 {
+		saw = saw || r.serve().Flow == 1
+	}
+
+	if !saw {
+		t.Fatal("A's flow 1 not served within one round of A falling below its cap")
+	}
+}
+
+// Store A sits out behind flow 1's debt about 10 rounds out while store B
+// keeps the ring busy; A's flow 2 queuing work is served within one round.
+func TestFreshWorkNotBehindSiblingsDebt(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.store(2, 3)
+	r.add(1, Background, block, 2)
+	r.add(3, Background, block, 100)
+	r.over(r.next(), 9)
+	r.serve()
+	r.serve()
+	r.add(2, Background, block, 1)
+
+	for range 2 {
+		if r.serve().Flow == 2 {
+			return
+		}
+	}
+
+	t.Fatal("A's fresh flow 2 not served within one round")
+}
+
+// A sitting-out store whose only parked flow is closed leaves the store
+// wheel, and RemoveStore finds it off both wheels.
+func TestClosedParkedFlowLeavesStoreWheel(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 2)
+	r.over(r.next(), 10)
+
+	if r.sc(1, Background).where != inWheel {
+		t.Fatal("store 1 is not sitting out with its only flow parked")
+	}
+
+	if got := r.s.CloseFlow(1); len(got) != 1 || got[0].Refused != Closed {
+		t.Fatalf("CloseFlow of the parked flow returned %v, want its queued entry refused", got)
+	}
+
+	k := &r.s.cls[Background]
+	if k.wheel.mask != 0 || k.slotBits != [64]uint64{} {
+		t.Fatalf("store wheel after the close: mask %x, slot bits %v; want empty", k.wheel.mask, k.slotBits)
+	}
+
+	r.s.RemoveStore(1)
+
+	if _, ok := r.s.stores[1]; ok {
+		t.Fatal("RemoveStore kept a store that holds no worker")
+	}
+}
+
+// Store S estimating 1 s and store F 100 ms, S overrunning by 8 s: when S
+// next dispatches, the two stores' worker-time is within one quantum, its
+// debt paid in the smaller quanta its rounds gave.
+func TestSlowStorePaysInQuantaGiven(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := &rig{t: t, s: New(Config{Pool: 1 << 20, Cap: 1 << 20, MaxBlock: 1 << 20})}
+	r.s.AddStore(1, 1<<20)
+	r.s.AddStore(2, 10<<20)
+	r.s.AddFlow(1, 1)
+	r.s.AddFlow(2, 2)
+	r.add(1, Background, 1<<20, 2)
+	r.add(2, Background, 1<<20, 400)
+
+	s := r.next()
+	r.s.Done(s, time.Duration(s.charge)+8*time.Second)
+	held := map[FlowKey]int64{1: s.charge + int64(8*time.Second)}
+
+	for range 400 {
+		e := r.next()
+		if e.Flow == 1 {
+			qu := r.s.quantum(&r.s.cls[Background])
+			if d := held[1] - held[2]; d > qu || d < -qu {
+				t.Fatalf("at S's next dispatch: S held %v, F %v; want within one quantum, %v", time.Duration(held[1]), time.Duration(held[2]), time.Duration(qu))
+			}
+
+			return
+		}
+
+		r.s.Done(e, time.Duration(e.charge))
+		held[2] += e.charge
+	}
+
+	t.Fatal("S never dispatched again")
+}
+
+// A parked flow whose second running entry ends with Done(e, 0) is
+// dispatched at the round its smaller debt covers, not at its first slot.
+func TestDoneZeroMovesParkedFlowEarlier(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(1, Background, 1, 1)
+	r.add(1, Background, block, 2)
+	r.add(2, Background, block, 100)
+	small, big := r.next(), r.next()
+
+	r.over(small, 10)
+
+	f := r.fc(1, Background)
+	first := f.due - r.sc(1, Background).round
+	start := r.round(Background)
+
+	r.s.Done(big, 0)
+
+	for range 50 {
+		e := r.serve()
+		if e.Flow == 1 {
+			if got := r.round(Background) - start; got >= first || got != first-1 {
+				t.Fatalf("flow 1 dispatched at round %d after parking to %d, want %d", got, first, first-1)
+			}
+
+			return
+		}
+	}
+
+	t.Fatal("flow 1 never dispatched")
+}
+
+// A demand flow in debt is dispatched before saturated background: the jump
+// runs before a lower class is served.
+func TestDemandInDebtBeforeBackground(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.add(1, Demand, block, 2)
+	r.add(2, Background, block, 100)
+	r.over(r.next(), 5)
+
+	if e := r.next(); e.Flow != 1 || e.Class != Demand {
+		t.Fatalf("Next with demand in debt and background waiting = flow %d class %d, want flow 1's demand", e.Flow, e.Class)
+	}
+}
+
+// One store, one flow 3 rounds in debt, every bucket empty at the jump: the
+// flow is dispatched at the jump, not parked again.
+func TestJumpAtEmptyBuckets(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	es := r.add(1, Background, block, 2)
+	r.over(r.next(), 2)
+	start := r.round(Background)
+
+	if r.s.cls[Background].buckets != 0 {
+		t.Fatal("a bucket is set with the only store sitting out")
+	}
+
+	if e := r.next(); e != es[1] || r.round(Background)-start != 3 {
+		t.Fatalf("after the jump: %v at round %d, want the flow's head at round 3", e, r.round(Background)-start)
+	}
+}
+
+// slowPair parks flow 1 on store 1 about rounds out while store 2's flow 2
+// keeps the ring busy, and returns the entry of flow 1 still running, charged
+// k quanta at the slow rate store 1 had at its dispatch.
+func slowPair(t *testing.T, k, rounds int64) (*rig, *Entry) {
+	t.Helper()
+
+	r := newRig(t, 1<<20, 1<<20)
+	r.s.AddStore(1, rate/32)
+	r.s.AddFlow(1, 1)
+	r.add(1, Background, 1, 1)
+	r.add(1, Background, k*q/32, 1)
+	r.add(1, Background, block, 1)
+
+	a, b := r.next(), r.next()
+	if b.charge != k*q {
+		t.Fatalf("slow entry charged %d, want %d", b.charge, k*q)
+	}
+
+	r.s.SetRate(1, rate)
+	r.store(2, 2)
+	r.add(2, Background, block, 200)
+	r.over(a, rounds-k+30)
+
+	f := r.fc(1, Background)
+	if got := f.due - r.sc(1, Background).round; got != uint64(rounds) {
+		t.Fatalf("flow 1 parked %d rounds out, want %d", got, rounds)
+	}
+
+	return r, b
+}
+
+// Store A's only flow parked about 10 rounds out while store B keeps the
+// ring busy; a Done clearing its debt has the flow and A served within one
+// round.
+func TestDoneClearingDebtServesWithinRound(t *testing.T) {
+	r, b := slowPair(t, 11, 10)
+	r.serve()
+	r.s.Done(b, 0)
+
+	for range 2 {
+		if r.serve().Flow == 1 {
+			return
+		}
+	}
+
+	t.Fatal("flow 1 not served within one round of its debt clearing")
+}
+
+// After 6 rounds a Done cuts the parked flow's debt to 3 rounds, which the 6
+// given have paid: it is dispatched within one round.
+func TestMoveNetOfQuantaGivenPaid(t *testing.T) {
+	r, b := slowPair(t, 17, 20)
+	start := r.round(Background)
+
+	for r.round(Background) < start+6 {
+		r.serve()
+	}
+
+	r.s.Done(b, 0)
+
+	for range 2 {
+		if r.serve().Flow == 1 {
+			return
+		}
+	}
+
+	t.Fatal("flow 1 not served within one round of its paid debt")
+}
+
+// After 6 rounds a Done cuts the debt of a flow parked 20 rounds out to 9:
+// it is dispatched at round 9, not 6 or 20.
+func TestMoveNetOfQuantaGivenOwing(t *testing.T) {
+	r, b := slowPair(t, 11, 20)
+	start := r.round(Background)
+
+	for r.round(Background) < start+6 {
+		r.serve()
+	}
+
+	r.s.Done(b, 0)
+
+	for range 30 {
+		if r.serve().Flow == 1 {
+			if got := r.round(Background) - start; got != 9 {
+				t.Fatalf("flow 1 dispatched at round %d, want 9", got)
+			}
+
+			return
+		}
+	}
+
+	t.Fatal("flow 1 never dispatched")
+}
+
+// Flows parked to rounds 5 and 20 on one sitting-out store, then a Done
+// moving the second earlier: the first is still dispatched at round 5, the
+// store never moved to a later slot.
+func TestMovedFlowKeepsStoreSlot(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.store(2, 3)
+	r.add(1, Background, block, 2)
+	r.add(2, Background, 1, 1)
+	r.add(2, Background, block, 2)
+	r.add(3, Background, block, 100)
+
+	a := r.next() // flow 1
+	r.next()      // store 2's flow 3, ending flow 1's turn
+	b1, b2 := r.next(), r.next()
+
+	if a.Flow != 1 || b1.Flow != 2 || b2.Flow != 2 {
+		t.Fatalf("dispatched flows %d, %d, %d; want 1, 2, 2", a.Flow, b1.Flow, b2.Flow)
+	}
+
+	r.over(a, 4)
+	r.over(b1, 19)
+	start := r.round(Background)
+
+	if r.sc(1, Background).where != inWheel {
+		t.Fatal("store 1 is not sitting out with both flows parked")
+	}
+
+	r.s.Done(b2, 0)
+
+	for range 10 {
+		if e := r.serve(); e.Flow == 1 {
+			if got := r.round(Background) - start; got != 5 {
+				t.Fatalf("flow 1 dispatched at round %d, want 5", got)
+			}
+
+			return
+		}
+	}
+
+	t.Fatal("flow 1 never dispatched")
+}
+
+// The quantum is at least the largest estimate on the ring and at most twice
+// it, for estimates in every bucket and at exact powers of two.
+func TestQuantumBuckets(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for b := range 61 {
+		for _, est := range []int64{1 << b, 1<<b + 1, 1<<(b+1) - 1} {
+			s := New(Config{Pool: 8, Cap: 6, MaxBlock: est})
+			s.AddStore(1, rate)
+			s.AddFlow(1, 1)
+
+			if _, err := s.Add(&Entry{Flow: 1, Class: Background, Size: est}); err != nil {
+				t.Fatal(err)
+			}
+
+			if qu := s.quantum(&s.cls[Background]); qu < est || qu > 2*est {
+				t.Fatalf("estimate %d: quantum %d, want in [%d, %d]", est, qu, est, 2*est)
+			}
+		}
+	}
+}
+
+// A store leaving a bucket another store still holds keeps the quantum; the
+// last to leave lowers it.
+func TestQuantumBucketSharedLeave(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.store(2, 2)
+	r.s.AddStore(3, 2*rate)
+	r.s.AddFlow(3, 3)
+	a := r.add(1, Background, block, 1)[0]
+	b := r.add(2, Background, block, 1)[0]
+	r.add(3, Background, block, 1)
+
+	qu := func() int64 { return r.s.quantum(&r.s.cls[Background]) }
+	if qu() != q {
+		t.Fatalf("quantum %d, want %d", qu(), q)
+	}
+
+	r.s.Remove(a)
+
+	if qu() != q {
+		t.Fatalf("quantum after one of two stores left its bucket: %d, want %d", qu(), q)
+	}
+
+	r.s.Remove(b)
+
+	if qu() != q/2 {
+		t.Fatalf("quantum after both left: %d, want %d", qu(), q/2)
+	}
+}
+
+// A capped store whose last queued flow is removed, with a flow still
+// parked, sits out at once; at its slot's round, still capped, it rejoins as
+// a capped store does and is not served while another store waits.
+func TestCappedStoreSitsOutWhenEmptied(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.store(2, 3)
+	r.add(2, Background, block, 2)
+	r.over(r.next(), 9)
+	es := r.add(1, Background, block, 7)
+
+	for range 6 {
+		r.next()
+	}
+
+	r.add(3, Background, block, 100)
+	r.s.Remove(es[6])
+
+	sc := r.sc(1, Background)
+	if sc.where != inWheel || sc.due <= r.round(Background) {
+		t.Fatalf("store 1 after its last queued entry left: where %d, due %d at round %d; want in the store wheel", sc.where, sc.due, r.round(Background))
+	}
+
+	due := sc.due
+	for range 30 {
+		if e := r.serve(); e.Flow != 3 {
+			t.Fatalf("store 1 at its cap was served flow %d at round %d while store 2 waits", e.Flow, r.round(Background))
+		}
+	}
+
+	if r.round(Background) <= due || sc.where != onRing {
+		t.Fatalf("store 1 at round %d, slot due %d: where %d; want spliced onto the ring", r.round(Background), due, sc.where)
+	}
+}
+
+// A capped store whose slot comes due, then the other store empties: it is
+// dispatched with no Done.
+func TestCappedStoreServedWhenOthersEmpty(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.store(2, 3)
+	r.add(2, Background, block, 2)
+	r.over(r.next(), 9)
+	r.add(1, Background, block, 6)
+
+	for range 6 {
+		r.next()
+	}
+
+	es := r.add(3, Background, block, 30)
+	for range 20 {
+		if e := r.serve(); e.Flow != 3 {
+			t.Fatalf("store 1 at its cap was served flow %d while store 2 waits", e.Flow)
+		}
+	}
+
+	for _, e := range es {
+		r.s.Remove(e)
+	}
+
+	if e := r.s.Next(); e == nil || e.Flow != 2 {
+		t.Fatalf("Next with the other store empty = %v, want store 1's flow 2", e)
+	}
+}
+
+// A flow whose queue empties keeps its debt while its entries run, and has
+// it reset once the last is done.
+func TestEmptyQueueForgivesDebtAfterDone(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, 1, 2)
+	a, b := r.next(), r.next()
+	f := r.fc(1, Background)
+
+	r.over(a, 3)
+
+	if f.deficit >= 0 {
+		t.Fatalf("deficit with an entry running after an overrun: %d, want negative", f.deficit)
+	}
+
+	r.s.Done(b, time.Duration(b.charge))
+
+	if f.deficit != 0 {
+		t.Fatalf("deficit after the last running entry: %d, want 0", f.deficit)
+	}
+}
+
+// Next gives no more workers than the pool.
+func TestPoolBoundsInFlight(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1)
+	r.add(1, Background, block, 3)
+	e := r.next()
+	r.next()
+
+	if x := r.s.Next(); x != nil {
+		t.Fatal("Next with the pool full returned an entry")
+	}
+
+	r.s.Done(e, time.Duration(e.charge))
+
+	if x := r.s.Next(); x == nil {
+		t.Fatal("Next after a Done returned nil")
+	}
+}
