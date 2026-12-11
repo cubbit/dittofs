@@ -214,6 +214,8 @@ func Run(t *testing.T, open Opener) {
 		{"NamespaceFixedFields", testNamespaceFixedFields},
 		{"ShareNamesNamespace", testShareNamesNamespace},
 		{"StoreDeleteRacesNamespace", testStoreDeleteRacesNamespace},
+		{"EveryNamespace", testEveryNamespace},
+		{"NamespaceCreateRacesEveryNamespace", testNamespaceCreateRacesEveryNamespace},
 		{"NamespaceDeleteRacesShare", testNamespaceDeleteRacesShare},
 		{"SessionRefreshIndex", testSessionRefreshIndex},
 		{"SessionTxReads", testSessionTxReads},

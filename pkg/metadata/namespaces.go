@@ -184,6 +184,41 @@ func (c controlTx) StoreNamed(store [16]byte) (bool, error) {
 	return guardedAny(c.tx, keys.ID([]byte{keys.KindNSR}, store[:]))
 }
 
+// EveryNamespace reads every namespace's record through the store index,
+// guarding the whole index, so a namespace created or deleted concurrently
+// conflicts with the caller.
+//
+// ponytail: O(N) reads in the namespace count, as Namespaces' page is.
+// Index the namespaces by their location once a create must not read them
+// all.
+func (c controlTx) EveryNamespace() ([]entity.Namespace, error) {
+	prefix := []byte{keys.KindNSR}
+	if err := c.tx.GuardRange(prefix); err != nil {
+		return nil, err
+	}
+	var ids []entity.NamespaceID
+	for row, err := range c.tx.Scan(prefix, nil) {
+		if err != nil {
+			return nil, err
+		}
+		if len(row.Key) != nsrKeyLen {
+			return nil, fmt.Errorf("%w: store index key %s", keys.ErrMalformed, keys.Describe(row.Key))
+		}
+		ids = append(ids, entity.NamespaceID(row.Key[len(row.Key)-keys.IDLen:]))
+	}
+	list := make([]entity.Namespace, 0, len(ids))
+	for _, id := range ids {
+		n, ok, err := namespaceIn(c.tx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			list = append(list, n)
+		}
+	}
+	return list, nil
+}
+
 // NamespaceNamed reports whether any share names the namespace, guarding
 // the namespace's share index range, so a share created into it
 // concurrently conflicts with the caller.
