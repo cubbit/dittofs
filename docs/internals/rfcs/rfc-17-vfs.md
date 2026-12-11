@@ -2614,6 +2614,8 @@ store cannot see the mark, so no other layer checks it.
 A `SetAttr` that changes size, and a `Deallocate`, are authorised and checked
 like a write, clear setuid and setgid as a write does (§5.1 step 5), then are
 applied by the engine's `Truncate` or `Deallocate` at the file's primary. A
+truncate up is answered once the journal holds its record durably, and its
+existence commits lazily ([RFC 8 §8](rfc-8-engine.md#8.%20Truncate%2C%20deallocate%20and%20release)). A
 `Deallocate` of no byte returns after its check, with the file's unchanged
 `WCC`, as a write of none does (§5.1). The
 other attributes of the same `SetAttr` are applied by the metadata store in the

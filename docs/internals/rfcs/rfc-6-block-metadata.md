@@ -1012,7 +1012,7 @@ The rules:
   exactly a write whose commit writes an overwrite record over committed content ([§3.3](#3.3%20Holes%2C%20not%20written%20extents)). Answered
   before it, the journal can lose the write while the old ref still covers the
   extent, which then reads the superseded chunk as current, with no error.
-  Appends and hole fills are committed lazily: losing one before its commit
+  Appends, hole fills and truncates up are committed lazily: losing one before its commit
   leaves the extent reading as before the write, never as older content. Under a
   store that commits nothing, a reply that must wait answers retry-later; that
   rule is stated once, in [RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here).
