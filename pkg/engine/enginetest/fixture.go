@@ -67,20 +67,20 @@ var fixtureSettings = journal.Settings{Streams: 2, SpareTarget: 2}
 // sparesBackstop bounds the wait for a journal's first spares.
 const sparesBackstop = 10 * time.Second
 
-// awaitSpares returns once j's pool holds the content spares settings asks
-// for: Open returns while the pool is still making them, and a write that
-// needs one before it lands is refused for want of a spare. It polls the real
+// awaitSpares returns once j's pool holds n ready content spares: Open
+// returns while the pool is still making them, and a write that needs one
+// before it lands is refused for want of a spare. It polls the real
 // condition, since the pool works in real time and no clock can be injected
 // there, and fails once the backstop passes.
-func awaitSpares(ctx context.Context, j engine.Journal, settings journal.Settings) error {
+func awaitSpares(ctx context.Context, j engine.Journal, n int) error {
 	ctx, cancel := context.WithTimeout(ctx, sparesBackstop)
 	defer cancel()
 
-	for j.Stats().Spares < settings.SpareTarget {
+	for j.Stats().Spares < n {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("fixture: the journal's pool made %d of %d spares: %w",
-				j.Stats().Spares, settings.SpareTarget, ctx.Err())
+				j.Stats().Spares, n, ctx.Err())
 		case <-time.After(time.Millisecond):
 		}
 	}
@@ -1125,6 +1125,25 @@ func (f *Fixture) addSecond() {
 	f.SecondRoot = root
 }
 
+// AwaitSpares returns once the real journal's pool holds n ready content
+// spares, for a row whose call takes them at once: a write's roll took one
+// and the pool makes it back in real time, so a reservation that follows
+// before the refill lands is refused the spare limit, answered retry-later.
+// It fails the row over the fake journal, which has no pool, or once the
+// backstop passes.
+func (f *Fixture) AwaitSpares(n int) {
+	f.t.Helper()
+
+	j := f.opened.Load()
+	if j == nil {
+		f.t.Fatal("fixture: no real journal was opened")
+	}
+
+	if err := awaitSpares(f.t.Context(), *j, n); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // OpenedWithMarks is the sync marks the last Open of the real journal was
 // handed: what the store recorded for it when the engine started.
 func (f *Fixture) OpenedWithMarks() []entity.SyncMark {
@@ -1272,7 +1291,7 @@ func (f *Fixture) start() {
 		if err != nil {
 			return nil, err
 		}
-		if err := awaitSpares(ctx, j, f.settings); err != nil {
+		if err := awaitSpares(ctx, j, f.settings.SpareTarget); err != nil {
 			_ = j.Close()
 			return nil, err
 		}
