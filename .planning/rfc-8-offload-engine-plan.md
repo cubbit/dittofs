@@ -219,8 +219,8 @@ required" is the RFC 23 plan's (its epic 3), run through the node. The module
 checks of RFC 8 §6.1.1, §6.3 and §7.4 are unit tests of `pkg/workqueue`, `offload/` and the speculator,
 and RFC 6 §11.2's "K floor" row a `kvstore` test run over each backend §11.2 names (the memory KV,
 Badger, FoundationDB where it runs), written green with epics 13, 15 and 17: `unit` keeps no known list. O1's crash leg is the exception: it
-is a durability property, so epic 15 writes it in `engine-conformance` over the real journal, red
-until S6 (rule 8). The journal plan's system
+is a durability property, so epic 15 writes it in the `engine-offload` suite under the `engine_offload` build tag, never
+`engine-conformance` (epic 12's D9), over the real journal, red until S6 (rule 8). The journal plan's system
 scenarios and the RFC 21 and RFC 22 rows run in `e2e`, which keeps no known list either, so they land
 green with epic 21 or 22 (§6 point 3).
 
@@ -285,7 +285,7 @@ fault-injecting `kv.KV` and the profiling harness are the first part's.
 >   created, their `Estimate` and blocked-by links are the current estimate and
 >   dependencies, and the documents are not revised to follow them. The
 >   epic issues exist before E2's pull request lands, because each red test's
->   `known.yaml` entry names one; subtask issues come once their epic document has
+>   `offload-known.yaml` entry names one; subtask issues come once their epic document has
 >   merged. The release an epic ships in is set by the RFC's roadmap epic that its epic
 >   issue sits under, never in a document and never on the epic issue on its own: the epic
 >   issue and its subtask issues copy that roadmap epic's milestone, and an epic changes
@@ -332,8 +332,9 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    behaviour the epic enables, including concurrency under `-race`. Test at the layer that
    **consumes** a value (see `CLAUDE.md`, "Verifying a change"): an offloaded bit at the journal's
    `Release`, a ref at the store's covering lookup, a health cause at the refusal table's answer.
-6. **Known failures shrink.** A red test that turns green leaves `test/engine/known.yaml` (or
-   `test/engine/soak-known.yaml`) in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
+6. **Known failures shrink.** A red test that turns green leaves `test/engine/offload-known.yaml`,
+   where every new test of this plan's is listed (epic 12's D9), or `test/engine/known.yaml` or
+   `test/engine/soak-known.yaml`, in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
    §4.7 fails a run whose known failure passes), a component plan's or the journal's pull request
    included. A change that makes a red row fail at a later check rewrites its `message:` in the same
    change.
@@ -410,7 +411,7 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
 | 19 | **Restart and the metadata reconcile** | start steps 6 and 7, the reseed and its gates, re-offer, a lost journal served again, the reconcile and `Bind`'s takeover, the `Census` view | 12 | 44 | C | 21 |
 | 20 | **Health, drain and salvage** | per-direction health and drift, the offload conditions, §11.4 and `WaitOffloaded`, the salvage export, `material_destroyed`'s `data_loss` | 7 | 20 | A | 21 |
 | 21 | **Integration: the node composes offload** | a `codec.Store` per store registered with its probe key, `syncertest`'s Group A suite against LocalStack, clients per store configuration, the components' collectors and health sources, settings sections, keys and alerts, the retry of a store whose key provider failed at start, the CPU token, the restart-gated namespace, system scenarios; S7 | 10 | 36 | team | 22 |
-| 22 | **E2E green** 🔀 | burn `known.yaml` down, the soak with remote faults, B1 to B4, B6, B8, and B5, B7, B9 with offload; provisional (§6 point 2) | 7 | 21.5 | team | release |
+| 22 | **E2E green** 🔀 | burn `offload-known.yaml` down, the soak with remote faults, B1 to B4, B6, B8, and B5, B7, B9 with offload; provisional (§6 point 2) | 7 | 21.5 | team | release |
 | | **Total** | | **91** | **298.25** | | |
 
 **Plan estimate: 91 subtasks, 298.25 man-days.**
@@ -507,7 +508,7 @@ What each point means for this plan's epics:
 - **S1 🔀 interfaces frozen** (this plan's S1: the end of epic 11, after S1a to S1d). Nothing in epics 13 to 20 starts
   before it.
 - **S2 🔀 red rows in CI** (end of epic 12). The 50 rows compile, run on every pull request to
-  `feat/storage-v2` and are listed in `known.yaml`. Epics 13, 15 and 17 start here.
+  `feat/storage-v2` and are listed in `offload-known.yaml`. Epics 13, 15 and 17 start here.
 - **S3 🔀 a pass runs end to end** (inside track B, the end of epic 16, over S5's carver and RFC 3's
   syncer and S6's `Offload`). A file written through the journal is offered, carved, packed, put
   through a flow to RFC 4's in-memory store, committed and reported offloaded. The RFC 2 plan names this point its S3.
@@ -801,7 +802,7 @@ is persisted, so it lands before the first block. **Owns:** RFC 8 §3.1's `offlo
 §6.3 (but snapshot-hold ordering, D7), §6.5's V1, §6.6, §6.7, §6.8, §10.4's refusal at Intent under
 destroyed current material; RFC 6 §5.2's refusal to open below one chunk's commit; RFC 2 §2.4's real
 end at the key budget (P2) and its two exceptions as the caller's, RFC 2 §5.3 and §10.1's consumer checks. **Done when:** RFC 8 §6.3's failure and hang legs
-pass in `unit` over the in-memory components, O7 aside; O1's crash leg runs in `engine-conformance`
+pass in `unit` over the in-memory components, O7 aside; O1's crash leg runs in `engine-offload`
 over the real journal on a real directory and `kvstore`, red until S6 (rule 8); RFC 8 E4, E7, E8, E18, E20, E22 and E40's offload commits hold.
 Its four §15.1 rows run a pass end to end, so they are epic 16's to turn green (S3).
 
@@ -844,7 +845,7 @@ Its four §15.1 rows run a pass end to end, so they are epic 16's to turn green 
   either end.
 - O1 deadlines, O2 backoff through the scheduler's result, O5, O6's per-file count in the binding's
   policy state, O8; the §6.3 check table, its long-outage and soak rows on the injected clock; O1's
-  crash leg over the real journal's crash seam, with its `known.yaml` entry.
+  crash leg over the real journal's crash seam, with its `offload-known.yaml` entry.
 - A `Commit` that applied with its reply lost, RFC 16's unknown outcome: the fault-injecting `kv.KV`
   applies the transaction and drops the reply, and the test asserts the ref and its object both exist
   afterwards, whatever the pass then does.
@@ -1135,7 +1136,8 @@ it after, as RFC 8 §2.6 orders.
 
 **Epic 22 estimate: 7 subtasks, 21.5 man-days.**
 
-`test/engine/known.yaml` burnt down to empty of this part's entries, as S5 and S6 land, and the
+`test/engine/offload-known.yaml` burnt down to empty, and `test/engine/known.yaml` of this part's
+entries, as S5 and S6 land, and the
 benchmarks RFC 8 §15.4 names. Its size follows the components' and the journal's, not this part's
 (§6 point 2). **Owns:** RFC 8 §15.4 (B1 to B4, B6, B8; B5, B7 and B9 again with offload composed).
 **Done when:** every row of §1.4 is green over the real journal and the composed components, and each

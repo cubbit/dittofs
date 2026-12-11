@@ -760,7 +760,7 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   `TestRFC8B_RemovalWedgeUndecodableRef` green over the removal source, its entry removed if epic 12
   left one; the first part's `TestRFC8B_RemovalWedge` kept green.
 - **Acceptance criteria:**
-  - Both rows pass in `engine-conformance` and neither has an entry.
+  - Both rows pass in `engine-offload` and neither has an entry in `test/engine/offload-known.yaml`.
 - **Tests:** the two rows, each failing first on its own assertion when the change it guards is
   reverted (the run timeout's overdue count, the per-file stall). Doubles: kind 3 on the `kv.KV`; the
   real watchdog.
@@ -772,8 +772,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
 
 - **Track:** A. **Depends on:** T14.3, T14.7.
 - **Covers:** R7, R10, R28, R43, R44.
-- **Deliverables:** in `engine-conformance`, the rebuild check, the queue's half, over the real
-  journal on a real directory and `kvstore`; in `unit`, the starvation check's legs without puts, with
+- **Deliverables:** in the `engine-offload` suite under the `engine_offload` build tag, never `engine-conformance` (epic 12's D9), the rebuild check,
+  the queue's half, over the real journal on a real directory and `kvstore`; in `unit`, the starvation check's legs without puts, with
   the instance's totals sized down (D5).
 - **Acceptance criteria:**
   - After a crash, every dirty file is dispatched, every removal resumes, every done one is pruned and

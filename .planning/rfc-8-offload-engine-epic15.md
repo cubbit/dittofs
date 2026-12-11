@@ -125,7 +125,7 @@ cited by number and title and not copied.
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | assertions sit where the value is consumed: an offloaded bit at the in-memory journal's held extents (what `Release` reads), a ref at `kvstore`'s covering lookup, an object at the remote store's own listing, a key count at `kv.Counting`'s keys written per transaction (`UpdateCounts.MostWrites`), a wrapper that records and passes every call through, a refusal at `Open`'s error |
 | rule 6, **Known failures shrink** | T15.5, T15.10 | T15.5 makes the carver and chain options real and rewrites the 41 entries' `message:` to the syncer's refusal in the same change; T15.10 adds O1's crash leg with its entry, red until S6 |
 | rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | T15.5 | `offload/`'s production files import the standard library, `entity`, the `pkg/carver`, `pkg/transform`, `pkg/remote` and `pkg/syncer` roots, the journal's and metadata's contract packages and `pkg/workqueue`; the engine's transitive walk admits `pkg/carver/internal/params` with the carver root and refuses `carve`, `assembler`, the chain's subpackages and `pkg/remote/codec` in production code |
-| rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T15.2, T15.4, T15.10 | the floor and the commit's key counts are checked over the memory KV, Badger under `t.TempDir()` and FoundationDB where it runs; O1's crash leg runs over the real journal on a real directory with its crash seam, in `engine-conformance` |
+| rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T15.2, T15.4, T15.10 | the floor and the commit's key counts are checked over the memory KV, Badger under `t.TempDir()` and FoundationDB where it runs; O1's crash leg runs over the real journal on a real directory with its crash seam, in `engine-offload` (epic 12's D9) |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T15.5, T15.6, T15.10 | RFC 8 §6.3's five-failures `decision:` at the count (T15.10); the chunk-age `ponytail:` (T15.6); this epic's own markers, each named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every test names the planted break it catches; the floor is shown one key below and at the floor; the pipeline's checks run with the fault cleared and set |
 | rule 11, **A symbol is exported only if the RFC's interface uses it** | T15.5, T15.6 | `offload`'s states and `offloadDue` are unexported; `offload` exports its entry point and the ports the engine fills (D1); the engine adds three `Deps` members and the `Stats.Carver` field (D14) |
@@ -743,8 +743,8 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   `Removed` answering true, nothing at the remote store and every file `Done`;
   an existence commit failed through `FailUpdatesSetting`'s kind 3 wrapper, nothing offered and
   `Retry` returned (R13). The import walk and the declared-interfaces check with their planted
-  violations (R1, R2). `New`'s refusal table (R4). The run of `engine-conformance`, every entry
-  graded as listed (rule 6). After `RestartWithFreshKeys`, `Current` answers a material ID the first
+  violations (R1, R2). `New`'s refusal table (R4). The run of `engine-offload`, every entry of
+  `test/engine/offload-known.yaml` graded as listed (rule 6). After `RestartWithFreshKeys`, `Current` answers a material ID the first
   start never saw; a `WrapKeys` wrapper failing `Current` refuses the next pass before any intent;
   the `Offered` wrapper set on one of two files, the other file's reads unchanged (each catches a
   control that does nothing, or one that reaches every file). At the content wiring's `Chain`, `Material` and
@@ -929,8 +929,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
   updated through `Failures`' methods, under its lock); the pipeline's series into `offload.Stats`, one field for each of epic 11's
   (`OffloadPasses`, `PipelineStateSeconds`, `PipelineRetries`, `AttemptsAbandoned`,
   `IntentsAbandoned`, `FailingFiles`, `IntentMissing`, `StageBusy`), which epic 16 copies (D14); a root span per pass through `Deps.Tracer`. In
-  `engine-conformance`, `TestRFC8A_OffloadSurvivesACrashInEachState`, O1's crash leg over the real
-  journal on a real directory and `kvstore`, with its `known.yaml` entry (`fix: planned`, its
+  the `engine-offload` suite under the `engine_offload` build tag, never `engine-conformance` (epic 12's D9),
+  `TestRFC8A_OffloadSurvivesACrashInEachState`, O1's crash leg over the real journal on a real
+  directory and `kvstore`, with its entry in `test/engine/offload-known.yaml` (`fix: planned`, its
   message `fixture: the syncer is not composed`, the first refusal it meets, which epic 16 rewrites
   to the real journal's `journal: not implemented`; `issue:` the journal plan's epic 9b issue, which
   turns it green at S6).
