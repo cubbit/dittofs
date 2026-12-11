@@ -228,7 +228,7 @@ start_s3() {
         setsid weed server -ip=127.0.0.1 -dir="$dir" -master.port="$PORT_S3_MASTER" \
             -volume.port="$PORT_S3_VOLUME" -filer.port="$PORT_S3_FILER" -s3 -s3.port="$PORT_S3" \
             -s3.config="$RUN/s3-identities.json" -master.electionTimeout=1s \
-            -master.volumeSizeLimitMB=4096 -volume.max=200 >>"$RES/seaweedfs.log" 2>&1 </dev/null 9<&- &
+            -master.volumeSizeLimitMB=512 -volume.max=200 >>"$RES/seaweedfs.log" 2>&1 </dev/null 9<&- &
         echo "$!" >"$WORK/seaweedfs-$target.pid"
         echo "$(cat /proc/sys/kernel/random/boot_id)" >"$WORK/seaweedfs-$target-owned"
         wait_port "$PORT_S3" 60 || { log "$target: SeaweedFS did not start"; return 1; }
@@ -286,7 +286,7 @@ force_path_style = true
 EOF
         chmod 600 "$RUN/rclone.conf"
         setsid rclone mount perf:"$S3_BUCKET"/rclone "$mnt" --config "$RUN/rclone.conf" \
-            --cache-dir "$cache" --vfs-cache-mode writes --vfs-write-back 0s --allow-other \
+            --cache-dir "$cache" --vfs-cache-mode writes --vfs-write-back 0s \
             >>"$RES/rclone.log" 2>&1 </dev/null 9<&- &
         echo "$!" >"$WORK/fuse-$target.pid"
         ;;

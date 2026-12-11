@@ -253,7 +253,7 @@ loopback_only() {
         while read -r line; do
             test -n "$line" || continue
             case "$line" in
-            127.* | \[::1\]:*) ;;
+            127.* | \[::1\]:* | \[::ffff:127.*\]:*) ;;
             *) log "port $p listens on $line, wider than loopback: refusing to run the target"; return 1 ;;
             esac
         done <<<"$(echo "$out" | awk 'NF { print $5 }')"
@@ -394,6 +394,9 @@ setup_boot() {
     # same passphrase and umask 077 as the storage key init makes, before the first start
     # opens it. A night never reuses a data directory, so the key is as fresh as the node id.
     "$WORK/build/bin/benchkeygen" "$data/state/protocol.key"
+    # Every remote store names its material provider, whether or not it encrypts; the key
+    # file is generated under the same passphrase as the store's other keys.
+    "$WORK/build/bin/benchkeygen" "$data/state/materials.key"
     # A remote store's endpoint is https, so the stub serves a throwaway self-signed pair for
     # 127.0.0.1, which the store takes as its trust roots.
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
@@ -429,6 +432,7 @@ setup_boot() {
     if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
         --setting "remote.trust_roots=$(cat "$data/state/stub-cert.pem")" \
+        --setting "remote.materials={\"key_file\":\"$data/state/materials.key\"}" \
         --credential-file "$data/state/store-credential" -o json 2>"$data/state/store-create.err")"; then
         cat "$data/state/store-create.err" >&2
         exit 1
