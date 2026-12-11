@@ -40,6 +40,14 @@ type Config struct {
 	// way.
 	SparesReady func(SparesWait)
 
+	// IdlePassReady, when not nil, is called by Open with the opened
+	// journal's idle-sealer pass wait, before Open returns: the callback a
+	// test uses to wait for the pass an advance of the clock releases. It is
+	// a hook the test components pass through WithIdlePassReady, off the
+	// journal's public surface; production callers set nothing, and an Open
+	// with no callback runs the same either way.
+	IdlePassReady func(IdlePass)
+
 	// NoRetireStart, when true, keeps the retirement worker from starting,
 	// so a test drives every retirement itself through Repack. It is a hook
 	// the test components pass through journaltest; production
@@ -70,6 +78,18 @@ type SparesWait interface {
 	// before — and returns nil there, the core.ErrClosed of a stopped pool,
 	// and the context's error once it is done.
 	WaitIdle(ctx context.Context) error
+	// WaitReserveSpare blocks until the pool holds a ready spare of the
+	// repack reserve, and answers as WaitSpares does otherwise: the spare
+	// refusal naming LimitSpare once the pool stands idle with none.
+	WaitReserveSpare(ctx context.Context) error
+}
+
+// IdlePass waits for the idle sealer of the journal Open built.
+type IdlePass interface {
+	// WaitPass blocks until the sealer is waiting on its timer and returns a
+	// channel closed when the pass that timer releases completes. A stopped
+	// sealer returns a closed channel.
+	WaitPass(ctx context.Context) (<-chan struct{}, error)
 }
 
 // Settings are the journal's settings. A zero field takes its default; a
@@ -168,11 +188,13 @@ type Clock interface {
 // budget is shared by every journal of the process rather than set per
 // journal. A read of a segment whose descriptor was closed reopens it.
 //
-// A journal takes a slot from the budget for every descriptor it opens and
-// gives one back when it closes one. When no slot is open, the journal asks
-// the budget to Reclaim one: the budget asks every registered journal, in
-// round-robin order, to close one idle descriptor, and the first that does
-// yields its slot.
+// A journal takes a slot from the budget for every descriptor it opens under
+// the bound and gives one back when it closes one. An open that finds no slot
+// it may take or reclaim opens one past the bound without a slot, counted as
+// an overrun (RFC 1 §7.4). When no slot is open, the journal asks the budget
+// to Reclaim one: the budget asks every registered journal, in round-robin
+// order, to close one idle descriptor, and the first that does yields its
+// slot.
 //
 // decision: the budget is a value built once and passed to each journal,
 // because the limit is per process while each journal is built separately.
@@ -225,8 +247,8 @@ func NewDescriptorBudget(limit int) *DescriptorBudget {
 // when the budget was built from a negative limit, which Init and Open refuse.
 func (b *DescriptorBudget) Limit() int { return b.limit }
 
-// Open returns how many descriptors the process's journals hold open under
-// this budget now.
+// Open returns how many of the budget's slots are taken now. An open made
+// past the bound holds no slot, so it is not counted (RFC 1 §7.4).
 func (b *DescriptorBudget) Open() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

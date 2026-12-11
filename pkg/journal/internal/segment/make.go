@@ -95,14 +95,18 @@ func (m *Maker) drawID() core.SegmentID {
 // class out of it — and the spare is never taken: a failed make leaves no
 // spare in the ledger, or one its retirement, not a stream, unlinks.
 func (m *Maker) Make() (core.SegmentID, error) {
-	return m.makeUnder(m.max, false)
+	return m.makeUnder(context.Background(), m.max, false)
 }
 
-// makeConditioned is Make with zeros written over the whole cap before the
-// spare's file sync: a spare of the conditioned grade, as the pool makes its
-// initial stock.
-func (m *Maker) makeConditioned() (core.SegmentID, error) {
-	return m.makeUnder(m.max, true)
+// makeConditioned is Make with zeros written over the whole cap, and synced,
+// before the spare is named: a spare of the conditioned grade, as the pool
+// makes its initial stock. Once halt is done during the fill, the fill
+// writes no further chunk and starts no further sync, and the make fails with
+// halt's error, cleaned up as any failed make is, though every zero may have
+// been written. A halt that lands after the fill's last check leaves the make
+// to sync, rename and name its spare as any make does.
+func (m *Maker) makeConditioned(halt context.Context) (core.SegmentID, error) {
+	return m.makeUnder(halt, m.max, true)
 }
 
 // MakeOverMax is Make with one segment cap of room past the maximum: the
@@ -128,12 +132,12 @@ func (m *Maker) makeConditioned() (core.SegmentID, error) {
 // reservation seen in the field, either of which would take the spare from a
 // reserve held inside the maximum instead.
 func (m *Maker) MakeOverMax() (core.SegmentID, error) {
-	return m.makeUnder(m.max+m.set.cap, false)
+	return m.makeUnder(context.Background(), m.max+m.set.cap, false)
 }
 
 // makeUnder makes one spare, reserving it against max, its zeros written
-// where fill is set.
-func (m *Maker) makeUnder(max int64, fill bool) (core.SegmentID, error) {
+// where fill is set, until halt is done.
+func (m *Maker) makeUnder(halt context.Context, max int64, fill bool) (core.SegmentID, error) {
 	// The reservation sits before any storage is touched, so a refusal owns
 	// no I/O at all, and it is the ledger's own critical section that decides
 	// against the maximum, so two makes near it never both pass.
@@ -141,7 +145,7 @@ func (m *Maker) makeUnder(max int64, fill bool) (core.SegmentID, error) {
 	if err := m.set.AddSpare(id, max); err != nil {
 		return 0, fmt.Errorf("segment: making %d: reserve: %w", id, err)
 	}
-	if err := m.make(id, fill); err != nil {
+	if err := m.make(halt, id, fill); err != nil {
 		return 0, err
 	}
 	return id, nil
@@ -155,7 +159,7 @@ func (m *Maker) makeUnder(max int64, fill bool) (core.SegmentID, error) {
 // it returns. The file is closed before fail runs, whatever failed, so no
 // descriptor of this attempt outlives the making; a close error joins the
 // step's own error rather than replacing it.
-func (m *Maker) make(id core.SegmentID, fill bool) error {
+func (m *Maker) make(halt context.Context, id core.SegmentID, fill bool) error {
 	spare := format.SpareName(id)
 	name := format.SegmentName(id)
 
@@ -180,7 +184,7 @@ func (m *Maker) make(id core.SegmentID, fill bool) error {
 	if f, cerr := m.fs.Create(spare); cerr == nil {
 		if aerr := f.Allocate(0, m.set.cap); aerr != nil {
 			step, err = "allocate", aerr
-		} else if werr := WriteZeros(context.Background(), f, zeros); werr != nil {
+		} else if werr := fillZeros(halt, f, zeros); werr != nil {
 			step, err = "fill", werr
 		} else if serr := f.Sync(); serr != nil {
 			step, err = "sync", serr
@@ -205,6 +209,48 @@ func (m *Maker) make(id core.SegmentID, fill bool) error {
 	}
 	if derr := m.fs.SyncDir(); derr != nil {
 		return m.fail(id, "sync_dir", fmt.Errorf("%w: %w", ErrDirSyncRefused, derr))
+	}
+	return nil
+}
+
+// fillPiece is how many bytes of a conditioned make's zeros are written
+// between two syncs of the spare, and so the most a halt arriving during the
+// fill waits to reach the device: a sync cannot be cut short, and one over a
+// whole cap of dirty zeros runs for as long as the device takes to write it.
+//
+// decision: the bound holds where Allocate reserves the cap without writing
+// it, as fallocate does. On a Linux filesystem without fallocate, Allocate
+// writes the cap's zeros itself, so the first piece's sync flushes a whole
+// cap and a halt landing in it waits for all of it, as before pieces; the
+// fill then also rewrites zeros Allocate wrote. RFC 28 Appendix A lists no
+// such filesystem. Skip the fill where Allocate wrote the zeros once a
+// journal is seen serving from one.
+const fillPiece = 16 << 20
+
+// fillZeros writes zeros over the first size bytes of f, syncing after every
+// fillPiece bytes but the last, which the make's own sync covers. It checks
+// halt before each chunk's write and after each piece, and returns halt's
+// error once it is done, the spare then filled only in part.
+//
+// ponytail: a sync per piece costs size/fillPiece data syncs per conditioned
+// spare where one would do. Sync less often, or start the writeback of each
+// piece without waiting for it, once a profile shows the initial stock's
+// making bound by those syncs.
+func fillZeros(halt context.Context, f storage.File, size int64) error {
+	for off := int64(0); off < size; {
+		n := min(size-off, fillPiece)
+		if err := writeZerosAt(halt, f, off, n); err != nil {
+			return err
+		}
+		off += n
+		if err := halt.Err(); err != nil {
+			return err
+		}
+		if off < size {
+			if err := f.Sync(); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

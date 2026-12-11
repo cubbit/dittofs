@@ -1391,6 +1391,60 @@
     "code": [],
     "target": ["pkg/syncer/pool"]
   },
+  "slot": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#31-slot-tables",
+    "sourceLabel": "RFC 21 §3.1",
+    "rfcs": ["rfc-21", "rfc-20", "rfc-0", "rfc-11"],
+    "code": ["internal/adapter/nfs/protocol/slots.go"]
+  },
+  "reply-cache": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#32-the-reply-cache-is-per-session-in-memory",
+    "sourceLabel": "RFC 21 §3.2",
+    "rfcs": ["rfc-21", "rfc-20"],
+    "code": ["internal/adapter/nfs/protocol/replay.go"]
+  },
+  "stateid": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#52-stateids",
+    "sourceLabel": "RFC 21 §5.2",
+    "rfcs": ["rfc-21", "rfc-14", "rfc-17"],
+    "code": ["pkg/vfs/ids.go"]
+  },
+  "back-channel": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#34-the-back-channel-and-where-callbacks-go",
+    "sourceLabel": "RFC 21 §3.4",
+    "rfcs": ["rfc-21", "rfc-14", "rfc-17"],
+    "code": ["internal/adapter/nfs/protocol/backchannel.go"]
+  },
+  "courtesy-client": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#51-client-id-lease-time-expiry",
+    "sourceLabel": "RFC 21 §5.1",
+    "rfcs": ["rfc-21", "rfc-14"],
+    "code": []
+  },
+  "readdir-cookie": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#72-readdir-cookies-and-verifier",
+    "sourceLabel": "RFC 21 §7.2",
+    "rfcs": ["rfc-21", "rfc-7"],
+    "code": ["internal/adapter/nfs/ops/v3/readdir.go", "internal/adapter/nfs/ops/v4/readdir.go"]
+  },
+  "change-attribute": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#92-close-to-open-and-what-the-server-guarantees",
+    "sourceLabel": "RFC 21 §9.2",
+    "rfcs": ["rfc-21", "rfc-7", "rfc-17"],
+    "code": []
+  },
+  "stable-write": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#91-write-stability",
+    "sourceLabel": "RFC 21 §9.1",
+    "rfcs": ["rfc-21", "rfc-17", "rfc-0"],
+    "code": ["pkg/vfs/types.go"]
+  },
+  "gss-context": {
+    "source": "docs/internals/rfcs/rfc-21-nfs.md#10-rpcsec_gss",
+    "sourceLabel": "RFC 21 §10",
+    "rfcs": ["rfc-21", "rfc-18"],
+    "code": ["internal/adapter/nfs/protocol/gss.go"]
+  },
   "block-codec": {
     "source": "docs/internals/rfcs/rfc-4-remote-tier.md#31-who-writes-it",
     "sourceLabel": "RFC 4 §3.1",

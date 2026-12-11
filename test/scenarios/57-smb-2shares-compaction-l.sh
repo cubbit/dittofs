@@ -15,12 +15,12 @@
 
 rclone mkdir s3:export
 S="$(dfs-store export)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=export/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=export/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create export --path /export --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 dfsctl grant set export --user tester --access read-write
 rclone mkdir s3:cubbit
 S="$(dfs-store cubbit)"
-N="$(dfsctl namespace create --store "$S" --setting remote.prefix=cubbit/ -o json | jq -r .id)"
+N="$(dfsctl namespace create --store "$S" --setting remote.prefix=cubbit/ --encrypts=false -o json | jq -r .id)"
 dfsctl share create cubbit --path /cubbit --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write
 
 # The compaction ratio and the grace period return as settings, the chunk size as the namespace's target

@@ -2,11 +2,16 @@ package datapath
 
 import (
 	"context"
+	"errors"
+	"slices"
+	"syscall"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
 // heldOffloaded reports the offloaded bit of the first held piece of file f
@@ -126,5 +131,87 @@ func TestAReleaseReleasesItsOffloadedRecords(t *testing.T) {
 	}
 	if c.liveness.Held(seg) {
 		t.Fatalf("segment %d, holding only the released write and its records, is still held after the release", seg)
+	}
+}
+
+// TestWaitAllDurableWaitsEveryLocation pins the Unmark durability contract:
+// records of one call can land in different segments, so every place is
+// waited on, and the first failure stops the wait.
+func TestWaitAllDurableWaitsEveryLocation(t *testing.T) {
+	locs := []segment.Location{{Segment: 1}, {Segment: 2}, {Segment: 3}}
+	var got []segment.Location
+	if err := waitAllDurable(locs, func(loc segment.Location) error {
+		got = append(got, loc)
+		return nil
+	}); err != nil {
+		t.Fatalf("waitAllDurable: %v", err)
+	}
+	if !slices.Equal(got, locs) {
+		t.Fatalf("waited on %v, want every location %v", got, locs)
+	}
+
+	boom := errors.New("sync failed")
+	got = nil
+	if err := waitAllDurable(locs, func(loc segment.Location) error {
+		got = append(got, loc)
+		if loc.Segment == 2 {
+			return boom
+		}
+		return nil
+	}); !errors.Is(err, boom) {
+		t.Fatalf("waitAllDurable error = %v, want the injected failure", err)
+	}
+	if !slices.Equal(got, locs[:2]) {
+		t.Fatalf("waited on %v, want the locations through the failure %v", got, locs[:2])
+	}
+}
+
+// TestUnmarkRetryKeepsTheRaisedPendingVersion pins the retry's version
+// bookkeeping: a re-clear that changes a newer marked piece must leave the
+// pending entry at that version, or a later retry writes a record that does
+// not cover the clear and recovery brings the bit back.
+func TestUnmarkRetryKeepsTheRaisedPendingVersion(t *testing.T) {
+	c, seam := newTestCore(t)
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	v5 := publish(t, c, f, 0, "aaaa")
+	e := core.Extent{Off: 0, Len: 4}
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v5, v5); err != nil {
+		t.Fatalf("MarkOffloaded: %v", err)
+	}
+	syncFiles(t, c, f)
+
+	failUnmark := func() {
+		t.Helper()
+		rule := kit.FailingFrom(kit.OpWrite, "*", 1, 1, syscall.EIO)
+		rule.Caller = "*datapath.(*Core).Unmark*"
+		if err := seam.Schedule(rule); err != nil {
+			t.Fatalf("Schedule: %v", err)
+		}
+	}
+	failUnmark()
+	if err := c.Unmark(context.Background(), s, f, []core.Extent{e}); err == nil {
+		t.Fatal("the faulted Unmark answered nil, want its append refused")
+	}
+	seam.SetFault(nil)
+	if got := c.pendingUnmarks(f); len(got) != 1 || got[0].version != v5 {
+		t.Fatalf("pending after the first failure = %+v, want one entry at version %+v", got, v5)
+	}
+
+	v7 := publish(t, c, f, 0, "bbbb")
+	if err := c.MarkOffloaded(context.Background(), s, f, []core.Extent{e}, v7, v7); err != nil {
+		t.Fatalf("MarkOffloaded v7: %v", err)
+	}
+	failUnmark()
+	if err := c.Unmark(context.Background(), s, f, []core.Extent{e}); err == nil {
+		t.Fatal("the retry whose append failed answered nil, want its error")
+	}
+	seam.SetFault(nil)
+	got := c.pendingUnmarks(f)
+	if len(got) != 1 || got[0].version != v7 {
+		t.Fatalf("pending after the raised re-clear = %+v, want one entry at version %+v", got, v7)
+	}
+	if heldOffloaded(t, c, f, 0) {
+		t.Fatal("the re-clear left the bit set in memory, want it clear")
 	}
 }

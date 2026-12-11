@@ -1261,6 +1261,54 @@
     "short": "How long an unhealthy direction of a store waits before the syncer sends it work again: 5 s at first, doubling each time it fails again within a minute of being let back in or is refused with a denial, up to 15 minutes.",
     "long": "The probe interval × 2^(n−1), at most 15 minutes. n rises when the direction turns unhealthy within 60 s of being let back in, or turns unhealthy with a denial of any cause, and returns to one after a successful transfer. It damps a store that flaps, and never gives up for good."
   },
+  "slot": {
+    "name": "slot",
+    "short": "One place in an NFSv4.1 session for a request in flight, named in the request with a sequence number. When the client asks, the slot keeps the last reply, so a resent request gets it back instead of running again.",
+    "long": "A session offers at most 64 slots, which is how many requests a client may have in flight on it at once. Each slot remembers its last sequence number and, when the client asked for it, the last reply, up to 8 KiB, in the [[reply-cache]]. A request resent in the same slot with the same number is answered from there and does not run again.",
+    "clash": "Not a slot of the cluster's slot table (RFC 11), one of the 4,096 buckets a [[shard|shard's]] ID hashes into, which the table assigns to nodes. A session's slots have nothing to do with which node serves a shard."
+  },
+  "reply-cache": {
+    "name": "reply cache",
+    "short": "The last reply of each slot of an NFSv4.1 session, kept so that a resent request is answered without running again. It lives only in the memory of the gateway node that holds the session.",
+    "long": "Never written to the metadata store and never replicated: when its [[gateway-node]] dies, the sessions and their caches die with it, and a request resent on a new session runs again. A slot keeps a reply only if it fits in 8 KiB, so a session holds at most 64 × 8 KiB, 512 KiB. NFSv4.0 keeps a replay of its own in the same memory.",
+    "clash": "Not the [[dedup-table|dedup table]] at the primary, which recognises a forwarded call sent twice by a request ID built from the session and slot the call came in, so it cannot recognise a request resent on a new session."
+  },
+  "stateid": {
+    "name": "stateid",
+    "short": "NFSv4's [[state-reference|state reference]]: the 16-byte token a client quotes for an open, a lock or a delegation on every later read, write, lock or close.",
+    "long": "Two parts: `other`, 12 bytes that name the record in open state, which any node can look up and which hold at least 64 random bits; and `seqid`, a counter that moves each time that state changes. Reads and writes under an open's or a lock's stateid are served only to the user who opened the file, as the request's credential names that user: proven under Kerberos, only asserted by the client under plain user IDs. Over NFSv4.1 the machine principal of a client under `SP4_MACH_CRED` is also admitted, for the calls its state protection names."
+  },
+  "back-channel": {
+    "name": "back channel",
+    "short": "The direction of an NFSv4.1 session that carries the server's calls to the client, such as a delegation recall.",
+    "long": "A [[callback]] starts at the primary of the file and travels through the gateway node where the client last registered its back channel. If that node is lost, a callback has nowhere to go until the client opens a session with a back channel on another node; while it does not work, the client is offered no delegation."
+  },
+  "courtesy-client": {
+    "name": "courtesy client",
+    "short": "A client whose lease has expired but whose state a server keeps until another client wants it. DittoFS keeps no courtesy clients: an expired lease releases everything at once.",
+    "long": "Some NFS servers, Linux's among them, keep an expired client's opens and locks until they conflict with someone else's request. DittoFS does not: a client silent for 90 seconds loses all it held, even when nobody wanted it, which spares every primary a second, conditional way of releasing state."
+  },
+  "readdir-cookie": {
+    "name": "READDIR cookie",
+    "short": "The position a client gives to ask for the next page of a directory listing. In DittoFS it is a 63-bit digest of the entry, so it works on every node.",
+    "long": "Each entry of a directory listing carries a 64-bit cookie, and the client asks for the entries after it. DittoFS uses a 63-bit digest of the entry, keyed by the share and given by the file tree's metadata, valid on every node and across restarts, with a cookie verifier that is a constant of the share."
+  },
+  "change-attribute": {
+    "name": "change attribute",
+    "short": "The NFS attribute a client compares to decide whether its cached copy of a file is still good. In DittoFS it is the file's version: it moves on every accepted write and never goes back.",
+    "long": "Read at the file's primary, it moves on every write the primary accepts, even one not yet committed; never on an operation that changed nothing, such as moving content to or from the object store; and never backward. That is what close-to-open consistency needs across nodes.",
+    "clash": "Not the [[journal]]'s [[change-version|change version]], an internal number the journal uses to check that a file has not changed while its content was being fetched back. Both rise with writes, but only the change attribute reaches NFS clients."
+  },
+  "stable-write": {
+    "name": "stable / unstable write",
+    "short": "How safe an NFS write must be before it is answered. An unstable write is answered once it is in the journal, and a later COMMIT makes it safe. A stable write is answered only once it is synced.",
+    "long": "NFS names three levels: `UNSTABLE`, `DATA_SYNC` and `FILE_SYNC`. DittoFS treats both stable levels alike and replies `FILE_SYNC`. A stable write and a `COMMIT` are a [[stability-point|stability point]]. They are answered once the journal has synced their range and, where that range covers data already committed, appends included, the metadata store has recorded the sync and any overwrite of that data. If unstable writes may have been lost, the [[write-verifier]] changes."
+  },
+  "gss-context": {
+    "name": "GSS context",
+    "short": "What an NFS client and server set up to use Kerberos: an identifier, a session key and a window of accepted sequence numbers. Every later call is checked against it.",
+    "long": "Set up through RPCSEC_GSS and held only in the memory of the gateway node that created it, at most 10,000 per node, keyed by its identifier rather than by its connection. It is never stored: after a node loss the client's next call is refused and the client sets up a new one."
+  },
   "block-codec": {
     "name": "block codec",
     "short": "The code that encodes a [[block]] from its chunks and decodes it back, checking every chunk against its hash before it returns it. It never calls a store.",

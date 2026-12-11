@@ -1261,6 +1261,54 @@
     "short": "Quanto tempo uma direção não saudável de um store espera antes que o syncer volte a lhe mandar trabalho. Começa em 5 s e dobra cada vez que ela volta a falhar menos de um minuto depois de readmitida ou é recusada com uma negação, até 15 minutos.",
     "long": "O intervalo de sonda × 2^(n−1), no máximo 15 minutos. O n sobe quando a direção fica não saudável menos de 60 s depois de readmitida, ou fica não saudável com uma negação de qualquer causa, e volta a um depois de uma transferência que dá certo. Ele amortece um store que oscila, e nunca desiste de vez."
   },
+  "slot": {
+    "name": "slot",
+    "short": "Um lugar numa sessão NFSv4.1 para uma requisição em andamento, indicado na requisição junto com um número de sequência. Quando o cliente pede, o slot guarda a última resposta, para que uma requisição reenviada a receba de volta em vez de rodar de novo.",
+    "long": "Uma sessão oferece no máximo 64 slots, e esse é o número de requisições que um cliente pode ter em andamento nela ao mesmo tempo. Cada slot lembra o seu último número de sequência e, quando o cliente pediu, a última resposta, até 8 KiB, no [[reply-cache]]. Uma requisição reenviada no mesmo slot com o mesmo número recebe a resposta guardada ali e não roda de novo.",
+    "clash": "Não é um slot da slot table do cluster (RFC 11), um dos 4.096 buckets em que cai o ID de um [[shard]] e que a tabela atribui aos nós. Os slots de uma sessão não têm nada a ver com o nó que serve um shard."
+  },
+  "reply-cache": {
+    "name": "reply cache",
+    "short": "A última resposta de cada slot de uma sessão NFSv4.1, guardada para que uma requisição reenviada seja respondida sem rodar de novo. Ele vive só na memória do nó gateway que mantém a sessão.",
+    "long": "Nunca é gravado no metadata store nem replicado. Quando o seu [[gateway-node|nó gateway]] morre, as sessões e os seus caches morrem junto, e uma requisição reenviada numa sessão nova roda de novo. Um slot só guarda uma resposta se ela couber em 8 KiB, então uma sessão guarda no máximo 64 × 8 KiB, ou seja, 512 KiB. O NFSv4.0 guarda na mesma memória a sua própria cópia da última resposta, para repeti-la.",
+    "clash": "Não é a [[dedup-table|tabela de dedup]] no primary. Essa tabela reconhece uma chamada encaminhada que foi enviada duas vezes por um request ID montado a partir da sessão e do slot por onde a chamada entrou, e por isso não consegue reconhecer uma requisição reenviada numa sessão nova."
+  },
+  "stateid": {
+    "name": "stateid",
+    "short": "A [[state-reference|state reference]] do NFSv4, o token de 16 bytes que um cliente apresenta para um open, um lock ou uma delegation em cada leitura, escrita, lock ou close seguinte.",
+    "long": "Tem duas partes. A primeira, `other`, são 12 bytes que identificam o registro no open state. Qualquer nó consegue consultá-los, e eles contêm pelo menos 64 bits aleatórios. A segunda, `seqid`, é um contador que avança cada vez que esse estado muda. Leituras e escritas sob o stateid de um open ou de um lock só são atendidas se vierem do usuário que abriu o arquivo, tal como a credencial da requisição o indica: comprovada com Kerberos, apenas declarada pelo cliente com simples user IDs. No NFSv4.1, o machine principal de um cliente em `SP4_MACH_CRED` também é admitido, para as chamadas que a sua state protection indica."
+  },
+  "back-channel": {
+    "name": "back channel",
+    "short": "O sentido de uma sessão NFSv4.1 que leva as chamadas do servidor ao cliente, como o recall de uma delegation.",
+    "long": "Um [[callback]] parte do primary do arquivo e passa pelo nó gateway onde o cliente registrou por último o seu back channel. Se esse nó se perde, um callback não tem para onde ir até que o cliente abra uma sessão com um back channel em outro nó. Enquanto o back channel não funciona, o cliente não recebe nenhuma delegation."
+  },
+  "courtesy-client": {
+    "name": "courtesy client",
+    "short": "Um cliente cujo lease expirou, mas cujo estado o servidor guarda até que outro cliente o queira. O DittoFS não mantém courtesy clients, e um lease expirado libera tudo de uma vez.",
+    "long": "Alguns servidores NFS, entre eles o do Linux, guardam os opens e locks de um cliente expirado até que entrem em conflito com o pedido de outro cliente. O DittoFS não faz isso. Um cliente em silêncio por 90 segundos perde tudo o que tinha, mesmo que ninguém mais o quisesse, o que poupa a cada primary um segundo caminho, condicional, para liberar estado."
+  },
+  "readdir-cookie": {
+    "name": "READDIR cookie",
+    "short": "A posição que um cliente informa para pedir a página seguinte de uma listagem de diretório. No DittoFS é um digest de 63 bits da entrada, então funciona em todo nó.",
+    "long": "Cada entrada de uma listagem de diretório leva um cookie de 64 bits, e o cliente pede as entradas que vêm depois dele. O DittoFS usa um digest de 63 bits da entrada, com uma chave da share e dado pelos metadados da árvore de arquivos, válido em todo nó e depois de reinícios, com um cookie verifier que é uma constante da share."
+  },
+  "change-attribute": {
+    "name": "change attribute",
+    "short": "O atributo NFS que um cliente compara para decidir se a sua cópia em cache de um arquivo ainda vale. No DittoFS é a versão do arquivo, que avança a cada escrita aceita e nunca volta para trás.",
+    "long": "É lido no primary do arquivo e avança a cada escrita que o primary aceita, mesmo uma ainda não commitada. Nunca avança numa operação que não mudou nada, como mover conteúdo para o object store ou trazê-lo de volta, e nunca volta para trás. É disso que a consistência close-to-open precisa entre nós.",
+    "clash": "Não é a [[change-version|change version]] do [[journal]], um número interno que o journal usa para conferir que um arquivo não mudou enquanto o conteúdo dele era buscado de volta. Os dois sobem com as escritas, mas só o change attribute chega aos clientes NFS."
+  },
+  "stable-write": {
+    "name": "escrita estável / instável",
+    "short": "Quão segura uma escrita NFS precisa estar antes de ser respondida. Uma escrita instável é respondida assim que está no journal e fica segura com um COMMIT posterior, e uma escrita estável só é respondida depois de sincronizada.",
+    "long": "O NFS define três níveis, `UNSTABLE`, `DATA_SYNC` e `FILE_SYNC`. O DittoFS trata os dois níveis estáveis do mesmo jeito e responde `FILE_SYNC`. Uma escrita estável e um `COMMIT` são um [[stability-point|stability point]]. São respondidos quando o journal sincronizou o intervalo deles e, quando esse intervalo cobre dados já commitados, appends incluídos, o metadata store registrou o sync e toda sobrescrita desses dados. Se escritas instáveis podem ter se perdido, o [[write-verifier]] muda."
+  },
+  "gss-context": {
+    "name": "contexto GSS",
+    "short": "O que um cliente e um servidor NFS estabelecem para usar Kerberos, formado por um identificador, uma chave de sessão e uma janela de números de sequência aceitos. Toda chamada seguinte é verificada com ele.",
+    "long": "É estabelecido via RPCSEC_GSS e mantido só na memória do nó gateway que o criou, no máximo 10.000 por nó, e é indexado pelo seu identificador, não pela sua conexão. Nunca é gravado. Depois da perda de um nó, a próxima chamada do cliente é recusada e o cliente estabelece um contexto novo."
+  },
   "block-codec": {
     "name": "codec de blocos",
     "short": "O código que codifica um [[block|bloco]] a partir dos seus chunks e o decodifica de volta, conferindo cada chunk com o seu hash antes de devolvê-lo. Ele nunca chama um store.",

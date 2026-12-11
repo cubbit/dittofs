@@ -162,10 +162,9 @@ part can pass, and §15.2's §11.1 rows for `journal_full` and `journal_sync_fai
    the engine's one import test, a walk over every package of `pkg/engine` with
    one allowlist, which also refuses `pkg/vfs`: no package imports `pkg/block/syncer`,
    `pkg/block/carver`, `pkg/block/remote` or the v1 metadata service `pkg/metadata`; v1's
-   engine and journal left `develop` with #3645 and live at the v1 release tag `v0.37.0`. The walk checks every package on its own, so its
-   allowlist names each package an exception applies to, test packages included. v1 is not
-   touched: a v1 run, such as epic 10's baseline comparison, is built from `v0.37.0` in a
-   worktree of its own, never on `develop`.
+   engine and journal left `develop` with #3645. The walk checks every package on its
+   own, so its allowlist names each package an exception applies to, test packages
+   included. v1 is not touched.
 8. **Real dependencies for properties of those dependencies.** The
    [plan's rule 8](rfc-8-journal-only-engine-plan.md#1.5%20General%20rules%20for%20each%20epic),
    as written there.
@@ -202,7 +201,7 @@ part can pass, and §15.2's §11.1 rows for `journal_full` and `journal_sync_fai
 | 8 Real dependencies | T7.1b, T7.2, T7.3, T7.4 | the refusal, the seal, the repack, the race between refusals and the failed window over the real journal and its storage and crash seams; the fence over the real `kvstore` with T2.3's stalls and errors; the stall checks over the fixture; T7.3's §15.2 rows (`journal_full`'s room half, on a full device through the seam's free-bytes budget, D9; `journal_sync_failed`, whose failed window and restart over a loss record need the crash seam) over E2's fixture. The in-memory journal serves only the engine's own sequencing and T7.3's unit tests |
 | 9 Comments | all | the `decision:` that dirty bytes count as nothing that can be freed while no offload is composed, and the `ponytail:` that repack runs only at a refusal (T7.1b); RFC 8 §10.2's `decision:` on the first two rows (T7.1a); §10's `ponytail:` on concurrent refusals (T7.1b); §2.7's headroom `decision:` and burst `ponytail:` stay at T6.7's trigger, and T7.4's checks are their evidence; the `ponytail:` that the free-space refresh rides on the group commit's loop (T7.3, D9); the markers of §4 |
 | 10 Tests can fail | all | each test below names the change it catches |
-| 11 Exports | T7.3 | `Stats` already has `Journals`, `Shares`, `Condition` and `Subject` from epic 6's T6.3 (`types.go` and `health.go` on `feat/storage-v2`); T7.3 adds the rest of D8's fields (the journal figures, `Node`, the counters) and `Scope`'s share and node values, agreed with the filesystem service's owner (§9 point 6). `Deps` gains `FreeSpace` (D9), the one change to E1's `Deps`, agreed the same way and asked of RFC 8 §2.6 (§9 point 11), as epic 5 does for `Existence.Size`. `Deps.Journal` does not change: D4's figure comes through the `Stats` call it already declares. No other symbol; test hooks live in `export_test.go` |
+| 11 Exports | T7.3 | `Stats` already has `Journals`, `Shares`, `Condition` and `Subject` from epic 6's T6.3 (`types.go` and `health.go` on `feat/storage-v2`); T7.3 adds the rest of D8's fields (the journal figures, `Node`, the counters) and `Scope`'s share and node values, agreed with the filesystem service's owner (§9 point 6). `Deps` carries `FreeSpace` (D9), already in RFC 8 §2.6 and `deps.go`, so E1's `Deps` does not change (§9 point 11). `Deps.Journal` does not change: D4's figure comes through the `Stats` call it already declares. No other symbol; test hooks live in `export_test.go` |
 | 12 Creates only what it declares | all | each in-memory journal call lands with the subtask that first calls it |
 
 ## 3. Requirements and invariants
@@ -265,7 +264,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 | R29 | `Stats` reports per share and per journal, conditions included, and for the node | invariant | §11.1, §12.1 | T7.3 |
 | R30 | The conditions this part raises reach `Stats`: `existence_commit_failing` (share, naming the file), `removal_stalled` (share, naming the file and the kind), `journal_unsuitable`, `journal_lost`, `journal_full` (journal, D9) and `journal_sync_failed` (journal, D10), `node_fenced` (node), each with its subject and cause | invariant | §11.1, RFC 25 §3.9 | T7.3 |
 | R31 | A condition clears when its cause does, with no operator step, but `journal_lost`, which waits for the operator | invariant | §11.1, RFC 0 §10.2, RFC 25 §3.9 | T7.3 |
-| R32 | `Stats` is a read: it takes no lock a content call takes and does no I/O beyond the journals' own `Stats`; the free-space read of D9 is made by the journal's group commit loop and `Stats` returns the figure it kept | invariant | RFC 25 §2.8, for what the root exports from it (rule 3) | T7.3 |
+| R32 | `Stats` is a read: it takes no lock a content call takes and does no I/O beyond the journals' own `Stats`; the free-space read of D9 is made by the journal's group commit loop and `Stats` reads no filesystem | invariant | RFC 25 §2.8, for what the root exports from it (rule 3) | T7.3 |
 | R33 | §11.1 `journal_full` at the maximum and `journal_full` on a full device: raised by a refusal of the journal's own capacity or a full device, kept while writes into allocated segments are accepted, cleared only once the limit that refused has room again since the latest refusal, by at least what it lacked, and after a headroom refusal by the next content write accepted outside a reservation (D9) | test row | §11.1, §15.2 | T7.1b, T7.3 |
 | R34 | §11.1 `journal_sync_failed`: raised from a failed window's loss event in the last hour, a journal turning read-only with an unsynced record publishing such events too, never for a window re-appended nor for a loss found at open, cleared an hour after the latest (D10) | test row | §11.1, §15.2 | T7.3 |
 
@@ -391,14 +390,15 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
     the one place both sides go through: it already fails the journal's allocations, and
     gains a free-bytes budget that makes an allocation past it fail with `ENOSPC` and that
     `FreeSpace` reports. A test gives the filesystem a segment's cap by raising the budget.
-    `Deps` is frozen at S1, so the field is asked of RFC 8 §2.6 and agreed as `Stats` is
-    (§9 point 11). When and by whom it is read is an RFC 8 §11.1 line to settle (§9 point
-    11); until then, the refusal that names the full device wakes that journal's group commit
-    (`groupCommitFor` starts it on first use), whose loop (`groupCommit.run`) already runs
+    `Deps` is frozen at S1, and the field is already in RFC 8 §2.6 (§9 point 11). RFC 8
+    §11.1 says the read runs on the journal's group commit loop at the refusal and then at
+    most once a second while the condition stands. In the code the refusal that names the
+    full device wakes that journal's group commit (`b.gc.poke()` in `pkg/engine/repack.go`;
+    `groupCommitFor` starts it on first use), whose loop (`groupCommit.run`) already runs
     once per journal on the engine's `Clock`. While the condition stands for the full device,
     the loop reads `Deps.FreeSpace` at that wake and then at most once a second, on a timer
-    it sets only for that, and keeps the figure and the time it read it; `Stats` and the
-    clear read the kept figure and never the filesystem. It starts no goroutine (rule 4) and
+    it sets only for that, and judges the clear from that read; `Stats` never reads the
+    filesystem. It starts no goroutine (rule 4) and
     needs no write: the clock moving is enough. A `ponytail:` at the timer says the refresh
     rides on the group commit's loop, which a store stall holds inside a commit, so the
     clear can lag by a stall; upgrade to the work queue's age tick (RFC 8 §2.5 step 7)
@@ -428,7 +428,8 @@ pkg/engine/
                             the seal (D2); journal_full (D9)
   fence.go           T7.2   the transaction recorder (D5) and the fence (D6, D7)
   deps.go            T7.2   New wraps Existence, Content and Lifecycle in the recorder
-                     T7.3   FreeSpace (D9), once agreed (§9 point 11)
+                            (FreeSpace, D9, is already here and in RFC 8 §2.6: no change,
+                            §9 point 11)
   groupcommit.go     T7.3   the free-space refresh timer in the journal's loop (D9);
                             existence_commit_failing recorded into the condition set where
                             it is logged
@@ -837,11 +838,4 @@ A suggestion only: one pull request per subtask works as well.
     recording `existence_commit_failing` and `removal_stalled`, which epics 4 and 5 only
     log, with the free-space timer adds half a day to T7.3, and the fixture hook that turns
     the real journal read-only for `journal_sync_failed`'s read-only half another half day.
-11. **How and when the engine reads the journal directory's free space** (D9). RFC 8 §11.1
-    says the engine reads it itself, not how or when; RFC 8 §2.6's `Deps` has no member for
-    it, and `Deps` is frozen at S1; RFC 25 §2.8 has an export read only what components keep
-    anyway. This document adds `Deps.FreeSpace(dir)`, read by the journal's group commit loop
-    at the refusal that names the full device and then at most once a second while the
-    condition stands for it, kept for `Stats` and the clear. RFC 8 §2.6 names the member and
-    §11.1 says when it is read, or says the read is another one, before T7.3 starts. Pending
-    an RFC 8 pull request, with the filesystem service's owner agreeing the `Deps` change.
+11. **How and when the engine reads the journal directory's free space** (D9). Settled. RFC 8 §2.6's `Deps` has the member `FreeSpace func(dir string) (int64, error)`, and RFC 8 §11.1 says when it is read: "on the journal's group commit loop at the refusal and then at most once a second while it stands". The code has the same: the member at `pkg/engine/deps.go:45`, the default that asks the filesystem at `pkg/engine/engine.go:196`, and the read in the group commit's room check at `pkg/engine/repack.go:697`. RFC 25 §2.8 has an export read only what components keep anyway, so `Stats` does not carry the read. *Settled.*

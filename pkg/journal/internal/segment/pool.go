@@ -320,6 +320,12 @@ type Pool struct {
 	done chan struct{}
 	stop sync.Once
 	wg   sync.WaitGroup
+
+	// halt is cancelled by Stop, under mu as stopped is set: a conditioned
+	// make the refill has in flight reads it between the pieces of its fill
+	// and abandons the spare.
+	halt       context.Context
+	cancelHalt context.CancelFunc
 }
 
 // NewPool returns a pool that makes its spares with m and keeps each class of
@@ -346,6 +352,7 @@ func NewPool(m *Maker, t Targets, readOnly func() error, log *slog.Logger) *Pool
 		done:     make(chan struct{}),
 		cond:     conditioning{graded: map[core.SegmentID]bool{}},
 	}
+	p.halt, p.cancelHalt = context.WithCancel(context.Background())
 	// The settle condition on the pool's own mutex, so a settle broadcast
 	// takes no second lock of the capacity domain.
 	p.settled = sync.NewCond(&p.mu)
@@ -985,8 +992,8 @@ func (h *Hold) Close() {
 //
 // decision: any class short of its target wants the recycle, not the content
 // class alone. "The pool is below its target" is one rule for the three
-// classes a spare serves, and RFC 28 §2.2 names only `journal.spare_target`
-// without saying which class it sizes; a recycle that could not fill a short
+// classes a spare serves, and the bootstrap's `spare_target` names only the
+// content target without saying which class it sizes; a recycle that could not fill a short
 // headroom or reserve would leave the journal one spare less able to free
 // space, for a whole segment's worth of no new allocation. Withdrawn if the
 // RFC's author restricts recycling to the content class, which these two
@@ -1638,13 +1645,20 @@ func (p *Pool) latchSparesReadyLocked() {
 
 // Stop closes the pool and joins the worker. A make in flight completes
 // first, and its spare is held — accounted, on disk — for the next open to
-// re-adopt; Stop removes nothing, and the untaken spares stay in the ledger
-// and on disk. After Stop, Take and Hold return core.ErrClosed, and Start
-// and Kick are no-ops.
+// re-adopt, unless it is a conditioned make still writing its fill: that one
+// writes no further chunk and starts no further sync, its file unlinked and
+// its reservation returned, so Stop waits for at most fillPiece bytes of
+// zeros to reach the device rather than a whole cap's (fillPiece says where
+// that bound does not hold). A conditioned make already past its fill
+// completes as any make does, its last sync covering at most one fillPiece.
+// Stop removes no spare: the untaken ones stay in the ledger and on disk.
+// After Stop, Take and Hold return core.ErrClosed, and Start and Kick are
+// no-ops.
 func (p *Pool) Stop() {
 	p.stop.Do(func() {
 		p.mu.Lock()
 		p.stopped = true
+		p.cancelHalt()
 		p.settleLocked()
 		p.mu.Unlock()
 		close(p.done)
@@ -1857,7 +1871,7 @@ func (p *Pool) refill() (alive, failed bool) {
 		// waiting on that fill where a serving journal would rather take
 		// allocated spares at once.
 		if err == nil && fill {
-			id, err = p.m.makeConditioned()
+			id, err = p.m.makeConditioned(p.halt)
 		} else if err == nil {
 			id, err = p.m.Make()
 		}

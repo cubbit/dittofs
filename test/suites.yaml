@@ -97,6 +97,35 @@ suites:
           esac
           printf '%s\0' "$f"
         done | xargs -0 shellcheck --severity=warning
+  # The bug-finding rule lint-go leaves off: G115, integer-overflow conversion.
+  # .golangci-nightly.yml's exclusions hold every existing non-`_test.go` finding,
+  # so a red night is a new one; an unused exclusion fails it too. The cell uses
+  # the sha256-checked release tarball lint-go fetches, installed by tests.yml.
+  # -v is what makes the unused-exclusion line show. The baseline is the Linux
+  # build's, so a Mac goes to dtc like e2e does.
+  # decision: blocking, so a new finding reaches develop-status and gets triaged.
+  # decision: nightly, not pr: about a minute over the tree, and its findings need
+  # triage. Overturned if the baseline nears empty and the run fits the pr budget.
+  # decision: not in groups.lint, so a local `dt run lint` stays the PR set.
+  # Overturned if it joins the PR lint set.
+  # decision: default build only: the run job has no libfdb_c for foundationdb,
+  # and lint-go covers that build with the base linters. Overturned when the run
+  # job has libfdb_c.
+  # Regenerate the baseline with test/lint-extra/generate-baseline.sh.
+  lint-extra:
+    tier: nightly
+    needs: [linux]
+    cmd:
+      sh: |
+        out=$(golangci-lint run -v -c .golangci-nightly.yml --timeout=5m ./... 2>&1)
+        rc=$?
+        printf '%s\n' "$out"
+        if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+        if printf '%s\n' "$out" | grep -q 'Skipped 0 issues by rules'; then
+          echo "lint-extra: the baseline has an unused exclusion; regenerate it" >&2
+          exit 1
+        fi
+    timeout: { test: 10m, cell: 15m }
   unit:
     job: Unit Tests (1.26.x)
     parallel: true
@@ -916,6 +945,37 @@ suites:
     tier: nightly
     needs: [linux]
 
+  # fsfuzz (test/fsfuzz/DESIGN.md): random 12-step plans of system calls as several users on a
+  # reference server's share and on DittoFS's, compared errno by errno. The base is SMB against
+  # DittoFS; the samba option runs the reference against itself, which is the fixture's and
+  # comparer's control.
+  # dt builds {bin}/fsfuzz as the user, and root copies it to /var/tmp: the workers run
+  # under the domain users' uids, which may not reach {bin} inside the user's results.
+  # `fixture down` runs after a failed command too, and removes the containers, network,
+  # mounts and state it left.
+  # decision: manual until a round's cost is measured.
+  # decision: the base has no fixture, since an option cannot drop one it inherits.
+  # decision: 200 rounds unminimised while known-smb.yaml is untriaged; raise both once the
+  # known set is in.
+  fs-fuzz:
+    tier: manual
+    format: junit
+    cmd:
+      - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+      - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
+      - /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+      - /var/tmp/fsfuzz-bin fixture down
+    needs: [linux, root, docker, smb-client]
+    timeout: { test: 60m, cell: 120m }
+    options:
+      samba:
+        cmd:
+          - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+          - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
+          - /var/tmp/fsfuzz-bin run --proto smb --dut ref --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - /var/tmp/fsfuzz-bin fixture down
+        blocking: false
+
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.
   clients:
@@ -956,26 +1016,33 @@ suites:
   # scenarios' Slack channel by their rules; dt keeps its exit status, its summary and
   # slack.txt. The store's settings sections are declared as of develop, so the provisioning
   # runs whole.
-  # decision: the SMB comparison is off (COMPARISONS: nfs) until RFC 22's negotiation and data
-  # path land. Until then DittoFS's SMB start is refused at the mount, so the comparison
-  # measures Samba alone and spends the host's night on no DittoFS figure. Put SMB back by
-  # dropping COMPARISONS from env once DittoFS's SMB start mounts with RFC 22 landed. The
-  # known file is empty meanwhile: a night without SMB never exits 3, and the SMB refusal's
-  # entry would grade every passing night an unexpected pass.
+  # decision: SMB is off until RFC 22's negotiation and data path land. Until then DittoFS's
+  # SMB start is refused at the mount, so the comparison measures Samba alone and spends the
+  # host's night on no DittoFS figure. The cell runs the banded NFSv3 comparison; `nfs-v41`
+  # and the competitor rotation are added here after their smoke runs on the host.
+  # Put SMB back by adding smb once the mount works. The known file is empty meanwhile: a
+  # night without SMB never exits 3.
   # decision: before system, so the dedicated host's nightly runs it first, on a quiet host;
   # journal-bench-data follows straight after it, and the long system scenarios once the night
   # is done.
   perf-night:
     cmd: bench/ditto/night.sh
     known: bench/ditto/known.yaml
-    env: { DT_OUT: "{out}", SLACK_DIR: /etc/dittofs-perf, SCENARIO_HOST: ditto, STOP_AFTER: "21300", COMPARISONS: nfs }
+    env:
+      DT_OUT: "{out}"
+      SLACK_DIR: /etc/dittofs-perf
+      SCENARIO_HOST: ditto
+      STOP_AFTER: "21300"
+      # Add `nfs-v41` and then ganesha/juicefs/rclone/s3fs (with ROTATE: "1") only
+      # after `setup.sh competitors` and a smoke run on this host (bench/ditto/README.md).
+      COMPARISONS: "nfs"
     tier: nightly
     needs: [linux, root, host:dedicated]
-    # A night of one repeat runs both comparisons, about twice the SMB-only night's 1 h 30 min
-    # plus bigwrite's hundreds of GB of writes, so typically about 5 h 45 min; STOP_AFTER cuts it
-    # to end 5 minutes before the limit, so it still cleans up and posts. The first nights on
-    # the host verify the estimate and loosen it if they end cut short. The NFS comparison
-    # alone ends sooner; the limit stays sized for both, so SMB comes back with no change here.
+    # The banded NFSv3 comparison alone, inside the limit it has used since the SMB
+    # comparison went off (about the 3–5 h the recent nights took). `nfs-v41` and the
+    # competitor rotation are added only in a later change, with a measured night and a
+    # limit sized beside the host's other nightly cells. STOP_AFTER cuts the night to end
+    # five minutes before the limit, so it still cleans up and posts.
     timeout: { test: 6h }
   # journal-bench's bodies at the small sizes (DITTOFS_BENCH_SCALE=small: blocks of 4 to 64 KiB,
   # bursts of a few MiB), ten counts of one iteration, nightly on the dedicated host: dt's

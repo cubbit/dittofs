@@ -255,6 +255,9 @@ func (c *Copier) carryDeferredLoss(ctx context.Context, seg core.SegmentID, entr
 		pl, err = c.streams.For(entry.File).AppendRoll(h, body, segment.Roll{Repack: true})
 	}
 	if err != nil {
+		if pl.Loc != (segment.Location{}) {
+			c.tracker.AbandonReappend(pl.Loc)
+		}
 		return fmt.Errorf("reclaim: carrying segment %d: placing the deferred loss record of seq %d: %w", seg, entry.Seq, err)
 	}
 	if c.drawn != nil {
@@ -421,6 +424,9 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 		pl, err = c.streams.For(rec.File).AppendRoll(nh, body, segment.Roll{Repack: true})
 	}
 	if err != nil {
+		if pl.Loc != (segment.Location{}) {
+			c.tracker.AbandonReappend(pl.Loc)
+		}
 		return CarriedRec{}, fmt.Errorf("reclaim: placing the carried record of seq %d: %w", rec.Seq, err)
 	}
 	cp := rec
@@ -437,7 +443,7 @@ func (c *Copier) placeCarried(ctx context.Context, rec Rec, h format.RecordHeade
 	// placed are durable; moving the doubling to the copy's durability is
 	// the upgrade.
 	if rec.Kind == format.KindForget {
-		c.tracker.RegisterForget(cp, c.tracker.forgetSnapshotOf(rec))
+		c.tracker.CarryForget(rec, cp)
 	} else {
 		c.tracker.Register(cp)
 	}
@@ -571,4 +577,90 @@ func (t *Tracker) forgetSnapshotOf(rec Rec) []core.SegmentID {
 		out = append(out, s)
 	}
 	return out
+}
+
+// CarryForget registers cp, the carried copy of src, with the source's
+// snapshot and pending state. It runs under one hold of rm, so a concurrent
+// CompleteForget either extends the source before the clone, and the copy
+// starts from the completed snapshot, or extends both placements after the
+// copy is registered. A source with no snapshot is skipped: it is already
+// droppable or gone, and a copy would register no liveness of its own.
+func (t *Tracker) CarryForget(src, cp Rec) {
+	t.rm.Lock()
+	crossed, rel, retest, ok := t.carryForgetLocked(src, cp)
+	var next segment.Location
+	var reappend bool
+	if ok {
+		next, reappend = t.takePendingReappendLocked(cp.Loc)
+	}
+	t.rm.Unlock()
+	if !ok {
+		return
+	}
+	t.fireCrossed(crossed)
+	for _, s := range rel {
+		t.releaseCount(s.rec, s.delta)
+	}
+	if retest {
+		t.retest(cp.File)
+	}
+	if reappend {
+		t.RegisterReappend(cp.Loc, next)
+	}
+}
+
+// carryForgetLocked is CarryForget under rm. ok is false when src carries no
+// snapshot, so there is nothing to clone.
+func (t *Tracker) carryForgetLocked(src, cp Rec) (crossed []core.SegmentID, rel []spentRec, retest, ok bool) {
+	srcSnap, ok := t.forgets[src]
+	if !ok {
+		return nil, nil, false, false
+	}
+	pending := t.forgetPending[src]
+	segs := make([]core.SegmentID, 0, len(srcSnap))
+	for s := range srcSnap {
+		segs = append(segs, s)
+	}
+	crossed, rel, retest = t.registerForgetLocked(cp, segs, pending, false)
+	return crossed, rel, retest, true
+}
+
+// moveForgetReappendLocked moves a failed window's forget placement to its
+// re-appended copy. The failed source is not a fallback for the copy, so its
+// registration goes before the copy's lands; leaving both would let the
+// identity class's two-segment rule make the durable copy weightless while
+// the failed source survives. A confirmed source is the exception: it is
+// already durable, so it stays beside the unconfirmed copy and the ordinary
+// carry rule keeps the pair safe. The caller holds rm.
+func (t *Tracker) moveForgetReappendLocked(src, cp Rec) (crossed []core.SegmentID, rel []spentRec, retest, ok bool) {
+	srcSnap, ok := t.forgets[src]
+	if !ok {
+		// A forget registered through the plain Register path carries no
+		// snapshot. Move its registration like any other record's rather
+		// than leave it behind; the forget-specific paths always have a
+		// snapshot and take the branch below.
+		delta, taken := t.take(src)
+		if !taken {
+			return nil, nil, false, false
+		}
+		t.forgetTaken(src)
+		return t.addLocked(cp), []spentRec{{rec: src, delta: delta}}, false, true
+	}
+	if t.forgetConfirmed[src] {
+		return t.carryForgetLocked(src, cp)
+	}
+	pending := t.forgetPending[src]
+	segs := make([]core.SegmentID, 0, len(srcSnap))
+	for s := range srcSnap {
+		segs = append(segs, s)
+	}
+	delta, taken := t.take(src)
+	if !taken {
+		return nil, nil, false, false
+	}
+	t.forgetTaken(src)
+	rel = append(rel, spentRec{rec: src, delta: delta})
+	crossed, movedRel, retest := t.registerForgetLocked(cp, segs, pending, false)
+	rel = append(rel, movedRel...)
+	return crossed, rel, retest, true
 }

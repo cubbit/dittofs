@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -51,25 +52,45 @@ func decodeRef(file entity.FileID, offset int64, b []byte) (entity.ChunkRef, err
 // of the operation that made it, which tells a removal not done the holes it
 // removes from the ones made after it, and born, the cut the transaction
 // that wrote it read, which dates it for snapshots. A piece cut from a hole
-// keeps both.
+// keeps all three.
+//
+// Lost marks a run a committed write's journal lost (PendingOp.Lost): it
+// reads Lost, not zeros, but like a hole holds no content and so is not
+// charged (RFC 8 §5.1). It is kept with the holes so every path that
+// charges, refunds or drops a hole's bytes does the same for it; the paths
+// that read content or join holes skip it (dataHoles), so it reads as the
+// uncarved run it was.
 type hole struct {
 	entity.Extent
 	Version entity.JournalVersion
 	Born    entity.SnapshotCut
+	Lost    bool
 }
 
+// holeV2 adds Lost after born. A hole written at v1, before lost runs were
+// recorded, has no such byte and decodes as not lost.
+const holeV2 = 2
+
 func encodeHole(h hole) []byte {
-	return codec.NewWriter(v1).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Encode()
+	return codec.NewWriter(holeV2).Uint64(uint64(h.End())).Fixed(h.Version[:]).Uint64(uint64(h.Born)).Bool(h.Lost).Encode()
+}
+
+// dataHoles is hs less its lost runs: the holes that read as zeros.
+func dataHoles(hs []hole) []hole {
+	return slices.DeleteFunc(hs, func(h hole) bool { return h.Lost })
 }
 
 func decodeHole(start int64, b []byte) (hole, error) {
-	r, err := open(b)
+	r, ver, err := codec.NewReader(b, v1, holeV2)
 	if err != nil {
 		return hole{}, fileRecord(err)
 	}
 	h := hole{Extent: entity.ExtentOf(start, int64(r.Uint64()))}
 	h.Version = readVersion(r)
 	h.Born = entity.SnapshotCut(r.Uint64())
+	if ver >= holeV2 {
+		h.Lost = r.Bool()
+	}
 	return h, fileRecord(checkEpochs(r, h.Version))
 }
 

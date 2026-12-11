@@ -108,19 +108,23 @@ func (t *fileLocks) SetRecorder(rec *lockorder.Recorder) {
 	t.rec.Store(rec)
 }
 
-// shardOf picks id's shard from an FNV-1a hash of its bytes.
-func (t *fileLocks) shardOf(id core.FileID) *fileLockShard {
+// hashFileID is an FNV-1a hash of id's bytes.
+func hashFileID(id core.FileID) uint64 {
 	const (
 		offset = 14695981039346656037
 		prime  = 1099511628211
 	)
-	b := id.Bytes()
 	h := uint64(offset)
-	for _, c := range b {
+	for _, c := range id.Bytes() {
 		h ^= uint64(c)
 		h *= prime
 	}
-	return &t.shards[h&(fileLockShards-1)]
+	return h
+}
+
+// shardOf picks id's shard from its hash.
+func (t *fileLocks) shardOf(id core.FileID) *fileLockShard {
+	return &t.shards[hashFileID(id)&(fileLockShards-1)]
 }
 
 // Lock takes id's file append domain, waiting for its current holder, and

@@ -1224,6 +1224,9 @@ func (c *Core) appendOffloaded(oc *offloadCall, id core.FileID, m reportMark) (b
 	}, format.RecordBody{})
 	if err != nil {
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		if c.ReadOnlyRefusal() != nil {
 			// The journal turned read-only while this marking was running —
 			// the failed write met the EROFS the storage wrap observes, or

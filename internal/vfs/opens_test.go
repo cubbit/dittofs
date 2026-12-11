@@ -2295,3 +2295,31 @@ func TestADeferredUnlinkKeepsTheNameOfADirectoryAnOpenWasMadeThrough(t *testing.
 	}
 	n.must(t, errOf(n.Close(ctx, c, child.Ref, vfs.Seqs{})))
 }
+
+// An open by name of an existing file reads the store within openReadBudget
+// point reads: its rights are decided from one read of the file's grant and
+// ACL, not one per right, and the name is confirmed under the locks with an
+// entry read and the file's, not looked up again.
+func TestAnOpenByNameReadsWithinItsBudget(t *testing.T) {
+	const openReadBudget = 23 // 37 when each right read the ACL again and the name was looked up twice
+	db := &kv.Counting{}
+	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t, func(tb testing.TB) kv.KV { db.KV = memKV(tb); return db })), nil)
+	ctx := t.Context()
+	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
+	pc, _ := s.connected(t, signedIn(alice.Principal, 1), smb("alice-pc", 1))
+	_, err := s.Create(ctx, proven(s.fs.Admin.Principal, inLab), s.fs.Root, []byte("f"), vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: entity.Attrs{}.WithMode(0o666)})
+	s.must(t, err)
+	open := func() kv.Counts {
+		db.Take()
+		o, err := s.Open(ctx, pc, byName(s.fs.Root, "f", vfs.OpenExisting, entity.ReadData))
+		s.must(t, err)
+		n := db.Take()
+		_, err = s.Close(ctx, pc, o.Ref, vfs.Seqs{})
+		s.must(t, err)
+		return n
+	}
+	open() // the caller's resolution and the share's bounds are cached from here on
+	if got := open(); got.Gets > openReadBudget {
+		t.Errorf("an open by name read %d keys (%+v), want at most %d", got.Gets, got, openReadBudget)
+	}
+}

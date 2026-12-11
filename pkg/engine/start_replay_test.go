@@ -1219,6 +1219,54 @@ func TestStartCommitsALossAsLost(t *testing.T) {
 	}
 }
 
+// A lost run charges nothing, so a write over it charges the bytes it
+// rewrites, and a truncate gives back only what was charged: through a
+// loss, a rewrite and a truncate to zero, the file's Charged and the
+// share's usage follow the bytes that hold content and never go below zero
+// (RFC 8 §5.1).
+func TestStartChargesARewriteOfALostRunAndTruncateRefundsOnlyCharged(t *testing.T) {
+	const half = 4096
+	r := newRig(t)
+	h, f := r.newFile(t, "a")
+	usage := r.usage(t)
+	r.write(t, f, 0, 2*half, writeMtime)
+	r.j.Lose(journal.NewFileID(f), journal.Extent{Off: half, Len: half}, journal.LossCorrupt)
+
+	r.begin(t)
+	r.run()
+
+	check := func(step string, charged int64) {
+		t.Helper()
+		if got := r.file(t, h); got.Charged != charged {
+			t.Errorf("%s: Charged = %d, want %d", step, got.Charged, charged)
+		}
+		if u := r.usage(t); u.Bytes != usage.Bytes+charged {
+			t.Errorf("%s: usage bytes = %d, want %d", step, u.Bytes, usage.Bytes+charged)
+		}
+	}
+	check("after the loss", half)
+
+	if _, err := r.e.Write(t.Context(), r.one.ID, f, half, fill(half, 'b'), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("rewrite the lost run: %v", err)
+	}
+	if err := r.e.CommitExistence(t.Context(), r.one.ID, f); err != nil {
+		t.Fatalf("commit the rewrite: %v", err)
+	}
+	check("after the rewrite", 2*half)
+
+	dst := make([]byte, 2*half)
+	if _, err := r.e.Read(t.Context(), r.one.ID, f, 0, dst); err != nil {
+		t.Errorf("read the rewritten file: %v", err)
+	} else if want := append(fill(half, 'a'), fill(half, 'b')...); !bytes.Equal(dst, want) {
+		t.Errorf("read the rewritten file: got %q, want %q", dst, want)
+	}
+
+	if err := r.e.Truncate(t.Context(), r.one.ID, f, 0); err != nil {
+		t.Fatalf("truncate to 0: %v", err)
+	}
+	check("after the truncate", 0)
+}
+
 // A clone marker whose source share this start does not serve fails Start:
 // the destination is not served as it was before the clone (RFC 8 §2.5 step
 // 4).

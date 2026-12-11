@@ -526,13 +526,12 @@ func extentOverlaps(a, b core.Extent) bool {
 // a retirer that keeps a retired segment's sync answer for a later caller to
 // read.
 //
-// decision: the wait ends on the retirement's sync answer, the core's close
-// or the caller's context, never on a timer: a retirement the worker refuses
-// releases its claim and is retried by the worker, so the acknowledgement
-// waits on until it lands. Overturned by a retirer that signals a refused
-// retirement, which would let the call answer the refusal at once.
+// decision: the wait ends on the retirement's answer, on a claim released
+// without one — which looks again, the segment having become retirable or
+// held — on the core's close, or on the caller's context, never on a timer.
+// A hand-over or requeue signals nothing: that retirement is still to come.
 func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
-	for range ackRetireSteps {
+	for steps := 0; steps < ackRetireSteps; {
 		gone := c.ackWaits.wait(seg)
 		st, err := c.set.State(seg)
 		if errors.Is(err, segment.ErrNotInSet) {
@@ -546,6 +545,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 		if st == segment.Active {
 			// An acknowledged segment still open to appends is closed first:
 			// a retirement takes only a sealed or an ended one.
+			steps++
 			c.ackWaits.cancel(seg, gone)
 			if err := c.closeAcked(seg); err != nil {
 				return err
@@ -553,6 +553,7 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 			continue
 		}
 		if c.liveness.Held(seg) || len(c.dur.DeferredAgainst(seg)) > 0 {
+			steps++
 			c.ackWaits.cancel(seg, gone)
 			// The copy draws a spare of the repack reserve, which a pass reads
 			// once: a reserve the pool has not refilled yet would answer a
@@ -602,6 +603,10 @@ func (c *Core) retireAcked(ctx context.Context, seg core.SegmentID) error {
 					return nil
 				case retiredNotDurable:
 					return fmt.Errorf("journal: the acknowledged segment %d was unlinked, but its directory sync failed", seg)
+				case retiredReleased:
+					// The state may have changed: look again. A release
+					// spends no step of the close/repack/retire budget.
+					continue
 				}
 				return core.ErrClosed
 			case <-ctx.Done():
@@ -652,12 +657,13 @@ func (c *Core) closeAcked(seg core.SegmentID) error {
 	return nil
 }
 
-// ackRetireSteps bounds retireAcked's looks at one segment: one look closes
-// a segment still open to appends, one repacks a segment its live records
-// still hold, and one retires it, each look taking the state the last left.
+// ackRetireSteps bounds retireAcked's looks that change one segment: one
+// closes it, one repacks its live records, and one retires it. A look that
+// ends on a claim released without a retirement spends none.
 const ackRetireSteps = 3
 
-// retiredAnswer is what a waited-on retirement answered.
+// retiredAnswer is what a waited-on retirement, or a claim released without
+// one, answered.
 type retiredAnswer uint8
 
 const (
@@ -667,6 +673,8 @@ const (
 	retiredDurable
 	// retiredNotDurable is an unlink whose directory sync failed.
 	retiredNotDurable
+	// retiredReleased is a claim released without a retirement: look again.
+	retiredReleased
 )
 
 // retiredWaits hands each waiter of a segment its retirement's answer.
@@ -711,7 +719,8 @@ func (w *retiredWaits) cancel(seg core.SegmentID, ch chan retiredAnswer) {
 	}
 }
 
-// done hands every waiter of seg the retirement's answer r.
+// done hands every waiter of seg the answer r: its retirement's, or the
+// claim-released one that makes the waiter look again.
 func (w *retiredWaits) done(seg core.SegmentID, r retiredAnswer) {
 	w.mu.Lock()
 	chs := w.waits[seg]

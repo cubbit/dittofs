@@ -62,10 +62,7 @@ type corruptRecord struct {
 // at is the offset of the record the drop names: the catalogue entry's where
 // one named it, the scanned header's otherwise.
 func (c corruptRecord) at() int64 {
-	if c.Drop.Entry.RecordOffset != 0 {
-		return c.Drop.Entry.RecordOffset
-	}
-	return c.Drop.Header.Offset
+	return c.header().Offset
 }
 
 // tails is the classing's answer for every own and unverified-header segment.
@@ -98,6 +95,14 @@ type tails struct {
 	// open that fails carries them in its error. Ascending by segment,
 	// then start.
 	Ranges []core.NamedRange
+
+	// Covered holds, per segment, the byte spans of corrupt drops a live
+	// twin accounted for, so the range needs no loss record.
+	Covered map[core.SegmentID][][2]int64
+
+	// Unbounded holds named predecessors whose truncated-away suffix no
+	// range can bound, so their debt is unnamed however the remnant tiles.
+	Unbounded []core.SegmentID
 }
 
 // isCounted answers whether a reconciled record on disk names exactly the
@@ -244,14 +249,15 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 					// journal rather than refusing it. The reconcile it
 					// owes is recorded on disk (this open's own reconcile
 					// record) and reported in Stats.Recovery.Owed. The
-					// engine serves no share of a journal that owes the
-					// reconcile until it runs one (RFC 8 section 2.5), so
-					// content a stable overwrite the range lost superseded
-					// is not read as current. Withdrawn when the engine runs
-					// the reconcile at start; the ceiling is the open
-					// itself: the range is counted, its segment damaged, the loss
-					// generation raised and the reconcile owed on disk, so
-					// no later open loses the debt —
+					// engine serves no share of a journal whose owed
+					// reconcile is unnamed until it runs one (RFC 8
+					// section 2.5), so content a stable overwrite the
+					// range lost superseded is not read as current.
+					// Withdrawn when the engine runs the reconcile at start;
+					// the ceiling is the open itself: the range is counted,
+					// its segment damaged, the loss generation raised and
+					// the reconcile owed on disk, so no later open loses
+					// the debt —
 					// TestRFC28Reconcile_V6NeverServed pins the row red
 					// over the fail-open.
 					//
@@ -354,6 +360,11 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 				start := min(sc.RecordsEnd, sc.Size)
 				if sc.Size <= format.SegmentHeaderSize || sc.RecordsEnd <= format.SegmentHeaderSize {
 					start = 0
+				}
+				// Only a per-range record naming this exact end judges the
+				// truncated-away suffix; a record covering the remnant does not.
+				if !isCounted(counted, id, start, sc.Size) {
+					out.Unbounded = append(out.Unbounded, id)
 				}
 				drops, serr := sweepRangeHeaders(rd, identity, sc, start, sc.Size)
 				if serr != nil {
@@ -491,14 +502,19 @@ func classifyTails(rd *reader, identity core.JournalID, named, unverified map[co
 // as the loss record's own body failing to read would have had the
 // journal never sealed; the tail the unsealed one draws always exists, for
 // the seal slot itself is one once its marker goes.
-func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map[core.SegmentID]bool) {
+func unsealByProof(tl *tails, fate *segmentFate, sc *segmentScan, unverified map[core.SegmentID]bool, marks map[core.SegmentID]core.SyncMark) {
 	// The corrupt entry set: keep what an unsealed classing corrupts — a
 	// drop the catalogue confined names no scanned header, and stays; one
-	// a scan's own Synced or a synced-through covering it names stays; the
-	// rest answer their place and leave.
+	// a scan's own Synced or a synced-through covering it names stays; one
+	// a caller's mark proves synced stays; the rest answer their place and
+	// leave.
 	syncedAt := make(map[int64]bool, len(sc.Dropped))
+	mark, marked := marks[sc.ID]
 	for _, d := range sc.Dropped {
 		if d.Synced || d.Header.Offset < sc.SyncedThrough {
+			syncedAt[d.Header.Offset] = true
+		}
+		if marked && d.Header.Offset < mark.Through {
 			syncedAt[d.Header.Offset] = true
 		}
 	}

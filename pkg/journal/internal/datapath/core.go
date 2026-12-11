@@ -277,16 +277,23 @@ type coreOptions struct {
 	check func() error
 }
 
+// unmarkShardCount is the number of mutexes that serialize Unmark calls.
+// A file's shard is a hash of its id, so the table is bounded and a retry
+// of one file cannot interleave with another call of the same file.
+const unmarkShardCount = 64
+
 // Core is the journal's assembled write and read paths: the placement index,
 // the segment streams, the durability layer over them, and the counters that
 // follow the index's held-state deltas.
 //
-// decision: a Core owns no lock that spans I/O. The one domain it uses is the
-// file append domain, taken through its domain table and held across a file's
-// append and publish, which includes I/O; its counters are atomics. Its two
-// mutexes, the dirty-file list's and the per-share ledger's, are leaves, each
-// held only for a map operation. Revisit
-// if a core-wide invariant ever needs a mutex that outlives one.
+// decision: a Core owns no lock that spans I/O except an Unmark shard, which
+// serializes one file's unmark across its durability wait and is taken before
+// the file append domain, never while holding it. The one domain it uses is
+// the file append domain, taken through its domain table and held across a
+// file's append and publish, which includes I/O; its counters are atomics.
+// Its other mutexes, the dirty-file list's, the per-share ledger's and the
+// unmark pending map's, are leaves, each held only for a map operation.
+// Revisit if a core-wide invariant ever needs a mutex that outlives one.
 type Core struct {
 	index         *index.Index
 	dirtyFiles    dirtyList
@@ -348,6 +355,24 @@ type Core struct {
 	// tag's records as unindexed — the figures alone cannot tell the
 	// window from a forget that finished.
 	forgetEpoch atomic.Uint64
+
+	// unmarkShards serializes Unmark calls of one file across the durability
+	// wait, so a retry cannot overtake the call that left a pending record.
+	// A shard is held only across one Unmark; unrelated files share a shard
+	// only by hash collision.
+	//
+	// decision: unmarkShards is unranked: each shard is held across an
+	// Unmark's append and durability wait, which take locks of their own,
+	// and no ranked domain orders them.
+	unmarkShards [unmarkShardCount]sync.Mutex
+	// unmarkMu guards unmarkPending. unmarkPending holds, per file, the
+	// extents whose bits an Unmark cleared but whose records are not known
+	// durable, with the version each record must carry.
+	//
+	// decision: unmarkMu is a leaf: it guards unmarkPending alone and is
+	// never held across a call into another domain.
+	unmarkMu      sync.Mutex
+	unmarkPending map[core.FileID][]pendingUnmark
 
 	held, dirty, retained atomic.Int64
 	writtenBytes          atomic.Uint64
@@ -501,8 +526,9 @@ type Core struct {
 	// forgetting is the set of tags whose Forget path is running — the mark
 	// that path sets on the registry before its barrier and clears when it
 	// returns. Its reader, isForgetting, is what the reclamation pass's
-	// copies consult under a file's append domain; the setter belongs to the
-	// Forget path, which does not exist yet, so the set lands empty and
+	// copies consult under a file's append domain; markForgetting and
+	// clearForgetting are the setter and clearer the Forget path uses, so the
+	// set is empty until a forget runs and
 	// reads that way. See shares.go.
 	forgetting map[core.ShareTag]struct{}
 	// decision: forgettingMu is a leaf. It guards the mark set's lookups and
@@ -573,6 +599,27 @@ func New(deps Deps, state State) (*Core, error) {
 // built rather than handing it one, since New builds its own.
 func (c *Core) Set() *segment.Set { return c.set }
 
+// SetAfterReappend installs f, run after a content re-append repoints its
+// record, with the record's tag and new segment. It is a test seam for the
+// forget window's re-append ledger. It is installed before the re-append it
+// serves, with no pass of the watched records running.
+//
+// decision: an exported setter with no production caller, because the rows
+// that order a re-append against a forget plant their records through the
+// journal package's own fixtures, which cannot reach this package's test
+// files. Overturned when those rows move into this package.
+func (c *Core) SetAfterReappend(f func(core.ShareTag, core.SegmentID)) {
+	c.dur.SetAfterReappend(f)
+}
+
+// SetBeforeReappendAppend installs f, run before a content re-append takes
+// the forget gate's read side, so a test can hold one there while a forget
+// takes its snapshot. It is a test seam, installed before the re-append it
+// serves.
+func (c *Core) SetBeforeReappendAppend(f func(core.ShareTag)) {
+	c.dur.SetBeforeReappendAppend(f)
+}
+
 func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// A caller's State can carry a rebuilt set; the set the core did not
 	// build gains a retirement worker only through the open payload below,
@@ -638,7 +685,13 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	// cache — the index, the counters, the domains and Account are all of
 	// the core's own — so nothing downstream constrains this order.
 	d, err := durability.New(durability.Config{
-		Landed:   func(tag core.ShareTag, n int64) { c.cap.Landed(tag, n) }, // c.cap is set before d.Start
+		Landed: func(tag core.ShareTag, n int64) { c.cap.Landed(tag, n) }, // c.cap is set before d.Start
+		ReappendRegister: func(oldLoc, newLoc segment.Location) {
+			tr.RegisterReappend(oldLoc, newLoc)
+		},
+		ReappendAbandon: func(at segment.Location) {
+			tr.AbandonReappend(at)
+		},
 		Clock:    deps.Clock,
 		Domains:  domains,
 		Tracer:   deps.Tracer,
@@ -1004,6 +1057,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		return err == nil
 	})
 	state.Set.OnSeal(tr.SealObserved)
+	// A claim released without a retirement wakes the acknowledgement parked
+	// on it: the segment may be retirable now, or held and owed a repack.
+	state.Set.OnClaimRelease(func(id core.SegmentID) {
+		c.ackWaits.done(id, retiredReleased)
+	})
 
 	// The repack pass over the core's own pieces: the selector claims the
 	// candidates a pass runs over, the copier copies and carries under the
@@ -1236,7 +1294,21 @@ func (c *Core) Repack(ctx context.Context, budget int64, scope reclaim.Scope) (i
 	if c.closed() {
 		return 0, core.ErrClosed
 	}
+	// A pass at the journal's capacity needs a spare to copy into, and the
+	// spares a roll frees arrive only once the seals it left behind settle.
+	// Wait them out before the pass, so it does not stop short for want of a
+	// spare the seals are about to free.
+	if err := c.streams.WaitSeals(ctx); err != nil {
+		return 0, err
+	}
 	out, err := c.repack.Run(ctx, budget, scope)
+	// The pass's copies may have rolled their streams, leaving the seals of
+	// the segments they left running behind. Wait them out before answering:
+	// a caller at the journal's capacity spends the freed storage on its next
+	// write, and a spare the seal has not freed yet is not spendable.
+	if werr := c.streams.WaitSeals(ctx); err == nil && werr != nil {
+		err = werr
+	}
 	if out.Bytes > 0 {
 		c.repackedBytes.Add(uint64(out.Bytes))
 	}
@@ -1270,6 +1342,11 @@ func deferredLossOf(l durability.Loss) reclaim.DeferredLoss {
 
 // Durability returns the durability layer.
 func (c *Core) Durability() *durability.Durability { return c.dur }
+
+// LossGeneration reads the directory's loss generation without collecting
+// the rest of the statistics: the engine's write verifier samples it on
+// every write and commit.
+func (c *Core) LossGeneration() uint64 { return c.dur.Generation() }
 
 // ReadOnlyRefusal is the refusal a call that would append a record answers
 // at once on a read-only journal (RFC 1 section 5.4), or nil: the durability
@@ -1461,6 +1538,24 @@ func (c *Core) SparesReady() bool { return c.pool.SparesReady() }
 // other half of the same hook, for a caller that must not time the pool's
 // makes and conditioning beside its own writes.
 func (c *Core) WaitIdle(ctx context.Context) error { return c.pool.WaitIdle(ctx) }
+
+// WaitReserveSpare blocks until the pool holds a ready spare of the repack
+// reserve, or reports the pool's word for why it stopped filling.
+func (c *Core) WaitReserveSpare(ctx context.Context) error {
+	return c.pool.WaitReserveSpare(ctx)
+}
+
+// WaitPass blocks until the journal's idle sealer is waiting on its timer
+// and returns a channel closed when the pass the next clock advance wakes
+// completes. A journal with no idle sealer returns a closed channel.
+func (c *Core) WaitPass(ctx context.Context) (<-chan struct{}, error) {
+	if c.sealer == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch, nil
+	}
+	return c.sealer.WaitPass(ctx)
+}
 
 // WaitRecordSpares blocks until the pool holds n spares a header-only
 // record's roll can take, or reports the pool's word for why it stopped

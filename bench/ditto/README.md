@@ -1,26 +1,28 @@
 # Nightly performance run on a dedicated host
 
-`night.sh` measures DittoFS, built from `develop`, twice a night on one quiet Linux host: over
-SMB against Samba, and over NFS against the kernel's NFS server (`knfsd`). Each comparison
-boils down to one figure — the geometric mean of DittoFS's performance over the baseline's,
-point by point — and the night's headline is the geometric mean of the two figures.
-`nfs_night.sh`, a cell of its own after it, runs RFC 20 §6.10's end-to-end benchmark over NFS
-against `knfsd`, scored apart ([below](#the-nfs-end-to-end-night)).
+`night.sh` measures DittoFS, built from `develop`, on one quiet Linux host: the core comparison
+runs over NFS against the kernel's NFS server (`knfsd`), and, rotating one a night, against
+NFS-Ganesha and the S3-backed FUSE mounts JuiceFS, rclone and s3fs. Over SMB it measures against
+Samba once SMB has file operations. Each comparison boils down to one figure — the geometric
+mean of DittoFS's performance over the baseline's, point by point — and the night's headline is
+the geometric mean of the core figures. `nfs_night.sh`, a cell of its own after it, runs
+RFC 20 §6.10's end-to-end benchmark over NFS against `knfsd`, scored apart
+([below](#the-nfs-end-to-end-night)).
 
 ## What runs
 
 Each target serves one share on loopback, mounted by the kernel client with one fixed option set
-per protocol. The four targets run one after the other, never two together, each after an
+per protocol. The core targets run one after the other, never two together, each after an
 `fstrim` of the data's file system (a smoke run, or one within minutes of its deadline,
-skips it). Each comparison's two targets take turns going first — one
-order on odd days and its reversal on even ones — and on a calibration night they swap again on
-every repeat; which comparison runs first (SMB or NFS) swaps from one date to the next. On an
-even day the first repeat is `dittofs, samba, dittofs-nfs, knfsd` (the second, on a calibration
-night, `samba, dittofs, knfsd, dittofs-nfs`), and an odd day starts from the reversal.
-`COMPARISONS` picks the comparisons a night runs: `nfs`, `smb`, or `nfs smb`, the default. One
-left out starts no target and is neither scored nor reported missing (the night's `comparisons`
-file names what ran), so the night has no aggregate and its title says the comparison is off;
-any other word stops the night at its start with exit 2.
+skips it). Each comparison's two targets take turns going first — one order on odd days and
+its reversal on even ones — and on a calibration night they swap again on every repeat.
+`nfs` stays first among the core comparisons. A competitor runs both protocol versions and
+reuses the core DittoFS result directory at each.
+`COMPARISONS` picks the comparison keys a night runs (`nfs`, `nfs-v41`, `smb`, and
+`ganesha`/`juicefs`/`rclone`/`s3fs` with an optional `-v41`); `ROTATE=1` narrows the
+competitors to one a night. One left out is neither scored nor reported missing (the night's
+`comparisons` file names what ran), though a shared DittoFS target may still start for a
+companion comparison; only the core `smb` and `nfs` can be "off". Any other word stops the night at its start with exit 2.
 
 - **SMB, DittoFS vs Samba**: SMB 3.1.1, `cache=none`, signing on, encryption and compression
   off. DittoFS is the same server as the NFS side's (a Badger metadata store and the local
@@ -90,6 +92,87 @@ runs move to another host. The night takes the lock of the scenario runs, so the
 overlap. Every step is cut to end by the hard stop, 05:45; a step that reaches its box is
 killed and recorded as `timeout`.
 
+## Competitor runs
+
+Every competitor comparison measures the same thing: NFS speed on this host, with the S3-backed
+systems' data going through a loopback S3. It makes no durability-tier claim. A competitor's
+**regressions** are tracked, never flagged; a step that **fails** still fails the night and
+opens the alert, as any other target's failure does. `ROTATE=1` picks
+one competitor from `COMPARISONS` a night, by the day number, so each gets a night in turn
+beside the core `nfs` and `nfs-v41` comparisons. `COMPARISONS` names the comparison keys
+(`ganesha`, `juicefs`, `rclone`, `s3fs`, and each with a `-v41` suffix); a night's `comparisons`
+file names what ran, and only the core `smb` and `nfs` comparisons can be "off".
+
+All targets run at **NFSv3 and NFSv4.1**, DittoFS and knfsd included. The v4.1 runs use
+`NFS41_OPTS`; DittoFS's `nfs` target serves both versions, and the other servers are started
+with 4.1 enabled. Each version is its own results directory (`r1/<target>-v41`), so scoring
+never mixes them.
+
+A write point on an S3-backed mount acknowledges once the write is staged and uploads in the
+background (`--writeback`, `--vfs-write-back 0s`), and `drop_caches`' sync does not wait for
+that queue. Until the figures are written up, read points on those systems are noted as
+contended by the layout's and the write points' background uploads.
+
+The competitor comparisons score the **compact set**, the same on both sides of each comparison:
+the matrix at 1 and 8 threads (8 scored points), the six small-file points, and `bigwrite` at 30 GiB
+with 1 and 4 threads. The full 90–100 GiB points are impossible for the S3-backed mounts, whose
+write also lands in the cache and the object store on the same data disk; the guard counts both
+copies. With the compact set a system's night fits beside the core comparison; the core `nfs`
+comparison keeps the full set.
+
+Targets and servers:
+
+| Comparison | DittoFS target | Baseline | How the baseline runs |
+|---|---|---|---|
+| `nfs` | `dittofs-nfs` | `knfsd` | the kernel's server, v3 |
+| `nfs-v41` | `dittofs-nfs-v41` | `knfsd-v41` | the kernel's server, v4.1, `fsid=0` |
+| `ganesha` | `dittofs-nfs` | `ganesha` | NFS-Ganesha, FSAL_VFS, its own ports 18649/18650, v3 |
+| `ganesha-v41` | `dittofs-nfs-v41` | `ganesha-v41` | NFS-Ganesha over its own export, v4.1 |
+| `juicefs` | `dittofs-nfs` | `juicefs` | `juicefs mount --writeback`, re-exported by knfsd, v3 |
+| `juicefs-v41` | `dittofs-nfs-v41` | `juicefs-v41` | a separate cache and mount, re-exported at v4.1 |
+| `rclone` | `dittofs-nfs` | `rclone` | `rclone mount --vfs-cache-mode writes`, re-exported by knfsd, v3 |
+| `rclone-v41` | `dittofs-nfs-v41` | `rclone-v41` | a separate cache and mount, re-exported at v4.1 |
+| `s3fs` | `dittofs-nfs` | `s3fs` | `s3fs` with its local cache, re-exported by knfsd, v3 |
+| `s3fs-v41` | `dittofs-nfs-v41` | `s3fs-v41` | a separate cache and mount, re-exported at v4.1 |
+
+The S3-backed mounts use one loopback **SeaweedFS** per target (`bench/ditto/competitors.sh`),
+on ports 18333/19333/18080/18888, and plain HTTP: the traffic never leaves loopback, and DittoFS
+does not join this comparison until its remote store lands. Every measured port is asserted
+loopback before a step, as the core targets' are; the re-export's `rpc.mountd`, wide by nature
+like the core knfsd target's, is recorded in the target's log rather than asserted.
+
+`setup.sh competitors` installs the packages and the two pinned release binaries. The release
+binaries are fetched only with a checksum: set `JUICEFS_URL`/`JUICEFS_SHA256` and
+`SEAWEEDFS_URL`/`SEAWEEDFS_SHA256` (a missing pair refuses the setup). Flags the packaged
+versions may spell differently are marked `VERIFY` in `competitors.sh`; the first smoke run on
+a host is what confirms them.
+
+### How to test on the host
+
+As root, from the branch checkout, outside the nightly window:
+
+```sh
+bench/ditto/setup.sh competitors
+SMOKE=yes COMPARISONS="nfs nfs-v41 ganesha ganesha-v41 juicefs juicefs-v41 rclone rclone-v41 s3fs s3fs-v41" \
+  ROTATE=0 HARNESS=local bench/ditto/night.sh
+# all ten comparisons in one smoke night, a few minutes each
+column -t /var/tmp/dittofs-perf/smoke-*/steps.tsv
+cat /var/tmp/dittofs-perf/smoke-*/slack.txt
+ss -ltn   # afterwards: no 2049, 18649/18650, 18333/28333, 19333/29333,
+           # 18080/28080, 18888/28888, 18412; no /srv/perf/mnt/fuse-* mounts
+```
+
+Then one full run of a single competitor, with the size trimmed to keep it short:
+
+```sh
+CALIBRATION=no COMPARISONS="nfs juicefs juicefs-v41" ROTATE=0 BIG_LIST="30g:1 30g:4" \
+  STOP_AFTER=14400 HARNESS=local bench/ditto/night.sh
+```
+
+Pass when every step is `ok`, each named comparison has a figure at each version, and a
+`kill -9` mid-run followed by a rerun reclaims the competitor servers and mounts it owns
+(a stale core NFS mount may still need one manual `umount`).
+
 ## The figures
 
 A point's value on a target is the median of its repeats. Its ratio is DittoFS's performance over
@@ -102,7 +185,8 @@ small files and large sequential writes over NFS.
 A comparison counts only when it is complete: every step feeding it finished, and each of its
 points has a value above zero on both its targets in every repeat. A night with an incomplete
 comparison posts the complete figure and names the missing one; a night with no complete figure
-at all says so. Either way the night fails. What it stores for later nights is what it
+at all says so. Either way the night fails, except that a competitor area the guard emptied is
+a note. What it stores for later nights is what it
 measured: a night with no complete figure stores no figure, while one with a single complete
 figure stores that figure too; either way it stores every point and area it did measure, and
 the later nights' medians use them — the 7-day comparisons run per entity, and a night that
@@ -315,21 +399,24 @@ On the dedicated host, `dt` runs the night as the `perf-night` suite
 cron rather than `setup.sh cron`'s. There the checkout is `dt`'s, at develop's latest commit, so
 `night.sh` runs it as it is, with no fetch and no hand-over, and also leaves `summary.json` and
 `slack.txt` in the cell's results. A step that fails or times out, a night that can't be
-scored, or one whose summary carries any failure at all or is missing the figure of a
-comparison it ran, makes `night.sh` exit 1, which fails the cell; a flag doesn't. A night whose
+scored, or one whose summary carries any failure at all or is missing the figure of a core
+comparison it ran, makes `night.sh` exit 1, which fails the cell; a guard-emptied competitor
+area is a note, and a flag doesn't fail. A night whose
 only failure is DittoFS's SMB start refused at the mount's ENOTSUP, while RFC 22's negotiation
 is not landed, with both baselines measured in every area
 and each point above zero in every repeat, exits 3, the state a `known.yaml` entry matching
 `exited 3` excuses; any other status that would match (3, or 30 to 39) leaves as 1.
 A run that never takes the lock exits 75.
 
-Until RFC 22's negotiation and data path land, the cell sets `COMPARISONS: nfs`: the SMB
-comparison would measure Samba alone beside the known refusal, which is host time for no
-DittoFS figure. Its nights post the NFS figure with "the SMB comparison off" in the title, and
-`known.yaml` stays empty, since no such night exits 3 and the refusal's entry would grade each
-passing night an unexpected pass. Once DittoFS's SMB start mounts, drop `COMPARISONS` from the
-cell's `env` to put the SMB comparison back; the limit and `STOP_AFTER` are already sized for
-both.
+Until RFC 22's negotiation and data path land, the cell runs `nfs` alone, not SMB: the SMB
+comparison would measure Samba alone beside the known refusal, which
+is host time for no DittoFS figure. Its nights say "the SMB comparison off" in the title, and
+`known.yaml` stays empty, since no such night exits 3. The cell keeps the 6 h limit sized
+for this comparison. `nfs-v41` and the competitor rotation (with `ROTATE: "1"`) are added
+only in a later change, after their smoke runs and a measured night show what they take
+beside the host's other cells; `nfs-v41` also needs a `CALIBRATION=yes` week before it can
+flag. Once DittoFS's SMB start mounts, add `smb` too; the limit and
+`STOP_AFTER` are already sized for it.
 
 `setup.sh remove` takes it all away again, apart from the packages, unless a run holds the lock.
 `setup.sh split-drive DEV --yes`

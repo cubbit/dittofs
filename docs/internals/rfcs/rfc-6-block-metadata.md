@@ -600,7 +600,7 @@ tiering, or moving between buckets — `Block` gains a `Store` field then.
 ### 2.4 FileData and holes
 
     FileData(file)         = { size, applied, removedThrough, removedFrom, Version, Charged, Modify, Change }   // fields of RFC 7's File value
-    Hole(file, start)      = { end, version, born }
+    Hole(file, start)      = { end, version, born, lost }
     Overwrite(file, start) = { end, version, born }
     Removal(file, version) = { start, end, kind, cut, cursor, done, ovSpan, holeCredit, charge, shard, fileVersion, clone }   // clone: { srcShare, src, srcOff, dstOff, len, asOf }, kind clone only
 
@@ -632,7 +632,11 @@ a live cut sees it, as an overwrite record does ([§3.3](#3.3%20Holes%2C%20not%2
 hole may likewise touch, without merging, an edge hole another removal not
 done masks ([§6.2](#6.2%20Truncation%20and%20deallocation)), and a hole a clone's batch writes at its extent's
 edge may touch a destination hole outside the extent until the transaction
-that sets the clone's `done` joins them ([§6.6](#6.6%20Clone%20and%20server-side%20copy)).
+that sets the clone's `done` joins them ([§6.6](#6.6%20Clone%20and%20server-side%20copy)). A hole record with `lost` set is
+not a hole but a run of a committed write the journal lost: it reads **Lost**,
+not zeros, so the covering lookup and every merge pass over it, while charging,
+removal and phase 2 treat it as a hole, and it may touch a hole it never merges
+with.
 
 An overwrite record is one extent `[start, end)` whose existing content a
 committed write replaced, and `version`, the journal version of the newest write
@@ -653,7 +657,10 @@ excluding holes, and writes the change as a usage delta
 ([RFC 16 §4.4](rfc-16-metadata-store.md#4.4%20Counters%20that%20many%20writers%20change)); a removal's phase 1 lowers it the same way, reading up to K
 holes in its extent to learn how many of the removed bytes were charged, and
 past K lowering it by the whole extent, less the edge holes it reads, and
-leaving the masked holes' bytes to be given back ([§6.2](#6.2%20Truncation%20and%20deallocation)). **Phase-2 batches
+leaving the masked holes' bytes to be given back ([§6.2](#6.2%20Truncation%20and%20deallocation)). A **Lost** extent is not
+charged either, since it holds no content ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)): the existence commit
+records a write's lost runs beside its holes, a later write over one charges
+the bytes it rewrites, and a removal gives back only bytes that were charged. **Phase-2 batches
 never write the File.** What they change in `Charged` — a hole credit given
 back, a clone's lowering for each source hole it writes ([§6.6](#6.6%20Clone%20and%20server-side%20copy)) — accumulates
 in the removal record's `charge`, which every batch writes anyway, and the

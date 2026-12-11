@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the night's own code, run with: python3 -m unittest bench.ditto.score_test
 
-Twelve things this file pins, none of them starting a server or needing root:
+The behaviours this file pins, none of them starting a server or needing root:
 
 - A night whose guard trims one bigwrite point on both targets suspends exactly the
   changed area's, the figure's and the aggregate's weekly comparisons — asserted as a
@@ -187,6 +187,27 @@ class ScoreComparisonSuspension(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
+    def test_a_one_sided_skip_drops_the_point_not_the_whole_area(self):
+        """A point the guard skips on DittoFS alone is dropped from that comparison's figure;
+        it must not turn its area, the NFS figure and the aggregate into None."""
+        work = tempfile.mkdtemp()
+        try:
+            night = write_night(work, "2026-11-24")
+            b = os.path.join(night, "r1", "dittofs-nfs", "bigwrite")
+            os.remove(os.path.join(b, "bigwrite-90g-t4.json"))
+            with open(os.path.join(b, "skipped.tsv"), "w") as f:
+                f.write("bigwrite-90g-t4\tskipped: over 85% of the disk\n")
+            _, extra = score(night)
+            fig = extra["figures"]["nfs"]
+            self.assertIsNotNone(fig["score"], "a one-sided skip took the NFS figure")
+            self.assertIsNotNone(fig["areas"]["large sequential writes"])
+            self.assertNotIn("bigwrite-90g-t4", fig["points"])
+            self.assertIsNotNone(extra["score"])
+            self.assertIn("bigwrite-90g-t4 skipped by the disk guard on dittofs-nfs only: "
+                          "dropped from the figure", extra["failures"])
+        finally:
+            shutil.rmtree(work)
+
     def test_point_skipped_on_each_side_in_different_repeats_names_both(self):
         work = tempfile.mkdtemp()
         try:
@@ -293,6 +314,18 @@ class ComparisonOff(unittest.TestCase):
         finally:
             shutil.rmtree(work)
 
+    def test_gate_requires_nfs_v41_when_it_ran(self):
+        work = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(work, "summary.json"), "w") as f:
+                json.dump({"results": {"extra": {"failures": [],
+                                                 "figures": {"nfs": {"score": 1.0},
+                                                             "nfs-v41": {"score": None}}}}}, f)
+            self.assertNotEqual(night_gate(work), 0,
+                                "a night with nfs-v41 enabled must fail without its figure")
+        finally:
+            shutil.rmtree(work)
+
     def test_bad_comparisons_stop_the_night_at_its_start(self):
         for value, want in (("nfs cifs", "'cifs' is no comparison"), ("nfs,smb", "'nfs,smb' is no comparison"),
                             (" ", "names no comparison")):
@@ -356,6 +389,142 @@ class LoopbackRowParsing(unittest.TestCase):
                                env={**os.environ, "PATH": work + ":" + os.environ["PATH"]})
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("ss failed for port 2049", r.stdout)
+        finally:
+            shutil.rmtree(work)
+
+
+COMPACT_MATRIX = ["seq-read-1m-t1", "seq-read-1m-t8", "seq-write-1m-t1", "seq-write-1m-t8",
+                  "rand-read-4k-t1", "rand-read-4k-t8", "rand-write-4k-t1", "rand-write-4k-t8"]
+COMPACT_BIG = ["30g-t1", "30g-t4"]
+
+
+def competitor_night(work, date, systems=("juicefs",), v41=True):
+    """A night.sh night with the NFS comparison plus one compact competitor comparison per
+    system, and both protocol versions when v41 is set."""
+    night = write_night(work, date)
+    # The fixture's full night is a sample of the matrix; the compact set needs 1-thread
+    # sequential points too, on every side of a comparison.
+    for t in ("dittofs-nfs", "knfsd"):
+        for nm in COMPACT_MATRIX:
+            path = os.path.join(night, "r1", t, "matrix", nm + ".json")
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    json.dump(fio(50 * 2**20), f)
+    rows, extra = [], []
+    for s in systems:
+        rows.append(f"start\t{s}\t1\tok\t1")
+        for step in ("matrix", "files", "bigwrite"):
+            rows.append(f"{step}\t{s}\t1\tok\t1")
+        b = os.path.join(night, "r1", s)
+        os.makedirs(os.path.join(b, "matrix"), exist_ok=True)
+        for nm in COMPACT_MATRIX:
+            with open(os.path.join(b, "matrix", nm + ".json"), "w") as f:
+                json.dump(fio(25 * 2**20), f)
+        os.makedirs(os.path.join(b, "files"), exist_ok=True)
+        for sz in ("4k", "64k", "1792k"):
+            for k in ("create", "read"):
+                with open(os.path.join(b, "files", f"files-{sz}-{k}.json"), "w") as f:
+                    json.dump(fio(3 * 2**20), f)
+        os.makedirs(os.path.join(b, "bigwrite"), exist_ok=True)
+        for p in COMPACT_BIG:
+            with open(os.path.join(b, "bigwrite", f"bigwrite-{p}.json"), "w") as f:
+                json.dump(fio(350 * 2**20), f)
+        if v41:
+            rows.append(f"start\t{s}-v41\t1\tok\t1")
+            for step in ("matrix", "files", "bigwrite"):
+                rows.append(f"{step}\t{s}-v41\t1\tok\t1")
+            shutil.copytree(b, os.path.join(night, "r1", s + "-v41"))
+    if v41:
+        for t in ("dittofs-nfs", "knfsd"):
+            rows.append(f"start\t{t}-v41\t1\tok\t1")
+            for step in ("matrix", "files", "bigwrite"):
+                rows.append(f"{step}\t{t}-v41\t1\tok\t1")
+            shutil.copytree(os.path.join(night, "r1", t), os.path.join(night, "r1", t + "-v41"))
+    with open(os.path.join(night, "steps.tsv"), "a") as f:
+        f.write("\n".join(rows) + "\n")
+    named = ["nfs"] + list(systems)
+    if v41:
+        named += [s + "-v41" for s in systems] + ["nfs-v41"]
+    with open(os.path.join(night, "comparisons"), "w") as f:
+        f.write(" ".join(named) + "\n")
+    return night
+
+
+class CompetitorComparisons(unittest.TestCase):
+    """A competitor run scores each system against the same DittoFS target, at both protocol
+    versions, and its figures never enter the aggregate or the banded nightly entities."""
+
+    def test_one_dittofs_run_feeds_both_versions_and_every_system(self):
+        work = tempfile.mkdtemp()
+        try:
+            score(competitor_night(work, "2026-11-10"), {"CALIBRATION": "yes"})
+            out, extra = score(competitor_night(work, "2026-11-11"))
+            self.assertEqual(extra["failures"], [])
+            self.assertEqual(sorted(extra["figures"]),
+                             sorted(["nfs", "nfs-v41", "juicefs", "juicefs-v41"]))
+            for c in extra["figures"]:
+                self.assertIsNotNone(extra["figures"][c]["score"], c)
+            self.assertIsNone(extra["score"], "a competitor figure never enters the aggregate")
+            self.assertEqual(extra["off"], ["smb"])
+            # The compact set is what a competitor comparison scores.
+            self.assertEqual(len(extra["figures"]["juicefs"]["points"]), 16)
+            self.assertEqual(len(extra["figures"]["nfs-v41"]["points"]), 16,
+                             "nfs-v41 must score the compact set")
+            self.assertEqual(len(extra["figures"]["nfs"]["points"]), 19)
+            band = json.load(open(os.path.join(work, "band.json")))["bands"]
+            self.assertFalse([k for k in band if k.startswith("juicefs")],
+                             "a competitor entity entered the banded nightly set")
+            title = out.splitlines()[0]
+            self.assertTrue(title.startswith("DittoFS at 100% of knfsd over NFS"), title)
+            self.assertIn("vs JuiceFS over NFS vs JuiceFS", title)
+        finally:
+            shutil.rmtree(work)
+
+    def test_the_aggregate_is_smb_and_nfs_only(self):
+        """With SMB complete, a competitor figure must not enter the aggregate."""
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11")
+            with open(os.path.join(night, "comparisons"), "w") as f:
+                f.write("smb nfs nfs-v41 juicefs juicefs-v41\n")
+            _, extra = score(night)
+            self.assertIsNotNone(extra["score"])
+            want = (extra["figures"]["smb"]["score"] * extra["figures"]["nfs"]["score"]) ** 0.5
+            self.assertAlmostEqual(extra["score"], want, places=9)
+        finally:
+            shutil.rmtree(work)
+
+    def test_an_s3_guard_skip_is_a_note_and_does_not_fail_the_gate(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11")
+            b = os.path.join(night, "r1", "juicefs", "bigwrite")
+            for p in COMPACT_BIG:
+                os.remove(os.path.join(b, f"bigwrite-{p}.json"))
+            with open(os.path.join(b, "skipped.tsv"), "w") as f:
+                f.write("bigwrite-30g-t1\tskipped: over 85%\nbigwrite-30g-t4\tskipped: over 85%\n")
+            _, extra = score(night)
+            self.assertEqual(extra["failures"], [], "the S3 two-copy guard is a note, not a failure")
+            self.assertTrue(any("area empty" in n for n in extra["notes"]), extra["notes"])
+            self.assertIsNone(extra["figures"]["juicefs"]["score"])
+            self.assertEqual(night_gate(night), 0,
+                             "a guard-emptied competitor area must not fail the night")
+        finally:
+            shutil.rmtree(work)
+
+    def test_a_competitor_failure_leaves_only_its_comparisons_incomplete(self):
+        work = tempfile.mkdtemp()
+        try:
+            night = competitor_night(work, "2026-11-11")
+            with open(os.path.join(night, "steps.tsv")) as f:
+                rows = f.read().replace("matrix\tjuicefs\t1\tok", "matrix\tjuicefs\t1\tfail")
+            with open(os.path.join(night, "steps.tsv"), "w") as f:
+                f.write(rows)
+            _, extra = score(night)
+            self.assertIsNotNone(extra["figures"]["nfs"]["score"])
+            self.assertIsNone(extra["figures"]["juicefs"]["score"])
+            self.assertIsNotNone(extra["figures"]["juicefs-v41"]["score"],
+                                 "a v3 failure must not take the v4.1 comparison")
         finally:
             shutil.rmtree(work)
 
@@ -437,7 +606,8 @@ class NFSNight(unittest.TestCase):
                 with self.subTest(point=point):
                     work = tempfile.mkdtemp()
                     try:
-                        _, extra = score(write_nfs_night(work, "2026-11-11", drop=point))
+                        out, extra = score(write_nfs_night(work, "2026-11-11", drop=point))
+                        self.assertIn("incomplete, no figure tonight", out.splitlines()[0])
                         fig = extra["figures"]["nfs-night"]
                         self.assertIsNone(fig["areas"][area])
                         self.assertIsNone(fig["score"])
@@ -446,6 +616,18 @@ class NFSNight(unittest.TestCase):
                                          extra["failures"])
                     finally:
                         shutil.rmtree(work)
+
+    def test_a_smoke_night_still_reports_its_named_point_missing(self):
+        """The smoke exception belongs to the compact comparisons only: nfs-night keeps its
+        named set, so a missing point is still an incomplete area."""
+        work = tempfile.mkdtemp()
+        try:
+            _, extra = score(write_nfs_night(work, "2026-11-11", drop="v41-write-n1"),
+                             {"SMOKE": "yes"})
+            self.assertIsNone(extra["figures"]["nfs-night"]["areas"]["throughput"])
+            self.assertIsNone(extra["figures"]["nfs-night"]["score"])
+        finally:
+            shutil.rmtree(work)
 
     def test_every_step_nfs_night_records_maps_to_areas(self):
         with open(os.path.join(HERE, "nfs_night.sh")) as f:

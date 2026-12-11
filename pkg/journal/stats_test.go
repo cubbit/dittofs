@@ -111,6 +111,31 @@ func TestStats_AfterCloseIsZero(t *testing.T) {
 	}
 }
 
+// TestLossGenerationIsTheFigureStatsServes covers the accessor the engine's
+// write verifier reads: it serves the generation Stats reports, follows a
+// raise, and reads zero after Close as Stats reads its zero Stats.
+func TestLossGenerationIsTheFigureStatsServes(t *testing.T) {
+	j := newTestJournal(t)
+	withLimit(t, j)
+
+	if got, want := j.LossGeneration(), j.Stats().LossGeneration; got != want {
+		t.Fatalf("LossGeneration() = %d on a fresh journal, want the figure Stats serves: %d", got, want)
+	}
+	raised := j.core.Durability().RaiseCounted(1)
+	if raised == 0 {
+		t.Fatalf("RaiseCounted(1) = 0, want the generation raised past zero")
+	}
+	if got, want := j.LossGeneration(), j.Stats().LossGeneration; got != want || got != raised {
+		t.Fatalf("LossGeneration() = %d, Stats().LossGeneration = %d after the raise, want both %d", got, want, raised)
+	}
+	if err := j.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := j.LossGeneration(); got != 0 {
+		t.Fatalf("LossGeneration() after Close = %d, want 0", got)
+	}
+}
+
 // TestStats_CountersReadZeroOnAFreshOpen checks a journal that has done
 // nothing reports zero counters.
 func TestStats_CountersReadZeroOnAFreshOpen(t *testing.T) {
@@ -269,6 +294,10 @@ func TestStats_ServesTheEndedUnreclaimedFigure(t *testing.T) {
 	// bytes enter the journal-wide figure, and its records raise the
 	// share's candidate measure a share-scoped pass reads.
 	writeAtReady(t, h, id, 40<<10, bytes.Repeat([]byte{'c'}, 40<<10))
+	// The seal runs behind the roll; the sync waits it out.
+	if _, err := h.Sync(t.Context(), id); err != nil {
+		t.Fatalf("the sync after the roll: %v", err)
+	}
 	st := j.Stats()
 	if st.UnreclaimedEndedBytes < 16<<10 {
 		t.Fatalf("journal-wide UnreclaimedEndedBytes = %d after the roll sealed the superseding segment, want at least the superseded %d bytes", st.UnreclaimedEndedBytes, 16<<10)

@@ -26,6 +26,9 @@ func TestRetireWiringRetiresEmptiedSegments(t *testing.T) {
 	// A write past the segment cap rolls the stream, so the first segment
 	// seals full and holds the write's first records.
 	mustWrite(t, c, s, f, 0, make([]byte, 2*testSegmentCap))
+	// The last roll's seal runs behind the stream; the sync waits it out, so
+	// the snapshot below sees every segment the write sealed.
+	syncFiles(t, c, f)
 	var sealedIDs []core.SegmentID
 	var sealedBytes int64
 	for _, r := range c.set.Snapshot() {

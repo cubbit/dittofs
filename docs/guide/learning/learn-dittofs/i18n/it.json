@@ -38,10 +38,11 @@
     },
     "adapters": {
       "name": "Gli adapter",
-      "blurb": "Come NFS e SMB parlano con il filesystem: un solo percorso per ogni richiesta e le stesse regole per ogni protocollo — poi ciò che è proprio di SMB, e cosa vede un client Windows quando un nodo sparisce.",
+      "blurb": "Come NFS e SMB parlano con il filesystem, con un solo percorso per ogni richiesta e le stesse regole per ogni protocollo. Poi le parti specifiche di SMB e di NFS, e che cosa vede un client quando un nodo viene a mancare.",
       "parts": [
         "Il modello",
-        "SMB"
+        "SMB",
+        "NFS"
       ]
     },
     "open-state": {

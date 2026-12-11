@@ -202,3 +202,44 @@ func TestSinceYieldsOverAsTheJournalDoes(t *testing.T) {
 }
 
 func sameSeen(a, b seen) bool { return a.e == b.e && slices.Equal(a.over, b.over) }
+
+// TestReconciledSettlesWhateverIsOwed holds the fake to the real journal's
+// own contract: Reconciled settles whatever is owed, because the caller is
+// the one that decides which debt may be settled. A fake that kept an
+// unnamed debt would hide an engine fail-open instead of exercising it.
+func TestReconciledSettlesWhateverIsOwed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		open func(t *testing.T) engine.Journal
+	}{
+		{"fake", func(t *testing.T) engine.Journal {
+			j := NewFakeJournal()
+			j.OweReconcile() // unnamed: a reconcile with no per-range record
+			return j
+		}},
+		{"journal", func(t *testing.T) engine.Journal {
+			f := journaltest.New(t)
+			f.Shutdown()
+			// A bare reconcile record, no per-range record following it: the
+			// shape whose debt is unnamed on the next open.
+			journaltest.PlantBareReconcile(t, f, 1000, 400)
+			if err := f.TryReopen(); err != nil {
+				t.Fatalf("reopen over the bare reconcile record: %v", err)
+			}
+			return engine.JournalOf(f.J)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j := tc.open(t)
+			if !j.Stats().Recovery.Owed {
+				t.Fatalf("the journal does not owe the reconcile before Reconciled")
+			}
+			if err := j.Reconciled(t.Context()); err != nil {
+				t.Fatalf("Reconciled: %v", err)
+			}
+			if j.Stats().Recovery.Owed {
+				t.Fatalf("Reconciled left the debt owed, want it settled")
+			}
+		})
+	}
+}

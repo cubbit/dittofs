@@ -70,43 +70,66 @@ empty one. And, behind the `DITTOFS_OTLP_ENDPOINT` environment gate, its
 journals' spans, over OTLP/HTTP: no key in the configuration file turns tracing
 on, the gate is the environment alone, and unset it leaves the node untraced.
 
-Run the Grafana LGTM stack — Loki, Grafana, Tempo and Prometheus in one image,
-Grafana on 3000 and OTLP/HTTP on 4318. Prometheus in the image needs the node
-as a scrape target: the image's own config at `/otel-lgtm/prometheus.yaml`
-carries no scrape (its metrics arrive over OTLP), and a mounted file replaces
-it wholesale, so start from the image's own (`docker/prometheus.yaml` in the
-`grafana/docker-otel-lgtm` repository, whose `otlp` and `storage` sections
-the image's dashboards need) and append, for a node configured with
-`metrics.listen: 127.0.0.1:9100`, the job below
-(`host.docker.internal` reaches the host from Docker Desktop; on Linux pass
-`--add-host=host.docker.internal:host-gateway`):
-
-```yaml
-scrape_configs:
-  - job_name: dittofs
-    static_configs:
-      - targets: ["host.docker.internal:9100"]
-```
-
-Mount it where the image reads it:
+On a dev or bench machine, start the local stack
+([contributing.md](contributing.md#local-monitoring-stack)): Loki, Grafana,
+Tempo and Prometheus in one image plus node-exporter, with Grafana on
+`127.0.0.1:3000` and OTLP/HTTP on `127.0.0.1:4318`.
 
 ```sh
-docker run --name otel-lgtm -p 3000:3000 -p 4318:4318 \
-  -v "$(pwd)/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro" \
-  grafana/otel-lgtm:latest
+scripts/monitoring.sh start
 ```
 
 Then start the node with the gate:
 
 ```sh
-DITTOFS_OTLP_ENDPOINT=http://localhost:4318 dfs start
+DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 dfs start
 ```
 
-The export is unauthenticated OTLP/HTTP to whatever the variable names, in
-clear for an `http` URL, and every span carries the journal's identity: point it only at a collector you
-trust, on a network you control.
+`scripts/monitoring.sh status` prints that endpoint. The export is
+unauthenticated OTLP/HTTP to whatever the variable names, in clear for an `http`
+URL, and every span carries the journal's identity: point it only at a collector
+you trust, on a network you control. The receivers are published on loopback;
+the raw-table rule for runtimes without a loopback guard is in
+[contributing.md](contributing.md#local-monitoring-stack). Traces are stored
+with the rest of the stack's data, in `MONITORING_DATA_DIR` or the default
+volume.
 
-What to look for, in Grafana's Explore:
+For a run whose numbers you compare, leave `DITTOFS_OTLP_ENDPOINT` unset: with
+it set, every journal sync opens and exports a span.
+
+**Where `monitoring.sh` refuses to run** (non-Linux, Docker Desktop, a rootless
+runtime), hand-start the same image instead. Do not run it beside the stack,
+which already publishes Grafana 3000 and OTLP 4318; publish loopback only:
+
+```sh
+docker run --name otel-lgtm -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 \
+  -e GF_AUTH_ANONYMOUS_ENABLED=false \
+  -v "$(pwd)/prometheus.yaml:/otel-lgtm/prometheus.yaml:ro" \
+  grafana/otel-lgtm:0.41.1@sha256:1b852b77d7bcadb7699bfe7c78a51d059dff85168de674728cf7abf4474645e5
+```
+
+On Docker Desktop, `host.docker.internal` reaches the host's loopback, so the
+same mount gives you the node's `dittofs_journal_*` series. Start from the
+image's own Prometheus config (`docker/prometheus.yaml` in
+`grafana/docker-otel-lgtm`, whose `otlp` and `storage` sections its dashboards
+need) and append, for a node with `metrics.listen: 127.0.0.1:9090`:
+
+```yaml
+scrape_configs:
+  - job_name: dittofs
+    static_configs:
+      - targets: ["host.docker.internal:9090"]
+```
+
+This hand-started container is a fallback without the repository dashboards
+or the host-side collector. On a supported Linux host, use
+`scripts/monitoring.sh` for the full stack; its host-side collector scrapes
+the node's own listener (`127.0.0.1:9090` by default,
+`MONITORING_NODE_METRICS_PORT` to change it), so the same series land in
+Prometheus without publishing the listener.
+
+What to look for, in the **Journal** and **Journal Traces** dashboards, or in
+Grafana's Explore:
 
 - **Series**, from Prometheus: every journal series is prefixed
   `dittofs_journal_` — `dittofs_journal_syncs_total` over a committed write,
@@ -118,7 +141,11 @@ What to look for, in Grafana's Explore:
   open (`journal.open`, its phases `journal.open.*`) over a written segment
   on a restart. Every span carries the `journal` attribute — the same 32 hex
   characters of identity the series label holds — so a trace filters to one
-  journal the same way its series do, by the same value.
+  journal the same way its series do, by the same value. The outermost span
+  of each journal subtree also carries `journal.root=true` (spans nested
+  within the same journal's subtree carry `false`; another journal's span is
+  still its own root), which is what the **Journal Traces** dashboard uses as
+  its virtual root; the OTel parent and trace ID are unchanged.
 
 When the node stops and the start unwinds, the provider flushes what it
 recorded within a five-second bound and shuts down — enough for a collector

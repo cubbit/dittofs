@@ -191,10 +191,11 @@ a fault below the server in `unit`; the named smbtorture tests in `smbtorture`, 
 re-authentication ones in `smbtorture/kerberos`, the MS-FSA cases in `wpts`, the rows reaching one
 file over SMB and NFS in `e2e/cross-protocol`, the Linux kernel client rows in `e2e`, the rows that
 need Windows in `clients/windows`, the platform clients' workloads in `clients`, `clients/smb21` and
-`clients/macos`, smbfuzz's rounds in `smb-fuzz`, and the hour-long profile-container run in `system`.
+`clients/macos`, fsfuzz's rounds in `fs-fuzz`, and the hour-long profile-container run in `system`.
 Every one of those suites is registered already. **Epic 2 registers no red suite**: `unit` keeps no
 `known.yaml`, so its tests land green with the epic that makes them pass. Every other suite named
-there stays off under `tests.yml`'s data-path skip until the cutover. `e2e` keeps no
+there stays off under `tests.yml`'s data-path skip until the cutover, except `fs-fuzz`, whose
+`manual` tier keeps it off until its cells are run by hand. `e2e` keeps no
 `known.yaml` either, so its SMB rows land green in epic 16, once epic 15 has turned it on.
 `smbtorture`, `smbtorture/kerberos`, `wpts` and `system` keep one each, and epic 15 rewrites them for
 v2 once `dfs` serves SMB, each v2 failure an entry `status: fail`, `fix: planned`,
@@ -320,7 +321,7 @@ scripted client with sessions (epic 5), the epics that create the packages they 
 7. **Real dependencies for properties of those dependencies.** No fake stands in for what the real
    thing does: MS-SMB2's, MS-FSCC's and MS-DTYP's published examples and Samba captures for bytes,
    never vectors made by the codec under test (RFC 20 §5.4); real TCP over loopback for sockets; the
-   composed node for a fault below the server; smbtorture, WPTS, smbfuzz, the Linux and macOS clients
+   composed node for a fault below the server; smbtorture, WPTS, fsfuzz, the Linux and macOS clients
    and Windows for what a client does. `memory.New` stands in only for the service behind a handler or
    `gss`, sign-in included, and `vfstest.Faults` only for an error it answers (RFC 20 §4.4, §7.2;
    RFC 18 §10's "Who stands in for what"). RFC 22 §18's "What must not stand in" holds: a single
@@ -754,7 +755,7 @@ sites, file sizes), §7.2 (handlers on `memory.New` and `vfstest.Faults`).
   in a `READ`, and that
   a session setup's `SignIn` and `Connect`, and a `Find` per SID before one `SetACL`, do not.
 - T2.2 Reference captures: a script recording Samba per command area into `test/pcap-corpus/smb`,
-  against the AD domain controller and Samba member of `test/smbfuzz`'s fixture rather than a
+  against the AD domain controller and Samba member of `test/fsfuzz`'s fixture rather than a
   second fixture, cut into golden files with `tshark` at recording time.
 - T2.3 The import test: entry methods (`Root`, `SecInfo`, `ListShares`) called only from RFC 20
   §4.10's entry files, and adapter files over 800 lines against an allowlist that may only shrink,
@@ -1236,7 +1237,7 @@ RFC 17 §5.2, §5.9; RFC 12 §2.5, §2.10.
 The differential runs of RFC 20 §8 for SMB: one script sent to Samba and to DittoFS, both
 captured, normalised field by field and compared, every difference that survives a bug or a
 recorded divergence citing an RFC 22 rule. The runner and the scripts are built against Samba alone,
-the AD domain controller and Samba member of `test/smbfuzz`'s fixture, reused rather than a second
+the AD domain controller and Samba member of `test/fsfuzz`'s fixture, reused rather than a second
 fixture; the DittoFS side waits for S5.
 
 RFC sections: RFC 20 §8, Appendix C; RFC 22 §18's wire-test paragraph (the SMB divergence list).
@@ -1261,7 +1262,7 @@ table (#4059's D2), which reconcile reads with `Get` and `Diff` (#4059's epic 5)
 key, and one a later gap adds comes with its json tag under `adapters.smb`, its default in
 `DefaultSMB` and its check in `Validate` (#4059's D2), and its RFC 13 Appendix B row (#4059's D3);
 `smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `clients/smb21`, `clients/macos`,
-`clients/windows`, `smb-fuzz` and the SMB rows of `e2e` and `e2e/cross-protocol` out of the V2
+`clients/windows`, `fs-fuzz` and the SMB rows of `e2e` and `e2e/cross-protocol` out of the V2
 filter, their `known.yaml` rewritten for v2 with each entry naming this plan's epic issue, RFC 22
 §18's "Tests expected to fail" listed by name, and each (cluster) row, `rpc.witness` among them,
 and each of plan gap 17's tests an entry with its reason. The user guide's SMB pages are the
@@ -1309,7 +1310,7 @@ settings; RFC 22 §18's suites paragraph.
 T16.3 is planned after E15 and counted in neither figure (§6.2, point 12), nor is T16.1's remote
 outage on reads, parked (§6.5).
 
-`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients` with its options and `smb-fuzz` burned down
+`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients` with its options and `fs-fuzz` burned down
 to RFC 22 §18's "Tests expected to fail" (RFC 22 §18's release goal, at the end of RFC 22 in the
 release its roadmap epic sets; the epic is not done until every one is green at them), and every row
 no lower layer can show: on the composed node at S5, through Windows and Linux clients once E15 has
@@ -1335,7 +1336,7 @@ SMB rows.
   holds. The workload row runs at 1 GB in the PR tier's in-process cell, and at 30 GB in a
   nightly cell on ditto (`host:dedicated`, its `/cache` volume), since 30 GB fits no standard
   runner's `t.TempDir()`.
-- T16.3, planned after E15: `smbtorture`, `smbtorture/kerberos`, `wpts` and `smb-fuzz` burned
+- T16.3, planned after E15: `smbtorture`, `smbtorture/kerberos`, `wpts` and `fs-fuzz` burned
   down to RFC 22 §18's "Tests expected to fail", the (cluster) rows, `rpc.witness` among them, and
   plan gap 17's tests, each a `known.yaml` entry naming the gap until it settles, which it does
   before the epic is done. Done only when all four are green at that list.
@@ -1656,7 +1657,7 @@ thread is named.
     scripted client and `test/wire/` for the wire tests are proposed here; neither RFC 20 §2.5 nor
     RFC 20's plan places them.
 12. **The burn-down's size.** v2's failures in `smbtorture`, `smbtorture/kerberos`, `wpts`
-    and `smb-fuzz` are known only once E15 turns them on, so T16.3 is planned after E15
+    and `fs-fuzz` are known only once E15 turns them on, so T16.3 is planned after E15
     and counted in no total; a first guess of 8 man-days is likely low for four suites burned down
     from zero. Estimated after E15.
 13. **Witness** (RFC 22 §14; amendment A1; plan gap 3). Witness pays off only with a second node:
@@ -1724,7 +1725,7 @@ the row names it, of the open points (§9) of RFC 20's [epic 2](rfc-20-adapters-
 | the authenticator | not here: RFC 18's plan (#4058), its S2 and E5 to E7 (§6.2, point 1) |
 | the `/durable-handles` listing | not here: unowned, §6.5's deferral ledger (plan gap 13) |
 | `test/required-tests.json` pins for SMB's authorization gates | E16 |
-| SMB's suites skipped by the data-path skip (`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `smb-fuzz`) | E15 (turned on), E16 (green) |
+| SMB's suites skipped by the data-path skip (`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `fs-fuzz`) | E15 (turned on), E16 (green) |
 | `ConnInfo.Session`: the `Conn` call that names the session a connection carries (RFC 20 §3.4) | E5, with the session registry (T5.2) |
 | a `FlowControl` conformance check in `adaptertest` that each protocol's `Flow` passes: under an ended context `Admit` takes a free place or returns at once (RFC 20's epic 5, its D8) | E3, with `Flow` (T3.6) |
 | RFC 20 §10.1's `adapter_translation_refused_total`, `adapter_record_decode_failures_total` and `adapter_record_replays_total` | with `translate` (E7, E8, E12) and the client record (T5.4) |

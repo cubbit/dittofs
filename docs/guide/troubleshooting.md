@@ -242,8 +242,17 @@ Error: dfsctl store create: 400 required: Bad Request: refused by the settings t
 
 A store's create must state every required key: `remote.endpoint`, `remote.bucket`
 and the credential, as `--credential-file`. A namespace's must state
-`remote.prefix`. The refusal names a missing key, the first of several, so
-state it and run the command again. See
+`remote.prefix` and `encrypts`. The refusal names a missing key, the first of several, so
+state it and run the command again.
+
+`dfsctl namespace create` refuses a missing `--encrypts` itself, before it sends anything:
+
+```console
+$ dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/
+Error: required flag(s) "encrypts" not set
+```
+
+Pass `--encrypts` for a store whose chain encrypts, `--encrypts=false` for one whose chain does not. See
 [Configuration: Remote stores](configuration.md#remote-stores).
 
 ### A setting's key is not known

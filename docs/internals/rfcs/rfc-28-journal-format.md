@@ -330,7 +330,8 @@ want of one: the two grades differ only in what a sync into the segment costs
 ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)). A spare's id is drawn when it is made; its header slot
 is zeros until a stream takes it. So making a segment happens off the write
 path, and a roll costs only the take. How many spares the pool keeps ready for
-rolls, its **target**, is `journal.spare_target` ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)),
+rolls, its **target**, is `spare_target` of the journal's `journals` entry
+([RFC 13 Appendix C](rfc-13-configuration.md#Appendix%20C%3A%20the%20bootstrap%20file)),
 proposed at one per append stream (16 at the proposed 16 streams), so every
 stream can roll once without waiting for a spare.
 
@@ -410,15 +411,18 @@ the write rate shows before it costs a client.
 > `spare_refusals` or J1's sequential row shows the roll rate at the device's
 > speed.
 
-Every segment begins with a fixed-size header, written once, when a stream
-takes the segment, and covered by its own checksum; the stream's next sync makes
-it durable with the first records after it. It **MUST** identify:
+Every segment begins with a fixed-size header, written once and covered by its
+own checksum. A stream writes it when it takes the segment or, when the
+segment's predecessor seals behind the roll, once that seal is durable; either
+way it is written before the stream's first sync of the segment, which makes it
+durable with the records after it. It **MUST** identify:
 
 - the journal identity of [§2.1](#2.1%20Layout);
 - the segment's own id;
-- its **predecessor**: the id of the segment its append stream sealed before
-  opening this one, or none. A stream with no segment of its own at open, one
-  re-added after a restart with fewer streams, names the latest sealed segment
+- its **predecessor**: the id of the segment its append stream left before
+  opening this one, sealed before this one's header was written, or none. A
+  stream with no segment of its own at open, one re-added after a restart with
+  fewer streams, names the latest sealed segment
   whose header carries its number and that no successor names, so that segment
   stays proven by the chain once the new stream's mark overwrites the old one. A stream that leaves a segment after a failed sync
   ([RFC 1 §5.3](rfc-1-journal.md#5.3%20A%20failed%20sync)), or after a failed append that ended it (above), names none: that segment is never sealed while the journal runs, so
@@ -465,10 +469,13 @@ opened with sharing that permits deletion.
 Sealing writes a **seal marker** after the last record. The marker is not a
 record and has no kind in [§2.3](#2.3%20Records): it carries no file, extent or version, and the
 index never holds it. It **MUST**
-be durable before a successor naming the segment is taken. Bytes after a seal
-marker belong to the footer, never to records. A segment named as another's
-predecessor is therefore known to have been sealed, which is how recovery tells a
-crash from a truncation ([§3.3](#3.3%20Torn%20and%20corrupt%20records)).
+be durable before a successor's header names the segment. A successor may be
+taken, and may take records, while the segment seals behind the roll; its header
+is written only once the seal is durable, and no sync of the successor starts
+before that header. Bytes after a seal marker belong to the footer, never to
+records. A segment named as another's predecessor is therefore known to have
+been sealed, which is how recovery tells a crash from a truncation
+([§3.3](#3.3%20Torn%20and%20corrupt%20records)).
 
 **The seal marker — 32 bytes, at a record slot just past the last record.**
 
@@ -754,6 +761,10 @@ bytes, and `footerOffset` still names the footer just past the seal marker; the
 bytes between footer and trailer — zeros, or the old life's on a recycled
 segment — belong to neither. A stream seals a segment while what remains still
 holds the seal marker, a footer entry for every record in it, and the trailer.
+The seal's two syncs — the records, then the marker, footer and trailer — may
+run behind the stream once the successor is installed, but no sync of the
+successor starts before the header naming the sealed segment is written
+([§2.2](#2.2%20Segments)).
 
 | Offset | Size | Field |
 | --- | --- | --- |
@@ -1087,12 +1098,17 @@ needs an edit from outside ([§4.4](#4.4%20Corruption%2C%20crashes%20and%20edits
 **`MarkOffloaded` only sets bits; `Unmark` clears them.** `MarkOffloaded` never clears
 a bit, whatever it is called with. Where the engine's reseed finds a bit set that
 no ref justifies — metadata that lost a commit the journal was told of — it calls
-`Unmark` over that extent, and the journal clears the bit and appends an **unmark
-record** for it. Recovery decides a bit from the offloaded and unmark records
-covering an extent: set only where the one with the highest sequence number among
-those whose version is at or above the content's is an offloaded record. Without
-`Unmark`, a bit no ref justifies would let eviction drop content whose only copy
-is here. An unmark is safe in every case: it costs at most a redundant offload.
+`Unmark` over that extent, and the journal clears the bit, appends an **unmark
+record** for it, and returns nil only once that record is durable. Recovery
+decides a bit from the offloaded and unmark records covering an extent: set only
+where the one with the highest sequence number among those whose version is at or
+above the content's is an offloaded record. Without `Unmark`, a bit no ref
+justifies would let eviction drop content whose only copy is here. A crash before
+`Unmark` returns can leave the earlier bit standing, so the caller must retry or
+reseed; the retry re-clears the extent and writes a fresh record, so a mark that
+landed between the attempts cannot leave memory and recovery disagreeing. A lost
+synced tail is likewise the reseed's to re-derive before eviction
+([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 ### 3.3 Torn and corrupt records
 
@@ -1204,6 +1220,16 @@ below the synced-through offset a later verifying record names, below a sync mar
 `Through` in its segment (below), or before a seal marker that verifies, are neither: the offset never passes a failed slot ([§2.2](#2.2%20Segments)),
 and a seal makes every record before it durable, so they are synced content the
 device lost, corruption by the rule above.
+
+**A take whose header never landed holds no acknowledged record.** A
+successor's header is written only once its predecessor's seal is durable, and
+before the successor's first sync. So a segment whose header slot is still zeros,
+with nothing proving a sync of it, holds no record a `Sync` acknowledged: its
+records may have reached the device ahead of the predecessor's last ones — a
+later piece of a split write without the piece before it — so every one is torn,
+never read, and what a split write keeps stays a prefix of its pieces. It is
+ended at its first record slot, not attached, and reported as neither damage nor
+a torn tail.
 
 > [!note] ponytail
 > The forward search reads the whole unwritten remainder of each newest segment
@@ -2015,7 +2041,7 @@ A check here fails by **serving or destroying the wrong bytes without an error**
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) corrupt, offloaded | After reseed, corrupt a record whose extent's offloaded bit is set; assert the read reports the extent `missing` and the event is reported as repairable. |
 | [§2.2](#2.2%20Segments) directory entry survives | Create a segment, write and `Sync`; crash at the seam dropping every directory change not synced; assert the segment and its record survive. |
 | [§2.4](#2.4%20The%20segment%20catalog) footer is not authoritative | Corrupt a sealed segment's footer; assert recovery scans that segment and reaches the same index. Then write a verifying footer whose entry disagrees with its record's header; assert the read through that entry is refused as corruption. |
-| [§3.2](#3.2%20Offload%20state%20after%20recovery) unmark clears | Offload and mark an extent; `Unmark` it; assert `Release` refuses it, and still does after a crash and reopen. Call `MarkOffloaded` with extents that do not cover a marked extent; assert that extent's bit is unchanged. |
+| [§3.2](#3.2%20Offload%20state%20after%20recovery) unmark clears | Offload and mark an extent; `Unmark` it with no later `Sync`; assert `Release` refuses it, and still does after a crash and reopen. Fail the unmark append after the bit clears, retry, and assert the retry writes the record. Call `MarkOffloaded` with extents that do not cover a marked extent; assert that extent's bit is unchanged. |
 | [§2.3](#2.3%20Records) write carries its mtime | Write A with modification time T1 and B with zero (suspended); crash before any existence commit and reopen. Assert replay yields T1 for A and leaves B's file `mtime` unchanged, and that flipping a byte of either time fails the payload checksum. |
 | [§3.1](#3.1%20Rebuilding) unproven tail verified at open | Write A and B and sync neither; reopen with the seam keeping them readable as a dead process's cache would, and make the device-level read of B fail to verify; then drop every write the seam never saw synced and reopen again. Assert A and B read back both times with their original sequence numbers, A was verified in place and not re-appended, and B was re-appended. Repeat with the journal at its maximum: assert the open succeeds. Repeat with A and B on a segment whose sync failed, the process dying before the failed window is resolved; no later segment names it as predecessor ([§2.2](#2.2%20Segments)), so assert the same. A recovery that trusts what verified at the first open loses them at the second. |
 | [Appendix A](#Appendix%20A%20%E2%80%94%20platform%20profile) directory flush on NTFS | On an NTFS volume, on real storage with a power cut, never at the seam alone ([RFC 1 §9.5](rfc-1-journal.md#9.5%20What%20must%20not%20stand%20in%20for%20the%20real%20thing)): make a spare, recycle a segment by rename, and create the `format` file by its replace, each followed by the directory flush of Appendix A; cut power once each flush has returned. Assert every renamed or created name survives under its new name. A platform that does not honour the flush on a directory opened with backup semantics fails, and the journal then needs another way to make a rename durable there. |

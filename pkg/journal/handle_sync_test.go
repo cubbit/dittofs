@@ -113,6 +113,12 @@ func TestHandleSync_ASealedSegmentsRecordProvesNoMark(t *testing.T) {
 		big[i] = byte(i)
 	}
 	writeReady(t, h, id, string(big))
+	// The seal runs behind the roll, and a wait its record sync answers
+	// still marks the segment; the sync of the rolled file, whose last
+	// piece sits in the successor, waits the whole seal out first.
+	if _, err := h.Sync(context.Background(), id); err != nil {
+		t.Fatalf("Sync of the rolled file = %v, want nil", err)
+	}
 
 	marks, err := h.Sync(context.Background(), sealed)
 	if err != nil {

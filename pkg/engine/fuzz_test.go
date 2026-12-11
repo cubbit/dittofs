@@ -401,8 +401,13 @@ func (s faultState) noEffect(op string, file int) bool {
 	case "read":
 		// A release not yet committed is refused above the engine too.
 		return s.gone[file] && s.owed[file]
-	case "commit":
+	case "commit", "commit_held_cancel":
+		// A held commit goes on once its caller cancelled it, and a failing
+		// store would set it retrying, which the model does not predict.
 		return s.armed || s.gone[file] || s.owed[file]
+	case "crash_holding_removals":
+		// With no removal owed, no batch reaches the hold.
+		return !s.anyOwed()
 	case "commit_existence":
 		// A released file is skipped: nothing calls an existence commit on a
 		// released handle, as the write case says. An owed file runs, with a
@@ -468,7 +473,7 @@ func (s faultState) skips(op string, a fuzz.Args) (skippedAnswer, bool) {
 func fileOf(op string, a fuzz.Args) int {
 	switch op {
 	case "restart", "crash", "crash_keeping", "crash_torn", "crash_reordered",
-		"fail_updates_after", "fail_next_window", "advance":
+		"fail_updates_after", "fail_next_window", "advance", "crash_holding_removals":
 		return -1
 	}
 
@@ -895,6 +900,42 @@ func (a existenceAnswer) String() string {
 	return fmt.Sprintf("ok, left to replay %d", a.left)
 }
 
+// heldCancelAnswer is what an existence commit held at the store answered
+// once its caller cancelled it, whether its file was still pending then, and
+// after shows the file once the held commit went on. parked is false when the
+// call reached no store commit, and after is then its own answer.
+type heldCancelAnswer struct {
+	parked    bool
+	cancelled error
+	pending   bool
+	after     existenceAnswer
+}
+
+func (a heldCancelAnswer) String() string {
+	if !a.parked {
+		return "not held, " + a.after.String()
+	}
+
+	return fmt.Sprintf("cancelled: %v, pending %v, then %s", a.cancelled, a.pending, a.after)
+}
+
+// heldRemovalsAnswer is what a crash with the removal batches held served,
+// first and second, and how many removals the store held unfinished after
+// each crash and once the batches ran.
+type heldRemovalsAnswer struct {
+	first, second restartedAnswer
+	unfinished    [3]int
+	err           error
+}
+
+func (a heldRemovalsAnswer) String() string {
+	if a.err != nil {
+		return a.err.Error()
+	}
+
+	return fmt.Sprintf("unfinished %v; first %s; second %s", a.unfinished, a.first, a.second)
+}
+
 // readAnswer is what a read answered, its bytes starting at off.
 type readAnswer struct {
 	off  int64
@@ -1126,6 +1167,56 @@ func engineCommitExistence(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Resu
 	return answer
 }
 
+// engineCommitHeldCancel holds an existence commit at the store and ends it
+// through its caller's context, a cancel, then lets the held commit go on.
+// The conflict bound is raised for the step alone, so the group commit does
+// not retry the held call while the caller still waits on it.
+func engineCommitHeldCancel(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
+	file := a.Int("file")
+
+	w.fix.E.SetConflictBound(time.Hour)
+	defer w.fix.E.SetConflictBound(time.Second)
+
+	entered, release := w.fix.HoldNextCommit()
+	defer release()
+
+	ctx, cancel := context.WithCancel(env.T.Context())
+	defer cancel()
+
+	call := fuzz.Begin(env, func() error {
+		return w.fix.E.CommitExistence(ctx, w.fix.Share.ID, w.files[file])
+	})
+
+	answer := heldCancelAnswer{parked: call.WaitParked(entered)}
+	if answer.parked {
+		cancel()
+
+		answer.cancelled = call.Finish()
+		answer.pending = w.fix.E.HasEntry(w.files[file])
+
+		release()
+		w.idle()
+	} else {
+		// Nothing pending reached the store: the call's own answer is the
+		// commit's.
+		release()
+
+		answer.after.err = call.Finish()
+	}
+
+	answer.after.step = env.Step
+
+	if answer.after.err != nil {
+		return answer
+	}
+
+	w.faults.synced(file, env.Step)
+	left, err := w.leftToReplay(env.T.Context())
+	answer.after.left, answer.after.err = left[file], err
+
+	return answer
+}
+
 func engineRead(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 	off := int64(a.Int("off"))
 	buf := make([]byte, a.Int("len"))
@@ -1308,6 +1399,54 @@ func (w *engineWorld) afterCrash(env *fuzz.Env, variant string) fuzz.Result {
 		gone:    gone,
 		sizes:   w.committedSizes(),
 	}
+}
+
+// engineCrashHoldingRemovals crashes with every owed removal's batch held
+// before it runs, crashes again with it still held, then lets it run. The
+// store's unfinished removals tell whether the batch ran: the reads cannot,
+// as the removal masks its range either way. It does not wait for a batch to
+// reach the hold: one that never starts must fail the count, not hang.
+func engineCrashHoldingRemovals(env *fuzz.Env, w *engineWorld, _ fuzz.Args) fuzz.Result {
+	var answer heldRemovalsAnswer
+
+	ctx := env.T.Context()
+
+	defer w.fix.ReleaseBatches()
+
+	w.fix.HoldBatches()
+	w.fix.Crash()
+	answer.unfinished[0], answer.err = w.unfinished(ctx)
+	answer.first = w.afterCrash(env, "").(restartedAnswer)
+
+	w.fix.HoldBatches()
+	w.fix.Crash()
+
+	n, err := w.unfinished(ctx)
+	answer.unfinished[1], answer.err = n, errors.Join(answer.err, err)
+	answer.second = w.afterCrash(env, "").(restartedAnswer)
+
+	w.fix.ReleaseBatches()
+	w.idle()
+
+	n, err = w.unfinished(ctx)
+	answer.unfinished[2], answer.err = n, errors.Join(answer.err, err)
+
+	return answer
+}
+
+// unfinished counts the removals the store holds unfinished in the share.
+func (w *engineWorld) unfinished(ctx context.Context) (int, error) {
+	n := 0
+
+	for _, err := range w.fix.FS.Store.Content().UnfinishedRemovals(ctx, w.fix.Share.ID, 0) {
+		if err != nil {
+			return n, err
+		}
+
+		n++
+	}
+
+	return n, nil
 }
 
 // engineRestart is a clean stop and a new start. The new process is held where
@@ -1569,6 +1708,33 @@ func modelCommitExistence(m engineModel, a fuzz.Args, got fuzz.Result) ([]engine
 	m.faults.synced(file, answer.step)
 
 	return []engineModel{m.syncedFile(file)}, nil
+}
+
+// modelCommitHeldCancel holds a commit its caller cancelled to answering the
+// cancel, neither a commit nor a failure, with its file left pending; once the
+// held commit goes on, the file is as after an existence commit.
+func modelCommitHeldCancel(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, error) {
+	answer := got.(heldCancelAnswer)
+	file := a.Int("file")
+
+	if answer.parked && !errors.Is(answer.cancelled, context.Canceled) {
+		return nil, fmt.Errorf(
+			"the existence commit of file %d cancelled by its caller answered %v, "+
+				"want its context's cancel",
+			file,
+			answer.cancelled,
+		)
+	}
+
+	if answer.parked && !answer.pending {
+		return nil, fmt.Errorf(
+			"file %d holds no pending existence once its commit was cancelled, "+
+				"want it left as it was",
+			file,
+		)
+	}
+
+	return modelCommitExistence(m, a, answer.after)
 }
 
 // modelAdvance allows only every file committed: with the store working and
@@ -1859,6 +2025,54 @@ func modelCrash(m engineModel, _ fuzz.Args, got fuzz.Result) ([]engineModel, err
 	return []engineModel{m}, nil
 }
 
+// modelCrashHoldingRemovals holds the store's unfinished removals to the same
+// count after both crashes while the batches are held, and to none once they
+// ran. An owed release always leaves one; an owed truncate or deallocate
+// leaves one only when it takes bytes the store holds, which depends on what
+// the replay rebuilt, so the count lies between the two. Each crash serves
+// what a crash does.
+func modelCrashHoldingRemovals(m engineModel, a fuzz.Args, got fuzz.Result) ([]engineModel, error) {
+	answer := got.(heldRemovalsAnswer)
+	if answer.err != nil {
+		return nil, fmt.Errorf("counting the unfinished removals: %w", answer.err)
+	}
+
+	releases, files := 0, 0
+
+	for i, o := range m.faults.owed {
+		if o {
+			files++
+
+			if m.faults.gone[i] {
+				releases++
+			}
+		}
+	}
+
+	n := answer.unfinished
+	if n[0] != n[1] || n[0] < releases || n[0] > files || n[2] != 0 {
+		return nil, fmt.Errorf(
+			"the store held %v unfinished removals after each crash and after the batches, "+
+				"want the same count twice between %d and %d, then 0",
+			n,
+			releases,
+			files,
+		)
+	}
+
+	after, err := modelCrash(m, a, answer.first)
+	if err != nil {
+		return nil, fmt.Errorf("first crash: %w", err)
+	}
+
+	after, err = modelCrash(after[0], a, answer.second)
+	if err != nil {
+		return nil, fmt.Errorf("second crash: %w", err)
+	}
+
+	return after, nil
+}
+
 // modelRestart allows no loss at all: with no power cut, the next open keeps
 // even a write that was never synced, and a clean stop commits every file.
 func modelRestart(m engineModel, _ fuzz.Args, got fuzz.Result) ([]engineModel, error) {
@@ -2121,6 +2335,23 @@ func engineTarget() fuzz.Target[*engineWorld, engineModel] {
 				Real:   realUnless("crash_reordered", engineCrashReordered),
 				Model:  modelUnless("crash_reordered", modelCrash),
 			},
+			// An existence commit held at the store, cancelled by its caller,
+			// then let go.
+			{
+				Name:   "commit_held_cancel",
+				Weight: 1,
+				Params: []fuzz.Param{file},
+				Real:   realUnless("commit_held_cancel", engineCommitHeldCancel),
+				Model:  modelUnless("commit_held_cancel", modelCommitHeldCancel),
+			},
+			// Two crashes with the owed removals' batches held, then the
+			// batches run.
+			{
+				Name:   "crash_holding_removals",
+				Weight: 1,
+				Real:   realUnless("crash_holding_removals", engineCrashHoldingRemovals),
+				Model:  modelUnless("crash_holding_removals", modelCrashHoldingRemovals),
+			},
 		},
 		// The engine's methods are not listed here yet: this holds only what
 		// the target leaves out on purpose.
@@ -2129,7 +2360,26 @@ func engineTarget() fuzz.Target[*engineWorld, engineModel] {
 				"advance_while_the_store_fails_or_a_removal_is_owed",
 				"the clock moves only with the store working, no removal owed and no "+
 					"window waiting: the loops would retry on it, which the model does not "+
-					"predict; the self-fence's tests must lift this",
+					"predict. The self-fence's own tests move the clock with the store "+
+					"stalled; a model of the retries on it is what lifts this",
+			),
+			fuzz.Skipped(
+				"clone",
+				"the target has no clone operation, so no file is ever the destination of "+
+					"a clone held at the store: a clone op, with a model of the destination's "+
+					"content, comes first",
+			),
+			fuzz.Skipped(
+				"sync_that_reports_success_and_keeps_nothing",
+				"the journal's fault kit can drop a sync that reports success "+
+					"(kit.Dropping), and the engine fixture does not arm it: the model would "+
+					"have to allow losing what a sync mark said was durable",
+			),
+			fuzz.Skipped(
+				"model_states_no_seed_reaches",
+				"the coverage check reports operations and fault points no seed reaches, "+
+					"not model states: a report of states takes a field and a check in the "+
+					"fuzz library and its design notes, shared with every target",
 			),
 			fuzz.Skipped(
 				"deallocate_of_an_unrecorded_tail",
@@ -2272,6 +2522,42 @@ var engineSeeds = []struct {
 			"write(file=1, off=0, len=512)",
 			"fail_updates_after(n=0)",
 			"truncate(file=0, size=1)",
+		},
+	},
+	{
+		// A cancel by the caller is neither a commit nor a failure: the file
+		// stays pending, and the held commit then lands it.
+		name: "a commit held at the store, then cancelled by its caller",
+		calls: []string{
+			"write(file=0, off=0, len=512)",
+			"commit_held_cancel(file=0)",
+			"crash()",
+			"read(file=0, off=0, len=512)",
+		},
+	},
+	{
+		// The owed truncate stays unfinished in the store through two crashes
+		// while its batch is held, and its range reads as removed throughout.
+		name: "an owed removal held across two crashes",
+		calls: []string{
+			"write(file=0, off=0, len=8192)",
+			"restart()",
+			"fail_updates_after(n=0)",
+			"truncate(file=0, size=0)",
+			"crash_holding_removals()",
+			"read(file=0, off=0, len=8192)",
+		},
+	},
+	{
+		// An owed release always leaves its removal unfinished in the store,
+		// so the count is exact: one through both crashes, none after.
+		name: "an owed release held across two crashes",
+		calls: []string{
+			"write(file=1, off=0, len=8192)",
+			"restart()",
+			"fail_updates_after(n=0)",
+			"delete(file=1)",
+			"crash_holding_removals()",
 		},
 	},
 	{

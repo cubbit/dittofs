@@ -198,7 +198,9 @@ func TestAConcurrentDrainWaitsForTheMarks(t *testing.T) {
 }
 
 // A loss marks lost only the write whose record it dropped: an older write
-// under the lost extent is still committed as written, and charged.
+// under the lost extent is still committed as written, and charges the bytes
+// [4, 8) it still holds; the lost run [0, 4) over it holds none and charges
+// nothing (RFC 8 §5.1).
 func TestALossMarksOnlyItsRecordsWrite(t *testing.T) {
 	u := newUnit(t)
 	h, made := u.fs.Create(t, u.fs.Admin, u.fs.Root, "a", metadata.Regular(0o644))
@@ -213,8 +215,8 @@ func TestALossMarksOnlyItsRecordsWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Size != 8 || got.Charged != 8 {
-		t.Errorf("size %d, charged %d; want the older write committed as written, size 8 charging 8", got.Size, got.Charged)
+	if got.Size != 8 || got.Charged != 4 {
+		t.Errorf("size %d, charged %d; want the older write committed as written, size 8 charging its 4 bytes past the lost run", got.Size, got.Charged)
 	}
 }
 

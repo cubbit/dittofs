@@ -250,14 +250,6 @@ func (noRecorder) Encoded(bool, int, int, time.Duration) {}
 func (noRecorder) Decoded(int, int, time.Duration)       {}
 func (noRecorder) DecodeFailed(chain.FailureReason)      {}
 
-// Keys reads what the remote section's checks need of a store's master keys
-// with no provider running: the master keys its key records name, and a key
-// file's master key ID. Records is nil until the node opens its metadata
-// store, and a check that needs it then refuses as unavailable.
-type Keys struct {
-	Records provider.KeyRecords
-}
-
 // check is the remote section's CheckTx: the master key changes only by
 // rotation, a retired key file leaves only when no record still needs it,
 // the escrow passes change only by verify-escrow, and the encrypt stage is

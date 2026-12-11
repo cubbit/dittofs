@@ -1,11 +1,21 @@
 package segment
 
+import (
+	"context"
+
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+)
+
 // SetSyncAtGapHook sets the hook in SyncAt between its checks and its sync.
 func SetSyncAtGapHook(f func()) { syncAtGapHook = f }
 
 // SetRollTakeHook sets the instance's hook between the roll's spare take and
 // its read of the old segment: the staging a racing seal needs.
 func (s *Stream) SetRollTakeHook(f func()) { s.rollTakeHook = f }
+
+// SetAfterSealBroadcastHook sets the instance's hook right after the
+// broadcast that releases the successor's syncs in sealBehind.
+func (s *Stream) SetAfterSealBroadcastHook(f func()) { s.afterSealBroadcast = f }
 
 // SetRollWaitHook sets the instance's hook where the roll has just read a
 // sealing state and is about to park on the drain: the confirmation a row
@@ -80,4 +90,16 @@ func (s *Stream) EntriesCapForTest() int {
 	s.appendMu.Lock()
 	defer s.appendMu.Unlock()
 	return cap(s.entries)
+}
+
+// CondChunk is the most one write of zeros covers, and FillPiece how many
+// bytes of a conditioned make's zeros are written between two syncs.
+const (
+	CondChunk = condChunk
+	FillPiece = fillPiece
+)
+
+// MakeConditioned is the pool's conditioned make, halted once halt is done.
+func (m *Maker) MakeConditioned(halt context.Context) (core.SegmentID, error) {
+	return m.makeConditioned(halt)
 }

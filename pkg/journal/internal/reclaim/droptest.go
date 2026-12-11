@@ -134,12 +134,18 @@ func (t *Tracker) droppableLocked(rec Rec) bool {
 		// drops with its segment.
 		return !t.ix.StampLive(rec.File, rec.Pair.Version)
 	case format.KindForget:
-		// A forget record is droppable exactly when its snapshot is gone:
-		// no segment holding records of its tag below it remains in the
-		// set. A record never registered with a snapshot — an empty one,
-		// or a plain Register of one — answers droppable at once, and
-		// drops at the next event of its file like any record registered
-		// already droppable.
+		// A pending forget is never droppable: its Forget call has not
+		// returned durable, so it may still fail and cannot be relied on
+		// to cover what an older forget covers. Once complete, a forget
+		// record is droppable exactly when its snapshot is gone: no
+		// segment holding records of its tag below it remains in the set.
+		// A record never registered with a snapshot — an empty one, or a
+		// plain Register of one — answers droppable at once, and drops at
+		// the next event of its file like any record registered already
+		// droppable.
+		if t.forgetPending[rec] {
+			return false
+		}
 		return len(t.forgets[rec]) == 0
 	case format.KindHold:
 		// A hold record is live while its mark stands (RFC 1 §3.11). The
@@ -465,6 +471,23 @@ func (t *Tracker) pruneMarks(seg core.SegmentID) []core.FileID {
 // of a journal whose files hold many records shows in a profile.
 func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 	t.rm.Lock()
+	// A re-append whose original never registers — its append failed —
+	// leaves its handoff behind. Only the copy's segment retiring ends it:
+	// the original's segment can retire while its caller is still between
+	// the append and the registration, and that caller must still find the
+	// handoff when it lands.
+	var reappendUnpin []core.SegmentID
+	for old, next := range t.pendingReappends {
+		if next.Segment == seg {
+			delete(t.pendingReappends, old)
+			reappendUnpin = append(reappendUnpin, t.dropPendingChainLocked(next)...)
+		}
+	}
+	for at := range t.abandonedReappends {
+		if at.Segment == seg {
+			delete(t.abandonedReappends, at)
+		}
+	}
 	// The in-flight class gate's clear: this sweep is the end of the
 	// hand-over the worker marked, and the takes below have re-held each
 	// swept class's survivor or emptied it, so every mark naming this
@@ -551,6 +574,12 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		}
 		delete(snap, seg)
 		if len(snap) == 0 {
+			if t.forgetPending[rec] {
+				// A pending forget stays live with an empty snapshot:
+				// its Forget call has not returned durable, and
+				// CompleteForget still has to resolve it.
+				continue
+			}
 			delete(t.forgets, rec)
 			// take() until the registry holds no more of the record, like
 			// the records walk above: a caller may have registered the
@@ -595,6 +624,9 @@ func (t *Tracker) SegmentRetired(seg core.SegmentID, files []core.FileID) {
 		t.pendingGone[seg] = append(t.pendingGone[seg], files...)
 	}
 	t.rm.Unlock()
+	for _, unpin := range reappendUnpin {
+		t.Unpin(unpin)
+	}
 	t.retireHolds(seg)
 	for _, s := range rel {
 		t.releaseCount(s.rec, s.delta)

@@ -533,6 +533,7 @@ Global flags:
     - [`dfsctl store list`](#dfsctl-store-list) — List remote stores
     - [`dfsctl store set-credential`](#dfsctl-store-set-credential) — Set a remote store's credential
     - [`dfsctl store update`](#dfsctl-store-update) — Change a remote store's settings
+    - [`dfsctl store verify-escrow`](#dfsctl-store-verify-escrow) — Check the off-host copy of a remote store's key file
   - [`dfsctl token`](#dfsctl-token) — Manage API tokens
     - [`dfsctl token create`](#dfsctl-token-create) — Create an API token
     - [`dfsctl token list`](#dfsctl-token-list) — List API tokens
@@ -1574,7 +1575,7 @@ Manage namespaces
 Create, list, read and delete namespaces.
 
 A namespace is created on a remote store with its bound settings, such as its
-prefix and chunking, which are fixed from then on.
+prefix and whether it encrypts, which are fixed from then on.
 
 ```
 dfsctl namespace [flags]
@@ -1583,8 +1584,11 @@ dfsctl namespace [flags]
 **Examples:**
 
 ```bash
-# Create a namespace on a store
-dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/
+# Create a namespace on a store whose chain does not encrypt
+dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/ --encrypts=false
+
+# Create one on a store whose remote.transforms hold aes-gcm
+dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=vault/ --encrypts
 
 # List the namespaces
 dfsctl namespace list
@@ -1606,6 +1610,10 @@ Create a namespace on the remote store --store names, with its settings, each
 --setting key=value, a value that is JSON taken as it is and any other as a
 string.
 
+--encrypts states whether the namespace encrypts, which is required and must
+match whether the store's remote.transforms hold an encrypt-stage transform,
+such as aes-gcm. It never changes after the namespace is created.
+
 ```
 dfsctl namespace create [flags]
 ```
@@ -1613,8 +1621,9 @@ dfsctl namespace create [flags]
 Flags:
 
 ```
-      --setting stringArray   A setting of the namespace, key=value (repeatable)
-      --store string          The ID of the remote store the namespace is created on
+      --encrypts[=true|false]   Whether the namespace encrypts, as its store's chain does (required; fixed at creation)
+      --setting stringArray     A setting of the namespace, key=value (repeatable)
+      --store string            The ID of the remote store the namespace is created on
 ```
 
 Global flags:
@@ -2711,6 +2720,9 @@ dfsctl store update 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.region
 
 # Replace a store's credential (prompts for it)
 dfsctl store set-credential 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b
+
+# Check the off-host copy of a store's key file, so encrypting namespaces can be created on it
+dfsctl store verify-escrow 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --copy /mnt/offsite/master.key
 ```
 
 Global flags:
@@ -2848,6 +2860,40 @@ Flags:
 ```
       --setting stringArray   A setting of the store, key=value (repeatable)
       --unset stringArray     A setting of the store to remove (repeatable)
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl store verify-escrow`
+
+Check the off-host copy of a remote store's key file
+
+Check the off-host copy of a remote store's key file: the server opens the
+copy --copy names with the node's passphrase, checks it holds the store's master
+key, and records the pass, which the store needs before a namespace that
+encrypts is created on it. A copy of a retired file the store holds passes too,
+so the next key file, added to retired_files, is checked before the rotation
+that makes it current. Only an admin may run it. The copy is sent once and
+never kept; a copy of no key file the store holds is refused 409
+not_escrowed. It prints the store's passes, each by master key ID, the key it
+is (current, retired for a file in retired_files, which may be the next key,
+or not_held) and fingerprint, and warns on stderr while the current key has no
+pass, since an encrypting namespace's create needs that one.
+
+```
+dfsctl store verify-escrow <id> [flags]
+```
+
+Flags:
+
+```
+      --copy string   File holding the off-host copy of the store's key file
 ```
 
 Global flags:

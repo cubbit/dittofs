@@ -2,6 +2,7 @@ package durability
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -222,7 +223,8 @@ func (st *stream) releaseLocked(set *segment.Set, seg core.SegmentID, h *segHold
 	}
 	delete(st.holds, seg)
 	if h.claimed {
-		set.Release(seg)
+		// The hold ends without a retirement: wake its waiter to look again.
+		set.ReleaseAbandoned(seg)
 	}
 	return (h.landed || h.withheld) && !st.pendingLocked(seg)
 }
@@ -420,6 +422,10 @@ func (d *Durability) moveHeld(st *stream, seg core.SegmentID, h *segHold, c owne
 		return
 	}
 	to, err := d.reappend(st, c)
+	if errors.Is(err, errTagForgotten) {
+		d.letGo(st, seg, h, c, false)
+		return
+	}
 	if err != nil {
 		d.log.Error("journal could not re-append a held record", "file", c.File, "seq", c.Seq, "err", err)
 		return

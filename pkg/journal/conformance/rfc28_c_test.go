@@ -2064,6 +2064,10 @@ func wantReadoptedClean(t *testing.T, f *journaltest.Fixture, seg journal.Segmen
 		if got := entryAt(t, f, journaltest.File(0), int64(len(recs))*size).Location.Segment; got != seg {
 			continue
 		}
+		// The roll that took the spare left its predecessor's seal behind
+		// the stream, and that seal writes the taken segment's header. A
+		// Sync of the record in the segment waits the seal out.
+		syncFiles(t, f.Share(0), recs[0].id)
 		b := liveBytes(t, f, segmentName(seg))
 		if len(b) < raw.SegmentHeaderSize+raw.TrailerSize {
 			t.Fatalf("the taken segment %d is %d bytes in the live view, too short for a header slot and a trailer slot", seg, len(b))

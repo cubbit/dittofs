@@ -77,6 +77,12 @@ type nodeParams struct {
 	limit int64
 	// wrap wraps the store's KV; nil leaves Badger's.
 	wrap func(kv.KV) kv.KV
+	// storage, called once with the journal's directory, gives the option
+	// that sets the journal's storage over it, at its init and at every open;
+	// nil leaves the operating system's. The one option is reused at every
+	// open, so what it carries is shared by them: a kit.Seam view, which ends
+	// at a crash, is not for it.
+	storage func(dir string) journal.Option
 	// clients is how many users are made, each granted read and write on
 	// the share and handed back as a call.
 	clients int
@@ -106,7 +112,9 @@ type nodeComposition struct {
 	share   engine.Share
 	opens   *openstate.Table
 	journal string // the journal's directory
-	clients []vfs.Call
+	// jstorage is p.storage's option over the journal's directory, or none.
+	jstorage []journal.Option
+	clients  []vfs.Call
 
 	p      nodeParams
 	logger *slog.Logger
@@ -205,12 +213,19 @@ func composeNode(tb testing.TB, base string, p nodeParams) *nodeComposition {
 	if err := os.Mkdir(jdir, nodeDirMode); err != nil {
 		tb.Fatalf("compose: journal directory: %v", err)
 	}
+
+	var jstorage []journal.Option
+	if p.storage != nil {
+		jstorage = []journal.Option{p.storage(jdir)}
+	}
+
+	jopts = append(jopts, jstorage...)
 	id, err := journal.Init(ctx, jdir, nodeInstall, append([]journal.Option{journal.WithClock(clock)}, jopts...)...)
 	if err != nil {
 		tb.Fatalf("compose: journal init: %v", err)
 	}
 
-	c := &nodeComposition{journal: jdir, p: p, logger: logger}
+	c := &nodeComposition{journal: jdir, jstorage: jstorage, p: p, logger: logger}
 	c.store = metadatatest.NewFS(tb, func(tb testing.TB) kv.KV {
 		c.db = &reopenable{open: func() (kv.KV, error) {
 			return badgerkv.Open(badgerkv.Options{Dir: filepath.Join(base, "store"), NodeID: nodeID, Clock: clock.Now})
@@ -268,6 +283,8 @@ func (c *nodeComposition) start(tb testing.TB) {
 	if c.p.suitable {
 		jopts = append(jopts, journaltest.SuitableMount())
 	}
+
+	jopts = append(jopts, c.jstorage...)
 	open, deps, err := content.Compose(content.Params{
 		Node:    nodeID,
 		Devices: []string{c.journal},

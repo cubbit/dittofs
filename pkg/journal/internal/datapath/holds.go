@@ -289,6 +289,9 @@ func (c *Core) Stamp(ctx context.Context, s *Share, id core.FileID, through core
 	}, format.RecordBody{Cut: cut})
 	if err != nil {
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		return err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)
@@ -362,6 +365,9 @@ func (c *Core) appendHoldKind(s *Share, k format.Kind, id core.FileID, v core.Ve
 	}, format.RecordBody{Cut: cut})
 	if err != nil {
 		c.headroom.Refund(draw)
+		if pl.Loc != (segment.Location{}) {
+			c.liveness.AbandonReappend(pl.Loc)
+		}
 		return segment.Location{}, reclaim.Rec{}, err
 	}
 	c.headroom.Drawn(draw, pl.Loc.Segment)

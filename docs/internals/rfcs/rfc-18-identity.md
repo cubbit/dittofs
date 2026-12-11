@@ -1385,6 +1385,14 @@ no user, or a guest one, naming the guest account.
   with logon outcome `logon_failure`. Both **MUST** be refused at resolution on
   every call, whatever evidence their connection holds. The second rule is what stops a session or GSS context set
   up before the change, within §7.2's bound.
+  One call is exempt: the return of a grant that covers no open, an NFSv4
+  delegation, made on its holder's own session, runs with the principal
+  unresolved. It only releases, as
+  [RFC 19 §3.1](rfc-19-authorization.md#3.1%20One%20request%2C%20in%20order)
+  classes the return of a grant, and grants nothing; the session proves the
+  client, and another client's return is still refused. Without it, the client
+  of a deleted or disabled account could never give the delegation back, and
+  its client ID could never be destroyed.
 - A directory account is disabled when the directory says so, or when it
   answers "no such entry" for a principal it once minted (§5.1).
 - A disabled user's open handles stay open; every call through them is refused.
@@ -2118,6 +2126,9 @@ Squashing replaces the mapped principal with the policy's `Anonymous`:
   `Anonymous` principal's own (§6.3), its flags all false. A squash that
   replaced the uid and kept the SIDs would leave every SID-keyed ACL entry
   matching.
+- **Only a squash replaces the whole principal; a claimed uid 65534 alone does
+  not.** It maps to anonymous (§2.1) and, unsquashed, keeps its claimed gids as
+  any claimed uid does, as the Linux kernel NFS server passes it through.
 - **Anonymous is a principal, not a number.** It defaults to the well-known
   anonymous principal (§2.1). An operator who wants the effect of
   `anonuid=1000,anongid=1000` names the user whose uid is 1000. A deleted

@@ -194,7 +194,7 @@ dfsctl store create \
     --setting remote.endpoint=https://s3.example.com \
     --setting remote.bucket=dittofs-data \
     --credential-file s3-credential.json                 # prints the store's ID
-dfsctl namespace create --store <store-id> --setting remote.prefix=archive/   # prints the namespace's ID
+dfsctl namespace create --store <store-id> --setting remote.prefix=archive/ --encrypts=false   # prints the namespace's ID
 dfsctl share create archive --namespace <namespace-id> --path /archive \
     --flavor sys --client 0.0.0.0/0=read-write --owner alice   # alice owns its root
 dfsctl grant set archive --user alice --access read-write

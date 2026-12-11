@@ -490,6 +490,8 @@ func TestRFC1B_IndexBoundRefuses(t *testing.T) {
 	if got := f.J.Stats().ExtentCount; got > indexBound {
 		t.Fatalf("ExtentCount = %d once content writes were refused, past the bound %d", got, indexBound)
 	}
+	syncNow(t, f.Share(0), journaltest.File(0))
+	syncNow(t, f.Share(1), journaltest.File(1), holed)
 	refusals := f.J.Stats().Counters.IndexRefusals
 	err := refusedAtOnce(t, f, "a write at the index bound", func() error {
 		_, err := f.Share(0).WriteAt(t.Context(), journaltest.File(0), 1<<40, pattern("at-bound", size), 0)

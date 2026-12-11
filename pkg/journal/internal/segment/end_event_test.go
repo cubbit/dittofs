@@ -425,16 +425,17 @@ func TestEndTheEventWaitsForALaterSlotToo(t *testing.T) {
 }
 
 // TestEndASealEndedSegmentSendsOneEvent checks the seal's ends: a seal whose
-// record sync fails ends its segment and hands one event naming the seal as
-// its cause, and an explicit Seal of a segment a failed write already ended
-// adds no second event — it is refused with ErrSegmentEnded and owns no end
-// of its own.
+// record sync fails behind the stream ends its segment and hands one event
+// naming the seal as its cause, ends the successor the roll installed with
+// one event of its own, in that order, so no later sync of the successor
+// proves a seal that never became durable; and an explicit Seal of a segment
+// a failed write already ended adds no second event — it is refused with
+// ErrSegmentEnded and owns no end of its own.
 func TestEndASealEndedSegmentSendsOneEvent(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	// The seal's first sync — the records' — fails on the segment the roll
-	// seals, as in the roll checks: the straddling write triggers a roll
-	// whose seal's record sync the fault takes.
+	// leaves: the straddling write fills it and the rest's roll seals it.
 	e := rollPin(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
 	awaitCounters(t, "the content spares ready", e.pool,
 		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
@@ -447,6 +448,10 @@ func TestEndASealEndedSegmentSendsOneEvent(t *testing.T) {
 	if err := e.seam.Schedule(kit.Failing(kit.OpSync, streamSegName(p1.Loc.Segment), 1, syscall.EIO)); err != nil {
 		t.Fatalf("Schedule: %v", err)
 	}
+	// The seal's record sync is held until the rest has landed: a seal that
+	// failed first would end the successor while it is still empty, and the
+	// rest's roll would pass it by for a third segment.
+	held := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 	straddle := streamTestBody(3072, 0xa5)
 	h, body := streamWriteHeader(streamFileID(2), 4096, straddle, 7, core.Version{Counter: 2})
 	p2, err := e.s.AppendRoll(h, body, segment.Roll{})
@@ -457,28 +462,59 @@ func TestEndASealEndedSegmentSendsOneEvent(t *testing.T) {
 		t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
 	}
 
-	// The append of the rest carries the seal's ended failure, and the one
-	// event names the seal, not the seal's caller.
+	// The rest lands in the successor: the roll no longer waits for the
+	// seal it left behind.
 	rest := straddle[p2.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
-	if _, err := e.s.AppendRoll(h2, b2, segment.Roll{}); err == nil {
-		t.Fatal("the AppendRoll of the rest answered nil, want the seal's ended failure carried to its caller")
-	} else if !errors.Is(err, segment.ErrSegmentEnded) || !errors.Is(err, syscall.EIO) {
-		t.Fatalf("the AppendRoll of the rest = %v, want ErrSegmentEnded carrying the fault's EIO", err)
+	restDone := make(chan endAppendResult, 1)
+	go func() {
+		p, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+		restDone <- endAppendResult{p: p, err: err}
+	}()
+	// A roll that waited for the held seal would never return, so the
+	// bounded wait is the assertion.
+	var p3 segment.Placed
+	select {
+	case r := <-restDone:
+		if r.err != nil {
+			t.Fatalf("the AppendRoll of the rest = %v, want nil: the seal runs behind the roll", r.err)
+		}
+		p3 = r.p
+	case <-time.After(10 * time.Second):
+		t.Fatal("the AppendRoll of the rest never returned while the seal's record sync was held: the roll waits for the seal it left behind")
 	}
-	ev := rec.awaitOne(t, "the end of the failed seal")
-	if ev.Segment != p1.Loc.Segment {
-		t.Fatalf("the event names segment %d, want the seal-ended one %d", ev.Segment, p1.Loc.Segment)
+	held.Release()
+	succ := p3.Loc.Segment
+	if succ == p1.Loc.Segment {
+		t.Fatalf("the rest landed in segment %d, want the successor", succ)
 	}
-	if ev.Cause != segment.EndSeal {
-		t.Fatalf("the event's cause is %s, want the seal of %s", ev.Cause, segment.EndSeal)
+
+	evs := rec.awaitCount(t, 2, "the failed seal's end and its successor's")
+	if evs[0].Segment != p1.Loc.Segment || evs[0].Cause != segment.EndSeal {
+		t.Fatalf("the first event names segment %d cause %s, want the seal-ended %d, %s", evs[0].Segment, evs[0].Cause, p1.Loc.Segment, segment.EndSeal)
 	}
-	if !errors.Is(ev.Err, syscall.EIO) {
-		t.Fatalf("the event's error is %v, want the fault's EIO", ev.Err)
+	if !errors.Is(evs[0].Err, syscall.EIO) || !errors.Is(evs[0].Err, segment.ErrSegmentEnded) {
+		t.Fatalf("the first event's error is %v, want ErrSegmentEnded carrying the fault's EIO", evs[0].Err)
 	}
-	if !errors.Is(ev.Err, segment.ErrSegmentEnded) {
-		t.Fatalf("the event's error is %v, want the seal's ended sentinel named", ev.Err)
+	if evs[1].Segment != succ || evs[1].Cause != segment.EndSeal {
+		t.Fatalf("the second event names segment %d cause %s, want the successor %d, %s", evs[1].Segment, evs[1].Cause, succ, segment.EndSeal)
 	}
+	if !errors.Is(evs[1].Err, syscall.EIO) || !errors.Is(evs[1].Err, segment.ErrSegmentEnded) {
+		t.Fatalf("the successor's event error is %v, want ErrSegmentEnded carrying the predecessor's EIO", evs[1].Err)
+	}
+	for _, id := range []core.SegmentID{p1.Loc.Segment, succ} {
+		if state, err := e.set.State(id); err != nil || state != segment.Ended {
+			t.Fatalf("segment %d's state is %v, %v, want Ended", id, state, err)
+		}
+	}
+	// No sync of the successor is ever issued: the stream answers ended.
+	if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
+		t.Fatalf("Sync after the failed seal = %v, want ErrSegmentEnded", err)
+	}
+	if err := e.s.SyncAt(p1.Loc); !errors.Is(err, segment.ErrSegmentEnded) {
+		t.Fatalf("SyncAt in the seal-ended segment = %v, want ErrSegmentEnded", err)
+	}
+	endEventsStable(t, rec, "the two ends")
 
 	// An explicit Seal of a segment a failed write already ended is refused
 	// and owns no end of its own: the failed append's event covered the

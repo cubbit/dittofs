@@ -852,7 +852,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
    journal (fixed; proposal), beside the runs that reseed their own file, and
    `engine_reseed_files_remaining` reports the held files it has yet to visit. A bit no ref justifies — metadata lost a commit the journal was told
    of — is reported as a ledger mismatch and cleared with `Unmark` ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)), so
-   the extent is offered again; `MarkOffloaded` only ever sets bits.
+   the extent is offered again; `MarkOffloaded` only ever sets bits. `Unmark`'s nil return is durable; the reseed gate still covers a crash before that return and a lost synced tail.
 
    > decision: until the metadata reconcile below is built (planned for v1.1), a
    > journal that opens owing it, from any cause (a lost synced tail, a range that
@@ -2807,8 +2807,20 @@ demanded extent.
 **Proposal — fill a demanded extent unless:**
 
 1. the journal's free capacity is below a **low-water mark** reserved for writes;
-2. the read is part of a sequential scan longer than the read-ahead window; or
-3. the fetch served a pre-warm that has been asked to yield ([§7.4](#7.4%20The%20speculator)).
+2. the read is part of a sequential scan longer than the read-ahead window;
+3. the fetch served a pre-warm that has been asked to yield ([§7.4](#7.4%20The%20speculator)); or
+4. the share's fills in flight are at their **bound**: a fixed 4 MiB, or one chunk
+   when a chunk is larger. A read of any size fills span by span, a span being its
+   verified bytes of at most one chunk, and each span takes its size from the bound
+   by try-acquire before it copies and never waits for it, so no fill waits and no
+   share's fills hold another's. The copy is a buffer in flight to the journal, kept
+   by nothing ([§1.1](#1.1%20Neither%20a%20single%20point%20of%20failure%20nor%20a%20bottleneck)). A span that does not fit is declined, counted
+   `bound`. Speculative fills do not take it: their bytes stay charged to the
+   speculation budget until their `Fill` returns ([§7.4](#7.4%20The%20speculator)).
+
+Rules 1 to 3 are `fill`'s ([§3.1](#3.1%20Policy%20is%20decided%20here%20and%20executed%20below)). Rule 4 is taken by the engine as it hands a span to
+`Fill`, after the fetch, so it never changes what a read asks for
+([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)). The 4 MiB is unmeasured, as the low-water mark is.
 
 A declined fill still answers the read. Overturned by a hit-rate and
 write-refusal measurement comparing fill-always, this rule and fill-never on a
@@ -2857,7 +2869,7 @@ labelled speculation, and cancellations, to the syncer's `Prefetch`.
   a write meets capacity pressure.
 - **S3 — it is bounded.** Bytes of speculation in flight per share **MUST** stay
   within the share's speculation budget, and read-ahead ahead of one reader within
-  its window.
+  its window. A speculative fetch's bytes count until its fills have returned.
 - **S4 — it is memory only.** A frontier lost to a restart is relearnt from the
   next reads; a pre-warm page that fails or is cancelled is re-issuable, and
   the node counts the pages done.
@@ -2994,8 +3006,8 @@ spent for nothing.
 **Proposal:** a read asks for **only the chunks it covers** when its missing bytes
 are at most a quarter of the block **and** it is not sequential — it neither
 starts at the block's beginning nor continues where the file's previous read
-ended. Otherwise it asks for **the whole block**, unless the read's fill will be
-declined ([§7.3](#7.3%20Filling%20is%20a%20decision)): the block's other chunks would then be fetched and
+ended. Otherwise it asks for **the whole block**, unless `fill` will decline it by rule 1, 2 or 3
+of [§7.3](#7.3%20Filling%20is%20a%20decision): the block's other chunks would then be fetched and
 dropped, and a long scan, which continues every read and fills none, would fetch
 each block once per read over it, so such a read asks for only its chunks.
 Read-ahead and pre-warm follow
@@ -3701,7 +3713,7 @@ is destroyed or declared lost, a held extent whose remote body depends on it is
 no longer offloaded: its remote copy cannot be read, so the journal's copy
 is the only one. The engine **MUST** clear its offloaded bit (`Unmark`), so it is
 unevictable and offered again under current material, until a new block holding
-it commits ([RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data)). A read of a remote-only chunk whose material is
+it commits ([RFC 5 §2.7](rfc-5-transforms.md#2.7%20Failures), [Appendix B.4](rfc-5-transforms.md#B.4%20Losing%20a%20key%20loses%20the%20data)). `Unmark`'s nil return is durable; a crash before it returns leaves the bit for the reseed below to clear again. A read of a remote-only chunk whose material is
 destroyed fails as **Lost**, reported as itself and never as corruption.
 
 **A commit never lands under destroyed material.** An attempt pins its
@@ -4195,12 +4207,12 @@ pipeline states, `count` for operations per commit.
 | reads, labelled `class` = `journal`, `hole`, `remote`, `lost`, `corrupt` or `unavailable`; read latency ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | `engine_reads_total`, `engine_read_seconds` | counter, histogram |
 | fetches, labelled `shape` = `chunks` or `block` ([§7.8](#7.8%20A%20cold%20read%20asks%20for%20chunks%2C%20or%20for%20the%20block)), and bytes fetched against bytes read | `engine_fetches_total`, `engine_fetch_bytes_total` | counter |
 | fills, labelled `result` = `done`, `declined` or `refused`, and a declined fill also `reason` = `low_water` (free capacity below the fill low-water mark), `scan` (a sequential scan past the read-ahead window) or `bound` (the share's fills in flight at their bound); the other results carry no `reason` ([§7.3](#7.3%20Filling%20is%20a%20decision)) | `engine_fills_total` | counter |
-| speculative bytes fetched, and those read before eviction ([§7.4](#7.4%20The%20speculator)) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total` | counter |
+| speculative bytes fetched, and those read before eviction; bytes of speculation in flight per share under the worst-n rule, against the share's speculation budget, the limit exported for the same shares, worst being the largest in flight ([§7.4](#7.4%20The%20speculator), S3) | `engine_speculation_bytes_total`, `engine_speculation_used_bytes_total`, `engine_speculation_inflight_bytes`, `engine_speculation_inflight_bytes_limit` | counter, counter, gauge, gauge |
 | re-resolutions after an absent object ([§7.7](#7.7%20An%20absent%20object%20is%20re-resolved%20while%20its%20location%20moves)) | `engine_reresolves_total` | counter |
 | evictions and bytes freed; pacing delays; refusals ([§10](#10.%20Local%20space)) | `engine_evicted_bytes_total`, `engine_pacing_seconds`, `engine_write_refusals_total` | counter, histogram, counter |
 | self-fences, labelled `reason` = `store` (a write transaction outstanding or failing for 30 s with none committed, [§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)) and, (cluster), `lease`, `unreachable` or `clock`; the one count of self-fences, which RFC 10 and RFC 11 read rather than count again | `engine_self_fences_total` | counter |
 | offloaded bits cleared by the consistency check ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)) | `engine_ledger_mismatches_total` | counter |
-| time waiting on engine-internal locks, labelled `area` (file state, storage binding table, work queue); not labelled by share ([§1.1](#1.1%20Neither%20a%20single%20point%20of%20failure%20nor%20a%20bottleneck)) | `engine_lock_wait_seconds` | histogram |
+| time waiting on engine-internal locks, labelled `area` = `file_state`, `share_table` or `work_queue`; not labelled by share ([§1.1](#1.1%20Neither%20a%20single%20point%20of%20failure%20nor%20a%20bottleneck)) | `engine_lock_wait_seconds` | histogram |
 | work items dropped at a tenant's reservation, and items whose `Deadline` expired, labelled `source` ([§6.1.1](#6.1.1%20The%20shared%20work%20scheduler), [RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded)) | `engine_work_items_dropped_total`, `engine_work_items_expired_total` | counter |
 
 `source` is one closed set across every scheduler instance: `offload` and
@@ -4208,6 +4220,21 @@ pipeline states, `count` for operations per commit.
 `gc_collect` for GC. The scheduler library owns the `engine_queue_*` and
 `engine_work_*` series, whichever component runs an instance; GC's carries no
 `journal` label ([RFC 9 §10](rfc-9-gc.md#10.%20Observability)).
+
+Five bounds of the engine need no series of their own in this table: each
+event they decide is already counted once, by its owner, or none is decided
+([RFC 25 §2.7](rfc-25-observability.md#2.7%20One%20event%2C%20one%20owner)).
+The journal's version limit ([§2.7](#2.7%20The%20version%20limit)) is read as
+[RFC 1 §3.7](rfc-1-journal.md#3.7%20State%20introspection)'s `VersionsLeft`, exported as `journal_versions_left` ([RFC 1 §3.9](rfc-1-journal.md#3.9%20Metrics)), and a write
+it refuses counts in `engine_write_refusals_total`. `group_commit.max_files`
+([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)) has no series of its own: benchmarks B5 and B7
+([§15.4](#15.4%20Benchmarks)) judge it, and `engine_pending_existence_ops` shows the
+operations each commit carried, not its files. A clone longer than `clone_max_len`
+([§9.1](#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)) is refused with `ErrInvalid`, which
+[RFC 17](rfc-17-vfs.md#7.%20Observability)'s `vfs_errors_total` counts. The reseed's eight files at a
+time ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 7) show their progress in `engine_reseed_files_remaining`. A share's
+fills in flight have no level series: a fill past their bound
+([§7.3](#7.3%20Filling%20is%20a%20decision)) is the `bound` reason of `engine_fills_total`.
 
 **Spans.** A content call opens a child of the caller's span for each stage it
 waits on — journal sync, existence commit, fetch, pacing ([RFC 25 §6.1](rfc-25-observability.md#6.1%20Spans)) —
@@ -4408,8 +4435,8 @@ node or a shard move.
 
 ## 16. Open questions
 
-1. **Fill policy parameters** ([§7.3](#7.3%20Filling%20is%20a%20decision)): the low-water mark and scan threshold
-   are unmeasured.
+1. **Fill policy parameters** ([§7.3](#7.3%20Filling%20is%20a%20decision)): the low-water mark, the scan threshold
+   and the fills bound are unmeasured.
 2. **Pre-warm's yield mechanism** ([§7.4](#7.4%20The%20speculator)): pause-and-cancel against a fixed
    reservation has not been run; the read-ahead cap is unmeasured.
 3. **Randomised assembly** ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)): what an observer recovers from object

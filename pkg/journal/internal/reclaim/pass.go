@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
@@ -23,6 +24,7 @@ import (
 // publish the copy at a place a failed window abandoned.
 type Durable interface {
 	WaitDurable(at segment.Location) error
+	WaitDurableAt(at segment.Location) (segment.Location, error)
 	WaitCopy(at segment.Location) error
 }
 
@@ -349,8 +351,14 @@ func (p *Pass) unit(
 	// records its carry appended — is waited for before one index entry
 	// moves.
 	for _, cr := range carry.Carried {
-		if werr := p.wait.WaitDurable(cr.Rec.Loc); werr != nil {
+		at, werr := p.wait.WaitDurableAt(cr.Rec.Loc)
+		if werr != nil {
 			return 0, 0, false, p.abandon(seg, werr)
+		}
+		if cr.Rec.Kind == format.KindForget {
+			// The carried copy is durable now, so the identity's primary
+			// may be this copy. Confirm it before the source retires.
+			p.tr.ConfirmForgetAt(cr.Rec.Tag, cr.Rec.Seq, at)
 		}
 	}
 	for _, dc := range carry.Deferred {

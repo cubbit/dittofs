@@ -835,21 +835,36 @@ func mountMNT(t *testing.T, c *nfsclient.Client, path, what string) uint32 {
 }
 
 // mountDropped sends MNT of path and then MOUNT's NULL on the same
-// connection, and fails unless the MNT is unanswered: the record read is the
-// NULL's, so the MNT was dropped as a quiesced share's is.
-func mountDropped(t *testing.T, c *nfsclient.Client, path, what string) {
+// connection, and fails unless the MNT is left unanswered, as a quiesced
+// share's is. The NULL's reply alone does not show that: the node runs a
+// connection's calls at once, so the NULL can be answered while the MNT has
+// not yet run, and it would run after the share is resumed. The node counts
+// the MNT in flight before it reads the NULL, and hands any reply to the
+// connection's writer before the call leaves flight. So once no call is in
+// flight the MNT has ended, and a second NULL's reply, read next, shows that
+// no reply to it went out first.
+func mountDropped(t *testing.T, h *nodetest.Harness, c *nfsclient.Client, path, what string) {
 	t.Helper()
-	mntX, nullX := xids.Add(1), xids.Add(1)
-	ctx := gssWithin(t)
+	mntX := xids.Add(1)
 	if err := c.Send(nfsclient.Encode(mntX, nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMnt,
 		Cred: nfsclient.AuthSys(0, 0), Args: xdrOpaque([]byte(path))})); err != nil {
 		t.Fatalf("%s: send: %v", what, err)
 	}
+	mountNullAnswered(t, c, mntX, what+", the NULL sent beside it")
+	awaitInFlight(t, h, 0, what+": the MNT ended")
+	mountNullAnswered(t, c, mntX, what+", the NULL sent once it ended")
+}
+
+// mountNullAnswered sends MOUNT's NULL and fails unless the next record on the
+// connection is its reply: one to the MNT mntX means the MNT was answered.
+func mountNullAnswered(t *testing.T, c *nfsclient.Client, mntX uint32, what string) {
+	t.Helper()
+	nullX := xids.Add(1)
 	if err := c.Send(nfsclient.Encode(nullX, nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMntNull,
 		Cred: nfsclient.AuthSys(0, 0)})); err != nil {
-		t.Fatalf("%s: send the NULL: %v", what, err)
+		t.Fatalf("%s: send: %v", what, err)
 	}
-	rec, err := c.Read(ctx)
+	rec, err := c.Read(gssWithin(t))
 	if err != nil {
 		t.Fatalf("%s: no reply, not even the NULL's: %v", what, err)
 	}
@@ -859,7 +874,7 @@ func mountDropped(t *testing.T, c *nfsclient.Client, path, what string) {
 	}
 	switch rep.XID {
 	case nullX:
-		// The MNT was dropped; the NULL that followed was answered.
+		// Nothing went out for the MNT before the NULL's reply.
 	case mntX:
 		t.Fatalf("%s: MNT was answered %+v, want it dropped while the share is quiesced", what, rep)
 	default:
@@ -952,7 +967,7 @@ func TestShareEntryALockNamingOnlyAnOpenIsRefused(t *testing.T) {
 func TestShareEntryMNTIsRefused(t *testing.T) {
 	n := newEntryNode(t)
 
-	mountDropped(t, n.v3, n.frozen.Path, "MNT of /frozen")
+	mountDropped(t, n.h, n.v3, n.frozen.Path, "MNT of /frozen")
 	if got := mountMNT(t, n.v3, n.closed.Path, "MNT of /closed"); got != mnt3ErrAcces {
 		t.Errorf("MNT of /closed: status %d, want MNT3ERR_ACCES", got)
 	}
