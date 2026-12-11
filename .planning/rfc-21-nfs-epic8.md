@@ -563,7 +563,7 @@ reclaims themselves and stale stateids (E9); the lease owner and `Reach.Sessions
   lock first, so the 64 slots of a session crossing the interval together make one `Renew` (open
   state's takes its table-wide lock) and a failed one gives the claim back for the next, and otherwise sets its flags from the
   status kept, which RFC 14 §4.1 lets be one interval stale on another node, and in the cases the
-  decision below names; on one node a revocation or a `FREE_STATEID` drops the status kept, as below. A `RECLAIM_COMPLETE` the service
+  decision below names; on one node a revocation, or a successful `FREE_STATEID` while a revoked flag or none is kept, drops the status kept, as below. A `RECLAIM_COMPLETE` the service
   accepts clears the reclaim flag in the status kept, with no new `Renew` (R44), so the next
   `SEQUENCE` stops carrying `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` (R46): a stale flag after it would send a Linux client into
   a second reclaim answered `NFS4ERR_NO_GRACE`. A revocation that reaches the client's callbacks drops

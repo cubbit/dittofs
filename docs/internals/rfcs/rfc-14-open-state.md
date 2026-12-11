@@ -1586,7 +1586,8 @@ record's `Lease.Node` — its **lease owner** — renews and expires the client:
 each node that serves the client reports its activity to it at most once per
 **renewal interval**, never per request, except that a node reports again at
 its next request after it drops its cached `ClientStatus`, which a revocation,
-a free of revoked state or a change of the back channel does
+a successful `FREE_STATEID` while that cached status shows a revoked flag or
+none is kept, or a change of the back channel does
 ([RFC 21 §3.4](rfc-21-nfs.md#3.4%20The%20back%20channel%20and%20where%20callbacks%20go)),
 and no primary expires a client on its own. The lease owner is chosen when the
 record is created, among the nodes holding the client's sessions, and moves only by a compare-and-swap on the

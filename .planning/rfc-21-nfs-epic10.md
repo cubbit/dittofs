@@ -347,7 +347,7 @@ so that subtasks and tests can cite them.
   field for it, so `Renew` does not report it. Recommended: `ClientStatus` gains `ChannelDown`, which
   `Renew` reports from what open state already holds in memory (`known[c].down`, set by `setReach`,
   the same value the grant offer reads), so it costs no read. E8's renewal step, which calls `Renew`
-  at most once per renewal interval, except the first one after a drop of the cache (epic 8's D10),
+  at most once per renewal interval, except at the first `SEQUENCE` after a drop (epic 8's D10),
   keeps it with the cached `ClientStatus`; this node's own
   `ChannelDown`, its re-registration through `Connect`, a revocation reaching the client's callbacks,
   and a successful `FREE_STATEID` while the cache shows a revoked flag or none is kept drop the cache
