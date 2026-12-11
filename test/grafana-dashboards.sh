@@ -7,7 +7,7 @@
 #      and the panels inside a collapsed row included);
 #   3. uses in a query, and in a template variable's query, only template variables
 #      the dashboard defines, or the built-ins Grafana fills in;
-#   4. has a description on every panel that is not a row.
+#   4. has a description on every panel that is not a row, a string with a visible character.
 # engine.json also names, in its queries, only series the node exports:
 #   5. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
@@ -21,9 +21,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${1:-$ROOT/scripts/monitoring/grafana/dashboards}"
 STATS="${2:-$ROOT/internal/node/stats.go}"
-# A path that starts with a dash is an option to jq and basename, so read it as ./path.
+# A path that starts with a dash is an option to jq, basename and sed, so read it as ./path.
 case $DIR in
   -*) DIR="./$DIR" ;;
+esac
+case $STATS in
+  -*) STATS="./$STATS" ;;
 esac
 BUILTINS='["__rate_interval","__rate_interval_ms","__interval","__interval_ms","__range","__range_s","__range_ms","__from","__to","__dashboard","__user","__org"]'
 QUERIES='def queries: [(.panels[]? | recurse(.panels[]?) | .targets[]? | .expr // empty),
@@ -60,8 +63,8 @@ files=("$DIR"/*.json)
 uids=""
 for f in "${files[@]}"; do
 	name=$(basename -- "$f")
-	if ! jq -e 'type == "object"' "$f" >/dev/null 2>&1; then
-		bad "$name: not valid JSON, or not a JSON object"
+	if ! jq -es 'length == 1 and (.[0] | type == "object")' "$f" >/dev/null 2>&1; then
+		bad "$name: not valid JSON, or not exactly one JSON object"
 		continue
 	fi
 	uid=$(jq -r '.uid // empty' "$f")
@@ -78,7 +81,7 @@ for f in "${files[@]}"; do
 	# A jq failure on a malformed query is a FAIL, since a process substitution would hide it.
 	vars=$(jq -r --argjson b "$BUILTINS" "$QUERIES"'
 		([.templating.list[]?.name] + $b) as $ok
-		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)") | .[0] // .[1])
+		| queries | map(scan("\\$\\{?([A-Za-z_][A-Za-z0-9_]*)|\\[\\[([A-Za-z_][A-Za-z0-9_]*)(?::[^\\]]*)?\\]\\]") | .[0] // .[1])
 		| unique | map(select(. as $v | $ok | index($v) | not)) | .[]' "$f") ||
 		{ bad "$name: could not read the queries"; continue; }
 	while IFS= read -r v; do
@@ -86,7 +89,7 @@ for f in "${files[@]}"; do
 	done <<<"$vars"
 
 	titles=$(jq -r '.panels[]? | recurse(.panels[]?) | select(.type != "row")
-		| select((.description // "") | tostring | test("\\S") | not)
+		| select(.description | (type == "string" and test("[^\\s\\x{200B}-\\x{200D}\\x{2060}\\x{FEFF}]")) | not)
 		| ((.title | select(. != "")) // ("id " + (.id | tostring)))' "$f") ||
 		{ bad "$name: could not read the panels"; continue; }
 	while IFS= read -r t; do
@@ -94,7 +97,7 @@ for f in "${files[@]}"; do
 	done <<<"$titles"
 
 	if [ "$name" = engine.json ]; then
-		[ -f "$STATS" ] || { bad "$STATS: no such file, cannot check the engine series"; continue; }
+		[ -f "$STATS" ] && [ -r "$STATS" ] || { bad "$STATS: cannot be read, so the engine series are not checked"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||
 			{ bad "$name: could not read the queries"; continue; }
