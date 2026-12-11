@@ -871,16 +871,18 @@ Epic 8 delivers the syncer's settings section and its collector, in the node's c
 (`internal/node/content`, D4). RFC 8 offload plan epic 21 registers both in the node. The health
 conditions beside them are epic 5's.
 
-**Owns:** RFC 3 §2.10's two settings and the documentation of the memory each implies; RFC 13
+**Owns:** RFC 3 §2.10's two settings (the documentation of the memory each implies is deferred to
+RFC 8 offload plan epic 21, §6's row "Epic 8's guide work"); RFC 13
 Appendix B's `upload_workers` and `fetch_workers` row; RFC 25 §2.1's collector for RFC 3 §2.12.
 
 **Done when:**
 - the settings section declares its row as RFC 13 Appendix B states it, so the RFC 13 plan's D3
   check (`internal/node/appendixb_test.go`) passes once epic 21 adds the section to the node's
   table (`newTable`, `internal/node/settings.go`);
-- `docs/guide/configuration.md` states, for each setting, the memory it implies per worker,
-  `Max + MaxDecodeLen(Max) + header cap` in both directions, at the default `Max` and at the
-  ceiling `Max` (RFC 3 §2.10's MUST);
+- deferred (user decision 2026-12-10; §6's row "Epic 8's guide work", owner RFC 8 offload plan
+  epic 21): `docs/guide/configuration.md`'s section on the two pools, the memory each setting
+  implies per worker, `Max + MaxDecodeLen(Max) + header cap` in both directions, at the default
+  `Max` and at the ceiling `Max` (RFC 3 §2.10's MUST), and the test reading the guide's text;
 - the collector, over a `Stats` function the test supplies, emits every RFC 3 §2.12 series as RFC
   25 §2.1 requires, each queue gauge summed over flows; the per-flow queue gauges are the node's,
   by share (D4).
@@ -888,7 +890,8 @@ Appendix B's `upload_workers` and `fetch_workers` row; RFC 25 §2.1's collector 
 **Expected content:**
 - The settings section, passing the two counts into `pool.Config` (D4).
 - The collector (D4).
-- A `docs/guide/faq.md` line: don't change versioning, object lock or lifecycle rules on a live
+- Deferred with the guide work (§6's row "Epic 8's guide work", owner RFC 8 offload plan epic 21):
+  a `docs/guide/faq.md` line: don't change versioning, object lock or lifecycle rules on a live
   bucket, since v1.1 sees such a change only at the store's next open; until then a lifecycle rule
   can expire referenced blocks, and versioning can keep versions of deleted data that nothing
   deletes (§6.1's drift row).
@@ -964,7 +967,7 @@ What this plan knowingly does not build. Each row names the section that defers 
 | --- | --- | --- | --- |
 | `FetchRaw`, `UploadRaw`, `FetchVersion`; the staging budget and its spill; RFC 3 §7.2's "§1.3 raw transfer" and "§2.2 copy staging" rows, and S24; how a caller reaches the staging budget, this plan's former Q2 (header) | no caller in v1.1; amended RFC 3 §1.3 | RFC 26 plan; RFC 9 plan for relocation; RFC 27 plan for re-home | that RFC's plan starts, or its first caller lands |
 | `Small`, its two fixed values in RFC 3 §2.10 (the small-call bound and the small-body cap) and RFC 3 §7.2's "§1.3 small-body cap" row (header, epic 3) | no caller in v1.1 | RFC 26 plan; RFC 9 plan for `Recheck` | as above |
-| `SetDrift`, `ErrDrift`, RFC 3 §7.2's "§2.8 drift condition" row and the drift case of "§2.8 cause per direction"; until then a bucket setting changed after the store opened is seen only at its next open (RFC 4 §4.11), and a put into the drifted store may be expired or kept as a version nothing deletes (RFC 3 §2.8); epic 8's FAQ line says so (epics 5, 8) | its one caller is GC's `Recheck` | RFC 9 plan | RFC 9's plan starts |
+| `SetDrift`, `ErrDrift`, RFC 3 §7.2's "§2.8 drift condition" row and the drift case of "§2.8 cause per direction"; until then a bucket setting changed after the store opened is seen only at its next open (RFC 4 §4.11), and a put into the drifted store may be expired or kept as a version nothing deletes (RFC 3 §2.8); the FAQ line saying so is deferred with epic 8's guide work to RFC 8 offload plan epic 21 (§6's row "Epic 8's guide work") (epic 5) | its one caller is GC's `Recheck` | RFC 9 plan | RFC 9's plan starts |
 | A registration with `PutProbe` or `GetProbe` false, and RFC 3 §7.2's "§2.8 no put probe" row, S25 (epics 1, 5) | its caller is an immutable backup location | RFC 26 plan | RFC 26's plan starts |
 | The pool sizing tool (RFC 3 §2.11) | no operator needs it in v1.1; the defaults of RFC 3 §2.10 hold, not reduced to the transfers pool while D6's row stands | unowned | an operator needs pool sizes past the defaults, or epic 9's T9.5 starts, since its reference-box run replaces no target without the tool's put and get curve (the RFC index, "The reference box"; epic 9's R24) |
 | Building a `codec.Store` per store and registering it, computing D7's fixed bound and not opening a namespace opened after start with a larger `Max` until restart, and the health condition naming it and both figures meanwhile, `ProbeKey`, spreading connections across addresses, the CPU token, the root's syncer, registering epic 8's series and settings and epic 5's conditions, the per-flow queue gauges by share (D4), and RFC 3 §8.1's real-backend checks run over `codec.Store` on the S3 store behind a fault proxy (§1.1, D2), all in `internal/node/content`, the node's content wiring | composition | RFC 8 offload plan, epic 21 | RFC 8 offload plan epic 21 lands |

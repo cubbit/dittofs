@@ -1,10 +1,10 @@
 # Epic 8: syncer v2 integration, the syncer's own
 
-**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.10's two settings and the
-documentation of the memory each implies, with §2.2's per-worker figure it states; §2.12's metrics,
+**Sources:** [RFC 3](../docs/internals/rfcs/rfc-3-syncer.md) §2.10's two settings (the
+documentation of the memory each implies, with §2.2's per-worker figure, is deferred: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21); §2.12's metrics,
 exported, with the two sentences this pull request adds to it (the queue metrics, and the bounds
 exported as `_limit` series); §1.3's "What lands with its first caller" table, its `SetDrift` row, for the guide's
-warning. [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) Appendix B's `upload_workers`,
+warning (deferred with the guide work). [RFC 13](../docs/internals/rfcs/rfc-13-configuration.md) Appendix B's `upload_workers`,
 `fetch_workers` row, with §4.2, §5 and §6, which that row's cells mean.
 [RFC 25](../docs/internals/rfcs/rfc-25-observability.md) §2.1 to §2.8, for the collector.
 Cited, not owned: [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §4.12, whose alert reads
@@ -132,7 +132,7 @@ and tests can cite them.
 | R17 | A count out of range is refused with an error naming the key and the rule, never clamped or replaced by the default, at the write and again when the component is built, and "the control plane calls the component's validator, and has none of its own to drift" (D8 departs from the last clause) | MUST | RFC 13 §6 | T8.2 |
 | R18 | Until the node passes the syncer its transfers pool's size, neither count is reduced nor refused to fit it: a count the rule accepts reaches the syncer as written | invariant | RFC 3 §2.10; RFC 13 Appendix B | T8.2 |
 
-**The guide**
+**The guide** (deferred: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21)
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
@@ -224,7 +224,7 @@ and tests can cite them.
   would amend E1's frozen surface for a one-line rule. A `decision:` marker at `Validate` names the
   departure and its ceiling: withdraw it, and export the validator, when a second rule on the counts
   lands (the transfers-pool fit, RFC 3 §2.10).
-- **D9, the guide's figures come from the code where it holds them.** RFC 3 §2.2 gives the
+- **D9, the guide's figures come from the code where it holds them** (deferred with the guide work: the RFC 3 plan's §6 row "Epic 8's guide work", owner RFC 8 offload plan epic 21). RFC 3 §2.2 gives the
   per-worker figure as about 2 MiB at the default `Max` and about 32 MiB at the ceiling. T8.2
   computes both, and the pool's total at 128 workers, from the constants the code holds when it
   lands: RFC 5's `MaxDecodeLen` over the transforms the release registers and RFC 2's header cap. A
@@ -261,8 +261,8 @@ internal/node/
 pkg/settings/
   section.go                T8.2  SelfKey's decision: marker names its second user
 docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row "Epic 8's guide work")
-  configuration.md          T8.2  the two settings and the memory they imply
-  faq.md                    T8.2  the bucket-setting line
+  configuration.md          epic 21  the two settings and the memory they imply (deferred)
+  faq.md                    epic 21  the bucket-setting line (deferred)
 ```
 
 ## 6. Subtasks
@@ -312,7 +312,7 @@ docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row 
   - R9, R10 and R11 are held by construction: the collector keeps no state, and its only input is
     `read`'s value.
 
-### T8.2 The two settings and the guide
+### T8.2 The two settings (the guide deferred)
 
 **Subtask T8.2 estimate: 1.75 man-days.**
 
@@ -372,7 +372,7 @@ docs/guide/                     deferred with epic 21 (the RFC 3 plan's §6 row 
 ```mermaid
 flowchart TD
   X1(["E1 T1.1: syncer.Stats"]):::sync -.-> T8_1["T8.1 The collector"]
-  X3(["E1 T1.3: pool.New, pool.Config"]):::sync -.-> T8_2["T8.2 The two settings and the guide"]
+  X3(["E1 T1.3: pool.New, pool.Config"]):::sync -.-> T8_2["T8.2 The two settings"]
   T8_1 -.-> C1(["after T8.1: RFC 4 plan epic 7's T7.5 can scrape it"]):::sync
   T8_1 & T8_2 --> C2(["after both: RFC 8 offload plan epic 21 can register them"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
