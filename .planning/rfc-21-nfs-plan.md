@@ -592,7 +592,8 @@ for body types two procedures share) are in RFC 20 §2.5 by amendment A4; §6.2,
   bytes durable; a field added after a node has written records is a new version every node reads,
   so the encoding is settled whole before E8 writes the first record, E11's fields included. Prior
   art: none found for a per-adapter blob in a shared client record. Applied in E8.
-- **D4. The NFSv3 status of a `sattr3` naming a uid or gid no principal holds is `NFS3ERR_INVAL`.**
+- **D4. The NFSv3 status of a `sattr3` naming a uid or gid no principal holds is `NFS3ERR_INVAL`,
+  with a directory configured (RFC 18 §4.3).** With none, the bare number is set.
   RFC 21 §11.5's `ErrUnknownPrincipal` row leaves it to this plan (#5090 (b)): NFSv3 has no
   `BADOWNER`, and the argument names no principal. This plan's cherry-pick onto `feat/storage-v2`
   writes it into that row (§6.1, point 5). Prior

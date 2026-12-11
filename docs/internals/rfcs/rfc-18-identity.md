@@ -1599,6 +1599,15 @@ match its directory's realm.
 - **A credential gid with no principal** is no group at all: it is dropped from
   the caller's groups, and a create falls back to the principal's primary group
   ([RFC 7 §2.4](rfc-7-namespace-metadata.md#2.4%20Attributes%2C%20and%20who%20writes%20them)).
+- **A uid or gid a client sets** — a `chown`'s `sattr3` or a decimal owner
+  string — that no record holds, with no directory configured, names the bare
+  number: a principal of the number alone, which writes no record and is
+  shown as that number, and which no caller acts as and no ACL entry a client
+  sets may name. A record that later takes the number is another principal,
+  as one taking a deleted principal's uid is. With a directory it is
+  `ErrUnknownPrincipal`, since the directory may hold the number for a user
+  not yet minted. 4294967295, `(uid_t)-1`, which `chown(2)` reads as "leave
+  unchanged", is never an owner or a group: it is `ErrInvalid`.
 - **A principal shown over NFS** is its uid or gid. A principal with no spelling
   in that scheme — a well-known principal other than root and anonymous as a
   file's owner, a deleted principal — is shown as the anonymous uid or gid,
@@ -1645,8 +1654,8 @@ match its directory's realm.
   A SID of the directory's domain (§5.1) is asked of the directory first, and minted
   only when `FindOpts.Mint` is set; otherwise `Find` answers
   `ErrUnknownPrincipal` and writes nothing.
-- **A principal shown over SMB with no SID** — only a deleted one — is shown as
-  the null SID `S-1-0-0`.
+- **A principal shown over SMB with no SID** — a deleted one, or a bare number
+  (§4.3) — is shown as the null SID `S-1-0-0`.
 
 > decision: a lookup by an unauthenticated caller never mints. `lsarpc` runs on
 > `IPC$`, which an anonymous session reaches, so minting there would let a

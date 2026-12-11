@@ -538,6 +538,15 @@ func (a ACL) LimitsOwner() bool {
 // not well known is invalid (RFC 19 §2.8): no caller matches it, so a deny
 // would fail open, and any other entry has no ID to store. A deny naming
 // root is invalid too, for the same reason a deny naming the unknown one is.
+//
+// decision: an entry naming a bare number (NumericUser, NumericGroup) is
+// valid here, as an inherited CREATOR OWNER or CREATOR GROUP entry becomes
+// one on a file a bare number owns; such an entry counts in Mode's classes
+// as any named one does, and no caller matches it, since nobody acts as a
+// bare number. An entry a client sets never names one: the identity
+// server's who lookup refuses a number no record holds. Refuse it here too
+// if a path is found that stores a client's numeric entry without that
+// lookup.
 func (a ACL) Valid() bool {
 	for _, e := range a.Entries {
 		if (e.Type != ACEAllow && e.Type != ACEDeny) || !e.Who.nameable() {

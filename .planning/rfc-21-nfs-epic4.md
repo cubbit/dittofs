@@ -235,7 +235,7 @@ subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R27 | `fattr3` is §11.3's NFSv3 column: `Type` as `ftype3`; `mode`; `uid` and `gid` as RFC 18 §4.3 shows a principal, a principal with no spelling as 65534; `nlink` a file's `Nlink`, a directory's 2 + `Subdirs` and never below 2; `size` and `used` from `Size` and `Charged`; `rdev`; `fileid` from `Number`; `fsid` derived from the `ShareID`; `atime`, `mtime`, `ctime` from `Access`, `Modify`, `Change` | MUST | RFC 21 §11.3, Appendix B (`nlink`); RFC 18 §4.3 | T4.4 |
-| R28 | A `sattr3` naming a uid or gid no principal holds is `NFS3ERR_INVAL` | MUST | RFC 21 §11.5 (`ErrUnknownPrincipal`, `feat/storage-v2`'s text); RFC 18 §4.3 | T4.4 |
+| R28 | A `sattr3` naming a uid or gid no principal holds is `NFS3ERR_INVAL` with a directory configured (RFC 18 §4.3); with none, the bare number is set | MUST | RFC 21 §11.5 (`ErrUnknownPrincipal`, `feat/storage-v2`'s text); RFC 18 §4.3 | T4.4 |
 | R29 | `SET_TO_SERVER_TIME` sets a server-chosen time, clamped as RFC 7 §9.4 says; `SET_TO_CLIENT_TIME` is a client-given time, stored as given | MUST | RFC 21 §11.3 (Times) | T4.4 |
 | R30 | `SETATTR`'s ctime guard is `AttrChange.Guard`, and its reply carries `wcc_data` | MUST | RFC 21 Appendix D | T4.4 |
 | R31 | Every NFSv3 and MOUNT translation is total and pure: each wire value maps to one neutral value or a named refusal, never a default, every neutral error maps to a status in each table, and each translation table has a golden file asserting NFS → neutral → NFS | invariant | RFC 21 §11, §11.6, §12 (N26) | T4.3, T4.4, T4.5, T4.6, T4.8, T4.9 |
@@ -1108,7 +1108,8 @@ PR 3 beside PR 1.
 12. **Pending the user's answer: `SETATTR`'s `Find` runs before admission.** T4.4 resolves a
     `sattr3` uid or gid with `Find`, which RFC 17 does not admit (§3.1, `Principals`), before
     `SetAttr` admits the call. An `AUTH_SYS` caller holding a Kerberos-only share's handle then gets
-    `NFS3ERR_INVAL` for a uid no principal holds and `AUTH_TOOWEAK` for one that exists, so it learns
+    `NFS3ERR_INVAL` for a uid no principal holds, with a directory configured (RFC 18 §4.3), and
+    `AUTH_TOOWEAK` for one that exists, so it learns
     which uids exist, where RFC 17 §4.9 says a client refused admission learns nothing. Recommended:
     `AttrChange` (and `CreateArgs.Attrs`) carry the spelling, a uid or gid, and the service resolves
     it after admitting the call, an RFC 17 change raised with point 10's; E5's `SETATTR` owner
