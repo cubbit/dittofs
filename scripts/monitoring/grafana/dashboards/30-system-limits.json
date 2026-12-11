@@ -213,7 +213,7 @@
           "instant": false,
           "range": true,
           "interval": "5s",
-          "legendFormat": "{{host}} used",
+          "legendFormat": "{{instance}} used",
           "refId": "A"
         }
       ]
@@ -298,7 +298,7 @@
       "targets": [
         {
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{host}} {{mountpoint}} size",
+          "legendFormat": "{{instance}} {{mountpoint}} size",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -311,7 +311,7 @@
         },
         {
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{host}} {{mountpoint}} used",
+          "legendFormat": "{{instance}} {{mountpoint}} used",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -324,7 +324,7 @@
         },
         {
           "expr": "100 * (node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}) / node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{host}} {{mountpoint}} used %",
+          "legendFormat": "{{instance}} {{mountpoint}} used %",
           "refId": "C",
           "datasource": {
             "type": "prometheus",
@@ -393,7 +393,7 @@
           },
           "editorMode": "code",
           "expr": "100 * (node_filesystem_files{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_files_free{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}) / (node_filesystem_files{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} > 0)",
-          "legendFormat": "{{host}} {{mountpoint}}",
+          "legendFormat": "{{instance}} {{mountpoint}}",
           "interval": "5s",
           "range": true,
           "refId": "A",
@@ -452,7 +452,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_disk_io_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{host}} {{device}}",
+          "legendFormat": "{{instance}} {{device}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1463,7 +1463,7 @@
           },
           "editorMode": "code",
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{host}} filesystem used",
+          "legendFormat": "{{instance}} filesystem used",
           "interval": "5s",
           "refId": "B",
           "range": true
@@ -1475,7 +1475,7 @@
           },
           "editorMode": "code",
           "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
-          "legendFormat": "{{host}} filesystem size",
+          "legendFormat": "{{instance}} filesystem size",
           "interval": "5s",
           "refId": "C",
           "range": true
