@@ -980,8 +980,8 @@ suites:
   # changes.
   # decision: the samba control is non-blocking until it has a green streak. A
   # ref-vs-ref divergence is a fixture or comparer bug, or Samba nondeterminism,
-  # not a DittoFS one: the 900-round run of 2026-12-10 diverged on readdir:listing
-  # at round 501959099. A command-list cell is not retried, so a flake has no
+  # not a DittoFS one: the 900-round run of 2026-12-11 diverged on readdir:listing
+  # at round 771280224. A command-list cell is not retried, so a flake has no
   # flaky grade; it is triaged from its report. Make it blocking once it holds.
   # decision: a random round's failure is triaged by hand from its report. The
   # tracker keys by test name, and round-N is not drawn again, so a deterministic
@@ -1009,7 +1009,7 @@ suites:
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
           - { sh: 'n=900; from=$(( $(od -An -N4 -tu4 /dev/urandom) % 1000000000 + 1 )) || exit 1; c=$(git describe --always --abbrev=9 --dirty --exclude=* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan when minimisation completed, otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
-        blocking: { nightly: false }
+        blocking: false
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.
