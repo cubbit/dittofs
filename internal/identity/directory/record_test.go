@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +94,110 @@ func TestRecordValidate(t *testing.T) {
 		tc.edit(&r)
 		if err := r.Validate(); (err != nil) != tc.refuse {
 			t.Errorf("%s: Validate(%+v) = %v, want refused %v", tc.name, r, err, tc.refuse)
+		}
+	}
+}
+
+// A refusal opens with the JSON name of the field it refuses and a colon, so
+// the settings check, which moves a refusal to the key a rule names first,
+// reports the field and not the whole section.
+func TestRecordValidateNamesTheFieldFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*directory.Record)
+		want string
+	}{
+		{
+			"schema", func(r *directory.Record) { r.Schema = "nis" },
+			`schema: "nis" is neither "ad" nor "rfc2307"`,
+		},
+		{
+			"address scheme", func(r *directory.Record) { r.Address = "https://directory.invalid" },
+			`address: "https://directory.invalid" is not ldaps:// or ldap://`,
+		},
+		{
+			"address host", func(r *directory.Record) { r.Address = "ldaps://:636" },
+			`address: "ldaps://:636" names no host`,
+		},
+		{
+			"address extras", func(r *directory.Record) { r.Address = "ldaps://dc1.corp.example:636/base" },
+			`address: "ldaps://dc1.corp.example:636/base" holds more than ldaps:// or ldap://, ` +
+				`a host and a port`,
+		},
+		{
+			"trust roots", func(r *directory.Record) { r.TrustRoots = "not-a-pem" },
+			`trust_roots: not a list of PEM certificates`,
+		},
+		{
+			"user_name_attr", func(r *directory.Record) { r.UserNameAttr = "bad name!" },
+			`user_name_attr: "bad name!" is neither an attribute name nor a numeric OID`,
+		},
+		{
+			"group_name_attr", func(r *directory.Record) { r.GroupNameAttr = "bad name!" },
+			`group_name_attr: "bad name!" is neither an attribute name nor a numeric OID`,
+		},
+		{
+			"realm", func(r *directory.Record) { r.Realm = "realm" },
+			`realm: ad realm "realm" holds the lower-case letter 'r'`,
+		},
+	} {
+		r := directory.Record{
+			Schema:        directory.SchemaAD,
+			Address:       "ldaps://dc1.corp.example:636",
+			Realm:         "CORP.EXAMPLE",
+			NetBIOSDomain: "CORP",
+		}
+		tc.edit(&r)
+		err := r.Validate()
+		if err == nil {
+			t.Errorf("%s: Validate(%+v) = nil, want %q", tc.name, r, tc.want)
+		} else if err.Error() != tc.want {
+			t.Errorf("%s: Validate = %q, want %q", tc.name, err.Error(), tc.want)
+		}
+	}
+}
+
+// Two refusals end with the standard library's own wording, which this
+// package does not own: only the field name and the colon are pinned.
+func TestRecordValidateNamesTheFieldOnLibraryErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		edit   func(*directory.Record)
+		prefix string
+	}{
+		{"address that is no url", func(r *directory.Record) { r.Address = "://x" }, "address: "},
+		{"corrupt trust root", func(r *directory.Record) {
+			r.TrustRoots = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1}}))
+		}, "trust_roots: "},
+	} {
+		r := directory.Record{
+			Schema:        directory.SchemaAD,
+			Address:       "ldaps://dc1.corp.example:636",
+			Realm:         "CORP.EXAMPLE",
+			NetBIOSDomain: "CORP",
+		}
+		tc.edit(&r)
+		if err := r.Validate(); err == nil || !strings.HasPrefix(err.Error(), tc.prefix) {
+			t.Errorf("%s: Validate = %v, want an error opening with %q", tc.name, err, tc.prefix)
+		}
+	}
+}
+
+// A record with both name attributes refused names the user attribute, on
+// every call: the API and the node's reconcile must name the same key.
+func TestRecordValidateNamesUserNameAttrFirst(t *testing.T) {
+	r := directory.Record{
+		Schema:        directory.SchemaAD,
+		Address:       "ldaps://dc1.corp.example:636",
+		Realm:         "CORP.EXAMPLE",
+		NetBIOSDomain: "CORP",
+		UserNameAttr:  "bad name!",
+		GroupNameAttr: "bad name!",
+	}
+	const want = `user_name_attr: "bad name!" is neither an attribute name nor a numeric OID`
+	for range 64 {
+		if err := r.Validate(); err == nil || err.Error() != want {
+			t.Fatalf("Validate = %v, want %q", err, want)
 		}
 	}
 }

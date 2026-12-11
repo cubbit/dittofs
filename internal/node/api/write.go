@@ -58,6 +58,10 @@ type writing[B any] struct {
 	secret      func(path string) bool
 	keyedSecret func(d Deps, sub, path string) bool
 	auditAs     string
+	// audited, when set, is what the audit record's change is computed
+	// from in place of read's doc, read tracked in tx before and after the
+	// handler: for a write whose body is not the record it changes.
+	audited func(tx entity.ControlPlaneTx, id [16]byte) (any, error)
 	// self, when set, is the ID of the one record a path naming no ID
 	// reaches, such as the installation's, which its audit records and its
 	// handler's request name.
@@ -311,6 +315,12 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 					return err
 				}
 			}
+			var auditBefore any
+			if w.audited != nil {
+				if auditBefore, err = w.audited(tx, id); err != nil {
+					return err
+				}
+			}
 			resp, wrote, err := h(ctx, rq, in, tx)
 			if err != nil {
 				return err
@@ -325,6 +335,12 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 			step, _ := any(in).(sealingStep)
 			sealed := step != nil && step.sealed()
 			beforeDoc, afterDoc := present(doc, ok), present(after, exists)
+			if w.audited != nil {
+				beforeDoc = auditBefore
+				if afterDoc, err = w.audited(tx, wrote); err != nil {
+					return err
+				}
+			}
 
 			if rec.Change, err = change(beforeDoc, afterDoc, w.auditAs,
 				w.secretMarker(s.d, sub), sealed); err != nil {

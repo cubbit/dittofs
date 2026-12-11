@@ -394,7 +394,7 @@ what moves with a share:
 | Scope | Entities | Moves with a share export ([RFC 26](rfc-26-catalog-backups.md)) |
 | --- | --- | --- |
 | Per share | Share, ShareGrant, ExportPolicy, Snapshot | yes |
-| Server-wide | Installation, User, Group, Membership, Netgroup, Node, NodeLease, NodeStatus, Shard, Setting, ShareList, ClaimGeneration, and the management API's Operation, IdempotencyRecord, Session, APIToken, SignInFailures, AuditRecord and AuditCursor | no — an export carries the principals its files, grants and export policy reference — the policy's `Anonymous` among them (§5, decision 8) — and every netgroup its policy references, with its members, so an import can refuse one that collides ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically)) |
+| Server-wide | Installation, User, Group, Membership, Netgroup, Node, NodeLease, NodeStatus, Shard, Setting, ShareList, ClaimGeneration, ProvisionSource, Retired, and the management API's Operation, IdempotencyRecord, Session, APIToken, SignInFailures, AuditRecord and AuditCursor | no — an export carries the principals its files, grants and export policy reference — the policy's `Anonymous` among them (§5, decision 8) — and every netgroup its policy references, with its members, so an import can refuse one that collides ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically)) |
 
 ```go
 // User and Group are principals with a name. A file refers to them only by
@@ -418,6 +418,7 @@ type User struct {
 	NotBefore  time.Time   // store time, in whole seconds, set to the second after the raising write's commit: an access token issued, a session signed in or an API token created before it is refused; raised by a disable, a password change or a sign-out everywhere, never by a role change (RFC 23 §5.3)
 	MustChange bool        // set with a generated password: until it changes, a sign-in permits only the password change and sign-out
 	Generation uint64      // raised by every PutUser; the management API's entity tag (RFC 23 §4.4)
+	Managed    Managed     // the provisioning source that declares it; zero for none
 }
 
 type Group struct {
@@ -425,6 +426,7 @@ type Group struct {
 	Name       string
 	IDs        ProtocolIDs // GID, SID, directory entry ID; each also a PX‖ row
 	Generation uint64      // raised by every PutGroup, as User's is
+	Managed    Managed     // as User's
 }
 
 // A machine principal (RFC 18 §2.4) is held as a User record whose Principal
@@ -450,6 +452,7 @@ type Share struct {
 	Root   FileID
 	Config SettingsRef
 	Generation uint64 // raised by every PutShare: S‖id‖info's, not the state's or the namespaces' (RFC 23 §4.4)
+	Managed    Managed // the provisioning source that declares it, written by PutShare in S‖id‖info; zero for none
 	// Tag is the share's journal tag (RFC 1 §3), minted from the TG counter
 	// when the share arrives in the installation and never given to another
 	// share; PutShare never writes it. A recovery import opens every adopted
@@ -484,6 +487,7 @@ type ShareGrant struct {
 	Principal Principal
 	Access    ShareAccess // none, read, read-write, admin; none is stored, and is distinct from no grant
 	Version   uint64      // the writing commit's; a cache keys on the share's grant-list version, which covers this grant's absence too
+	Managed   Managed     // the provisioning source that declares it; zero for none
 }
 
 // ExportPolicy is the share's admission and identity-mapping rule, one per
@@ -667,6 +671,7 @@ type Namespace struct {
 	Store      [16]byte // the remote store's scope ID (RFC 13 §3); zero never names one
 	Bound      []byte   // the bound fields, encoded by RFC 13's settings schema
 	Generation uint64   // raised by every PutNamespace (RFC 23 §4.4)
+	Managed    Managed  // the provisioning source that declares it; zero for none
 }
 
 // Snapshot is a cut of a share, named to clients by its token (RFC 12 §2.5). SnapshotCut, and the
@@ -748,6 +753,7 @@ type Setting struct {
 	Value      []byte       // secrets appear only as references
 	Generation uint64       // raised by every change (RFC 13 §2.3)
 	Schema     uint32       // the record's schema version; a reader that does not know it refuses the record (RFC 13 §2.3)
+	Managed    Managed      // the provisioning source that declares it; zero for none. A remote store has no record of its own, so a declared store's settings carry its mark
 }
 
 // ScopeKind is a setting scope's kind, one byte: installation, node, namespace,
@@ -771,6 +777,56 @@ type SettingScope struct {
 type SettingKey struct {
 	Scope SettingScope
 	Key   string
+}
+
+// Managed marks a record a provisioning file declares (RFC 13 §2.4): the
+// file's source name, the name the file declares the record by, and the
+// revision and content hash of the apply that last wrote the record.
+// Ownership follows Source, never Hash. It is written with
+// the record, in the record's own value and transaction, on every kind a file
+// may declare: User, Group, Share, ShareGrant, Quota, Namespace and Setting.
+// The zero value, an empty Source, is a record no file manages. Only a
+// provisioning apply writes it: an API write keeps the value it read, a
+// record that leaves its file is rewritten with the zero value, and an import
+// or a move's arrival (RFC 26, RFC 27) writes the zero value, since the
+// source that declared a record at another installation is not this one's.
+// Every managed record also has its PV‖source‖kind‖name row (§4.2), written
+// and deleted with the mark, so an apply finds its source's records in one
+// range read.
+type Managed struct {
+	Source   string
+	Name     []byte   // the declaring name, as Retired's; what an apply finds the record by
+	Revision uint64
+	Hash     [32]byte // SHA-256 of the file's canonical form
+}
+
+// ProvisionSource is what one provisioning source last applied, one record
+// per source name: the revision and the content hash of that apply, written in
+// its transaction. An apply at a lower revision is refused as stale, and one at
+// the same revision with another hash is refused (RFC 13 §2.4). It is never
+// deleted: a source whose file came to declare nothing keeps its revision, so
+// an older copy of the file is still refused as stale.
+type ProvisionSource struct {
+	Name     string
+	Revision uint64
+	Hash     [32]byte
+}
+
+// Retired marks a managed record the control plane deleted by an operation
+// the API allows — a completed share removal, a move's release of a namespace
+// and its shares (RFC 13 §2.4, RFC 27 §2.2) — written in the transaction that
+// deletes the record. It is keyed by the record's kind and the name its file
+// declares it by, not by a minted ID, so a reload that still declares it finds
+// the marker and does not re-create the record. A removal the source's own
+// prune started writes none: the file no longer declares the record. The
+// apply that finds its source no longer declaring the name deletes it; a
+// namespace a move released stays refused after that by RFC 27's released
+// record, which outlives any declaration.
+type Retired struct {
+	Kind      ResourceKind
+	Name      []byte      // the declaring name: a user's, group's or share's name; a grant's or a quota's share name and its principal's kind (user or group) and name, empty for a share's own quota; a setting's scope tag, its scope's declaring name and its key; for a namespace or a remote store, which have no name of their own, the name the file gives it
+	Source    string      // the source that managed the record
+	Operation OperationID // the operation that deleted it, which the apply's report names; zero when none
 }
 ```
 
@@ -899,10 +955,10 @@ type SignInKey struct {
 type AuditRecord struct { // RFC 23 §6: append-only; deleted only past audit.retention
 	ID      [16]byte
 	Time    time.Time // store time of the commit
-	Actor   Principal // with the account name, session or token ID; the host for the break-glass reset; zero for the schedule (RFC 23 §4.6)
+	Actor   Principal // with the account name, session or token ID; the host for the break-glass reset and for a provisioning apply no call started; zero for the schedule (RFC 23 §4.6)
 	Node    NodeID
 	Source  string    // the client's address
-	Request []byte    // method, path, request ID, idempotency key
+	Request []byte    // method, path, request ID, idempotency key; for a provisioning apply no call started, the file's path on the host and the source's name and revision (RFC 23 §6)
 	Target  ResourceRef
 	Before, After uint64 // the target's generation
 	Change  []byte    // spec fields changed, old and new; a secret field as "set", never a value
@@ -940,6 +996,7 @@ type NodeStatus struct {
 	Secrets        []SecretVersion // each secret reference it resolves, and the version it holds (RFC 13 §7)
 	Conditions     []byte // the node's health conditions (RFC 25)
 	Adapters       []AdapterStatus // RFC 23 §2.4: each protocol's state, the settings generation it runs and the port it bound
+	Provisioned    ProvisionSource // the source name, revision and content hash of the last provisioning file this node applied (RFC 23 §2.4); zero when its bootstrap names none
 }
 
 // AdapterStatus is one of a node's adapters as the node reports it.
@@ -1541,6 +1598,7 @@ type ControlPlane interface {
 // fields RFC 23 §6 lists, and the request's idempotency key and digest, if any.
 type WriteMeta struct {
 	Audit       *AuditRecord       // nil only for a caller that is not the API, and for a sign-in's count
+	More        []AuditRecord      // a provisioning apply's further records, one per record it writes beyond Audit's (RFC 23 §6); empty for every other caller
 	Idempotency *IdempotencyRecord // nil for a call RFC 23 §4.5 exempts
 }
 
@@ -1585,6 +1643,12 @@ type ControlPlaneTx interface {
 	PutNetgroup(n Netgroup, expect uint64) error
 	DeleteNetgroup(name string, expect uint64) error
 	PutSetting(s Setting, expect uint64) error
+	ProvisionSource(name string) (ProvisionSource, bool, error)     // tracked read (RFC 13 §2.4)
+	PutProvisionSource(p ProvisionSource) error
+	ManagedBy(source string) ([]ResourceRef, error)                 // tracked: PV‖source‖ under GuardRange, the records the source manages
+	Retired(kind ResourceKind, name []byte) (Retired, bool, error)  // tracked read
+	PutRetired(r Retired) error                                     // in the transaction that deletes the managed record
+	DeleteRetired(kind ResourceKind, name []byte) error
 	PutOperation(op Operation, expect uint64) error
 	PutSignInFailures(key SignInKey, f SignInFailures) error // its count's row, and its XP row where the count expires
 	SetMachinePassword(ref SecretRef) error                  // Installation.MachinePassword (§2.3), in the Write that seals its version
@@ -2051,7 +2115,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `S‖id‖od‖shard‖unique` | `old_refs` delta, not yet folded, per shard: its own range, apart from the usage deltas, so a re-home's finish can guard each shard's range as empty without conflicting with every writer of the share ([RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace), §4.4) |
 | | `S‖id‖ut‖shard`, `S‖id‖pu‖principal‖shard`, `S‖id‖pj‖project‖shard` | folded usage, **per shard**: share, with its `history_bytes`, principal, project; each written only by its shard's fold, and a reader sums a prefix scan over the shards (§4.4) |
 | | `S‖id‖ud‖shard‖unique` | usage delta, not yet folded, per shard (§4.4) |
-| | `S‖id‖qt‖target` | Quota: `Hard`, `Soft`, `Grace`, `Advisory`, `Version` ([RFC 7](rfc-7-namespace-metadata.md)); `target` is a principal, a project, the share as a whole, which `FilesystemInfo.Quota` reports, or a default for every user or every group without a quota of its own. Written by `SetQuota` (§3) |
+| | `S‖id‖qt‖target` | Quota: `Hard`, `Soft`, `Grace`, `Advisory`, `Version`, and `Managed` (§2.3) ([RFC 7](rfc-7-namespace-metadata.md)); `target` is a principal, a project, the share as a whole, which `FilesystemInfo.Quota` reports, or a default for every user or every group without a quota of its own. Written by `SetQuota` (§3) |
 | | `S‖id‖qx‖target` | when usage first exceeded the soft limit, and that soft limit; deleted when it falls back under. `target` is the share, a project or a principal — the principal even when its limit is the default, so each principal's grace is its own and none is keyed by a default. A `SetQuota` that changes a share-wide, project or principal soft limit rewrites it at the change's time if usage is above the new limit and deletes it otherwise; a check that finds the soft limit in force differs from the one recorded — a default changed, or the principal gained or lost its own quota — does the same at the check's time ([RFC 17 §5.6](rfc-17-vfs.md#5.6%20Quota)) |
 | | `S‖id‖pjn` | project allocator: the next `ProjectID`, read and raised in the transaction of the `SetProject` it numbers, so no project number is issued twice in the share ([RFC 7 §2.8](rfc-7-namespace-metadata.md#2.8%20A%20share%20is%20one%20filesystem)) |
 | | `S‖id‖vf‖bucket‖version‖FileID`, `S‖id‖vf‖bucket‖version‖FileID‖unique` | version-floor index: **one entry per File, at its stored `Version`**, written by every transaction that raises that `Version`, at the version the filesystem service drew from the engine under the file's accept lock ([RFC 17 §5.1](rfc-17-vfs.md#5.1%20Write)) for a namespace call — an existence commit, an attribute, flag, ACL or xattr change, a link change — which deletes the entry it supersedes; and one entry per unfolded directory-time delta at the delta's version, under its own unique suffix, written blind with the delta and replaced by the directory's own entry when the fold absorbs it. No ref has an entry: a File's `Version` is at least every version its refs and `Applied` carry. `bucket` is the file's identity hashed into one of *B* fixed buckets, so a share's commits spread over *B* key ranges ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor), [RFC 7 §9.4](rfc-7-namespace-metadata.md#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) |
@@ -2113,6 +2177,9 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `SLOT` | (cluster) slot table: the fixed slot count and each slot's ordered nodes, primary first, in distinct failure domains, weighted by node capacity; one per installation, changed only by compare-and-swap ([RFC 11 §2.2](rfc-11-ownership.md#2.2%20Automatic%20per-child%20shards)) |
 | | `CFG‖scope‖key` | Setting. A backup location's record ([RFC 13 §2.5](rfc-13-configuration.md#2.5%20A%20backup%20location%20is%20its%20own%20record)) is one, and carries two system fields the control plane writes when it creates the record: the put-integrity outcome, and the **location health object's identity** — the version of `<location>control/health` at an immutable location, the nonce written in it at a mutable one ([RFC 4 §4.7](rfc-4-remote-tier.md#4.7%20Health%20is%20one%20probe%20call)) |
 | | `CFGGEN` | settings generation: one installation-wide counter, raised in the transaction of every `Setting` or `Secret` change and every write of `Installation.Join`; every node point-reads it each second and re-reads the records when it moved ([RFC 13 §5](rfc-13-configuration.md#5.%20Binding%20classes)) |
+| | `PV‖source` | ProvisionSource (§2.3): one per provisioning source name, written in each apply's transaction and never deleted; read by the next apply to refuse a stale revision or a second content at one revision (RFC 13 §2.4) |
+| | `PV‖source‖kind‖name` | managed index: one empty key per record the source manages, by its `ResourceKind` byte and its declaring name, written and deleted with the record's `Managed` mark, so an apply reads its source's records in one range |
+| | `RT‖kind‖name` | Retired (§2.3): one per managed record the control plane deleted by an allowed operation, keyed by its `ResourceKind` byte and its declaring name, written in the deleting transaction, never for a removal its source's own prune started, and deleted by the apply that no longer declares it (RFC 13 §2.4) |
 | | `SEC‖id‖version` | Secret (§2.3), one key per version, the previous one kept only until every node reports the current one, for a keytab or a machine password until RFC 18 §3.3's retention has passed, or for the management API's signing key until the last access token it signed has expired (RFC 13 §7): envelope-encrypted, never dumped or exported |
 | | `CL‖clientID`, `CL‖clientID‖sh‖shard` | durable Client record. Its fields are **exactly** these, and the store **MUST** write no other: protocol, name, boot, owner principal (zero when the client names a machine or host, or its principal maps to the anonymous one), whether state protection is on (`Protect`), recovery kind (`Recovery`), the `Adapter` bytes — opaque, at most 4 KiB, version first, never read by the store, written in the transaction of the change they belong to ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) — and (cluster) lease owner node, back-channel node, back-channel-down flag, session holders and the ended mark ([RFC 14 §8](rfc-14-open-state.md#8.%20What%20is%20durable)). `Client.Expires` **MUST NOT** be written: it is volatile, held by the lease owner, so a renewal writes nothing; written, it would make 10⁵ clients cost 10⁵ writes per lease period. A pending confirmation is never written. The record is rewritten only when one of its fields changes. One key per shard the client holds state in (`Client.Shards`), checked on reclaim, whose value is `Done`: the grace instance the client last finished reclaiming in there, or the shard's instance when it joined, so a client owes a reclaim while it is below the shard's `GraceInstance` and a failover writes no client record ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)). An administrator's revoke deletes every such key in its transaction, so a reclaim after a restart finds none ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)). (cluster) An expired record is kept, marked ended, until every shard it names has released the client's state ([RFC 14 §4.3](rfc-14-open-state.md#4.3%20An%20expired%20lease%20releases%20everything%20it%20held%2C%20everywhere)). A client that recovers by notice keeps where its notice goes in its `Adapter` bytes, so these records are the restart-notice monitor list ([RFC 14 §4.5](rfc-14-open-state.md#4.5%20NLM%20locks%20and%20restart%20notification)) |
 | | `CLO‖protocol‖name` | client name index: the client's own stable name → `ClientID`, unique, so a client naming itself finds its record after any restart ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)) |
@@ -2269,7 +2336,7 @@ are the prefix's. No separator byte is written.
 | Store | `\x00` 0x00, followed by the bytes `format`; nothing else is under 0x00 |
 | Per file, per share | `F` 0x01, `S` 0x02 |
 | Per namespace | `C` 0x10, `CR` 0x11, `B` 0x12, `BR` 0x13, `BD` 0x14, `BC` 0x15, `I` 0x16, `NS` 0x17 |
-| Server-wide | `U` 0x20, `G` 0x21, `M` 0x22, `MR` 0x23, `GR` 0x24, `NX` 0x25, `NP` 0x26, `NG` 0x27, `SL` 0x28, `IN` 0x29, `NSM` 0x2A, `PX` 0x2B, `N` 0x2C, `SH` 0x2D, `J` 0x2E, `RS` 0x2F, `MV` 0x30, `SLOT` 0x31, `CFG` 0x32, `CFGGEN` 0x33, `SEC` 0x34, `CL` 0x35, `CLO` 0x36, `TG` 0x37, `MKP` 0x38, `IDS` 0x3A, `PGEN` 0x3B, `OP` 0x3C, `OPR` 0x3D, `IK` 0x3E, `XP` 0x3F, `SS` 0x40, `SSH` 0x41, `AT` 0x42, `ATH` 0x43, `ATA` 0x44, `AU` 0x45, `AUX` 0x46, `AUC` 0x47, `JD` 0x48, `SF` 0x49, `UA` 0x4A, `NSR` 0x4B, `SSA` 0x4C, `MKW` 0x4D; 0x39 retired |
+| Server-wide | `U` 0x20, `G` 0x21, `M` 0x22, `MR` 0x23, `GR` 0x24, `NX` 0x25, `NP` 0x26, `NG` 0x27, `SL` 0x28, `IN` 0x29, `NSM` 0x2A, `PX` 0x2B, `N` 0x2C, `SH` 0x2D, `J` 0x2E, `RS` 0x2F, `MV` 0x30, `SLOT` 0x31, `CFG` 0x32, `CFGGEN` 0x33, `SEC` 0x34, `CL` 0x35, `CLO` 0x36, `TG` 0x37, `MKP` 0x38, `IDS` 0x3A, `PGEN` 0x3B, `OP` 0x3C, `OPR` 0x3D, `IK` 0x3E, `XP` 0x3F, `SS` 0x40, `SSH` 0x41, `AT` 0x42, `ATH` 0x43, `ATA` 0x44, `AU` 0x45, `AUX` 0x46, `AUC` 0x47, `JD` 0x48, `SF` 0x49, `UA` 0x4A, `NSR` 0x4B, `SSA` 0x4C, `MKW` 0x4D, `PV` 0x4E, `RT` 0x4F; 0x39 retired |
 
 | Under | Sub-kind codes |
 | --- | --- |

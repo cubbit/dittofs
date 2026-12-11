@@ -120,7 +120,7 @@ type WriteMeta struct {
 // does and returns the record's new generation, or version, the value a
 // read after the commit reports and the next write passes as its expect; a
 // quota that limits nothing is deleted and returns zero. A deletion is its
-// first transaction, the mark. A read is tracked, so
+// first transaction, the mark. A read is tracked, NodeIDs alone excepted, so
 // a concurrent write of what it read makes the transaction retry, and the
 // write's function runs again.
 type ControlPlaneTx interface {
@@ -208,6 +208,9 @@ type ControlPlaneTx interface {
 	// Node is a node's record; false for a node never registered or since
 	// removed.
 	Node(id NodeID) (Node, bool, error)
+	// NodeIDs is every node with a record, in node ID order: a scan, not
+	// tracked, so a node registering concurrently does not conflict.
+	NodeIDs() ([]NodeID, error)
 	// StoreNamed reports whether any namespace names the remote store,
 	// tracked over the store's whole index, so a namespace created on it
 	// concurrently conflicts.

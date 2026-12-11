@@ -74,9 +74,9 @@ var remoteDefault = remoteSettings{
 }
 
 // Sections is the remote tier's settings sections, for the node's table
-// (RFC 13 Appendix B): the remote store's, and the namespace's prefix and
-// block format version, each a section of one key of its own, since a key
-// belongs to the section with the longest prefix. keys answers the remote
+// (RFC 13 Appendix B): the remote store's, and the namespace's prefix, block
+// format version and encrypts, each a section of one key of its own, since a
+// key belongs to the section with the longest prefix. keys answers the remote
 // section's checks that read a store's key records.
 func Sections(keys *Keys) []settings.Section {
 	return []settings.Section{
@@ -97,6 +97,18 @@ func Sections(keys *Keys) []settings.Section {
 		// active block format version, read from its installation record.
 		settings.Of("remote.block_format_version", settings.At(entity.ScopeNamespace),
 			formatVersion{Version: 1}, settings.SelfKey(), settings.FormatVersion("Version")),
+		// Required with no default: a namespace states whether it encrypts
+		// at its creation, and the bound gate refuses every change after.
+		//
+		// decision: a removal of the key is answered 400 required, not 409
+		// bound_setting: the section's required check refuses it before the
+		// bound gate is reached, and either refusal keeps the row, so the
+		// namespace can neither start nor stop encrypting. Only a change of
+		// the value reaches the gate. Route a removal to the bound gate first
+		// if a client must tell a bound key's removal from any other
+		// missing required key.
+		settings.Of(KeyEncrypts, settings.At(entity.ScopeNamespace), encryptsSetting{},
+			settings.SelfKey(), settings.Required("Encrypts")),
 	}
 }
 

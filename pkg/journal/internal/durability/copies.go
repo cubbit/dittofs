@@ -162,13 +162,13 @@ func (d *Durability) dropCopies(seg core.SegmentID) {
 // decision: only a read that shows something decides. A copy whose segment
 // is gone (ErrSegmentGone from the descriptor cache, or ENOENT from the
 // storage) is a copy that does not verify, as is one read whole that fails to
-// verify; every other error (EIO, a short read, ErrNoDescriptor, a closed
-// stream or cache) is returned and decides nothing, so a transient error or a
-// spent descriptor budget never drops a record a copy would have spared. The
-// ceiling: a persistent EIO on a copy errors every read of that record until
-// the copy's failed segment is retired, which for a read-only journal, whose
-// retirement does not run, is until it closes. Overturned by a bounded retry
-// of an EIO read that then counts the copy unreadable, or by a ruling that an
+// verify; every other error (EIO, a short read, a closed stream or cache) is
+// returned and decides nothing, so a transient error never drops a record a
+// copy would have spared. The ceiling: a persistent EIO on a copy errors
+// every read of that record until the copy's failed segment is retired, which
+// for a read-only journal, whose retirement does not run, is until it closes.
+// Overturned by a bounded retry of an EIO read that then counts the copy
+// unreadable, or by a ruling that an
 // EIO read drops the extent.
 func (d *Durability) readCopy(st *stream, c copyEntry) (copyVerdict, error) {
 	if c.loc.Len < format.RecordHeaderSize {

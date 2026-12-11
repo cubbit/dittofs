@@ -127,7 +127,7 @@ var (
 // passphrase the process environment holds. Dispatch is by Kind; unknown
 // kinds return ErrInvalidConfig.
 func NewProvider(ctx context.Context, cfg Config) (KeyProvider, error) {
-	return NewProviderWithPassphrase(ctx, cfg, os.Getenv(localPassphraseEnv))
+	return NewProviderWithPassphrase(ctx, cfg, os.Getenv(PassphraseEnv))
 }
 
 // NewProviderWithPassphrase constructs a KeyProvider from the parsed Config

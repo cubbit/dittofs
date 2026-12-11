@@ -66,6 +66,22 @@ type bench struct {
 func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *bench {
 	b.Helper()
 
+	return composeBenchOn(b, n, age, heapSlack, benchJournalSettings, nil)
+}
+
+// composeBenchOn is composeBench with the journal's settings set and over the
+// storage that storage's option sets on the journal's directory; nil is the
+// operating system's.
+func composeBenchOn(
+	b *testing.B,
+	n int,
+	age time.Duration,
+	heapSlack uint64,
+	settings journal.Settings,
+	storage func(dir string) journal.Option,
+) *bench {
+	b.Helper()
+
 	// Registered first, so its checks run after every other cleanup.
 	prof.Watch(b, prof.Options{HeapSlack: heapSlack})
 
@@ -73,12 +89,13 @@ func composeBench(b *testing.B, n int, age time.Duration, heapSlack uint64) *ben
 	ctx := b.Context()
 	rec := &txnRecord{}
 	nc := composeNode(b, base, nodeParams{
-		journal: benchJournalSettings,
+		journal: settings,
 		engine: func(s *engine.Settings) {
 			s.ExistenceAge = age
 			s.GroupCommitMaxFiles = benchMaxFiles
 		},
-		limit: benchShareLimit,
+		limit:   benchShareLimit,
+		storage: storage,
 		wrap: func(db kv.KV) kv.KV {
 			rec.KV = db
 			return rec
@@ -252,6 +269,12 @@ const benchSpares = benchWriters + 16
 
 // benchJournalSettings are the journal's defaults but for the spare target.
 var benchJournalSettings = journal.Settings{SpareTarget: benchSpares}
+
+// benchAppenderSettings are benchJournalSettings for a run that makes one
+// more write in flight beside the benchWriters of a burst, over one stream, so
+// that the appender's file shares the writers' stream wherever the journal
+// places it: one spare per write in flight and one for the stream's first roll.
+var benchAppenderSettings = journal.Settings{Streams: 1, SpareTarget: benchWriters + 2}
 
 // benchBase is a fresh directory under benchDirEnv, removed when the benchmark
 // ends; the benchmark skips when benchDirEnv is unset.

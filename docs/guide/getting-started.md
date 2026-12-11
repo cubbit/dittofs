@@ -210,9 +210,9 @@ $ dfsctl store create \
 ID                                    ENDPOINT                CREDENTIAL                               SETTINGS
 a657a552-ee39-4455-9d20-1455ea309791  https://s3.example.com  cdb0c685-b97d-4f7b-92d7-ddadc408f65b v1  remote.bucket,remote.endpoint,remote.materials
 
-$ dfsctl namespace create --store a657a552-ee39-4455-9d20-1455ea309791 --setting remote.prefix=archive/
+$ dfsctl namespace create --store a657a552-ee39-4455-9d20-1455ea309791 --setting remote.prefix=archive/ --encrypts=false
 ID                                    STORE                                 SETTINGS
-66a58d28-15e8-43f1-95c2-a0403c34e293  a657a552-ee39-4455-9d20-1455ea309791  remote.prefix
+66a58d28-15e8-43f1-95c2-a0403c34e293  a657a552-ee39-4455-9d20-1455ea309791  encrypts,remote.prefix
 
 $ dfsctl adapter list
 PROTOCOL  ENABLED  SETTINGS  NODE                                  STATE

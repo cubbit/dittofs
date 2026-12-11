@@ -39,7 +39,8 @@ func (j *Journal) Stats() Stats {
 	r := j.opened.reporting
 	s.Recovery = RecoveryStats{CatalogSegments: r.CatalogSegments, ScannedSegments: r.ScannedSegments, Duration: j.opened.took,
 		Ranges: slices.Clone(r.Ranges), Owed: j.core.ReconcileOwed(),
-		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed()}
+		Counted: j.core.ReconcileCounted(), OwedReason: j.core.WhyOwed(),
+		Unaccounted: r.Unaccounted, UnnamedDebt: r.UnnamedDebt}
 	s.RejectedSegments += r.RejectedSegments
 	s.Counters.TornTails += uint64(r.TornTails)
 	s.Counters.ScanResyncs += uint64(r.ScanResyncs)
@@ -54,6 +55,16 @@ func (j *Journal) Stats() Stats {
 		}
 	}
 	return s
+}
+
+// LossGeneration returns the journal's loss generation without building the
+// rest of Stats: the engine's write verifier samples it on every write and
+// commit. After Close it returns zero, as Stats returns its zero Stats.
+func (j *Journal) LossGeneration() uint64 {
+	if j.closed.Load() || j.core == nil {
+		return 0
+	}
+	return j.core.LossGeneration()
 }
 
 // SparesReady reports whether the journal's spare pool has reached every
@@ -138,11 +149,7 @@ func statsFrom(c datapath.Stats) Stats {
 // Every map and slice in a Stats belongs to the caller: Stats returns copies
 // and never keeps them.
 //
-// decision: Counters carries no descriptor_overruns or
-// descriptor_open_failures, though RFC 1 section 3.9 lists them: nothing
-// maintains a source for either yet. A zero would claim none ever happened,
-// so each is left out until its source lands, which overturns this for that
-// field. SuspectSegments is served, from the unread set's maintained count of
+// SuspectSegments is served from the unread set's maintained count of
 // segments holding a record no read returned.
 type Stats struct {
 	// MaxBytes is the configured capacity. Kind: gauge.
@@ -369,9 +376,6 @@ type ShareStats struct {
 // Counters are the journal's cumulative counts since open. Every field is a
 // counter: it only rises, and restarts at zero on open. Each answers something
 // only the journal knows.
-//
-// The descriptor counters of RFC 1 section 3.9 are left out for the reason
-// Stats gives.
 type Counters struct {
 	// WrittenBytes is the client bytes accepted by WriteAt.
 	WrittenBytes uint64
@@ -444,6 +448,12 @@ type Counters struct {
 	// DoubleRetires is the number of retires that subtracted nothing from the
 	// accounted footprint.
 	DoubleRetires uint64
+
+	// The descriptor counters of RFC 1 §7.4, by the kind of open: opens made
+	// past the bound because no descriptor under it could be closed, and
+	// opens the system refused.
+	DescriptorOverrunsRead, DescriptorOverrunsWrite         uint64
+	DescriptorOpenFailuresRead, DescriptorOpenFailuresWrite uint64
 }
 
 // Histogram is a distribution of durations over fixed buckets.
@@ -483,9 +493,25 @@ type RecoveryStats struct {
 	// record on disk, this open's own or an earlier one's, or the running
 	// journal's own steps keeping it. It stands until the settling record
 	// is durable. Nothing gates serves on it in this package; the engine
-	// refuses the shares of a journal that owes it until it runs the
-	// reconcile at start (RFC 8 section 2.5).
+	// refuses the shares of a journal whose debt is unnamed, or whose
+	// start-time settle did not finish, until it runs the reconcile at
+	// start (RFC 8 section 2.5).
 	Owed bool
+
+	// Unaccounted says this open's recovery leaves something the metadata
+	// reconcile must judge: a corrupt record whose effect its replacement
+	// loss does not carry — a removal, a loss, a clone, a hold — or bytes
+	// no verifying header covers.
+	Unaccounted bool
+
+	// UnnamedDebt says the open's recovery leaves something the metadata
+	// reconcile must judge: this open's unaccounted findings, or a debt an
+	// earlier open left that no per-range reconciled record follows. The
+	// engine reads it with Owed to decide whether the journal's own
+	// Reconciled can settle the debt before the shares are served. A debt
+	// of lost writes alone, whose headers name their extents, is named:
+	// the journal's own Reconciled settles it.
+	UnnamedDebt bool
 
 	// Counted says every range the debt covers is counted: each has its
 	// per-range `reconciled` record on disk, so the debt is cleared by a

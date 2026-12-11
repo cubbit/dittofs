@@ -13,6 +13,7 @@ type calls struct {
 	fcntl       func(fd uintptr, cmd int, arg int) (int, error)
 	fcntlFstore func(fd uintptr, cmd int, fstore *unix.Fstore_t) error
 	fstat       func(fd int, stat *unix.Stat_t) error
+	statfs      func(path string, buf *unix.Statfs_t) error
 	ftruncate   func(fd int, length int64) error
 	close       func(fd int) error
 	pread       func(fd int, p []byte, off int64) (n int, err error)
@@ -24,6 +25,7 @@ var realTable = calls{
 	fcntl:       unix.FcntlInt,
 	fcntlFstore: unix.FcntlFstore,
 	fstat:       unix.Fstat,
+	statfs:      unix.Statfs,
 	ftruncate:   unix.Ftruncate,
 	close:       unix.Close,
 	pread:       unix.Pread,

@@ -13,11 +13,12 @@ import (
 	"github.com/cubbit/dittofs/internal/keyfile"
 )
 
-// localPassphraseEnv names the environment variable holding the
-// passphrase that unlocks the on-disk key file. Kept out of every
+// PassphraseEnv names the environment variable holding the
+// passphrase that unlocks the on-disk key file, the node's own and each
+// remote store's. Kept out of every
 // configuration file by design — it must travel through the process
 // environment only.
-const localPassphraseEnv = "DITTOFS_ENCRYPTION_PASSPHRASE"
+const PassphraseEnv = "DITTOFS_ENCRYPTION_PASSPHRASE"
 
 // localProvider unlocks a single master key from a passphrase-protected
 // file and uses AES-256-GCM with a random nonce to wrap per-block keys.

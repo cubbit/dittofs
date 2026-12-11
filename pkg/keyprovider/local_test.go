@@ -131,7 +131,7 @@ func TestLocal_CorruptPEM(t *testing.T) {
 
 func TestLocal_NewProviderRoute(t *testing.T) {
 	path := writeKeyFile(t, testPassphrase)
-	t.Setenv(localPassphraseEnv, testPassphrase)
+	t.Setenv(PassphraseEnv, testPassphrase)
 	p, err := NewProvider(context.Background(), Config{Kind: KindLocal, File: path})
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)

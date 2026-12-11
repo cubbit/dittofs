@@ -71,7 +71,8 @@ type boundCase struct {
 //
 // decision: the loop skips the bound keys other rows run, a store's
 // location keys, remote.bucket and remote.prefix, which the settings gate
-// refuses with or without content.
+// refuses with or without content, and encrypts, a boolean the loop's put of
+// 5 cannot reach the gate with, whose later change the API's own test refuses.
 // A store's credential reference is no bound key in the table today, which
 // the exact set of keys the loop asserts shows.
 // Diff lists a section with one value per namespace, store or share only
@@ -84,7 +85,7 @@ type boundCase struct {
 // no longer lists fails it too. Skip none once a store's location change is
 // proven rather than refused.
 func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
-	skipped := []string{"remote.bucket", "remote.prefix"}
+	skipped := []string{"remote.bucket", "remote.prefix", "encrypts"}
 
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWiredThen(t, memory, nil, func(h *nodetest.Harness) {
@@ -125,8 +126,8 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 		// A store is found by its endpoint, and each is seeded whole through
 		// the store, its required keys and its credential's secret, with the
-		// namespace's two remote keys, so the snapshot lists the remote
-		// tier's three sections.
+		// namespace's two remote keys and encrypts, so the snapshot lists the
+		// remote tier's four sections.
 		// Every override seeded differs from the default, 1, and from the
 		// value put, so a put and a delete each change the effective value,
 		// the one change a bound key's gate judges. Store B's live level puts
@@ -145,6 +146,7 @@ func TestRowBoundSettingRefusedWhileContentExists(t *testing.T) {
 
 		seed(entity.ScopeNamespace, ns, "remote.prefix", `"p/"`)
 		seed(entity.ScopeNamespace, ns, "remote.block_format_version", "1")
+		seed(entity.ScopeNamespace, ns, "encrypts", "false")
 
 		seed(entity.ScopeRemote, storeA, "tune.floor", "7")
 		seed(entity.ScopeRemote, storeB, "tune.level", "3")

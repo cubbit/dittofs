@@ -13,7 +13,7 @@ const (
 	Principals                // users and groups that hold no role
 	Accounts                  // accounts with a role, roles; others' API tokens, a service account's created, any account's listed and revoked
 	Drain                     // drain a node
-	Installation              // raise a format version, decommission a node, state a location lost or a journal range unreadable, re-home, move, rotate the signing key
+	Installation              // raise a format version, decommission a node, state a location lost or a journal range unreadable, re-home, move, rotate the signing key, verify a store's key-file escrow
 	Audit                     // read the audit, and the access, admin and logon event streams
 	QuotaEvents               // read the quota event stream
 	Self                      // own password, own tokens, sign out

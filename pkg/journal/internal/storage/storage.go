@@ -72,6 +72,13 @@ type File interface {
 	Name() string
 }
 
+// DeviceSizer is an FS that reports the total bytes of the device holding
+// its directory. An FS that cannot report it implements none, and the
+// journal's first-stock check skips it.
+type DeviceSizer interface {
+	DeviceSize() (int64, error)
+}
+
 // ReadAheader is a File that takes a read-ahead hint: ReadAhead asks the
 // platform to bring the n bytes at off into the page cache ahead of their
 // use. It is advisory — it changes no byte, no size and no durability, and a

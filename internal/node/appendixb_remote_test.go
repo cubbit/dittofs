@@ -30,13 +30,13 @@ func remoteTable() settings.Table {
 // remoteKeys is every key RFC 13 Appendix B gives the remote store and the
 // namespace for the remote tier.
 var remoteKeys = []string{
-	"remote.block_format_version", "remote.block_target", "remote.bucket", "remote.credential",
+	"encrypts", "remote.block_format_version", "remote.block_target", "remote.bucket", "remote.credential",
 	"remote.endpoint", "remote.escrowed", "remote.kmip_client_key", "remote.materials", "remote.prefix",
 	"remote.region", "remote.require", "remote.storage_class", "remote.transforms", "remote.trust_roots",
 }
 
 // The remote tier's sections agree with Appendix B on every key's scope,
-// class and write role, declare exactly its fourteen remote keys, and leave no
+// class and write role, declare exactly its fifteen remote-tier keys, and leave no
 // remote key of Appendix B undeclared.
 func TestAppendixBMatchesTheRemoteSections(t *testing.T) {
 	t.Parallel()
@@ -212,6 +212,8 @@ func TestRemoteSectionsRequireTheirKeys(t *testing.T) {
 	f.record(t)
 	err := f.check(t, settings.Delete(probeNamespace, "remote.prefix"), false)
 	judged(t, "a namespace without remote.prefix", err, settings.ErrRequired, "remote.prefix")
+	err = f.check(t, settings.Delete(probeNamespace, "encrypts"), false)
+	judged(t, "a namespace without encrypts", err, settings.ErrRequired, "encrypts")
 }
 
 // Each write of a remote key Check judges over a whole record whose trust
