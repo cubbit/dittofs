@@ -90,7 +90,11 @@ func (n *Node) applyIdentity(ctx context.Context, c metadata.Counters, snap *set
 		st.Directory = last.Directory
 	}
 	if st.Keytab, err = n.keytab(ctx, st.Settings.Keytab); err != nil {
-		if err := refuse(identity.KeytabKey, err); err != nil {
+		n.cfg.Logger.Warn("identity: the keytab does not read",
+			"key", identity.KeytabKey, "error", err)
+
+		unread := unopened(installation, identity.KeytabKey, entity.SecretKeytab)
+		if err := refuse(identity.KeytabKey, unread); err != nil {
 			return nil, err
 		}
 		st.Settings.Keytab, st.Keytab = last.Settings.Keytab, last.Keytab
@@ -129,7 +133,10 @@ func (n *Node) applyIdentity(ctx context.Context, c metadata.Counters, snap *set
 		// when it names the one st does.
 		if st.Settings.Keytab != last.Settings.Keytab {
 			if st.Keytab, err = n.keytab(ctx, last.Settings.Keytab); err != nil {
-				refusals = refusedRows(refusals, identity.KeytabKey, c.Settings, err)
+				n.cfg.Logger.Warn("identity: the last keytab does not read",
+					"key", identity.KeytabKey, "error", err)
+				unread := unopened(installation, identity.KeytabKey, entity.SecretKeytab)
+				refusals = refusedRows(refusals, identity.KeytabKey, c.Settings, unread)
 				st.Keytab = last.Keytab
 			}
 		}

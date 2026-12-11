@@ -78,7 +78,7 @@ the journal's knowledge of `node-id`; the harness; the reconcile benchmark.
   `api.token_max_lifetime`, `audit.retention`) and its leaf package: E5 and X3 (D9).
 - The management API's routes, `/api/v1/health`, `/api/v1`'s `503 starting` before step 7, TLS on
   the API address and the local socket: E4.
-- The provisioning file read at start step 4: a row of the deferral ledger.
+- The provisioning file read at start step 4: epic 9 (RFC 23's plan, §5).
 - Every namespace's `Claim`, `namespace_unclaimed` and the claim generation's reruns: a row of the
   deferral ledger; every namespace answers held (RFC 23's plan's §4.3).
 - The runner's claim and its takeover, and every **(cluster)** step of §2.2: rows of the deferral

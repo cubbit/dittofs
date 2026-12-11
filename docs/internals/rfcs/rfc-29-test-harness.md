@@ -1074,6 +1074,9 @@ dt report [RUN] [--format text|md|json]        show a run; CI appends --format m
 dt report [RUN...] --failures                  only the new failures; --post CELL,... posts them, given a tier
    [--post CELL,...]                           run's planned cells and its runs
 dt report RUN --commit-status NAME             set the commit status NAME on the run's commit, from its exit status
+dt score [RUN...] [--format text|md|slack|json]  the share of conformance tests that passed, by protocol, suite and cell, and its trend;
+   [--md FILE]                                 also write the report as Markdown, as the job summary needs it
+   [--ci | --previous RUN...] [--planned CELL,...]  --ci compares with a recent scheduled run; --planned lists the cells the run planned
 dt history [SUITE[/TEST]] [--ci] [--last N]    pass, fail, skip and flaky counts over past runs, with durations
 dt history diff [A B] [--last N]               the cells and tests that took longer or shorter between two runs of tests.yml
    [--branch B] [--floor D] [--top N]          A and B are workflow run IDs; without them, the older and newer half of the last N
@@ -1587,6 +1590,38 @@ So `summary.json` is CTRF, with our grading in its `extra` fields. The JUnit fil
 from it for whatever reads JUnit: Codecov, for one, which the weekly coverage run uploads to.
 CTRF is at version 0.1.0, so `dt` writes one pinned version (§7).
 
+**Conformance score.** `dt score` computes the share of conformance tests that passed from a run's
+cell summaries. The conformance suites are NFS's `pjdfstest`, `pynfs`, `cthon04` and `nfstest`, and
+SMB's `wpts` and `smbtorture`. Their options that run another server or change the security
+environment are not scored: `pynfs/knfsd`, `pynfs/kerberos` and `smbtorture/kerberos`.
+`pynfs/minor-2` stays, because it runs the same server and grades the NFSv4.2 tests. The score is an
+overall headline, one per protocol, one per suite and version, then one per cell; a cell's name
+carries its suite, option, profile and version, and for `cthon04` and `nfstest` the version line is the mount-option set. A line is `passed / (passed + failed + other)`: a
+pass, a flaky pass and an unexpected pass pass; a new, known or quarantined failure fails, since
+the known list excuses a failure for the verdict, not for the score; an expected or ungraded skip is
+not in the total and its count is shown beside the score, even when its tool reported a failure,
+since counting tests a suite never meant to run would sink it; an unexpected skip and an
+incomplete result count as `other`, so they are not passed. A cell whose result is `not run` or
+`skipped` and that has no test rows is listed without figures; one the harness marks `not run`
+because an unexpected skip or incomplete result was its worst outcome still has its other results,
+so it counts them and says `not run`, and a conformance cell a run planned but wrote no result for
+is listed so: a job that died before uploading never shrinks the denominator silently. A setup
+failure that leaves rows is scored as those rows' failures; only a cell with no tests leaves the
+denominator. The headlines name the
+profiles of the cells they count, so a run over `badger` alone says so. The trend compares each
+line with the same line of the previous run: percentage points, and the change in passed and total
+tests. A counted cell that disappears, loses all its tests (as a setup failure leaves it) or stops
+being counted, and a cell that starts counting, are called out, and a drop that comes with such a
+change is not marked as a regression, so a score that moved because the CI filter changed is not
+read as progress. `dt score --ci` takes the previous run as the newest of the last five completed scheduled runs of
+`tests.yml` on develop with a readable conformance result, through the GitHub API: a merge run has
+another set of cells, the run being scored is still going, and a night that wrote no conformance
+result is skipped. A missing token or no readable previous
+conformance cell leaves the trend out and never fails the score; a partly readable previous run
+shows the cells it read and warns on stderr. The nightly `score` job
+in `tests.yml` posts the headline, the breakdown and the trend to the CI channel, through the
+incoming webhook in `SLACK_P0_WEBHOOK`; a missing webhook posts nothing and fails nothing.
+
 **In CI**, a step after `dt run` that runs even when it failed or was stopped (`if: always()`)
 appends `dt report --format md` to the job summary. It is the summary's only writer: `dt run --ci`
 writes none, and `dt` rewrites `summary.json` after every cell, so a run that a timeout or a cancel
@@ -1837,6 +1872,12 @@ One workflow, `tests.yml`, runs every registered suite:
     concurrency group of its own that cancels nothing, so posts run one at a time and a merge run's
     and a nightly run's never overwrite each other's. Non-blocking cells don't post: they never
     fail the gate, so they never make develop red.
+  - `score` runs after `gate` on the schedule only, and not for a cancelled run: `dt score --ci
+    --format slack --md FILE --planned CELL,...` over the runs every job `gate` waits for uploaded
+    and the cells `plan` gave, and posts the Slack text to `#dittofs-ci` through the incoming webhook
+    in `SLACK_P0_WEBHOOK` (§4.6). The compute step holds the API token; the post step holds only the
+    webhook. A planned cell with no run is listed as not run. It has `continue-on-error`, so a
+    missing webhook or an unreadable run posts nothing and doesn't turn the run red.
 - **Moving in:** while the suites move into `tests.yml` (§8 step 3), `plan` keeps only the cells
   of the suites that have moved, pynfs first. A suite joins by being added to that filter, less
   the options that move later, with any step its cells need that `run` doesn't give yet, such as

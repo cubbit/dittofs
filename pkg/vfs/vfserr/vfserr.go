@@ -104,12 +104,13 @@ type InvalidError struct{ Cause InvalidCause }
 type InvalidCause uint8
 
 const (
-	TooBig InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+	TooBig  InvalidCause = iota + 1 // a value past its bound: an extended attribute's, past the share's value bound
+	BadName                         // a name the share's name rule refuses: an entry's, or an extended attribute's
 
 	invalidCauseEnd
 )
 
-var invalidCauses = [...]string{TooBig: "too big"}
+var invalidCauses = [...]string{TooBig: "too big", BadName: "bad name"}
 
 // Valid reports whether c is a declared cause.
 func (c InvalidCause) Valid() bool { return c >= 1 && c < invalidCauseEnd }

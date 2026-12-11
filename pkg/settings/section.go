@@ -520,7 +520,8 @@ func FormatVersion(field string) Option {
 // a dotted key a section of its own, remote.prefix and
 // remote.block_format_version, at another scope than the remote section
 // whose prefix they share, since a key belongs to the section with the
-// longest prefix. The other keys RFC 13's Appendix B writes without a prefix
+// longest prefix, and for the namespace's bare key encrypts, its second
+// bare key. The other keys RFC 13's Appendix B writes without a prefix
 // do not fit it, atime being per share, upload_workers sharing a row with
 // fetch_workers, and the rest having no section yet. Withdraw the option only
 // once Of can declare both a bare key and a key of its own under another

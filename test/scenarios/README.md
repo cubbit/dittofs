@@ -77,7 +77,7 @@ takes no lock, so it does not block a scheduled run.
   pending uploads were done, has no v2 command yet: the scenarios still call it, and would fail there,
   but none gets that far today: each stops earlier, at the line its entry in `known.yaml` names.
 - `dfs-store BUCKET`, which creates a remote store on the local S3's bucket and prints its ID; a share
-  on it: `S="$(dfs-store x)"`, `N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ -o json | jq -r .id)"`,
+  on it: `S="$(dfs-store x)"`, `N="$(dfsctl namespace create --store "$S" --setting remote.prefix=x/ --encrypts=false -o json | jq -r .id)"`,
   `dfsctl share create x --path /x --namespace "$N" --flavor sys --client 0.0.0.0/0=read-write`,
   `dfsctl grant set x --user tester --access read-write`.
 - The `s3:` rclone remote, for the buckets (`rclone mkdir s3:x`, `rclone size --json s3:x`). The S3
@@ -93,10 +93,8 @@ takes no lock, so it does not block a scheduled run.
 - A run is capped at `SCENARIO_TIMEOUT` (900) seconds.
 - One batch run at a time per cache. A second one prints `not run: another run holds …` and
   exits 75 without running anything, so a scheduled run that tested nothing never reads as a pass.
-- A batch exits 0 when every scenario passed, 3 when every failed one stopped at the shared
-  setup's store create, refused `unknown_key` on a `remote.*` key, before its own first line, and
-  1 otherwise. A setup that fails at any other step or for any other refusal, hangs to
-  `SCENARIO_TIMEOUT` (124) or is killed (137) exits 1.
+- A batch exits 0 when every scenario passed and 1 otherwise, a setup that fails, a run that
+  hangs to `SCENARIO_TIMEOUT` (124) or one that is killed (137) included.
 
 ## Writing one
 

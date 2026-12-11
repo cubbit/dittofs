@@ -293,7 +293,7 @@ func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 		}
 		patchBucket("a store no namespace names", http.StatusConflict, "unproven")
 		r = w.send(t, http.MethodPost, "/api/v1/namespaces", w.admin.token,
-			json.RawMessage(`{"spec":{"store":"`+made.ID+`","settings":{"remote.prefix":"p/"}}}`), idemKey()...)
+			json.RawMessage(`{"spec":{"store":"`+made.ID+`","settings":{"remote.prefix":"p/","encrypts":false}}}`), idemKey()...)
 		var ns apiv1.Namespace
 		if r.status != http.StatusCreated || json.Unmarshal(r.body, &ns) != nil {
 			t.Fatalf("POST /namespaces: answered %d %s, want 201", r.status, r.body)
@@ -317,9 +317,11 @@ func TestWiredBoundSettingRefusedWhileContentExists(t *testing.T) {
 // applied on its one node. The port rule refuses an SMB port equal to that
 // NFS port, at the node's scope or the installation's, 400 invalid; an
 // undeclared adapter key is unknown_key, one the node may not override
-// wrong_scope; none moves the store. A port apart is written. Catches a
-// node's setting the API refuses or never reads applied, and two adapters of
-// one node written onto one port.
+// wrong_scope; none moves the store. A port apart is written. A second node
+// with a record and an NFS override of 2051 refuses an installation SMB port
+// of 2051, naming that node, though this node runs SMB apart from it. Catches
+// a node's setting the API refuses or never reads applied, and two adapters
+// of one node written onto one port, this node's or another's.
 func TestWiredNodeSettingsAppliedAndThePortRule(t *testing.T) {
 	onBackends(t, func(t *testing.T, memory bool) {
 		w := newWired(t, memory, nil)
@@ -353,6 +355,26 @@ func TestWiredNodeSettingsAppliedAndThePortRule(t *testing.T) {
 		}
 		if r := w.putSetting(t, w.admin, nodeAt+"adapters.smb.port", "2050"); r.status != http.StatusOK {
 			t.Errorf("PUT %sadapters.smb.port 2050, apart from NFS's 2049: answered %d %s, want 200", nodeAt, r.status, r.body)
+		}
+
+		other := entity.NodeID(uuid.New())
+		if _, err := w.h.Store().RaiseNodeEpoch(t.Context(), other); err != nil {
+			t.Fatal(err)
+		}
+		otherAt := "/api/v1/nodes/" + uuid.UUID(other).String() + "/settings/"
+		if r := w.putSetting(t, w.admin, otherAt+"adapters.nfs.port", "2051"); r.status != http.StatusOK {
+			t.Fatalf("PUT %sadapters.nfs.port 2051: answered %d %s, want 200", otherAt, r.status, r.body)
+		}
+		before = storeOf(t, w.h)
+		r := w.putSetting(t, w.admin, "/api/v1/settings/adapters.smb.port", "2051")
+		wantStatus(t, "PUT the installation's adapters.smb.port 2051, the other node's NFS port", r, http.StatusBadRequest, "invalid")
+		if r.status == http.StatusBadRequest {
+			if p := r.problem(t); p.Field != "adapters.smb.port" || !strings.Contains(p.Detail, fmt.Sprintf("node %x ", other)) {
+				t.Errorf("the installation's adapters.smb.port 2051: refusal names field %q, detail %q; want adapters.smb.port and node %x", p.Field, p.Detail, other)
+			}
+		}
+		if after := storeOf(t, w.h); after != before {
+			t.Errorf("the refused installation write changed the store:\n got %s\nwant %s", after, before)
 		}
 	})
 }

@@ -1,0 +1,98 @@
+package enginetest
+
+import "slices"
+
+// component is one part of the offload path an option asks the fixture to
+// compose beside the engine. Its order is the order New checks them in.
+type component int
+
+const (
+	carver component = iota
+	chain
+	syncer
+	refs
+	nComponents // the count of components, never one itself
+)
+
+// String is the component's name as a refusal names it.
+func (c component) String() string {
+	return [nComponents]string{"carver", "chain", "syncer", "Refs"}[c]
+}
+
+// builtComponents is every component the fixture can compose; none yet. Only this file
+// names what is composed: the epic that composes a component adds it here and
+// builds it in the same change.
+func builtComponents() []component { return nil }
+
+// WithCarver asks for the carver and the assembler, as the node's content
+// wiring builds them; New refuses it by name until the fixture composes it.
+func WithCarver() Option { return asking(carver) }
+
+// WithChain asks for the transform chain over an in-memory key provider; New
+// refuses it by name until the fixture composes it.
+func WithChain() Option { return asking(chain) }
+
+// WithSyncer asks for the syncer over an in-memory remote store, through the
+// codec's store, under the store's fault wrapper; New refuses it by name until
+// the fixture composes it.
+func WithSyncer() Option { return asking(syncer) }
+
+// WithRefs asks for the block reference records over the fixture's store; New
+// refuses it by name until the fixture composes it.
+func WithRefs() Option { return asking(refs) }
+
+func asking(c component) Option {
+	return func(f *Fixture) { f.asked = append(f.asked, c) }
+}
+
+// missing is the first component asked and not built, in the order carver,
+// chain, syncer, Refs, whatever order they were asked in; false when every
+// one asked is built.
+func missing(asked, built []component) (component, bool) {
+	for c := carver; c < nComponents; c++ {
+		if slices.Contains(asked, c) && !slices.Contains(built, c) {
+			return c, true
+		}
+	}
+
+	return 0, false
+}
+
+// refusal is the text New fails with for the first component asked and not
+// built; false when it fails with none.
+func refusal(asked, built []component) (string, bool) {
+	c, ok := missing(asked, built)
+	if !ok {
+		return "", false
+	}
+
+	return refuseComponent(c), true
+}
+
+// refuseMissing fails the test at the first component its options asked for
+// that the fixture cannot compose, before anything is opened.
+func (f *Fixture) refuseMissing() {
+	f.t.Helper()
+	if msg, ok := refusal(f.asked, builtComponents()); ok {
+		f.t.Fatal(msg)
+	}
+}
+
+// refuseComponent is the refusal of an option's component, not composed yet;
+// see refuse's decision, which covers both.
+func refuseComponent(c component) string {
+	return "fixture: the " + c.String() + " is not composed"
+}
+
+// refuse is the refusal of a control over what, not built yet. It and
+// refuseComponent are the only places the text of the fixture's refusal of
+// what it cannot do yet is formed.
+//
+// decision: a row that asks for a component or a control not built fails at
+// this one check, so its known failure names one stable message, rather than
+// being written only up to the part that exists. It stands in until the
+// fixture composes every component and builds every control; withdraw it
+// when the last refusal is replaced by its composition.
+func refuse(what string) string {
+	return "fixture: " + what + " is not built"
+}

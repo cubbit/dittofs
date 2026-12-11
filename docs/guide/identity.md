@@ -29,7 +29,7 @@ it uses.
 | Piece | What it does | Set with |
 | --- | --- | --- |
 | **The directory** | Finds a user or group by name or SID, gives it a uid or gid, and lists its groups, nested ones included | `dfsctl setting set installation identity.directory.*` |
-| **A Kerberos keytab** | Lets clients sign in with a Kerberos ticket for a service name such as `cifs/files.example.com` | the management API (`PUT /api/v1/installation/keytab`) |
+| **A Kerberos keytab** | Lets clients sign in with a Kerberos ticket for a service name such as `cifs/files.example.com` | `dfsctl domain import-keytab` |
 | **A domain join** | Gives DittoFS a computer account. Its service names accept Kerberos tickets, and it lets domain users sign in over NTLM | `dfsctl domain join` |
 
 You can use the directory alone, or with a keytab, a join, or both. Each part below is
@@ -214,47 +214,37 @@ tickets for it.
 
 ### Import the keytab
 
-`dfsctl` has no keytab command, so the import is a call to the management API as an
-admin:
-
-1. Sign in and keep the access token:
-
-   ```bash
-   URL=http://127.0.0.1:8080/api/v1
-   TOKEN=$(curl -s -X POST "$URL/auth/sign-in" -H 'Content-Type: application/json' \
-     -d '{"name":"admin","password":"my-secure-password"}' | jq -r .access_token)
-   ```
-
-2. Send the keytab, base64-encoded:
-
-   ```bash
-   curl -s -X PUT "$URL/installation/keytab" \
-     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-     -H 'If-None-Match: *' \
-     -d '{"spec": {"value": "'"$(base64 < /etc/dittofs/dittofs.keytab | tr -d '\n')"'"}}'
-   ```
-
-   A file that is not a keytab of AES keys is refused:
-
-   ```json
-   {"status":400,"code":"invalid","title":"Bad Request","detail":"not a keytab of AES keys alone","field":"spec.value", ...}
-   ```
-
-3. Delete `/etc/dittofs/dittofs.keytab`, or keep it readable by its owner only. The
-   node stores the keytab sealed and does not read the file again.
-
-`If-None-Match: *` says this is the first import; without it the API answers `428`. An
-import over an existing keytab is refused with `409`. To replace a keytab, delete the
-stored one first, then import the new one. A DELETE needs the stored keytab's version,
-which the `identity.keytab` setting's `ETag` header gives, and an `Idempotency-Key` of
-your choice:
+Import it as an admin:
 
 ```bash
-curl -si "$URL/settings/identity.keytab" -H "Authorization: Bearer $TOKEN" | grep -i '^etag'
-# ETag: "3"
-curl -s -X DELETE "$URL/installation/keytab" -H "Authorization: Bearer $TOKEN" \
-  -H 'If-Match: "3"' -H 'Idempotency-Key: delete-keytab-1'
+dfsctl domain import-keytab --keytab-file /etc/dittofs/dittofs.keytab
 ```
+
+**Success:** the command prints the stored keytab's reference and version, never its keys:
+
+```
+REF                                   VERSION
+4863a4d8-8106-48e3-bcd1-67ea9e427140  1
+```
+
+A file that is not a keytab of AES keys is refused:
+
+```
+Error: dfsctl domain import-keytab: 400 invalid: Bad Request: not a keytab of AES keys alone (field spec.value)
+```
+
+Then delete `/etc/dittofs/dittofs.keytab`, or keep it readable by its owner only. The node
+stores the keytab sealed and does not read the file again.
+
+An import over an existing keytab is refused with `409`. To replace a keytab, delete the
+stored one first, then import the new one:
+
+```bash
+dfsctl domain delete-keytab
+dfsctl domain import-keytab --keytab-file /etc/dittofs/new.keytab
+```
+
+`delete-keytab` asks before it deletes; `--force` skips the question.
 
 ### Domain-aware SMB sign-in
 

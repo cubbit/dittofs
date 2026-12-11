@@ -997,6 +997,75 @@ func TestRollENOSPCAfterAFailedMakeIsNotAnsweredAsSpare(t *testing.T) {
 	}
 }
 
+// TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns checks that the
+// broadcast releasing a successor's Sync follows the successor's ledger end:
+// a Sync the failed seal releases must never read the successor still
+// Sealed.
+func TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns(t *testing.T) {
+	e := rollPin(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "the content spares ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares == 4 })
+
+	warm := make([]byte, 1024)
+	wh, wb := streamWriteHeaderPair(streamFileID(1), 0, warm)
+	p1 := streamAppendWrite(t, e.stream(t), wh, wb)
+	if err := e.seam.Schedule(kit.Failing(kit.OpSync, streamSegName(p1.Loc.Segment), 1, syscall.EIO)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+
+	// The hook takes the ledger as the broadcast releases Sync, without
+	// blocking the seal: a hook that waited here would hold the seal the
+	// rest append below waits on.
+	snapshots := make(chan []segment.Row, 1)
+	e.s.SetAfterSealBroadcastHook(func() {
+		select {
+		case snapshots <- e.set.Snapshot():
+		default:
+		}
+	})
+	t.Cleanup(func() { e.s.SetAfterSealBroadcastHook(nil) })
+
+	straddle := streamTestBody(3072, 0xa5)
+	h, body := streamWriteHeader(streamFileID(2), 4096, straddle, 7, core.Version{Counter: 2})
+	p2, err := e.s.AppendRoll(h, body, segment.Roll{})
+	if err != nil {
+		t.Fatalf("the straddling AppendRoll: %v", err)
+	}
+	if p2.N == 0 || p2.N >= int64(len(straddle)) {
+		t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
+	}
+	rest := straddle[p2.N:]
+	h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
+	p2r, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+	if err != nil {
+		t.Fatalf("the AppendRoll of the rest: %v", err)
+	}
+	succ := p2r.Loc.Segment
+
+	if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
+		t.Fatalf("the Sync after the failed seal = %v, want ErrSegmentEnded", err)
+	}
+	var rows []segment.Row
+	select {
+	case rows = <-snapshots:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its broadcast")
+	}
+	var found bool
+	for _, r := range rows {
+		if r.ID != succ {
+			continue
+		}
+		found = true
+		if r.State != segment.Ended {
+			t.Errorf("segment %d's ledger state at the seal's broadcast is %v, want Ended", succ, r.State)
+		}
+	}
+	if !found {
+		t.Errorf("segment %d is missing from the ledger snapshot at the seal's broadcast", succ)
+	}
+}
+
 // TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor checks R33 under a
 // seal that runs behind the roll: a seal that fails on its first or second
 // sync — the record sync or the marker sync, injected on the segment the roll
@@ -1035,7 +1104,12 @@ func TestRollASegmentEndedByAFailedSealSyncNamesNoPredecessor(t *testing.T) {
 			warm := make([]byte, 1024)
 			wh, wb := streamWriteHeaderPair(streamFileID(1), 0, warm)
 			p1 := streamAppendWrite(t, e.stream(t), wh, wb)
-			if err := e.seam.Schedule(kit.Failing(kit.OpSync, streamSegName(p1.Loc.Segment), tc.count, syscall.EIO)); err != nil {
+			// Only the seal's own syncs count: a sync of the segment from
+			// any other caller would otherwise spend the fault before the
+			// seal reaches the step the subtest names.
+			rule := kit.FailingFrom(kit.OpSync, streamSegName(p1.Loc.Segment), tc.count, 1, syscall.EIO)
+			rule.Caller = "*WriteSeal*"
+			if err := e.seam.Schedule(rule); err != nil {
 				t.Fatalf("Schedule: %v", err)
 			}
 
@@ -1798,11 +1872,21 @@ func TestRollASegmentItsSealEndedIsReportedNotRolledPast(t *testing.T) {
 	if p1.N >= int64(len(straddle)) {
 		t.Fatalf("the straddling AppendRoll placed the whole %d, want a piece", len(straddle))
 	}
+	// The seal's first sync parks until the rest has landed in the
+	// successor: an append that raced the seal's failure would roll past
+	// the ended successor onto a fresh segment, whose Sync answers nil.
+	stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(seg1))
 	rest := straddle[p1.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), p1.N, rest, 7, core.Version{Counter: 2})
-	if _, err = e.s.AppendRoll(h2, b2, segment.Roll{}); err != nil {
+	p2, err := e.s.AppendRoll(h2, b2, segment.Roll{})
+	if err != nil {
 		t.Fatalf("the rolling append = %v, want nil: its seal runs behind it", err)
 	}
+	if p2.Loc.Segment == seg1 {
+		t.Fatalf("the rest stayed in segment %d, want the successor the seal ends", seg1)
+	}
+	<-stop.Reached()
+	stop.Release()
 
 	// The next Sync waits the seal out and reports the ended successor
 	// rather than answering nil for the records the failed window lost.

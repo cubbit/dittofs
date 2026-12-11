@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/internal/identity"
@@ -39,6 +40,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/resources"
 	"github.com/cubbit/dittofs/pkg/secrets"
+	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -270,7 +272,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		sweep: newSweeper(),
 		fold:  newFolder(),
 	}
-	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema()); err != nil {
+	if n.meta, err = metadata.Open(context.Background(), cfg.KV, settingSchema(), metadata.Metrics(cfg.Metrics)); err != nil {
 		// decision: over Badger a store whose first key has one of v1's
 		// prefixes is v1's, the only program that wrote one at
 		// metadata.badger.path, so it is refused as v1. This format's records
@@ -285,6 +287,24 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	}
 	// Set before anything that judges a setting runs.
 	keys.Records = n.meta.KeyRecords()
+	// Before any settings walk, which refuses a namespace without its
+	// required encrypts. Under no context a signal can cut, as New takes
+	// none: see the storage key's decision below.
+	//
+	// decision: one namespace the backfill cannot give its value fails the
+	// whole build, so no node ever serves a namespace without its encrypts
+	// row, which the content lookup would answer as encrypting and refuse
+	// each plaintext body of. The cost is a node that will not start over
+	// one bad row. Withdraw it, starting with the rest and keeping the
+	// failed namespaces unserved, if a start blocked by one namespace's row
+	// shows in operation.
+	if err := content.BackfillEncrypts(context.Background(), n.meta.ControlPlane(), cfg.Logger); err != nil {
+		return nil, fmt.Errorf("node: %w", err)
+	}
+	keys.Settings = n.meta.ControlPlane()
+	// A store's key file opens under the passphrase the node's own key
+	// file does (RFC 13 Appendix C).
+	keys.Passphrase = os.Getenv(keyprovider.PassphraseEnv)
 	// decision: the storage key opens under no context a signal can cut,
 	// since New takes none and Config may not grow one. A KMIP key's open is
 	// bounded instead: two round trips for the current key and two for each
@@ -294,6 +314,8 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if n.storageKey, err = keyprovider.NewProvider(context.Background(), cfg.Bootstrap.Keys.Storage.Provider()); err != nil {
 		return nil, fmt.Errorf("node: the storage key: %w", err)
 	}
+	// A store's key file may not hold the storage key, matched by its ID.
+	keys.StorageKeys = []provider.StorageKey{{ID: n.storageKey.CurrentMasterKeyID()}}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, n.closeKeys())
@@ -305,13 +327,14 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		}
 	}
 	open, deps, err := content.Compose(content.Params{
-		Node:    cfg.Bootstrap.Node.ID,
-		Devices: journalPaths(cfg.Bootstrap.Journals),
-		Store:   n.meta,
-		Clock:   cfg.Clock,
-		Logger:  cfg.Logger,
-		Tracer:  cfg.Tracer,
-		Journal: cfg.Journal,
+		Node:            cfg.Bootstrap.Node.ID,
+		Devices:         journalPaths(cfg.Bootstrap.Journals),
+		Store:           n.meta,
+		Clock:           cfg.Clock,
+		Logger:          cfg.Logger,
+		Tracer:          cfg.Tracer,
+		Journal:         cfg.Journal,
+		JournalSettings: journalSettingsByPath(cfg.Bootstrap.Journals),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("node: %w", err)
@@ -346,6 +369,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if err := reg.Register(n.fold.unfolded); err != nil {
 		return nil, fmt.Errorf("node: fold series: %w", err)
 	}
+	n.fold.seconds = cfg.Metrics.Histogram(foldSecondsSpec).WithLabelValues()
 	// The embedded backend exports its own figures; a KV that is no collector,
 	// the replicated backend's or a test's wrapper, exports none.
 	if c, ok := cfg.KV.(prometheus.Collector); ok {
@@ -398,7 +422,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	server := adapter.Server{Installation: inst.ID, Node: cfg.Bootstrap.Node.ID}
 	n.retry = newRetrier(cfg.Clock)
 	n.drains, n.endDrains = context.WithCancel(context.Background())
-	ad := adapterDeps(n.fs, server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
+	ad := adapterDeps(n.fs.Timed(), server, n.budgets, cfg.Metrics, cfg.Logger, n.watchdog, n.retry.Retry, cfg.Clock)
 	ad.DialClient = in.dialClient
 	n.nfs, n.smb = newSlots(ad, n.sidecars, addrs,
 		[]uint16{listenPort(cfg.Bootstrap.API.Listen[0]), listenPort(cfg.Bootstrap.Metrics.Listen)}, cfg.Clock, n.drains)
@@ -447,10 +471,12 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Directory:    n.identity,
 		Joins:        n.identity,
 		Sealer:       providerSealer{p},
+		Keys:         keys,
 		CheckCredential: func(v []byte) error {
 			_, _, err := content.ParseCredential(v)
 			return err
 		},
+		Encrypting: content.Encrypting,
 	})
 	return n, nil
 }
@@ -479,4 +505,24 @@ func journalPaths(journals []bootstrap.Journal) []string {
 	}
 
 	return paths
+}
+
+// journalSettingsByPath returns the per-device settings the bootstrap's
+// journals name, keyed by device path: the streams and spare target of each
+// entry that sets either. An entry that sets neither leaves its journal on
+// the node's own settings, so a test's WithSettings is not replaced by a
+// zero one.
+func journalSettingsByPath(journals []bootstrap.Journal) map[string]journal.Settings {
+	var out map[string]journal.Settings
+	for _, j := range journals {
+		if j.Streams == 0 && j.SpareTarget == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]journal.Settings, len(journals))
+		}
+		out[j.Path] = journal.Settings{Streams: j.Streams, SpareTarget: j.SpareTarget}
+	}
+
+	return out
 }

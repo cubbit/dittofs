@@ -36,7 +36,6 @@ type rowFixture struct {
 	value    string
 	fragment string
 	field    string // the field the API's refusal names instead of the key
-	recKey   string // the key the refused record names instead of the row's
 	named    string // the text naming the field in the status detail, where it is not the key
 	none     string // why no value of this kind exists, when value is empty
 	applied  bool   // refused by identity's own apply: its kept value is the component's
@@ -110,21 +109,11 @@ func is(value, fragment string) rowFixture {
 	return rowFixture{value: value, fragment: fragment}
 }
 
-// under is a fixture value of a section whose Validate rule opens with no
-// member's name, so it names no row and the reconcile reports its refusal
-// under the prefix instead of the row's key (pkg/settings/read.go, finish;
-// internal/node/identity.go, refusedRows). named is the text that names the
-// field in the detail, which the row requires beside the rule: RFC 13
-// section 6, an error naming the field and the rule.
-func under(prefix, named, value, fragment string) rowFixture {
-	return rowFixture{value: value, fragment: fragment, recKey: prefix, named: named}
-}
-
 // validationRows is the row's table: every key the node's table declares,
 // the ten sections of newTable (internal/node/settings.go), 58 keys. The
-// keytab's out-of-range value is pinned by no fragment: its refusal is the
-// secret provider's own error, and the row never pins another package's
-// wording. directory_stale_grace holds no own Validate fragment either: the
+// keytab's out-of-range value is a reference naming no secret, so its refusal
+// is the node's own line for a secret that does not open, not the secret
+// provider's error. directory_stale_grace holds no own Validate fragment: the
 // duration decode itself refuses a leading minus (pkg/settings/decode.go,
 // durationRule), so the negative never reaches the section's rule and the
 // record names the row. bind_credential's out-of-range value is a reference
@@ -168,7 +157,11 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity", key: "identity.keytab",
-		out:   rowFixture{value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, differs: byRoute},
+		out: rowFixture{
+			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, differs: byRoute,
+			fragment: "names a secret of kind keytab that could not be read or opened",
+			named:    "identity.keytab: ",
+		},
 		wrong: rowFixture{value: `7`, fragment: "must be a secret reference", differs: byRoute},
 	},
 	{
@@ -185,17 +178,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.schema",
-		out:   under("identity.directory", `schema "`, `"notad"`, "is neither"),
+		out:   is(`"notad"`, "is neither"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.address",
-		out: under(
-			"identity.directory",
-			`address "`,
-			`"https://directory.invalid"`,
-			"is not ldaps:// or ldap://",
-		),
+		out:   is(`"https://directory.invalid"`, "is not ldaps:// or ldap://"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -213,6 +201,9 @@ var validationRows = []rowValue{
 		out: rowFixture{
 			value: `[26,0,0,0,0,0,0,0,0,0,0,0,0,0,0,26]`, field: "spec.value",
 			detail: "as a JSON string", differs: bySeal,
+			fragment: "names a secret of kind directory credential " +
+				"that could not be read or opened",
+			named: "identity.directory.bind_credential: ",
 		},
 		wrong: rowFixture{
 			value: `7`, fragment: "must be a secret reference", field: "spec.value",
@@ -221,17 +212,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.trust_roots",
-		out: under(
-			"identity.directory",
-			"trust_roots ",
-			`"not-a-pem"`,
-			"is not a list of PEM certificates",
-		),
+		out:   is(`"not-a-pem"`, "not a list of PEM certificates"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.realm",
-		out:   under("identity.directory", "ad realm ", `"realm"`, "holds the lower-case letter"),
+		out:   is(`"realm"`, "holds the lower-case letter"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -245,22 +231,12 @@ var validationRows = []rowValue{
 	},
 	{
 		section: "identity.directory", key: "identity.directory.user_name_attr",
-		out: under(
-			"identity.directory",
-			"user_name_attr ",
-			`"bad name!"`,
-			"is neither an attribute name nor a numeric OID",
-		),
+		out:   is(`"bad name!"`, "is neither an attribute name nor a numeric OID"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
 		section: "identity.directory", key: "identity.directory.group_name_attr",
-		out: under(
-			"identity.directory",
-			"group_name_attr ",
-			`"bad name!"`,
-			"is neither an attribute name nor a numeric OID",
-		),
+		out:   is(`"bad name!"`, "is neither an attribute name nor a numeric OID"),
 		wrong: is(`7`, "must be a string"),
 	},
 	{
@@ -462,6 +438,11 @@ var validationRows = []rowValue{
 		out: is(`0`, "is not one any codec reads"), wrong: is(`"1"`, "must be a number"),
 	},
 	{
+		section: "encrypts", key: "encrypts", at: entity.ScopeNamespace,
+		out:   rowFixture{none: "a bool admits every value; the create judges it against the store's chain"},
+		wrong: is(`7`, "must be true or false"),
+	},
+	{
 		section: "journal_limit", key: "journal_limit", at: entity.ScopeShare,
 		out:   is(`9223372036854775808`, "is above the largest limit a journal takes"),
 		wrong: is(`true`, "must be a size"),
@@ -480,7 +461,7 @@ var validationSeeds = map[string]string{
 // seedValidationRows writes the seed rows through the API, where both stay
 // for the whole run until a planted refusal replaces and is erased, and,
 // through the store, a remote store whole and a namespace on it with its
-// prefix and its block format version, so the remote tier's three sections
+// prefix, its block format version and encrypts, so the remote tier's four sections
 // list their keys, and a share in that namespace with its journal_limit, so
 // the share's section lists its key: the rows' IDs are the table's own, which
 // a create through the API would mint. It returns every seed row, for the
@@ -504,6 +485,7 @@ func seedValidationRows(t *testing.T, w *wired) []entity.Setting {
 	remote := append(wholeStore(t, w.h, validationStore),
 		entity.Setting{Scope: ns, Key: "remote.prefix", Value: []byte(`"p/"`)},
 		entity.Setting{Scope: ns, Key: "remote.block_format_version", Value: []byte(`1`)},
+		entity.Setting{Scope: ns, Key: "encrypts", Value: []byte(`false`)},
 		entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeShare, ID: validationShare}, Key: "journal_limit", Value: []byte(`"1GiB"`)},
 	)
 
@@ -677,17 +659,11 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 
 			caughtUp(t, w.h)
 
-			k := e.key
-
-			if f.recKey != "" {
-				k = f.recKey
-			}
-
-			rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, k)
+			rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key)
 
 			if !ok {
 				t.Errorf("%s %s: no refused record names %s among %s, want one, the "+
-					"reconcile re-checking the stored record", e.key, f.value, k,
+					"reconcile re-checking the stored record", e.key, f.value, e.key,
 					refusedIDs(w.h.Node().Refused()))
 			} else {
 				if rec.Generation != gen {
@@ -725,7 +701,7 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 				// A rule that opens with the member's name names the key and
 				// drops the name; one that opens with none names the section
 				// and holds the field itself.
-				case f.differs == "" && f.recKey == "" &&
+				case f.differs == "" &&
 					!strings.HasSuffix(p.Detail, e.key+": "+api.Rule) &&
 					!strings.HasSuffix(p.Detail, e.section+": "+api.Rule):
 					t.Errorf("%s %s: the refusal's detail %q ends with neither %q nor %q, "+
@@ -793,7 +769,7 @@ func TestSettingsValidationFixtureRefusedAtReconcile(t *testing.T) {
 
 			caughtUp(t, w.h)
 
-			if _, ok := refusedRecordAt(w.h.Node().Refused(), scope, k); ok {
+			if _, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key); ok {
 				t.Errorf("%s: the refusal stayed after the row was erased and the "+
 					"settings read again, want it gone", e.key)
 			}
@@ -859,17 +835,11 @@ func (w *wired) refused(t *testing.T, e rowValue, f rowFixture) error {
 
 	caughtUp(t, w.h)
 
-	k := e.key
-
-	if f.recKey != "" {
-		k = f.recKey
-	}
-
-	rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, k)
+	rec, ok := refusedRecordAt(w.h.Node().Refused(), scope, e.key)
 
 	if !ok {
 		err := fmt.Errorf("%s %s: the node reported no refusal naming %s among %s",
-			e.key, f.value, k, refusedIDs(w.h.Node().Refused()))
+			e.key, f.value, e.key, refusedIDs(w.h.Node().Refused()))
 
 		erase(t, w.fault, scope, e.key)
 

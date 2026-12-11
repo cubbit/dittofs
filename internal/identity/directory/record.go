@@ -101,7 +101,9 @@ func (r Record) GroupAttr() string {
 // path, query or fragment), trust roots that are not PEM certificates, an
 // ad realm holding a lower-case ASCII letter, since a ticket's realm is
 // compared exactly, and a name attribute that is neither an RFC 4512 descr
-// nor a numeric OID, since it is placed in a filter unescaped.
+// nor a numeric OID, since it is placed in a filter unescaped. Every
+// refusal opens with the JSON name of the field it refuses and ": ", which
+// the settings check reads to name the key and not the whole section.
 //
 // decision: TLS is the address's scheme and nothing turns it off: ldaps://
 // dials TLS, ldap:// always upgrades with StartTLS before the bind, and the
@@ -113,35 +115,39 @@ func (r Record) GroupAttr() string {
 // authenticated and encrypted below LDAP.
 func (r Record) Validate() error {
 	if !r.IsAD() && r.Schema != SchemaRFC2307 {
-		return fmt.Errorf("schema %q is neither %q nor %q", r.Schema, SchemaAD, SchemaRFC2307)
+		return fmt.Errorf("schema: %q is neither %q nor %q", r.Schema, SchemaAD, SchemaRFC2307)
 	}
 	u, err := url.Parse(r.Address)
 	if err != nil {
 		return fmt.Errorf("address: %w", err)
 	}
 	if u.Scheme != "ldaps" && u.Scheme != "ldap" {
-		return fmt.Errorf("address %q is not ldaps:// or ldap://", r.Address)
+		return fmt.Errorf("address: %q is not ldaps:// or ldap://", r.Address)
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("address %q names no host", r.Address)
+		return fmt.Errorf("address: %q names no host", r.Address)
 	}
 	// A password in the address would sit in a plain setting, past the
 	// BindCredential reference meant to hold it.
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return fmt.Errorf("address %q holds more than ldaps:// or ldap://, a host and a port", r.Address)
+		return fmt.Errorf(
+			"address: %q holds more than ldaps:// or ldap://, a host and a port", r.Address)
 	}
 	if err := checkPEM(r.TrustRoots); err != nil {
 		return err
 	}
-	for field, attr := range map[string]string{"user_name_attr": r.UserNameAttr, "group_name_attr": r.GroupNameAttr} {
-		if attr != "" && !attrName.MatchString(attr) {
-			return fmt.Errorf("%s %q is neither an attribute name nor a numeric OID", field, attr)
+	for _, a := range []struct{ field, attr string }{
+		{"user_name_attr", r.UserNameAttr}, {"group_name_attr", r.GroupNameAttr},
+	} {
+		if a.attr != "" && !attrName.MatchString(a.attr) {
+			return fmt.Errorf(
+				"%s: %q is neither an attribute name nor a numeric OID", a.field, a.attr)
 		}
 	}
 	if r.IsAD() {
 		for i := range len(r.Realm) {
 			if c := r.Realm[i]; 'a' <= c && c <= 'z' {
-				return fmt.Errorf("ad realm %q holds the lower-case letter %q", r.Realm, c)
+				return fmt.Errorf("realm: ad realm %q holds the lower-case letter %q", r.Realm, c)
 			}
 		}
 	}
@@ -171,7 +177,7 @@ func checkPEM(s string) error {
 		n++
 	}
 	if n == 0 || len(bytes.TrimSpace(rest)) != 0 {
-		return errors.New("trust_roots is not a list of PEM certificates")
+		return errors.New("trust_roots: not a list of PEM certificates")
 	}
 	return nil
 }

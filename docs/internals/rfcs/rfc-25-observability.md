@@ -381,7 +381,7 @@ a span attribute (§5, §6).
 
 **No share or shard label on any counter or histogram.** This generalises
 [RFC 16 §8.1](rfc-16-metadata-store.md#8.1%20Metrics): at 10⁴ shares, a share
-label on `vfs_op_seconds` multiplies its 8,500 series by 10⁴. A per-share count of
+label on `vfs_op_seconds` multiplies its 5,100 series by 10⁴. A per-share count of
 events is read through the management API from the component that keeps it, or
 from traces.
 
@@ -418,8 +418,12 @@ its cap of 64 values, every protocol in use — a node **MUST** export no more t
 all and no single metric more than **10,000**, histogram buckets included. Both
 are fixed design limits, checked by counting after the reference workload (§12);
 a table whose metric cannot fit is a defect in that table. `vfs_op_seconds` sets
-the scale: about 45 operations × 3 protocols × 3 outcomes × 21 series per
-histogram (18 boundaries, `+Inf`, `_sum`, `_count`) is 8,505.
+the scale, each of its series resolved on first use (§2.9), so only the
+operations a protocol reaches count: today 28 under `nfs3` (NFSv3, MOUNT, NLM
+and NSM, `SignIn` and `MoveTarget` included), 50 under `nfs4`, none under
+`smb`, and 3 under `none` (`SignIn`, `ChannelDown`, `NoticeCallbacks`), 81 in
+all, × 3 outcomes × 21 series per histogram (18 boundaries, `+Inf`, `_sum`,
+`_count`) is 5,103. Once SMB reaches all 61 operations it is 142 × 63, 8,946.
 
 > ponytail: the budget is checked by one count at one profile. Past it, add a
 > per-metric series limit in the exporter that drops and counts new series,
@@ -483,8 +487,8 @@ misses what the other saw. §11 lists the duplicates in the set today.
 
 ### 2.9 Recording
 
-- A series a request touches is resolved once, at construction or when its entity is
-  added; recording is an atomic add or an observe, with no label lookup and no
+- A series a request touches is resolved once, at construction, when its entity is
+  added or on its first use; recording is an atomic add or an observe, with no label lookup and no
   allocation.
 - The registry refuses a metric whose name, unit word, prefix or labels break §2.1–§2.4
   when it is registered, so every unit test that builds a component checks its names.
@@ -1457,7 +1461,6 @@ been removed.
 | [RFC 24 §5.1](rfc-24-resources.md#5.1%20No%20queue%20is%20unbounded), [§10](rfc-24-resources.md#10.%20Observability) | `work_items_dropped_total{source}`: the prefix `work_` has no owner, and the drop is decided by [RFC 8 §6.1.1](rfc-8-engine.md#6.1.1%20The%20shared%20work%20scheduler)'s scheduler | `engine_work_items_dropped_total{source}` in RFC 8 §14; RFC 24 links it |
 | [RFC 24 §10](rfc-24-resources.md#10.%20Observability) | `memory_pool_ceiling_bytes{pool}` is a ceiling not named by §2.2's `_limit` rule | `memory_pool_reserved_bytes_limit{pool}` (§2.2) |
 | [RFC 11 §13](rfc-11-ownership.md#13.%20Observability) | `shard_capacity_share` is a fraction without `_ratio` | `shard_capacity_ratio` |
-| [RFC 13 §8](rfc-13-configuration.md#8.%20Observability) | `config_provisioning_applied`: a hash is no gauge value and no fixed info label | `config_provisioning_applied_timestamp_seconds`; the hash goes in the node-status record ([RFC 23 §2.4](rfc-23-control-plane.md#2.4%20What%20a%20node%20reports)) |
 | [RFC 2 §2.3](rfc-2-carver.md#2.3%20What%20a%20pass%20makes%20observable) | `carver_chunk_size_bytes` buckets at a per-namespace `Target`, which one labelled vector cannot hold | the `size` set (§2.6); the average against `Target` is already `carver_bytes_total` ÷ `carver_chunks_total` |
 | [RFC 26 §7](rfc-26-catalog-backups.md#7.%20Observability) | `backup_folder_*` are "per block folder", with the label unnamed | label `location` |
 | [RFC 20 §10.1](rfc-20-adapters.md#10.1%20Metrics) | `adapter_requests_in_flight` spells what `vfs_inflight_calls` and `syncer_inflight_bytes` spell otherwise | `adapter_inflight_requests` (one rename instead of two) |

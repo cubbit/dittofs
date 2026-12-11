@@ -996,8 +996,8 @@ the version this document was written against.
   them.
 - RFC 23's plan's epic 6 has no command that imports a keytab and no flag for a user's Kerberos
   name: both are RFC 23's plan's §6.1 deferral ledger row "The keytab import command"
-  (`rfc-23-control-plane-plan.md`, merged with #4408), unowned; until that row's trigger brings them back, the keytab and the `krb` link are
-  written through the API alone.
+  (`rfc-23-control-plane-plan.md`, merged with #4408), since built as `dfsctl domain import-keytab`,
+  `domain delete-keytab` and `user update --kerberos`.
 - The surface was designed twice. The independent architect pass proposed the same tree
   (gokrb5's decryption with identity's checks, a key ring at `Apply`, the PAC walked over raw
   bytes, `ProtocolID`'s linked SID, `State.Keytab` the only new server field) and these

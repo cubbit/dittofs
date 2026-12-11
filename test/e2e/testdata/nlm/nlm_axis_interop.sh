@@ -112,11 +112,24 @@ ip netns exec sns unshare --mount bash -c "
   exec $DFS start --config $WORK/config.yaml
 " >"$WORK/dfs.out" 2>&1 &
 
-for _ in $(seq 1 80); do
-  ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 && { log "server ready"; break; }
-  sleep 0.3
+# The first fill writes the journal's whole default stock before readiness
+# answers: 35 segments of 256 MiB, measured at 39-55 s on a CI runner. Give
+# it minutes, and log the elapsed time so a slow fill is visible.
+waited=$SECONDS
+ready=0
+for _ in $(seq 1 300); do
+  if ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1; then
+    log "server ready after $((SECONDS - waited))s"
+    ready=1
+    break
+  fi
+  sleep 1
 done
-ip netns exec sns curl -sf http://127.0.0.1:$API/health/ready >/dev/null 2>&1 || { log "server never ready"; tail -20 "$WORK/dfs.out" 2>/dev/null; exit 1; }
+if [ "$ready" != 1 ]; then
+  log "server never ready after $((SECONDS - waited))s"
+  tail -20 "$WORK/dfs.out" 2>/dev/null
+  exit 1
+fi
 
 # --- 3. provision (dfsctl, inside sns so the API is reachable) -------------
 NS="ip netns exec sns"
@@ -133,7 +146,7 @@ id_of() { sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1; }
 out="$(dctl store create --setting remote.endpoint=http://127.0.0.1:1 --setting remote.bucket=nlm --setting remote.region=us-east-1 --setting 'remote.materials={"key_file":"/etc/dittofs/master.key"}' --credential-file "$WORK/state/store-credential" -o json)" || { log "store FAIL"; exit 1; }
 S="$(printf '%s\n' "$out" | id_of)"
 [ -n "$S" ] || { log "no store id in: $out"; exit 1; }
-out="$(dctl namespace create --store "$S" --setting remote.prefix=nlm/ -o json)" || { log "namespace FAIL"; exit 1; }
+out="$(dctl namespace create --store "$S" --setting remote.prefix=nlm/ --encrypts=false -o json)" || { log "namespace FAIL"; exit 1; }
 N="$(printf '%s\n' "$out" | id_of)"
 [ -n "$N" ] || { log "no namespace id in: $out"; exit 1; }
 dctl share create export --path /export --namespace "$N" --client 0.0.0.0/0=read-write --client ::/0=read-write --squash none --flavor sys || { log "share FAIL"; exit 1; }

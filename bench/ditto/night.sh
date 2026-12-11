@@ -435,7 +435,7 @@ setup_boot() {
     fi
     store_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
     test -n "$store_id" || { echo "setup_boot: no store id in: $out" >&2; exit 1; }
-    out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ -o json)"
+    out="$(dfsctl namespace create --store "$store_id" --setting remote.prefix=perf/ --encrypts=false -o json)"
     ns_id="$(printf '%s\n' "$out" | sed -n 's/^  "id": "\([^"]*\)".*/\1/p' | head -n 1)"
     test -n "$ns_id" || { echo "setup_boot: no namespace id in: $out" >&2; exit 1; }
     dfsctl user create "$PERF_USER" --uid "$(id -u "$PERF_USER")"

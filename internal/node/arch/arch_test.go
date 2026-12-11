@@ -853,8 +853,10 @@ func TestImportRules(t *testing.T) {
 // entity package and whose table the node hands in, and the secret
 // provider's refusals, apart from the provider, which the node hands in
 // behind an interface the API declares, the names onlyNames admits of
-// identity's package, and the SID's encoding, which the domain's routes
-// store, apart from identity's server, also handed in behind interfaces the
+// identity's package, the material provider's contract, of which onlyNames
+// admits only the error values, which the problem table answers by name, and
+// the SID's encoding, which the domain's routes store, apart from identity's
+// server, also handed in behind interfaces the
 // API declares; nodetest, which imports Badger, is not allowed. Everything
 // else it reaches through an interface it declares or a value the node hands
 // it. The node's content wiring, which imports the engine and open state,
@@ -863,7 +865,7 @@ func componentAllowed(rel string) bool {
 	switch rel {
 	case "pkg/health", "pkg/metrics", "pkg/metadata/entity", "pkg/node/apiv1",
 		"pkg/metadata/errors", "pkg/metadata/kv", "pkg/vfs/vfserr", "internal/tlsconfig",
-		"pkg/settings", "pkg/secrets/secreterr", "pkg/auth/sid":
+		"pkg/settings", "pkg/secrets/secreterr", "pkg/auth/sid", "pkg/transform/keys":
 		return true
 	}
 	return strings.HasPrefix(rel, "internal/node/") && !strings.HasPrefix(rel, "internal/node/nodetest") &&
@@ -872,7 +874,8 @@ func componentAllowed(rel string) bool {
 
 // onlyNames are the allowed packages of which a file may use only some
 // names: KV, which also declares a store's interface and an implementation
-// of it, only its error values, the names starting Err; and identity's
+// of it, and the material provider's contract, which declares the provider's
+// interface, only their error values, the names starting Err; and identity's
 // package, whose server and calls the node hands in behind interfaces, only
 // the join credential the API hands identity, the keytab's names, the
 // keytab's setting key, which the API seals the keytab under, the NetBIOS
@@ -880,7 +883,8 @@ func componentAllowed(rel string) bool {
 // and NewHashes and the NTLM setting it takes, the pure derivation of a new
 // password's hashes, which the password write seals.
 var onlyNames = map[string]func(name string) bool{
-	"pkg/metadata/kv": func(n string) bool { return strings.HasPrefix(n, "Err") },
+	"pkg/metadata/kv":    func(n string) bool { return strings.HasPrefix(n, "Err") },
+	"pkg/transform/keys": func(n string) bool { return strings.HasPrefix(n, "Err") },
 	"pkg/identity": func(n string) bool {
 		return n == "JoinCredential" || n == "KeytabNames" || n == "KeytabName" || n == "KeytabSetting" ||
 			n == "NetBIOSNameSetting" || n == "NewHashes" || n == "NTLMSetting"
@@ -910,15 +914,17 @@ func otherUses(f *ast.File, imp *ast.ImportSpec, p string, admit func(string) bo
 }
 
 // libraries are the third-party packages a package under internal/node may
-// import: the metrics and tracing APIs and the JWT library the API signs its
-// access tokens with, none of them a component. Only internal/node/api/auth
-// is expected to import the JWT library.
+// import: the metrics and tracing APIs, the JWT library the API signs its
+// access tokens with, and the YAML parser the API reads a provisioning file
+// with, none of them a component. Only internal/node/api/auth is expected to
+// import the JWT library.
 var libraries = []string{
 	"github.com/golang-jwt/jwt/v5",
 	"github.com/prometheus/client_golang/prometheus",
 	"go.opentelemetry.io/otel/attribute",
 	"go.opentelemetry.io/otel/trace",
 	"go.opentelemetry.io/otel/trace/noop",
+	"gopkg.in/yaml.v3",
 }
 
 // componentImports returns, for every package below root but root itself,

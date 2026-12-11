@@ -24,14 +24,27 @@ type Spec struct {
 type Buckets uint8
 
 const (
-	None    Buckets = iota // not a histogram
-	Request                // anything a client request waits on
+	None       Buckets = iota // not a histogram
+	Request                   // anything a client request waits on
+	Background                // passes, handovers, takeovers, freezes
+	Size                      // payload, block and transaction sizes in bytes
+	Count                     // keys per transaction, files per commit, refs per batch
 )
 
-// buckets is each set's upper bounds, in seconds.
+// buckets is each set's upper bounds: in seconds, in bytes for Size, and a
+// plain count for Count. Count doubles up to 1<<17, past Badger's batch entry
+// limit (about 105k at the default memtable), so a transaction near the
+// backend's limit still lands in a bucket of its own.
 var buckets = [...][]float64{
-	Request: {100e-6, 250e-6, 500e-6, 1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3, 1, 2.5, 5, 10, 30, 60},
+	Request:    {100e-6, 250e-6, 500e-6, 1e-3, 2.5e-3, 5e-3, 10e-3, 25e-3, 50e-3, 100e-3, 250e-3, 500e-3, 1, 2.5, 5, 10, 30, 60},
+	Background: {10e-3, 100e-3, 1, 5, 10, 30, 60, 5 * 60, 15 * 60, 60 * 60, 6 * 60 * 60},
+	Size:       {512, 2 << 10, 8 << 10, 32 << 10, 128 << 10, 512 << 10, 2 << 20, 8 << 20, 32 << 20, 128 << 20},
+	Count:      {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1 << 10, 2 << 10, 4 << 10, 8 << 10, 16 << 10, 32 << 10, 64 << 10, 128 << 10},
 }
+
+// Bounds is b's upper bounds in seconds, for a component that registers its
+// histogram on a prometheus.Registerer rather than on Metrics.
+func (b Buckets) Bounds() []float64 { return slices.Clone(buckets[b]) }
 
 // Counter registers s as a counter vector, or returns the one registered
 // under it already.
@@ -48,12 +61,6 @@ func (m *Metrics) Gauge(s Spec) *prometheus.GaugeVec {
 // Histogram registers s as a histogram vector over its bucket set, or
 // returns the one registered under it already; a Spec with none panics,
 // since the client library would fill in its default set.
-//
-// ponytail: the bucket set is not compared. The client library's descriptor
-// holds the name, help and label names but no buckets, so a second Spec of
-// the same name with another set would get the first vector back. Request
-// is the only set, so no two Specs can differ there; compare the set here
-// when a second one is added.
 func (m *Metrics) Histogram(s Spec) *prometheus.HistogramVec {
 	if s.Buckets == None || int(s.Buckets) >= len(buckets) {
 		panic(fmt.Sprintf("metrics: histogram %s: no bucket set", s.Name))
@@ -64,7 +71,9 @@ func (m *Metrics) Histogram(s Spec) *prometheus.HistogramVec {
 // register registers v, or returns the vector of v's kind registered under
 // its spec already: a node's components share its registry, and each
 // registers what it records, as each adapter does. A vector registered
-// under the same name with another spec or kind panics, naming it.
+// under the same name with another spec or kind panics, naming it. The
+// bucket set is compared here, since the client library's descriptor holds
+// none, and would hand a second set the first one's vector.
 //
 // The label names are compared in order before the library sees them: it
 // sorts them before it hashes the descriptor, so the same names in another
@@ -79,6 +88,9 @@ func register[V prometheus.Collector](m *Metrics, s Spec, v V) V {
 	m.specsMu.Unlock()
 	if seen && !slices.Equal(prev.Labels, s.Labels) {
 		panic(fmt.Sprintf("metrics: %s: labels %v, registered as %v", s.Name, s.Labels, prev.Labels))
+	}
+	if seen && prev.Buckets != s.Buckets {
+		panic(fmt.Sprintf("metrics: %s: bucket set %d, registered as %d", s.Name, s.Buckets, prev.Buckets))
 	}
 	err := m.registry.Register(v)
 	if err == nil {

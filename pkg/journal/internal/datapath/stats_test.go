@@ -281,6 +281,11 @@ var statsUnserved = map[string]string{
 	"HeadroomSparesShort":        "zero once the pool has settled, which every scenario waits for; the pool's own test drives the nonzero reading, so the Core.Stats mapping of it is unchecked",
 	"ReconcileSpares":            "no core fixture opens over a counted range, so no reconcile record draws the class; the pool's own tests drive the ready count and the core's mapping reads the pool's counter it is wired to",
 	"ReservedBytes":              "a reservation is open only inside a write, which only the beforeWrote seam stands inside; TestRFC1D_StatsReservedCoversARecordNotYetCounted drives it, outside these scenarios",
+
+	"Counters.DescriptorOverrunsRead":      "the segment cache's overrun tests drive it, not these core scenarios",
+	"Counters.DescriptorOverrunsWrite":     "the segment cache's overrun tests drive it, not these core scenarios",
+	"Counters.DescriptorOpenFailuresRead":  "the segment cache's open-failure tests drive it, not these core scenarios",
+	"Counters.DescriptorOpenFailuresWrite": "the segment cache's open-failure tests drive it, not these core scenarios",
 }
 
 // TestStatsEveryFieldIsServedOrNamed checks a field of Stats, ShareStats or

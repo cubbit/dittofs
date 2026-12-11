@@ -418,6 +418,9 @@ func TestLostTailCountsItsRange(t *testing.T) {
 	if !slices.Contains(st.Tails.Damaged, id) {
 		t.Errorf("Damaged got %v, want segment %d: a counted lost tail damages its segment", st.Tails.Damaged, id)
 	}
+	if !st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = false over a lost tail whose record left no header on disk, want true: the mark names no file or extent")
+	}
 }
 
 // TestLostTailWithCachedCopyReappends plants the same loss with C whole in the
@@ -448,6 +451,9 @@ func TestLostTailWithCachedCopyReappends(t *testing.T) {
 	}
 	if len(st.Proof.Reappends) != 1 || st.Proof.Reappends[0].Segment != id || st.Proof.Reappends[0].At != endA {
 		t.Errorf("Reappends got %+v, want the one cached record of segment %d at %d", st.Proof.Reappends, id, endA)
+	}
+	if st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = true over a record the re-append carries, want false")
 	}
 }
 
@@ -495,6 +501,9 @@ func TestATornTruncateBelowItsMarkOwesTheReconcile(t *testing.T) {
 	if got := int64(len(r.fileBytes(name))); got < endA+16 {
 		t.Errorf("the torn segment holds %d bytes after the open, want the slot's %d kept: no cut below the mark's Through", got, endA+16)
 	}
+	if !st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = false over a torn removal whose header names nothing, want true")
+	}
 }
 
 // TestLostTailWithACopyElsewhereIsNotLost plants the lost tail beside a second
@@ -520,6 +529,9 @@ func TestLostTailWithACopyElsewhereIsNotLost(t *testing.T) {
 	}
 	if got := st.Kinds.MarkedOnDisk[200]; got == 0 {
 		t.Errorf("the feed left the mark's sequence 200 unraised (%d copies seen), so a record the walks attached carrying it went unseen", got)
+	}
+	if st.UnnamedDebt {
+		t.Errorf("UnnamedDebt = true over a record that verifies elsewhere, want false")
 	}
 }
 
@@ -588,6 +600,9 @@ func TestLostTailOverAConfinedCopyIsLost(t *testing.T) {
 
 		if !slices.ContainsFunc(st.Tails.Ranges, func(rg core.NamedRange) bool { return rg.Segment == id && rg.End == endC }) {
 			t.Fatalf("the lost tail over a confined copy counted ranges %+v, want the mark's range in segment %d ending at %d: a record the open itself read and found rotten verifies nowhere", st.Tails.Ranges, id, endC)
+		}
+		if !st.UnnamedDebt {
+			t.Errorf("UnnamedDebt = false over a lost tail whose only copy is confined, want true: the copy verifies nowhere")
 		}
 	})
 

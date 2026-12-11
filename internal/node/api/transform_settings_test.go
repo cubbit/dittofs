@@ -505,9 +505,8 @@ func putUndecodable(t *testing.T, s *served, ns entity.NamespaceID) {
 // A retired file's removal fails closed when the store's needs cannot be
 // read: with the key records unopened, with key_file no key file, and with a
 // record of the store's own namespace that does not decode. Each is refused
-// and leaves remote.materials as it was. The refusal answers 500 for now:
-// the error table maps no material error yet, and the row that answers it
-// 503 belongs with that table's other material rows.
+// and leaves remote.materials as it was. Each answers 503
+// material_unavailable, retryable, as material the node cannot reach now.
 func TestStoreRetiredFileRemovalFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -538,8 +537,9 @@ func TestStoreRetiredFileRemovalFailsClosed(t *testing.T) {
 				tc.spoil(t, s, idOf(t, st), a)
 			}
 			before := s.written(t, storeAt(idOf(t, st)))
-			if r := s.patch(t, st, `"remote.materials":{"retired_files":[]}`); r.status != http.StatusInternalServerError {
-				t.Errorf("removing b: answered %d %s, want 500, refused as unavailable", r.status, r.body)
+			r := s.patch(t, st, `"remote.materials":{"retired_files":[]}`)
+			if p := r.problem(t); r.status != http.StatusServiceUnavailable || p.Code != "material_unavailable" || !p.Retryable {
+				t.Errorf("removing b: answered %d %s, want 503 material_unavailable, retryable", r.status, r.body)
 			}
 			if after := s.written(t, storeAt(idOf(t, st))); after != before {
 				t.Errorf("a refused removal wrote:\n got %s\nwant %s", after, before)

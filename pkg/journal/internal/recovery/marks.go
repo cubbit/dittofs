@@ -161,8 +161,9 @@ func runMarksRaise(ctx context.Context, _ Deps, _ *reader, st *State, _ core.Jou
 					// removal — a truncate, deallocate, delete or clone the
 					// range held — whose effect only the engine's start-time
 					// reconcile can find, so the engine serves no share of a
-					// journal owed a reconcile until it runs one. Withdrawn
-					// when the engine runs the reconcile at start.
+					// journal whose owed reconcile is unnamed until it runs
+					// one. Withdrawn when the engine runs the reconcile at
+					// start.
 					countRange(&st.Tails, st.Kinds.Ranges, s, r.Off, r.End)
 				}
 			}

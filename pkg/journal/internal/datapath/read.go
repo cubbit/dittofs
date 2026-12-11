@@ -42,9 +42,7 @@ import (
 // between the resolve and the read is resolved again once, and what the index
 // then names is served or reported missing.
 //
-// An I/O error is returned wrapped and changes nothing. So is a segment
-// reference refused under descriptor pressure, wrapping
-// segment.ErrNoDescriptor, which the caller may retry. On any error n and
+// An I/O error is returned wrapped and changes nothing. On any error n and
 // held, in offset order, still describe what was copied into p before it, and
 // missing is nil.
 func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, p []byte) (n int, missing []core.Extent, held []core.Held, asOf core.Version, err error) {

@@ -574,7 +574,18 @@ begins. Steps 5, 6, 7 and 9 start the components in build order (§2.1):
    transactions run or any adapter serves.
 4. **Read the records**: the settings, the share list and the principals
    generation, and apply the provisioning file if one is named
-   ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)). Then `apply` (§2.3) hands identity,
+   ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)).
+   No component has started yet, so an item whose write needs one — a user
+   whose Kerberos name the directory must confirm, for one — cannot be
+   applied here. Such an item refuses the whole file, as any change the API
+   would refuse does, and the start stops with a reason naming the item and
+   the component it waits for. The operator reverts the item to its last
+   applied value, or removes it if it is new, raising the file's revision,
+   starts the node, and applies the change by a reload. A managed item the
+   file leaves unchanged writes nothing and consults no component. A write
+   whose follow-on is an operation the runner drives, such as a prune's
+   removal of a share, a user or a group, waits on no component: the
+   operation is recorded here and runs once the runner starts. Then `apply` (§2.3) hands identity,
    `*vfs.Filesystem`, the engine and GC their first settings through `Apply`, so
    every component holds the records' values before any of them starts.
 5. **The content side and the state the filesystem reads**, in build order:
@@ -771,7 +782,12 @@ and then at most once a second and only when a value changed:
   its protocol's listener bound, so §3.4's status shows it per node;
 - the version of each secret it holds, so that an old version is deleted only
   once every node that resolves the secret holds the new one
-  ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets)).
+  ([RFC 13 §7](rfc-13-configuration.md#7.%20Secrets));
+- the source name, revision and content hash of the last provisioning file it
+  applied, none when its bootstrap names no file
+  ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)).
+  A file it refused leaves this as the last one applied; the refusal is its
+  health condition.
 
 A record's own generation (§4.4) counts its changes; it is not comparable with
 these counters. So every record of a reconciled kind — a setting, a share, a
@@ -1157,7 +1173,8 @@ A record a provisioning file declares is **managed** ([RFC 13 §2.4](rfc-13-conf
 API **MUST** refuse a write to a declared field of a managed record with `409`
 `managed`, naming the source, and **MUST** accept the system fields and
 create-only changes RFC 13 lists. Each resource's body carries `managed`: the
-source name and revision, or absent. A reload is `POST /nodes/{id}:reload-provisioning`.
+source name and revision, or absent. The mark is the record's `Managed` field
+([RFC 16 §2.3](rfc-16-metadata-store.md#2.3%20Server-wide%20and%20control-plane%20entities)), which only a provisioning apply writes. A reload is `POST /nodes/{id}:reload-provisioning`.
 
 ## 4. The management API
 
@@ -1950,7 +1967,7 @@ Every management action leaves an **audit record**:
 | Field | Holds |
 | --- | --- |
 | time | store time of the commit |
-| actor | the account's principal and name, the session or token ID; for the break-glass reset, the host; for an operation no call started, the schedule, written `{"kind": "schedule"}` (§4.6) |
+| actor | the account's principal and name, the session or token ID; for the break-glass reset, the host; for a provisioning apply no call started, at start or on a signal, the host, the record's request naming the file's path on the host and the source's name and revision ([RFC 13 §2.4](rfc-13-configuration.md#2.4%20Records%20can%20be%20declared%20in%20a%20provisioning%20file)); for an operation no call started, the schedule, written `{"kind": "schedule"}` (§4.6) |
 | node, source | the node that took the request; the client's address |
 | request | method, path, the request ID, the idempotency key |
 | target | the resource's kind and ID, and the generation before and after |
@@ -2009,8 +2026,13 @@ The CLI is a client of the management API and of nothing else:
 - for an operation it prints the operation's ID and, with `--wait`, follows it
   to its end with `?wait=`; interrupted, it can be resumed with
   `operation wait <id>` from any machine;
-- `user create` and `user update` take `--email`, and an empty value clears it
-  (§3.5);
+- `user create` and `user update` take `--email` and `--kerberos`, and
+  `user update` clears each with `--no-email` and `--no-kerberos`; an empty
+  value is refused (§3.5). A write that moves a Kerberos name a machine holds
+  starts the machine's `user.delete`, which `--wait` follows;
+- `domain import-keytab` sets the installation's keytab (§3.5) from a file, and
+  `domain delete-keytab` removes it, naming in `If-Match` the version it read;
+  neither prints the keytab's bytes;
 - `login --oidc <issuer>` signs in through §5.5's device grant: it prints the
   verification URI and user code, polls the API, and stores the API's refresh
   token as a password sign-in's; it needs no browser on the machine it runs on;

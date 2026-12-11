@@ -16,7 +16,7 @@ import (
 // unsettledJournal is the fake journal with its spare pool held short until
 // the test settles it.
 type unsettledJournal struct {
-	*enginetest.FakeJournal
+	engine.Journal
 	settled atomic.Bool
 }
 
@@ -45,7 +45,7 @@ func TestSparesReadyFollowsTheEnginesLife(t *testing.T) {
 				Unstarted: true,
 				Deps:      deps,
 				Journal: func(f *enginetest.FakeJournal) engine.Journal {
-					j = &unsettledJournal{FakeJournal: f}
+					j = &unsettledJournal{Journal: f}
 					return j
 				},
 				Stop: func(*engine.Engine) {}, // the test closes it

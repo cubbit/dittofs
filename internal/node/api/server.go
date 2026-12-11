@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -137,6 +138,12 @@ type Deps struct {
 	// the caller and so must not hold the value. It may copy the value where
 	// the caller's clear does not reach.
 	CheckCredential func(value []byte) error
+	// Encrypting reports whether a store's remote.transforms, its stored
+	// value or nil for the default, hold a transform of the encrypt stage:
+	// what a namespace created on the store must state as its encrypts. The
+	// content wiring builds it, so the API imports no chain; nil, every
+	// namespace's create answers 503, failing closed as a nil Sealer does.
+	Encrypting func(transforms json.RawMessage) (bool, error)
 	// Directory is identity's directory, asked the user SID a Kerberos name
 	// links for before the write that stores it; nil, a write giving a user
 	// a new Kerberos name answers 503.
@@ -146,6 +153,26 @@ type Deps struct {
 	// online or offline, resolve-principal, test-directory and
 	// rotate-machine-password answer 503.
 	Joins joins
+	// Keys is the remote stores' material providers as the API reaches
+	// them: verify-escrow's check of a store's key file; nil, it answers
+	// 503.
+	Keys storeKeys
+}
+
+// storeKeys is what the API asks of a remote store's material provider, in
+// plain values, so the API imports no provider and never decodes a pass.
+type storeKeys interface {
+	// VerifyEscrow checks copy, an off-host copy of a key file store holds,
+	// its key file or a retired one, and returns the remote.materials row it
+	// judged, the pass, encoded as remote.escrowed holds one, and the master
+	// key IDs of the files that row holds, the key file's first. It records
+	// nothing. A key file it refuses for good is settings.ErrInvalid, whose
+	// Field method, when it has one, names the member of remote.materials
+	// holding the file, empty when that may be any.
+	VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (materials, pass []byte, held []string, err error)
+	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
+	// added once.
+	AppendEscrow(row, pass []byte) ([]byte, error)
 }
 
 // controlPlane is the metadata store's control plane as the API reaches it:

@@ -257,10 +257,10 @@ func (n Nodes) RegisteredStatuses(ctx context.Context) (sts []entity.NodeStatus,
 			}
 			k := kvp.Key
 			switch {
-			case len(k) == 1+keys.IDLen:
+			case len(k) == nodeRecordKeyLen:
 				sts = append(sts, entity.NodeStatus{Node: entity.NodeID(k[1:])})
-			case len(k) == 2+keys.IDLen && k[1+keys.IDLen] == keys.NSt &&
-				len(sts) > 0 && sts[len(sts)-1].Node == entity.NodeID(k[1:1+keys.IDLen]):
+			case len(k) == nodeRecordKeyLen+1 && k[nodeRecordKeyLen] == keys.NSt &&
+				len(sts) > 0 && sts[len(sts)-1].Node == entity.NodeID(k[1:nodeRecordKeyLen]):
 				s, err := decodeNodeStatus(sts[len(sts)-1].Node, kvp.Value)
 				if err != nil {
 					return err
@@ -286,7 +286,7 @@ func (n Nodes) NodeRecords(ctx context.Context, after entity.NodeID) iter.Seq2[e
 	}
 	// A node's status, lease and clock rows share its record's prefix.
 	rows := pages(ctx, n.s.kv, []byte{keys.KindN}, cursor, func(_ kv.Reader, kvp kv.KeyValue) (row, error) {
-		if len(kvp.Key) != 1+keys.IDLen {
+		if len(kvp.Key) != nodeRecordKeyLen {
 			return row{}, nil
 		}
 		rec, err := decodeNode(entity.NodeID(kvp.Key[1:]), kvp.Value)
@@ -486,6 +486,11 @@ func settingAt(k []byte) (entity.SettingScope, string, error) {
 }
 
 func nodeKey(id entity.NodeID) []byte { return keys.ID([]byte{keys.KindN}, id[:]) }
+
+// nodeRecordKeyLen is the length of a node record's key: the kind byte, then
+// the node's ID. A node's status, lease and clock rows share the prefix and
+// are longer.
+const nodeRecordKeyLen = 1 + keys.IDLen
 
 func nodeStatusKey(id entity.NodeID) []byte { return append(nodeKey(id), keys.NSt) }
 

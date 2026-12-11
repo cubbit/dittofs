@@ -461,7 +461,9 @@ Global flags:
     - [`dfsctl context remove`](#dfsctl-context-remove) — Remove a context
     - [`dfsctl context rename`](#dfsctl-context-rename) — Rename a context
     - [`dfsctl context use`](#dfsctl-context-use) — Switch to a different context
-  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory, and join or leave the domain
+  - [`dfsctl domain`](#dfsctl-domain) — Resolve principals, test the directory, join or leave the domain, and set the keytab
+    - [`dfsctl domain delete-keytab`](#dfsctl-domain-delete-keytab) — Delete the installation's keytab
+    - [`dfsctl domain import-keytab`](#dfsctl-domain-import-keytab) — Import the keytab Kerberos tickets are accepted with
     - [`dfsctl domain join`](#dfsctl-domain-join) — Join the installation to the domain
     - [`dfsctl domain leave`](#dfsctl-domain-leave) — Leave the domain
     - [`dfsctl domain resolve`](#dfsctl-domain-resolve) — Resolve a directory principal by name or by SID
@@ -533,6 +535,7 @@ Global flags:
     - [`dfsctl store list`](#dfsctl-store-list) — List remote stores
     - [`dfsctl store set-credential`](#dfsctl-store-set-credential) — Set a remote store's credential
     - [`dfsctl store update`](#dfsctl-store-update) — Change a remote store's settings
+    - [`dfsctl store verify-escrow`](#dfsctl-store-verify-escrow) — Check the off-host copy of a remote store's key file
   - [`dfsctl token`](#dfsctl-token) — Manage API tokens
     - [`dfsctl token create`](#dfsctl-token-create) — Create an API token
     - [`dfsctl token list`](#dfsctl-token-list) — List API tokens
@@ -961,13 +964,13 @@ Global flags:
 
 ### `dfsctl domain`
 
-Resolve principals, test the directory, and join or leave the domain
+Resolve principals, test the directory, join or leave the domain, and set the keytab
 
-Act on the installation's directory and its domain join.
+Act on the installation's directory, its domain join and its keytab.
 
-Each command starts an operation and prints it; with --wait it follows the
-operation to its end, and 'dfsctl operation wait <id>' resumes an interrupted
-wait.
+Each command but the keytab's starts an operation and prints it; with --wait
+it follows the operation to its end, and 'dfsctl operation wait <id>' resumes
+an interrupted wait.
 
 ```
 dfsctl domain [flags]
@@ -990,6 +993,70 @@ dfsctl domain leave --user administrator@corp.example.com --wait
 
 # Leave without asking a domain controller
 dfsctl domain leave --offline
+
+# Import a keytab exported by ktpass or kadmin
+dfsctl domain import-keytab --keytab-file /etc/dittofs/dittofs.keytab
+
+# Replace it: delete the stored keytab, then import the new one
+dfsctl domain delete-keytab --force
+dfsctl domain import-keytab --keytab-file new.keytab
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl domain delete-keytab`
+
+Delete the installation's keytab
+
+Delete the installation's keytab: Kerberos tickets for its names are refused
+from then on, and a new keytab can be imported. The delete names the version
+the command reads, so a keytab imported since is not deleted.
+
+```
+dfsctl domain delete-keytab [flags]
+```
+
+Flags:
+
+```
+  -f, --force[=true|false]   Delete without asking
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl domain import-keytab`
+
+Import the keytab Kerberos tickets are accepted with
+
+Import the keytab --keytab-file names as the installation's keytab, which
+identity accepts Kerberos tickets with. The server seals it and refuses a file
+that is not a keytab of AES keys alone, or one holding a key for a name of the
+joined computer account. The command prints the stored keytab's reference and
+version, never its keys.
+
+A keytab already imported is not replaced: the import is refused, so run
+'dfsctl domain delete-keytab' first, then import the new one.
+
+```
+dfsctl domain import-keytab [flags]
+```
+
+Flags:
+
+```
+      --keytab-file string   The keytab file, of AES keys alone
 ```
 
 Global flags:
@@ -1574,7 +1641,7 @@ Manage namespaces
 Create, list, read and delete namespaces.
 
 A namespace is created on a remote store with its bound settings, such as its
-prefix and chunking, which are fixed from then on.
+prefix and whether it encrypts, which are fixed from then on.
 
 ```
 dfsctl namespace [flags]
@@ -1583,8 +1650,11 @@ dfsctl namespace [flags]
 **Examples:**
 
 ```bash
-# Create a namespace on a store
-dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/
+# Create a namespace on a store whose chain does not encrypt
+dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=builds/ --encrypts=false
+
+# Create one on a store whose remote.transforms hold aes-gcm
+dfsctl namespace create --store 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.prefix=vault/ --encrypts
 
 # List the namespaces
 dfsctl namespace list
@@ -1606,6 +1676,10 @@ Create a namespace on the remote store --store names, with its settings, each
 --setting key=value, a value that is JSON taken as it is and any other as a
 string.
 
+--encrypts states whether the namespace encrypts, which is required and must
+match whether the store's remote.transforms hold an encrypt-stage transform,
+such as aes-gcm. It never changes after the namespace is created.
+
 ```
 dfsctl namespace create [flags]
 ```
@@ -1613,8 +1687,9 @@ dfsctl namespace create [flags]
 Flags:
 
 ```
-      --setting stringArray   A setting of the namespace, key=value (repeatable)
-      --store string          The ID of the remote store the namespace is created on
+      --encrypts[=true|false]   Whether the namespace encrypts, as its store's chain does (required; fixed at creation)
+      --setting stringArray     A setting of the namespace, key=value (repeatable)
+      --store string            The ID of the remote store the namespace is created on
 ```
 
 Global flags:
@@ -2711,6 +2786,9 @@ dfsctl store update 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --setting remote.region
 
 # Replace a store's credential (prompts for it)
 dfsctl store set-credential 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b
+
+# Check the off-host copy of a store's key file, so encrypting namespaces can be created on it
+dfsctl store verify-escrow 0b5c1a7e-2f4d-4c8e-9a1b-3c5d7e9f1a2b --copy /mnt/offsite/master.key
 ```
 
 Global flags:
@@ -2858,6 +2936,40 @@ Global flags:
   -v, --verbose[=true|false]    Enable verbose output
 ```
 
+### `dfsctl store verify-escrow`
+
+Check the off-host copy of a remote store's key file
+
+Check the off-host copy of a remote store's key file: the server opens the
+copy --copy names with the node's passphrase, checks it holds the store's master
+key, and records the pass, which the store needs before a namespace that
+encrypts is created on it. A copy of a retired file the store holds passes too,
+so the next key file, added to retired_files, is checked before the rotation
+that makes it current. Only an admin may run it. The copy is sent once and
+never kept; a copy of no key file the store holds is refused 409
+not_escrowed. It prints the store's passes, each by master key ID, the key it
+is (current, retired for a file in retired_files, which may be the next key,
+or not_held) and fingerprint, and warns on stderr while the current key has no
+pass, since an encrypting namespace's create needs that one.
+
+```
+dfsctl store verify-escrow <id> [flags]
+```
+
+Flags:
+
+```
+      --copy string   File holding the off-host copy of the store's key file
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
 ### `dfsctl token`
 
 Manage API tokens
@@ -2990,7 +3102,7 @@ dfsctl user create alice --uid 1000 --email alice@example.com
 dfsctl user set-password alice --password-file pw.txt
 
 # Clear its e-mail address
-dfsctl user update alice --email ""
+dfsctl user update alice --no-email
 
 # Delete it and wait for the deletion to end
 dfsctl user delete alice --force --wait
@@ -3010,6 +3122,12 @@ Create a user
 
 Create a user. It has no password until 'dfsctl user set-password' gives it one.
 
+A --kerberos naming a name a machine account holds moves the name, with the
+computer account's SID it is linked for, to the user, and deletes the machine;
+only an admin may move one. The command prints the deletion's ID, or, with
+--wait, follows it to its end: the user is written and the name moved even
+when that deletion then fails.
+
 ```
 dfsctl user create <name> [flags]
 ```
@@ -3018,9 +3136,11 @@ Flags:
 
 ```
       --disabled[=true|false]   Refuse the user on every protocol and on the API
-      --email string            E-mail address; empty clears it
+      --email string            E-mail address
+      --kerberos string         Kerberos name, such as alice@AD.EXAMPLE
       --role string             Role in the management API (viewer|operator|admin); empty for none
       --uid uint32              Unix user ID, which a create leaving it out allocates
+      --wait[=true|false]       Follow the operation the command starts to its end
 ```
 
 Global flags:
@@ -3128,8 +3248,14 @@ Global flags:
 Change a user
 
 Change the fields of a user that the flags name, leaving the others as they
-are. An empty --email clears the address, and an empty --role takes the role
-away.
+are. --no-email clears the address, --no-kerberos unlinks the Kerberos name,
+and an empty --role takes the role away.
+
+A --kerberos naming a name a machine account holds moves the name, with the
+computer account's SID it is linked for, to the user, and deletes the machine;
+only an admin may move one. The command prints the deletion's ID, or, with
+--wait, follows it to its end: the user is written and the name moved even
+when that deletion then fails.
 
 ```
 dfsctl user update <name> [flags]
@@ -3138,11 +3264,15 @@ dfsctl user update <name> [flags]
 Flags:
 
 ```
-      --disabled[=true|false]   Refuse the user on every protocol and on the API
-      --email string            E-mail address; empty clears it
-      --id string               The user's ID, in place of its name
-      --role string             Role in the management API (viewer|operator|admin); empty for none
-      --uid uint32              Unix user ID, which a create leaving it out allocates
+      --disabled[=true|false]      Refuse the user on every protocol and on the API
+      --email string               E-mail address
+      --id string                  The user's ID, in place of its name
+      --kerberos string            Kerberos name, such as alice@AD.EXAMPLE
+      --no-email[=true|false]      Clear the e-mail address
+      --no-kerberos[=true|false]   Unlink the Kerberos name
+      --role string                Role in the management API (viewer|operator|admin); empty for none
+      --uid uint32                 Unix user ID, which a create leaving it out allocates
+      --wait[=true|false]          Follow the operation the command starts to its end
 ```
 
 Global flags:

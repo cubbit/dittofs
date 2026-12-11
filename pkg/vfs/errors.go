@@ -92,7 +92,10 @@ type (
 
 const AccessReadOnly = vfserr.AccessReadOnly
 
-const TooBig = vfserr.TooBig
+const (
+	TooBig  = vfserr.TooBig
+	BadName = vfserr.BadName
+)
 
 const (
 	QuotaShare   = vfserr.QuotaShare
