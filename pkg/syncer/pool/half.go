@@ -31,9 +31,8 @@ const (
 // The lock is held only for scheduler calls and the wake-ups they produce,
 // never across a transfer or a wait.
 type half struct {
-	i        int // the half's index into each store's and flow's counters
-	clock    Clock
-	maxBlock int64
+	i     int // the half's index into each store's and flow's counters
+	clock Clock
 
 	// waitHook, when set, runs in wait between a ctx's end and the lock that
 	// settles it; only tests set it, before any call.
@@ -46,9 +45,8 @@ type half struct {
 
 func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 	return &half{
-		i:        i,
-		clock:    clock,
-		maxBlock: maxBlock,
+		i:     i,
+		clock: clock,
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
@@ -61,10 +59,9 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 }
 
 // largestBlock is the largest encoded block (RFC 3 §2.2): the header cap plus
-// the block target plus one chunk, each chunk at its encoded bound. The block
-// target is counted in chunks of Max, rounded up, so a chunk's encoding
-// overhead is counted once per chunk the target can hold. It saturates at the
-// largest int64; the scheduler bounds every charge below that.
+// the block target plus one chunk, each chunk at its encoded bound. It
+// saturates at the largest int64; the scheduler bounds every charge below
+// that.
 //
 // decision: RFC 3 §2.2 bounds a chunk's encoding at MaxDecodeLen(Max), so the
 // target is read as whole chunks of Max. A block cut into chunks shorter than
@@ -87,7 +84,7 @@ type storeHalf struct {
 
 	busy    atomic.Int64
 	wait    [classes]histogram
-	refused [sched.Closed + 1]atomic.Uint64 // by sched.Reason, Closed the last; None unused
+	refused [sched.Closed + 1]atomic.Uint64 // by sched.Reason; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
 	// the worker-time of the transfers folded, and the rate they give.
@@ -109,10 +106,9 @@ const meanWeight = 8
 const maxRate = 1 << 62
 
 // fold folds a transfer that moved bytes in held into the store's estimate
-// and returns the rate it gives, at least 1. The means start at the largest
-// block at the default rate, so the first transfer moves them by one eighth,
-// as every later one does. The caller holds the half's lock and folds only a
-// transfer with bytes and held both positive.
+// and returns the rate it gives, at least 1, from means seeded by addStore.
+// The caller holds the half's lock and folds only a transfer with bytes and
+// held both positive.
 //
 // ponytail: a mean with a fixed weight lags a store whose speed changes faster
 // than about eight transfers. Replace it with a time window when a store that
@@ -141,8 +137,7 @@ type call struct {
 func (h *half) addStore(s *store) {
 	sh := &s.halves[h.i]
 	sh.key, sh.rate = sched.StoreKey(s.id), defaultRate
-	sh.bytes = float64(h.maxBlock)
-	sh.nanos = sh.bytes / defaultRate * float64(time.Second)
+	sh.bytes, sh.nanos = defaultRate*seedWindow.Seconds(), float64(seedWindow)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.s.AddStore(sh.key, sh.rate)
@@ -205,7 +200,10 @@ func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, atte
 // if any. Every call passes it before it queues. The flow's closed flag is
 // read under the half's lock, which Flow.Close and Close take after setting
 // it, so a call racing either is refused here or queued first and refused by
-// it; the scheduler's own refusal of a closed flow is the backstop.
+// it. The scheduler refuses a closed flow too, but only once it has left the
+// scheduler: between Flow.Close setting the flag and taking this lock the
+// flow is still there, and a call admitted then could displace another flow's
+// waiter at a full bound. This check is the one place that refuses it first.
 func (h *half) admit(cl *call) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -304,8 +302,10 @@ func (h *half) unqueue(cl *call) {
 }
 
 // refusal is the error a call refused with reason r returns: a closed syncer
-// or flow wraps remote.ErrInvalid, naming the syncer once Close has begun, every other refusal remote.ErrThrottled
-// (RFC 3 §1.3). Any other error is the caller's ctx ending, returned as is.
+// or flow wraps remote.ErrInvalid, every other refusal remote.ErrThrottled
+// (RFC 3 §1.3). Once the syncer's Close has begun, its refusal takes
+// precedence in the message, naming the syncer rather than a flow nobody
+// closed. Any other error is the caller's ctx ending, returned as is.
 func (f *flow) refusal(err error) error {
 	r, ok := err.(sched.Reason)
 	switch {

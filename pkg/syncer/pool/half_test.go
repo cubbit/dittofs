@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/carver"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/sim"
@@ -40,6 +41,12 @@ func newRig(t *testing.T, up, fetch int, clock pool.Clock) *rig {
 	t.Helper()
 	cfg := validConfig()
 	cfg.UploadWorkers, cfg.FetchWorkers, cfg.Clock = up, fetch, clock
+	return newRigOf(t, cfg)
+}
+
+// newRigOf builds a rig from cfg.
+func newRigOf(t *testing.T, cfg pool.Config) *rig {
+	t.Helper()
 	s, err := pool.New(cfg)
 	if err != nil {
 		t.Fatalf("New(%+v) = %v, want nil", cfg, err)
@@ -126,6 +133,15 @@ func returned(t *testing.T, errs <-chan error, n int, what string, check func(er
 			return
 		}
 	}
+}
+
+// foldOnce is the rate one transfer of b bytes held for n gives, folded into
+// means seeded as the default rate over the seed window.
+func foldOnce(b int64, n time.Duration) int64 {
+	mb, mn := float64(pool.DefaultRate)*pool.SeedWindow.Seconds(), float64(pool.SeedWindow)
+	mb += (float64(b) - mb) / pool.MeanWeight
+	mn += (float64(n) - mn) / pool.MeanWeight
+	return int64(mb / mn * float64(time.Second))
 }
 
 func isNil(err error) bool { return err == nil }
@@ -589,9 +605,9 @@ func TestUploadFoldsOnlyATransferThatTookTimeAndMovedBytes(t *testing.T) {
 		if err := r.f.Upload(t.Context(), blockName(2), size, put(r.w, blockName(2), make([]byte, size))); err != nil {
 			t.Fatalf("Upload over the link = %v, want nil", err)
 		}
-		// The means move one eighth of the way from the default toward it.
-		if got := rate(); got <= 1_000_000 || got >= pool.DefaultRate {
-			t.Errorf("rate after 1 MiB in 1.048576 s, the first transfer folded = %d, want between 10^6 and the default, %d", got, pool.DefaultRate)
+		// The means move one eighth of the way from their seed toward it.
+		if got, want := rate(), foldOnce(size, size*time.Microsecond); got != want {
+			t.Errorf("rate after 1 MiB in 1.048576 s, the first transfer folded = %d, want the one-eighth blend, %d", got, want)
 		}
 	})
 }
@@ -777,10 +793,19 @@ func TestUploadHalfRefusalsCountOnTheirStores(t *testing.T) {
 			"C": {},
 			"D": {},
 		}
+		matched := 0
 		for _, ss := range r.s.Stats().Upload.Stores {
-			if w, ok := want[ss.Name]; ok && ss.Refused != w {
+			w, ok := want[ss.Name]
+			if !ok {
+				continue
+			}
+			matched++
+			if ss.Refused != w {
 				t.Errorf("store %s refused %+v, want %+v", ss.Name, ss.Refused, w)
 			}
+		}
+		if matched != len(want) {
+			t.Errorf("Stats lists %d of the stores %v, want all %d", matched, want, len(want))
 		}
 		close(release)
 		collect(t, errs, 9, "a queued upload", isNil)
@@ -801,7 +826,7 @@ func holdEach(w *memory.Wrapper, from, to int) map[int]chan struct{} {
 // On a pool of 8 the cap is 6: store A, alone, runs all 8, and once store B
 // has work waiting no dispatch takes A past 6: A is not preempted, but
 // gets no worker back while at or above the cap. On a pool of 1 the cap is the
-// one worker, which still runs.
+// one worker: the second store runs only once the first one's transfer ends.
 func TestUploadStoreCapBindsWhileAnotherStoreWaits(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -852,49 +877,68 @@ func TestUploadStoreCapBindsWhileAnotherStoreWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1, 1, pool.NewBubbleClock())
 		b := openFlow(t, r.s, register(t, r.s, "b"))
+		holds := holdEach(r.w, 0, 1)
 		errs := make(chan error, 2)
 		r.upload(t.Context(), r.f, 0, errs)
+		synctest.Wait()
 		r.upload(t.Context(), b, 1, errs)
+		synctest.Wait()
+		if l := r.mem.Load(); l.InFlight != 1 || len(l.Puts) != 1 {
+			t.Errorf("pool 1 with A's put held and B's queued: %d in flight, %d names put; want 1, 1", l.InFlight, len(l.Puts))
+		}
+		close(holds[0])
 		collect(t, errs, 2, "an upload on pool 1 beside another store's", isNil)
 	})
 }
 
-// A first transfer that moves one byte in 30 s moves the estimate one eighth
-// of the way, so the rate stays above a sixteenth of the default, and each
-// normal transfer after it raises the rate again.
+// A first transfer that moves one byte in 30 s moves the seeded estimate one
+// eighth of the way, to about a fifth of the default whatever the block size,
+// at the rig's block and at the smallest block target with a small header cap;
+// each normal transfer after it raises the rate again.
 func TestUploadSlowFirstFoldLeavesTheRateNearTheDefault(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	synctest.Test(t, func(t *testing.T) {
-		clock := pool.NewBubbleClock()
-		r := newRig(t, 1, 1, clock)
-		rate := func() int64 { return pool.Rate(r.s, pool.UploadHalf, r.id) }
-		const floor = pool.DefaultRate / 16
-		errHung := errors.New("hung after one byte")
-		err := r.f.Upload(t.Context(), blockName(0), 1, func(_ context.Context, m remote.Meter) error {
-			m.Moved(1)
-			time.Sleep(30 * time.Second)
-			return errHung
-		})
-		if err != errHung {
-			t.Fatalf("the slow first Upload = %v, want %v", err, errHung)
-		}
-		prev := rate()
-		if prev < floor {
-			t.Fatalf("rate after one byte in 30 s, the first transfer folded = %d, want at least %d", prev, floor)
-		}
+	small := validConfig()
+	small.BlockTarget, small.HeaderCap = carver.MinBlockTarget, 4096
+	for _, tc := range []struct {
+		name string
+		cfg  pool.Config
+	}{{"rig's block", validConfig()}, {"smallest block target", small}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				clock := pool.NewBubbleClock()
+				cfg := tc.cfg
+				cfg.UploadWorkers, cfg.FetchWorkers, cfg.Clock = 1, 1, clock
+				r := newRigOf(t, cfg)
+				rate := func() int64 { return pool.Rate(r.s, pool.UploadHalf, r.id) }
+				const hang = 30 * time.Second
+				errHung := errors.New("hung after one byte")
+				err := r.f.Upload(t.Context(), blockName(0), 1, func(_ context.Context, m remote.Meter) error {
+					m.Moved(1)
+					time.Sleep(hang)
+					return errHung
+				})
+				if err != errHung {
+					t.Fatalf("the slow first Upload = %v, want %v", err, errHung)
+				}
+				prev := rate()
+				if want := foldOnce(1, hang); prev != want {
+					t.Fatalf("rate after one byte in 30 s, the first transfer folded = %d, want the one-eighth blend, %d", prev, want)
+				}
 
-		// 50 ns a byte is 2*10^7 bytes a second, about the default.
-		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, 50*time.Nanosecond))
-		const size = 1 << 20
-		for i := 1; i <= 8; i++ {
-			if err := r.f.Upload(t.Context(), blockName(i), size, put(r.w, blockName(i), make([]byte, size))); err != nil {
-				t.Fatalf("normal upload %d = %v, want nil", i, err)
-			}
-			if got := rate(); got <= prev {
-				t.Errorf("rate after normal upload %d = %d, want above %d, the rate before it", i, got, prev)
-			} else {
-				prev = got
-			}
-		}
-	})
+				// 50 ns a byte is 2*10^7 bytes a second, about the default.
+				r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, 50*time.Nanosecond))
+				const size = 1 << 20
+				for i := 1; i <= 8; i++ {
+					if err := r.f.Upload(t.Context(), blockName(i), size, put(r.w, blockName(i), make([]byte, size))); err != nil {
+						t.Fatalf("normal upload %d = %v, want nil", i, err)
+					}
+					if got := rate(); got <= prev {
+						t.Errorf("rate after normal upload %d = %d, want above %d, the rate before it", i, got, prev)
+					} else {
+						prev = got
+					}
+				}
+			})
+		})
+	}
 }

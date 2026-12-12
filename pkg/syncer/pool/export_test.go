@@ -90,8 +90,14 @@ func Rate(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 	return st.halves[i].rate
 }
 
-// DefaultRate is a store's rate before its first transfer is folded.
-const DefaultRate = defaultRate
+// DefaultRate is a store's rate before its first transfer is folded,
+// SeedWindow the worker-time its seeded means stand for, and MeanWeight the
+// means' weight.
+const (
+	DefaultRate = defaultRate
+	SeedWindow  = seedWindow
+	MeanWeight  = meanWeight
+)
 
 // WorkerCap is the per-store and per-flow cap of a half of pool workers.
 func WorkerCap(pool int) int { return workerCap(pool) }

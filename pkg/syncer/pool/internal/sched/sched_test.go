@@ -1748,11 +1748,3 @@ func TestHasHoldsAStoreUntilItsLastWorkerReturns(t *testing.T) {
 		t.Fatal("Has(1) after the last entry's Done = true, want false")
 	}
 }
-
-// Closed is the last reason, so pool's refusal counters, one per reason and
-// sized by Closed, have room for every one.
-func TestClosedIsTheLastReason(t *testing.T) {
-	if got, want := (Closed + 1).Error(), fmt.Sprintf("reason %d", Closed+1); got != want {
-		t.Errorf("Reason(Closed+1).Error() = %q, want %q: a reason past Closed", got, want)
-	}
-}

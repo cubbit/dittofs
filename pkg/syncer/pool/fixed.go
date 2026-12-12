@@ -55,11 +55,15 @@ const (
 // transfer is folded into its estimate: 20 MiB/s, a 4 MiB block in about
 // 200 ms (RFC 3 §2.10's quantum).
 //
-// decision: a guess, not a measurement. It seeds the estimate's means, as the
-// largest block moved at this rate, so the first folded transfer moves them by
-// one eighth like any other rather than replacing them: one failed first
-// transfer, a byte then a 30 s hang, leaves the rate above a sixteenth of
-// this, not at 1 B/s. The correction at each transfer's end repays any error
-// in a charge made at it; a store whose first transfers are charged far off
-// is the evidence to seed it from the link instead.
+// decision: a guess, not a measurement. It seeds the estimate's means as the
+// bytes this rate moves in seedWindow, whatever the block size, so the first
+// folded transfer moves them by one eighth like any other rather than
+// replacing them. One failed first transfer, a byte then a 30 s hang, leaves
+// (7/8 × R × 1 s) / (7/8 × 1 s + 30 s / 8), about R / 5.3, at any
+// configuration, not 1 B/s. The correction at each transfer's end repays any
+// error in a charge made at it; a store whose first transfers are charged far
+// off is the evidence to seed it from the link instead.
 const defaultRate = 20 << 20
+
+// seedWindow is the worker-time the estimate's seeded means stand for.
+const seedWindow = time.Second
