@@ -931,7 +931,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     `Flow.Close` and `Close` as D6 says; D5's estimate, and the largest encoded block as RFC 3 §2.2
     defines it from `Config`'s `HeaderCap`, `BlockTarget`, `Max`, `MaxDecodeLen` and `MaxChunks`,
     which the quantum and a whole-block fetch's charge read; E7's per-worker figure reuses
-    `HeaderCap` and `MaxDecodeLen` from `Config`, not this figure.
+    `MaxDecodeLen` from `Config` and takes the header read cap, `codec.MaxHeaderLen(1)`, per
+    its D7, not this figure.
   - `upload.go`: `Upload` in the background class, charged at `size`, running `attempt` once with
     a `remote.Meter` that counts moved bytes for D5, returning its error as it is (D1).
   - `stats.go`: D11's counters and `Stats`' walk.

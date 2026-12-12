@@ -22,13 +22,14 @@ text with this pull request's RFC 13 amendment; the code lands on `develop`, and
 below are paths there.
 **Track:** the team.
 **Epic 7 estimate: 5 subtasks, 9.25 man-days.**
-**Depends on:** **S1**, E1's frozen surface: `pkg/remote`'s errors, the codec's `MaxHeaderLen` and `WriteHeaderLen`
+**Depends on:** **S1**, E1's frozen surface: `pkg/remote`'s errors and the codec's `MaxHeaderLen`
 and `Recorder` (T1.3); the RFC 13 plan's `pkg/settings` (`Of`, `At`, `SelfKey`, `Required`,
 `SecretRef`, `FormatVersion`, the `class` and `location:"store"` tags, `Check`, `Read`,
 `Versions`), on `feat/storage-v2` already; the RFC 2 plan's epic 1, T1.1, for
 `carver.MinBlockTarget` and `carver.MaxBlockTarget`. For the conversions, **E4**'s T4.2 and T4.3
 (`NewClient`, `ClientConfig`, `Open`'s prefix refusal) and **E5**'s T5.1 and T5.4 (`judgeClass`,
-`ClientConfig.MaxBlockSize`), and **E6**'s T6.1 (`MaxHeaderLen`'s and `WriteHeaderLen`'s answers). For the recorders,
+`ClientConfig.MaxBlockSize`), and **E6**'s T6.1 (`MaxHeaderLen`'s answers), and RFC 3 epic 3's T3.5, which adds the codec's
+`WriteHeaderLen`. For the recorders,
 E4's T4.2 (`Recorder`), E5's T5.4 (`Capability`) and E6's T6.2 to T6.4 (what the codec records);
 for the alert, the RFC 3 plan's epic 8, whose collector in `internal/node/content` exports
 `syncer_retries_total`.
@@ -125,7 +126,8 @@ their deletion and the alert expression; the configuration guide's remote store 
 - **E4**, epic 4, S3 data path, errors and client: `NewClient`, `ClientConfig`, `Open`, the
   `Recorder`.
 - **E5**, epic 5, capability check and health: `MaxBlockSize`, `judgeClass`, `Capability`.
-- **E6**, epic 6, block codec: `MaxHeaderLen`'s and `WriteHeaderLen`'s answers and the codec's recording.
+- **E6**, epic 6, block codec: `MaxHeaderLen`'s answers and the codec's recording; RFC 3 epic 3's
+  T3.5 adds `WriteHeaderLen`.
 - **E7**, this epic.
 - **E8**, epic 8, integration: the client limit.
 - **E9**, epic 9, E2E green.
