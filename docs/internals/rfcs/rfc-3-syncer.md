@@ -1400,8 +1400,10 @@ Each half runs its own scheduler over its own pool:
   between the worker-time it actually held and the estimate is subtracted from
   or returned to its flow's deficit. The size is the `size` an upload declares,
   the sum of a fetch's `want` ranges' lengths, and for a whole-block fetch the
-  largest encoded block ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). A flow whose queue empties has its deficit reset
-  to zero, after its running transfers' corrections. A flow sending large blocks
+  largest encoded block ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). A flow whose queue empties drops any credit at
+  once, and has its debt reset to zero after its running transfers' corrections:
+  credit kept while a transfer ran would let a flow that refills before each one
+  ends gain a quantum a turn, and spend it as several transfers in one turn. A flow sending large blocks
   therefore gets no more worker-time than one sending small ones, and a flow
   whose transfers run slow pays for the workers they hold.
 - **The quantum is at least the estimate of the largest encoded block** on the

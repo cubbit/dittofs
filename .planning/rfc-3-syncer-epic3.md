@@ -167,7 +167,7 @@ them.
 | --- | --- | --- | --- | --- |
 | R15 | Every transfer has one class: demand (`Fetch` on a flow that is not background), background (every `Upload`, and `Fetch` on a background flow), speculation (`Prefetch`). A freed worker serves the highest class with work waiting, and the rounds, the caps, the per-store bound's peers and the fair share are reckoned only among that class's flows and stores: "work waiting" in R22, R26 and R28 means work waiting in the class being served (D3, D13) | invariant | §1.3; §2.9; §6, RFC 3 S13; §2.10, "class order" | T3.1, T3.5, T3.6, T3.8, T3.9 |
 | R16 | One queue per flow and class, never a global one | invariant | §2.9 | T3.1 |
-| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections, and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
+| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties drops any credit at once and has its debt reset to zero after its running transfers' corrections (the RFC 3 §2.9 text T3.8 amends, since credit kept while a transfer ran breaks S22), and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
 | R18 | The size charged is an upload's `size`, the sum of a fetch's `want` lengths, and for a whole-block fetch the largest encoded block; no charge exceeds the largest encoded block's, so a `want` naming one range twice charges no more than the whole block | invariant | §2.9; §2.2 | T3.5, T3.6 |
 | R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
 | R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or, the ring empty after a second jump, the first flow that jump released short is forgiven (so a `Next` jumps at most twice, walking each jump's slot plus at most one round after it before the first dispatch or forgive, one round more for each drop of the quantum in the walk, at most one per bucket of the 64); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
@@ -324,7 +324,9 @@ already state with their two exceptions.
     the sum it recorded, capped at its debt plus one quantum: the quanta its rounds actually gave,
     so a slow store whose leaving its bucket lowered the quantum pays its debt in those smaller
     quanta, not at the quantum current when it returns. Still short, it parks again for the rounds
-    still needed, one more O(1) step.
+    still needed, one more O(1) step. Likewise a flow whose turn a cap cuts short keeps at most one
+    quantum of its own store, the quantum it parks in, so repeated cuts cannot build credit past it
+    (added by T3.8, which found S22 broken without it).
   - For class order, a class whose store wheel is not empty has work waiting. When its store ring is
     empty, its store wheel jumps to its next occupied slot through the mask before a lower class is
     served. Each store-wheel slot keeps the OR of its stores' bucket bits, set at park and cleared at unlink once no other store of the slot shares the bit, by a count per bit
@@ -718,7 +720,7 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - `Next` returns the head of the highest class with work waiting, by store round robin, then
     flow round robin, then deficit; the store level gives one flow turn per store visit (§9).
   - A visited flow gains one quantum; its head is dispatched while its charge fits; a flow whose
-    queues empty has its deficit reset once its running entries are `Done`.
+    queue empties drops its credit at once, and its debt once its running entries are `Done`.
   - `Done` returns or subtracts the difference between `held` and the charge; a flow left in debt is
     parked in its store's wheel of that class and rejoins on the round that covers it, or at once,
     through the wheel's jump, when no other flow of its class waits on any store.
@@ -1071,6 +1073,11 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   and is reverted (rule 10). The model keeps its own round numbers and debts as plain fields, so a
   wheel fault in `sched` is not copied into it. No double: the model is a second implementation the test compares
   against, never answering for `sched`.
+- **Changed merged code:** T3.8 changed two rules of the merged `sched`, both found by the model's
+  S22 checks and both breaking S22 as merged: a flow whose queue empties drops its credit at once,
+  rather than when its last transfer ends, and a flow whose turn a cap cuts short keeps at most one
+  quantum of its own store. Each is a `decision:` at its site (`drop`, `cutTurn`), with a row in
+  `sched_test.go`; the RFC 3 §2.9 reset text changes with it, for the user's approval.
 
 ### T3.9 The fairness rows
 
