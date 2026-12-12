@@ -212,21 +212,21 @@ numbered so that subtasks and tests can cite them.
 | R6 | An `EXCHANGE_ID` or `SETCLIENTID` naming a new owner, or a known owner with a new verifier, changes no state: the answering node holds a `Pending` proposal in memory, and a rebooted client's old client ID keeps its state until the confirm | MUST | RFC 21 §3.5; RFC 14 §2.9 | T8.3, T8.10 |
 | R7 | An `EXCHANGE_ID` naming a confirmed owner with that owner's verifier and principal returns the existing client ID at once, its `eir_sequenceid` the record's `SessionSeq` + 1, wrapping | MUST | RFC 21 §3.5 | T8.3 |
 | R8 | A `SETCLIENTID` naming a confirmed owner with its verifier still leaves a `Pending` proposal for the existing client ID under a new confirm verifier; its confirm keeps the client ID and its state and takes only the new callback, which until then changes nothing | MUST | RFC 21 §3.5, §4.1 | T8.10 |
-| R9 | A proposal whose owner a confirmed record holds under another principal is `NFS4ERR_CLID_INUSE`, whatever its verifier, and leaves no `Pending` | MUST | RFC 21 §3.5, §11.4 (`Owner`), §11.5 (`ClientInUse`) | T8.3, T8.10 |
-| R10 | A confirm is accepted only at the node that answered, naming the answered client ID and, for NFSv4.0, the confirm verifier, for NFSv4.1 the sequence ID, within one lease period; it writes the record, expires the old client ID of a rebooted client and drops the `Pending`. A confirm that finds no such proposal is `NFS4ERR_STALE_CLIENTID`, a confirm answered from its record (R26's replay, R66) excepted | MUST | RFC 21 §3.5, §4.1; RFC 14 §2.9 | T8.3, T8.4, T8.10 |
+| R9 | A proposal whose owner a confirmed record holds under another principal is `NFS4ERR_CLID_INUSE` while the record's client holds state (RFC 21 §3.5), whatever its verifier, and leaves no `Pending`; while the record's client holds none, or its lease has lapsed, the proposal is a new owner's, under a new client ID whose confirm, checking again that the client holds none, ends the old one | MUST | RFC 21 §3.5, §11.4 (`Owner`), §11.5 (`ClientInUse`); RFC 14 §2.9 | T8.3, T8.10 |
+| R10 | A confirm is accepted only at the node that answered, naming the answered client ID and, for NFSv4.0, the confirm verifier, for NFSv4.1 the sequence ID, within one lease period; it writes the record, expires the old client ID of a rebooted client, ends the old record of a name R9 proposed to a new owner, checking again that its client holds none, and drops the `Pending`. A confirm that finds no such proposal is `NFS4ERR_STALE_CLIENTID`, a confirm answered from its record (R26's replay, R66) excepted | MUST | RFC 21 §3.5, §4.1; RFC 14 §2.9 | T8.3, T8.4, T8.10 |
 | R11 | A confirm from another principal than the proposal's is `NFS4ERR_CLID_INUSE` and leaves the proposal for its own principal | MUST | RFC 21 §3.5 | T8.4, T8.10 |
 | R66 | A `SETCLIENTID_CONFIRM` that finds no proposal but names a confirmed NFSv4.0 record with the same confirm verifier, from the record's principal, is `NFS4_OK` and writes nothing; the verifier is kept in the record's NFSv4.0 bytes (D2), written into the proposal's bytes before `Propose` (D3) | MUST | RFC 7530 §16.34.5 (from memory); pynfs `CIDCF3` | T8.2, T8.10 |
 | R12 | One record kind for both minor versions: a `SETCLIENTID` for a name `EXCHANGE_ID` confirmed, or the reverse, is a new `Boot`, a reboot confirmed as any is | MUST | RFC 21 §3.5 (one record kind) | T8.3, T8.10 |
 | R67 | An `EXCHANGE_ID` with `EXCHGID4_FLAG_UPD_CONFIRMED_REC_A` makes no proposal: with no confirmed record for the owner it is `NFS4ERR_NOENT`, with another verifier `NFS4ERR_NOT_SAME`, from another principal `NFS4ERR_PERM`, and otherwise answers the confirmed client ID as R7 does, `eir_sequenceid` included | MUST | RFC 8881 §18.35.4, items 6 to 9; pynfs `EID6` to `EID6h` | T8.3 |
-| R76 | An `EXCHANGE_ID` or a `SETCLIENTID` naming an owner whose confirmed record has `Protect` set runs Q4's proof check before principals are compared; a caller that fails it is another principal, so R9 answers it `NFS4ERR_CLID_INUSE` whatever its verifier, and under `UPD_CONFIRMED_REC_A` R67 answers it `NFS4ERR_PERM`, or `NFS4ERR_NOT_SAME` with another verifier, which item 8 answers any principal; none leaves a `Pending` or a mutating call, the new-verifier case too: open state refuses a protected name to a caller that does not prove it, at `Propose` and again at the `Connect` that confirms, so `NFS4ERR_NOT_SAME` of `UPD_CONFIRMED_REC_A` is the by-name read's. `SETCLIENTID_CONFIRM` needs no check of its own: a failing caller's proposal, if it has one, is refused at the `Connect` (one made before the record was protected too), as is a `Connect` with no proposal; the protected client's own ID is NFSv4.1's, which R74 refuses it | MUST | RFC 8881 §18.35.3 (`SP4_MACH_CRED`: "MUST also use the same machine credential"), §18.35.4, items 8 and 9 | T8.3, T8.10 |
+| R76 | An `EXCHANGE_ID` or a `SETCLIENTID` naming an owner whose confirmed record has `Protect` set runs Q4's proof check before principals are compared; a caller that fails it is another principal, so R9 answers it `NFS4ERR_CLID_INUSE` while the record's client holds state (`HoldsState`, RFC 21 §3.5), whatever its verifier, and under `UPD_CONFIRMED_REC_A` R67 answers it `NFS4ERR_PERM`, or `NFS4ERR_NOT_SAME` with another verifier, whatever the record's client holds, which item 8 answers any principal; an `EXCHANGE_ID` or `SETCLIENTID` refused leaves no `Pending` or mutating call, the new-verifier case too: open state refuses a protected name to a caller that does not prove it while the record's client holds state, at `Propose` and again at the `Connect` that confirms, which keeps the caller's proposal, so `NFS4ERR_NOT_SAME` of `UPD_CONFIRMED_REC_A` is the by-name read's. While the record's client holds none, a plain `EXCHANGE_ID` or `SETCLIENTID`, with no `UPD_CONFIRMED_REC_A`, takes R9's new-owner path. `SETCLIENTID_CONFIRM` needs no check of its own: a failing caller's proposal, if it has one, is refused at the `Connect` while the record's client holds state (one made before the record was protected too), and a `Connect` with no proposal whatever the record's client holds; the protected client's own ID is NFSv4.1's, which R74 refuses it | MUST | RFC 8881 §18.35.3 (`SP4_MACH_CRED`: "MUST also use the same machine credential"), §18.35.4, items 8 and 9 | T8.3, T8.10 |
 | R13 | The client fields map as §11.4 says: `Name` from `co_ownerid` or the `nfs_client_id4` id, `Boot` derived from the verifier and the call it came by (§11.4), the adapter's own confirm (D3), drawn before `Propose` and kept in the proposal's bytes, sent as the NFSv4.0 confirm verifier or, its low 32 bits, as `eir_sequenceid` (§11.4's two `Pending.Confirm` rows, as batch two's RFC 21 pull request amends them, §9), `Protect` set for `SP4_MACH_CRED`, and `Recovery` the adapter's pick, `RecoverStatus` for NFSv4.1 and `RecoverRefusal` for NFSv4.0, since `Connect` refuses a zero one `ErrInvalid` and `ReclaimComplete` acts only for `RecoverStatus` | MUST | RFC 21 §4.1, §11.4 (client table, amended); RFC 17 §3.0 (`ClientInfo.Recovery`); RFC 14 §2.9 (`Pending.Adapter`) | T8.3, T8.4, T8.10 |
 | R14 | `SP4_NONE` and `SP4_MACH_CRED` are accepted (`SP4_MACH_CRED` only under `RPCSEC_GSS` with integrity or privacy, refused `NFS4ERR_INVAL` over any other flavor, Q5's (a), as batch two's RFC 21 pull request amends RFC 21 §3.3); `SP4_SSV` is refused `NFS4ERR_ENCR_ALG_UNSUPP` | MUST | RFC 21 §3.3 | T8.3 |
 | R15 | Under `SP4_MACH_CRED`, an operation in `spo_must_enforce` from any caller but `Owner` proved under `RPCSEC_GSS` integrity or privacy is `NFS4ERR_ACCESS` (an `AUTH_SYS` caller whose uid maps to `Owner` included), except `CREATE_SESSION`, which on its new and its replay path is `NFS4ERR_CLID_INUSE` (RFC 21 §3.5, as #7473 amends it), and which the reply's `spo_must_enforce` names whatever the client sent (RFC 8881 §18.35.3: the result may differ from the request), and `EXCHANGE_ID` answered as R76 says; whatever the bitmap, `DESTROY_SESSION` and `DESTROY_CLIENTID` are refused `NFS4ERR_WRONG_CRED`, the status RFC 8881's error table lists for each, and `BIND_CONN_TO_SESSION` `NFS4ERR_WRONG_CRED` too, which RFC 8881's error table lists for neither it nor `ACCESS` (§15.2), so `WRONG_CRED` as §15.1.6.4 defines it, a principal not allowed to modify that state (the check runs as Q4 settles) | MUST | RFC 21 §11.4 (`Adapter` bytes, `Protect`); RFC 8881 §18.34.3, §18.37.3 ("using RPCSEC_GSS privacy or integrity"), §15.1.6.4, §15.2; for `DESTROY_CLIENTID`, open state's `Destroy`, which checks `Owner` whatever the bitmap (R52) | T8.3, T8.4, T8.9 |
 | R16 | Every gateway node returns the same `server_scope` and `so_major_id`, the installation's, and a `so_minor_id` of its own (single-node half); the node fills `Deps.Server` at build | MUST | RFC 21 §3.3, §12 (N2); RFC 16 §2.3 (`Installation`) | T8.3 |
 | R17 | `EXCHANGE_ID` sets `EXCHGID4_FLAG_USE_NON_PNFS` and, on a single node, never `EXCHGID4_FLAG_USE_PNFS_MDS` or `EXCHGID4_FLAG_USE_PNFS_DS` | MUST NOT | RFC 21 §3.3, §12 (N20) | T8.3 |
 | R18 | Everything `EXCHANGE_ID`, `SETCLIENTID` and `DESTROY_CLIENTID` decide is in the durable client record, never in one node's memory, a proposal before its confirm excepted | MUST | RFC 21 §3.3, §11.4, §12 (N18) | T8.3, T8.9 |
-| R19 | §13's "§3.5 confirm *(1 node)*": a confirm from another principal `NFS4ERR_CLID_INUSE` over both minor versions, an `EXCHANGE_ID` for a confirmed owner from another principal `NFS4ERR_CLID_INUSE`, and a confirmed NFSv4.0 client's repeated `SETCLIENTID` with a new callback confirmed with its client ID unchanged and the callback taken; and the single-node steps of "§3.5 confirm", 10^4 confirm verifiers all distinct among them | test row | RFC 21 §13 | T8.3, T8.4, T8.10 |
-| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as batch two's RFC 21 pull request amends it (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending`; before a confirm, a second principal's proposal for a new name replaces the first's (D3), whose `CREATE_SESSION` or `SETCLIENTID_CONFIRM` is then `NFS4ERR_STALE_CLIENTID` | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.10 |
+| R19 | §13's "§3.5 confirm *(1 node)*": a confirm from another principal `NFS4ERR_CLID_INUSE` over both minor versions, an `EXCHANGE_ID` for a confirmed owner from another principal `NFS4ERR_CLID_INUSE` while the record's client holds state (RFC 21 §3.5), and once `DESTROY_SESSION` has ended the record's client's last session and that client holds nothing else, a new client ID whose `CREATE_SESSION` ends the old one; a `SETCLIENTID` from another principal for an NFSv4.1 owner holding a session `NFS4ERR_CLID_INUSE`; a confirmed NFSv4.0 client's repeated `SETCLIENTID` with a new callback confirmed with its client ID unchanged and the callback taken; and the single-node steps of "§3.5 confirm", 10^4 confirm verifiers all distinct among them | test row | RFC 21 §13 | T8.3, T8.4, T8.9, T8.10 |
+| R20 | §13's "§3.3 one name, two principals *(1 node)*", over `EXCHANGE_ID` and over `SETCLIENTID`, as batch two's RFC 21 pull request and #7936 amend it (§9): the first principal's proposal confirmed, then the second's `NFS4ERR_CLID_INUSE` with no `Pending` while the record's client holds state (RFC 21 §3.5), and once the first has ended its session and holds nothing else, a new client ID, the second's confirm accepted and the first's client ID then `NFS4ERR_STALE_CLIENTID`; before a confirm, a second principal's proposal for a new name replaces the first's (D3), whose `CREATE_SESSION` or `SETCLIENTID_CONFIRM` is then `NFS4ERR_STALE_CLIENTID` | test row | RFC 21 §13; RFC 14 §2.9 (rule 2), L38 | T8.3, T8.9, T8.10 |
 
 **Sessions and `CREATE_SESSION`**
 
@@ -309,7 +309,7 @@ numbered so that subtasks and tests can cite them.
 | R62 | Each NFSv4.1 code this epic adds a row for, sent under NFSv4.0, is answered `NFS4ERR_OP_ILLEGAL`; each NFSv4.0 operation it adds (`SETCLIENTID`, `SETCLIENTID_CONFIRM`, `RENEW`), which NFSv4.1 defines and the adapter does not serve there, is `NFS4ERR_NOTSUPP` under NFSv4.1: their rows' `Versions` admit 0 and 1 and their handlers answer `ErrNotSupported` at 1, since E1's D6 maps a row's `ErrVersion` to `NFS4ERR_OP_ILLEGAL` | MUST | RFC 21 §11.5 (`core`'s own refusals), App. D; RFC 8881 §8.8 | T8.8, T8.10 |
 | R63 | Golden vectors for the client fields table: NFS → neutral → NFS gives the golden `ClientInfo` and back the golden wire value | test row | RFC 21 §11.6 (§11.1–§11.5 golden vectors *(1 node)*); RFC 17 §3.0 (`ClientInfo`) | T8.3, T8.10 |
 | R64 | §13's "§3.3 no pNFS on one node": the `EXCHANGE_ID` flags, no `fs_layout_type` in `supported_attrs`, and each layout and device operation `NFS4ERR_NOTSUPP`, over loopback | test row | RFC 21 §13 | T8.8 |
-| R65 | §13's "§3.3 client record"'s single-node steps: the same owner with a new verifier treated as a reboot, from another principal `NFS4ERR_CLID_INUSE`; `DESTROY_CLIENTID` while a session is held `NFS4ERR_CLIENTID_BUSY`, and after `DESTROY_SESSION` accepted | test row | RFC 21 §13 | T8.3, T8.9 |
+| R65 | §13's "§3.3 client record"'s single-node steps: the same owner with a new verifier treated as a reboot, from another principal `NFS4ERR_CLID_INUSE` while the record's client holds state (RFC 21 §3.5); `DESTROY_CLIENTID` while a session is held `NFS4ERR_CLIENTID_BUSY`, and after `DESTROY_SESSION` accepted | test row | RFC 21 §13 | T8.3, T8.9 |
 
 Not obligations of this epic: RFC 21 §3.4's routing of a callback and its path down (E10); §5.1's
 administrator's revoke beyond its flags, `FREE_STATEID` and the NFSv4.0 `FreeState` (E9, E10); §5.4's
@@ -756,7 +756,9 @@ internal/adapter/nfs/
     (D3), or the existing client ID for a confirmed owner, verifier and principal (`ClientByName`'s `sameOwner`), `eir_sequenceid`
     the record's `SessionSeq` + 1, wrapping (R7); for an owner whose confirmed record has `Protect`
     set, Q4's proof check before principals are compared, a caller that fails it answered as
-    another principal (R76); the
+    another principal (R76); another principal `NFS4ERR_CLID_INUSE` while `ClientByName`'s
+    `HoldsState` says the record's client holds state, and proposed as a new owner while it holds
+    none (R9); the
     reply's flags (`USE_NON_PNFS` only, `CONFIRMED_R` when confirmed), server owner and scope (D4),
     `SP4_SSV` refused, `SP4_MACH_CRED` outside `RPCSEC_GSS` integrity or privacy refused
     `NFS4ERR_INVAL` (Q5's (a)), the two bitmaps kept for the confirm's bytes, the
@@ -774,7 +776,10 @@ internal/adapter/nfs/
     low 32 bits of the adapter's confirm (D3), not of open state's.
   - A confirmed owner's `EXCHANGE_ID` with its verifier and principal answers its client ID with
     `CONFIRMED_R`; it calls nothing that writes: `ClientByName` answers it.
-  - From another principal, `NFS4ERR_CLID_INUSE`, and the table holds no proposal for the name.
+  - From another principal, `NFS4ERR_CLID_INUSE` while the record's client holds state (`HoldsState`, RFC 21 §3.5),
+    and the table holds no proposal for the name; while it holds none, or its lease has lapsed, a
+    proposal under a new client ID, whose confirm, checking again that the client holds none, ends
+    the old one.
   - `Confirm` with the client ID of a new owner's proposal, the only thing its confirm carries,
     finds it; after a second proposal for the same name, `Confirm` with the first's client ID finds
     nothing (D3).
@@ -786,29 +791,38 @@ internal/adapter/nfs/
     `NFS4ERR_NOT_SAME`, another principal (`sameOwner` false) `NFS4ERR_PERM`, its own verifier and principal its client
     ID; none leaves a proposal or a mutating call.
   - On an owner whose confirmed record has `Protect` set, an `AUTH_SYS` caller whose uid T7.1 maps
-    to the owner is `NFS4ERR_CLID_INUSE` with the record's verifier and with a new one, and under
+    to the owner is `NFS4ERR_CLID_INUSE` while the record's client holds state (`HoldsState`, RFC 21 §3.5), with the
+    record's verifier and with a new one, and under
     `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` with the record's verifier, and with a new one
     `NFS4ERR_NOT_SAME`; none leaves a
     proposal or a mutating call, and the record and its client ID are unchanged. With a new
-    verifier the refusal is open state's, at `Propose`, at a `Connect` with no proposal that names
-    a client ID and at the `Connect` that confirms a proposal made before the record was protected.
+    verifier the refusal is open state's, at `Propose` and at the `Connect` that confirms a proposal
+    made before the record was protected, both while the record's client holds state, and at a
+    `Connect` with no proposal that names a client ID whatever that client holds. While the record's
+    client holds none, the caller's `EXCHANGE_ID`, with the record's verifier and with a new one, is a
+    proposal under a new client ID (R9).
   - A confirmed owner's `eir_sequenceid`, with and without `UPD_CONFIRMED_REC_A`, is the record's
     `SessionSeq` + 1, and 0 after a `SessionSeq` of 0xFFFFFFFF.
   - A proposal is gone one lease period later on the injected clock, its pool charge released.
   - A record whose `Adapter` bytes start with version 2 is `NFS4ERR_SERVERFAULT`, the record unchanged.
 - **Tests:** at the `EXCHANGE_ID` member on `nfsharness` over `memory.New`, as a client reads the
   reply: the three cases above against golden replies (catch a proposal that writes, R6, a
-  confirmed owner re-proposed, R7, a `CLID_INUSE` leaving a proposal, R9, a field mapped from the
+  confirmed owner re-proposed, R7, a `CLID_INUSE` leaving a proposal, or a name refused whose
+  record's client holds none, R9, a field mapped from the
   wrong source, R13, R63); a client confirmed over NFSv4.0, its record made by `Propose` and `Connect`
   on `memory.New` with the NFSv4.0 bytes T8.2 encodes, sends `EXCHANGE_ID` with the same name and
   verifier: a proposal, not its ID (catches one record kind per minor version, R12); the flags and
   scope of the reply (catch a pNFS flag set, R17, a scope that is not the installation's, R16);
   `SP4_SSV`, and `SP4_MACH_CRED` under `AUTH_SYS` (R14, Q5); the four `UPD_CONFIRMED_REC_A` cases, as pynfs `EID6` to `EID6h` send them,
   the table and `vfstest.Mutations` read after each (catches the flag ignored and a proposal made,
-  R67); the four protected-owner cases, the caller's user added with `PutUser`, the table, the
-  record and `vfstest.Mutations` read after each (catches principals compared before the proof,
-  which lets an `AUTH_SYS` host's new verifier expire the protected client at its confirm, R76;
-  the same owner sent `SETCLIENTID` is T8.10's);
+  R67); the four protected-owner cases, the record made through `memory.New` with `Protect` set and
+  a session added with `AddSession`, so `ClientByName` reports `HoldsState`, the caller's user added
+  with `PutUser`, the table, the record and `vfstest.Mutations` read after each (catches principals
+  compared before the proof, which lets an `AUTH_SYS` host's new verifier expire the protected
+  client and its session at its confirm, R76), and the two plain `EXCHANGE_ID`s again over the
+  record made with no session, each a proposal under a new client ID and no mutating call but
+  `Propose` (catches a gate that refuses a record whose client holds none, R9, R76; the same owner
+  sent `SETCLIENTID` is T8.10's);
   the confirmed owner's `eir_sequenceid` and its wrap (catches a sequence the client cannot use for
   a later `CREATE_SESSION`, R7); `SP4_MACH_CRED`'s two bitmaps kept in the proposal's bytes as sent
   and answered in the reply, `CREATE_SESSION` added to the first (catches a set dropped before the confirm, R3, R15's half here; RFC 8881
@@ -823,7 +837,7 @@ internal/adapter/nfs/
   adapter over the same service finds the confirmed client by `ClientByName` and answers its ID (catches a
   decision kept only in the adapter, R18). Over loopback, the `EXCHANGE_ID` steps of "§3.5 confirm
   *(1 node)*", "§3.3 one name, two principals *(1 node)*" and "§3.3 client record"'s reboot and
-  in-use steps (R19, R20, R65). No test double; the second
+  in-use steps (R19, R20, R65), the steps that end a session T8.9's. No test double; the second
   principal of the `CLID_INUSE` cases is a second `AUTH_SYS` uid T7.1 resolves, and every
   `SP4_MACH_CRED` case here, in T8.4 and in T8.9 runs on requests whose `r.Call` names
   `RPCSEC_GSS` integrity (`ProofTicket`, `ProtectionIntegrity`) and one of two principals:
@@ -1245,7 +1259,7 @@ internal/adapter/nfs/
 **Subtask T8.9 estimate: 3.5 man-days.**
 
 - **Track:** A. **Depends on:** T8.4, T8.6, T3.2.
-- **Covers:** R15, R18, R28, R30, R31, R52, R53, R70, R72, R75, R54, R55, R60, R61, R65.
+- **Covers:** R15, R18, R28, R30, R31, R52, R53, R70, R72, R75, R54, R55, R60, R61, R65, R19, R20.
 - **Deliverables:** `destroy_session.go` (`End`, and at the node's last, `Disconnect` with `Last`
   and the entry's `Gen`, deciding again on a newer one; naming its own compound's session, only as
   the last operation, else `NFS4ERR_NOT_ONLY_OP`, R70; on a connection not bound to the session it
@@ -1301,6 +1315,10 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
   charged and the client `NFS4ERR_CLIENTID_BUSY`, R75, R53), and its `SP4_MACH_CRED` twin through
   `core`'s compound runner on two connections, requests naming `RPCSEC_GSS` integrity as T8.3's
   cases do (catches the bind taken past the protection, R75);
+  over loopback, the `DESTROY_SESSION` steps of "§3.5 confirm *(1 node)*" and "§3.3 one name, two
+  principals *(1 node)*", the first client's last session ended and nothing else held, then
+  another principal's `EXCHANGE_ID` a new client ID whose `CREATE_SESSION` ends the old one
+  (catches a last session whose end leaves the client holding state, R19, R20);
   the binding cases over loopback on two scripted-client connections (R28, R30); a
   `BIND_CONN_TO_SESSION` on a connection whose close the test has begun (catches a bind that
   outlives `OnClose`, R75); the 64 rounds on one connection and the expiry, the expiry on the
@@ -1321,7 +1339,9 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
 - **Covers:** R6, R8, R9, R10, R11, R66, R74, R12, R76, R13, R19, R20, R44, R48, R49, R50, R51, R60, R61, R62, R63.
 - **Deliverables:** `setclientid.go` (`ClientByName` first, for an owner whose record
   has `Protect` set T8.3's proof check before principals are compared, a caller that fails it
-  `NFS4ERR_CLID_INUSE` with no `Pending` (R76), then `NewConfirm` and
+  answered as another principal (R76); another principal `NFS4ERR_CLID_INUSE` while
+  `ClientByName`'s `HoldsState` says the record's client holds state (RFC 21 §3.5), with no
+  `Pending`, and proposed as a new owner while it holds none (R9); then `NewConfirm` and
   `Propose` with the callback and that confirm in the proposal's bytes, the confirm sent as the
   verifier (D3); drain role none), `setclientid_confirm.go` (the Pending table's proposal, its
   verifier compared with the adapter's confirm, `Connect` naming open state's proposal with T8.1's
@@ -1348,10 +1368,15 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
     period late is `NFS4ERR_STALE_CLIENTID`; from another principal `NFS4ERR_CLID_INUSE`.
   - A `SETCLIENTID_CONFIRM` naming a client ID `EXCHANGE_ID` proposed or confirmed is
     `NFS4ERR_STALE_CLIENTID` and writes nothing (R74).
+  - A `SETCLIENTID` from another principal naming a confirmed owner is `NFS4ERR_CLID_INUSE` while
+    the record's client holds state (`HoldsState`, RFC 21 §3.5), an NFSv4.1 record's session
+    included, and the table holds no proposal for the name; while it holds none, a proposal under
+    a new client ID, whose confirm ends the old one.
   - On an owner whose confirmed record has `Protect` set, an `AUTH_SYS` caller whose uid T7.1 maps
     to the owner sending `SETCLIENTID`, with the record's verifier and with a new one, is
-    `NFS4ERR_CLID_INUSE`; the table holds no proposal, `vfstest.Mutations` no call, and the record
-    and its client ID are unchanged.
+    `NFS4ERR_CLID_INUSE` while the record's client holds state (`HoldsState`, RFC 21 §3.5); the
+    table holds no proposal, `vfstest.Mutations` no call, and the record and its client ID are
+    unchanged. While the record's client holds none, each is a proposal under a new client ID (R9).
   - `RENEW` of a client `EXCHANGE_ID` confirmed, or of one `Renew` answers `StaleClient`, is
     `NFS4ERR_STALE_CLIENTID`, and never `NFS4ERR_CB_PATH_DOWN`.
   - 10^4 `SETCLIENTID`s for one client ID and verifier give 10^4 distinct confirm verifiers.
@@ -1363,9 +1388,13 @@ names, `NFS4ERR_CONN_NOT_BOUND_TO_SESSION`, R72; drain role release), `destroy_c
   read as the record's absence, R66); the client ended between the proposal and its confirm, the
   `Connect` count read from `vfstest.Mutations` (catches an unbounded reread, D3, R10); an `EXCHANGE_ID`-confirmed name proposed by
   `SETCLIENTID` (R12); the protected owner's two `SETCLIENTID`s, the record made through `memory.New`
-  with `Protect` set and the caller's user added with `PutUser`, the table, the record and
+  with `Protect` set and a session added with `AddSession`, so `ClientByName` reports
+  `HoldsState`, and the caller's user added with `PutUser`, the table, the record and
   `vfstest.Mutations` read after each (catches the proof check left to `EXCHANGE_ID`, so an
-  `AUTH_SYS` host's `SETCLIENTID` and its confirm expire the protected client, R76); the `RENEW` cases, `StaleClient` injected through `vfstest.Faults` (R48, R49,
+  `AUTH_SYS` host's `SETCLIENTID` and its confirm expire the protected client and its session,
+  R76), the same two over the record made with no session, each a proposal under a new client ID
+  and no mutating call but `Propose`, and a second uid's `SETCLIENTID` over each record (catch a
+  gate that refuses a record whose client holds none, or that reads `Protect` alone, R9, R76); the `RENEW` cases, `StaleClient` injected through `vfstest.Faults` (R48, R49,
   R50); no dial reaching a listener the test opens at the callback address (catches a callback
   connection, R51); the confirm verifiers (catch a confirm derived from the client ID, R19); the `Recovery` read
   from `vfstest.Mutations` (catches a zero kind refused `ErrInvalid` or NFSv4.1's kind, R13, R49); the
@@ -1465,7 +1494,7 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
   (R76, `EXCHANGE_ID` and `SETCLIENTID` alike), the adapter first requires the request's `r.Call.Identity` at `ProofTicket` with
   `ProtectionIntegrity` or more (what E13's `Security` stage sets for `krb5i` and `krb5p`; T7.1's
   `AUTH_SYS` caller is `ProofClaimed`), refusing anything less with the status below and no
-  service call, and only then compares principals. The record keeps no GSS mechanism: Kerberos
+  `Owns` call, and only then compares principals. The record keeps no GSS mechanism: Kerberos
   is the only one E13 serves, so `ProofTicket` names it; a `decision:` marker at the check says
   so, overturned when a second mechanism is served, which then adds the mechanism to D2's bytes.
   - (a) **Recommended:** RFC 17 adds `Clients.Owns(ctx, c, cl) (bool, error)`, the service
@@ -1474,8 +1503,8 @@ text, and batch two's RFC 21 pull request Q5's. Each recommended option is writt
     paths included, and before every `DESTROY_SESSION`, `BIND_CONN_TO_SESSION` and
     `DESTROY_CLIENTID` of an `SP4_MACH_CRED` client, answering `NFS4ERR_ACCESS` (`DESTROY_SESSION`,
     `DESTROY_CLIENTID` and `BIND_CONN_TO_SESSION` `NFS4ERR_WRONG_CRED`, R15, R52; an `EXCHANGE_ID` or `SETCLIENTID` failing
-    the proof check `NFS4ERR_CLID_INUSE`, or under `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` or
-    `NFS4ERR_NOT_SAME`, R76, whose refusal of an unproved caller of a protected record is open state's, the by-name read answers the rest); an error from `Owns` refuses the operation with that error's row, never runs it;
+    the proof check `NFS4ERR_CLID_INUSE` while the record's client holds state (`HoldsState`, RFC 21 §3.5), or under `UPD_CONFIRMED_REC_A` `NFS4ERR_PERM` or
+    `NFS4ERR_NOT_SAME` whatever the record's client holds, R76, whose refusal of an unproved caller of a protected record is open state's, the by-name read answers the rest); an error from `Owns` refuses the operation with that error's row, never runs it;
     `Destroy` keeps its own check, mapped to `NFS4ERR_WRONG_CRED`. The bitmap is read from the
     session, copied from the record's bytes at `CREATE_SESSION`, not from the record each compound:
     a confirmed record's bitmaps change only with a new client ID, which ends its sessions, and
@@ -1539,7 +1568,8 @@ Gaps and assumptions, not questions:
   principal's `EXCHANGE_ID` answered `NFS4ERR_CLID_INUSE` with no confirm in between, while RFC 14's
   rule 2 and L38 ("Principal Q replaces P's pending proposal for a new name") let it replace the
   proposal, as D3 does and open state implements. This epic follows RFC 14; batch two's RFC 21 pull
-  request amends the row to confirm the first principal's proposal first (R20).
+  request amends the row to confirm the first principal's proposal first, and #7936 to refuse the
+  second only while the first holds state (R20).
 - **Two RFC 21 §3.5 gaps this epic fills**: a
   retransmitted `SETCLIENTID_CONFIRM` on a new connection, where E3's duplicate-request cache
   misses, answered `NFS4_OK` for a confirmed record that matches (R66, T8.10, the confirm verifier
