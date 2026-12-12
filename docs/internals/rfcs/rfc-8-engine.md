@@ -383,7 +383,7 @@ interface:
 | [RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface) | the syncer | `OpenFlow`, one flow per share at attach |
 | [RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface) | a syncer flow | `Close`, in `Drop` or `Close`; `Upload`, `Fetch`, `Prefetch`, `Healthy`, and `Health(d)` for the cause of an unhealthy direction — `ErrDenied` for quota, access or size, `ErrTransient`, `ErrCorrupt` or `ErrDrift` ([§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included), [§10.2](#10.2%20A%20capacity%20refusal%20comes%20back%20here)) |
 | [RFC 6 §10](rfc-6-block-metadata.md#10.%20API%20surface%20and%20observability) | block metadata's `Existence` and `Content` views, held as two interfaces | every method of both, except `Offloaded` while deduplication is deferred; the content view's `Abandon` is the pipeline's own abandonment ([§6.3](#6.3%20The%20offload%20pipeline), O4), and its `Budget` the key budget with the keys each part of an offload commit writes ([RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed)) |
-| [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer) | the metadata store's `Lifecycle` view | `JournalID`, the identity recorded for this node's device, for `Open` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1); the lost-journal acknowledgement naming that device and its `JournalID`, read at step 1 and at a retried open (§2.5; proposal); `SyncMarks`, the journal's sync marks for `Open`, raising its open generation in the same transaction (step 1, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)); `Tags`, every share record's tag and how far its removal has gone, read at start (steps 1 and 5); `VersionLimits`, read for `Open`'s floor, and `RaiseVersionLimits`, a tracked max-write of `S‖id‖vl` within `K` keys a transaction ([§2.7](#2.7%20The%20version%20limit)); `RaiseAtStart`, in the start transactions and at any attach of a shard whose open state the node does not hold, which opens a new grace instance, and `RaiseAtAttach`, at an attach of one whose open state it holds, which keeps it (step 2, [RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)) |
+| [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer) | the metadata store's `Lifecycle` view | `JournalID`, the identity recorded for this node's device, for `Open` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1); the lost-journal acknowledgement naming that device and its `JournalID`, read at step 1 and at a retried open (§2.5; proposal); `SyncMarks`, the journal's sync marks for `Open`, raising its open generation in the same transaction (step 1, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)); `Tags`, every share record's tag, how far its removal has gone and the primary journal identities its shards name, read at start (steps 1 and 5, [§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)); `ShareJournals`, those identities for the one share `Bind` attaches; `Reinitialised`, whether a journal's re-initialisation marker stands, read at step 1 and at each attach ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)); `VersionLimits`, read for `Open`'s floor, and `RaiseVersionLimits`, a tracked max-write of `S‖id‖vl` within `K` keys a transaction ([§2.7](#2.7%20The%20version%20limit)); `RaiseAtStart`, in the start transactions and at any attach of a shard whose open state the node does not hold, which opens a new grace instance, and `RaiseAtAttach`, at an attach of one whose open state it holds, which keeps it (step 2, [RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)) |
 | this RFC, `CloneHold` ([§2.6](#2.6%20Dependencies%20and%20wiring)), which the root adapts from open state ([RFC 14 §9.2](rfc-14-open-state.md#9.2%20A%20new%20primary%20releases%20nothing%20before%20grace%20ends)) | a clone's hold on its source | `Hold`, open state's `CloneOpen`, taking over the source record a clone's phase 1 wrote, before phase 2; `Release`, its `CloneClose`, once the clone is done, whose orphan open state reports through its own `Sink.Closed`; `Served`, its `Recovery.Served`, which a rebuilt clone waits on before its batches run ([§9.1](#9.1%20Clone%20adopts%20carved%20refs%20and%20copies%20the%20rest%20locally)) |
 | [RFC 16 §3.1](rfc-16-metadata-store.md#3.1%20Lookups%20by%20ID%2C%20listings%2C%20and%20who%20may%20use%20them) | the metadata store's `Inspect` view | `Refs`, for the reseed only ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), [RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)); every other engine transaction goes through block metadata's views or `Lifecycle` |
 
@@ -394,7 +394,7 @@ component method no row names is unreachable from the engine. The journal's
 for a journal an unread range or `format` keeps from opening ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 `Lifecycle` is declared in [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer).
-Its seven methods are the engine's only store access outside block metadata's
+Its nine methods are the engine's only store access outside block metadata's
 views and `Refs`.
 
 **One clock and one fault interface, fixed here.** This section fixes the
@@ -468,7 +468,16 @@ scaling device.
   holds the records of every share on that device in one log; a share has no
   journal of its own. The binding holds the share's handle on each journal,
   opened by `Share` at attach, which stamps the share's tag on every record it
-  writes. The tag is how a journal tells shares apart: it accounts capacity,
+  writes. The journal a share lives on is the one its shards' primary names: each shard
+  record carries its primary's journal identity ([RFC 16 §2](rfc-16-metadata-store.md#2.%20Entities)), `Lifecycle`'s `Tags` answers the distinct
+  identities a share's shards name, and the engine matches them against the identity
+  `JournalID` answers for each of `Deps.Devices` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1). A share whose shards name
+  no device's journal is refused by name. A zero identity, a shard created before a
+  placement names its journal, binds to the only device while `Deps.Devices` names one, and
+  is refused by name while it names several (proposal). **Release 1:** a share is one shard
+  ([RFC 0 glossary](rfc-0-data-lifecycle.md#Glossary)), so a share whose shards name more than one
+  journal is refused by name; a handle on each of several journals comes only with a share
+  split into shards, which only a cluster does. The tag is how a journal tells shares apart: it accounts capacity,
   lists dirty files and forgets records per tag ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)).
 - **Remote side: a flow to the share's store.** The binding holds the syncer flow
   to the share's remote block store, and the key scope, the namespace ID
@@ -609,16 +618,18 @@ the steps below over the given shares, each step completing before the next
 begins. A step that fails closes in reverse what earlier steps opened and
 returns its error, so the engine is either serving or as built. A share refused
 at step 1, its journal missing, foreign or not recorded for this node's device,
-does not fail `Start`: it is not attached, `Stats` names it and its device, and
+or refused by name by [§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding) (its shards name no device's journal, a zero identity while several devices
+are named, shards on more than one journal), does not fail `Start`: it is not attached,
+`Stats` names it and its device, and
 a journal missing or foreign raises `journal_lost` until an operator acknowledges
-the loss. The acknowledgement is a store record naming the device and the lost
+the loss. The three refusals of §2.3 raise no condition in this version (open point). The acknowledgement is a store record naming the device and the lost
 journal's `JournalID`, the identity the store records for that device; the
 engine reads it through `Lifecycle` at step 1 and at each retried open
 (proposal, with RFC 16 §3's read and an admin-only node action in RFC 23 §4
 that writes it, shaped as `acknowledge-unreadable`, whose `expect JournalID` it
 follows). It applies only to that recorded journal, never to one not recorded,
 and is consumed when the new journal's `RecordJournal` commits or the recorded
-journal opens, so it never acknowledges a later loss on the same device. A journal not recorded raises no `journal_lost`: its content is
+journal opens, so it never acknowledges a later loss on the same device. The re-initialisation that follows the acknowledgement rewrites, in its `RecordJournal` transaction, the primary journal identity of every shard whose primary names the lost journal and that has no replica ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)); until it commits, the device's shares stay refused by name. A journal not recorded raises no `journal_lost`: its content is
 intact, and acknowledging a loss would resolve what it alone holds as **Lost**
 ([§7.1](#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)). It serves once `RecordJournal` records it, at a later start (step 1),
 and no condition names it yet.
@@ -692,7 +703,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
 > completing over a dropped extent.
 
 1. **Open the journal.** Read the version floor and the version limit for
-   every share the device journal may serve ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)), and the journal identity the metadata store
+   every share the device journal may serve, the shares whose shards name its recorded identity, or a zero identity while `Deps.Devices` names one device ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)) ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)), and the journal identity the metadata store
    records for this node's device ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and its sync marks ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), and open the journal with the floor, the identity and the marks. `Lifecycle.SyncMarks` reads the marks and raises the journal's open
    generation in the same transaction, and returns the generation the group commit's marks writes carry ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict))
    ([RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding), [§3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records), [§3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). The engine opens each journal itself, through
@@ -1042,7 +1053,7 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
 it did not serve when it opened — a share added to the node, moved to it,
 recovered onto it, or made by a clone or a restore — `Bind` reads that
 share's version floor ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)) and its version limit, passes the larger to
-the journal's `Share` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), which raises the version counter above it
+the `Share` of the journal that share's shards name, which `Bind` reads through `Lifecycle` and matches as step 1 does ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)) ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), which raises the version counter above it
 before it returns, and writes the share's limit at the journal's, as a tracked
 max-write — raising every served share's first, as [§2.7](#2.7%20The%20version%20limit) does, when the
 raised counter leaves fewer versions than its raise trigger; for an imported
@@ -1223,7 +1234,7 @@ type Deps struct {
 	Syncer    Syncer    // RFC 3 §1.3: OpenFlow, one flow per share
 	Existence Existence // RFC 6 §10; apart from Content, since both declare Commit
 	Content   Content   // RFC 6 §10
-	Lifecycle Lifecycle // journal identity, sync marks and open generation, tags, version limits, incarnations (§2.5 steps 1 and 2, §2.7)
+	Lifecycle Lifecycle // journal identity, sync marks and open generation, tags and the journals a share's shards name, the re-initialisation marker, version limits, incarnations (§2.5 steps 1 and 2, §2.7)
 	Refs      Refs      // RFC 16 §3.1: Inspect.Refs, for the reseed only
 	Holds     CloneHold // a clone's hold on its source (§9.1); the root adapts open state to it
 	Gate      Gate      // RFC 12 §2.3: the per-shard cut gate every existence commit passes
@@ -1805,6 +1816,14 @@ after a loss, each client resends its recent unstable writes once.
   by starting each such file's sequence at 1 rather than 0 — so each SMB open
   across the loss fails its next flush that commits once, as for a per-record loss
   ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
+  A start knows it by the marker the re-initialisation's `RecordJournal` writes under the new
+  journal ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)), read through `Lifecycle` at step 1 and at each attach.
+  A clean `Close` does not delete the marker: a persistent open made before the loss is
+  reinstated with `LossSeen` 0 at every start ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), so it is owed the failure at
+  whichever start its next flush comes in. The marker goes once no persistent open made
+  before the re-initialisation remains on the journal's shares (proposal: who checks that is
+  not specified yet; until then it stays, and each start fails one flush of each persistent
+  open it reinstates there).
   The sequence starts at 0 with each process, so a durable copy of it would
   compare against the wrong one: open state resets a persistent open's
   `LossSeen` to 0 when it reinstates the open after a restart

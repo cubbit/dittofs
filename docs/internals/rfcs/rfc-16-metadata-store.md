@@ -738,7 +738,7 @@ type NodeLease struct {
 type Shard struct {
 	ID           ShardID
 	Share        ShareID
-	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused
+	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused. Its journal identity is also rewritten by RecordJournal when that journal's device is re-initialised (§3.2)
 	PrimaryEpoch uint64  // node epoch Primary was named under; a node whose lease lapsed is primary of nothing (RFC 11 §3.1)
 	Epoch        uint64  // ownership epoch: fences (RFC 10 §2.1)
 	Incarnation  uint64  // shard incarnation: raised each time a node or journal begins serving the shard as primary; feeds the write verifier (RFC 11 §3.1)
@@ -1058,7 +1058,9 @@ SMB share-name limit (MS-SRVS `NNLEN`), has no
   `S‖id‖shs‖shard` and `SH‖shard`. Shard numbers are installation-wide and never
   reused, because a stateid names its shard and no share
   ([RFC 14 §2.11](rfc-14-open-state.md#2.11%20State%20references)): two shares in one shard number could not tell
-  which open table a stateid belongs to.
+  which open table a stateid belongs to. The shard's `Primary` names the journal the share is
+  placed on: how a node with several journal devices chooses one is not specified yet, and a
+  shard created without one has a zero journal identity ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding); proposal).
 - **An import is a create for these rules.** An import ([RFC 26 §3.2](rfc-26-catalog-backups.md#3.2%20Import%20is%20staged%20and%20published%20atomically))
   **MUST** refuse, before it publishes anything, a share whose name collides
   under the name fold with an existing share's, whose path equals an existing
@@ -1347,7 +1349,7 @@ The views are defined where their semantics are:
 | `OpenRecords` (`metadata.Clients`, `metadata.Opens`, not open state's `openstate.Clients` and `openstate.Opens` views over them) | client records, durable opens and their locks, delete pending, the restart-notice number, and `NextID(kind)`, which issues client, open and lock IDs from `IDS‖kind`; never caching grants or watches, which are never durable | [RFC 14 §11.1](rfc-14-open-state.md#11.1%20Package%2C%20dependencies%20and%20wiring) |
 | `ShareIndex` | the share list as admission and the pseudo-filesystem read it on every call: one share with its export policy, a share by name or path, the list and its version, a netgroup; it writes nothing | this RFC, for [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees) |
 | `Principals`, `Records`, `Minter` | identity's lookups and a user's record, its reads of one group's record, and the principal records it mints | this RFC, for [RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle) |
-| `Lifecycle` | a device's journal identity and sync marks, the version limits, the incarnations | this RFC, for [RFC 8 §2.1](rfc-8-engine.md#2.1%20Content%20composition) |
+| `Lifecycle` | a device's journal identity and sync marks, the journals a share's shards name, a journal's re-initialisation marker, the version limits, the incarnations | this RFC, for [RFC 8 §2.1](rfc-8-engine.md#2.1%20Content%20composition) |
 | `ControlPlane`, `Inspect` | the management API, and identity's control-plane writes through `ControlPlane.Write` ([RFC 18 §2.6](rfc-18-identity.md#2.6%20Components%2C%20wiring%20and%20lifecycle)); trusted reads by ID | this RFC |
 
 ```go
@@ -1474,16 +1476,19 @@ type MintBatch struct {
 
 // Lifecycle is the engine's store access outside block metadata's views and
 // Inspect.Refs (RFC 8 §2.1, §2.5, §2.7), over JD‖node‖device, the share records'
-// tags, SH‖shard‖rm, S‖id‖vl, the incarnation keys and J‖journal's og and sm keys.
+// tags, SH‖shard (its primary's journal identity) and SH‖shard‖rm, S‖id‖vl, the incarnation keys
+// and J‖journal's og, sm and reinit keys.
 // Signatures are indicative; RFC 8 owns what each call carries.
 type Lifecycle interface {
 	JournalID(ctx context.Context, node NodeID, device JournalDir) (JournalID, error) // the identity recorded for a node's device (JD‖node‖device), for Open
 	SyncMarks(ctx context.Context, j JournalID) ([]SyncMark, OpenGen, error)          // the journal's sync marks, for Open, raising J‖journal‖og in the same transaction; returns the value written. A mark that does not decode is left out and logged with its stream, err == nil, and one whose key does not decode is deleted in the same transaction, since no marks write would replace it; a non-nil err means the transaction failed and og was not raised
-	Tags(ctx context.Context) (map[ShareID]TagRecord, error)                          // every share record's tag and its removal state, for start steps 1 and 5
+	Tags(ctx context.Context) (map[ShareID]TagRecord, error)                          // every share record's tag, its removal state and the journals its shards name, for start steps 1 and 5
 	VersionLimits(ctx context.Context, shares []ShareID) (map[ShareID]Version, error) // each share's limit, read for Open's floor
 	RaiseVersionLimits(ctx context.Context, to map[ShareID]Version) error             // a tracked max-write of S‖id‖vl, within K keys a transaction
 	RaiseAtStart(ctx context.Context, shards []ShardID) (map[ShardID]uint64, error)   // raises each incarnation and sets GraceInstance to it, within K keys a transaction, so a failure part way leaves those already raised; returns the incarnations written
 	RaiseAtAttach(ctx context.Context, shard ShardID) (uint64, error)                 // raises the incarnation and keeps GraceInstance; returns the incarnation written
+	ShareJournals(ctx context.Context, share ShareID) ([]JournalID, error)            // the distinct primary journal identities one share's shards name, for Bind
+	Reinitialised(ctx context.Context, j JournalID) (bool, error)                     // whether J‖journal‖reinit stands for this journal: a start past an acknowledged loss (RFC 8 §5.1)
 }
 
 // OpenGen is a journal's open generation, J‖journal‖og (§4.2). The group commit
@@ -1503,6 +1508,7 @@ type TagState uint8 // Serving, Offloaded, Forgotten
 type TagRecord struct {
 	Tag   ShareTag
 	State TagState // Serving: no removal, or one before its offload step; Offloaded: every rm row at offloaded or later, and not all forgotten; Forgotten: every rm row at forgotten, step 4 or done
+	Journals []JournalID // the distinct primary journal identities the share's shards name (§2, Shard.Primary), read in the View that reads the rm rows
 }
 
 // ControlPlane is the management API's view (RFC 23). Every write names what
@@ -1696,7 +1702,7 @@ else answers size or times, and `Existence` offers no read of them.
 `Tags` answers every share record of the installation, attached or not, with how
 far its removal has gone, so start can forget the tag of a share whose removal
 reads forgotten, leave unattached one at offloaded or later, and strand only a tag
-no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). It is keyed by `ShareID`, because a
+no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). Its `Journals` names the primary journal identities the share's shards name, `ShareJournals` answers the same for the one share `Bind` attaches, and `Reinitialised` says whether a journal's re-initialisation marker stands ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding), [§5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It is keyed by `ShareID`, because a
 resumed removal's `Drop` names only the share. The two raises differ only in the
 grace instance ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)): `RaiseAtStart` sets `GraceInstance` to the new
 incarnation, since a restart lost the shard's open state, and `RaiseAtAttach`
@@ -1808,8 +1814,14 @@ device, and `JD‖node‖device` with the journal identity, which `Lifecycle`'s
 `JournalID` reads (§4.2). **Proposal:** the operator's step that re-initialises a
 device calls it too, overwriting the device's index key and deleting the
 `J‖journal` of the identity it named, so no record is left of a journal that no
-longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)); who rewrites the shards' journal
-identity there is still open. **Proposal:** the index key
+longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). When it replaces a device's recorded identity it also rewrites, in the same transaction and
+by compare-and-swap on each, the primary journal identity of every shard record whose primary names the replaced identity and that has no replica (found by a scan of `SH‖`, since no key indexes shards by journal), and writes the
+empty marker `J‖journal‖reinit` under the new journal, which a start reads to know it is past
+an acknowledged loss ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It raises neither the shard's epoch nor its
+incarnation: the start or attach that next serves the shard raises the incarnation ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). A shard with
+replicas is left as it is: its place is the replication extension's ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)). A device
+holding more shards than `K` fails that one transaction (proposal: batch it under the
+acknowledgement once a device holds that many). **Proposal:** the index key
 and the node in it. A device is a directory a node's bootstrap names
 ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so two nodes sharing one store can name the same one, and a
 lookup by device alone is then ambiguous; on a single node the node is always the
@@ -2182,6 +2194,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `SH‖shard‖rm` | the share removal's progress on this shard: step 3, offloaded, forgotten, step 4 with its cursor, or done ([§2.3.2](#2.3.2%20Removing%20a%20share)); absent before the shard's step 3 starts |
 | | `SH‖shard‖hw` | (cluster) each replica's acknowledged committed-point mark, persisted by the primary on a period; never lowered, raises no epoch ([RFC 10 §7.2](rfc-10-journal-replication.md#7.2%20Removal)) |
 | | `J‖journal‖og` | the journal's open generation, a counter every open raises in the transaction that reads its sync marks (`Lifecycle.SyncMarks`, §3); a marks write (`Existence.Commit`'s `MarksWrite`, [RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)) commits only while it still equals the value the open whose marks it carries wrote ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). Deleted with `J‖journal` |
+| | `J‖journal‖reinit` | an empty marker `RecordJournal` writes under a journal that replaced a lost device's identity (§3.2): a start that finds it is past an acknowledged loss and starts each file's loss sequence at 1 ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), read by `Lifecycle.Reinitialised` (§3). A clean close does not delete it; it goes once no persistent open made before the re-initialisation remains (proposal: who checks that is not specified yet). Deleted with `J‖journal` |
 | | `J‖journal‖sm‖stream` | a sync mark, one per append stream of the journal: a `SyncMark` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), keyed by its `Stream`, never by its position in the write, and never deleted by a marks write. Written only by the group commit, through `Existence.Commit` ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), which replaces it unconditionally while the journal's open generation `J‖journal‖og` still equals the value the open whose marks it carries wrote (§6.3), so the first group commit after an open writes the mark that open recovered, lower where the device lost a tail. Deleted with `J‖journal`, or by `Lifecycle.SyncMarks` (§3) when its key does not decode, and read by `Lifecycle.SyncMarks` for the journal's `Open` ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) |
 | | `J‖journal` | a journal, keyed by journal identity: the node and device it lives on, written by `RecordJournal` (§3.2) when the journal is created and before anything in it is acknowledged, so a start that finds no journal or another one there refuses its shares ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)); and, from the replication extension on, its generation, raised at every open, lease acquisition and lease renewal, and by a primary that finds itself rolled back ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)) |
 | | `JD‖node‖device` | the journal identity on a node's device: the index `Lifecycle`'s `JournalID` reads to open that device's journal ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1), written with `J‖journal` by `RecordJournal` (§3.2) and overwritten when the device is re-initialised (proposal, §3.2) |
@@ -2359,7 +2372,7 @@ are the prefix's. No separator byte is written.
 | `S‖id` | `info` 0x01, `st` 0x02, `nsg` 0x03, `g` 0x04, `xp` 0x05, `snap` 0x06, `cut` 0x07, `live` 0x08, `sc` 0x09, `hd` 0x0A, `hr` 0x0B, `use` 0x0C, `rh` 0x0D, `or` 0x0E, `ut` 0x0F, `pu` 0x10, `pj` 0x11, `ud` 0x12, `qt` 0x13, `qx` 0x14, `vf` 0x15, `fnc` 0x16, `vl` 0x17, `shs` 0x18, `pr` 0x19, `rr` 0x1A, `do` 0x1B, `od` 0x1C, `pjn` 0x1D, `gv` 0x1E |
 | `NS‖ns` | `gc` 0x01, and under it `lease` 0x01, `recheck` 0x02, `hold` 0x03, `suspect` 0x04, `forward` 0x05, `pause` 0x06, `cursor` 0x07; `claim` 0x02, `pk` 0x03, `key` 0x04, `bk` 0x05, `drain` 0x06, `keyseq` 0x07, `park` 0x08, `backup` 0x09, `info` 0x0A, `share` 0x0B |
 | `N‖node`, `SH‖shard`, `CL‖clientID`, `SS‖session` | `exp` 0x01, `clk` 0x02, `st` 0x03; `rq` 0x01, `xh` 0x02, `hw` 0x03, `rm` 0x04, `fw` 0x05, `rqx` 0x06; `sh` 0x01; `h` 0x01 |
-| `J‖journal` | `sm` 0x01, then the stream number, 4 bytes big-endian; `og` 0x02 |
+| `J‖journal` | `sm` 0x01, then the stream number, 4 bytes big-endian; `og` 0x02; `reinit` 0x03 |
 | `NS‖ns‖gc‖cursor` | walk: audit 0x01, block walk 0x02, index rebuild 0x03 |
 | `CLO` | `protocol.Kind`'s byte, one per protocol ([RFC 14 §2.1](rfc-14-open-state.md#2.1%20Client)): NFSv3 0x01, which holds no client record, NFSv4 0x02, its minor versions one kind, NLM 0x03, SMB 0x04 |
 | `IDS` | kind: client 0x01, open 0x02, lock 0x03, uid 0x04, gid 0x05, RID 0x06, shard 0x07 |

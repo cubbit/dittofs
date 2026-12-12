@@ -81,7 +81,7 @@ rows of RFC 8 §15 for §2.3, §2.5 and §2.7 that this part can pass.
   second part. Here the shares stay refused, and a test re-initialises the directory and
   calls `RecordJournal`, which rewrites the shards' primary journal identity (D10), as the
   operator's step would. The loss sequence of 1 that RFC 8 §5.1 gives each file at a start
-  past an acknowledged loss goes with that step (§9 point 14).
+  past an acknowledged loss goes with that step (the offload plan's T19.8).
 - The salvage export of a stranded tag and its `Forget` while serving (`salvage.path`): the
   second part. Here a stranded tag stays stranded until the next start.
 - A read-only journal reopened in place (RFC 8 §2.5, E42): RFC 1 §5.4's read-only state,
@@ -215,7 +215,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | The engine's store access outside block metadata's views and `Refs` is `Lifecycle` alone, its seven calls: `JournalID` for this node's device, `Tags` (D2), `VersionLimits`, `RaiseVersionLimits`, `RaiseAtStart` and `RaiseAtAttach` (D4), and `SyncMarks`, which reads the journal's sync marks and raises its open generation in one transaction (RFC 16 §3); the engine never calls `RecordJournal` (D3) | invariant | §2.1, RFC 16 §3 | T6.1 |
+| R1 | The engine's store access outside block metadata's views and `Refs` is `Lifecycle` alone, its seven calls (and, from epic 19, `ShareJournals` and `Reinitialised`): `JournalID` for this node's device, `Tags` (D2), `VersionLimits`, `RaiseVersionLimits`, `RaiseAtStart` and `RaiseAtAttach` (D4), and `SyncMarks`, which reads the journal's sync marks and raises its open generation in one transaction (RFC 16 §3); the engine never calls `RecordJournal` (D3) | invariant | §2.1, RFC 16 §3 | T6.1 |
 | R2 | `JournalID` answers the identity the store records for a device; `J‖journal` is written when the journal is created, before anything in it is acknowledged | invariant | §2.5 step 1, RFC 16 §4.2, RFC 1 §3 | T6.1 |
 | R3 | Every write of `S‖id‖vl` (at start, at an attach, at every raise) is a tracked max-write: it writes the larger of the value it reads and its own, never blindly, and never lowers the limit | invariant | §2.7, RFC 16 §4.2 | T6.1, T6.2, T6.3, T6.7 |
 | R4 | The limits are raised in as many transactions as `K` takes, never one over every share | bound | §2.7, E40 | T6.1, T6.7 |
@@ -440,12 +440,15 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
   new identity (D3), while its shards' `Shard.Primary` still names the old one, and RFC 10
   §2.2 says "A lost device therefore loses the node's place in every shard that journal
   held". So the operator's step, out of scope here (§1.2) and the fixture's re-init in its
-  place, rewrites the primary journal identity of every shard naming the old identity in
+  place, rewrites the primary journal identity of every shard whose primary names the old identity and that has no replica, in
   `RecordJournal`'s transaction, as a compare-and-swap on each shard record; until then
   the device's shares are refused by name. A `ponytail:` marker at `RecordJournal` names
   the ceiling, more shards on one device than `K` in that one transaction, as D8's did for
   the start transaction until #3633. A `decision:` marker at the match says so, withdrawn if RFC 8 §2.1
-  or §12.1 settles another source (§9 point 14).
+  or §12.1 settles another source (§9 point 14). RFC 8 §2.3, §2.5 and §5.1 and RFC 16 §3.2 now state
+  the source, the shard's primary read through `Lifecycle`, and the rewrite, for shards with no replica;
+  T6.1 and T6.3 shipped the single-device ceiling (`errDevices`) instead, and the offload plan's epic 19 D5
+  to D7 own the rest.
 
 ## 5. Target tree
 
@@ -523,8 +526,8 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
   to `entity.Shard` and its codec (D10); `RecordJournal(ctx, id, node, device)` on the
   opened store, writing `J‖journal` and `JD‖node‖device`, deleting the `J‖journal` the
   overwritten key named and the older index key of a journal recorded again (D3), and
-  rewriting, in the same transaction, the primary journal identity of every shard that names
-  the deleted one (D10), with its `ponytail:`; the engine's `Lifecycle` declaring the seven
+  rewriting, in the same transaction, the primary journal identity of every shard whose primary names
+  the deleted one and that has no replica (D10), with its `ponytail:`; the engine's `Lifecycle` declaring the seven
   calls. The in-memory `kv.KV`'s own record (`Counts`) gains a count of Updates and the most
   keys one Update wrote, its first consumer here. In E2's fixture, the real view replaces
   `unbuiltLifecycle`, a fault answer refusing every call until this epic replaces it, and the
@@ -1119,8 +1122,8 @@ and PR 4.
    index `JD‖node‖device` that `JournalID(ctx, node, device)` reads; a changed node
    identity or directory is new to the store (RFC 13 §2.2), and RFC 8 §2.5 step 1 refuses
    its shares as not recorded, never as the store lost. Still open: the older index key of
-   a journal recorded again (D3's `decision:`), and who rewrites the shards' journal
-   identity when a device is re-initialised (point 14).
+   a journal recorded again (D3's `decision:`). Who rewrites the shards' journal identity when a
+   device is re-initialised is settled in RFC 16 §3.2 (point 14).
 6. **`journal_lost` at start.** #3641 added `journal_lost` to RFC 8 §11.1's list, but only
    "when a retried open finds the journal missing or foreign", while T6.3 raises it at
    `Start` too, as RFC 0 §10 and RFC 25 read; pending #3661.
@@ -1163,7 +1166,9 @@ and PR 4.
     proposes leaving such a journal closed and retrying it, as T6.10 does for an unsuitable
     one. If RFC 8 takes it, R21 and the `decision:` change, and T6.10's retry covers the
     other errors.
-14. **Which journal a share lives on** (D10), with #3631. RFC 11 §2.1 binds a shard to one
+14. **Which journal a share lives on** (D10), with #3631. Settled in the RFCs: RFC 8 §2.3, §2.5 and
+    §5.1 and RFC 16 §3.2 state the source, the rewrite and the loss marker, and the offload plan's T19.6
+    and T19.8 build them. What follows is the question as it stood. RFC 11 §2.1 binds a shard to one
     journal device on a single node too, and RFC 8 §2.3 gives a binding "the share's handle
     on each journal", but neither `Start`'s shares, RFC 8 §12.1's `Share`, `Lifecycle` nor
     RFC 16 §3 names a share's device; RFC 16 records it only as the journal identity in
