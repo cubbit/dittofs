@@ -1056,7 +1056,9 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   store's slot estimate (`wheelEst`), and the cap on the credit a turn cut short by a cap keeps,
   one quantum of its own store; D7's and D8's victims; `SetRate`'s moves between buckets. The
   invariant layer, the RFC check, reads the model's plain counts and queues, never its rings or
-  wheels: RFC 3 S1, S3, S13, S17, S18, S20 and S22 as this epic reads them (`checkDispatch`,
+  wheels, and a few fields the model records for it at its turn ends, releases and placings (the
+  quantum a flow may carry credit of, `lastQ` and `endQ`, and `stale`, whether anything has judged
+  a flow on its ring since its head or its store's estimate changed): RFC 3 S1, S3, S13, S17, S18, S20 and S22 as this epic reads them (`checkDispatch`,
   `checkAdmission`, `checkPlace`, `turnStarted`'s bound on a head's wait and on carried credit, and
   the ledger's reset rule). S17 but its throttle clause, checked at each dispatch rather than after
   an arrival, per class, with a store's first worker exempt from the fair share and a store not
