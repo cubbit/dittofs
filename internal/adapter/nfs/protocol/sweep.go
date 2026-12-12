@@ -83,11 +83,12 @@ type sweptClient struct {
 // slow store never delays them; then, for each client whose back-channel
 // lock is free now, the steps in memory on each back channel (calls past
 // their deadline dropped, held recalls sent again, a silent channel unbound
-// and its client's ChannelDown made owed, the calls an ended session left
-// sent on the latest live channel); then the owed ChannelDowns, one at
-// a time under one context, each under its client's lock as a close's is. The
-// registry's lock is held only to collect the clients, never across a service
-// call, and a client busy, a bind of it running, is left to the next run.
+// and its client's ChannelDown made owed, the calls a silent channel holds
+// carried, the calls an ended session left sent on the latest live channel);
+// then the owed ChannelDowns, one at a time under one context, each under its
+// client's lock as a close's is. The registry's lock is held only to collect
+// the clients, never across a service call, and a client busy, a bind of it
+// running, is left to the next run.
 //
 // decision: a silent client's path, a ChannelDown the service failed, or the
 // one a failed back bind leaves owed, since its request makes no second call
@@ -127,6 +128,21 @@ func (s *Sessions) tick(ctx context.Context) {
 			// connection again, owes no second ChannelDown.
 			if b.sweepLocked() && !c.lim.marked.Load() {
 				c.lim.owed = true
+			}
+
+			// A silent channel sends nothing again, so the calls it holds,
+			// those the sweep just took from its connections included, go
+			// to the client's next live channel now, not at its session's
+			// end.
+			//
+			// decision: a call in flight on the silenced channel is carried
+			// though the client may have read it, since the sweep forgot its
+			// XID and no answer to it can be applied; the cost is up to two
+			// more CB_RECALLs on another session, the carried one and, when
+			// the client answers it NFS4ERR_BAD_STATEID, the sweep's one
+			// send again. Overturned if a client is seen mishandling them.
+			if b.silentHolds() {
+				s.carryLocked(c.id, c.lim, b)
 			}
 		}
 

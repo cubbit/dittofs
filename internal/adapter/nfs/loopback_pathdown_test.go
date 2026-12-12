@@ -1980,6 +1980,17 @@ func TestCarriedRecallTakesTheFirstFreedSlotOnTheWire(t *testing.T) {
 func (n *downNode) twoSlotSession(t *testing.T, c *nfsclient.Client) *protocol.Session {
 	t.Helper()
 
+	return n.twoSlotSessionOf(t, c, nil)
+}
+
+// twoSlotSessionOf is twoSlotSession of of's client when of is set.
+func (n *downNode) twoSlotSessionOf(
+	t *testing.T,
+	c *nfsclient.Client,
+	of *protocol.Session,
+) *protocol.Session {
+	t.Helper()
+
 	const slots = 2
 
 	rep, err := c.Do(within(t), exchangeIDCall(t, plainUID))
@@ -1989,6 +2000,10 @@ func (n *downNode) twoSlotSession(t *testing.T, c *nfsclient.Client) *protocol.S
 
 	cl := binary.BigEndian.Uint64(rep.Body[replyClientID:])
 	seq := binary.BigEndian.Uint32(rep.Body[replySeqID:])
+
+	if of != nil {
+		seq = n.created + 1
+	}
 
 	rep, err = c.Do(within(t), backSessionCall(plainUID, cl, seq, slots, flavourNone, nil))
 	if err != nil || len(rep.Body) != createReplyLen {
@@ -2002,7 +2017,13 @@ func (n *downNode) twoSlotSession(t *testing.T, c *nfsclient.Client) *protocol.S
 		t.Fatal("the node holds no session of the CREATE_SESSION")
 	}
 
-	n.held = append(n.held, sess.Client)
+	if of != nil && sess.Client != of.Client {
+		t.Fatal("the node holds no second session of the client")
+	}
+
+	if of == nil {
+		n.held = append(n.held, sess.Client)
+	}
 
 	return sess
 }

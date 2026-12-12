@@ -167,7 +167,7 @@ so that subtasks and tests can cite them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R1 | A callback to an NFSv4.1 client is sent on a connection the client opened for its back channel, through `core`'s writer (`Conn.Send`); the server opens no connection for it | MUST | RFC 21 §3.4; RFC 20 §3.3, §4.7 | T10.2, T10.3 |
-| R2 | A client's latest back-channel registration receives every later callback: after `BIND_CONN_TO_SESSION`, or a `CREATE_SESSION` with `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`, callbacks go there | invariant | RFC 21 §3.4, §12 (N6, its single-node half) | T10.3, T10.6 |
+| R2 | A client's latest back-channel registration that is not silent (D4) receives every later callback: after `BIND_CONN_TO_SESSION`, or a `CREATE_SESSION` with `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`, callbacks go there | invariant | RFC 21 §3.4, §12 (N6, its single-node half) | T10.3, T10.6 |
 | R3 | A callback with no live back-channel connection fails, with an error the service takes as the client not answering | MUST | RFC 21 §3.4; RFC 20 §3.3; RFC 17 §3.2 | T10.3 |
 | R4 | A callback returns once its message is queued, never after the client's answer, and within its context's deadline whether or not the client answers | MUST | RFC 20 §3.3; RFC 17 §3.2 | T10.2, T10.3 |
 | R5 | A pending callback has no goroutine of its own and waits in no queue of the adapter's: only the writer's queue, bounded by the callback deadline | MUST NOT | RFC 24 §5.1 ("callbacks to clients"), §6.1 | T10.2 |
@@ -247,12 +247,14 @@ so that subtasks and tests can cite them.
   marker at `callbacks.go`'s `RecallGrant` only under the alternative.
 - **D2. The connection a callback goes on.** The callbacks value holds the client's sessions on this
   node, and each session's `BackChannel` its connections in the order they were bound. A callback
-  goes on the most recently bound connection still live, of the session most recently bound, so
-  N6's latest registration wins on one node. `ChannelDown` is called when the client has no working
-  back channel left on this node, for any of R28's causes, not when each connection goes. Prior
-  art: knfsd picks the callback connection from the client's most recent session with a back
-  channel (from memory). A `decision:` marker at `BackChannel.Unbind`, overturned if a client is
-  seen expecting a callback on a connection other than its latest.
+  goes on the most recently bound connection still live, of the session most recently bound whose
+  back channel is not silent (D4; when every live one is silent, the latest of them, which refuses
+  the call), so N6's latest registration wins on one node, the latest that is not silent.
+  `ChannelDown` is called when the client has no working back channel left on this node, for any of
+  R28's causes, not when each connection goes. Prior art: knfsd picks the callback connection from
+  the client's most recent session with a back channel (from memory). A `decision:` marker at
+  `BackChannel.Unbind`, overturned if a client is seen expecting a callback on a connection other
+  than its latest.
   Under `SP4_NONE`, whoever knows a session's ID can bind a connection to its back channel and
   so receive its recalls: E8 checks the owner on `BIND_CONN_TO_SESSION` only under `SP4_MACH_CRED`
   (its R15). That leaks the recalled stateids and handles, and a recall answered by no one gets the
@@ -290,17 +292,20 @@ so that subtasks and tests can cite them.
     there is one). While a session holds such a call and has no bound back-channel connection, its
     `SEQUENCE` replies set `SEQ4_STATUS_CB_PATH_DOWN_SESSION`, which §2.10.6.2 makes a MUST, so the
     client binds one or destroys the session. Its slot is free only once that resend is answered;
-  - a held call whose session ends (`DESTROY_SESSION`, or the client's end) cannot be retried over
-    it, so it becomes a new call, with a fresh slot and sequence ID, on the client's latest live
-    back channel (D2), or waits on the per-client callbacks value for the client's next `Bind` of
-    any session; it goes ahead of new calls as slots free;
+  - a held call whose session ends (`DESTROY_SESSION`, or the client's end), or whose back channel
+    the registry's sweep finds silent (D4), cannot be retried over it, so it becomes a new call,
+    with a fresh slot and sequence ID, on the client's latest live back channel (D2), or waits on
+    the per-client callbacks value for the client's next `Bind` of any session; it goes ahead of new
+    calls as slots free;
   - every held or outstanding call is dropped at its callback deadline, 35 s after its first send on
     the server's clock, by the registry's sweep (D15), and a slot still holding it retires, since
     the client may have run it; nothing waits past that bound (R5).
   knfsd resends a callback over the same session the same way, and retries a recall answered
   `NFS4ERR_BAD_STATEID` once after a short delay (both from memory).
   The slot record holds the bytes, so the bound stays the slot count (R5, R7), and a session's held
-  calls survive its end on the callbacks value, at most its slot count. A `decision:` marker at the
+  calls survive its end on the callbacks value, at most the largest slot count of the channels that
+  put calls on it while it held any; a call past that drops the oldest, within its deadline, and
+  the service then revokes its delegation despite a live back channel. A `decision:` marker at the
   slot table on the empty referring-call lists, its ceiling the one resend of a `NFS4ERR_BAD_STATEID`
   recall, overturned if a client is seen misordering a recall against the `OPEN` reply that granted
   it past that resend. A `decision:` marker at the held calls names the case §2.10.6.2's flag does
@@ -327,8 +332,9 @@ so that subtasks and tests can cite them.
   connection keeps its slots busy until each call's callback deadline drops it and retires its slot
   (D3); a back channel whose slots are all retired, granted none (R7), or whose last two calls were
   refused at the RPC level (D3) is silent: `Send` fails `ErrChannelSilent`, and the registry's
-  sweep, not a `Send`, notices it and makes R28's `ChannelDown` (D15, T10.6), so recalls are revoked
-  at their deadline, the outcome RFC 21 §3.4 gives a callback with nowhere to go, and no delegation
+  sweep, not a `Send`, notices it and makes R28's `ChannelDown` (D15, T10.6), so recalls with no
+  other live back channel to go to are revoked at their deadline, the outcome RFC 21 §3.4 gives a
+  callback with nowhere to go, and no delegation
   is offered until the client has a working back channel. A silent back channel stays silent: its
   session's `SEQUENCE` replies set `SEQ4_STATUS_BACKCHANNEL_FAULT` (RFC 8881 §18.46.3: the server
   "has lost track of the sequence ID for a slot"), so the client destroys the session and makes a new
@@ -655,12 +661,11 @@ internal/adapter/adaptertest/nfsclient/
 - **Deliverables:** in `nfs/callbacks.go`, on T8.1's per-client value, which holds the client's
   sessions on this node:
   - `RecallGrant`: `CB_RECALL` of the delegation's stateid and file handle (D1, D7) through the
-    latest bound session's `BackChannel` (D2), answering `sent` once queued, after waiting for a
-    slot within its context; `sent` false and a nil error when the context ends first (D4); a
-    `CB_RECALL` result of `NFS4ERR_DELAY` or `NFS4ERR_BAD_STATEID` held, its one resend T10.6's
-    (D3); the error when no back channel is
-    live or it is silent (R3, D4), `ErrChannelSilent` with no service call, the `ChannelDown` left
-    to the sweep (D15).
+    latest bound session's `BackChannel` that is not silent (D2), answering `sent` once queued,
+    after waiting for a slot within its context; `sent` false and a nil error when the context ends
+    first (D4); a `CB_RECALL` result of `NFS4ERR_DELAY` or `NFS4ERR_BAD_STATEID` held, its one
+    resend T10.6's (D3); the error when no back channel is live or every live one is silent (R3,
+    D4), `ErrChannelSilent` with no service call, the `ChannelDown` left to the sweep (D15).
   - `RecallAny`: `CB_RECALL_ANY` with `craa_objects_to_keep` the service's `keep` and the read and
     write delegation types in its mask; nil and nothing sent for an NFSv4.0 client.
   - `Notify`: nil and nothing sent (R23). `LockWaitOver` for an NFSv4 client: nothing sent, neither
@@ -675,7 +680,8 @@ internal/adapter/adaptertest/nfsclient/
   Consumed by the service through E8's `Connect`, T10.4's recall row and T10.6.
 - **Acceptance criteria:**
   - A `RecallGrant` with a zero session and no openers puts one `CB_COMPOUND`, `CB_SEQUENCE` then
-    `CB_RECALL` naming the delegation's stateid and handle, on the client's latest back channel.
+    `CB_RECALL` naming the delegation's stateid and handle, on the client's latest back channel that
+    is not silent.
   - After a `BIND_CONN_TO_SESSION` of a second connection for the back channel, the next recall
     arrives there and not on the first.
   - With no back channel live, `RecallGrant` answers an error and sends nothing.
@@ -831,11 +837,12 @@ internal/adapter/adaptertest/nfsclient/
     until it succeeds or a `Bind` clears it (D15), runs the held calls' deadlines and resends (D3),
     and bounds its service calls per tick (D15). A connection the server closes in `Stop` makes no
     `ChannelDown` (D14).
-  - A session's end hands its held calls to the client's callbacks value, sent as new calls on the
-    client's latest live back channel or at its next `Bind` (D3). A silent back channel (D4): its
-    session's `SEQUENCE` replies set `SEQ4_STATUS_BACKCHANNEL_FAULT`, and a `Bind` to it answers
-    `ErrChannelSilent`, on which E8's `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` skip `Connect`'s
-    re-registration, one condition in each of T8.9's handlers.
+  - A session's end, or a sweep that finds its back channel silent, hands its held calls to the
+    client's callbacks value, sent as new calls on the client's latest live back channel or at its
+    next `Bind` (D3). A silent back channel (D4): its session's `SEQUENCE` replies set
+    `SEQ4_STATUS_BACKCHANNEL_FAULT`, and a `Bind` to it answers `ErrChannelSilent`, on which E8's
+    `BIND_CONN_TO_SESSION` and `BACKCHANNEL_CTL` skip `Connect`'s re-registration, one condition in
+    each of T8.9's handlers.
   - Under Q2's recommended answer, `ClientStatus.ChannelDown` in `pkg/openstate`, reported by
     `Renew` from `known[c].down`, and T8.6's renewal step keeping it with the cached `ClientStatus`
     behind the drop's generation (D5), and
