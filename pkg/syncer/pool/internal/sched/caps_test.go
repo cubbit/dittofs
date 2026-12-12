@@ -657,3 +657,35 @@ func TestStoreAtBoundAllParkedNotCounted(t *testing.T) {
 		t.Fatalf("store at its bound, debt paid: store where %d, flow on its ring %v, background count %d; want off the ring at its cap, on the ring, 1", sc.where, onRing, r.s.cls[Background].n)
 	}
 }
+
+// The caps count workers across classes. Pool 8, cap 6: store 1 holds its 6
+// in background, then stores 1 and 2 queue demand, store 1's first, and the
+// next worker goes to store 2; flow 1 holds its 6 in background, then it and
+// its sibling flow 2 queue demand, flow 1's first, and the next goes to flow
+// 2 (caps counted in the class served let each take a seventh).
+func TestCapsCountAcrossClasses(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := bareRig(t, 8, 6)
+	r.store(1, 1)
+	r.store(2, 10)
+	r.add(1, Background, block, 6)
+	r.nexts(6)
+	r.add(1, Demand, block, 2)
+	r.add(10, Demand, block, 2)
+
+	if e := r.next(); e.Flow != 10 {
+		t.Fatalf("store 1 holding its cap in background: the next demand worker went to flow %d, want store 2's flow 10", e.Flow)
+	}
+
+	r = bareRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 6)
+	r.nexts(6)
+	r.add(1, Demand, block, 2)
+	r.add(2, Demand, block, 2)
+
+	if e := r.next(); e.Flow != 2 {
+		t.Fatalf("flow 1 holding its cap in background: the next demand worker went to flow %d, want its sibling flow 2", e.Flow)
+	}
+}
