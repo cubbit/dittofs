@@ -113,6 +113,10 @@ const bucketBits = 64
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
 const maxCharge = int64(1) << 61
 
+// forgiveAtJump is the jump, counted since the last dispatch, whose short
+// release is forgiven its debt: the second.
+const forgiveAtJump = 2
+
 // minDeficit is the deepest debt a flow keeps: its negation plus the largest
 // quantum, 2^62, stays inside int64.
 const minDeficit = math.MinInt64 / 4
@@ -176,9 +180,10 @@ type class struct {
 	// rounds gave; both only ever move forward and qsum may wrap.
 	round, qsum uint64
 
-	// jumps counts the jumps since the class last dispatched, up to two. A
-	// Next that jumps always dispatches, a second jump forgiving a short
-	// flow if need be, so the count never outlives the Next.
+	// jumps counts the jumps of the current Next; next clears it on entry.
+	// Each jump lands on a slot that holds a flow due there (resit keeps it
+	// so), so a first jump releases a flow, and a second forgives a short
+	// one: one Next jumps at most twice and then dispatches.
 	jumps uint8
 }
 
@@ -434,6 +439,7 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	fc.running--
 
 	if x.removed {
+		// The store in the map is x: AddStore refuses a key still held.
 		if x.held == 0 {
 			delete(s.stores, x.key)
 		}
@@ -476,6 +482,10 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 // its number of flows, and a round is counted per level. It walks no store or
 // flow that may not run, but for the one capped store a pool's caps allow.
 func (s *Sched) next(k *class) *Entry {
+	// The count is this Next's: a nil return through the capped step-over
+	// would otherwise carry it into the next Next, whose first jump would
+	// then forgive.
+	k.jumps = 0
 	skips := 0
 
 	for {
@@ -555,26 +565,28 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	h := fc.head()
 	ch := s.charge(sc.st, h.Size)
 
-	if k.jumps == 2 && fc.deficit < ch {
-		// decision: a flow released short by a second jump with no dispatch
-		// since the first is forgiven the rest of its debt. The first jump's
-		// short flows each parked again, one step each; the ring emptied
-		// again with nothing served, so every flow the class has waiting is
-		// parked, and parking this one again would jump back to it inside
-		// this Next, once per 63 of its quanta. Such a flow's debt was past
-		// the wheel's cap of its own quanta, or a rate change made it so, or
-		// its store sat out beside faster stores and was credited less than
-		// its own quanta. The cost: flows short at both jumps lose the
-		// difference between their debts, the first one released by the
-		// second jump being served, while the flows behind it in the second
-		// jump's slot, and in later slots, still owe theirs. Revisit if a
-		// profile or benchmark run shows a flow that overruns past the cap
-		// taking more than its share against others that come and go.
+	if k.jumps >= forgiveAtJump && fc.deficit < ch {
+		// decision: the first flow a Next's second jump releases short is
+		// forgiven the rest of its debt,
+		// even at its own first release. The first jump's short flows each
+		// parked again, one step each, and the ring emptied again with
+		// nothing served, so every flow the class has waiting is parked;
+		// without the forgiveness a deep flow would jump back to itself
+		// inside this Next, once per 63 of its quanta. A flow is short at a
+		// jump when its debt was past the wheel's cap of its own quanta, a
+		// rate change made it so, or its store sat out beside faster stores
+		// and was credited less than its own quanta. The cost: the forgiven
+		// flow loses its debt against every other parked flow. Flows short
+		// only at the first jump, and the flows behind the forgiven one in
+		// its slot and in later slots, keep theirs until a later Next, whose
+		// second jump may forgive the next of them: of two deep stores in
+		// one slot, the second is forgiven one Next after the first. Revisit
+		// if a profile or benchmark run shows a flow that overruns past the
+		// cap taking more than its share against others that come and go.
 		fc.deficit = ch
 	}
 
 	if ch <= fc.deficit {
-		k.jumps = 0
 		s.unqueue(h)
 		fc.deficit -= ch
 		h.charge, h.state = ch, granted
@@ -635,7 +647,7 @@ func (s *Sched) jump(k *class) {
 	q := quantumOf(k.buckets | k.slotBits[(k.round+d)%wheelSlots])
 	k.round += d
 	k.qsum += uint64(q) * d
-	k.jumps = min(k.jumps+1, 2)
+	k.jumps++
 	s.spliceStores(k)
 	step(&s.ops, &k.cur, k.ring.next)
 }
@@ -852,14 +864,14 @@ func (s *Sched) park(fc *flowClass, need int64) {
 	case sc.where == off:
 		s.sitOut(sc)
 	case sc.where == inWheel:
-		s.earlier(sc)
+		s.resit(sc)
 	}
 }
 
 // repark moves a parked flow whose debt a Done shrank to the slot its
 // remaining debt needs, net of the quanta given since it parked, or onto the
-// ring when none remains; its sitting-out store moves to an earlier slot
-// only, or rejoins at once.
+// ring when none remains; its sitting-out store moves to its next flow slot,
+// or rejoins at once.
 func (s *Sched) repark(fc *flowClass) {
 	sc := fc.sc
 	if sc.where == inWheel {
@@ -882,17 +894,20 @@ func (s *Sched) repark(fc *flowClass) {
 	s.wheelFlow(fc, sc.round+rounds(need-int64(given), ownQuantum(sc.st)))
 
 	if sc.where == inWheel {
-		s.earlier(sc)
+		s.resit(sc)
 	}
 }
 
-// earlier moves a sitting-out store to the slot of its flow wheel's next
-// occupied slot when that is earlier than its own.
-func (s *Sched) earlier(sc *storeClass) {
-	k := &s.cls[sc.c]
-	if due := k.round + sc.wheel.dist(sc.round); due < sc.due {
-		s.unwheelStore(sc)
-		s.wheelStore(sc, due)
+// resit moves a sitting-out store to the slot of its flow wheel's next
+// occupied slot, earlier or later than its own, or out of the store wheel
+// when no flow of it is parked: a store's slot always holds a flow of it due
+// there, so a jump to it always releases one.
+func (s *Sched) resit(sc *storeClass) {
+	s.catchUp(sc)
+	s.unwheelStore(sc)
+
+	if sc.wheel.mask != 0 {
+		s.sitOut(sc)
 	}
 }
 
@@ -934,8 +949,8 @@ func (s *Sched) emptied(fc *flowClass) {
 	case s.parked(fc):
 		sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 
-		if sc.where == inWheel && sc.wheel.mask == 0 {
-			s.unwheelStore(sc)
+		if sc.where == inWheel {
+			s.resit(sc)
 		}
 	case fc.where != off:
 		s.unringFlow(fc)

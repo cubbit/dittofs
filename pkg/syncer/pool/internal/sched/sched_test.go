@@ -483,14 +483,19 @@ func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 	}
 }
 
-// deepSlack is what a re-park and a second jump add to a Next.
-const deepSlack = 12
+// deepSlack bounds what a re-park and a second jump add to a Next: about a
+// dozen operations, measured, with room for a few more. A Next that parked a
+// deep flow again for each 63 rounds of its debt costs hundreds of
+// thousands, so the bound tells a fixed cost from one that grows with debt.
+const deepSlack = 64
 
 // A flow deep past the wheel's cap is not forgiven its debt by a jump while
 // another flow waits behind it: B, parked to A's slot behind it or to a later
 // slot within the cap, is served first and A keeps its debt. So it is with A
-// and B on two stores and on one, and after an earlier jump that served a
-// third store, whose dispatch ends that jump's window.
+// and B on two stores and on one; after an earlier jump that served a third
+// store, whose dispatch ends that jump's window; and when A's store, or both
+// stores, had an earlier flow parked whose last entry was then removed, which
+// leaves no stale slot for a jump to count without releasing anything.
 func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -498,100 +503,159 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 		name         string
 		later        uint64 // rounds after A's slot that B is due at
 		shared, prev bool   // A and B on one store; a third store served by a jump first
+		stale        int    // stores, A's first, given an early parked flow then emptied
 	}{
-		{"same slot, two stores", 0, false, false},
-		{"later slot, two stores", 10, false, false},
-		{"same slot, one store", 0, true, false},
-		{"later slot, one store", 10, true, false},
-		{"same slot, after a jump that served another store", 0, false, true},
+		{"same slot, two stores", 0, false, false, 0},
+		{"later slot, two stores", 10, false, false, 0},
+		{"same slot, one store", 0, true, false, 0},
+		{"later slot, one store", 10, true, false, 0},
+		{"same slot, after a jump that served another store", 0, false, true, 0},
+		{"later slot, A's store had an early flow emptied", 10, false, false, 1},
+		{"same slot, both stores had an early flow emptied", 0, false, false, 2},
 	}
 
 	for _, tc := range cases {
-		r := bareRig(t, 1<<20, 1<<20)
-		stB := StoreKey(2)
-		if tc.shared {
-			r.store(1, 1, 2)
-			stB = 1
-		} else {
-			r.store(1, 1)
-			r.store(2, 2)
-		}
-
-		r.store(3, 3)
-		r.add(1, Background, block, 2)
-		r.add(2, Background, block, 40)
-		cs := r.add(3, Background, block, 100)
-
-		var es []*Entry
-		if tc.prev {
-			r.store(4, 4)
-			es = r.add(4, Background, block, 2)
-		}
-
-		got := map[FlowKey]*Entry{}
-		for len(got) < 3+len(es)/2 {
-			e := r.next()
-			got[e.Flow] = e
-		}
-
-		fa, fb := r.fc(1, Background), r.fc(2, Background)
-
-		r.s.Done(got[1], time.Hour)
-		r.s.Done(got[3], time.Duration(got[3].charge))
-
-		if tc.prev {
-			r.over(got[4], 1)
-		}
-
-		// For a later slot, the ring turns 20 rounds first, so B's slot is
-		// within the cap; then B's latest transfer ends with the debt that
-		// parks it to A's slot plus later: its rounds, counted at its own
-		// level, less half a quantum.
-		b := got[2]
-		if tc.later > 0 {
-			for start := r.round(Background); r.round(Background) < start+20; {
-				r.serve()
+		t.Run(tc.name, func(t *testing.T) {
+			r := bareRig(t, 1<<20, 1<<20)
+			stB := StoreKey(2)
+			if tc.shared {
+				r.store(1, 1, 2)
+				stB = 1
+			} else {
+				r.store(1, 1)
+				r.store(2, 2)
 			}
 
-			for b = r.next(); b.Flow != 2; b = r.next() {
-				r.s.Done(b, time.Duration(b.charge))
+			r.store(3, 3)
+			r.add(1, Background, block, 2)
+			r.add(2, Background, block, 40)
+			cs := r.add(3, Background, block, 100)
+
+			// Each early flow, 5 on A's store and 6 on B's, has work queued.
+			var early []*Entry
+			for i := range tc.stale {
+				f := FlowKey(5 + i)
+				r.s.AddFlow(StoreKey(1+i), f)
+				early = append(early, r.add(f, Background, block, 40)...)
 			}
-		}
 
-		dueA, now := r.sc(1, Background).due, r.round(Background)
-		if tc.shared {
-			dueA, now = fa.due, r.sc(1, Background).round
-		}
-
-		rounds := int64(dueA + tc.later - now)
-		r.s.Done(b, time.Duration(rounds*q-q/2-block+fb.deficit+b.charge))
-
-		dueB := r.sc(stB, Background).due
-		if tc.shared {
-			dueB = fb.due
-		}
-
-		if !r.s.parked(fa) || !r.s.parked(fb) || dueB != dueA+tc.later {
-			t.Fatalf("%s: A parked %v, B parked %v due %d; want both parked, B due %d", tc.name, r.s.parked(fa), r.s.parked(fb), dueB, dueA+tc.later)
-		}
-
-		for _, c := range cs[1:] {
-			r.s.Remove(c)
-		}
-
-		if tc.prev {
-			if e := r.next(); e != es[1] {
-				t.Fatalf("%s: the first jump served %v, want the third store's head", tc.name, e)
+			var es []*Entry
+			if tc.prev {
+				r.store(4, 4)
+				es = r.add(4, Background, block, 2)
 			}
-		}
 
-		if head, e := fb.head(), r.next(); e != head {
-			t.Errorf("%s: the jump served flow %d, want B's head", tc.name, e.Flow)
-		}
+			got := map[FlowKey]*Entry{}
+			for len(got) < 3+tc.stale+len(es)/2 {
+				e := r.next()
+				got[e.Flow] = e
+			}
 
-		if !r.s.parked(fa) || fa.deficit >= 0 {
-			t.Errorf("%s: A parked %v with deficit %d; want it parked, still in debt", tc.name, r.s.parked(fa), fa.deficit)
-		}
+			fa, fb := r.fc(1, Background), r.fc(2, Background)
+
+			r.s.Done(got[1], time.Hour)
+			r.s.Done(got[3], time.Duration(got[3].charge))
+
+			for f, e := range got {
+				if f >= 5 {
+					r.s.Done(e, time.Duration(e.charge))
+				}
+			}
+
+			if tc.prev {
+				r.over(got[4], 1)
+			}
+
+			// For a later slot, the ring turns 20 rounds first, so B's slot is
+			// within the cap; then B's latest transfer ends with the debt that
+			// parks it to A's slot plus later: its rounds, counted at its own
+			// level, less half a quantum.
+			b := got[2]
+			if tc.later > 0 {
+				for start := r.round(Background); r.round(Background) < start+20; {
+					r.serve()
+				}
+			}
+
+			// running dispatches until flow f's next entry runs.
+			running := func(f FlowKey) *Entry {
+				e := r.next()
+				for ; e.Flow != f; e = r.next() {
+					r.s.Done(e, time.Duration(e.charge))
+				}
+
+				return e
+			}
+
+			// Each early flow ends a transfer a quantum over and parks a round
+			// or two out, so its store, its other flow parked too, sits out
+			// at that early slot.
+			for i := range tc.stale {
+				r.over(running(FlowKey(5+i)), 1)
+			}
+
+			if tc.later > 0 || tc.stale > 0 {
+				b = running(2)
+			}
+
+			// A's slot in class rounds: its store's slot, or, with an early
+			// flow holding that, read from A's flow slot while the store has
+			// just sat out, its rounds current. On one store, flow rounds.
+			dueA := r.sc(1, Background).due
+			switch {
+			case tc.shared:
+				dueA = fa.due
+			case tc.stale > 0:
+				dueA = r.round(Background) + fa.due - r.sc(1, Background).round
+			}
+
+			now := r.round(Background)
+			if tc.shared {
+				now = r.sc(1, Background).round
+			}
+
+			rounds := int64(dueA + tc.later - now)
+			r.s.Done(b, time.Duration(rounds*q-q/2-block+fb.deficit+b.charge))
+
+			dueB := r.round(Background) + fb.due - r.sc(stB, Background).round
+			if tc.shared {
+				dueB = fb.due
+			}
+
+			if !r.s.parked(fa) || !r.s.parked(fb) || dueB != dueA+tc.later {
+				t.Fatalf("A parked %v, B parked %v due %d; want both parked, B due %d", r.s.parked(fa), r.s.parked(fb), dueB, dueA+tc.later)
+			}
+
+			// Each store with an early flow sits out at that flow's slot,
+			// ahead of A's and B's, until the flow loses its queued entry.
+			for i := range tc.stale {
+				if st := StoreKey(1 + i); r.sc(st, Background).due >= dueA {
+					t.Fatalf("store %d due at %d with its early flow parked, want before %d", st, r.sc(st, Background).due, dueA)
+				}
+			}
+
+			for _, e := range early {
+				r.s.Remove(e)
+			}
+
+			for _, c := range cs[1:] {
+				r.s.Remove(c)
+			}
+
+			if tc.prev {
+				if e := r.next(); e != es[1] {
+					t.Fatalf("the first jump served %v, want the third store's head", e)
+				}
+			}
+
+			if head, e := fb.head(), r.next(); e != head {
+				t.Errorf("the jump served flow %d, want B's head", e.Flow)
+			}
+
+			if !r.s.parked(fa) || fa.deficit >= 0 {
+				t.Errorf("A parked %v with deficit %d; want it parked, still in debt", r.s.parked(fa), fa.deficit)
+			}
+		})
 	}
 }
 
