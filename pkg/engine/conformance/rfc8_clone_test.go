@@ -43,6 +43,16 @@ func TestRFC8A_Clone(t *testing.T) {
 	write(t, f, src, 3*n/4, s[3*n/4:])
 	write(t, f, dst, 0, bytes.Repeat([]byte{'d'}, n))
 	write(t, f, dst, 1<<20, []byte("outside"))
+	// The writes above rolled onto content spares the pool makes back in real
+	// time, and the clone's reservation holds its spares at once: one per
+	// segment cap its bytes cross, plus one. Reserved before the refill
+	// lands, it is refused the spare limit, which answers retry-later at
+	// once, so the row waits for the spares its own reservation takes. The
+	// copies' charge, the extent's dirty half with each write's records,
+	// stays below n, so n sizes the caps it crosses; the count stays within
+	// the fixture's content target, or the pool would never hold it.
+	const cloneSpares = (n+enginetest.SegmentCap-1)/enginetest.SegmentCap + 1
+	f.AwaitSpares(cloneSpares)
 	// The test clock never moves, so a clone that waited on it, or on
 	// anything else, would answer the bound's deadline.
 	bctx, cancel := context.WithTimeout(ctx, 5*time.Second)
