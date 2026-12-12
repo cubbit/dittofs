@@ -844,9 +844,11 @@ when the process starts
   `Attempt.MaxEncodedLen` too. Neither a chain changed to a cheaper one nor one
   changed to a costlier one moves the bound.
 - **The header cap is derived, not measured.** A block holds at most `N` chunks,
-  the format's chunk-count cap ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4), so its header cap is `N` times
-  one fixed-size index entry plus the fixed fields: a constant of the format
-  version. The codec
+  the format's chunk-count cap ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4), and a census of at most one entry per
+  transform stage ([RFC 5 §2.3](rfc-5-transforms.md#2.3%20The%20chain%20order%20is%20fixed)), so its header cap is the fixed fields plus
+  `N` fixed-size index entries plus one census entry per stage at its longest:
+  the largest header the codec writes, a constant of the format version
+  (42,025 B for version one). The codec
   **MUST** refuse a header that declares a longer length, or more entries, before
   allocating for it ([RFC 4 §3.2](rfc-4-remote-tier.md#3.2%20Layout)); a corrupt or hostile length field cannot
   make a worker allocate past its share.
@@ -888,7 +890,9 @@ location, and GC's relocation draw on one **staging budget**, stated here once
 and cited by [RFC 9 §4.2](rfc-9-gc.md#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move), [RFC 26 §2.4.6](rfc-26-catalog-backups.md#2.4.6%20Cost%20and%20pacing) and [RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings). It is in
 bytes: in memory, the per-flow cap in the fetcher's pool ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) times the
 largest encoded block, plus two export parts, each at most that block
-([§1.3](#1.3%20Interface)) — at the defaults 96 × about 5 MiB, under 0.5 GiB for the whole
+([§1.3](#1.3%20Interface)) — at the defaults, a largest encoded block of about 5.33 MiB
+(5,584,937 B: a 4 MiB target, a 1 MiB `Max`, 293 B of encryption overhead per
+chunk over 1,024 chunks and a 42,025 B header cap), 98 × that, about 0.51 GiB for the whole
 process, however many copies and relocations run. Above it staging spills to
 local disk under `backups.spill_path`, a bootstrap fact beside the journal
 devices that start checks against them ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so a slow destination
@@ -1487,7 +1491,8 @@ reader is not.
 ![One DRR round with a 5 MiB quantum: a flow of 4 MiB blocks sends one and carries 1 MiB over, a flow of 1 MiB blocks sends five, a flow with one 5 MiB block sends it; below, the cap skipping a flow that already holds six of eight workers on a slow store](img/rfc3-drr-round.svg)
 
 *The figure counts in bytes, which is what worker-time reduces to among flows of
-one store whose transfers run at the store's usual rate.*
+one store whose transfers run at the store's usual rate, and rounds the largest
+block to 5 MiB; at the defaults it is about 5.33 MiB.*
 
 All flows have equal weight. Weighting one flow over another is DRR's
 per-flow quantum and needs no other change; it is left out until an operator
@@ -1535,7 +1540,7 @@ setting:
 | per-flow queue length | four times the pool, per class | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), so the length bounds bookkeeping, not memory |
 | waiter bound | eight times the pool per half, queued transfers and joined callers together, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
-| header cap | fixed header fields plus one index entry per chunk, at the format's chunk-count cap | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
+| header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
 | probe interval | 5 s per direction, healthy or not, whatever the traffic | about one interval: two consecutive failed probes, the second at once, are unhealthy; two consecutive successes, the second at once, are healthy ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a transfer in that direction succeeds | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | failure window | 30 s | a direction whose every transfer failed for this long, with its probe passing or with no probe, turns unhealthy, and recovers only on its own evidence ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
@@ -1735,8 +1740,8 @@ reported stored.
 Where a backend's client splits a put into parts beneath the syncer, being stored
 is the completion of the whole and **MUST NOT** be inferred from the parts.
 
-The uploader **MUST NOT** use multipart uploads. A block is its target plus one chunk,
-about 5 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and the pool already fills the link across blocks, so multipart would
+The uploader **MUST NOT** use multipart uploads. A block is at most the largest encoded block,
+about 5.33 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and the pool already fills the link across blocks, so multipart would
 only add a capability every backend must advertise and abandoned parts that are
 billed and invisible to a listing. Revisit if a measurement shows one put of a
 maximum-size block cannot saturate the uplink even with the pool full.

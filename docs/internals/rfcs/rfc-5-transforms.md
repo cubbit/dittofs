@@ -823,6 +823,14 @@ per-body length check before allocating — uses `MaxDecodeLen`, the maximum ove
 every registered transform, never the current chain's bound. Removing parity
 from a chain must not make the parity bodies still stored unreadable.
 
+**A chunk's overhead never shrinks as the chunk grows.** Every transform's
+`MaxEncodedLen(n, m) − n` **MUST NOT** decrease as `n` grows, under its pinned
+material and under none, so `MaxDecodeLen(n) − n` does not either. The overhead
+at the chunk maximum then bounds every shorter chunk's, which the largest
+encoded block counts once per chunk
+([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). The transform conformance suite checks it from
+`n = 1` to the chunk maximum.
+
 ### 3.2 Configuration
 
 A chain is part of a **store configuration** ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)), which the control

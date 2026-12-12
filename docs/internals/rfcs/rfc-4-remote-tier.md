@@ -1185,7 +1185,7 @@ list the replies its service uses for a reached quota or a full store, and map
 each to `ErrDenied` of cause `quota`.
 
 **A size refusal of a block put is a denial of its own cause.** No block put
-is larger than the largest encoded block ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), a few MiB at the defaults
+is larger than the largest encoded block ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), about 5.33 MiB at the defaults
 and below any admitted service's single-put limit, so a reply refusing one for
 its size — an entity-too-large status from the service or from a proxy in front
 of it — is a policy that will refuse every block of that size, not a malformed
