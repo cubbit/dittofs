@@ -167,13 +167,13 @@ them.
 | --- | --- | --- | --- | --- |
 | R15 | Every transfer has one class: demand (`Fetch` on a flow that is not background), background (every `Upload`, and `Fetch` on a background flow), speculation (`Prefetch`). A freed worker serves the highest class with work waiting, and the rounds, the caps, the per-store bound's peers and the fair share are reckoned only among that class's flows and stores: "work waiting" in R22, R26 and R28 means work waiting in the class being served (D3, D13) | invariant | §1.3; §2.9; §6, RFC 3 S13; §2.10, "class order" | T3.1, T3.5, T3.6, T3.8, T3.9 |
 | R16 | One queue per flow and class, never a global one | invariant | §2.9 | T3.1 |
-| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections, and a flow a second jump releases short, with every flow of the class parked and nothing dispatched since the first, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
+| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections, and the first flow a `Next`'s second jump releases short, with every flow of the class parked and nothing dispatched since the first, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
 | R18 | The size charged is an upload's `size`, the sum of a fetch's `want` lengths, and for a whole-block fetch the largest encoded block; no charge exceeds the largest encoded block's, so a `want` naming one range twice charges no more than the whole block | invariant | §2.9; §2.2 | T3.5, T3.6 |
 | R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
 | R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or a second jump forgives the first flow it releases short (so a `Next` jumps at most twice); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
 | R21 | Two levels: the scheduler picks a store by round robin over stores with work waiting, then a flow on that store | invariant | §2.9 | T3.1, T3.9 |
 | R22 | A transfer at the head of its flow's queue is dispatched within one round of its class, once no higher class has work waiting, unless its flow or store is at its cap or bound, or its flow is in debt from a correction (R17). A round is counted per level (D3): one turn per store with work waiting in the class, and on its store one turn per flow with work waiting there. So between its turns a flow waits one turn of each other flow on its own store, and before each of those turns and its own, one turn of each other store: 15 turns for a flow among eight on store A beside one flow on B (D13) | invariant | §2.9; §6, RFC 3 S18 | T3.1, T3.8, T3.9 |
-| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, but for D3's forgiveness at a second jump, where flows short at both jumps lose the difference between their debts. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
+| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, but for D3's forgiveness at a `Next`'s second jump, where the first flow that jump releases short loses its debt. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
 | R24 | All flows have equal weight: `sched` takes no weight, and two flows with equal charges get equal turns | invariant | §2.9 | T3.1 |
 
 **Caps and shares**
@@ -300,9 +300,12 @@ already state with their two exceptions.
     names that lag (R28).
   - Whenever a flow of a sitting-out store becomes runnable, the store is unlinked from its slot and
     rejoins the store ring as at a due rejoin: new work on a flow not in debt, E4 releasing a held
-    flow's head, or a `Done` that clears a parked flow's debt. When a `Done` moves a parked flow to
-    an earlier slot, the store moves to the matching slot of the store wheel, counted in class rounds
-    since it sat out, only if that is earlier than its own; if that round has passed, the store rejoins the ring at once and the moved flow goes onto its
+    flow's head, or a `Done` that clears a parked flow's debt. When a `Done` moves a parked flow,
+    or `Remove` or `CloseFlow` empties one while another stays parked, the store moves to the slot
+    of its flow wheel's next occupied slot, counted in class rounds since it sat out, earlier or
+    later than its own, so a store's slot always holds a flow of it due there and a jump to it
+    always releases one (the review of 2026-12-12 found that a store left at an emptied flow's slot
+    made a jump that released nothing count as the first); if that round has passed, the store rejoins the ring at once and the moved flow goes onto its
     ring. Counted from the caught-up round, a round that has passed means the flow's debt is paid,
     so the flow is never on the ring in debt. When its flow
     wheel empties, as when `Remove` or `CloseFlow` empties its last parked flow, the store is
@@ -334,17 +337,18 @@ already state with their two exceptions.
     at its own turn. Each store and flow it releases is credited as above, at its own turn, so two stores
     both in debt keep their difference, and a lone flow in debt is served at once rather than
     waiting for rounds nobody makes. A flow a jump releases still short parks again, one step; if the
-    ring empties again with nothing dispatched, a second jump forgives the first flow it releases
-    short the rest of its debt and serves it. Parking it again would jump back to it inside the
+    ring empties again with nothing dispatched, the `Next`'s second jump forgives the first flow it
+    releases short the rest of its debt and serves it, even at that flow's own first release. Parking it again would jump back to it inside the
     same `Next`, once per 63 of its quanta, unbounded (the review of 2026-12-12 measured 299,723
     operations for an hour's overrun), and every flow of the class with work waiting is then
     parked. A flow is short at a jump when its debt was past 63 of its own quanta, when a rate
     change made it so, or when its store sat out beside faster stores and was credited less than
-    its own quanta (the open exception below). Its cost, exactly: flows short at both jumps lose the
-    difference between their debts, the first one the second jump releases being served, while the
-    flows behind it in that slot and in later slots still owe theirs; a flow short only at the
-    first jump, and every flow that is not short, keeps its debt. A `Next` therefore jumps at most
-    twice. A profile or B3 run showing a flow that overruns past the cap taking more than its share
+    its own quanta (the open exception below). Its cost, exactly: the forgiven flow loses its debt against every
+    other parked flow; flows short only at the first jump, the flows behind the forgiven one in its
+    slot and in later slots, and every flow that is not short keep theirs until a later `Next`,
+    whose second jump may forgive the next of them (of two deep stores in one slot, the second is
+    forgiven one `Next` after the first). The count of jumps is the `Next`'s own, cleared on entry.
+    A `Next` therefore jumps at most twice. A profile or B3 run showing a flow that overruns past the cap taking more than its share
     against others that come and go overturns it.
   - One `Next` costs a fixed number of steps except in two cases. First, stores a round or a jump
     splices back, each in debt past the 63-round cap, re-park, one step each, in the `Next` that
@@ -727,7 +731,7 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     never sits out.
     - A `Done` that shrinks a parked flow's debt moves it to the slot its remaining debt needs, net
     of the quanta given since it parked, those of the class rounds its store sat out included; its
-    sitting-out store moves only to an earlier slot, or rejoins at once, with the moved flow on its
+    sitting-out store moves to its next flow slot, or rejoins at once, with the moved flow on its
     ring, if that round has passed.
   - The jump takes its quantum from the class mask and the slot's bucket bits in O(1); each store it
     releases enters its bucket once, at its own turn.
