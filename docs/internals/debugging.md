@@ -89,8 +89,8 @@ DITTOFS_OTLP_ENDPOINT=http://127.0.0.1:4318 dfs start
 unauthenticated OTLP/HTTP to whatever the variable names, in clear for an `http`
 URL, and every span carries the journal's identity: point it only at a collector
 you trust, on a network you control. The receivers are published on loopback;
-the raw-table rule for runtimes without a loopback guard is in
-[contributing.md](contributing.md#local-monitoring-stack). Traces are stored
+`monitoring.sh` installs a raw-table guard on runtimes that lack one, described
+in [contributing.md](contributing.md#local-monitoring-stack). Traces are stored
 with the rest of the stack's data, in `MONITORING_DATA_DIR` or the default
 volume.
 

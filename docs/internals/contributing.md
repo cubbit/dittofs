@@ -239,7 +239,9 @@ so do not run it beside this stack.
 Prerequisites: Linux and a rootful container runtime, Docker or podman 4+ (see
 below); the script also needs `openssl`, `curl`, `flock`, `ip`, `sha256sum`
 and `runuser` (util-linux) — under `sudo` it also resolves your own
-`XDG_STATE_HOME` — and bash 4.4+ for the array handling.
+`XDG_STATE_HOME` — and bash 4.4+ for the array handling. On netavark and on
+Docker before 28.3.3 it also needs `iptables` and either root or passwordless
+`sudo -n`, for the loopback guard below.
 
 ```bash
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
@@ -295,7 +297,13 @@ password file; a plain root login keeps it in root's home.
 Being in the socket's group is exactly as privileged as being in the `docker`
 group — root-equivalent on the host — so prefer a dedicated group over a shared
 one. Neither is more than `sudo` gives: the three ways in reach the same
-rootful runtime.
+rootful runtime. The loopback guard is host firewall state rather than container
+state, so a non-root run on a runtime that needs it also needs passwordless
+`sudo -n` for `iptables`, or `MONITORING_LOOPBACK_GUARD=off` (see below).
+Passwordless `iptables` is root-equivalent, like docker-group membership; grant
+it only where that is acceptable. The guard record lives in the invoking user's
+state directory, so run `start` and `stop` as the same user (or with `sudo`) for
+a later stop to find and remove the guard.
 
 Only a rootful runtime on this very host shows node-exporter the host, so the
 script refuses, by name, everything else: rootless Docker and rootless podman
@@ -307,20 +315,40 @@ non-netavark network backend. The Docker path was never SELinux-adapted — the
 `/var/lib/containers` — same advice about the disk under test, and
 `MONITORING_DATA_DIR` applies equally.
 
-**One caveat of a published loopback port:** netavark (podman) publishes
+**The stack guards its published loopback ports.** netavark (podman) publishes
 `127.0.0.1:3000`, `4318` and `4317` with a plain DNAT rule and no
 loopback-guard, so the published ports are reachable from off-loopback by
 anything that can route to the host's `127.0.0.1` — other containers on the host
 can reach the Grafana login page this way (verified on netavark 1.4; a physical
 LAN peer additionally needs FORWARD to pass, which a podman-only host usually
 allows). Docker before 28.3.3 does not reliably filter it (28.0.0–28.3.2 can
-re-expose the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
+re-expose the ports after a firewalld reload); 28.3.3+ filters it. The version
+check trusts that filter: a daemon started with
+`DOCKER_INSECURE_NO_IPTABLES_RAW=1` has none, so set
+`MONITORING_LOOPBACK_GUARD=on` there to install the script's guard anyway. The Grafana
 login still requires the password, but the OTLP receivers take none at all:
 anything that reaches them can push traces, metrics or logs. The script drops
 `NET_RAW`/`NET_ADMIN` from the lgtm container so `route_localnet` on `dfsmon0`
-cannot be turned into a bridge to the host's loopback services. If that is not
-enough on your host, add the raw-table rule for every published port, using the
-port values you configured:
+cannot be turned into a bridge to the host's loopback services.
+
+On a runtime that needs it, `start` installs a DROP rule in the `raw` table, in
+its own chain (`DITTOFS-MONITORING-PODMAN` or `-DOCKER`), for the configured
+Grafana and OTLP ports, and `stop` removes it. That needs root or passwordless
+`sudo -n` for `iptables`; a non-root run through the docker group or the podman
+socket must run with `sudo`, arrange `sudo -n iptables`, or set
+`MONITORING_LOOPBACK_GUARD=off`. When the guard is needed and the capability
+probe fails, a fresh `start` fails before creating anything; if installation
+fails later, it tears down what it created. An already-running `start` repairs
+the guard or exits non-zero with the stack still up. `status` reports whether
+the guard is installed; re-run `start` to repair it after a firewall reload or
+an iptables flush. The guard closes the `127.0.0.1` DNAT path only: a peer that
+routes to the `dfsmon0` subnet can still reach the containers directly, so
+firewall `dfsmon0` separately if that matters (`wait_for_node_target` prints the
+`ufw allow in on dfsmon0` hint when a blocked scrape is the cause). The script
+never deletes a rule it does not own.
+
+With `MONITORING_LOOPBACK_GUARD=off`, add the rule yourself for every published
+port, using the port values you configured:
 
 ```bash
 sudo iptables -t raw -I PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp -m multiport --dports 3000,4318,4317 -j DROP
@@ -346,7 +374,8 @@ run a stack on the same host: both call their bridge `dfsmon0`, and the script
 refuses the second one. A podman stack keeps its password and rendered config
 under the `podman/` subdirectory of the state directory, so a Docker stack's
 `stop --purge` leaves it alone. Only rootful Docker and rootful podman are
-supported (Docker 28.3.3+ recommended for the loopback-port guard).
+supported (on Docker 28.3.3+ Docker's own loopback guard applies and the
+script adds none).
 
 Set `MONITORING_DATA_DIR` to put the stack's metric history on a disk you
 choose (bind-mounted) instead of the default named volume: by default it lives
