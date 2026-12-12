@@ -271,8 +271,9 @@ func TestToolsCopyCthon04(t *testing.T) {
 // and pynfs's command runs pynfs-4.{minor} from it, selecting all and the
 // flags of the tests RFC 21 §13 expects to fail that its minor's tree holds,
 // or the tests a run names, unchanged. Its minor-2 option runs pynfs-4.1 at
-// minor 2 as minor 1 selects, and its Kerberos option runs pynfs-4.0 over krb5,
-// leaving GSS6 out.
+// minor 2 as minor 1 selects, its Kerberos option runs pynfs-4.0 over krb5,
+// leaving GSS6 out, and its reboot option, nightly, selects the reboot flag
+// at minors 0 and 1, with {restart} as pynfs's serverhelper.
 func TestRegistryNamesItsTools(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the tools are laid out where they run")
@@ -290,17 +291,19 @@ func TestRegistryNamesItsTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	// What each pynfs cell runs, by its option and minor: the pynfs it
-	// calls, the minor version it asks for, its security flavour and what a
-	// run naming no tests selects.
-	type pynfs struct{ bin, minor, security, all string }
+	// calls, the minor version it asks for, its security flavour, the
+	// arguments before its selection and what a run naming no tests selects.
+	type pynfs struct{ bin, minor, security, before, all string }
 	want := map[string]pynfs{
-		"/0":        {"pynfs-4.0", "0", "sys", "all delegations writedelegations noREBT8"},
-		"/1":        {"pynfs-4.1", "1", "sys", "all courteous"},
-		"minor-2/2": {"pynfs-4.1", "2", "sys", "all courteous"},
-		"kerberos/": {"pynfs-4.0", "0", "krb5", "all gss noGSS6"},
+		"/0":        {"pynfs-4.0", "0", "sys", "", "all delegations writedelegations noREBT8"},
+		"/1":        {"pynfs-4.1", "1", "sys", "", "all courteous"},
+		"minor-2/2": {"pynfs-4.1", "2", "sys", "", "all courteous"},
+		"kerberos/": {"pynfs-4.0", "0", "krb5", "", "all gss noGSS6"},
+		"reboot/0":  {"pynfs-4.0", "0", "sys", "--serverhelper /fixture/restart ", "reboot"},
+		"reboot/1":  {"pynfs-4.1", "1", "sys", "--serverhelper /fixture/restart ", "reboot"},
 	}
-	for _, unit := range []struct{ suite, option string }{{"pjdfstest", ""}, {"pynfs", ""}, {"pynfs", "minor-2"}, {"pynfs", "kerberos"}} {
-		cells, err := Select("../../..", r, unit.suite, unit.option, "pr", nil, nil, nil)
+	for _, unit := range []struct{ suite, option, tier string }{{"pjdfstest", "", "pr"}, {"pynfs", "", "pr"}, {"pynfs", "minor-2", "pr"}, {"pynfs", "kerberos", "pr"}, {"pynfs", "reboot", "nightly"}} {
+		cells, err := Select("../../..", r, unit.suite, unit.option, unit.tier, nil, nil, nil)
 		if err != nil || len(cells) == 0 {
 			t.Fatalf("%s %s: %+v, %v", unit.suite, unit.option, cells, err)
 		}
@@ -344,8 +347,8 @@ func TestRegistryNamesItsTools(t *testing.T) {
 				}
 				prefix := w.bin + " 10.0.0.1:12049/export --minorversion " + w.minor + " "
 				got := strings.TrimSpace(string(data))
-				if !strings.HasPrefix(got, prefix) || !strings.Contains(got, " --security "+w.security+" ") || !strings.HasSuffix(got, "/out/junit.xml "+sel.want) {
-					t.Errorf("%s naming %q ran %q, want %s at minor %s over %s selecting %q", c.Name, sel.names, got, w.bin, w.minor, w.security, sel.want)
+				if !strings.HasPrefix(got, prefix) || !strings.Contains(got, " --security "+w.security+" ") || !strings.HasSuffix(got, "/out/junit.xml "+w.before+sel.want) {
+					t.Errorf("%s naming %q ran %q, want %s at minor %s over %s with %q selecting %q", c.Name, sel.names, got, w.bin, w.minor, w.security, w.before, sel.want)
 				}
 			}
 			if w.security != "krb5" {

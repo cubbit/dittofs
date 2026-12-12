@@ -777,7 +777,9 @@ each test. Each value is one argument, never split again, except `{packages}`, `
 `{test-args}`, which hold lists and become one argument per item. Inside `{ sh: "..." }`, each value is
 shell-quoted. An unknown placeholder is a registry error (exit 3), and so is `{test}` anywhere but
 `cmd` and `volumes`, or `{test-args}` anywhere but `cmd`: `env`, `dir`, the templates and the
-fixture are filled before the first test, when neither has a value.
+fixture are filled before the first test, when neither has a value. So is `{restart}` anywhere but
+`cmd`, since `dt` answers it only while a command holding it runs, or with a fixture whose server
+isn't DittoFS's.
 
 | Placeholder | Value |
 |---|---|
@@ -791,7 +793,7 @@ fixture are filled before the first test, when neither has a value.
 | `{tools}` | the pinned test tools (pjdfstest, pynfs, cthon04, nfstest) at the revisions `flake.lock` pins: built with `nix build .#NAME` on Linux runners and laptops with Nix, as CI does today, or the copies in the `dtc` image (§4.5). Only Linux cells use them. A suite gets the tools it names under `{tools}`, and only those are built and laid out; it names each by its path there, as pynfs does with `{tools}/pynfs/bin/pynfs-4.{minor}`. Each tool is one link, but for cthon04: `{tools}/pjdfstest` is pjdfstest's `share/pjdfstest` tree, its binary beside its `tests`, where pjdfstest's `misc.sh` looks for it, `{tools}/pynfs` is pynfs's tree, with its `bin`, `{tools}/cthon04` is a copy of cthon04's built tree that the user `dt` runs as can write, as the scripts' copy is, since its general tests `cp` their sources to the mount, keeping their modes, and Nix's store holds them read-only, and `{tools}/nfstest` holds a `bin` with a program per module, on Python 3.12, since nfstest's remote execution, which its lock and delegation modules set up first, breaks from 3.13 on |
 | `{out}` | the cell's results directory, as an absolute path: a tool may change directory, as pynfs's wrappers do. Before a command runs, `dt` makes the directories of each path below `{out}` that one of its arguments names, so a test named by its path, as `fio-verify`'s `bench/workloads/seq-write.fio`, can write `{out}/{test}.json`. A `{ sh: "..." }` command makes its own, since its values are quoted |
 | `{packages}` | the package list `packages` gives; with `dt run --changed`, of its patterns only the packages a change touched (§4.4) |
-| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{client2}` | from the fixture (§4.2) |
+| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{client2}`, `{restart}` | from the fixture (§4.2) |
 
 For the pynfs cell `badger-s3/1`, for example:
 
@@ -966,6 +968,12 @@ The fixture gives the command these placeholders:
   port, or that both use the host's rpcbind (`rpcbind: host`, or a knfsd server), run one at a time
   (§4.4).
 - `{client2}`: the second client's address, with `clients: 2`.
+- `{restart}`: with a DittoFS server, a program a test tool runs to have `dt` restart the server, as
+  pynfs's reboot tests do through `--serverhelper`. Given `reboot` and the words after it, `dt`
+  stops the server cleanly, starts it again over the installation it left, and answers once it
+  serves again; any other verb is answered at once with nothing done. `dt` answers only while the
+  command holding it runs, through a socket in a short directory of the cell's own: a path under
+  `{out}` can pass the length a unix socket's path may have.
 - `{bucket}`: with an S3 profile, the request that lists the keys under the fixture's prefix in its
   bucket, an S3 ListObjectsV2 URL, so a test can see what the server put there, as `clients`'s
   `s3.sh` sees a block of a file it wrote reach S3.
