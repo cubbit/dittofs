@@ -432,10 +432,10 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 	if err != nil {
 		return nil, err
 	}
-	p, err := s.planProvisioning(ctx, tx, f, seals)
+	items, err := s.planProvisioning(ctx, tx, f, seals)
 	var out []PlanItem
-	for _, it := range p.items {
-		out = append(out, PlanItem{it.kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
+	for _, it := range items {
+		out = append(out, PlanItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
 	}
 	return out, err
 }

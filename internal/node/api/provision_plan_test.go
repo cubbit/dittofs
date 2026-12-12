@@ -9,6 +9,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node/api"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/settings"
 )
 
 // planSource is the source every file these tests plan names.
@@ -24,11 +25,19 @@ type planned struct {
 	sealer credSealer
 }
 
+// nodeFields is a node-scope section these tests declare, so a file may
+// state a setting at the applying node's scope.
+type nodeFields struct {
+	Note string `json:"note" class:"live"`
+}
+
+func (nodeFields) Validate() error { return nil }
+
 func planServe(t *testing.T) *planned {
 	t.Helper()
 	p := &planned{}
 	p.served = serveWith(t, as(entity.RoleAdmin, false), func(srv *api.Server) { p.srv = srv }, func(d *api.Deps) {
-		d.Settings = writeTable()
+		d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}))
 		p.sealer = storeSealer(t, d)
 		d.Sealer = p.sealer
 	})
@@ -159,16 +168,8 @@ func actions(items []api.PlanItem) map[string]string {
 // wantActions fails the test unless items hold exactly want's actions.
 func wantActions(t *testing.T, items []api.PlanItem, want map[string]string) {
 	t.Helper()
-	got := actions(items)
-	for k, w := range want {
-		if got[k] != w {
-			t.Errorf("item %s: action %q, want %q", k, got[k], w)
-		}
-	}
-	for k := range got {
-		if _, ok := want[k]; !ok {
-			t.Errorf("item %s: planned %q, want no such item", k, got[k])
-		}
+	if got := actions(items); !maps.Equal(got, want) {
+		t.Errorf("plan actions:\n got %v\nwant %v", got, want)
 	}
 }
 
@@ -179,15 +180,21 @@ func wantActions(t *testing.T, items []api.PlanItem, want map[string]string) {
 // marked, changes nothing.
 func TestPlanCreatesThenFindsUnchanged(t *testing.T) {
 	p := planServe(t)
-	created := p.apply(t, planFile, p.sealCredential(t, "main"))
+	// testNode is the node the served API names, and so the applying one.
+	node := entity.ShareID(testNode).String()
+	file := planFile + "nodes:\n  " + node + ":\n    settings:\n      nd.note: here\n"
+	created := p.apply(t, file, p.sealCredential(t, "main"))
 	all := map[string]string{
-		"remote-store main": "create", "namespace ns1": "create", "user alice": "create", "group staff": "create",
+		"setting stores.main.settings.remote.endpoint": "create", "setting stores.main.settings.remote.bucket": "create",
+		"setting stores.main.settings.remote.credential": "create", "setting namespaces.ns1.settings.ns.prefix": "create",
+		"setting nodes." + node + ".settings.nd.note": "create",
+		"remote-store main":                           "create", "namespace ns1": "create", "user alice": "create", "group staff": "create",
 		"share photos": "create", `grant photos/group "staff"`: "create", "quota photos": "create",
 		`quota photos/user "alice"`: "create", "setting shares.photos.settings.sh.note": "create",
 	}
 	wantActions(t, created, all)
 
-	again, err := p.plan(t, planFile, nil)
+	again, err := p.plan(t, file, nil)
 	if err != nil {
 		t.Fatalf("the same file planned again: %v, want no refusal", err)
 	}
@@ -293,42 +300,87 @@ func TestPlanResolvesAPrincipalByItsKind(t *testing.T) {
 	}
 }
 
-// A grant naming a user the file does not declare, applied, then the user
-// deleted through the API: the unchanged file's plan is refused
-// unresolved, naming the user.
-func TestPlanRefusesAReferentDeletedThroughTheAPI(t *testing.T) {
+// With a user and a group both named staff declared in the same file, the
+// grant to group staff resolves to the group the plan creates and the quota
+// on user staff to the user: a plan keeping the two kinds' declared names
+// in one map gives both one principal.
+func TestPlanResolvesADeclaredPrincipalByItsKind(t *testing.T) {
 	p := planServe(t)
-	if r := p.do(t, http.MethodPost, "/api/v1/users", `{"spec":{"name":"carol"}}`, "Idempotency-Key", "carol"); r.status != http.StatusCreated {
-		t.Fatalf("POST /users carol: %d %s, want 201", r.status, r.body)
-	}
-	file := strings.Replace(planFile, "      access: read\n", "      access: read\n    - user: carol\n      access: read-write\n", 1)
-	p.apply(t, file, p.sealCredential(t, "main"))
-
-	carol, _, err := p.store.UserNamed(t.Context(), "carol")
+	file := strings.Replace(planFile, "users:\n", "users:\n  staff: {}\n", 1)
+	file += "    - user: staff\n      hard: {bytes: 8192, files: 0}\n"
+	items := p.apply(t, file, p.sealCredential(t, "main"))
+	user, _, err := p.store.UserNamed(t.Context(), "staff")
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/users/" + carol.Principal.ID.String()
-	got := p.do(t, http.MethodGet, path, "")
-	if r := p.do(t, http.MethodDelete, path, "", "If-Match", got.header.Get("ETag"), "Idempotency-Key", "carol-delete"); r.status/100 != 2 {
-		t.Fatalf("DELETE %s: %d %s, want it accepted", path, r.status, r.body)
+	group, _, err := p.store.GroupNamed(t.Context(), "staff")
+	if err != nil {
+		t.Fatal(err)
 	}
+	sh, _, err := p.store.ShareNamed(t.Context(), "photos")
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string][]byte{}
+	for _, it := range items {
+		refs[it.Kind.String()+" "+it.Name] = it.Ref
+	}
+	if want := append(sh.ID[:], group.Principal.ID[:]...); !slices.Equal(refs[`grant photos/group "staff"`], want) {
+		t.Errorf("grant to group staff: record %x, want the share's and group staff's %x", refs[`grant photos/group "staff"`], want)
+	}
+	if want := append(sh.ID[:], user.Principal.ID[:]...); !slices.Equal(refs[`quota photos/user "staff"`], want) {
+		t.Errorf("quota on user staff: record %x, want the share's and user staff's %x", refs[`quota photos/user "staff"`], want)
+	}
+}
 
-	_, err = p.plan(t, file, nil)
-	reason, item, ok := api.PlanRefused(err)
-	if !ok || reason != "unresolved" || item != `grants.photos[user "carol"]` || !strings.Contains(err.Error(), `user "carol"`) {
-		t.Fatalf("the unchanged file after carol's deletion: %v, want refused unresolved, naming the grant and user \"carol\"", err)
+// A grant naming a user the file does not declare, applied, then the user
+// deleted, or renamed, through the API: the unchanged file's plan is refused
+// unresolved, naming the user.
+func TestPlanRefusesAReferentDeletedOrRenamedThroughTheAPI(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, body string
+	}{
+		{"deleted", http.MethodDelete, ""},
+		{"renamed", http.MethodPatch, `{"spec":{"name":"caroline"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := planServe(t)
+			if r := p.do(t, http.MethodPost, "/api/v1/users", `{"spec":{"name":"carol"}}`, "Idempotency-Key", "carol"); r.status != http.StatusCreated {
+				t.Fatalf("POST /users carol: %d %s, want 201", r.status, r.body)
+			}
+			file := strings.Replace(planFile, "      access: read\n", "      access: read\n    - user: carol\n      access: read-write\n", 1)
+			p.apply(t, file, p.sealCredential(t, "main"))
+
+			carol, _, err := p.store.UserNamed(t.Context(), "carol")
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/v1/users/" + carol.Principal.ID.String()
+			got := p.do(t, http.MethodGet, path, "")
+			if r := p.do(t, tc.method, path, tc.body, "If-Match", got.header.Get("ETag"), "Idempotency-Key", "carol-"+tc.name); r.status/100 != 2 {
+				t.Fatalf("%s %s: %d %s, want it accepted", tc.method, path, r.status, r.body)
+			}
+
+			_, err = p.plan(t, file, nil)
+			reason, item, ok := api.PlanRefused(err)
+			if !ok || reason != "unresolved" || item != `grants.photos[user "carol"]` || !strings.Contains(err.Error(), `user "carol"`) {
+				t.Fatalf("the unchanged file after carol was %s: %v, want refused unresolved, naming the grant and user \"carol\"", tc.name, err)
+			}
+		})
 	}
 }
 
 // Each file below is refused whole, naming the item and its reason, and
-// none of what its plan wrote before the refusal is in the store after: the
-// user alice, declared and judged before every refused item, is absent.
+// none of what its plan wrote before the refusal is in the store after: no
+// store, namespace, user or group the file declares, though most rows are
+// refused after the plan wrote some of them.
 func TestPlanRefusesAndWritesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to, reason, item string
 	}{
-		{"a principal no record holds, a directory group not yet resolved among them",
+		{"two users the store's name fold makes one", "users:\n  alice: {}\n", "users:\n  Carol: {}\n  alice: {}\n  carol: {}\n", "invalid", "users.carol"},
+		{"a share's case sensitivity that is neither", "    path: /photos\n", "    path: /photos\n    case_sensitivity: maybe\n", "invalid", "shares.photos"},
+		{"a principal no record holds, as a directory group the directory has not yet resolved to one is",
 			"    - group: staff\n", "    - group: \"Domain Users\"\n", "unresolved", `grants.photos[group "Domain Users"]`},
 		{"a share naming a namespace no record holds", "    namespace: ns1\n", "    namespace: nope\n", "unresolved", "shares.photos"},
 		{"a share's root owned by a user no record holds", "    root: {owner: alice, group: staff}\n", "    root: {owner: nobody, group: staff}\n", "unresolved", "shares.photos.root.owner"},
@@ -363,15 +415,31 @@ func (p *planned) wantNothingWritten(t *testing.T) {
 	if _, ok, err := p.store.GroupNamed(t.Context(), "staff"); err != nil || ok {
 		t.Errorf("group staff after the refusal: found %v, %v; want nothing written", ok, err)
 	}
+	if n := p.namespaceCount(t); n > 0 {
+		t.Errorf("namespaces after the refusal: %d, want nothing written", n)
+	}
+	for st, err := range p.nodes.AllSettings(t.Context(), entity.SettingKey{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Scope.Kind == entity.ScopeRemote {
+			t.Errorf("a remote store's setting %s after the refusal, want nothing written", st.Key)
+		}
+	}
+}
+
+// namespaceCount is how many namespaces the store holds.
+func (p *planned) namespaceCount(t *testing.T) int {
+	t.Helper()
+	var n int
 	if err := p.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 		ns, err := tx.EveryNamespace()
-		if err == nil && len(ns) > 0 {
-			t.Errorf("namespaces after the refusal: %d, want nothing written", len(ns))
-		}
+		n = len(ns)
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return n
 }
 
 // A change the API refuses refuses the file: a bound setting of a
@@ -387,13 +455,14 @@ func TestPlanRefusesABoundSettingWithContent(t *testing.T) {
 	if !ok || reason != "refused" || item != "namespaces.ns1.settings.ns.prefix" {
 		t.Fatalf("plan: %v; want refused naming namespaces.ns1.settings.ns.prefix", err)
 	}
-	if err := p.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		ns, err := tx.EveryNamespace()
-		if err == nil && len(ns) != 1 {
-			t.Errorf("namespaces after the refusal: %d, want ns1 alone", len(ns))
+	if n := p.namespaceCount(t); n != 1 {
+		t.Errorf("namespaces after the refusal: %d, want ns1 alone", n)
+	}
+	for _, it := range p.apply(t, planFile, nil) {
+		if it.Kind == entity.ResourceNamespace {
+			if v, _ := p.settingRow(t, entity.SettingScope{Kind: entity.ScopeNamespace, ID: [16]byte(it.Ref)}, "ns.prefix"); v != `"p1/"` {
+				t.Errorf("ns1's ns.prefix after the refusal: %s, want \"p1/\"", v)
+			}
 		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
 	}
 }

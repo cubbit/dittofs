@@ -25,7 +25,8 @@ const (
 	planCreate planAction = iota + 1
 	// planReplace rewrites a record found under its declaring name.
 	planReplace
-	// planUnchanged writes nothing: the record holds what the file states.
+	// planUnchanged writes nothing through a core: the record holds what the
+	// file states, though its mark may still need writing.
 	planUnchanged
 	// planCreateOnly writes nothing: the record differs from the file only
 	// in fields set when it was created, which are left as they are.
@@ -37,21 +38,17 @@ func (a planAction) String() string {
 }
 
 // planItem is one record a provisioning file declares, as its plan found
-// it: its kind, the declaring name its mark carries, what the plan did to
-// it, the record's reference, and the fields set at its creation whose file
-// value differs from the record's, which are left as the record holds them.
+// it: the declaring name its mark carries, what the plan did to it, the
+// record's reference, its kind among it, and the fields set at its creation
+// whose file value differs from the record's, which are left as the record
+// holds them. A store, which has no record of its own, is one item, and
+// each setting at its scope or at a namespace's another, since a store's
+// and a namespace's marks are on their settings.
 type planItem struct {
-	kind       entity.ResourceKind
 	name       string
 	action     planAction
 	ref        entity.ResourceRef
 	createOnly []string
-}
-
-// provisioningPlan is the items of a file's plan, in the order it judged
-// them.
-type provisioningPlan struct {
-	items []planItem
 }
 
 // The reasons a plan refuses a file for.
@@ -79,11 +76,13 @@ func (e *planRefusal) Unwrap() error { return e.err }
 // under its own.
 //
 // ponytail: the plan seals nothing and reads no reference's value; its
-// caller seals each value before the transaction and hands the versions in.
-// A new store takes the ID its credential was sealed for, and a secret
-// absent here is judged unchanged where its row exists. An existing store's
-// credential is not the plan's to judge, since the API's own patch refuses
-// to rotate one.
+// caller seals each value before the transaction, once, and hands the same
+// versions to every attempt of it. A secret handed here is written, so the
+// caller hands only one whose value changed, and a secret absent here is
+// judged unchanged where its row exists. A new store takes the ID its
+// credential was sealed for, so that ID too is the caller's, kept across
+// attempts. A credential handed for a store that holds one goes through the
+// store's patch, which refuses it as the API refuses a second credential.
 type planSeals map[string]entity.Secret
 
 // planProvisioning builds, inside tx, the plan of f, a decoded provisioning
@@ -100,7 +99,15 @@ type planSeals map[string]entity.Secret
 // Its writes are tx's: the caller commits them, or returns the refusal and
 // tx commits nothing. ctx's caller is judged as an admin, keeping its
 // principal, so a role-gated key judges the apply as it judges an admin's
-// write.
+// write. A node that hands in no settings table plans nothing, since only
+// the table says which keys name a secret.
+//
+// decision: settings are judged last, in the order the provisioning file's
+// specification gives, so a user or group created by the same file is
+// allocated its id from the identity.id_range stored before the file, not
+// from one the file states. Withdraw this if a file must state the range
+// its own principals are drawn from: plan the installation's settings
+// first then.
 //
 // A refusal is a *planRefusal naming the item: unresolved for a name no
 // record the store holds or the file declares answers, a directory
@@ -108,20 +115,24 @@ type planSeals map[string]entity.Secret
 // deleted or renamed among them; invalid for an item at another node's
 // scope; and the API's own refusal of an item, by its reason. An error of
 // the store itself is returned as it is.
-func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, seals planSeals) (provisioningPlan, error) {
+func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, seals planSeals) ([]planItem, error) {
+	if s.d.Settings == nil {
+		return nil, errNoTable
+	}
 	c, _ := auth.CallerFrom(ctx)
 	c.Role = entity.RoleAdmin
 	p := &planner{
 		ctx: auth.With(ctx, c), tx: tx, d: s.d, f: f, seals: seals,
 		stores: map[string][16]byte{}, namespaces: map[string]entity.NamespaceID{},
 		users: map[string]entity.PrincipalID{}, groups: map[string]entity.PrincipalID{}, shares: map[string]entity.ShareID{},
+		planned: map[string]string{},
 	}
 	for _, step := range []func() error{p.nodeScope, p.marked, p.planStores, p.planNamespaces, p.planUsers, p.planGroups, p.planShares, p.planGrants, p.planQuotas, p.planSettings} {
 		if err := step(); err != nil {
-			return provisioningPlan{}, err
+			return nil, err
 		}
 	}
-	return p.plan, nil
+	return p.items, nil
 }
 
 // planner is one plan in the making: what it reads, and the records it has
@@ -137,7 +148,8 @@ type planner struct {
 	users      map[string]entity.PrincipalID // declared in the file
 	groups     map[string]entity.PrincipalID // declared in the file
 	shares     map[string]entity.ShareID     // declared in the file
-	plan       provisioningPlan
+	items      []planItem
+	planned    map[string]string // the declaring name of each record planned, by kind and reference
 }
 
 // settingMark is the declaring name a mark gives the setting of key at the
@@ -145,15 +157,13 @@ type planner struct {
 // "stores.<name>.settings" or "shares.<name>.settings".
 func settingMark(at, key string) string { return at + "." + key }
 
-// storeAt is the path in the file of a store's settings.
-func storeAt(name string) string { return "stores." + name + ".settings" }
-
 // nodeScope refuses, invalid, settings declared at a node other than the
-// one applying the file: a file's node-scoped records are its reader's.
+// one applying the file, or at a key naming no node ID: a file's
+// node-scoped records are its reader's.
 func (p *planner) nodeScope() error {
 	own := idString(p.d.Node)
 	for _, k := range slices.Sorted(maps.Keys(p.f.Nodes)) {
-		if k != own {
+		if id, err := entity.ParseShareID(k); err != nil || entity.NodeID(id) != p.d.Node {
 			return &planRefusal{reason: reasonInvalid, item: "nodes." + k, err: errors.New("names another node than the one applying the file, " + own)}
 		}
 	}
@@ -199,7 +209,7 @@ func (p *planner) marked() error {
 // settingRefAt is the scope and key a setting's reference names, false for
 // a reference of another form; see entity.SettingRef.
 func settingRefAt(r entity.ResourceRef) (entity.SettingScope, string, bool) {
-	if len(r.ID) < 1 {
+	if len(r.ID) == 0 {
 		return entity.SettingScope{}, "", false
 	}
 	scope := entity.SettingScope{Kind: entity.ScopeKind(r.ID[0])}
@@ -214,9 +224,22 @@ func settingRefAt(r entity.ResourceRef) (entity.SettingScope, string, bool) {
 	return scope, string(rest), true
 }
 
-// add records an item of the plan.
-func (p *planner) add(kind entity.ResourceKind, name string, action planAction, ref entity.ResourceRef, createOnly ...string) {
-	p.plan.items = append(p.plan.items, planItem{kind: kind, name: name, action: action, ref: ref, createOnly: createOnly})
+// add records an item of the plan, refusing it, invalid, when another item
+// of the file already planned its record: two names the store folds to one,
+// such as Carol and carol, declare one record twice.
+func (p *planner) add(item, name string, action planAction, ref entity.ResourceRef, createOnly ...string) error {
+	key := ref.Kind.String() + string(ref.ID)
+	if other, ok := p.planned[key]; ok {
+		return &planRefusal{reason: reasonInvalid, item: item, err: errors.New("declares the record " + strconv.Quote(other) + " declares")}
+	}
+	p.planned[key] = name
+	p.items = append(p.items, planItem{name: name, action: action, ref: ref, createOnly: createOnly})
+	return nil
+}
+
+// recordRef is the reference of the record of kind and id.
+func recordRef(kind entity.ResourceKind, id [16]byte) entity.ResourceRef {
+	return entity.ResourceRef{Kind: kind, ID: id[:]}
 }
 
 // coreIn is a core's input for a write of the record id, at sub, holding body
@@ -234,15 +257,15 @@ func (p *planner) start(kind apiv1.OpKind, target entity.ResourceRef) error {
 }
 
 // judged is err, a core's refusal of item, as the plan's refusal of the
-// file, by the reason its problem names; an error of the store itself, no
-// refusal, is returned as it is.
+// file, by the reason its problem names; an error of the store itself, one
+// the API answers 5xx other than unavailable, is returned as it is.
 func judged(item string, err error) error {
 	if err == nil {
 		return nil
 	}
 	pr, ok := problemOf(err)
 	switch {
-	case !ok:
+	case !ok, pr.Status >= http.StatusInternalServerError && pr.Code != apiv1.CodeUnavailable:
 		return err
 	case pr.Status == http.StatusBadRequest:
 		return &planRefusal{reason: reasonInvalid, item: item, err: err}
@@ -265,38 +288,107 @@ func jsonEqual(a, b []byte) bool {
 	return errA == nil && errB == nil && reflect.DeepEqual(va, vb)
 }
 
+// replacing is the merge patch that turns the stored value old into want,
+// as the store's patch merges a setting's value: each member of an object
+// old holds and want does not, at any depth, removed by a null.
+func replacing(old, want json.RawMessage) (json.RawMessage, error) {
+	o, err := decodeAny(old)
+	if err != nil {
+		return want, nil // a stored value that is no JSON is replaced whole
+	}
+	w, err := decodeAny(want)
+	if err != nil {
+		return nil, &fieldError{detail: err.Error()}
+	}
+	return json.Marshal(replacingValue(o, w))
+}
+
+func replacingValue(old, want any) any {
+	om, oObj := old.(map[string]any)
+	wm, wObj := want.(map[string]any)
+	if !oObj || !wObj {
+		return want
+	}
+	out := make(map[string]any, len(wm))
+	for k, v := range wm {
+		out[k] = replacingValue(om[k], v)
+	}
+	for k := range om {
+		if _, kept := wm[k]; !kept {
+			out[k] = nil
+		}
+	}
+	return out
+}
+
+// secret reports whether key names a secret, which the file states only by
+// reference and the plan writes only from what its caller sealed.
+func (p *planner) secret(key string) bool {
+	_, named := p.d.Settings.SecretKind(key)
+	return named
+}
+
 // planStores creates each declared store its source does not mark yet, or
 // patches the one it marks to the file's settings: each setting the file
-// states written, and each the store holds and the file no longer states
-// removed by an explicit null, since the store's patch merges.
+// states written, its value as a patch that removes the members the file
+// dropped, and each the store holds and the file no longer states removed
+// by an explicit null, since the store's patch merges. A setting naming a
+// secret, its credential aside, is written after, through the settings
+// resource's own write, from the version its caller sealed.
+//
+// ponytail: a store's settings are listed outside the transaction, as
+// scopeSettings's are, with the same window.
 func (p *planner) planStores() error {
 	for _, name := range slices.Sorted(maps.Keys(p.f.Stores)) {
-		item, st := "stores."+name, p.f.Stores[name]
-		credName := settingMark(storeAt(name), storeCredential)
+		item, st, at := "stores."+name, p.f.Stores[name], "stores."+name+".settings"
+		plain, secrets := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+		for k, v := range st.Settings {
+			if p.secret(k) {
+				secrets[k] = v
+			} else {
+				plain[k] = v
+			}
+		}
+		sec, sealed := p.seals[settingMark(at, storeCredential)]
 		id, found := p.stores[name]
 		if !found {
 			step := sealedStore{id: entity.NewShareID()}
-			if sec, ok := p.seals[credName]; ok {
+			switch {
+			case sealed:
 				step = sealedStore{id: sec.Owner.Scope.ID, sealed: &sec}
-			} else if st.Credential != nil {
+			case st.Credential != nil:
 				return fmt.Errorf("api: %s: its credential is sealed before the plan", item)
 			}
-			if _, _, err := createStore(p.ctx, p.tx, coreIn(p, [16]byte{}, "", storeDoc{apiv1.StoreSpec{Settings: st.Settings}}, step, 0)); err != nil {
+			if _, _, err := createStore(p.ctx, p.tx, coreIn(p, [16]byte{}, "", storeDoc{apiv1.StoreSpec{Settings: plain}}, step, 0)); err != nil {
 				return judged(item, err)
 			}
 			p.stores[name] = step.id
-			p.add(entity.ResourceRemoteStore, name, planCreate, entity.ResourceRef{Kind: entity.ResourceRemoteStore, ID: step.id[:]})
+			if err := p.add(item, name, planCreate, recordRef(entity.ResourceRemoteStore, step.id)); err != nil {
+				return err
+			}
+			keys := slices.Collect(maps.Keys(plain))
+			if sealed {
+				keys = append(keys, storeCredential)
+			}
+			if err := p.storeSettings(at, step.id, keys, planCreate, secrets); err != nil {
+				return err
+			}
 			continue
 		}
-		ref := entity.ResourceRef{Kind: entity.ResourceRemoteStore, ID: id[:]}
 		had, err := scopeSettings(p.ctx, p.d.Store, storeScope(id))
 		if err != nil {
 			return err
 		}
 		patch := map[string]json.RawMessage{}
-		for k, v := range st.Settings {
-			if old, ok := had[k]; !ok || !jsonEqual(old.Value, v) {
-				patch[k] = v
+		for k, v := range plain {
+			old, ok := had[k]
+			if ok && jsonEqual(old.Value, v) {
+				continue
+			}
+			if patch[k] = v; ok {
+				if patch[k], err = replacing(old.Value, v); err != nil {
+					return judged(settingMark(at, k), err)
+				}
 			}
 		}
 		for k := range had {
@@ -304,17 +396,57 @@ func (p *planner) planStores() error {
 				patch[k] = json.RawMessage("null")
 			}
 		}
-		if len(patch) == 0 {
-			p.add(entity.ResourceRemoteStore, name, planUnchanged, ref)
-			continue
+		action := planUnchanged
+		if len(patch) > 0 || sealed {
+			action = planReplace
+			// The body states a credential so the patch reads as keeping the
+			// one the store holds, unless the caller sealed another.
+			body := storeDoc{apiv1.StoreSpec{Settings: plain, Credential: &apiv1.StoreCredential{}}}
+			step := storePatch{settings: patch, had: had}
+			if sealed {
+				step.cred = &sealedSecret{Secret: sec}
+			}
+			if _, _, err := patchStore(p.ctx, p.tx, coreIn(p, id, "", body, step, 0)); err != nil {
+				return judged(item, err)
+			}
 		}
-		// The body states a credential so the patch reads as keeping the
-		// one the store holds: the plan never rotates it.
-		body := storeDoc{apiv1.StoreSpec{Settings: st.Settings, Credential: &apiv1.StoreCredential{}}}
-		if _, _, err := patchStore(p.ctx, p.tx, coreIn(p, id, "", body, storePatch{settings: patch, had: had}, 0)); err != nil {
-			return judged(item, err)
+		if err := p.add(item, name, action, recordRef(entity.ResourceRemoteStore, id)); err != nil {
+			return err
 		}
-		p.add(entity.ResourceRemoteStore, name, planReplace, ref)
+		keys := slices.Collect(maps.Keys(plain))
+		if _, ok := had[storeCredential]; ok || sealed {
+			keys = append(keys, storeCredential)
+		}
+		for _, k := range keys {
+			a := planUnchanged
+			if _, ok := patch[k]; ok {
+				a = createdOr(had[k].Generation != 0)
+			}
+			if err := p.add(settingMark(at, k), settingMark(at, k), a, entity.SettingRef(storeScope(id), k)); err != nil {
+				return err
+			}
+		}
+		if err := p.storeSettings(at, id, nil, action, secrets); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// storeSettings records an item for each of keys, a setting the store's
+// own write wrote at the store's scope, with action, and writes each of
+// secrets there through the settings resource's write, recording its item.
+func (p *planner) storeSettings(at string, id [16]byte, keys []string, action planAction, secrets map[string]json.RawMessage) error {
+	slices.Sort(keys)
+	for _, k := range keys {
+		if err := p.add(settingMark(at, k), settingMark(at, k), action, entity.SettingRef(storeScope(id), k)); err != nil {
+			return err
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(secrets)) {
+		if err := p.settingItem(settingMark(at, k), storeScope(id), k, secrets[k]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -348,10 +480,16 @@ func (p *planner) planNamespaces() error {
 				return judged(item, err)
 			}
 			p.namespaces[name] = entity.NamespaceID(wrote)
-			p.add(entity.ResourceNamespace, name, planCreate, entity.ResourceRef{Kind: entity.ResourceNamespace, ID: wrote[:]})
+			if err := p.add(item, name, planCreate, recordRef(entity.ResourceNamespace, wrote)); err != nil {
+				return err
+			}
+			for _, k := range slices.Sorted(maps.Keys(spec.Settings)) {
+				if err := p.add(settingMark(item+".settings", k), settingMark(item+".settings", k), planCreate, entity.SettingRef(namespaceScope(wrote), k)); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		ref := entity.ResourceRef{Kind: entity.ResourceNamespace, ID: id[:]}
 		n, _, err := p.tx.Namespace(id)
 		if err != nil {
 			return err
@@ -360,11 +498,15 @@ func (p *planner) planNamespaces() error {
 		if n.Store != st {
 			createOnly = append(createOnly, "spec.store")
 		}
+		if err := p.add(item, name, planUnchanged, recordRef(entity.ResourceNamespace, id), createOnly...); err != nil {
+			return err
+		}
+		at := len(p.items) - 1
 		changed, err := p.scopeSettings(item+".settings", namespaceScope(id), ns.Settings)
 		if err != nil {
 			return err
 		}
-		p.add(entity.ResourceNamespace, name, actionOf(changed, createOnly), ref, createOnly...)
+		p.items[at].action = actionOf(changed, createOnly)
 	}
 	return nil
 }
@@ -385,7 +527,7 @@ func actionOf(changed bool, createOnly []string) planAction {
 // scopeSettings writes the settings at scope, a record's whole set, to
 // values: each that differs put, and each the scope holds and values does
 // not state removed, every write judged as the settings resource judges
-// it. It reports whether it wrote any.
+// it, each stated recording its item. It reports whether it wrote any.
 //
 // ponytail: the keys the scope holds are listed outside the transaction,
 // which reads a setting by its key only, so a key written there between the
@@ -398,11 +540,11 @@ func (p *planner) scopeSettings(at string, scope entity.SettingScope, values map
 	}
 	changed := false
 	for _, k := range slices.Sorted(maps.Keys(values)) {
-		wrote, err := p.setting(settingMark(at, k), scope, k, values[k])
-		if err != nil {
+		before := len(p.items)
+		if err := p.settingItem(settingMark(at, k), scope, k, values[k]); err != nil {
 			return false, err
 		}
-		changed = changed || wrote
+		changed = changed || p.items[before].action != planUnchanged
 	}
 	for _, k := range slices.Sorted(maps.Keys(had)) {
 		if _, stated := values[k]; stated {
@@ -416,37 +558,38 @@ func (p *planner) scopeSettings(at string, scope entity.SettingScope, values map
 	return changed, nil
 }
 
-// setting puts value at scope's key unless the row holds it already, judged
-// through the settings resource's write core, and reports whether it wrote.
-// A key only a resource's own route writes is refused, as its route refuses
-// it. A key naming a secret writes the version its caller sealed under
-// item, and is unchanged when none was sealed and the row exists.
-func (p *planner) setting(item string, scope entity.SettingScope, key string, value json.RawMessage) (bool, error) {
+// settingItem puts value at scope's key unless the row holds it already,
+// judged through the settings resource's write core, and records its item
+// under name. A key only a resource's own route writes is refused, as its
+// route refuses it. A key naming a secret writes the version its caller
+// sealed under name, and is unchanged when none was sealed and the row
+// exists.
+func (p *planner) settingItem(name string, scope entity.SettingScope, key string, value json.RawMessage) error {
 	if via, ok := ownKeys[key]; ok {
-		return false, &planRefusal{reason: reasonInvalid, item: item, err: errors.New("written by " + via)}
+		return &planRefusal{reason: reasonInvalid, item: name, err: errors.New("written by " + via)}
 	}
 	row, held, err := p.tx.Setting(scope, key)
 	if err != nil {
-		return false, err
+		return err
 	}
 	step := settingStep{scope: scope}
-	if p.d.Settings != nil {
-		if _, secret := p.d.Settings.SecretKind(key); secret {
-			sec, sealed := p.seals[item]
-			switch {
-			case !sealed && held:
-				return false, nil
-			case !sealed:
-				return false, fmt.Errorf("api: %s: a secret's value is sealed before the plan", item)
-			}
-			step.secret, step.fresh = sec, !held
+	if p.secret(key) {
+		sec, sealed := p.seals[name]
+		switch {
+		case !sealed && held:
+			return p.add(name, name, planUnchanged, entity.SettingRef(scope, key))
+		case !sealed:
+			return fmt.Errorf("api: %s: a secret's value is sealed before the plan", name)
 		}
+		step.secret, step.fresh = sec, !held
 	}
 	if !step.sealed() && held && jsonEqual(row.Value, value) {
-		return false, nil
+		return p.add(name, name, planUnchanged, entity.SettingRef(scope, key))
 	}
-	_, _, err = putSettingDoc(p.ctx, p.tx, coreIn(p, scope.ID, key, settingDoc{apiv1.SettingSpec{Value: value}}, step, row.Generation))
-	return true, judged(item, err)
+	if _, _, err := putSettingDoc(p.ctx, p.tx, coreIn(p, scope.ID, key, settingDoc{apiv1.SettingSpec{Value: value}}, step, row.Generation)); err != nil {
+		return judged(name, err)
+	}
+	return p.add(name, name, createdOr(held), entity.SettingRef(scope, key))
 }
 
 // planUsers creates each declared user no user of its name is, or replaces
@@ -471,7 +614,9 @@ func (p *planner) planUsers() error {
 			}
 			if sameUser(userSpecOf(u), sp) {
 				p.users[name] = u.Principal.ID
-				p.add(entity.ResourceUser, name, planUnchanged, userRef(u.Principal.ID))
+				if err := p.add(item, name, planUnchanged, recordRef(entity.ResourceUser, u.Principal.ID)); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -488,13 +633,11 @@ func (p *planner) planUsers() error {
 			return judged(item, err)
 		}
 		p.users[name] = entity.PrincipalID(wrote)
-		p.add(entity.ResourceUser, name, action, userRef(wrote))
+		if err := p.add(item, name, action, recordRef(entity.ResourceUser, wrote)); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-func userRef(id [16]byte) entity.ResourceRef {
-	return entity.ResourceRef{Kind: entity.ResourceUser, ID: id[:]}
 }
 
 // sameUser reports whether a user holding have already holds want, its
@@ -523,7 +666,9 @@ func (p *planner) planGroups() error {
 			}
 			if reflect.DeepEqual(groupOf(g).Spec, sp) {
 				p.groups[name] = g.Principal.ID
-				p.add(entity.ResourceGroup, name, planUnchanged, groupRef(g.Principal.ID))
+				if err := p.add(item, name, planUnchanged, recordRef(entity.ResourceGroup, g.Principal.ID)); err != nil {
+					return err
+				}
 				continue
 			}
 			action, write = planReplace, putGroup
@@ -533,17 +678,22 @@ func (p *planner) planGroups() error {
 			return judged(item, err)
 		}
 		p.groups[name] = entity.PrincipalID(wrote)
-		p.add(entity.ResourceGroup, name, action, groupRef(wrote))
+		if err := p.add(item, name, action, recordRef(entity.ResourceGroup, wrote)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func groupRef(id [16]byte) entity.ResourceRef {
-	return entity.ResourceRef{Kind: entity.ResourceGroup, ID: id[:]}
-}
-
 // principal resolves a grant's or a quota's principal by the kind it names:
 // the user or group the file declares under that name, else the store's.
+//
+// decision: a directory principal is resolved as any other, by the name of
+// the record it holds, so one the directory has not yet resolved to a
+// record is unresolved, as a name nothing holds is: the plan asks no
+// directory. Withdraw this if a file may name a directory principal by its
+// directory name, which would need the directory asked before the
+// transaction.
 func (p *planner) principal(item string, n principalName) (entity.Principal, error) {
 	if n.User != "" {
 		if id, ok := p.users[n.User]; ok {
@@ -551,7 +701,7 @@ func (p *planner) principal(item string, n principalName) (entity.Principal, err
 		}
 		u, ok, err := p.tx.UserNamed(n.User)
 		if err != nil || !ok {
-			return entity.Principal{}, cmpErr(err, unresolved(item, principalText(n)))
+			return entity.Principal{}, orRefusal(err, unresolved(item, principalText(n)))
 		}
 		return u.Principal, nil
 	}
@@ -560,13 +710,13 @@ func (p *planner) principal(item string, n principalName) (entity.Principal, err
 	}
 	g, ok, err := p.tx.GroupNamed(n.Group)
 	if err != nil || !ok {
-		return entity.Principal{}, cmpErr(err, unresolved(item, principalText(n)))
+		return entity.Principal{}, orRefusal(err, unresolved(item, principalText(n)))
 	}
 	return g.Principal, nil
 }
 
-// cmpErr is err, or refusal when err is nil.
-func cmpErr(err, refusal error) error {
+// orRefusal is err, or refusal when err is nil.
+func orRefusal(err, refusal error) error {
 	if err != nil {
 		return err
 	}
@@ -605,7 +755,9 @@ func (p *planner) planShares() error {
 				return judged(item, err)
 			}
 			p.shares[name] = entity.ShareID(wrote)
-			p.add(entity.ResourceShare, name, planCreate, shareRef(wrote))
+			if err := p.add(item, name, planCreate, recordRef(entity.ResourceShare, wrote)); err != nil {
+				return err
+			}
 			continue
 		}
 		p.shares[name] = cur.ID
@@ -613,7 +765,11 @@ func (p *planner) planShares() error {
 		if idString(ns) != namespaceOf(cur) {
 			createOnly = append(createOnly, "spec.namespace")
 		}
-		if f, ok := foldOf(sh.CaseSensitivity); !ok || f != cur.Fold {
+		f, ok := foldOf(sh.CaseSensitivity)
+		if !ok {
+			return &planRefusal{reason: reasonInvalid, item: item + ".case_sensitivity", err: errors.New("sensitive or insensitive")}
+		}
+		if f != cur.Fold {
 			createOnly = append(createOnly, "spec.case_sensitivity")
 		}
 		changed := sh.Path != cur.Path
@@ -624,13 +780,11 @@ func (p *planner) planShares() error {
 				return judged(item, err)
 			}
 		}
-		p.add(entity.ResourceShare, name, actionOf(changed, createOnly), shareRef(cur.ID), createOnly...)
+		if err := p.add(item, name, actionOf(changed, createOnly), recordRef(entity.ResourceShare, cur.ID), createOnly...); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-func shareRef(id [16]byte) entity.ResourceRef {
-	return entity.ResourceRef{Kind: entity.ResourceShare, ID: id[:]}
 }
 
 // root is a new share's root as its create takes it, its owner and group
@@ -665,7 +819,7 @@ func (p *planner) share(item, name string) (entity.ShareID, error) {
 	}
 	sh, ok, err := p.tx.ShareNamed(name)
 	if err != nil || !ok {
-		return entity.ShareID{}, cmpErr(err, unresolved(item, "share "+strconv.Quote(name)))
+		return entity.ShareID{}, orRefusal(err, unresolved(item, "share "+strconv.Quote(name)))
 	}
 	return sh.ID, nil
 }
@@ -691,13 +845,17 @@ func (p *planner) planGrants() error {
 				return err
 			}
 			if found && cur.Access.String() == g.Access {
-				p.add(entity.ResourceGrant, name, planUnchanged, ref)
+				if err := p.add(item, name, planUnchanged, ref); err != nil {
+					return err
+				}
 				continue
 			}
 			if _, _, err := putGrant(p.ctx, p.tx, coreIn(p, share, idString(pr.ID), grantDoc{g.GrantSpec}, struct{}{}, cur.Version)); err != nil {
 				return judged(item, err)
 			}
-			p.add(entity.ResourceGrant, name, createdOr(found), ref)
+			if err := p.add(item, name, createdOr(found), ref); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -753,14 +911,12 @@ func (p *planner) quota(shareName, name, item string, n *principalName, spec api
 		return err
 	}
 	if have := quotaSpecOf(cur); found && have == spec || !found && spec == (apiv1.QuotaSpec{}) {
-		p.add(entity.ResourceQuota, name, planUnchanged, ref)
-		return nil
+		return p.add(item, name, planUnchanged, ref)
 	}
 	if _, _, err := putQuota(p.ctx, p.tx, coreIn(p, share, sub, quotaDoc{spec}, struct{}{}, cur.Version)); err != nil {
 		return judged(item, err)
 	}
-	p.add(entity.ResourceQuota, name, createdOr(found), ref)
-	return nil
+	return p.add(item, name, createdOr(found), ref)
 }
 
 // planSettings puts each setting the file states at the installation's
@@ -783,21 +939,9 @@ func (p *planner) planSettings() error {
 	}
 	for _, sc := range all {
 		for _, k := range slices.Sorted(maps.Keys(sc.settings)) {
-			name := settingMark(sc.at, k)
-			ref := entity.SettingRef(sc.scope, k)
-			_, held, err := p.tx.Setting(sc.scope, k)
-			if err != nil {
+			if err := p.settingItem(settingMark(sc.at, k), sc.scope, k, sc.settings[k]); err != nil {
 				return err
 			}
-			wrote, err := p.setting(name, sc.scope, k, sc.settings[k])
-			if err != nil {
-				return err
-			}
-			action := planUnchanged
-			if wrote {
-				action = createdOr(held)
-			}
-			p.add(entity.ResourceSetting, name, action, ref)
 		}
 	}
 	return nil
