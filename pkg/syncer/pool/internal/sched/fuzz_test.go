@@ -12,7 +12,7 @@ const fuzzSteps = 1000
 // they disagree or an invariant breaks.
 func FuzzSched(f *testing.F) {
 	f.Add([]byte{})
-	f.Add([]byte{0, 7, 0, 3, 0, 1, 0, 2, 0, 10, 0, 40, 0, 20, 0, 60, 0, 70})
+	f.Add([]byte{0x7, 0x3, 0x0, 0x0, 0x1, 0x2, 0x2, 0x13, 0x14, 0x12, 0x46})
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		src := &byteSource{b: data}

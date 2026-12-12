@@ -92,7 +92,7 @@ import (
 //     work that sets the bound.
 //
 //   - A turn a cap cuts short keeps its credit only up to one quantum of its
-//     own store, the quantum it parks in.
+//     own store, the quantum it parks in (the decision: at cutTurn).
 //
 //   - A flow whose head is cancelled, uncovering a larger one, or whose
 //     store's rate falls, stays on its ring in debt past a quantum until its
@@ -242,8 +242,12 @@ type mFC struct {
 	seenF           map[entry]bool // flows on its store's ring while it waited
 	joins           int            // times it joined its store's ring
 	returned        int64
-	lastQ           int64 // the quantum its last turn added
-	visit           bool  // its current turn is its store's visit, counted or cut short before
+	// lastQ is the largest quantum it may carry credit of into its next
+	// turn: its last turn's, or a release's off its turn; endQ the largest
+	// own quantum at any end of a turn of it, cut short or not, since its
+	// last turn started.
+	lastQ, endQ int64
+	visit       bool // its current turn is its store's visit, counted or cut short before
 	// ledger is its deficit as the checks reckon it: the credit its turns
 	// gave, less each charge at dispatch, plus each end's charge less the
 	// worker-time it held; with nothing queued, no credit, and zero once
@@ -252,9 +256,10 @@ type mFC struct {
 	// corrections and the reset rule. The turn-start bound in turnStarted is
 	// the independent check of credit.
 	ledger int64
-	// stale reports that, since its last turn, its head was taken out of
-	// its queue or its store's rate changed while it sat on its ring: its
-	// head's charge is judged again only at its turn.
+	// stale reports that its head was taken out of its queue, or its
+	// store's rate changed, while it sat on its ring, and nothing has judged it
+	// since: no turn, no correction or placing that kept it on the ring, no
+	// leaving the ring. Its head's charge is judged again only then.
 	stale bool
 }
 
@@ -411,6 +416,7 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 		return
 	}
 
+	was := x.est
 	x.rate = max(rate, 1)
 	x.est = m.charge(x, m.cfg.MaxBlock)
 
@@ -418,7 +424,10 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 		m.settle(sc)
 
 		for _, fc := range sc.ring.items {
-			fc.stale = true
+			// A slower rate raises the head's charge, and a faster one
+			// shrinks the quantum a flow in debt was judged against; the
+			// same rate leaves the flow as it was judged.
+			fc.stale = fc.stale || x.est != was
 		}
 	}
 }
@@ -746,7 +755,7 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 			fc.deficit = satAdd(fc.deficit, q)
 		}
 
-		m.credited(fc, fc.deficit-was)
+		m.credit(fc, fc.deficit-was)
 		fc.turn = true
 
 		m.event(fc, was, released)
@@ -801,16 +810,9 @@ func (m *model) release(fc *mFC, q int64) {
 	fc.where = onRing
 }
 
-// credited reports d of credit given fc by a turn, a release or a
-// forgiveness, or taken by a cut turn, to the checks' ledger.
-func (m *model) credited(fc *mFC, d int64) {
-	m.credit(fc, d)
-}
-
 func (m *model) endTurn(sc *mSC) {
 	if fc, ok := sc.ring.at(); ok && fc.turn {
-		fc.turn = false
-		fc.returned = 0
+		m.endsTurn(fc)
 		sc.ring.cur++
 	}
 }
@@ -933,6 +935,8 @@ func (m *model) runnable(fc *mFC) {
 func (m *model) parkIfShort(fc *mFC) bool {
 	ch := m.charge(fc.sc.st, fc.queue[0].e.Size)
 	if satAdd(fc.deficit, own(fc.sc.st)) >= ch {
+		fc.stale = false
+
 		return false
 	}
 
@@ -1059,7 +1063,7 @@ func (m *model) forgive(fc *mFC) {
 	sc.wheel = dropFrom(sc.wheel, fc)
 	was := fc.deficit
 	fc.deficit = m.charge(sc.st, fc.queue[0].e.Size)
-	m.credited(fc, fc.deficit-was)
+	m.credit(fc, fc.deficit-was)
 	fc.due, fc.recSum = sc.round, sc.qsum
 	m.ringFlow(fc)
 }
@@ -1075,6 +1079,7 @@ func (m *model) resit(sc *mSC) {
 
 func (m *model) wheelFlow(fc *mFC, due uint64) {
 	m.endsTurn(fc)
+	fc.stale = false
 	fc.where, fc.due = inWheel, due
 	fc.sc.wheel = append(fc.sc.wheel, fc)
 }
@@ -1086,13 +1091,17 @@ func (m *model) unringFlow(fc *mFC) {
 
 	fc.sc.ring.drop(fc)
 	m.endsTurn(fc)
+	fc.stale = false
 }
 
-// endsTurn sets fc's turn over; the refunds the checks count toward its next
-// turn start from here only if a turn of it was running.
+// endsTurn sets fc's turn over. If a turn of it was running, the refunds the
+// checks count toward its next turn start from here, and the own quantum now
+// bounds what it carries: a turn ends with less than its head's charge, or a
+// cut keeps at most one own quantum, at the rate of that moment.
 func (m *model) endsTurn(fc *mFC) {
 	if fc.turn {
 		fc.returned = 0
+		fc.endQ = max(fc.endQ, own(fc.sc.st))
 	}
 
 	fc.turn = false
@@ -1125,7 +1134,7 @@ func (m *model) emptied(fc *mFC) {
 		m.vacated(sc)
 	}
 
-	fc.where, fc.turn, fc.returned = off, false, 0
+	fc.where, fc.turn, fc.stale = off, false, false
 }
 
 // reset applies the RFC's reset of an emptied queue's deficit: its credit at
@@ -1304,9 +1313,10 @@ func (m *model) flowGated(fc *mFC) bool {
 
 func (m *model) capFlow(fc *mFC) {
 	if fc.where == inWheel {
-		was := fc.deficit
-		m.release(fc, m.quantum(m.cls[fc.sc.c]))
-		m.credited(fc, fc.deficit-was)
+		was, q := fc.deficit, m.quantum(m.cls[fc.sc.c])
+		m.release(fc, q)
+		m.credit(fc, fc.deficit-was)
+		fc.lastQ = max(fc.lastQ, q)
 	}
 
 	if fc.turn {
@@ -1323,7 +1333,7 @@ func (m *model) capFlow(fc *mFC) {
 func (m *model) cutTurn(fc *mFC) {
 	was := fc.deficit
 	fc.deficit = min(fc.deficit, own(fc.sc.st))
-	m.credited(fc, fc.deficit-was)
+	m.credit(fc, fc.deficit-was)
 }
 
 func (m *model) uncapFlow(fl *mFlow) {
@@ -2016,12 +2026,15 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 	// returned since its last turn ended. A turn ends with less than its
 	// head's charge left, a cut turn keeps at most its own quantum, and an
 	// emptied queue keeps none.
-	q := max(fc.lastQ, m.quantum(k), own(fc.sc.st))
+	q := max(fc.lastQ, fc.endQ, m.quantum(k), own(fc.sc.st))
+	// lastQ holds a release's quantum off the flow's turn, and endQ its own
+	// quantum when a turn of it ended, since rates and the class quantum can
+	// fall before its next turn.
 	if !released && before > q+fc.returned {
 		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
 	}
 
-	fc.lastQ = m.quantum(k)
+	fc.lastQ, fc.endQ = m.quantum(k), 0
 
 	// A turn that only parks the flow, in debt, is no turn: a parked flow is
 	// not work waiting, and its store's visit goes on to its next flow. Nor
@@ -2078,7 +2091,7 @@ func (r *run) check() {
 	m := r.m
 
 	if m.inflight > m.cfg.Pool || m.waiters > m.cfg.Waiters {
-		r.failf("S1/S3: %d in flight of %d, %d waiters of %d", m.inflight, m.cfg.Pool, m.waiters, m.cfg.Waiters)
+		r.failf("S1/S20: %d in flight of %d, %d waiters of %d", m.inflight, m.cfg.Pool, m.waiters, m.cfg.Waiters)
 	}
 
 	for _, fl := range m.flows {
@@ -2152,6 +2165,15 @@ const (
 	seqSteps   = 1000
 )
 
+func seedRange(n int) []uint64 {
+	out := make([]uint64, n)
+	for i := range out {
+		out[i] = uint64(i)
+	}
+
+	return out
+}
+
 // TestSchedMatchesModel runs seeded sequences against sched and the model,
 // and fails on the first step where they disagree on what is dispatched,
 // queued or refused, or where an invariant of RFC 3 breaks.
@@ -2161,7 +2183,11 @@ func TestSchedMatchesModel(t *testing.T) {
 		n = shortSeeds
 	}
 
-	for seed := range uint64(n) {
+	// endSeeds are sequences whose flows carry credit kept at a turn's end
+	// across a fall of their own quantum, which the bound must allow.
+	endSeeds := []uint64{104149, 143333}
+
+	for _, seed := range append(seedRange(n), endSeeds...) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
 			steps := 1 + src.intn(seqSteps)
