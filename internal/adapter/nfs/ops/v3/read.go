@@ -63,7 +63,8 @@ func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 // data, at the window translate.ReadWindow gives its offset and count. The
 // reply's post_op_attr is the File the Read answers, as it judged the read,
 // so its size is the size at the read; a client refreshes its attribute
-// cache from it as from a GETATTR. A refused Read answers none. The buffer's
+// cache from it as from a GETATTR. A refused Read answers none, and a READ
+// whose owner or group cannot be spelled answers its data without them. The buffer's
 // bytes are charged once, by the reply reservation core takes at the row's
 // Bound, which counts the data; core releases the handler's reference once
 // the request has its final answer, and the reply's own once it is sent.
@@ -72,13 +73,17 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read
 	off, count := translate.ReadWindow(a.Offset, a.Count)
 	buf := protocol.ReadBuffer(h.Reads, count)
 	rd, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, buf.B))
-	var attrs *fattr3
-	if err == nil {
-		attrs, err = h.postOpAttr(ctx, rd.File)
-	}
 	if err != nil {
 		buf.Release()
 		return read3Res{}, err
+	}
+	// decision: a READ whose attributes cannot be spelled answers its data
+	// with none, since post_op_attr is optional and the bytes are already
+	// read; the client then refreshes its attributes by GETATTR. WRITE's wcc
+	// fails the call instead, as its reply has no data to keep.
+	attrs, aerr := h.postOpAttr(ctx, rd.File)
+	if aerr != nil {
+		attrs = nil
 	}
 	return read3Res{FileAttributes: attrs, Ok: &read3ResOk{Count: uint32(rd.N), EOF: rd.EOF, Data: protocol.Lend(buf, rd.N)}}, nil
 }

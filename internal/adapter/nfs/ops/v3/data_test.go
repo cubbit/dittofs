@@ -101,6 +101,23 @@ func TestReadClampsToRtmax(t *testing.T) {
 	}
 }
 
+// A READ whose owner cannot be spelled still answers its data, with no
+// post_op_attr: the attributes are optional and the bytes are already read.
+func TestReadAnswersItsDataWhenItsAttributesCannotBeSpelled(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	data := []byte("hello")
+	g.put(t, h, 0, data)
+
+	g.rn.Faults.Fail(vfs.OpSpell, vfs.ErrIO)
+	got := g.call(t, procRead, &read3Args{File: nfsFH3{Data: h}, Count: 64}, adaptertest.Expect{})
+	want := append(words(nfs3OK, 0, uint32(len(data)), 1, uint32(len(data))), data...)
+	want = append(want, make([]byte, (4-len(data)%4)%4)...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("a READ whose owner cannot be spelled answered %x, want its data with no attributes %x", got, want)
+	}
+}
+
 // READ's Bound lowers the count to what room holds past the reply's fixed
 // bytes, a multiple of four, and answers a bound within room; a room that
 // cannot hold four bytes is not ok, and a count of 0 stays 0.
