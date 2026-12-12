@@ -867,7 +867,10 @@ stream ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%2
 chunk and discards it, so it adds CPU, not memory. Every size the syncer bounds,
 charges or budgets is an encoded size; the **largest encoded block** is the
 header cap plus the block target plus one chunk ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P2), each chunk at
-its encoded bound, `MaxDecodeLen(Max)` as above. The whole process's bound is
+its encoded bound, `MaxDecodeLen(Max)` as above, the block target counted in
+chunks of `Max`, rounded up; a block cut into shorter chunks carries one fixed
+encoding overhead per extra chunk, about 0.25% at a 4 MiB block, which the
+figure does not count. The whole process's bound is
 the uploader's number plus the fetcher's.
 
 Relocation reads its sources and then uploads a target, and what it holds
