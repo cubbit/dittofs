@@ -2,6 +2,7 @@ package pool_test
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -108,10 +109,13 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
 
-	// Both probes on registers, so a refusal of every registration cannot
-	// pass as the probe refusal.
-	if id, err := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true}); err != nil || id == 0 {
-		t.Fatalf("Register with both probes on = %d, %v; want a StoreID and nil", id, err)
+	// Both probes on is not refused as a probe off, so a refusal of every
+	// registration cannot pass as the probe refusal.
+	if id, err := pool.RegisterNoStore(s, "on"); err != nil || id == 0 {
+		t.Fatalf("registering with both probes on = %d, %v; want a StoreID and nil", id, err)
+	}
+	if _, err := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true}); strings.Contains(fmt.Sprint(err), "probe off") {
+		t.Fatalf("Register with both probes on = %v, want no probe-off refusal", err)
 	}
 
 	for _, probes := range []syncer.Probes{{PutProbe: false, GetProbe: true}, {PutProbe: true, GetProbe: false}, {}} {

@@ -166,9 +166,12 @@ func (p *pool) enter() error {
 // leave counts a caller out, releasing Close when it was the last one.
 func (p *pool) leave() {
 	if p.inside.Add(-1) == 0 && p.closed.Load() {
-		p.drainOnce.Do(func() { close(p.drained) })
+		p.release()
 	}
 }
+
+// release lets Close return, once.
+func (p *pool) release() { p.drainOnce.Do(func() { close(p.drained) }) }
 
 func (p *pool) Register(name string, st syncer.Store, probe syncer.ProbeKey, probes syncer.Probes) (syncer.StoreID, error) {
 	// decision: a registration with a probe off is refused. Its first caller
@@ -178,7 +181,15 @@ func (p *pool) Register(name string, st syncer.Store, probe syncer.ProbeKey, pro
 	if !probes.PutProbe || !probes.GetProbe {
 		return 0, fmt.Errorf("syncer: %w: store %q registered with a probe off (%+v)", remote.ErrInvalid, name, probes)
 	}
+	if st == nil {
+		return 0, fmt.Errorf("syncer: %w: store %q registered with no Store", remote.ErrInvalid, name)
+	}
+	return p.register(name, st, probe, probes)
+}
 
+// register adds a store to the registry and mints its id. It makes no call
+// on st.
+func (p *pool) register(name string, st syncer.Store, probe syncer.ProbeKey, probes syncer.Probes) (syncer.StoreID, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed.Load() {
@@ -222,20 +233,29 @@ func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error)
 }
 
 // Close stops accepting work and returns once no caller is inside the
-// syncer. A second Close is a call after Close and is refused.
+// syncer and no registry call is under way. A second Close is a call after
+// Close and is refused. Close called from inside a transfer call or a Fetch
+// loop body deadlocks, and a loop body that never ends holds it.
 func (p *pool) Close() error {
 	if !p.closed.CompareAndSwap(false, true) {
 		return errClosed()
 	}
+	// A registry call that passed its closed check before the flag was set
+	// still holds mu; taking it once waits that call out, and every later
+	// one sees the flag.
+	p.mu.Lock()
+	p.mu.Unlock() //nolint:staticcheck // an empty critical section is the wait
 	if p.inside.Load() == 0 {
-		p.drainOnce.Do(func() { close(p.drained) })
+		p.release()
 	}
 	<-p.drained
 	return nil
 }
 
 // Stats walks the registry under its lock: each half lists every registered
-// store and every open flow, in the order their ids were minted.
+// store and every open flow, in the order their ids were minted. The halves'
+// own counters replace this shared walk with per-half data; they do not
+// extend it.
 func (p *pool) Stats() syncer.Stats {
 	st := syncer.Stats{
 		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
@@ -270,6 +290,10 @@ type flow struct {
 
 	// closed is set by Close under p.mu and read by the transfer calls with
 	// no lock.
+	//
+	// ponytail: read without the half's lock, so a transfer call racing
+	// Flow.Close can pass the check and run after Flow.Close returned. Read it
+	// under the half's lock in admission once the halves queue transfers.
 	closed atomic.Bool
 }
 
@@ -327,7 +351,7 @@ func (f *flow) Health(remote.Direction) error { return errNotBuilt }
 
 // Close takes the flow off its store, so Unregister can drop the store once
 // every flow on it is closed. A second Close, or a Close after the syncer's,
-// is refused.
+// is refused: a flow dies with its syncer.
 func (f *flow) Close() error {
 	p := f.p
 	p.mu.Lock()

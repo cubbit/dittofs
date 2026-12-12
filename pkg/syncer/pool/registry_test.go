@@ -3,6 +3,8 @@ package pool_test
 import (
 	"errors"
 	"fmt"
+	"iter"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -10,15 +12,16 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
-// The registry makes no Store call, so its tests register a nil Store; the
-// opener's rows repeat them over a real one.
+// The registry makes no Store call, so its tests register through
+// RegisterNoStore, with no Store behind the id.
 var bothProbes = syncer.Probes{PutProbe: true, GetProbe: true}
 
 func register(t *testing.T, s syncer.Syncer, name string) syncer.StoreID {
 	t.Helper()
-	id, err := s.Register(name, nil, syncer.ProbeKey{}, bothProbes)
+	id, err := pool.RegisterNoStore(s, name)
 	if err != nil {
 		t.Fatalf("Register(%q) = %v, want nil", name, err)
 	}
@@ -34,14 +37,22 @@ func openFlow(t *testing.T, s syncer.Syncer, id syncer.StoreID) syncer.Flow {
 	return f
 }
 
-// drain ranges over a stream and returns the first error it yields.
-func drain(seq func(func(remote.Chunk, error) bool)) error {
+// refused ranges over a stream that should be refused and returns its error,
+// failing t unless the stream yields exactly once.
+func refused(t *testing.T, seq iter.Seq2[remote.Chunk, error]) error {
+	t.Helper()
+	var first error
+	n := 0
 	for _, err := range seq {
-		if err != nil {
-			return err
+		if n == 0 {
+			first = err
 		}
+		n++
 	}
-	return nil
+	if n != 1 {
+		t.Errorf("a refused stream yielded %d times, want once", n)
+	}
+	return first
 }
 
 func TestRegistryRefusesEachInvalidCall(t *testing.T) {
@@ -79,7 +90,7 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 		{"Register after Close", func(t *testing.T) error {
 			s := newSyncer(t)
 			closeSyncer(t, s)
-			_, err := s.Register("a", nil, syncer.ProbeKey{}, bothProbes)
+			_, err := pool.RegisterNoStore(s, "a")
 			return err
 		}},
 		{"Unregister of a StoreID never minted", func(t *testing.T) error {
@@ -128,10 +139,10 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 			return closedFlow(t).Upload(t.Context(), remote.Name{}, 1, nil)
 		}},
 		{"Fetch on a closed flow", func(t *testing.T) error {
-			return drain(closedFlow(t).Fetch(t.Context(), remote.Name{}, nil))
+			return refused(t, closedFlow(t).Fetch(t.Context(), remote.Name{}, nil))
 		}},
 		{"Prefetch on a closed flow", func(t *testing.T) error {
-			return drain(closedFlow(t).Prefetch(t.Context(), remote.Name{}, nil))
+			return refused(t, closedFlow(t).Prefetch(t.Context(), remote.Name{}, nil))
 		}},
 		{"Upload after Close", func(t *testing.T) error {
 			s := newSyncer(t)
@@ -143,7 +154,7 @@ func TestRegistryRefusesEachInvalidCall(t *testing.T) {
 			s := newSyncer(t)
 			seq := openFlow(t, s, register(t, s, "a")).Fetch(t.Context(), remote.Name{}, nil)
 			closeSyncer(t, s)
-			return drain(seq)
+			return refused(t, seq)
 		}},
 	}
 	for _, tc := range cases {
@@ -181,44 +192,71 @@ func TestRegistryLeavesAnOpenFlowsCallsUnrefused(t *testing.T) {
 	if err := f.Upload(t.Context(), remote.Name{}, 1, nil); errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("Upload on an open flow = %v, want no remote.ErrInvalid", err)
 	}
-	if err := drain(f.Fetch(t.Context(), remote.Name{}, nil)); errors.Is(err, remote.ErrInvalid) {
-		t.Errorf("Fetch on an open flow = %v, want no remote.ErrInvalid", err)
+	for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {
+		if errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("Fetch on an open flow yielded %v, want no remote.ErrInvalid", err)
+		}
+	}
+}
+
+func TestRegisterRefusesANilStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	s := newSyncer(t)
+	id, err := s.Register("nil", nil, syncer.ProbeKey{}, bothProbes)
+	if !errors.Is(err, remote.ErrInvalid) || id != 0 {
+		t.Fatalf("Register with a nil Store = %d, %v; want 0 and an error wrapping remote.ErrInvalid", id, err)
+	}
+	if got := s.Stats().Upload.Stores; len(got) != 0 {
+		t.Errorf("Stats().Upload.Stores after a refused Register = %v, want none", got)
 	}
 }
 
 func TestUnregisterDropsTheStoreOnceItsFlowsAreClosed(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
-	gone, kept := register(t, s, "gone"), register(t, s, "kept")
-	f := openFlow(t, s, gone)
-	keptFlow := openFlow(t, s, kept)
-
-	st := s.Stats()
-	for _, h := range []syncer.Half{st.Upload, st.Fetch} {
-		if len(h.Stores) != 2 || h.Stores[0].Store != gone || h.Stores[0].Name != "gone" || h.Stores[1].Store != kept {
-			t.Fatalf("Stats().Stores before Unregister = %v, want gone (%d) then kept (%d)", storeIDs(h), gone, kept)
-		}
-		if len(h.Flows) != 2 || h.Flows[0] != (syncer.FlowStats{Flow: f.ID(), Store: gone}) {
-			t.Fatalf("Stats().Flows before Unregister = %+v, want flow %d on store %d first", h.Flows, f.ID(), gone)
+	// Twenty stores, more than one small map's group, so a walk that skips
+	// the sort lists them out of order on almost every run.
+	var ids []syncer.StoreID
+	var flows []syncer.Flow
+	names := map[syncer.StoreID]string{}
+	for i := range 20 {
+		name := fmt.Sprintf("s%d", i)
+		id := register(t, s, name)
+		ids = append(ids, id)
+		names[id] = name
+		flows = append(flows, openFlow(t, s, id))
+	}
+	check := func(when string, ids []syncer.StoreID, flows []syncer.Flow) {
+		t.Helper()
+		st := s.Stats()
+		for _, h := range []syncer.Half{st.Upload, st.Fetch} {
+			got := storeIDs(h)
+			var want []string
+			for _, id := range ids {
+				want = append(want, fmt.Sprintf("%d:%s", id, names[id]))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("Stats().Stores %s = %v, want %v", when, got, want)
+			}
+			var wantFlows []syncer.FlowStats
+			for i, f := range flows {
+				wantFlows = append(wantFlows, syncer.FlowStats{Flow: f.ID(), Store: ids[i]})
+			}
+			if !slices.Equal(h.Flows, wantFlows) {
+				t.Errorf("Stats().Flows %s = %+v, want %+v", when, h.Flows, wantFlows)
+			}
 		}
 	}
+	check("before Unregister", ids, flows)
 
-	if err := f.Close(); err != nil {
+	gone := ids[2]
+	if err := flows[2].Close(); err != nil {
 		t.Fatalf("Flow.Close = %v, want nil", err)
 	}
 	if err := s.Unregister(gone); err != nil {
 		t.Fatalf("Unregister(%d) after its flow closed = %v, want nil", gone, err)
 	}
-
-	st = s.Stats()
-	for _, h := range []syncer.Half{st.Upload, st.Fetch} {
-		if len(h.Stores) != 1 || h.Stores[0].Store != kept {
-			t.Errorf("Stats().Stores after Unregister(%d) = %v, want only store %d", gone, storeIDs(h), kept)
-		}
-		if len(h.Flows) != 1 || h.Flows[0] != (syncer.FlowStats{Flow: keptFlow.ID(), Store: kept}) {
-			t.Errorf("Stats().Flows after Unregister(%d) = %+v, want only flow %d", gone, h.Flows, keptFlow.ID())
-		}
-	}
+	check(fmt.Sprintf("after Unregister(%d)", gone), slices.Delete(ids, 2, 3), slices.Delete(flows, 2, 3))
 }
 
 // storeIDs names each store a half lists by its id and name.
@@ -318,6 +356,47 @@ func TestCloseWaitsForACallerInside(t *testing.T) {
 			}
 		default:
 			t.Fatal("Close did not return once the stream's loop ended")
+		}
+	})
+}
+
+// A fetch first ranged after Close began is refused once and does not
+// release Close while an earlier caller is still inside.
+func TestCloseRefusesACallerArrivingWhileItWaits(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		s := newSyncer(t)
+		f := openFlow(t, s, register(t, s, "a"))
+		closed := make(chan error, 1)
+		blocked := func(when string) {
+			t.Helper()
+			synctest.Wait()
+			select {
+			case err := <-closed:
+				t.Fatalf("Close returned %v %s, want it to wait for the caller inside", err, when)
+			default:
+			}
+		}
+		for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {
+			if errors.Is(err, remote.ErrInvalid) {
+				t.Fatalf("stream A on an open flow yielded %v, want no remote.ErrInvalid", err)
+			}
+			go func() { closed <- s.Close() }()
+			blocked("while stream A was open")
+			if err := refused(t, f.Fetch(t.Context(), remote.Name{}, nil)); !errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("stream B ranged after Close began yielded %v, want remote.ErrInvalid", err)
+			}
+			blocked("after stream B was refused")
+			break
+		}
+		synctest.Wait()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatalf("Close = %v, want nil", err)
+			}
+		default:
+			t.Fatal("Close did not return once stream A's loop ended")
 		}
 	})
 }
