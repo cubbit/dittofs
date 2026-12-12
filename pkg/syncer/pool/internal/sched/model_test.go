@@ -48,48 +48,51 @@ import (
 //     up to the next power of two above it (at least the RFC's figure, at
 //     most twice it). A store spliced back from the store wheel enters it only
 //     at its first visit.
+//
 //   - A flow in debt is not on its store's ring: it is parked for the rounds
 //     of its own store's quantum that cover its debt, at most 63, and is
 //     credited, at its own turn once spliced back, the quanta its store's
 //     rounds actually gave, capped at its debt plus one quantum. Still short,
 //     it parks again. A parked flow is not work waiting: it caps nothing and is
 //     not counted in the fair share.
+//
 //   - A store whose flows of a class are all parked sits out in the class's
 //     store wheel until its next flow comes due, and is credited the rounds
 //     of the ring's quantum that pass, so beside only faster stores its flows
 //     come back short and park again (the open second exception to O(1)).
 //     While spliced back and not yet visited it is in neither the fair share's
 //     n nor the quantum: the lag of up to one round.
+//
 //   - An empty ring with stores sitting out jumps the class's rounds to the
 //     next store-wheel slot, at the quantum of the ring and that slot's
 //     stores. When a Next has jumped twice and the ring empties again with
 //     nothing dispatched, the first flow its second jump released short is
 //     forgiven the rest of its debt and served.
+//
 //   - A store or flow found at its cap leaves its ring and rejoins at its own
 //     Done once below, or when nothing else of the class is on the ring; a
 //     store off the ring at its cap gets no store turn, so its flows are
 //     credited nothing meanwhile.
+//
 //   - The fair share tests only the store about to be served, and redirects
 //     to the oldest store on the ring holding none.
+//
 //   - Displacement ties go to the first flow key after the last victim's,
 //     wrapping; a demand whose own queue is full evicts too.
+//
 //   - The per-store bound stays at the cap: nothing outside the package lowers
 //     it, so the model has no bound below the cap.
 //
-// It also copies behaviour no decision of the scheduler names, which the
-// checks below exempt by name so that the runs stay comparable:
+//   - A turn a cap cuts short keeps its credit only up to one quantum of its
+//     own store, the quantum it parks in.
 //
-//   - A deficit is reset only once its flow's queue is empty and nothing of it
-//     runs: a flow whose queue empties while a transfer runs, and refills
-//     before that transfer ends, keeps its credit, a quantum a turn with no
-//     bound, and later dispatches several blocks in one turn beside a
-//     backlogged flow of its store.
-//   - A turn a cap cuts short keeps the credit it was given less what it
-//     dispatched, so repeated cuts carry credit past one quantum.
 //   - A flow whose head is cancelled, uncovering a larger one, stays on its
-//     ring in debt past a quantum until its turn parks it.
+//     ring in debt past a quantum until its turn parks it (the decision: at
+//     Remove); the checks exempt it by name.
+//
 //   - A store's visit goes on to its next flow when the flow holding the turn
-//     parks at it, or leaves the ring mid-turn.
+//     parks at it, or leaves the ring mid-turn (the decision: at
+//     unringFlow); the checks exempt it by name.
 type model struct {
 	cfg        sched.Config
 	stores     map[sched.StoreKey]*mStore
@@ -228,16 +231,12 @@ type mFC struct {
 	seenF           map[entry]bool // flows on its store's ring while it waited
 	joins           int            // times it joined its store's ring
 	returned        int64
-	// lastQ is the quantum its last turn added. Since its deficit was last
-	// zero or below: refilled reports that its queue emptied and refilled
-	// with credit while a transfer ran, and cut that a cap ended a turn of
-	// its with credit left.
-	lastQ         int64
-	refilled, cut bool
-	visit         bool // its current turn is its store's visit, counted or cut short before
+	lastQ           int64 // the quantum its last turn added
+	visit           bool  // its current turn is its store's visit, counted or cut short before
 	// ledger is its deficit as the checks reckon it: the credit its turns
 	// gave, less each charge at dispatch, plus each end's charge less the
-	// worker-time it held, zero whenever nothing of it is queued or runs.
+	// worker-time it held; with nothing queued, no credit, and zero once
+	// nothing of it runs either.
 	ledger int64
 	// headGone reports that its head was taken out of its queue while it
 	// sat on its ring, since its last turn: the new head's charge is judged
@@ -772,7 +771,7 @@ func (m *model) release(fc *mFC, q int64) {
 }
 
 // credited reports d of credit given fc by a turn, a release or a
-// forgiveness, to the checks' ledger.
+// forgiveness, or taken by a cut turn, to the checks' ledger.
 func (m *model) credited(fc *mFC, d int64) {
 	if m.credit != nil {
 		m.credit(fc, d)
@@ -893,10 +892,6 @@ func (m *model) catchUp(sc *mSC) {
 
 func (m *model) runnable(fc *mFC) {
 	m.settle(fc.sc)
-
-	if fc.running > 0 && fc.deficit > 0 {
-		fc.refilled = true
-	}
 
 	if fc.running > 0 && m.parkIfShort(fc) {
 		return
@@ -1071,10 +1066,7 @@ func (m *model) parked(fc *mFC) bool {
 func (m *model) emptied(fc *mFC) {
 	sc := fc.sc
 	m.settle(sc)
-
-	if fc.running == 0 {
-		fc.deficit = 0
-	}
+	m.reset(fc)
 
 	switch {
 	case m.parked(fc):
@@ -1095,6 +1087,16 @@ func (m *model) emptied(fc *mFC) {
 	}
 
 	fc.where, fc.turn = off, false
+}
+
+// reset applies the RFC's reset of an emptied queue's deficit: its credit at
+// once, its debt once its running transfers have ended.
+func (m *model) reset(fc *mFC) {
+	if fc.running == 0 {
+		fc.deficit = 0
+	} else {
+		fc.deficit = min(fc.deficit, 0)
+	}
 }
 
 // Ends.
@@ -1145,9 +1147,7 @@ func (m *model) correct(me *mEntry, held time.Duration) {
 
 	fc.deficit = max(satAdd(fc.deficit, me.charge-int64(held)), minDeficit)
 	if len(fc.queue) == 0 {
-		if fc.running == 0 {
-			fc.deficit = 0
-		}
+		m.reset(fc)
 
 		return
 	}
@@ -1174,8 +1174,8 @@ func (m *model) gated(sc *mSC) bool {
 }
 
 func (m *model) capStore(sc *mSC) {
-	if fc, ok := sc.ring.at(); ok && fc.turn && fc.deficit > 0 {
-		fc.cut = true
+	if fc, ok := sc.ring.at(); ok && fc.turn {
+		m.cutTurn(fc)
 	}
 
 	m.endTurn(sc)
@@ -1268,10 +1268,21 @@ func (m *model) capFlow(fc *mFC) {
 		m.credited(fc, fc.deficit-was)
 	}
 
-	fc.cut = fc.cut || fc.turn && fc.deficit > 0
+	if fc.turn {
+		m.cutTurn(fc)
+	}
+
 	m.unringFlow(fc)
 	fc.sc.capped = append(fc.sc.capped, fc)
 	fc.where = atCap
+}
+
+// cutTurn keeps at most one quantum of its own store of the credit of a flow
+// whose turn a cap cut short.
+func (m *model) cutTurn(fc *mFC) {
+	was := fc.deficit
+	fc.deficit = min(fc.deficit, own(fc.sc.st))
+	m.credited(fc, fc.deficit-was)
 }
 
 func (m *model) uncapFlow(fl *mFlow) {
@@ -1939,18 +1950,9 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 
 	// A flow carries into a turn at most what DRR carries, under one
 	// quantum, twice that for a turn a cap cut short, plus what its
-	// transfers returned. Exempt by name, two ways the scheduler keeps
-	// credit past that, each with no bound but the turns it takes: a flow
-	// whose queue emptied while a transfer ran and refilled before it ended,
-	// since a deficit is reset only once nothing of the flow runs; and a flow
-	// whose turn a cap cut short, which keeps the quantum that turn added
-	// less what it dispatched.
-	if before <= 0 {
-		fc.refilled, fc.cut = false, false
-	}
-
+	// transfers returned.
 	q := max(fc.lastQ, m.quantum(k))
-	if !released && !fc.refilled && !fc.cut && before > 2*q+fc.returned {
+	if !released && before > 2*q+fc.returned {
 		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than twice the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
 	}
 
@@ -2024,8 +2026,12 @@ func (r *run) check() {
 				fc.waited, fc.mayWait, fc.seenS, fc.seenF = 0, 0, nil, nil
 			}
 
-			if len(fc.queue) == 0 && fc.running == 0 {
+			switch {
+			case len(fc.queue) > 0:
+			case fc.running == 0:
 				fc.ledger = 0
+			default:
+				fc.ledger = min(fc.ledger, 0)
 			}
 
 			if fc.ledger != fc.deficit {
