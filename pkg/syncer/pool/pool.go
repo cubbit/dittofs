@@ -67,6 +67,10 @@ type Config struct {
 	// start.
 	BlockTarget int64
 
+	// MaxChunks is the block format's cap on the chunks one block carries,
+	// its count cap N (RFC 2 §5, P4).
+	MaxChunks int
+
 	Clock  Clock
 	Logger *slog.Logger
 }
@@ -86,6 +90,8 @@ func (c Config) check() error {
 		return fmt.Errorf("Config.HeaderCap is %d, want more than 0", c.HeaderCap)
 	case c.BlockTarget < minBlockTarget || c.BlockTarget > maxBlockTarget:
 		return fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
+	case c.MaxChunks < 1:
+		return fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
 	case c.Clock == nil:
 		return errors.New("Config.Clock is nil")
 	case c.Logger == nil:
@@ -128,8 +134,11 @@ type pool struct {
 	// caller adds one, then reads closed and, if set, takes its one back and
 	// is refused. Whoever brings inside to zero with closed set closes
 	// drained, once, so Close never polls and holds no lock while it waits.
-	closed    atomic.Bool
-	inside    atomic.Int64
+	closed atomic.Bool
+	inside atomic.Int64
+	// closeHook, when set, runs in Flow.Close between setting the flow's
+	// closed flag and taking it out of the halves; only tests set it.
+	closeHook func()
 	drained   chan struct{}
 	drainOnce sync.Once
 }
@@ -355,6 +364,9 @@ func (f *flow) Close() error {
 	}
 	f.closed.Store(true)
 	delete(f.store.flows, f.id)
+	if p.closeHook != nil {
+		p.closeHook()
+	}
 	for _, h := range p.halves {
 		h.closeFlow(f)
 	}

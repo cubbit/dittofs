@@ -90,14 +90,16 @@ func Rate(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 	return st.halves[i].rate
 }
 
-// DefaultRate is a store's rate before its first transfer is folded,
-// SeedWindow the worker-time its seeded means stand for, and MeanWeight the
-// means' weight.
+// DefaultRate is a store's rate before its first transfer is folded, and
+// SeedWindow the worker-time its seeded means stand for.
 const (
 	DefaultRate = defaultRate
 	SeedWindow  = seedWindow
-	MeanWeight  = meanWeight
 )
+
+// SetCloseHook makes Flow.Close run hook between setting the flow's closed
+// flag and taking it out of the halves. Call it before any Flow.Close.
+func SetCloseHook(s syncer.Syncer, hook func()) { s.(*pool).closeHook = hook }
 
 // WorkerCap is the per-store and per-flow cap of a half of pool workers.
 func WorkerCap(pool int) int { return workerCap(pool) }

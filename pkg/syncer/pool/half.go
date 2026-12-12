@@ -59,25 +59,27 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 }
 
 // largestBlock is the largest encoded block (RFC 3 §2.2): the header cap plus
-// the block target plus one chunk, each chunk at its encoded bound. It
-// saturates at the largest int64; the scheduler bounds every charge below
-// that.
+// the encoded bound of every chunk a block can carry. A block holds at most
+// MaxChunks chunks, each at most Max bytes, and closes at the first chunk
+// that takes its carried bytes to the target, so its chunks' raw bytes sum to
+// less than BlockTarget + Max. Each chunk encodes to its raw length plus an
+// overhead of at most MaxDecodeLen − Max, so the chunks encode to at most
+// BlockTarget + Max + MaxChunks × (MaxDecodeLen − Max). It saturates at the
+// largest int64; the scheduler bounds every charge below that.
 //
-// decision: RFC 3 §2.2 bounds a chunk's encoding at MaxDecodeLen(Max), so the
-// target is read as whole chunks of Max. A block cut into chunks shorter than
-// Max carries one fixed overhead per chunk beyond those counted, about 0.25%
-// at a 4 MiB block, and can exceed this figure by that much. Here it feeds
-// only the charge cap and the quantum, never an allocation, but RFC 3 uses
-// the figure as a bound in §2.2's per-worker memory bound, the staging budget,
-// the export parts cut at it and the copy-staging row, and each carries that
-// slack. A chunk-count field in Config, from which the per-chunk overhead of
-// the format's largest block can be counted, would withdraw it.
+// decision: the per-chunk overhead is bounded by its value at Max, which
+// holds while every registered transform's MaxEncodedLen(n) − n does not
+// shrink as n grows: today each is n, or n plus a constant, and the envelope
+// is a constant. A transform whose overhead is larger for a short chunk than
+// for a chunk of Max breaks the bound; Config would then need the chain's
+// overhead at its worst length instead of MaxDecodeLen.
 func largestBlock(c Config) int64 {
-	chunks := (c.BlockTarget+c.Max-1)/c.Max + 1
-	if c.MaxDecodeLen > (math.MaxInt64-c.HeaderCap)/chunks {
+	raw := c.BlockTarget + c.Max
+	overhead := c.MaxDecodeLen - c.Max
+	if overhead > (math.MaxInt64-c.HeaderCap-raw)/int64(c.MaxChunks) {
 		return math.MaxInt64
 	}
-	return c.HeaderCap + chunks*c.MaxDecodeLen
+	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead
 }
 
 // storeHalf is one store's counters and estimate in one half. The counters
@@ -87,7 +89,7 @@ type storeHalf struct {
 
 	busy    atomic.Int64
 	wait    [classes]histogram
-	refused [sched.Closed + 1]atomic.Uint64 // by sched.Reason; None unused
+	refused [sched.NumReasons]atomic.Uint64 // by sched.Reason; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
 	// the worker-time of the transfers folded, and the rate they give.

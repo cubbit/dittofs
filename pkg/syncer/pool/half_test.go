@@ -139,8 +139,9 @@ func returned(t *testing.T, errs <-chan error, n int, what string, check func(er
 // means seeded as the default rate over the seed window.
 func foldOnce(b int64, n time.Duration) int64 {
 	mb, mn := float64(pool.DefaultRate)*pool.SeedWindow.Seconds(), float64(pool.SeedWindow)
-	mb += (float64(b) - mb) / pool.MeanWeight
-	mn += (float64(n) - mn) / pool.MeanWeight
+	const weight = 8 // RFC 3 §2.9's mean, weight one eighth
+	mb += (float64(b) - mb) / weight
+	mn += (float64(n) - mn) / weight
 	return int64(mb / mn * float64(time.Second))
 }
 
@@ -544,15 +545,35 @@ func TestWorkerCap(t *testing.T) {
 	}
 }
 
-// The largest encoded block is the header cap plus the block target and one
-// chunk, in chunks of Max each at MaxDecodeLen, and saturates rather than
-// overflowing.
-func TestLargestBlock(t *testing.T) {
-	cfg := validConfig()
-	const chunks = 4 + 1 // a 4 MiB target in 1 MiB chunks, and one more
-	if got, want := pool.LargestBlock(cfg), cfg.HeaderCap+chunks*cfg.MaxDecodeLen; got != want {
-		t.Errorf("LargestBlock(%+v) = %d, want %d", cfg, got, want)
+// No block the format allows encodes past the largest encoded block: the
+// header at its cap and each chunk at its raw length plus the overhead at
+// Max, for the worst blocks a fold can close, and the figure saturates rather
+// than overflowing.
+func TestLargestBlockHoldsEveryBlock(t *testing.T) {
+	for _, cfg := range []pool.Config{validConfig(), func() pool.Config {
+		c := validConfig()
+		c.BlockTarget, c.HeaderCap, c.MaxChunks = carver.MaxBlockTarget, 4096, 1024
+		return c
+	}()} {
+		overhead := cfg.MaxDecodeLen - cfg.Max
+		n := int64(cfg.MaxChunks)
+		// The fold closes a block at the first chunk that takes it to the
+		// target, so its chunks' raw bytes are at most BlockTarget + Max - 1.
+		most := cfg.BlockTarget + cfg.Max - 1
+		worst := map[string]int64{
+			"MaxChunks chunks of one byte":                   n * (1 + overhead),
+			"MaxChunks chunks filling the block":             most + n*overhead,
+			"chunks of Max filling the block, under the cap": most + min(n, most/cfg.Max+1)*overhead,
+		}
+		figure := pool.LargestBlock(cfg)
+		for name, chunks := range worst {
+			if got := cfg.HeaderCap + chunks; got > figure {
+				t.Errorf("block target %d, header cap %d: %s encodes to %d, past the largest encoded block, %d",
+					cfg.BlockTarget, cfg.HeaderCap, name, got, figure)
+			}
+		}
 	}
+	cfg := validConfig()
 	cfg.MaxDecodeLen = math.MaxInt64
 	if got := pool.LargestBlock(cfg); got != math.MaxInt64 {
 		t.Errorf("LargestBlock with MaxDecodeLen at the largest int64 = %d, want %d", got, int64(math.MaxInt64))
@@ -825,8 +846,8 @@ func holdEach(w *memory.Wrapper, from, to int) map[int]chan struct{} {
 
 // On a pool of 8 the cap is 6: store A, alone, runs all 8, and once store B
 // has work waiting no dispatch takes A past 6: A is not preempted, but
-// gets no worker back while at or above the cap. On a pool of 1 the cap is the
-// one worker: the second store runs only once the first one's transfer ends.
+// gets no worker back while at or above the cap. On pool 1 the cap's floor of
+// one lets the first store run, and the second runs once its transfer ends.
 func TestUploadStoreCapBindsWhileAnotherStoreWaits(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -897,6 +918,8 @@ func TestUploadStoreCapBindsWhileAnotherStoreWaits(t *testing.T) {
 // each normal transfer after it raises the rate again.
 func TestUploadSlowFirstFoldLeavesTheRateNearTheDefault(t *testing.T) {
 	prof.Watch(t, prof.Options{})
+	// The smallest block target with a small header cap guards against
+	// seeding from the block size: the blend must not move with it.
 	small := validConfig()
 	small.BlockTarget, small.HeaderCap = carver.MinBlockTarget, 4096
 	for _, tc := range []struct {
@@ -924,6 +947,10 @@ func TestUploadSlowFirstFoldLeavesTheRateNearTheDefault(t *testing.T) {
 				if want := foldOnce(1, hang); prev != want {
 					t.Fatalf("rate after one byte in 30 s, the first transfer folded = %d, want the one-eighth blend, %d", prev, want)
 				}
+				if prev <= pool.DefaultRate/6 || prev >= pool.DefaultRate/5 {
+					t.Errorf("rate after one byte in 30 s = %d, want about the default over 5.3, between %d and %d",
+						prev, pool.DefaultRate/6, pool.DefaultRate/5)
+				}
 
 				// 50 ns a byte is 2*10^7 bytes a second, about the default.
 				r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, 50*time.Nanosecond))
@@ -941,4 +968,57 @@ func TestUploadSlowFirstFoldLeavesTheRateNearTheDefault(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A call on a flow Flow.Close has marked closed, but not yet taken out of the
+// halves, is refused as closed at admission, before it can displace another
+// flow's waiter at a full bound.
+func TestUploadOnAClosingFlowDisplacesNoWaiter(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		other := register(t, r.s, "other")
+		y := openFlow(t, r.s, other)
+		paused, resume := make(chan struct{}), make(chan struct{})
+		pool.SetCloseHook(r.s, func() {
+			paused <- struct{}{}
+			<-resume
+		})
+		release := make(chan struct{})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
+		errs := make(chan error, 9)
+		name := 0
+		start := func(f syncer.Flow, class int, out chan<- error) {
+			i := name
+			name++
+			go func() {
+				out <- pool.RunInHalf(pool.UploadHalf, f, t.Context(), class, 1, put(r.w, blockName(i), []byte{1}))
+			}()
+			synctest.Wait()
+		}
+		start(y, pool.Background, errs) // holds the one worker
+		for range 4 {
+			start(y, pool.Background, errs)
+			start(y, pool.Speculation, errs)
+		} // the waiter bound of 8 is full, all on y
+
+		closed := make(chan error, 1)
+		go func() { closed <- r.f.Close() }()
+		<-paused
+		refused := make(chan error, 1)
+		start(r.f, pool.Background, refused) // below its share: it would displace y's speculation
+		returned(t, refused, 1, "Upload on a flow Flow.Close has marked closed", isInvalid)
+		close(resume)
+		if err := <-closed; err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+
+		for _, fs := range r.s.Stats().Upload.Flows {
+			if fs.Flow == y.ID() && fs.QueueDepth.Speculation != 4 {
+				t.Errorf("the other flow's queued speculation after a call on the closing flow = %d, want 4, none displaced", fs.QueueDepth.Speculation)
+			}
+		}
+		close(release)
+		collect(t, errs, 9, "an upload on the other flow", isNil)
+	})
 }

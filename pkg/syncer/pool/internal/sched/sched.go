@@ -41,6 +41,10 @@ const (
 	Displaced
 	Evicted
 	Closed
+
+	// NumReasons is the count of reasons, None included: a new reason goes
+	// above it.
+	NumReasons
 )
 
 var reasons = [...]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
