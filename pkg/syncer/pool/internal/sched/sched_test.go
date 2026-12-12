@@ -362,6 +362,28 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 
 			return r.opsOf()
 		}},
+		{"stores at their bound given work", func(r *rig, n int) uint64 {
+			// Each store holds one worker at its bound of one, its queue
+			// emptied, then is given one more entry; one other store waits.
+			for i := range n {
+				r.store(StoreKey(i), FlowKey(i))
+				r.add(FlowKey(i), Background, block, 1)
+			}
+
+			for range n {
+				r.next()
+			}
+
+			for i := range n {
+				r.s.setBound(StoreKey(i), 1)
+				r.add(FlowKey(i), Background, block, 1)
+			}
+
+			r.store(1<<20, 1<<20)
+			r.add(1<<20, Background, block, 1)
+
+			return r.opsOf()
+		}},
 		{"stores in debt", func(r *rig, n int) uint64 {
 			for i := range n {
 				r.store(StoreKey(i), FlowKey(i))

@@ -804,6 +804,8 @@ func (s *Sched) parkIfShort(fc *flowClass) bool {
 }
 
 // ringFlow links fc onto its store's ring, and the store onto its class's.
+// Every path that puts a flow back with work, Add, place, repark and
+// forgive, comes here.
 func (s *Sched) ringFlow(fc *flowClass) {
 	sc := fc.sc
 	fc.turn = false
@@ -817,12 +819,26 @@ func (s *Sched) ringFlow(fc *flowClass) {
 	case inWheel:
 		s.unwheelStore(sc)
 		s.catchUp(sc)
-		s.joinRing(sc)
+		s.joinStore(sc)
 	case off:
-		s.joinRing(sc)
+		s.joinStore(sc)
 	case atCap:
 		s.recount(sc)
 	}
+}
+
+// joinStore puts sc, off the ring with a flow now on its ring, back on its
+// class's ring, or off the ring at its cap while it holds its bound: such a
+// store cannot run, and on the ring each Next would pay a step to take it off.
+func (s *Sched) joinStore(sc *storeClass) {
+	if s.atBound(sc.st) {
+		sc.where = atCap
+		s.recount(sc)
+
+		return
+	}
+
+	s.joinRing(sc)
 }
 
 // joinRing links sc onto its class's ring and into its quantum bucket.
