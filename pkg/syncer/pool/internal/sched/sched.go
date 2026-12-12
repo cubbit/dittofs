@@ -484,9 +484,9 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 // its number of flows, and a round is counted per level. It walks no store or
 // flow that may not run, but for the one capped store a pool's caps allow.
 func (s *Sched) next(k *class) *Entry {
-	// The count is this Next's: a nil return through the capped step-over
-	// would otherwise carry it into the next Next, whose first jump would
-	// then forgive.
+	// The count and the spare are this Next's: every return leaves them
+	// set, and a count carried in would make the next Next's first jump
+	// count as its second.
 	k.jumps, k.spare = 0, nil
 	skips := 0
 
@@ -898,8 +898,10 @@ func (s *Sched) repark(fc *flowClass) {
 }
 
 // forgive pays the debt of fc, parked short at a Next's second jump, and puts
-// it on its store's ring, its store back on the class ring, so its head is
-// served next.
+// it on its store's ring and its store back on the class ring. The ring was
+// empty, so the store is alone on it and both cursors land on it and on fc:
+// fc's head is served next. It is credited from now, so its turn, as a
+// released flow's, adds nothing to the charge it was paid.
 //
 // decision: the first flow a Next's second jump releases short is forgiven
 // the rest of its debt, even at its own first release, but only when the
@@ -918,9 +920,10 @@ func (s *Sched) repark(fc *flowClass) {
 // and go.
 func (s *Sched) forgive(fc *flowClass) {
 	sc := fc.sc
+	s.catchUp(sc)
 	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 	fc.deficit = s.charge(sc.st, fc.head().Size)
-	fc.due = sc.round
+	fc.due, fc.recSum = sc.round, sc.qsum
 	s.ringFlow(fc)
 }
 
@@ -1097,15 +1100,17 @@ func (s *Sched) rebucket(sc *storeClass) {
 // or a jump spliced back, each that deep in debt, re-parks each, one step
 // each, before a store on the ring dispatches or, the ring empty after a
 // second jump, the first flow that jump released short is forgiven; so a Next
-// jumps at most twice. Second, stores sitting out to one slot beside only
-// faster stores on the ring are credited the ring's smaller quantum, released
-// short and parked again: one Next re- parks each of n such stores, O(n), and
-// that repeats at each slot until the debt is paid: for a store eight times
-// slower, about 6 times for a debt of one own quantum, about 12 for three, up
-// to about 37 at the 63-round cap. Upgrade to a hierarchical wheel when a
-// profile of Next shows the first. The second is an open decision: crediting a
-// sitting-out store at least its own quantum per round passed would close it,
-// and a profile showing those re- parks would force it.
+// jumps at most twice, and walks the slots it reaches before the first
+// dispatch or forgive: each jump's slot plus at most one round after it.
+// Second, stores sitting out to one slot beside only faster stores on the ring
+// are credited the ring's smaller quantum, released short and parked again:
+// one Next re-parks each of n such stores, O(n), and that repeats at each slot
+// until the debt is paid: for a store eight times slower, about 6 times for a
+// debt of one own quantum, about 12 for three, up to about 37 at the 63-round
+// cap. Upgrade to a hierarchical wheel when a profile of Next shows the first.
+// The second is an open decision: crediting a sitting-out store at least its
+// own quantum per round passed would close it, and a profile showing those
+// re-parks would force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }

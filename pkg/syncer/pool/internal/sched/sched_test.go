@@ -511,6 +511,7 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 		{"same slot, one store", 0, true, false, 0, false},
 		{"later slot, one store", 10, true, false, 0, false},
 		{"same slot, after a jump that served another store", 0, false, true, 0, false},
+		{"later slot, after a jump that served another store", 10, false, true, 0, false},
 		{"later slot, A's store had an early flow emptied", 10, false, false, 1, false},
 		{"same slot, both stores had an early flow emptied", 0, false, false, 2, false},
 		{"same slot, a deep store ahead takes the first jump", 0, false, false, 0, true},
@@ -544,10 +545,14 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 			var es []*Entry
 			if tc.prev {
 				r.store(4, 4)
-				es = r.add(4, Background, block, 2)
+				es = r.add(4, Background, block, 40)
 			}
 
-			flows := 3 + tc.stale + len(es)/2
+			flows := 3 + tc.stale
+			if tc.prev {
+				flows++
+			}
+
 			if tc.ahead {
 				r.store(7, 7)
 				r.add(7, Background, block, 2)
@@ -592,10 +597,6 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 				r.s.Done(e, time.Duration(e.charge))
 			}
 
-			if tc.prev {
-				r.over(got[4], 1)
-			}
-
 			// For a later slot, the ring turns 20 rounds first, so B's slot is
 			// within the cap; then B's latest transfer ends with the debt that
 			// parks it to A's slot plus later: its rounds, counted at its own
@@ -614,7 +615,21 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 				r.over(running(FlowKey(5+i)), 1)
 			}
 
-			if tc.later > 0 || tc.stale > 0 || tc.ahead {
+			// The third store ends a transfer a quantum over and parks a round
+			// or two out, its work cut to its head, so a jump serves it first
+			// and it leaves the ring.
+			if tc.prev {
+				r.over(running(4), 1)
+
+				fe := r.fc(4, Background)
+				for _, e := range es {
+					if e != fe.head() {
+						r.s.Remove(e)
+					}
+				}
+			}
+
+			if tc.later > 0 || tc.stale > 0 || tc.ahead || tc.prev {
 				b = running(2)
 			}
 
@@ -667,7 +682,7 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 			}
 
 			if tc.prev {
-				if e := r.next(); e != es[1] {
+				if head, e := r.fc(4, Background).head(), r.next(); e != head {
 					t.Fatalf("the first jump served %v, want the third store's head", e)
 				}
 			}
