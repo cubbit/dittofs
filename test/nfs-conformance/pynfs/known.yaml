@@ -262,7 +262,7 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects, and the run excludes REBT8, which delegations names; each needs the server restarted while it runs, and no suite runs them yet (RFC 21 §13, suites)'
+  reason: 'pynfs omits it: the reboot tests'' flags (reboot) don''t include all, which the run selects, and the run excludes REBT8, which delegations names; each needs the server restarted while it runs, which the reboot option''s cells do (RFC 21 §13, suites)'
   where: {minor: ["0", "1", "2"]}
 - test: GSS*
   status: skip
@@ -591,7 +591,7 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: the reboot tests'' flags (reboot, and delegations for REBT8) include neither all nor gss, which the run selects; each needs the server restarted while it runs, and no suite runs them yet (RFC 21 §13, suites)'
+  reason: 'pynfs omits it: the reboot tests'' flags (reboot, and delegations for REBT8) include neither all nor gss, which the run selects; each needs the server restarted while it runs, which the reboot option''s cells do (RFC 21 §13, suites)'
   where: {option: [kerberos]}
 - test: FSLOC*
   status: skip

@@ -374,6 +374,21 @@ func alias(name string) *cobra.Command {
 	}
 }
 
+// newRestart is the command the program {restart} names runs, with a verb
+// and its arguments after the socket, as pynfs's serverhelper passes them:
+// pynfs's words, never dt's flags.
+func newRestart() *cobra.Command {
+	return &cobra.Command{
+		Use:                "restart SOCKET VERB [ARG...]",
+		Short:              "Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot, and wait for its answer; any other verb is answered at once. The program a cell's {restart} names runs it",
+		Args:               cobra.MinimumNArgs(2),
+		DisableFlagParsing: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return run.AskRestart(args[0], args[1:])
+		},
+	}
+}
+
 func first(s []string) string {
 	if len(s) == 0 {
 		return ""
