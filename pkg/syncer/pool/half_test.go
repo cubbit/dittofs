@@ -570,21 +570,54 @@ func TestLargestBlockIsTheWorstBlockItBounds(t *testing.T) {
 			t.Fatalf("config %+v: %d chunks of Max cannot reach %d raw bytes, so the worst case below is not one", cfg, n, most)
 		}
 		worst := cfg.HeaderCap + most + n*(cfg.MaxDecodeLen-cfg.Max)
-		if got := pool.LargestBlock(cfg); got < worst || got > worst+1 {
-			t.Errorf("LargestBlock with block target %d, header cap %d, %d chunks = %d, want %d to %d, the worst block",
-				cfg.BlockTarget, cfg.HeaderCap, n, got, worst, worst+1)
+		if got, err := pool.LargestBlock(cfg); err != nil || got < worst || got > worst+1 {
+			t.Errorf("LargestBlock with block target %d, header cap %d, %d chunks = %d, %v; want %d to %d, the worst block, and nil",
+				cfg.BlockTarget, cfg.HeaderCap, n, got, err, worst, worst+1)
 		}
 	}
 	for name, bad := range map[string]func(*pool.Config){
 		"MaxDecodeLen": func(c *pool.Config) { c.MaxDecodeLen = math.MaxInt64 },
-		"BlockTarget":  func(c *pool.Config) { c.BlockTarget = math.MaxInt64 },
 		"HeaderCap":    func(c *pool.Config) { c.HeaderCap = math.MaxInt64 - c.BlockTarget },
+		"Max, the header cap past it": func(c *pool.Config) {
+			c.BlockTarget, c.HeaderCap, c.MaxChunks = 4<<20, 1, 2
+			c.Max = math.MaxInt64 - c.BlockTarget
+			c.MaxDecodeLen = c.Max
+		},
 	} {
 		cfg := validConfig()
 		bad(&cfg)
-		if got := pool.LargestBlock(cfg); got != math.MaxInt64 {
-			t.Errorf("LargestBlock with %s too large to sum = %d, want %d", name, got, int64(math.MaxInt64))
+		if got, err := pool.LargestBlock(cfg); err != nil || got != math.MaxInt64 {
+			t.Errorf("LargestBlock with %s too large to sum = %d, %v; want %d, nil", name, got, err, int64(math.MaxInt64))
 		}
+	}
+}
+
+// LargestBlock refuses, naming it, each field the figure reads that New would
+// refuse, with no Clock or Logger set, so the store's limit is never figured
+// from a Config nobody checked.
+func TestLargestBlockRefusesAnInvalidField(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		bad   func(*pool.Config)
+	}{
+		{"Max", func(c *pool.Config) { c.Max = 1<<20 - 1 }},
+		{"MaxDecodeLen", func(c *pool.Config) { c.MaxDecodeLen = c.Max - 1 }},
+		{"HeaderCap", func(c *pool.Config) { c.HeaderCap = 0 }},
+		{"BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MaxBlockTarget + 1 }},
+		{"MaxChunks", func(c *pool.Config) { c.MaxChunks = 0 }},
+	} {
+		cfg := validConfig()
+		cfg.Clock, cfg.Logger = nil, nil
+		tc.bad(&cfg)
+		got, err := pool.LargestBlock(cfg)
+		if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(fmt.Sprint(err), "Config."+tc.field) || got != 0 {
+			t.Errorf("LargestBlock with an invalid %s = %d, %v; want 0 and remote.ErrInvalid naming Config.%s", tc.field, got, err, tc.field)
+		}
+	}
+	cfg := validConfig()
+	cfg.Clock, cfg.Logger = nil, nil
+	if _, err := pool.LargestBlock(cfg); err != nil {
+		t.Errorf("LargestBlock of a valid Config with no Clock or Logger = %v, want nil", err)
 	}
 }
 

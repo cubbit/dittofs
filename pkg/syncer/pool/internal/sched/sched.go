@@ -47,7 +47,10 @@ const (
 	NumReasons
 )
 
-var reasons = [NumReasons]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
+var reasons = [...]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
+
+// A name missing from reasons, or one too many, fails to compile.
+var _ = [1]struct{}{}[len(reasons)-int(NumReasons)]
 
 // Error names the reason as the refusal counter's label does.
 func (r Reason) Error() string {

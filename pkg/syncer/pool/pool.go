@@ -86,6 +86,19 @@ func (c Config) check() error {
 		return fmt.Errorf("Config.UploadWorkers is %d, want at least 1", c.UploadWorkers)
 	case c.FetchWorkers < 1:
 		return fmt.Errorf("Config.FetchWorkers is %d, want at least 1", c.FetchWorkers)
+	case c.Clock == nil:
+		return errors.New("Config.Clock is nil")
+	case c.Logger == nil:
+		return errors.New("Config.Logger is nil")
+	}
+	return c.checkBlock()
+}
+
+// checkBlock returns the first field the largest encoded block reads that is
+// invalid, naming it. It reads no Clock or Logger, so LargestBlock can run it
+// on a Config built for the store's limit alone.
+func (c Config) checkBlock() error {
+	switch {
 	case c.Max < minMax:
 		return fmt.Errorf("Config.Max is %d, want at least %d", c.Max, minMax)
 	case c.MaxDecodeLen < c.Max:
@@ -96,10 +109,6 @@ func (c Config) check() error {
 		return fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
 	case c.MaxChunks < 1:
 		return fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
-	case c.Clock == nil:
-		return errors.New("Config.Clock is nil")
-	case c.Logger == nil:
-		return errors.New("Config.Logger is nil")
 	}
 	return nil
 }
@@ -110,7 +119,10 @@ func New(cfg Config) (syncer.Syncer, error) {
 	if err := cfg.check(); err != nil {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
-	maxBlock := LargestBlock(cfg)
+	maxBlock, err := LargestBlock(cfg)
+	if err != nil {
+		return nil, err
+	}
 	return &pool{
 		cfg:     cfg,
 		halves:  [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},

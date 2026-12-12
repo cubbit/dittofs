@@ -11,6 +11,10 @@ import (
 // process's.
 type Registry struct{ r *registry }
 
+// Process is the process's registry, holding every transform compiled into
+// the test binary, for a row that reads the shipped transforms' bounds.
+func Process() Registry { return Registry{process} }
+
 // NewRegistry returns an empty registry.
 func NewRegistry() Registry { return Registry{newRegistry()} }
 

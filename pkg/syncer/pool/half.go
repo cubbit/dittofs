@@ -67,11 +67,15 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // chunks' raw bytes sum to less than BlockTarget + Max. Each chunk encodes to
 // its raw length plus an overhead of at most MaxDecodeLen − Max, so the
 // chunks encode to at most BlockTarget + Max + MaxChunks × (MaxDecodeLen −
-// Max). It saturates at the largest int64 for any field too large to sum.
+// Max). It refuses, wrapping remote.ErrInvalid and naming the field, a Config
+// whose Max, MaxDecodeLen, HeaderCap, BlockTarget or MaxChunks New would
+// refuse, so a figure below real blocks is never returned; it reads no other
+// field. It saturates at the largest int64 for any field too large to sum.
 //
 // decision: two inputs carry the bound. The header cap must count the census
 // as well as the index, one entry per stage at its longest, as the codec
-// writes it. The per-chunk overhead is bounded by its value at Max, which
+// writes it; the writer refuses a census past one entry per stage
+// (pkg/remote/codec/put.go:274). The per-chunk overhead is bounded by its value at Max, which
 // holds while every registered transform's MaxEncodedLen(n) − n does not
 // shrink as n grows (RFC 5 §3.1): today each is n or n plus a constant, and
 // the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
@@ -79,19 +83,24 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // blocks that a raw copy would put past this figure; Config.BlockTarget must
 // be the largest target any served namespace has used. A separate put limit
 // at the format's maximum would lift it.
-func LargestBlock(c Config) int64 {
+func LargestBlock(c Config) (int64, error) {
+	if err := c.checkBlock(); err != nil {
+		return 0, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
+	}
+	// This guard makes the bound explicit; no row can fail without it, since
+	// the next one also catches a raw that wrapped.
 	if c.BlockTarget > math.MaxInt64-c.Max {
-		return math.MaxInt64
+		return math.MaxInt64, nil
 	}
 	raw := c.BlockTarget + c.Max
 	if c.HeaderCap > math.MaxInt64-raw {
-		return math.MaxInt64
+		return math.MaxInt64, nil
 	}
 	overhead := c.MaxDecodeLen - c.Max
 	if overhead > (math.MaxInt64-c.HeaderCap-raw)/int64(c.MaxChunks) {
-		return math.MaxInt64
+		return math.MaxInt64, nil
 	}
-	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead
+	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead, nil
 }
 
 // storeHalf is one store's counters and estimate in one half. The counters
