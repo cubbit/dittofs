@@ -1814,12 +1814,16 @@ func TestRefundWhileEmptyIsDropped(t *testing.T) {
 	}
 }
 
-// A flow whose turns its store's cap cuts short, beside another store, keeps
-// at most one quantum of its own store's credit, however many cuts.
+// A flow whose turns its store's cap cuts short, beside a slower store,
+// keeps at most one quantum of its own store's credit, however many cuts,
+// though each turn gives it the slower store's larger quantum.
 func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
+	const slower = 8 // store 2's estimate is eight times store 1's
+
 	r := newRig(t, 2, 1)
 	r.store(1, 1)
-	r.store(2, 2)
+	r.s.AddStore(2, rate/slower)
+	r.s.AddFlow(2, 2)
 
 	// Each flow is alone on its store, so no flow cap binds: each dispatch
 	// takes its store to the cap of one worker beside the other store, which
@@ -1833,7 +1837,7 @@ func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
 		}
 
 		if d := r.fc(1, Background).deficit; d > q {
-			t.Fatalf("after cut %d: flow 1's deficit = %d, want at most one quantum %d", i, d, q)
+			t.Fatalf("after cut %d: flow 1's deficit = %d, want at most store 1's own quantum %d", i, d, q)
 		}
 	}
 }

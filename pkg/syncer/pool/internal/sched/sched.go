@@ -335,7 +335,8 @@ func (s *Sched) RemoveStore(st StoreKey) {
 // it to its new estimate's quantum bucket wherever it is on a ring.
 //
 // decision: a new rate re-judges no flow on a ring: a fall raises its flows'
-// head charges, so a flow can sit on its ring in debt past a quantum, counted
+// head charges, and a rise shrinks the own quantum a flow in debt was judged
+// against, so a flow can sit on its ring in debt past a quantum, counted
 // as work waiting, until its turn parks it; a flow sitting out keeps the
 // estimate it parked with until its store's visit. Re-judging each flow
 // would make SetRate walk the store's flows. Revisit if a profile shows
