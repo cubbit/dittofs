@@ -74,6 +74,22 @@ runs:
         } | sudo tee -a /etc/nix/nix.conf
         echo "Nix will substitute from $NIX_CACHE_URL"
 
+        # The flake's git inputs come from git.linux-nfs.org, a host with
+        # outages. Determinate Nix fetches a git input from its host rather
+        # than substituting it, but uses a store path that is already valid,
+        # so copy each locked source in from the cache first, by the path its
+        # narHash fixes. A source the cache does not hold yet is fetched
+        # from the host as before.
+        for HASH in $(jq -r '.nodes[] | select(.locked.type == "git") | .locked.narHash' flake.lock); do
+          SOURCE=$(nix-store --print-fixed-path --recursive sha256 "$HASH" source)
+          if nix copy --from "$NIX_CACHE_URL" \
+              --option extra-trusted-public-keys "$NIX_CACHE_PUBLIC_KEY" "$SOURCE"; then
+            echo "Copied $SOURCE from the cache"
+          else
+            echo "$SOURCE is not in the cache; Nix will fetch it from its host" >&2
+          fi
+        done
+
     - name: Push realized paths to the cache
       if: inputs.push == 'true'
       shell: bash
@@ -124,9 +140,13 @@ runs:
         # substitutes a locked input by its narHash before fetching it, so
         # publishing their sources lets every reader of this cache, CI or a
         # host on upstream Nix, evaluate the flake without that host. The
-        # path follows from the lock's narHash; a job that evaluated no
-        # installable using an input does not hold it, and skips it rather
-        # than fetch it here.
+        # path follows from the lock's narHash. A job that evaluated no
+        # installable using an input does not hold it, so every input is
+        # fetched here first, or no cell would ever publish the source of a
+        # suite develop's pushes do not run; one the host fails to serve is
+        # left for a later push.
+        nix flake archive >/dev/null ||
+          echo "Some flake inputs could not be fetched; publishing those held" >&2
         SOURCES=()
         for HASH in $(jq -r '.nodes[] | select(.locked.type == "git") | .locked.narHash' flake.lock); do
           SOURCE=$(nix-store --print-fixed-path --recursive sha256 "$HASH" source)
