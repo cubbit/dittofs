@@ -1478,6 +1478,18 @@ func TestRollSixteenAppendersOverFourStreamsWithTheRefillUnderRace(t *testing.T)
 		t.Errorf("an appender's append: %v", err)
 	}
 
+	// A roll that drains its predecessor's seal installs the successor and
+	// returns before that seal writes the successor's header naming it: the
+	// header lands once the predecessor's seal is durable, behind the stream
+	// (RFC 1 §5.2), so a segment a roll has just published reads back with
+	// the spare's zeros at offset 0 until then. WaitSeals settles every seal
+	// the rolls left behind, and each writes its successor's header before it
+	// settles, so the predecessor chain and the states below are the settled
+	// ones.
+	if err := ss.WaitSeals(t.Context()); err != nil {
+		t.Fatalf("waiting out the rolls' behind seals: %v", err)
+	}
+
 	// Every record reads back, byte for byte.
 	if len(results) != appenders*perAppender {
 		t.Fatalf("%d records placed, want %d", len(results), appenders*perAppender)
