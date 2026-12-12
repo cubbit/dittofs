@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -29,21 +30,242 @@ type Divergence struct {
 type comparer struct {
 	profile   string
 	ownerBits bool // compare uid, gid and permissions
+	cached    bool // the drawn mount options let the client cache attributes
+	fold      bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
 	res       *sd.Resolver
 	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
 	ino       [2]map[string]uint64 // side -> path -> inode
 	slotPath  map[string]string
+	dirty     map[string]bool            // path written since its last attribute look
+	written   map[string]bool            // path whose data a step wrote this round
+	links     map[string]map[string]bool // path -> other names of the same object
 }
 
-func newComparer(proto, profile string, res *sd.Resolver) *comparer {
-	return &comparer{
+func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
+	c := &comparer{
 		profile:   profile,
 		ownerBits: proto == "nfs" || profile == "posix",
+		fold:      proto != "nfs",
 		res:       res,
 		prev:      [2]map[string]int64{{}, {}},
 		ino:       [2]map[string]uint64{{}, {}},
 		slotPath:  map[string]string{},
+		dirty:     map[string]bool{},
+		written:   map[string]bool{},
+		links:     map[string]map[string]bool{},
 	}
+	if len(opts) > 0 {
+		if pr, err := ProtocolFor(proto); err == nil {
+			c.cached = pr.CachesAttributes(opts[0])
+		}
+	}
+	return c
+}
+
+// isAttributeLook reports whether op reads attributes through the cache.
+func isAttributeLook(op string) bool {
+	switch op {
+	case "stat", "lstat", "fstat":
+		return true
+	}
+	return false
+}
+
+// takeDirty reports whether path was written since its last look and clears
+// the marks, matching a case alias too (the share compares names without
+// case, so F0 and f0 are the same file).
+func (c *comparer) takeDirty(path string) bool {
+	dirty := c.dirty[path]
+	if c.fold {
+		for k := range c.dirty {
+			if strings.EqualFold(k, path) {
+				dirty = true
+			}
+		}
+	}
+	// Clear only the name looked at: another alias's mark is still a write
+	// that this name has not observed.
+	delete(c.dirty, path)
+	return dirty
+}
+
+// wasWritten reports whether the object path names had its data written this
+// round. Only such a path can show a flush-timing difference; a path that was
+// never written and reports a moved mtime is a server fact.
+func (c *comparer) wasWritten(path string) bool {
+	if c.written[path] {
+		return true
+	}
+	if c.fold {
+		for k := range c.written {
+			if strings.EqualFold(k, path) {
+				return true
+			}
+		}
+	}
+	for q := range c.links[c.linkKey(path)] {
+		if c.written[q] {
+			return true
+		}
+	}
+	return false
+}
+
+// markAliases marks every known name of the same object: a case alias of p,
+// and any path already related to p's inode on either side. A hard link whose
+// other name has not been looked at yet cannot be known, and stays strict.
+func (c *comparer) markAliases(p string) {
+	for i := range c.ino {
+		ino, known := c.ino[i][p]
+		for q, qino := range c.ino[i] {
+			if (c.fold && strings.EqualFold(q, p)) || (known && qino == ino) {
+				c.dirty[q], c.written[q] = true, true
+			}
+		}
+	}
+}
+
+// addLink records that a and b are two names of one object, merging the
+// groups either already belonged to. The relation lasts until a name is
+// unlinked or renamed, so a write through one name keeps a look at the other
+// strict even if the two were never looked at together.
+func (c *comparer) linkKey(p string) string {
+	if c.fold {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+func (c *comparer) addLink(a, b string) {
+	a, b = c.linkKey(a), c.linkKey(b)
+	if a == "" || b == "" || a == b {
+		return
+	}
+	group := map[string]bool{a: true, b: true}
+	for q := range c.links[a] {
+		group[q] = true
+	}
+	for q := range c.links[b] {
+		group[q] = true
+	}
+	for x := range group {
+		for y := range group {
+			if x == y {
+				continue
+			}
+			if c.links[x] == nil {
+				c.links[x] = map[string]bool{}
+			}
+			c.links[x][y] = true
+		}
+	}
+	// A name linked after its object was written is written too.
+	if c.written[a] || c.written[b] {
+		for x := range group {
+			c.written[x] = true
+			c.dirty[x] = true
+		}
+	}
+}
+
+// markWrites records every path whose mtime this step makes the next look
+// observe: the data destination of a write or copy, the file an O_TRUNC or
+// O_CREAT open changes, and the directory a namespace step changes. Missing
+// one would let a server that does not advance that mtime pass as a caching
+// note.
+func (c *comparer) markWrites(s Step, okv ...bool) {
+	ok := true
+	if len(okv) > 0 {
+		ok = okv[0]
+	}
+	// mark records a data write: the only kind whose flush timing can make a
+	// later mtime look lie.
+	mark := func(p string) {
+		if p != "" && p != "." {
+			c.dirty[p], c.written[p] = true, true
+			c.markAliases(p)
+			// A hard link's other names are the same object, even when its
+			// inode has not been looked at yet.
+			for q := range c.links[c.linkKey(p)] {
+				c.dirty[q], c.written[q] = true, true
+				c.markAliases(q)
+			}
+		}
+	}
+	// strict keeps the next look strict without making the path one a flush
+	// can excuse: a namespace or metadata step changes the server's mtime,
+	// but there is no buffered data whose flush could explain a difference.
+	strict := func(p string) {
+		if p != "" && p != "." {
+			c.dirty[p] = true
+			for q := range c.links[c.linkKey(p)] {
+				c.dirty[q] = true
+			}
+		}
+	}
+	data := func(p string) {
+		if ok {
+			mark(p)
+		} else {
+			// A failed write leaves no data whose flush could explain a
+			// later mtime, but the next look must still be strict.
+			strict(p)
+		}
+	}
+	switch s.Op {
+	case "pwrite", "write", "truncate", "ftruncate", "fallocate", "setsparse":
+		data(c.pathOf(s))
+	case "utimensat":
+		strict(c.pathOf(s))
+	case "copy_file_range", "ficlone_range":
+		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
+		data(c.slotPath[s.Args["slot2"]])
+	case "mkdir", "rmdir", "unlink":
+		strict(parentOf(c.pathOf(s)))
+	case "link":
+		// path is the source, path2 the new name in the directory that
+		// changes (DESIGN.md §7.4). Both names are the same object, so both
+		// stay strict, though nothing was written.
+		strict(parentOf(s.Args["path2"]))
+		strict(s.Args["path"])
+		strict(s.Args["path2"])
+	case "rename":
+		strict(parentOf(s.Args["path"]))
+		strict(parentOf(s.Args["path2"]))
+		strict(s.Args["path2"])
+	case "open":
+		flags := s.Args["flags"]
+		if strings.Contains(flags, "O_TRUNC") {
+			data(s.Args["path"])
+		}
+		if strings.Contains(flags, "O_CREAT") {
+			strict(s.Args["path"])
+			strict(parentOf(s.Args["path"]))
+		}
+	case "chmod", "chown", "setowner", "setacl", "aceadd", "acedel", "aceedit",
+		"setdosattr", "setxattr", "removexattr", "setbtime":
+		strict(c.pathOf(s))
+	}
+}
+
+// cachingNote downgrades the one mtime relation a caching client makes
+// time-dependent: a look at a file with no write since its last look may see
+// "unchanged" or "advanced" depending on when the client flushed, and that is
+// the client's cache, not a server difference. Size, type and errno are still
+// compared exactly, and a go-back is never excused. dirty reports a write
+// since the last look: then the advance is the server's fact and stays strict.
+func (c *comparer) cachingNote(s Step, dv *Divergence, dirty, written bool) (string, bool) {
+	// Only a path this round wrote can show a flush-timing difference. A
+	// path never written that reports a moved mtime is a server fact, and a
+	// write since the last look must be seen on both sides.
+	if !c.cached || dirty || !written || dv == nil || dv.Field != "mtime" || !isAttributeLook(s.Op) {
+		return "", false
+	}
+	rel := strings.TrimPrefix(dv.Sig, s.Op+":mtime:")
+	if rel != "advanced/unchanged" && rel != "unchanged/advanced" {
+		return "", false
+	}
+	return fmt.Sprintf("mtime relation %s under attribute caching: %s", rel, dv.Sig), true
 }
 
 func (c *comparer) pathOf(s Step) string {
@@ -95,6 +317,15 @@ func aliasOf(p, of string) bool {
 	return true
 }
 
+// sameObject reports whether p is of, or below it, under this protocol's
+// name rule: case-insensitively on SMB, exactly on NFS's ext4 export.
+func (c *comparer) sameObject(p, of string) bool {
+	if c.fold {
+		return aliasOf(p, of)
+	}
+	return p == of || strings.HasPrefix(p, of+"/")
+}
+
 // forget drops what the comparer knows about paths whose object went away,
 // every path below them, and every name that differs from them only in case.
 //
@@ -116,6 +347,27 @@ func (c *comparer) forget(paths ...string) {
 				kp, _, _ := strings.Cut(k, "|")
 				if aliasOf(kp, p) {
 					delete(c.prev[i], k)
+				}
+			}
+		}
+		for k := range c.dirty {
+			if c.sameObject(k, p) {
+				delete(c.dirty, k)
+			}
+		}
+		for k := range c.written {
+			if c.sameObject(k, p) {
+				delete(c.written, k)
+			}
+		}
+		for a := range c.links {
+			if c.sameObject(a, p) {
+				delete(c.links, a)
+				continue
+			}
+			for b := range c.links[a] {
+				if c.sameObject(b, p) {
+					delete(c.links[a], b)
 				}
 			}
 		}
@@ -149,6 +401,46 @@ func (c *comparer) move(from, to string) {
 			}
 		}
 	}
+	// Keep the write marks and link groups across forget: it drops the
+	// source's case aliases (so a rename does not leave a stale inode
+	// relation), but a write before the rename is still a write after it.
+	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
+	// Only the source's state survives. The replaced target's marks and
+	// groups must not be carried onto the new name, and a case alias of the
+	// source that is not the source itself is dropped like forget does.
+	drop := func(p string) bool {
+		if c.sameObject(p, to) {
+			return true
+		}
+		if lf := strings.ToLower(from); c.fold && strings.EqualFold(p, from) && p != from &&
+			p != lf && !strings.HasPrefix(p, lf+"/") {
+			// A case alias of the source that is not a folded form of the
+			// source's own subtree; the folded key itself is the source.
+			return true
+		}
+		return false
+	}
+	for k := range dirty {
+		if drop(k) {
+			delete(dirty, k)
+		}
+	}
+	for k := range written {
+		if drop(k) {
+			delete(written, k)
+		}
+	}
+	for a, set := range links {
+		if drop(a) {
+			delete(links, a)
+			continue
+		}
+		for b := range set {
+			if drop(b) {
+				delete(set, b)
+			}
+		}
+	}
 	c.forget(from, to)
 	for i := range c.ino {
 		for k, v := range moved[i] {
@@ -163,6 +455,58 @@ func (c *comparer) move(from, to string) {
 			c.slotPath[slot] = np
 		}
 	}
+	nd, nw := map[string]bool{}, map[string]bool{}
+	for p := range dirty {
+		np := p
+		if x, ok := under(p, from, to); ok {
+			np = x
+		}
+		nd[np] = true
+	}
+	for p := range written {
+		np := p
+		if x, ok := under(p, from, to); ok {
+			np = x
+		}
+		nw[np] = true
+	}
+	c.dirty, c.written = nd, nw
+	nl := map[string]map[string]bool{}
+	// Link keys are folded on SMB, so the rename's names fold too.
+	lf, lt := from, to
+	if c.fold {
+		lf, lt = strings.ToLower(from), strings.ToLower(to)
+	}
+	for a, set := range links {
+		na := a
+		if np, ok := under(a, lf, lt); ok {
+			na = np
+		}
+		for b := range set {
+			nb := b
+			if np, ok := under(b, lf, lt); ok {
+				nb = np
+			}
+			if nl[na] == nil {
+				nl[na] = map[string]bool{}
+			}
+			nl[na][nb] = true
+		}
+	}
+	c.links = nl
+}
+
+// cloneLinks copies a link-group map for a move to rebuild.
+func cloneLinks(m map[string]map[string]bool) map[string]map[string]bool {
+	out := make(map[string]map[string]bool, len(m))
+	for k, set := range m {
+		s := make(map[string]bool, len(set))
+		for q := range set {
+			s[q] = true
+		}
+		out[k] = s
+	}
+	return out
 }
 
 // seed records a time the plan set, on both sides: the next look compares
@@ -176,6 +520,11 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	if n := seekDataNote(s, ref, dut); n != "" {
 		return nil, []string{n}
 	}
+	// Mark before the errno check: a write that succeeded on only one side,
+	// or failed after transferring bytes, still changed something, and the
+	// caching rule must not excuse its mtime on a later look. A write that
+	// both sides refused is strict only, not a data write.
+	c.markWrites(s, ref.Errno == 0 || dut.Errno == 0)
 	// A crashed worker is always a finding, on one side or both (DESIGN.md
 	// §9.5): an application must not crash whatever the server answers. A
 	// timeout on both sides is agreement, like any equal errno, and falls
@@ -209,6 +558,8 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		c.slotPath[s.Out] = s.Args["path"]
 	case "unlink", "rmdir":
 		c.forget(path)
+	case "link":
+		c.addLink(s.Args["path"], s.Args["path2"])
 	case "rename":
 		c.move(path, s.Args["path2"])
 	case "utimensat":
@@ -355,6 +706,7 @@ func seekDataNote(s Step, ref, dut Reply) string {
 }
 
 func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence, []string) {
+	var notes []string
 	if r.Type != d.Type {
 		return div(s, "type", r.Type, d.Type), nil
 	}
@@ -374,8 +726,17 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 			return classed(s, "owner", r.Type, fmt.Sprintf("%d:%d", r.UID, r.GID), fmt.Sprintf("%d:%d", d.UID, d.GID)), nil
 		}
 	}
+	dirty, written := false, false
+	if isAttributeLook(s.Op) && path != "" {
+		dirty = c.takeDirty(path)
+		written = c.wasWritten(path)
+	}
 	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
-		return dv, nil
+		if note, ok := c.cachingNote(s, dv, dirty, written); ok {
+			notes = append(notes, note)
+		} else {
+			return dv, nil
+		}
 	}
 	// decision: ctime is not compared. Samba reports a file's ChangeTime as
 	// its modification time, while DittoFS reports when the file last
@@ -415,7 +776,6 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 				fmt.Sprintf("same as %s: %v", other, di == d.Ino)), nil
 		}
 	}
-	var notes []string
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
 		notes = append(notes, fmt.Sprintf("blocks: ref %d, dut %d (allocation-dependent)", r.Blocks, d.Blocks))
 	}

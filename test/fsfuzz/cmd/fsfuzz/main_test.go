@@ -149,10 +149,10 @@ func TestLoadKnown(t *testing.T) {
 	if err != nil || got != nil {
 		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
 	}
-	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Has("x") {
+	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("dfs default path = %v, %v; want the entry", got, err)
 	}
-	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Has("x") {
+	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Match("x", nil) {
 		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
 	}
 }
@@ -226,5 +226,31 @@ func TestFixtureDefaultsPerProtocol(t *testing.T) {
 		if got := nfsConfig(f).State; got != tc.want {
 			t.Fatalf("proto %q: nfs state %q, want %q", tc.proto, got, tc.want)
 		}
+	}
+}
+
+// The coverage table lists every domain value, including the ones a run
+// never drew.
+func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
+	c := newCoverage("smb")
+	c.record(nil, &fuzz.Result{})
+	c.record(map[string]string{"cache": "strict"}, &fuzz.Result{})
+	dir := t.TempDir()
+	if err := c.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !bytes.Contains(b, []byte("cache")) || !bytes.Contains(b, []byte("strict")) {
+		t.Fatalf("drawn value missing:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("(never drawn)")) {
+		t.Fatalf("no never-drawn marker:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("2 rounds")) {
+		t.Fatalf("round count missing:\n%s", s)
 	}
 }

@@ -62,7 +62,7 @@ func (r *Runner) Probe() error {
 		}
 		r.Close()
 		if r.hooks != nil {
-			_ = r.hooks.Remount()
+			_ = r.remountCurrent()
 		}
 		time.Sleep(time.Second)
 	}
@@ -125,7 +125,7 @@ func (r *Runner) probeOnce() error {
 				// server refused; drop them and mount both shares again.
 				r.Close()
 				if r.hooks != nil {
-					_ = r.hooks.Remount()
+					_ = r.remountCurrent()
 				}
 				time.Sleep(500 * time.Millisecond)
 			}

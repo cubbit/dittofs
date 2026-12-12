@@ -147,12 +147,46 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 			}
 		}
 	}
+	// Mount options shrink towards the fixed set: each drawn deviation goes,
+	// one at a time, when the round diverges the same way without it. A
+	// candidate that breaks a Needs rule is not a set the generator could
+	// draw, so it is not tried.
+	for changed := true; changed; {
+		changed = false
+		for _, cand := range mountOptionShrinks(m.Plan) {
+			if try(cand) {
+				_, _ = fmt.Fprintf(log, "  minimise: mount options %s\n", FormatMountOptions(m.Plan.MountOptions))
+				changed = true
+				break // rebuild the candidates from the plan that just shrank
+			}
+		}
+		if len(m.Plan.MountOptions) == 0 {
+			m.Plan.MountOptions = nil
+		}
+	}
 	if m.Plan.Root != "open" {
 		cand := m.Plan.Clone()
 		cand.Root = "open"
 		try(cand)
 	}
 	return m
+}
+
+// mountOptionShrinks returns the plans with one drawn option removed, in a
+// fixed order, skipping a removal that breaks a Needs rule. A candidate is a
+// set the generator could have drawn; the caller decides which one still
+// diverges. The order makes the reported minimal set the same on every replay.
+func mountOptionShrinks(p *Plan) []*Plan {
+	pr, _ := ProtocolFor(p.Proto)
+	var out []*Plan
+	for _, k := range sortedKeys(p.MountOptions) {
+		cand := p.Clone()
+		delete(cand.MountOptions, k)
+		if pr == nil || pr.ValidMountOptions(cand.MountOptions) {
+			out = append(out, cand)
+		}
+	}
+	return out
 }
 
 func sortedKeys(m map[string]string) []string {

@@ -11,17 +11,17 @@ import (
 
 func TestMountOptions(t *testing.T) {
 	for _, vers := range []string{"3", "4.0", "4.1"} {
-		o := MountOptions(vers, "")
+		o := MountOptions(vers, "", nil)
 		for _, want := range []string{"vers=" + vers, "sec=sys", "noac", "lookupcache=none", "sync", "nosymfollow", "local_lock=none", "port=2049"} {
 			if !strings.Contains(o, want) {
 				t.Errorf("%s: missing %s in %s", vers, want, o)
 			}
 		}
 	}
-	if !strings.Contains(MountOptions("3", ""), "mountproto=tcp") {
+	if !strings.Contains(MountOptions("3", "", nil), "mountproto=tcp") {
 		t.Error("v3 should name the mount protocol")
 	}
-	if !strings.Contains(MountOptions("4.1", "12049"), "port=12049") {
+	if !strings.Contains(MountOptions("4.1", "12049", nil), "port=12049") {
 		t.Error("the DittoFS port should override the default")
 	}
 }
@@ -153,5 +153,20 @@ func TestMarkerOwned(t *testing.T) {
 	}
 	if c.markerOwned() {
 		t.Error("another boot's marker owned")
+	}
+}
+
+// A drawn option replaces the fixed one on the NFS mount string.
+func TestMountOptionsDrawOverFixedSet(t *testing.T) {
+	o := MountOptions("3", "", map[string]string{"ac": "yes", "rsize": "4096"})
+	for _, want := range []string{",ac,", ",rsize=4096,"} {
+		if !strings.Contains(","+o+",", want) {
+			t.Errorf("missing %s in %s", want, o)
+		}
+	}
+	for _, gone := range []string{",noac,", ",rsize=1048576,"} {
+		if strings.Contains(","+o+",", gone) {
+			t.Errorf("%s survived in %s", gone, o)
+		}
 	}
 }

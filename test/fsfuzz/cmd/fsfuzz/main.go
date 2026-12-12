@@ -244,6 +244,20 @@ func runCmd(args []string) (int, error) {
 	c.Auth, c.Profile = env.Auth, env.Profile
 	c.Dut = env.Dut
 	n.Dut = env.Dut
+	// Only fill what the fixture recorded: an env.json written before
+	// generator 2 has none of these, and the run flags still name them.
+	if env.Vers != "" {
+		n.Vers = env.Vers
+	}
+	if env.Server != "" {
+		n.Server = env.Server
+	}
+	if env.Port != "" {
+		n.Port = env.Port
+	}
+	if env.Export != "" {
+		n.Export = env.Export
+	}
 	if env.NotRun != "" {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil
@@ -261,6 +275,17 @@ func runCmd(args []string) (int, error) {
 	}
 	defer r.Close()
 	r.SetKnown(known)
+	// The fixture may still carry the option set a previous run left mounted;
+	// the probes and the first round assume the fixed one.
+	if err := r.EnsureMount(nil); err != nil {
+		fmt.Printf("NOT RUN: %v\n", err)
+		return exitNotRun, nil
+	}
+	defer func() {
+		if r.MountedOptions() != nil {
+			_ = r.EnsureMount(nil)
+		}
+	}()
 	if !*noProbe {
 		if err := r.Probe(); err != nil {
 			fmt.Printf("NOT RUN: %v\n", err)
@@ -281,9 +306,6 @@ func runCmd(args []string) (int, error) {
 		if p.Proto != env.Proto {
 			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
 		}
-		if len(p.MountOptions) > 0 {
-			return 2, fmt.Errorf("plan draws mount options, which the fixture does not apply yet")
-		}
 		plans = append(plans, p)
 	} else {
 		for n := *from; n < *from+*count; n++ {
@@ -300,6 +322,7 @@ func runCmd(args []string) (int, error) {
 	commit, _ := exec.Command("git", "-C", c.Repo, "describe", "--always", "--abbrev=9", "--dirty", "--exclude=*").Output()
 	var passed, knownN, failed, notRun int
 	var cases []junitCase
+	cov := newCoverage(env.Proto)
 	for _, p := range plans {
 		res := r.Run(p)
 		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
@@ -323,11 +346,13 @@ func runCmd(args []string) (int, error) {
 			tc, err = handleDivergence(r, res, p, tc, cases, *junitFile, *reports, *minimize, failureMeta{
 				Profile: env.Profile, Auth: env.Auth,
 				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)),
+				MountOptions: p.MountOptions,
 			})
 			if err != nil {
 				return 2, err
 			}
 		}
+		cov.record(p.MountOptions, res)
 		// Rewritten after every round, so a run stopped part way still
 		// reports the rounds it finished.
 		cases = append(cases, tc)
@@ -341,12 +366,18 @@ func runCmd(args []string) (int, error) {
 		}
 	}
 	fmt.Printf("\n%d passed, %d known, %d diverged, %d not run\n", passed, knownN, failed, notRun)
+	if err := cov.write(*reports); err != nil {
+		// The table is diagnostic: not writing it must not change the run's
+		// exit status, which reports the rounds themselves.
+		fmt.Fprintf(os.Stderr, "mount-option coverage: %v\n", err)
+	}
 	return exitCode(failed, notRun), nil
 }
 
 // failureMeta is the report header a divergence needs beyond the result itself.
 type failureMeta struct {
 	Profile, Auth, Kernel, Commit string
+	MountOptions                  map[string]string
 }
 
 // handleDivergence persists a failing round and rewrites its report around the
@@ -361,7 +392,7 @@ func handleDivergence(x fuzz.Executor, res *fuzz.Result, p *fuzz.Plan, tc junitC
 		}
 	}
 	rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: meta.Profile, Auth: meta.Auth,
-		Kernel: meta.Kernel, Commit: meta.Commit, Original: res}
+		Kernel: meta.Kernel, Commit: meta.Commit, MountOptions: meta.MountOptions, Original: res}
 	dir, err := rp.Write(reports)
 	if err != nil {
 		return tc, err
@@ -374,7 +405,12 @@ func handleDivergence(x fuzz.Executor, res *fuzz.Result, p *fuzz.Plan, tc junitC
 			return tc, err
 		}
 	}
-	stable, sigs := fuzz.Stability(x, res)
+	// A refused mount diverges before any step runs: replaying and shrinking
+	// it would repeat the same expensive mount for nothing.
+	stable, sigs := true, []string{res.Signature()}
+	if res.Signature() != "mount:refused" {
+		stable, sigs = fuzz.Stability(x, res)
+	}
 	rp.Stable, rp.Sigs = stable, sigs
 	if _, err := rp.Write(reports); err != nil {
 		return tc, err
@@ -401,6 +437,98 @@ func loadKnown(dut, proto, explicit, repo string) (*fuzz.Known, error) {
 		path = filepath.Join(repo, "test/fsfuzz/known-"+proto+".yaml")
 	}
 	return fuzz.LoadKnown(path)
+}
+
+// covCell is one mount value's round counts.
+type covCell struct{ rounds, passed, known, diverged, notRun int }
+
+// coverage counts, per domain value, the rounds that mounted with it, so a
+// run says what it explored and what it never drew. A round counts for every
+// option's effective value, defaults included.
+type coverage struct {
+	proto  string
+	opts   []fuzz.MountOption
+	cells  map[string]map[string]*covCell
+	rounds int
+}
+
+func newCoverage(proto string) *coverage {
+	c := &coverage{proto: proto, cells: map[string]map[string]*covCell{}}
+	pr, err := fuzz.ProtocolFor(proto)
+	if err != nil {
+		return c
+	}
+	c.opts = pr.MountOptions
+	for _, o := range pr.MountOptions {
+		c.cells[o.Name] = map[string]*covCell{}
+		for _, v := range o.Values {
+			c.cells[o.Name][v.V] = &covCell{}
+		}
+	}
+	return c
+}
+
+func (c *coverage) record(drawn map[string]string, res *fuzz.Result) {
+	if c.opts == nil {
+		return
+	}
+	pr, err := fuzz.ProtocolFor(c.proto)
+	if err != nil {
+		return
+	}
+	eff := pr.Effective(drawn)
+	c.rounds++
+	for _, o := range c.opts {
+		cell := c.cells[o.Name][eff[o.Name]]
+		if cell == nil {
+			cell = &covCell{}
+			c.cells[o.Name][eff[o.Name]] = cell
+		}
+		cell.rounds++
+		switch {
+		case res.Err != nil:
+			cell.notRun++
+		case res.Diverge != nil:
+			cell.diverged++
+		case len(res.Known) > 0:
+			cell.known++
+		default:
+			cell.passed++
+		}
+	}
+}
+
+// write saves the coverage table and prints its path.
+func (c *coverage) write(dir string) error {
+	if c.opts == nil || c.rounds == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# mount-option coverage, %s, %d rounds\n", c.proto, c.rounds)
+	fmt.Fprintf(&b, "%-14s %-10s %7s %7s %6s %8s %7s\n", "option", "value", "rounds", "passed", "known", "diverged", "notrun")
+	for _, o := range c.opts {
+		for _, v := range o.Values {
+			cell := c.cells[o.Name][v.V]
+			mark := ""
+			switch {
+			case cell.rounds == 0:
+				mark = " (never drawn)"
+			case cell.notRun == cell.rounds:
+				mark = " (all not run)"
+			}
+			fmt.Fprintf(&b, "%-14s %-10s %7d %7d %6d %8d %7d%s\n",
+				o.Name, v.V, cell.rounds, cell.passed, cell.known, cell.diverged, cell.notRun, mark)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "mount-options.txt")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("mount-option coverage: %s\n", path)
+	return nil
 }
 
 // dutMismatch reports a DUT the caller asked for that the fixture is not.

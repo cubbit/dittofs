@@ -19,6 +19,8 @@ It must see the host PID namespace: the nfsd kernel threads it records live in `
 The mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later. A second
 `fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
 `fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
+An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount
+needs; bring the fixture up again after upgrading.
 
 ```sh
 go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not root
@@ -51,6 +53,12 @@ fuzzer out to the same place.
 the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nfs`,
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
+
+Generator 2, the default, also draws the client's mount options from the round's seed and
+prints them in the plan header (`mount-options=...`); both shares mount with the same set,
+and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
+the end of a run the coverage of every option value is written to
+`fsfuzz-reports/mount-options.txt`, and its path is printed.
 
 Test N is always the same plan for a generator version (`--gen`, default the newest). A
 diverging round is replayed three times; a stable one is minimised, and its report —

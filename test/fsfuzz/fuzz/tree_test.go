@@ -165,35 +165,26 @@ func TestOtherUserReadsWrittenACL(t *testing.T) {
 	}
 }
 
-type remountHooks struct{ remounts *int }
-
-func (remountHooks) CleanRef(string) error       { return nil }
-func (remountHooks) CleanDut(string) error       { return nil }
-func (remountHooks) ResetDut() error             { return nil }
-func (remountHooks) DutAlive() (bool, string)    { return true, "" }
-func (remountHooks) Ticket(string, string) error { return nil }
-func (h remountHooks) Remount() error            { *h.remounts++; return nil }
-
 // A mount that lost server inode numbers cannot fail the inode relation: the
-// round's inode divergence is not run, and both shares are mounted again.
+// round's inode divergence is not run. (The remount that follows is the
+// fixture's; with no hooks the classification is what is under test.)
 func TestServerinoLossIsNotRun(t *testing.T) {
 	const on = "//10.0.0.1/p /s/mnt/ref cifs rw,vers=3.1.1,serverino,soft 0 0\n" +
 		"//127.0.0.1/p /s/mnt/dut cifs rw,vers=3.1.1,serverino,soft 0 0\n"
 	const refOff = "//10.0.0.1/p /s/mnt/ref cifs rw,vers=3.1.1,noserverino,soft 0 0\n" +
 		"//127.0.0.1/p /s/mnt/dut cifs rw,vers=3.1.1,serverino,soft 0 0\n"
-	n := 0
-	r := &Runner{env: Env{RefRoot: "/s/mnt/ref", DutRoot: "/s/mnt/dut"}, hooks: remountHooks{&n}, log: io.Discard}
+	r := &Runner{env: Env{RefRoot: "/s/mnt/ref", DutRoot: "/s/mnt/dut"}, log: io.Discard}
 	inode := func() *Result { return &Result{Diverge: &Divergence{Sig: "stat:inode", Field: "inode"}} }
 
 	res := inode()
 	r.checkServerino(res, on)
-	if res.Diverge == nil || res.Err != nil || n != 0 {
-		t.Fatalf("both mounts on: diverge %v, err %v, %d remounts", res.Diverge, res.Err, n)
+	if res.Diverge == nil || res.Err != nil {
+		t.Fatalf("both mounts on: diverge %v, err %v", res.Diverge, res.Err)
 	}
 	res = inode()
 	r.checkServerino(res, refOff)
-	if res.Diverge != nil || res.Err == nil || n != 1 {
-		t.Fatalf("ref off: diverge %v, err %v, %d remounts; want not run and one remount", res.Diverge, res.Err, n)
+	if res.Diverge != nil || res.Err == nil {
+		t.Fatalf("ref off: diverge %v, err %v; want not run", res.Diverge, res.Err)
 	}
 	res = &Result{Diverge: &Divergence{Sig: "stat:size", Field: "size"}}
 	r.checkServerino(res, refOff)
@@ -251,7 +242,7 @@ func TestKnownDivergenceEndsRoundWhenTreesMaySplit(t *testing.T) {
 		if got != c.ends {
 			t.Errorf("%s: ends %v, want %v", c.sig, got, c.ends)
 		}
-		if isNew := res.Diverge != nil; isNew == known.Has(c.sig) {
+		if isNew := res.Diverge != nil; isNew == known.Match(c.sig, nil) {
 			t.Errorf("%s: recorded as new %v", c.sig, isNew)
 		}
 	}

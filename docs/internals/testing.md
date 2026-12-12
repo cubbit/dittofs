@@ -827,6 +827,9 @@ Localstack. The table comes from the registry:
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
 | `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
+| `fs-fuzz` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
+| `fs-fuzz/samba` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
+| `fs-fuzz/knfsd` | none | none | nfs: `3` | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `perf-night` | none | none | none | `nightly` | [`bench/ditto/known.yaml`](../../bench/ditto/known.yaml) |
 | `system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
 

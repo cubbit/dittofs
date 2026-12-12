@@ -1,0 +1,6 @@
+# fs-fuzz: expected skips.
+#
+# None. The file exists so a skipped round is not graded ungraded: fs-fuzz runs
+# rounds, so a skip is a round that could not run, and RFC 29 R10 makes that
+# not run, never a pass.
+[]

@@ -340,7 +340,7 @@ func stateDir(dir string, create bool) error {
 // MountOptions is the client mount's options for one NFS version. Both sides
 // use the same set; v3 sends flock and OFD locks to NLM, while v4 keeps them
 // local. nolock is not used: the reference's own lockd is the server here.
-func MountOptions(vers string, port string) string {
+func MountOptions(vers string, port string, opts map[string]string) string {
 	o := []string{"vers=" + vers, "proto=tcp", "sec=sys", "soft", "timeo=100", "retrans=2",
 		"noac", "lookupcache=none", "sync", "nosharecache", "nosuid", "nodev", "nosymfollow",
 		"rsize=1048576", "wsize=1048576"}
@@ -350,6 +350,7 @@ func MountOptions(vers string, port string) string {
 		o = append(o, "port=2049")
 	}
 	o = append(o, "mountproto=tcp", "local_lock=none")
+	o = fuzz.MountOptionsFor("nfs", o, opts)
 	return strings.Join(o, ",")
 }
 
@@ -419,10 +420,11 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	if err := c.exportAndStart(ctx); err != nil {
 		return nil, err
 	}
-	if err := c.mountAll(ctx); err != nil {
+	if err := c.mountAll(ctx, nil); err != nil {
 		return nil, err
 	}
 	env := &fuzz.Env{Proto: "nfs", Dut: c.Dut, Vers: c.Vers,
+		Server: c.Server, Port: c.Port, Export: c.Export,
 		RefRoot: c.refMount(), DutRoot: c.dutMount(),
 		Auth: "local", Users: map[string]fuzz.UserCred{
 			"admin": {Account: "Administrator", UID: 0, GID: 0, Groups: []int{21000}},
@@ -614,7 +616,7 @@ func (c Config) startMountd(ctx context.Context) error {
 	return nil
 }
 
-func (c Config) mountAll(ctx context.Context) error {
+func (c Config) mountAll(ctx context.Context, opts map[string]string) error {
 	// The mounts are reached by the fixture's non-root workers, so mnt is
 	// group-traversable by the dedicated gid 21000 and by no one else. The
 	// per-round trees stay 0777 so the workers can create in them.
@@ -631,8 +633,8 @@ func (c Config) mountAll(ctx context.Context) error {
 		if err := os.MkdirAll(m.dir, 0o755); err != nil {
 			return err
 		}
-		if _, err := run(ctx, "mount", "-t", "nfs", m.src, m.dir, "-o", MountOptions(c.Vers, "")); err != nil {
-			return err
+		if _, err := run(ctx, "mount", "-t", "nfs", m.src, m.dir, "-o", MountOptions(c.Vers, "", opts)); err != nil {
+			return &fuzz.MountError{Side: fuzz.SideRef, Err: err}
 		}
 	}
 	_, _ = run(ctx, "umount", c.dutMount())
@@ -650,8 +652,10 @@ func (c Config) mountAll(ctx context.Context) error {
 		}
 		src, port = c.Server+":"+c.Export, c.Port
 	}
-	_, err := run(ctx, "mount", "-t", "nfs", src, c.dutMount(), "-o", MountOptions(c.Vers, port))
-	return err
+	if _, err := run(ctx, "mount", "-t", "nfs", src, c.dutMount(), "-o", MountOptions(c.Vers, port, opts)); err != nil {
+		return &fuzz.MountError{Side: fuzz.SideDut, Err: err}
+	}
+	return nil
 }
 
 // isMounted reads mountinfo, which, unlike mountpoint -q, never stats the
@@ -812,11 +816,17 @@ func (h Hooks) CleanDut(dir string) error {
 	}
 	return nil // over NFS, the runner's own removal applies
 }
-func (h Hooks) ResetDut() error { return nil }
+
+// ResetDut is a no-op: the NFS fixture cleans the reference's export out of
+// band (CleanRef) and the DUT side is a real share that the runner empties
+// itself, so there is no server to reset, only a mount to keep.
+func (h Hooks) ResetDut(map[string]string) error { return nil }
 func (h Hooks) DutAlive() (bool, string) {
 	return true, ""
 }
 func (h Hooks) Ticket(string, string) error {
 	return errors.New("the NFS fixture does not support Kerberos yet")
 }
-func (h Hooks) Remount() error { return nil }
+func (h Hooks) Remount(opts map[string]string) error {
+	return h.C.mountAll(context.Background(), opts)
+}
