@@ -10,6 +10,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/s3"
 )
 
@@ -302,6 +304,161 @@ func (r *remoteRecorder) close() {
 	r.closed = true
 	r.bindings.Store(&map[string]*remoteBinding{})
 	r.bindMu.Unlock()
+	for _, v := range r.vecs {
+		v.DeletePartialMatch(prometheus.Labels{"store": r.key.store})
+	}
+}
+
+// The codec's series (RFC 4 §4.12), labelled by the name the syncer
+// registers the codec.Store under, so verifyAlert joins them to the syncer's.
+var (
+	codecVerifiedSpec = metrics.Spec{
+		Name:   "codec_chunks_verified_total",
+		Help:   "Chunks the codec returned verified.",
+		Labels: []string{"store"},
+	}
+	codecMeasuringSpec = metrics.Spec{
+		Name:   "codec_measuring_passes_total",
+		Help:   "Blocks encoded with a measuring pass.",
+		Labels: []string{"store"},
+	}
+	codecFailuresSpec = metrics.Spec{
+		Name:   "codec_verify_failures_total",
+		Help:   "Chunks that failed verification, by kind: hash, name, version or malformed.",
+		Labels: []string{"store", "kind"},
+	}
+	codecSecondsSpec = metrics.Spec{
+		Name:    "codec_seconds",
+		Help:    "Time to encode or decode one block, by direction.",
+		Labels:  []string{"store", "direction"},
+		Buckets: metrics.Request,
+	}
+)
+
+// decision: the codec's failure kinds and directions are RFC 4 §4.12's,
+// restated because the codec passes them as plain values. A kind or a
+// direction outside them records nothing, as the remote recorder's sets do; a
+// new kind needs an RFC 4 amendment, whose review must reach this list. The
+// directions are indexed by remote.Direction less one: DirPut encodes, DirGet
+// decodes.
+var (
+	codecKinds      = [...]string{"hash", "name", "version", "malformed"}
+	codecDirections = [...]string{"encode", "decode"}
+)
+
+// verifyAlert is RFC 25 §7's ticket on chunks that failed verification and
+// that the syncer's single re-get did not recover (RFC 4 §4.12).
+//
+// decision: the two sides are raw deltas over the hour, whole counts, rather
+// than increase(), whose extrapolation clips each side apart so their
+// difference drifts with the recovered failures; the `or … * 0` keeps a row
+// for a store the syncer never retried; half="fetch" keeps a put's corrupt
+// retry out, since the codec counts read failures only. Its ceilings: a
+// failure and its re-get split across the window's edge raise a spurious
+// ticket; the subtraction assumes one re-get per failed chunk, so a
+// whole-block get failing several chunks and recovered by one re-get leaves a
+// remainder; a counter reset in the hour, or a series younger than it,
+// silences the ticket for an hour after a restart. Replace it with a counter
+// of unrecovered failures kept by whoever sees both, if any of these shows.
+// No test evaluates the expression: its selectors are checked against a
+// scrape, its arithmetic is reasoned.
+const verifyAlert = `sum by (store) (dittofs_codec_verify_failures_total - dittofs_codec_verify_failures_total offset 1h)` +
+	` - (sum by (store) (dittofs_syncer_retries_total{reason="verify", half="fetch"} - dittofs_syncer_retries_total{reason="verify", half="fetch"} offset 1h)` +
+	` or sum by (store) (dittofs_codec_verify_failures_total - dittofs_codec_verify_failures_total offset 1h) * 0) >= 1`
+
+var _ codec.Recorder = (*codecRecorder)(nil)
+
+// codecRecorder implements codec.Recorder for one codec.Store, under the name
+// the syncer registers it by (RFC 4 §4.12). Every series is resolved at
+// construction, so a call indexes and adds (RFC 25 §2.9), and every failure
+// kind is exported at 0 from then, since an alert reads them (RFC 25 §2.3).
+type codecRecorder struct {
+	key  recorderKey
+	refs int // under codecRecorders' lock
+
+	verified  prometheus.Counter
+	measuring prometheus.Counter
+	failures  [len(codecKinds)]prometheus.Counter
+	seconds   [len(codecDirections)]prometheus.Observer
+	vecs      [4]*prometheus.MetricVec
+}
+
+// codecRecorders counts the live codec recorders per registry and store
+// label, for the reason remoteRecorders does.
+var codecRecorders = struct {
+	sync.Mutex
+	live map[recorderKey]*codecRecorder
+}{live: map[recorderKey]*codecRecorder{}}
+
+// newCodecRecorder returns the recorder for store on m, building and
+// resolving it when none is live, and counts the caller among its holders;
+// release releases the caller's hold, once however often it is called; the
+// last release deletes every codec series carrying store.
+func newCodecRecorder(m *metrics.Metrics, store string) (r *codecRecorder, release func()) {
+	codecRecorders.Lock()
+	defer codecRecorders.Unlock()
+
+	var once sync.Once
+	release = func() { once.Do(r.close) }
+	key := recorderKey{m, store}
+	if r = codecRecorders.live[key]; r != nil {
+		r.refs++
+		return r, release
+	}
+
+	verified := m.Counter(codecVerifiedSpec)
+	measuring := m.Counter(codecMeasuringSpec)
+	failures := m.Counter(codecFailuresSpec)
+	seconds := m.Histogram(codecSecondsSpec)
+	r = &codecRecorder{
+		key:       key,
+		refs:      1,
+		verified:  verified.WithLabelValues(store),
+		measuring: measuring.WithLabelValues(store),
+		vecs:      [...]*prometheus.MetricVec{verified.MetricVec, measuring.MetricVec, failures.MetricVec, seconds.MetricVec},
+	}
+	for i, kind := range codecKinds {
+		r.failures[i] = failures.WithLabelValues(store, kind)
+	}
+	for i, dir := range codecDirections {
+		r.seconds[i] = seconds.WithLabelValues(store, dir)
+	}
+	codecRecorders.live[key] = r
+
+	return r, release
+}
+
+// Verified counts n chunks verified.
+func (r *codecRecorder) Verified(n int) { r.verified.Add(float64(n)) }
+
+// MeasuringPass counts one measuring pass.
+func (r *codecRecorder) MeasuringPass() { r.measuring.Inc() }
+
+// VerifyFailed counts one chunk that failed verification under kind.
+func (r *codecRecorder) VerifyFailed(kind string) {
+	if i := slices.Index(codecKinds[:], kind); i >= 0 {
+		r.failures[i].Inc()
+	}
+}
+
+// Took records one block's encode (remote.DirPut) or decode (remote.DirGet).
+func (r *codecRecorder) Took(d remote.Direction, took time.Duration) {
+	if i := int(d) - int(remote.DirPut); i >= 0 && i < len(r.seconds) {
+		r.seconds[i].Observe(took.Seconds())
+	}
+}
+
+// close releases one hold, called only through a holder's release; the last
+// deletes every series carrying this store, so a later newCodecRecorder for
+// it builds afresh.
+func (r *codecRecorder) close() {
+	codecRecorders.Lock()
+	defer codecRecorders.Unlock()
+
+	if r.refs--; r.refs > 0 {
+		return
+	}
+	delete(codecRecorders.live, r.key)
 	for _, v := range r.vecs {
 		v.DeletePartialMatch(prometheus.Labels{"store": r.key.store})
 	}
