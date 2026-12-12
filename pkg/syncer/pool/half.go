@@ -1,0 +1,368 @@
+package pool
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
+)
+
+// classes is sched's class count, demand, background and speculation, which
+// the per-class counters are indexed by.
+const classes = int(sched.Speculation) + 1
+
+// The halves, each store's and flow's counters indexed by them.
+const (
+	upHalf = iota
+	fetchHalf
+	halves
+)
+
+// half is one direction's pool: its scheduler and the callers queued in it,
+// under one lock that no other half shares (RFC 3 §1.2). A worker is a slot:
+// a dispatched caller runs its transfer on its own goroutine and returns the
+// slot when it ends.
+//
+// The lock is held only for scheduler calls and the wake-ups they produce,
+// never across a transfer or a wait.
+type half struct {
+	i     int // the half's index into each store's and flow's counters
+	clock Clock
+
+	// waitHook, when set, runs in wait between a ctx's end and the lock that
+	// settles it; only tests set it, before any call.
+	waitHook func()
+
+	mu      sync.Mutex
+	s       *sched.Sched
+	waiting map[*sched.Entry]*call // the queued calls, by entry
+}
+
+func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
+	return &half{
+		i:     i,
+		clock: clock,
+		s: sched.New(sched.Config{
+			Pool:     workers,
+			Cap:      workerCap(workers),
+			QueueLen: queueMultiple * workers,
+			Waiters:  waiterMultiple * workers,
+			MaxBlock: maxBlock,
+		}),
+		waiting: make(map[*sched.Entry]*call),
+	}
+}
+
+// LargestBlock is the largest encoded block c gives (RFC 3 §2.2), the one
+// figure for the syncer's charges and for the store's put limit: the remote
+// store's MaxBlockSize must come from it. Fetch memory is to be bounded per
+// worker from the read cap, codec.MaxHeaderLen, not from this figure. It is the
+// header cap plus the encoded bound of every chunk a block can carry. A block
+// holds at most MaxChunks chunks, each at most Max bytes, and closes at the
+// chunk cap or at the first chunk that takes its carried bytes to the target,
+// so its chunks' raw bytes sum to less than BlockTarget + Max. Each chunk
+// encodes to its raw length plus an overhead of at most MaxDecodeLen − Max, so
+// the chunks encode to at most BlockTarget + Max + MaxChunks × (MaxDecodeLen −
+// Max). It refuses, wrapping remote.ErrInvalid and naming the field, a Config
+// whose Max, MaxDecodeLen, HeaderCap, BlockTarget or MaxChunks New would
+// refuse, so a figure below real blocks is never returned; it reads no other
+// field. It saturates at the largest int64 for any field too large to sum.
+//
+// decision: two inputs carry the bound. The header cap must count the census
+// as well as the index, one entry per stage at its longest, as the codec
+// writes it: the codec's put refuses a census of more than the codec's
+// censusStages entries. The per-chunk overhead is bounded by its value at
+// Max, which holds while every registered transform's MaxEncodedLen(n) − n
+// does not shrink as n grows (RFC 5 §3.1): today each is n or n plus a
+// constant, and the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
+// under it, so a namespace whose target was lowered keeps older, larger
+// blocks that a raw copy would put past this figure; Config.BlockTarget must
+// be the largest target any served namespace has used. A separate put limit
+// at the format's maximum would lift it.
+func LargestBlock(c Config) (int64, error) {
+	n, err := c.largestBlock()
+	if err != nil {
+		return 0, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
+	}
+	return n, nil
+}
+
+// largestBlock is LargestBlock with its refusal unwrapped, for New's check:
+// the first field the figure reads that is invalid, naming it. It reads no
+// Clock or Logger, so LargestBlock runs it on a Config built for the store's
+// limit alone.
+func (c Config) largestBlock() (int64, error) {
+	switch {
+	case c.Max < minMax:
+		return 0, fmt.Errorf("Config.Max is %d, want at least %d", c.Max, minMax)
+	case c.MaxDecodeLen < c.Max:
+		return 0, fmt.Errorf("Config.MaxDecodeLen is %d, want at least Max, %d", c.MaxDecodeLen, c.Max)
+	case c.HeaderCap <= 0:
+		return 0, fmt.Errorf("Config.HeaderCap is %d, want more than 0", c.HeaderCap)
+	case c.BlockTarget < minBlockTarget || c.BlockTarget > maxBlockTarget:
+		return 0, fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
+	case c.MaxChunks < 1:
+		return 0, fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
+	}
+	// This guard makes the bound explicit; no row can fail without it, since
+	// the next one also catches a raw that wrapped.
+	if c.BlockTarget > math.MaxInt64-c.Max {
+		return math.MaxInt64, nil
+	}
+	raw := c.BlockTarget + c.Max
+	if c.HeaderCap > math.MaxInt64-raw {
+		return math.MaxInt64, nil
+	}
+	overhead := c.MaxDecodeLen - c.Max
+	if overhead > (math.MaxInt64-c.HeaderCap-raw)/int64(c.MaxChunks) {
+		return math.MaxInt64, nil
+	}
+	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead, nil
+}
+
+// storeHalf is one store's counters and estimate in one half. The counters
+// are atomics, moved under the half's lock and read by Stats without it.
+type storeHalf struct {
+	key sched.StoreKey
+
+	busy    atomic.Int64
+	wait    [classes]histogram
+	refused [sched.NumReasons]atomic.Uint64 // by sched.Reason; None unused
+
+	// The estimate, under the half's lock: running means of the bytes and
+	// the worker-time of the transfers folded, and the rate they give.
+	bytes, nanos float64
+	rate         int64
+}
+
+// flowHalf is one flow's queue depth in one half, by class.
+type flowHalf struct {
+	depth [classes]atomic.Int64
+}
+
+// meanWeight is the running means' weight: a transfer folded moves each by
+// one eighth of its difference from it.
+const meanWeight = 8
+
+// maxRate bounds a store's rate, in bytes per second per worker: far past any
+// link, and exact as a float64.
+const maxRate = 1 << 62
+
+// fold folds a transfer that moved bytes in held into the store's estimate
+// and returns the rate it gives, at least 1, from means seeded by addStore.
+// The caller holds the half's lock and folds only a transfer with bytes and
+// held both positive.
+//
+// ponytail: a mean with a fixed weight lags a store whose speed changes faster
+// than about eight transfers. Replace it with a time window when a store that
+// slows makes a flow wait more than one round.
+func (sh *storeHalf) fold(bytes int64, held time.Duration) int64 {
+	b, n := float64(bytes), float64(held)
+	sh.bytes += (b - sh.bytes) / meanWeight
+	sh.nanos += (n - sh.nanos) / meanWeight
+	sh.rate = int64(min(max(sh.bytes/sh.nanos*float64(time.Second), 1), maxRate))
+	return sh.rate
+}
+
+// call is one transfer call in a half: its entry, and the wake-up its caller
+// waits on, closed once under the half's lock when the entry is dispatched or
+// refused.
+type call struct {
+	f     *flow
+	e     sched.Entry
+	wake  chan struct{}
+	sh    *storeHalf
+	fh    *flowHalf
+	since time.Duration // when the call queued
+	start time.Duration // when it was dispatched
+}
+
+func (h *half) addStore(s *store) {
+	sh := &s.halves[h.i]
+	sh.key, sh.rate = sched.StoreKey(s.id), defaultRate
+	sh.bytes, sh.nanos = defaultRate*seedWindow.Seconds(), float64(seedWindow)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.s.AddStore(sh.key, sh.rate)
+}
+
+// removeStore drops the store, whose flows are all closed. The scheduler
+// keeps it until the last of its running entries is done.
+func (h *half) removeStore(s *store) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.s.RemoveStore(sched.StoreKey(s.id))
+	h.dispatch()
+}
+
+func (h *half) addFlow(f *flow) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.s.AddFlow(sched.StoreKey(f.store.id), sched.FlowKey(f.id))
+}
+
+// closeFlow takes the flow out of the scheduler, refusing its queued calls as
+// closed; its running ones finish.
+func (h *half) closeFlow(f *flow) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, e := range h.s.CloseFlow(sched.FlowKey(f.id)) {
+		h.refuse(e)
+	}
+	h.dispatch()
+}
+
+// run runs one transfer of class on flow f, charged at size: it admits and
+// queues the call, waits for a worker, runs attempt once with a meter
+// counting the bytes it moves, and returns attempt's error as it is.
+func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	cl := &call{
+		f:    f,
+		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
+		wake: make(chan struct{}),
+		sh:   &f.store.halves[h.i],
+		fh:   &f.halves[h.i],
+	}
+	if err := h.admit(cl); err != nil {
+		return f.refusal(err)
+	}
+	if err := h.wait(ctx, cl); err != nil {
+		return f.refusal(err)
+	}
+
+	var moved atomic.Int64
+	defer func() { h.done(cl, moved.Load()) }()
+	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
+}
+
+// admit queues the call, refusing it on a closed flow or syncer or as the
+// scheduler says, and refuses the entry the scheduler refused in its place,
+// if any. Every call passes it before it queues. The flow's closed flag is
+// read under the half's lock, which Flow.Close and Close take after setting
+// it, so a call racing either is refused here or queued first and refused by
+// it. The scheduler refuses a closed flow too, but only once it has left the
+// scheduler: between Flow.Close setting the flag and taking this lock the
+// flow is still there, and a call admitted then could displace another flow's
+// waiter at a full bound. This check is the one place that refuses it first.
+func (h *half) admit(cl *call) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cl.f.closed.Load() {
+		cl.sh.refused[sched.Closed].Add(1)
+		return sched.Closed
+	}
+	victims, err := h.s.Add(&cl.e)
+	if err != nil {
+		cl.sh.refused[err.(sched.Reason)].Add(1)
+		return err
+	}
+	cl.since = h.clock.Elapsed()
+	h.waiting[&cl.e] = cl
+	cl.fh.depth[cl.e.Class].Add(1)
+	for _, v := range victims {
+		h.refuse(v)
+	}
+	h.dispatch()
+	return nil
+}
+
+// wait returns nil once the call is dispatched, its refusal once it is
+// refused in another's place or at a close, and ctx.Err() once ctx ends
+// first. A call whose ctx ends just as it is dispatched gives its worker back.
+func (h *half) wait(ctx context.Context, cl *call) error {
+	select {
+	case <-cl.wake:
+	case <-ctx.Done():
+		if h.waitHook != nil {
+			h.waitHook()
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		switch {
+		case h.s.Remove(&cl.e):
+			h.unqueue(cl)
+		case cl.e.Refused == sched.None:
+			// Dispatched before the lock was taken: no attempt runs, so
+			// the worker goes back uncharged.
+			h.s.Done(&cl.e, 0)
+			cl.sh.busy.Add(-1)
+		default:
+			return cl.e.Refused
+		}
+		h.dispatch()
+		return ctx.Err()
+	}
+	if cl.e.Refused != sched.None {
+		return cl.e.Refused
+	}
+	return nil
+}
+
+// done returns the call's worker, corrects its flow by the worker-time it
+// held, and folds a transfer that took time and moved bytes into its store's
+// rate.
+func (h *half) done(cl *call, moved int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held := h.clock.Elapsed() - cl.start
+	h.s.Done(&cl.e, held)
+	cl.sh.busy.Add(-1)
+	if held > 0 && moved > 0 {
+		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, held))
+	}
+	h.dispatch()
+}
+
+// dispatch wakes each entry the scheduler dispatches until no worker is free
+// or nothing may run. The caller holds the lock.
+func (h *half) dispatch() {
+	for e := h.s.Next(); e != nil; e = h.s.Next() {
+		cl := h.waiting[e]
+		h.unqueue(cl)
+		cl.start = h.clock.Elapsed()
+		cl.sh.busy.Add(1)
+		cl.sh.wait[e.Class].observe(cl.start - cl.since)
+		close(cl.wake)
+	}
+}
+
+// refuse wakes a queued entry the scheduler refused, counting its reason.
+// The caller holds the lock.
+func (h *half) refuse(e *sched.Entry) {
+	cl := h.waiting[e]
+	h.unqueue(cl)
+	cl.sh.refused[e.Refused].Add(1)
+	close(cl.wake)
+}
+
+// unqueue forgets a call that left its queue. The caller holds the lock.
+func (h *half) unqueue(cl *call) {
+	delete(h.waiting, &cl.e)
+	cl.fh.depth[cl.e.Class].Add(-1)
+}
+
+// refusal is the error a call refused with reason r returns: a closed syncer
+// or flow wraps remote.ErrInvalid, every other refusal remote.ErrThrottled
+// (RFC 3 §1.3). Once the syncer's Close has begun, its refusal takes
+// precedence in the message, naming the syncer rather than a flow nobody
+// closed. Any other error is the caller's ctx ending, returned as is.
+func (f *flow) refusal(err error) error {
+	r, ok := err.(sched.Reason)
+	switch {
+	case !ok:
+		return err
+	case r == sched.Closed && f.p.closed.Load():
+		return errClosed()
+	case r == sched.Closed:
+		return f.errClosed()
+	}
+	return fmt.Errorf("syncer: %w: flow %d: refused: %w", remote.ErrThrottled, f.id, r)
+}

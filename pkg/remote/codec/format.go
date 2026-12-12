@@ -37,7 +37,8 @@ const (
 	maxKindLen     = 32
 	maxIDLen       = 255
 
-	maxHeaderLenV1 = fixedLen + maxChunks*indexEntryLen + maxCensus*(censusFixedLen+maxKindLen+maxIDLen)
+	maxHeaderLenV1   = fixedLen + maxChunks*indexEntryLen + maxCensus*(censusFixedLen+maxKindLen+maxIDLen)
+	writeHeaderLenV1 = fixedLen + maxChunks*indexEntryLen + censusStages*(censusFixedLen+maxKindLen+maxIDLen)
 )
 
 // indexEntry is one chunk's entry: its ID and its body's place in the block.

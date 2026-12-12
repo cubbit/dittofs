@@ -47,7 +47,8 @@ var frozen = map[string][]string{
 	},
 	"pool": {
 		"type Clock interface{After(d time.Duration) <-chan struct{}; Elapsed() time.Duration}",
-		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; Clock Clock; Logger *slog.Logger}",
+		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; MaxChunks int; Clock Clock; Logger *slog.Logger}",
+		"func LargestBlock(c Config) (int64, error)",
 		"func New(cfg Config) (syncer.Syncer, error)",
 	},
 	"pool/internal/sched": {
@@ -60,11 +61,13 @@ var frozen = map[string][]string{
 		"const Displaced Reason = 3",
 		"const Evicted Reason = 4",
 		"const Closed Reason = 5",
+		"const NumReasons Reason = 6",
 		"func (*Sched).Add(e *Entry) (victims []*Entry, err error)",
 		"func (*Sched).AddFlow(st StoreKey, f FlowKey)",
 		"func (*Sched).AddStore(st StoreKey, rate int64)",
 		"func (*Sched).CloseFlow(f FlowKey) []*Entry",
 		"func (*Sched).Done(e *Entry, held time.Duration)",
+		"func (*Sched).Has(st StoreKey) bool",
 		"func (*Sched).Next() *Entry",
 		"func (*Sched).Remove(e *Entry) (queued bool)",
 		"func (*Sched).RemoveStore(st StoreKey)",

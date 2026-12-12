@@ -169,12 +169,26 @@ func writeVersion(v uint8, known []uint8) bool {
 	return slices.Contains(known, v)
 }
 
-// MaxHeaderLen is the largest header format version v allows, and false for a
-// version this codec does not know (RFC 4 §3.2, §3.5). The content wiring
-// reads it before any Store exists, to bound the largest encoded block.
+// MaxHeaderLen is the largest header format version v's reader accepts, and
+// false for a version this codec does not know (RFC 4 §3.2, §3.5): the read
+// cap, which allows a census entry per stage for every chunk. It bounds what a
+// read allocates, not the largest encoded block; that takes WriteHeaderLen.
 func MaxHeaderLen(v uint8) (n int, ok bool) {
 	if v == 1 {
 		return maxHeaderLenV1, true
+	}
+	return 0, false
+}
+
+// WriteHeaderLen is the largest header this codec writes in format version v,
+// and false for a version it does not know: the fixed fields, an index entry
+// per chunk at the count cap, and a census of at most one entry per stage at
+// its longest, which the writer refuses past (RFC 3 §2.2's header cap). The
+// content wiring reads it before any Store exists, to bound the largest
+// encoded block.
+func WriteHeaderLen(v uint8) (n int, ok bool) {
+	if v == 1 {
+		return writeHeaderLenV1, true
 	}
 	return 0, false
 }

@@ -284,7 +284,7 @@ epic's code must honour them.
   `node.New` would otherwise inline, so the RFC 3 plan's epic 9 builds B5 from them. `Max` and the
   block target are each the largest over the namespaces the records list at start, floored at RFC
   2's defaults; `MaxDecodeLen` comes from the chain over every registered transform; `HeaderCap` from
-  `codec.MaxHeaderLen`; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
+  `codec.WriteHeaderLen`, the write cap, not `MaxHeaderLen`, the read cap; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
   namespace opened later with a larger figure is left unopened: it joins the node's restart-pending
   set (RFC 23 §2.4, `node_restart_pending`), and the node raises `namespace_restart_needed`, degraded,
   ticket at once, naming the namespace, the figure and both values, cleared at the next start. RFC 25

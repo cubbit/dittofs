@@ -32,7 +32,7 @@ that uses material). The RFC 2 plan's epic 2 (the one golden-vector script and t
 For the last subtask only: **E3**'s T3.1 (LocalStack over HTTPS in `integration`) and T3.3
 (`FlipByte`), and **E4**'s T4.4 (the S3 store's ranged get).
 **Blocks:** **R4-S3**, and through it RFC 8 offload plan epic 21, which builds one `codec.Store` per
-store and calls `MaxHeaderLen` to size the put side; the RFC 3 plan's syncer, whose `Upload` runs
+store and calls `WriteHeaderLen` to size the put side; the RFC 3 plan's syncer, whose `Upload` runs
 `(*Put).Attempt` and whose fetcher calls `codec.Store.Get`; the RFC 5 plan's epic 11, which runs
 RFC 5's codec rows over this codec and the in-memory store; **E7**, whose content wiring
 implements this codec's `Recorder` and offers the format version's settings row, whose default

@@ -41,9 +41,16 @@ const (
 	Displaced
 	Evicted
 	Closed
+
+	// NumReasons is the count of reasons, None included: a new reason goes
+	// before it in the list.
+	NumReasons
 )
 
 var reasons = [...]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
+
+// A name missing from reasons, or one too many, fails to compile.
+var _ = [1]struct{}{}[len(reasons)-int(NumReasons)]
 
 // Error names the reason as the refusal counter's label does.
 func (r Reason) Error() string {
@@ -302,6 +309,17 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 
 	s.stores[st] = x
 	s.setRate(x, rate)
+}
+
+// Has reports whether st is held: registered, or removed while an entry of it
+// still holds a worker.
+//
+// decision: only pool's tests call it, to see a removed store dropped after
+// its last worker returns; pool itself never asks. Drop it if those tests
+// read the drop another way.
+func (s *Sched) Has(st StoreKey) bool {
+	_, ok := s.stores[st]
+	return ok
 }
 
 // RemoveStore drops st, whose flows are all closed: at once when it holds no

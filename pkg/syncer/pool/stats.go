@@ -1,0 +1,91 @@
+package pool
+
+import (
+	"cmp"
+	"slices"
+	"sync/atomic"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
+)
+
+// histogram is a syncer.Histogram kept in atomics, observed under a half's
+// lock and read by Stats without it.
+type histogram struct {
+	counts [len(syncer.Histogram{}.Counts)]atomic.Uint64
+	sum    atomic.Int64
+}
+
+func (h *histogram) observe(d time.Duration) {
+	bounds := syncer.Histogram{}.Bounds()
+	i, _ := slices.BinarySearch(bounds[:], d)
+	h.counts[i].Add(1)
+	h.sum.Add(int64(d))
+}
+
+func (h *histogram) load() syncer.Histogram {
+	var out syncer.Histogram
+	for i := range h.counts {
+		out.Counts[i] = h.counts[i].Load()
+	}
+	out.Sum = time.Duration(h.sum.Load())
+	return out
+}
+
+func byClass[T any](v [classes]T) syncer.ByClass[T] {
+	return syncer.ByClass[T]{Demand: v[sched.Demand], Background: v[sched.Background], Speculation: v[sched.Speculation]}
+}
+
+// Stats walks the registry under its lock, reading each store's and flow's
+// counters in each half, which the halves move without that lock: no
+// transfer call and no dispatch takes it. Each half lists every registered
+// store and every open flow, in the order their ids were minted. A store's
+// queue depth is the sum of its open flows', since a closed flow holds no
+// queued call. An unregistered store is no longer listed, though uploads that
+// Flow.Close let finish may still be running on it, and flows stay listed
+// after Close, which closes them in the halves but not in the registry.
+//
+// ponytail: Waiters equals QueueDepth, since no caller joins another yet.
+// Add the joined callers to it when fetches join.
+func (p *pool) Stats() syncer.Stats {
+	st := syncer.Stats{
+		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
+		Fetch:  syncer.Half{Workers: p.cfg.FetchWorkers},
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, h := range []*syncer.Half{&st.Upload, &st.Fetch} {
+		for _, s := range p.stores {
+			sh := &s.halves[i]
+			ss := syncer.StoreStats{Store: s.id, Name: s.name, WorkersBusy: int(sh.busy.Load())}
+			var depth [classes]int
+			var hist [classes]syncer.Histogram
+			for c := range classes {
+				hist[c] = sh.wait[c].load()
+			}
+			for _, f := range s.flows {
+				var fd [classes]int
+				for c := range classes {
+					fd[c] = int(f.halves[i].depth[c].Load())
+					depth[c] += fd[c]
+				}
+				h.Flows = append(h.Flows, syncer.FlowStats{Flow: f.id, Store: s.id, QueueDepth: byClass(fd), Waiters: byClass(fd)})
+			}
+			ss.QueueDepth, ss.Waiters, ss.QueueWait = byClass(depth), byClass(depth), byClass(hist)
+			r := &sh.refused
+			ss.Refused = syncer.Refused{
+				QueueFull:   r[sched.QueueFull].Load(),
+				WaitersFull: r[sched.WaitersFull].Load(),
+				Displaced:   r[sched.Displaced].Load(),
+				Evicted:     r[sched.Evicted].Load(),
+				Closed:      r[sched.Closed].Load(),
+			}
+			h.Stores = append(h.Stores, ss)
+		}
+		slices.SortFunc(h.Stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
+		slices.SortFunc(h.Flows, func(a, b syncer.FlowStats) int { return cmp.Compare(a.Flow, b.Flow) })
+	}
+	return st
+}
