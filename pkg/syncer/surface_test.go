@@ -20,7 +20,8 @@ var exportImporter = archtest.ExportImporter("./...")
 // types, with Register taking Probes, no Flow method taking a store or a key,
 // Fetch and Prefetch apart and every stream an iter.Seq2, and no error value
 // or method that lands with its first caller; and pool's constructor, its
-// configuration of two worker counts and derived figures, and its clock; and
+// configuration of two worker counts and derived figures, and its clock;
+// pool's scheduler, only what the epic's deliverable names for pool; and
 // the Group A suite's frame, which exports no store. A change to any is a
 // change to this list.
 var frozen = map[string][]string{
@@ -48,6 +49,35 @@ var frozen = map[string][]string{
 		"type Clock interface{After(d time.Duration) <-chan struct{}; Elapsed() time.Duration}",
 		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; Clock Clock; Logger *slog.Logger}",
 		"func New(cfg Config) (syncer.Syncer, error)",
+	},
+	"pool/internal/sched": {
+		"const Demand Class = 0",
+		"const Background Class = 1",
+		"const Speculation Class = 2",
+		"const None Reason = 0",
+		"const QueueFull Reason = 1",
+		"const WaitersFull Reason = 2",
+		"const Displaced Reason = 3",
+		"const Evicted Reason = 4",
+		"const Closed Reason = 5",
+		"func (*Sched).Add(e *Entry) (victims []*Entry, err error)",
+		"func (*Sched).AddFlow(st StoreKey, f FlowKey)",
+		"func (*Sched).AddStore(st StoreKey, rate int64)",
+		"func (*Sched).CloseFlow(f FlowKey) []*Entry",
+		"func (*Sched).Done(e *Entry, held time.Duration)",
+		"func (*Sched).Next() *Entry",
+		"func (*Sched).Remove(e *Entry) (queued bool)",
+		"func (*Sched).RemoveStore(st StoreKey)",
+		"func (*Sched).SetRate(st StoreKey, rate int64)",
+		"func (Reason).Error() string",
+		"func New(c Config) *Sched",
+		"type Class uint8",
+		"type Config struct{Pool int; Cap int; QueueLen int; Waiters int; MaxBlock int64}",
+		"type Entry struct{Flow FlowKey; Class Class; Size int64; Refused Reason}",
+		"type FlowKey uint64",
+		"type Reason uint8",
+		"type Sched struct{}",
+		"type StoreKey uint64",
 	},
 	"syncertest": {
 		"const End int64 = -1",
