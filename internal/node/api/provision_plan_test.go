@@ -466,3 +466,32 @@ func TestPlanRefusesABoundSettingWithContent(t *testing.T) {
 		}
 	}
 }
+
+// A namespace whose file stops stating a setting it held loses the row, and
+// the namespace is reported replaced: its settings are its spec, so a key
+// the file leaves out is removed, not kept.
+func TestPlanRemovesANamespacesDroppedSetting(t *testing.T) {
+	p := planServe(t)
+	held := strings.Replace(planFile, "      ns.prefix: p1/\n", "      ns.prefix: p1/\n      ns.codec: zstd\n", 1)
+	var ns [16]byte
+	for _, it := range p.apply(t, held, p.sealCredential(t, "main")) {
+		if it.Kind == entity.ResourceNamespace {
+			ns = [16]byte(it.Ref)
+		}
+	}
+	scope := entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}
+	if _, ok := p.settingRow(t, scope, "ns.codec"); !ok {
+		t.Fatalf("ns1's ns.codec after the first plan: no row, want it written")
+	}
+
+	items, err := p.plan(t, planFile, nil)
+	if err != nil {
+		t.Fatalf("the file without ns.codec: %v, want no refusal", err)
+	}
+	if got := actions(items)["namespace ns1"]; got != "replace" {
+		t.Errorf("namespace ns1 after dropping ns.codec: action %q, want \"replace\"", got)
+	}
+	if v, ok := p.settingRow(t, scope, "ns.codec"); ok {
+		t.Errorf("ns1's ns.codec after the file stopped stating it: %s, want no row", v)
+	}
+}

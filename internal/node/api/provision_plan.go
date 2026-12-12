@@ -550,7 +550,7 @@ func (p *planner) scopeSettings(at string, scope entity.SettingScope, values map
 		if _, stated := values[k]; stated {
 			continue
 		}
-		if err := deleteSetting(p.ctx, p.d, p.tx, scope, k, had[k].Generation); err != nil {
+		if err := deleteSettings(p.ctx, p.d, p.tx, scope, []string{k}); err != nil {
 			return false, judged(settingMark(at, k), err)
 		}
 		changed = true
