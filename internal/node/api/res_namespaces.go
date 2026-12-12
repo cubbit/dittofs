@@ -57,9 +57,9 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // change racing each other read each other's row, and one of the two retries.
 // Withdrawn if the store's chain is ever read from a record the namespace's
 // own section can reach.
-func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Namespace, [16]byte, error) {
+func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[namespaceDoc, struct{}]) (apiv1.Namespace, [16]byte, error) {
 	id := entity.NewNamespaceID()
-	spec := rq.Body.Spec
+	spec := in.Body.Spec
 	st, err := entity.ParseShareID(spec.Store)
 	if err != nil {
 		return apiv1.Namespace{}, id, &fieldError{field: "spec.store", detail: "not a remote store ID"}
@@ -76,10 +76,10 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 		}
 	}
 
-	if err := createSettings(ctx, rq.d, tx, namespaceScope(id), spec.Settings); err != nil {
+	if err := createSettings(ctx, in.d, tx, namespaceScope(id), spec.Settings); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
-	if err := encryptsMatches(rq.d, tx, st, spec.Settings[keyEncrypts]); err != nil {
+	if err := encryptsMatches(in.d, tx, st, spec.Settings[keyEncrypts]); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
 	if err := prefixFree(tx, st, spec.Settings[keyPrefix]); err != nil {
@@ -95,7 +95,7 @@ func createNamespace(ctx context.Context, rq request[namespaceDoc], _ struct{}, 
 		})
 	}
 
-	b, err := rq.d.Settings.Bound(rows)
+	b, err := in.d.Settings.Bound(rows)
 	if err != nil {
 		return apiv1.Namespace{}, id, err
 	}

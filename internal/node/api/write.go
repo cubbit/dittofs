@@ -83,6 +83,50 @@ type writing[B any] struct {
 	managed markReader
 }
 
+// writeIn is all a write core reads besides its context and its
+// transaction. A core reads its caller from ctx, as every role check in it
+// does; several cores judge no caller at all, so a caller other than a
+// route runs them as an admin, holding its own transaction with an admin in
+// ctx. A core commits nothing itself, by convention only: d holds the
+// store, and a core that wrote through it would commit outside the
+// transaction it is handed. Whatever that transaction holds commits with
+// it, or none of it does.
+//
+// A caller other than a route owes what the route does around the core: the
+// row's right gate, hidden's 404, the tag read in the transaction,
+// idempotency, the audit record, the wait for the write to be applied, and
+// start, set wherever its writes may start an operation.
+type writeIn[B, S any] struct {
+	ID     [16]byte // the record the write names; zero for a create
+	Sub    string   // the path's {sub} segment: a setting's key, a grant's principal
+	Body   B        // merged with the record already, for a PATCH
+	Expect uint64   // the record's tag as the write read it, zero for none
+	Step   S        // the pre-write step's result, made once before the transaction
+	d      Deps
+	// start writes, in the core's transaction, an operation of kind on
+	// target, for a write that starts one only sometimes, such as
+	// identity.ntlm turned off, or a Kerberos name taken from a machine,
+	// which call it unchecked: a caller whose writes may start one sets it.
+	start func(apiv1.OpKind, entity.ResourceRef) error
+}
+
+// routed is core as a write row's handler, fed the row's checked request and
+// its pre-write step's result.
+//
+// decision: the refusal of a write to a managed record stays the route's,
+// run by the write adapter in the write's own audited transaction just
+// before the core, through the row's mark reader, and no core carries it.
+// The cores' one other caller is the provisioning apply, which must write
+// the records of its own source and refuse another source's by its own
+// rule, so a check in the cores would need a pass for that source, a part of
+// the apply. Withdraw this if a core gains a caller that is neither, such as
+// an import: move the check into the cores then.
+func routed[B, S, R any](core func(context.Context, entity.ControlPlaneTx, writeIn[B, S]) (R, [16]byte, error)) func(context.Context, request[B], S, entity.ControlPlaneTx) (R, [16]byte, error) {
+	return func(ctx context.Context, rq request[B], step S, tx entity.ControlPlaneTx) (R, [16]byte, error) {
+		return core(ctx, tx, writeIn[B, S]{ID: rq.ID, Sub: rq.Sub, Body: rq.Body, Expect: rq.Expect, Step: step, d: rq.d, start: rq.start})
+	}
+}
+
 // sealingStep is a pre-write step's result that can say it sealed a secret:
 // any resource whose step seals one in its own result is audited as a write
 // that set it, with no row of write's own naming that resource.

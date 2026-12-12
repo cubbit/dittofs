@@ -470,7 +470,7 @@ func settingRoutes() []route {
 				serve: write(w,
 					func(ctx context.Context, rq request[settingDoc]) (settingStep, error) {
 						return sealSetting(ctx, sc.scope(rq.ID), rq)
-					}, putSettingDoc),
+					}, routed(putSettingDoc)),
 			},
 			route{method: http.MethodDelete, pattern: path, kind: entity.ResourceSetting, right: sc.right, target: target, sub: subSetting, desc: desc, serve: write(tagsOf(w), nil,
 				func(ctx context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
@@ -609,78 +609,73 @@ func staleSeal(key string) error {
 // the caller's role, so the reference names a version judged with the
 // caller's own authority. Every other key writes its stated value under the
 // write's own rules, unchanged.
-func putSettingDoc(
-	ctx context.Context,
-	rq request[settingDoc],
-	in settingStep,
-	tx entity.ControlPlaneTx,
-) (apiv1.Setting, [16]byte, error) {
-	if !in.sealed() {
-		v := rq.Body.Spec.Value
+func putSettingDoc(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[settingDoc, settingStep]) (apiv1.Setting, [16]byte, error) {
+	if !in.Step.sealed() {
+		v := in.Body.Spec.Value
 		if len(v) == 0 || string(v) == "null" {
-			return apiv1.Setting{}, rq.ID, &fieldError{
+			return apiv1.Setting{}, in.ID, &fieldError{
 				field:  "spec.value",
 				detail: "a put states the value; a DELETE resets the setting to its default",
 			}
 		}
 
-		st := entity.Setting{Scope: in.scope, Key: rq.Sub, Value: v}
+		st := entity.Setting{Scope: in.Step.scope, Key: in.Sub, Value: v}
 
 		if err := netbiosRule(tx, st.Scope, st.Key); err != nil {
-			return apiv1.Setting{}, rq.ID, err
+			return apiv1.Setting{}, in.ID, err
 		}
 
 		var gen uint64
 
-		err := ntlmWrite(ctx, tx, rq.start, st.Scope, st.Key, func() (err error) {
-			gen, err = putSetting(ctx, rq.d, tx, st, rq.Expect)
+		err := ntlmWrite(ctx, tx, in.start, st.Scope, st.Key, func() (err error) {
+			gen, err = putSetting(ctx, in.d, tx, st, in.Expect)
 
 			return err
 		})
 
-		return apiv1.Setting{ID: rq.Sub, Generation: gen, Spec: apiv1.SettingSpec{Value: v}},
-			rq.ID, err
+		return apiv1.Setting{ID: in.Sub, Generation: gen, Spec: apiv1.SettingSpec{Value: v}},
+			in.ID, err
 	}
 
-	row, ok, err := tx.Setting(in.scope, rq.Sub)
+	row, ok, err := tx.Setting(in.Step.scope, in.Sub)
 	if err != nil {
-		return apiv1.Setting{}, rq.ID, err
+		return apiv1.Setting{}, in.ID, err
 	}
 
 	// The row re-read in the write's transaction must read as the step read
 	// it: a row the scope gained since, or lost since, or pointed at
 	// another reference, names a version the step sealed for none of it.
 	switch {
-	case ok == in.fresh:
-		return apiv1.Setting{}, rq.ID, staleSeal(rq.Sub)
+	case ok == in.Step.fresh:
+		return apiv1.Setting{}, in.ID, staleSeal(in.Sub)
 	case ok:
-		if r, err := refFrom(row); err != nil || r != in.secret.ID {
-			return apiv1.Setting{}, rq.ID, staleSeal(rq.Sub)
+		if r, err := refFrom(row); err != nil || r != in.Step.secret.ID {
+			return apiv1.Setting{}, in.ID, staleSeal(in.Sub)
 		}
 	}
 
-	if err := tx.PutSecret(in.secret, in.secret.Version-1); err != nil {
-		return apiv1.Setting{}, rq.ID, err
+	if err := tx.PutSecret(in.Step.secret, in.Step.secret.Version-1); err != nil {
+		return apiv1.Setting{}, in.ID, err
 	}
 
-	gen, err := putSetting(ctx, rq.d, tx, entity.Setting{
-		Scope: in.scope,
-		Key:   rq.Sub,
-		Value: refValue(in.secret.ID),
-	}, rq.Expect)
+	gen, err := putSetting(ctx, in.d, tx, entity.Setting{
+		Scope: in.Step.scope,
+		Key:   in.Sub,
+		Value: refValue(in.Step.secret.ID),
+	}, in.Expect)
 	if err != nil {
-		return apiv1.Setting{}, rq.ID, err
+		return apiv1.Setting{}, in.ID, err
 	}
 
 	ref, err := json.Marshal(apiv1.SecretRef{
-		Ref: idString(in.secret.ID), Version: in.secret.Version,
+		Ref: idString(in.Step.secret.ID), Version: in.Step.secret.Version,
 	})
 	if err != nil {
-		return apiv1.Setting{}, rq.ID, err
+		return apiv1.Setting{}, in.ID, err
 	}
 
-	return apiv1.Setting{ID: rq.Sub, Generation: gen, Spec: apiv1.SettingSpec{Value: ref}},
-		rq.ID, nil
+	return apiv1.Setting{ID: in.Sub, Generation: gen, Spec: apiv1.SettingSpec{Value: ref}},
+		in.ID, nil
 }
 
 // settingRead is GET of a setting at the scope its path names, its

@@ -49,6 +49,8 @@ func writesSpec(rt *route) bool {
 // runs for a write then refused managed, committing nothing. Overturned if
 // a step's cost or effect on a managed record shows: read the mark in the
 // step then, as an input the transaction checks again.
+//
+// The write cores carry no such check of their own; see routed.
 func refuseManaged(rt *route, read markReader, tx entity.ControlPlaneTx, id [16]byte, sub string) error {
 	if read == nil || !writesSpec(rt) {
 		return nil

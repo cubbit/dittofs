@@ -388,9 +388,9 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   remote store, the marks of its settings, D12); `managed.go`: one check in the write path refusing
   a write that changes a spec field of a managed record (D12), and its delete, with `409` `managed`,
   `names` holding the source; system fields, create-only changes through allowed actions and
-  `:set-password` pass. `openapi.json`, its wire test and the client's resources follow. Consumed
-  by T9.3, whose cores carry the check, and T9.6, whose own writes pass it by naming the record's
-  source.
+  `:set-password` pass. `openapi.json`, its wire test and the client's resources follow. The check stays in the
+  write adapter, ahead of T9.3's cores, which carry none; T9.6's apply, the cores' other caller,
+  refuses another source's record by its own rule (R23).
 - **Acceptance criteria:**
   - a `PUT`, `PATCH` and `DELETE` of a managed share, user, group, grant, quota, namespace, remote
     store and setting each answer `409` `managed` naming the source, and commit nothing but the

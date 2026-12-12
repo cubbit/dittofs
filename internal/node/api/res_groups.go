@@ -35,14 +35,14 @@ var groups = writing[groupDoc]{kind: entity.ResourceGroup, raises: true, read: f
 // createGroup is POST /groups: a group of the spec's name, its gid the one
 // the spec names or, when it names none, one allocated from
 // identity.id_range, and its SID allocated, in the create's transaction.
-func createGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Group, [16]byte, error) {
-	sp := rq.Body.Spec
+func createGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, struct{}]) (apiv1.Group, [16]byte, error) {
+	sp := in.Body.Spec
 	if err := newName(sp.Name); err != nil {
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	}
 	ids, err := withNumber(nil, entity.SchemeGID, sp.GID, "spec.gid")
 	if err != nil {
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	}
 	g := entity.Group{Principal: entity.NewGroup(), Name: sp.Name, IDs: ids}
 	a := entity.Alloc{GID: sp.GID == nil, RID: true}
@@ -61,25 +61,25 @@ func createGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.
 // putGroup is PUT and PATCH /groups/{id}: the group's name and gid as the
 // spec states them, under the generation If-Match names, its SID kept. A
 // group that does not exist is 404, as a user is.
-func putGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Group, [16]byte, error) {
-	g, ok, err := tx.Group(groupAt(rq.ID))
+func putGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, struct{}]) (apiv1.Group, [16]byte, error) {
+	g, ok, err := tx.Group(groupAt(in.ID))
 	switch {
 	case err != nil:
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	case !ok:
-		return apiv1.Group{}, rq.ID, errNotFound
+		return apiv1.Group{}, in.ID, errNotFound
 	}
-	if err := named(g.Name, rq.Body.Spec.Name); err != nil {
-		return apiv1.Group{}, rq.ID, err
+	if err := named(g.Name, in.Body.Spec.Name); err != nil {
+		return apiv1.Group{}, in.ID, err
 	}
-	if g.IDs, err = withNumber(g.IDs, entity.SchemeGID, rq.Body.Spec.GID, "spec.gid"); err != nil {
-		return apiv1.Group{}, rq.ID, err
+	if g.IDs, err = withNumber(g.IDs, entity.SchemeGID, in.Body.Spec.GID, "spec.gid"); err != nil {
+		return apiv1.Group{}, in.ID, err
 	}
-	g.Name = rq.Body.Spec.Name
-	if g.Generation, err = tx.PutGroup(g, rq.Expect, entity.Alloc{}); err != nil {
-		return apiv1.Group{}, rq.ID, nameField("spec.name", err)
+	g.Name = in.Body.Spec.Name
+	if g.Generation, err = tx.PutGroup(g, in.Expect, entity.Alloc{}); err != nil {
+		return apiv1.Group{}, in.ID, nameField("spec.name", err)
 	}
-	return groupOf(g), rq.ID, nil
+	return groupOf(g), in.ID, nil
 }
 
 // deleteGroup is DELETE /groups/{id}: DeleteGroup's mark under the

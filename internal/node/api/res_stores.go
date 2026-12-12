@@ -196,26 +196,21 @@ func credentialValue(d Deps, c *apiv1.StoreCredential) error {
 // judges any, so that check reads the new list as the stored one, and an
 // operator, the least role for a create, would open the escrow gate with
 // no verify-escrow. verify-escrow is the key's one writer.
-func createStore(
-	ctx context.Context,
-	rq request[storeDoc],
-	in sealedStore,
-	tx entity.ControlPlaneTx,
-) (apiv1.Store, [16]byte, error) {
-	spec := rq.Body.Spec
+func createStore(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[storeDoc, sealedStore]) (apiv1.Store, [16]byte, error) {
+	spec := in.Body.Spec
 
 	switch {
 	case spec.Settings[storeEndpoint] == nil:
-		return apiv1.Store{}, in.id, &fieldError{
+		return apiv1.Store{}, in.Step.id, &fieldError{
 			field: "spec.settings." + storeEndpoint, detail: "a remote store states its endpoint",
 		}
 	case spec.Settings[storeCredential] != nil:
-		return apiv1.Store{}, in.id, &fieldError{
+		return apiv1.Store{}, in.Step.id, &fieldError{
 			field:  "spec.settings." + storeCredential,
 			detail: "a create states its credential as spec.credential",
 		}
 	case spec.Settings[storeEscrowed] != nil:
-		return apiv1.Store{}, in.id, &fieldError{
+		return apiv1.Store{}, in.Step.id, &fieldError{
 			field:  "spec.settings." + storeEscrowed,
 			detail: "written only by POST /api/v1/stores/{id}:verify-escrow",
 		}
@@ -223,29 +218,29 @@ func createStore(
 
 	values := spec.Settings
 
-	if in.sealed != nil {
-		if err := tx.PutSecret(*in.sealed, in.sealed.Version-1); err != nil {
-			return apiv1.Store{}, in.id, err
+	if in.Step.sealed != nil {
+		if err := tx.PutSecret(*in.Step.sealed, in.Step.sealed.Version-1); err != nil {
+			return apiv1.Store{}, in.Step.id, err
 		}
 
 		values = maps.Clone(spec.Settings)
-		values[storeCredential] = refValue(in.sealed.ID)
+		values[storeCredential] = refValue(in.Step.sealed.ID)
 	}
 
-	if err := createSettings(ctx, rq.d, tx, storeScope(in.id), values); err != nil {
-		return apiv1.Store{}, in.id, err
+	if err := createSettings(ctx, in.d, tx, storeScope(in.Step.id), values); err != nil {
+		return apiv1.Store{}, in.Step.id, err
 	}
 
-	_, gen, _, err := stores.read(tx, in.id, "")
+	_, gen, _, err := stores.read(tx, in.Step.id, "")
 
 	out := apiv1.StoreSpec{Settings: spec.Settings}
 
-	if in.sealed != nil {
-		cred := &apiv1.StoreCredential{Ref: idString(in.sealed.ID), Version: in.sealed.Version}
+	if in.Step.sealed != nil {
+		cred := &apiv1.StoreCredential{Ref: idString(in.Step.sealed.ID), Version: in.Step.sealed.Version}
 		out.Credential = cred
 	}
 
-	return apiv1.Store{ID: idString(in.id), Generation: gen, Spec: out}, in.id, err
+	return apiv1.Store{ID: idString(in.Step.id), Generation: gen, Spec: out}, in.Step.id, err
 }
 
 // deleteStore is DELETE /stores/{id}: refused while any namespace names the
@@ -436,67 +431,67 @@ func prepareStorePatch(ctx context.Context, rq request[storeDoc]) (storePatch, e
 // ponytail: a setting written at the store's scope between the step's read
 // and the commit is missing from the answer, though not from the store;
 // build the answer in the transaction once it can list a scope.
-func patchStore(ctx context.Context, rq request[storeDoc], in storePatch, tx entity.ControlPlaneTx) (apiv1.Store, [16]byte, error) {
-	scope := storeScope(rq.ID)
-	if rq.Body.Spec.Settings[storeEndpoint] == nil {
-		return apiv1.Store{}, rq.ID, &fieldError{field: "spec.settings." + storeEndpoint, detail: "a remote store states its endpoint"}
+func patchStore(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[storeDoc, storePatch]) (apiv1.Store, [16]byte, error) {
+	scope := storeScope(in.ID)
+	if in.Body.Spec.Settings[storeEndpoint] == nil {
+		return apiv1.Store{}, in.ID, &fieldError{field: "spec.settings." + storeEndpoint, detail: "a remote store states its endpoint"}
 	}
 	var cred *apiv1.StoreCredential
 	switch {
-	case in.cred != nil:
-		ref, _, err := storeCredentials.put(ctx, request[apiv1.Credential]{ID: rq.ID, d: rq.d}, *in.cred, tx)
+	case in.Step.cred != nil:
+		ref, _, err := storeCredentials.put(ctx, request[apiv1.Credential]{ID: in.ID, d: in.d}, *in.Step.cred, tx)
 		if err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
 		cred = &apiv1.StoreCredential{Ref: ref.Ref, Version: ref.Version}
-	case rq.Body.Spec.Credential == nil:
+	case in.Body.Spec.Credential == nil:
 		// The merged spec lost the credential the store holds: the patch
 		// removed it.
 		held, err := credentialIn(tx, scope)
 		if err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
 		if held != nil {
-			return apiv1.Store{}, rq.ID, &fieldError{field: "spec.credential", detail: "a remote store keeps its credential"}
+			return apiv1.Store{}, in.ID, &fieldError{field: "spec.credential", detail: "a remote store keeps its credential"}
 		}
 	}
 	puts, gone := map[string]json.RawMessage{}, []string{}
-	for k, v := range in.settings {
+	for k, v := range in.Step.settings {
 		if string(v) == "null" {
 			gone = append(gone, k)
 			continue
 		}
 		old, _, err := tx.Setting(scope, k)
 		if err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
 		if puts[k], err = mergeValue(old, v); err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
 	}
 	slices.Sort(gone)
 	if v, ok := puts[storeMaterials]; ok {
 		if err := kmipMoveAllowed(ctx, tx, scope, v); err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
 	}
-	if err := putSettings(ctx, rq.d, tx, scope, puts); err != nil {
-		return apiv1.Store{}, rq.ID, err
+	if err := putSettings(ctx, in.d, tx, scope, puts); err != nil {
+		return apiv1.Store{}, in.ID, err
 	}
-	if err := deleteSettings(ctx, rq.d, tx, scope, gone); err != nil {
-		return apiv1.Store{}, rq.ID, err
+	if err := deleteSettings(ctx, in.d, tx, scope, gone); err != nil {
+		return apiv1.Store{}, in.ID, err
 	}
-	if _, named := puts[storeEndpoint]; !named && (len(puts) > 0 || len(gone) > 0 || in.cred != nil) {
+	if _, named := puts[storeEndpoint]; !named && (len(puts) > 0 || len(gone) > 0 || in.Step.cred != nil) {
 		ep, _, err := tx.Setting(scope, storeEndpoint)
 		if err != nil {
-			return apiv1.Store{}, rq.ID, err
+			return apiv1.Store{}, in.ID, err
 		}
-		if _, err := putSetting(ctx, rq.d, tx, ep, ep.Generation); err != nil {
-			return apiv1.Store{}, rq.ID, err
+		if _, err := putSetting(ctx, in.d, tx, ep, ep.Generation); err != nil {
+			return apiv1.Store{}, in.ID, err
 		}
 	}
 	out := apiv1.StoreSpec{Settings: map[string]json.RawMessage{}}
-	for k, s := range in.had {
+	for k, s := range in.Step.had {
 		if k != storeCredential {
 			out.Settings[k] = s.Value
 		}
@@ -506,14 +501,14 @@ func patchStore(ctx context.Context, rq request[storeDoc], in storePatch, tx ent
 		delete(out.Settings, k)
 	}
 	out.Credential = cred
-	if c, ok := in.had[storeCredential]; ok && cred == nil {
+	if c, ok := in.Step.had[storeCredential]; ok && cred == nil {
 		var err error
-		if out.Credential, err = secretRefOf(ctx, rq.d, c); err != nil {
-			return apiv1.Store{}, rq.ID, err
+		if out.Credential, err = secretRefOf(ctx, in.d, c); err != nil {
+			return apiv1.Store{}, in.ID, err
 		}
 	}
-	_, gen, _, err := stores.read(tx, rq.ID, "")
-	return apiv1.Store{ID: idString(rq.ID), Generation: gen, Spec: out}, rq.ID, err
+	_, gen, _, err := stores.read(tx, in.ID, "")
+	return apiv1.Store{ID: idString(in.ID), Generation: gen, Spec: out}, in.ID, err
 }
 
 // mergeValue is old's stored value, nil for none, with patch merged into

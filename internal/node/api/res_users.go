@@ -156,21 +156,21 @@ func userMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, 
 // uid another principal holds is refused by the store, and a uid of 0 here.
 // Its Kerberos name is stored linked as the pre-write step asked the
 // directory. A role is given by an admin only.
-func createUser(ctx context.Context, rq request[userDoc], link krbLink, tx entity.ControlPlaneTx) (apiv1.User, [16]byte, error) {
-	sp := rq.Body.Spec
+func createUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, krbLink]) (apiv1.User, [16]byte, error) {
+	sp := in.Body.Spec
 	role, err := specRole(sp.Role)
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := roleWrite(ctx, entity.RoleNone, role); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	ids, err := withNumber(nil, entity.SchemeUID, sp.UID, "spec.uid")
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
-	if ids, err = withKerberos(tx, rq.start, ids, sp.Kerberos, link); err != nil {
-		return apiv1.User{}, rq.ID, err
+	if ids, err = withKerberos(tx, in.start, ids, sp.Kerberos, in.Step); err != nil {
+		return apiv1.User{}, in.ID, err
 	}
 	u := entity.User{Principal: entity.NewUser(), Name: sp.Name, Email: sp.Email, Disabled: sp.Disabled, IDs: ids, Role: role}
 	if err := newName(sp.Name); err != nil {
@@ -206,40 +206,40 @@ func createUser(ctx context.Context, rq request[userDoc], link krbLink, tx entit
 // user's sessions and tokens survive it and its next call is checked against
 // the new role. A Kerberos name it keeps keeps its link; a new one is stored
 // linked as the pre-write step asked the directory.
-func putUser(ctx context.Context, rq request[userDoc], link krbLink, tx entity.ControlPlaneTx) (apiv1.User, [16]byte, error) {
-	sp := rq.Body.Spec
-	u, _, err := tx.User(userAt(rq.ID))
+func putUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, krbLink]) (apiv1.User, [16]byte, error) {
+	sp := in.Body.Spec
+	u, _, err := tx.User(userAt(in.ID))
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	was := u
 	role, err := specRole(sp.Role)
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := roleWrite(ctx, u.Role, role); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := named(u.Name, sp.Name); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := emailFor(u, sp.Email); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if u.IDs, err = withNumber(u.IDs, entity.SchemeUID, sp.UID, "spec.uid"); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
-	if u.IDs, err = withKerberos(tx, rq.start, u.IDs, sp.Kerberos, link); err != nil {
-		return apiv1.User{}, rq.ID, err
+	if u.IDs, err = withKerberos(tx, in.start, u.IDs, sp.Kerberos, in.Step); err != nil {
+		return apiv1.User{}, in.ID, err
 	}
 	if err := kerberosNeedsUID(was.IDs, u.IDs); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	u.Name, u.Email, u.Disabled, u.Role = sp.Name, sp.Email, sp.Disabled, role
-	if u.Generation, err = tx.PutUser(u, rq.Expect, entity.Alloc{}); err != nil {
-		return apiv1.User{}, rq.ID, nameField("spec.name", err)
+	if u.Generation, err = tx.PutUser(u, in.Expect, entity.Alloc{}); err != nil {
+		return apiv1.User{}, in.ID, nameField("spec.name", err)
 	}
-	return userOf(u), rq.ID, checkLastAdmin(tx, was, u)
+	return userOf(u), in.ID, checkLastAdmin(tx, was, u)
 }
 
 // deleteUser is DELETE /users/{id}: DeleteUser's mark under the generation
