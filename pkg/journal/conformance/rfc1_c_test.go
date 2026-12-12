@@ -849,6 +849,7 @@ func TestRFC1C_CancelledCallChangesNothingOrCompletes(t *testing.T) {
 		failWindowOf(t, f, "*.seg")
 		before := f.J.Stats().Counters.SyncFailures
 		reappended := f.J.Stats().Counters.SyncReappendedBytes
+		lost := len(f.J.Stats().Losses)
 		// The worker arms the bound's timer only once it observes the write,
 		// not when the write answers: an advance landing first fires nothing,
 		// and the timer armed then is due a whole bound past the advanced
@@ -859,6 +860,16 @@ func TestRFC1C_CancelledCallChangesNothingOrCompletes(t *testing.T) {
 		f.Advance(journal.SyncBound)
 		eventually(t, "the background sync of the sync bound hits the failing one", func() bool {
 			return f.J.Stats().Counters.SyncFailures > before
+		})
+		// The fault stays armed until the worker has answered the window:
+		// clearing it as the failure is counted lets the worker's re-read race
+		// the clear and serve the record from the page cache, which re-appends
+		// the window and leaves the leg nothing to assert. Armed, every read of
+		// the segment fails, so a window the journal does not keep a copy of
+		// takes its failed answer, and the failure stays owed.
+		eventually(t, "the failed window of the background sync neither failed nor re-appended", func() bool {
+			s := f.J.Stats()
+			return len(s.Losses) > lost || s.Counters.SyncReappendedBytes > reappended
 		})
 		f.Seam.SetFault(nil)
 
