@@ -32,18 +32,19 @@ func TestShippedChainOverheadNeverShrinks(t *testing.T) {
 		ns = append(ns, n)
 	}
 	ns = append(ns, ceiling)
-	got, err := chain.Process().MaxDecodeLens(context.Background(), keystest.NewMemory(), ns...)
+	r := chain.Process()
+	for _, name := range []string{"lz4", "zstd", "aes-gcm"} {
+		if _, ok := r.StageOf(name); !ok {
+			t.Errorf("StageOf(%q) reports it unregistered, so the row checks less than it says", name)
+		}
+	}
+	got, err := r.MaxDecodeLens(context.Background(), keystest.NewMemory(), ns...)
 	if err != nil {
 		t.Fatalf("MaxDecodeLens over the shipped transforms: %v", err)
 	}
 	for i := 1; i < len(ns); i++ {
 		if a, b := got[i-1]-ns[i-1], got[i]-ns[i]; b < a {
 			t.Fatalf("MaxDecodeLen(%d) - %d = %d, below MaxDecodeLen(%d) - %d = %d", ns[i], ns[i], b, ns[i-1], ns[i-1], a)
-		}
-	}
-	for _, name := range []string{"lz4", "zstd", "aes-gcm"} {
-		if _, ok := chain.Process().StageOf(name); !ok {
-			t.Errorf("StageOf(%q) reports it unregistered, so the row checks less than it says", name)
 		}
 	}
 }

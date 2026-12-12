@@ -74,8 +74,8 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 //
 // decision: two inputs carry the bound. The header cap must count the census
 // as well as the index, one entry per stage at its longest, as the codec
-// writes it: the codec's put refuses a census of more than censusStages
-// entries. The per-chunk overhead is bounded by its value at Max, which holds
+// writes it: the codec's put refuses a census of more than the codec's
+// censusStages entries. The per-chunk overhead is bounded by its value at Max, which holds
 // while every registered transform's MaxEncodedLen(n) − n does not
 // shrink as n grows (RFC 5 §3.1): today each is n or n plus a constant, and
 // the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
@@ -91,10 +91,22 @@ func LargestBlock(c Config) (int64, error) {
 	return n, nil
 }
 
-// largestBlock is LargestBlock with its refusal unwrapped, for New's check.
+// largestBlock is LargestBlock with its refusal unwrapped, for New's check:
+// the first field the figure reads that is invalid, naming it. It reads no
+// Clock or Logger, so LargestBlock runs it on a Config built for the store's
+// limit alone.
 func (c Config) largestBlock() (int64, error) {
-	if err := c.checkBlock(); err != nil {
-		return 0, err
+	switch {
+	case c.Max < minMax:
+		return 0, fmt.Errorf("Config.Max is %d, want at least %d", c.Max, minMax)
+	case c.MaxDecodeLen < c.Max:
+		return 0, fmt.Errorf("Config.MaxDecodeLen is %d, want at least Max, %d", c.MaxDecodeLen, c.Max)
+	case c.HeaderCap <= 0:
+		return 0, fmt.Errorf("Config.HeaderCap is %d, want more than 0", c.HeaderCap)
+	case c.BlockTarget < minBlockTarget || c.BlockTarget > maxBlockTarget:
+		return 0, fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
+	case c.MaxChunks < 1:
+		return 0, fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
 	}
 	// This guard makes the bound explicit; no row can fail without it, since
 	// the next one also catches a raw that wrapped.

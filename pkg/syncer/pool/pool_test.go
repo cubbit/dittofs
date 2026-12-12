@@ -77,6 +77,9 @@ func TestNewRefusesAnInvalidConfigNamingTheField(t *testing.T) {
 		{"zero MaxChunks", "MaxChunks", func(c *pool.Config) { c.MaxChunks = 0 }},
 		{"nil Clock", "Clock", func(c *pool.Config) { c.Clock = nil }},
 		{"nil Logger", "Logger", func(c *pool.Config) { c.Logger = nil }},
+		// Two fields wrong: the first in New's order is named.
+		{"no upload workers and Max below 1 MiB", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers, c.Max = 0, 1<<20-1 }},
+		{"zero MaxChunks and nil Clock", "MaxChunks", func(c *pool.Config) { c.MaxChunks, c.Clock = 0, nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

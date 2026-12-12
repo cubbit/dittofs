@@ -63,7 +63,11 @@ type Config struct {
 	// HeaderCap is the block format's header cap: the largest header the
 	// codec writes, its fixed fields, MaxChunks index entries and one census
 	// entry per transform stage at its longest (RFC 3 §2.2). Set it from
-	// codec.WriteHeaderLen(v), not MaxHeaderLen, the read cap.
+	// codec.WriteHeaderLen(v), not MaxHeaderLen, the read cap. It bounds
+	// what the codec writes, so a fetched header can be larger, up to
+	// codec.MaxHeaderLen: the fetch half's charge is capped at the largest
+	// encoded block and corrected when the fetch ends, and fetch memory is
+	// bounded separately, from the read cap.
 	HeaderCap int64
 
 	// BlockTarget is the largest block target any served namespace has
@@ -100,25 +104,6 @@ func (c Config) check() (int64, error) {
 		return 0, errors.New("Config.Logger is nil")
 	}
 	return maxBlock, nil
-}
-
-// checkBlock returns the first field the largest encoded block reads that is
-// invalid, naming it. It reads no Clock or Logger, so LargestBlock runs it on
-// a Config built for the store's limit alone.
-func (c Config) checkBlock() error {
-	switch {
-	case c.Max < minMax:
-		return fmt.Errorf("Config.Max is %d, want at least %d", c.Max, minMax)
-	case c.MaxDecodeLen < c.Max:
-		return fmt.Errorf("Config.MaxDecodeLen is %d, want at least Max, %d", c.MaxDecodeLen, c.Max)
-	case c.HeaderCap <= 0:
-		return fmt.Errorf("Config.HeaderCap is %d, want more than 0", c.HeaderCap)
-	case c.BlockTarget < minBlockTarget || c.BlockTarget > maxBlockTarget:
-		return fmt.Errorf("Config.BlockTarget is %d, want %d to %d", c.BlockTarget, minBlockTarget, maxBlockTarget)
-	case c.MaxChunks < 1:
-		return fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
-	}
-	return nil
 }
 
 // New builds the syncer from cfg, or refuses cfg naming its first invalid
