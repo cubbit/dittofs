@@ -1042,12 +1042,20 @@ func TestNFSCloneLargeCopyUnderAWriterIsCutByItsDeadline(t *testing.T) {
 
 	// The client continues from the count the COPY answered, until the file
 	// is copied: each continued COPY may answer short too, at its own
-	// deadline, and the client goes on from that count.
+	// deadline, and the client goes on from that count. A continued COPY whose
+	// first chunk finds no spare segment ready answers NFS4ERR_DELAY with
+	// nothing copied (RFC 8 section 10.2, a roll with no spare ready), and the
+	// client sends it again once the pool has made them, as a client does.
 	for got := done; got < copyLargeSize; {
 		left := copyLargeSize - got
+		deadline := time.Now().Add(heldBackstop)
 		st, r := s.do(t, 2, "the continued COPY", putFH(src), saveFH(), putFH(dst), span4(op4Copy, uint64(got), uint64(got), uint64(left)))
+		for st == nfsJukebox && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+			st, r = s.do(t, 2, "the continued COPY", putFH(src), saveFH(), putFH(dst), span4(op4Copy, uint64(got), uint64(got), uint64(left)))
+		}
 		if st != nfsOK {
-			t.Fatalf("the continued COPY at %d: status %d, want NFS4_OK", got, st)
+			t.Fatalf("the continued COPY at %d: status %d, want NFS4_OK, once any retry-later has cleared within %v", got, st, heldBackstop)
 		}
 		u32(t, r, "the continued COPY's callback IDs")
 		w := int64(u64(t, r, "the continued COPY's wr_count"))
