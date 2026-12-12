@@ -935,6 +935,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - `upload.go`: `Upload` in the background class, charged at `size`, running `attempt` once with
     a `remote.Meter` that counts moved bytes for D5, returning its error as it is (D1).
   - `stats.go`: D11's counters and `Stats`' walk.
+  - `LargestBlock`, exported and frozen; the node passes it to the store's `MaxBlockSize`, so
+    the syncer's charges and memory and the store's put limit read one figure.
   - `export_test.go`: the half for tests, and the bubble's clock over the standard library's time
     (D12).
 

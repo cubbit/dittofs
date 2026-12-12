@@ -828,8 +828,10 @@ from a chain must not make the parity bodies still stored unreadable.
 material and under none, so `MaxDecodeLen(n) − n` does not either. The overhead
 at the chunk maximum then bounds every shorter chunk's, which the largest
 encoded block counts once per chunk
-([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). The transform conformance suite checks it from
-`n = 1` to the chunk maximum.
+([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). The chain's `MaxDecodeLen` keeps the property from its
+transforms', since each stage takes the largest of its transforms' bounds and
+the envelope adds a constant. The transform conformance suite checks it at
+every `n` from 1 to 4,096, then at its sampled sizes and at the chunk maximum.
 
 ### 3.2 Configuration
 
