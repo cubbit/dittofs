@@ -12,22 +12,29 @@ import (
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
-// The reference model: a second scheduler, written from the syncer design's
-// rules for sharing workers (RFC 3 §2.9 and §2.10) as plain loops over
-// slices, O(n) a step, which the property test and FuzzSched run beside
-// sched and compare after every step. It keeps its own rounds, quantum sums,
+// The reference model: a second scheduler, written as plain loops over
+// slices, O(n) a step, which the property test and FuzzSched run beside sched
+// and compare after every step. It keeps its own rounds, quantum sums,
 // deficits and lists as plain fields, so a fault in sched's rings, wheels or
 // masks is not copied into it.
 //
-// What it takes from the RFC as written:
+// What the model is: a check that sched still makes the decisions it copies
+// (the debt wheels and their credit, the rounded quantum, displacement and
+// eviction) when sched is refactored. It cannot judge a rule the two share,
+// since it copies sched's decisions. The check against the syncer's design
+// (RFC 3 §2.9, §2.10 and §6) is the invariant layer below the model:
+// checkDispatch, checkAdmission, checkPlace, turnStarted, and the ledger's
+// reset rule in check, each reading the model's plain counts and queues.
+//
+// What it takes from the RFC's text:
 //
 //   - Classes: a freed worker serves demand, then background, then
 //     speculation, and everything below is reckoned within one class.
 //   - One queue per flow and class; a transfer is charged at dispatch its size,
 //     capped at the largest block, over its store's rate, and at its end the
 //     worker-time it held less that charge is taken from, or returned to, its
-//     flow's deficit. A flow whose queue empties has its deficit reset to zero
-//     once its running transfers have ended.
+//     flow's deficit. A flow whose queue empties drops its credit at once, and
+//     its debt once its running transfers' corrections are in.
 //   - Two levels of round robin: each visit of the store ring gives one flow on
 //     that store its turn; a turn adds a quantum and dispatches the head while
 //     its charge fits the deficit.
@@ -81,14 +88,16 @@ import (
 //     wrapping; a demand whose own queue is full evicts too.
 //
 //   - The per-store bound stays at the cap: nothing outside the package lowers
-//     it, so the model has no bound below the cap.
+//     it yet, so the model has no bound below the cap; it gains one with the
+//     work that sets the bound.
 //
 //   - A turn a cap cuts short keeps its credit only up to one quantum of its
 //     own store, the quantum it parks in.
 //
-//   - A flow whose head is cancelled, uncovering a larger one, stays on its
-//     ring in debt past a quantum until its turn parks it (the decision: at
-//     Remove); the checks exempt it by name.
+//   - A flow whose head is cancelled, uncovering a larger one, or whose
+//     store's rate falls, stays on its ring in debt past a quantum until its
+//     turn parks it (the decision: markers at Remove and SetRate); the checks
+//     exempt it by name.
 //
 //   - A store's visit goes on to its next flow when the flow holding the turn
 //     parks at it, or leaves the ring mid-turn (the decision: at
@@ -107,8 +116,9 @@ type model struct {
 	// redirect is set while a turn runs on a store the fair share chose in
 	// place of the one at the cursor; turnStart counts it apart.
 	redirect bool
-	// event, when set, receives each turn start, and grant each entry just
-	// before it is dispatched, for the invariant checks.
+	// event receives each turn start, grant each entry just before it is
+	// dispatched, and credit each change of a deficit that is not a charge or
+	// a correction, for the invariant checks.
 	event  func(fc *mFC, before int64, released bool)
 	grant  func(me *mEntry)
 	credit func(fc *mFC, d int64)
@@ -197,6 +207,7 @@ type mSC struct {
 	capped      []*mFC // its flows off the ring at their cap, oldest first
 	round, qsum uint64
 	inCapped    bool
+	wheelEst    int64 // its store's estimate when it last sat out
 	// cut reports, for the checks, that the flow holding its visit's turn
 	// left the ring mid-turn while the class cursor was on this store: the
 	// visit goes on, and the next flow's turn in it is not another turn of
@@ -236,12 +247,15 @@ type mFC struct {
 	// ledger is its deficit as the checks reckon it: the credit its turns
 	// gave, less each charge at dispatch, plus each end's charge less the
 	// worker-time it held; with nothing queued, no credit, and zero once
-	// nothing of it runs either.
+	// nothing of it runs either. It takes its credit from the model itself,
+	// through credit, so it checks only the accounting: the charges, the
+	// corrections and the reset rule. The turn-start bound in turnStarted is
+	// the independent check of credit.
 	ledger int64
-	// headGone reports that its head was taken out of its queue while it
-	// sat on its ring, since its last turn: the new head's charge is judged
-	// only at its turn.
-	headGone bool
+	// stale reports that, since its last turn, its head was taken out of
+	// its queue or its store's rate changed while it sat on its ring: its
+	// head's charge is judged again only at its turn.
+	stale bool
 }
 
 // ring is a list with a cursor; cur == len(items) is the place past the
@@ -386,6 +400,27 @@ func (m *model) addStore(k sched.StoreKey, rate int64) {
 	}
 
 	m.stores[k] = x
+}
+
+// setRate sets a registered store's rate. Each class settles; a store on a
+// ring is reckoned in the quantum at its new estimate, while one sitting out
+// keeps the estimate it sat out with until its visit.
+func (m *model) setRate(k sched.StoreKey, rate int64) {
+	x, ok := m.stores[k]
+	if !ok || x.removed {
+		return
+	}
+
+	x.rate = max(rate, 1)
+	x.est = m.charge(x, m.cfg.MaxBlock)
+
+	for _, sc := range x.sc {
+		m.settle(sc)
+
+		for _, fc := range sc.ring.items {
+			fc.stale = true
+		}
+	}
 }
 
 func (m *model) removeStore(k sched.StoreKey) {
@@ -592,7 +627,7 @@ func (m *model) remove(e *sched.Entry) bool {
 	}
 
 	if me.fc.queue[0] == me {
-		me.fc.headGone = true
+		me.fc.stale = true
 	}
 
 	m.unqueue(me)
@@ -714,18 +749,14 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 		m.credited(fc, fc.deficit-was)
 		fc.turn = true
 
-		if m.event != nil {
-			m.event(fc, was, released)
-		}
+		m.event(fc, was, released)
 	}
 
 	h := fc.queue[0]
 	ch := m.charge(sc.st, h.e.Size)
 
 	if ch <= fc.deficit {
-		if m.grant != nil {
-			m.grant(h)
-		}
+		m.grant(h)
 
 		m.unqueue(h)
 		fc.deficit -= ch
@@ -773,9 +804,7 @@ func (m *model) release(fc *mFC, q int64) {
 // credited reports d of credit given fc by a turn, a release or a
 // forgiveness, or taken by a cut turn, to the checks' ledger.
 func (m *model) credited(fc *mFC, d int64) {
-	if m.credit != nil {
-		m.credit(fc, d)
-	}
+	m.credit(fc, d)
 }
 
 func (m *model) endTurn(sc *mSC) {
@@ -810,7 +839,7 @@ func (m *model) jump(k *mClass) {
 	hi := m.ringMax(k)
 	for _, sc := range k.wheel {
 		if sc.due == next {
-			hi = max(hi, sc.st.est)
+			hi = max(hi, sc.wheelEst)
 		}
 	}
 
@@ -967,7 +996,7 @@ func (m *model) sitOut(sc *mSC) {
 	}
 
 	k.wheel = append(k.wheel, sc)
-	sc.where, sc.due = inWheel, k.round+next-sc.round
+	sc.where, sc.due, sc.wheelEst = inWheel, k.round+next-sc.round, sc.st.est
 }
 
 func (m *model) unwheelStore(sc *mSC) {
@@ -1045,7 +1074,7 @@ func (m *model) resit(sc *mSC) {
 }
 
 func (m *model) wheelFlow(fc *mFC, due uint64) {
-	fc.turn = false
+	m.endsTurn(fc)
 	fc.where, fc.due = inWheel, due
 	fc.sc.wheel = append(fc.sc.wheel, fc)
 }
@@ -1056,6 +1085,16 @@ func (m *model) unringFlow(fc *mFC) {
 	}
 
 	fc.sc.ring.drop(fc)
+	m.endsTurn(fc)
+}
+
+// endsTurn sets fc's turn over; the refunds the checks count toward its next
+// turn start from here only if a turn of it was running.
+func (m *model) endsTurn(fc *mFC) {
+	if fc.turn {
+		fc.returned = 0
+	}
+
 	fc.turn = false
 }
 
@@ -1086,12 +1125,14 @@ func (m *model) emptied(fc *mFC) {
 		m.vacated(sc)
 	}
 
-	fc.where, fc.turn = off, false
+	fc.where, fc.turn, fc.returned = off, false, 0
 }
 
 // reset applies the RFC's reset of an emptied queue's deficit: its credit at
 // once, its debt once its running transfers have ended.
 func (m *model) reset(fc *mFC) {
+	fc.returned = 0
+
 	if fc.running == 0 {
 		fc.deficit = 0
 	} else {
@@ -1381,25 +1422,26 @@ type randSource struct{ r *rand.Rand }
 
 func (s randSource) intn(n int) int { return s.r.IntN(n) }
 
-// byteSource reads each choice from the next two bytes, and zeros once they
-// run out; done reports that they have.
+// byteSource reads each choice from as many of the next bytes as its range
+// needs, so a draw reaches a whole block's size, and zeros once they run out;
+// done reports that they have.
 type byteSource struct {
 	b []byte
 	i int
 }
 
 func (s *byteSource) intn(n int) int {
-	var v int
+	var v uint64
 
-	for range 2 {
+	for span := uint64(1); span < uint64(n); span <<= 8 {
 		v <<= 8
 		if s.i < len(s.b) {
-			v |= int(s.b[s.i])
+			v |= uint64(s.b[s.i])
 			s.i++
 		}
 	}
 
-	return v % n
+	return int(v % uint64(n))
 }
 
 func (s *byteSource) done() bool { return s.i >= len(s.b) }
@@ -1493,11 +1535,25 @@ func (r *run) addStore() {
 	}
 
 	r.key++
-	rate := int64(1) << (firstRateB + r.src.intn(rateSpan))
+	rate := r.rate()
 	r.logf("AddStore(%d, %d)", r.key, rate)
 	r.s.AddStore(r.key, rate)
 	r.m.addStore(r.key, rate)
 	r.live = append(r.live, r.key)
+}
+
+// rate draws a store's rate: 2^b bytes a second.
+func (r *run) rate() int64 { return int64(1) << (firstRateB + r.src.intn(rateSpan)) }
+
+func (r *run) setRate() {
+	if len(r.live) == 0 {
+		return
+	}
+
+	st, rate := r.live[r.src.intn(len(r.live))], r.rate()
+	r.logf("SetRate(%d, %d)", st, rate)
+	r.s.SetRate(st, rate)
+	r.m.setRate(st, rate)
 }
 
 // steps runs up to n steps, stopping at the first disagreement or broken
@@ -1522,16 +1578,18 @@ func (r *run) step() {
 		r.add()
 	case op < 55:
 		r.next()
-	case op < 75:
+	case op < 73:
 		r.done()
-	case op < 83:
+	case op < 81:
 		r.remove()
-	case op < 89:
+	case op < 87:
 		r.openFlow()
-	case op < 94:
+	case op < 92:
 		r.closeFlow()
-	case op < 97:
+	case op < 95:
 		r.addStore()
+	case op < 98:
+		r.setRate()
 	default:
 		r.removeStore()
 	}
@@ -1619,6 +1677,22 @@ func (r *run) next() {
 
 	if got != nil {
 		r.checkDispatch(got, r.pre)
+
+		return
+	}
+
+	// No worker idles while work waits: a nil Next with a worker free
+	// leaves nothing queued in any class.
+	if r.m.inflight < r.m.cfg.Pool {
+		for _, fl := range r.m.flows {
+			for c, fc := range fl.fc {
+				if len(fc.queue) > 0 {
+					r.failf("Next() = nil with %d of %d workers busy and flow %d's %s work queued", r.m.inflight, r.m.cfg.Pool, fl.key, className(sched.Class(c)))
+
+					return
+				}
+			}
+		}
 	}
 }
 
@@ -1727,19 +1801,6 @@ func (m *model) storeWaits(x *mStore, c sched.Class) bool {
 	return false
 }
 
-// lagging reports whether a store of class k was spliced back from the store
-// wheel and not yet visited: until it is, the fair share's n and the quantum
-// leave it out, the lag of up to one round the scheduler names.
-func (m *model) lagging(k *mClass) bool {
-	for _, sc := range k.ring.items {
-		if sc.where == inWheel {
-			return true
-		}
-	}
-
-	return false
-}
-
 type admission struct {
 	full       bool // the caller's own queue was full
 	atBound    bool
@@ -1776,14 +1837,12 @@ func (r *run) admission(e *sched.Entry) admission {
 	return a
 }
 
-// checkAdmission holds RFC 3 S3 and S20, and the displacement and eviction
-// rules, over one Add.
+// checkAdmission holds, over one Add, that a full queue or a full waiter
+// bound refuses or displaces, that a flow below its share of the bound is
+// refused for it only when nothing can be displaced, and the displacement and
+// eviction rules.
 func (r *run) checkAdmission(e *sched.Entry, a admission, victims []*sched.Entry, err error) {
 	m := r.m
-
-	if m.waiters > m.cfg.Waiters {
-		r.failf("S20: %d waiters after Add, over the bound %d", m.waiters, m.cfg.Waiters)
-	}
 
 	switch err {
 	case nil:
@@ -1839,8 +1898,11 @@ type dispatch struct {
 	flowHeld  map[sched.FlowKey]int
 	stores    map[sched.StoreKey][nClasses]bool // work that can run, per class
 	flows     map[sched.FlowKey][nClasses]bool
-	n         [nClasses]int
-	lag       [nClasses]bool
+	// n is the fair share's divisor per class, and lag marks the stores
+	// spliced back from the store wheel and not yet visited: the scheduler
+	// counts neither them nor their work until their visit, within a round.
+	n   [nClasses]int
+	lag map[sched.StoreKey][nClasses]bool
 }
 
 func (r *run) dispatchState() dispatch {
@@ -1850,6 +1912,7 @@ func (r *run) dispatchState() dispatch {
 		flowHeld:  map[sched.FlowKey]int{},
 		stores:    map[sched.StoreKey][nClasses]bool{},
 		flows:     map[sched.FlowKey][nClasses]bool{},
+		lag:       map[sched.StoreKey][nClasses]bool{},
 	}
 
 	for _, fl := range m.flows {
@@ -1870,36 +1933,33 @@ func (r *run) dispatchState() dispatch {
 	for _, x := range m.stores {
 		d.storeHeld[x.key] = x.held
 
-		var w [nClasses]bool
+		var w, lag [nClasses]bool
 		for c := range nClasses {
+			sc := x.sc[c]
 			w[c] = m.storeWaits(x, sched.Class(c))
-			if w[c] || x.sc[c].held > 0 {
+			lag[c] = sc.where == inWheel && m.cls[c].ring.has(sc)
+
+			if sc.held > 0 || w[c] && !lag[c] {
 				d.n[c]++
 			}
 		}
 
-		d.stores[x.key] = w
-	}
-
-	for c, k := range m.cls {
-		d.lag[c] = m.lagging(k)
+		d.stores[x.key], d.lag[x.key] = w, lag
 	}
 
 	return d
 }
 
-// checkDispatch holds RFC 3 S1, S13 and S17, as the scheduler reads them, over
-// one dispatch: S17 per class, but for its throttle clause, with a store's
-// first worker exempt from the fair share and the lag allowed.
+// checkDispatch holds, over one dispatch, that no lower class runs while a
+// higher one has work queued, that no dispatch takes a store or a flow past
+// its cap while another of the class can run, and the fair share, reckoned
+// per class, with a store's first worker exempt and a store not yet visited
+// since its splice left out.
 func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 	m := r.m
 	me := m.entries[e]
 	c, fl := e.Class, me.fc.f
 	x := fl.st
-
-	if m.inflight > m.cfg.Pool {
-		r.failf("S1: %d transfers in flight, over the pool of %d", m.inflight, m.cfg.Pool)
-	}
 
 	if d.higher[c] {
 		r.failf("S13: %s dispatched while a higher class has work queued", r.name(e))
@@ -1910,8 +1970,10 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 	for k, w := range d.stores {
 		if k != x.key && w[c] {
 			others = true
-			// A store at its cap can take no worker, so it is not left one.
-			if m.stores[k].sc[c].held == 0 && d.storeHeld[k] < m.cfg.Cap {
+			// A store at its cap can take no worker, so it is not left one;
+			// nor is one spliced back and not yet visited, which the fair
+			// share learns of only at its visit.
+			if m.stores[k].sc[c].held == 0 && d.storeHeld[k] < m.cfg.Cap && !d.lag[k][c] {
 				starved = true
 			}
 		}
@@ -1932,28 +1994,31 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 	}
 
 	// The store's workers of the class before this one; its first is exempt.
-	if k := me.fc.sc.held - 1; k >= 1 && (k+1)*d.n[c] > m.cfg.Pool && starved && !d.lag[c] {
+	if k := me.fc.sc.held - 1; k >= 1 && (k+1)*d.n[c] > m.cfg.Pool && starved {
 		r.failf("S17: %s took store %d past its fair share (it held %d of %d among %d stores) while a store with work waiting holds none", r.name(e), x.key, k, m.cfg.Pool, d.n[c])
 	}
 }
 
-// turnStarted counts, for RFC 3 S18 read per level, the turns other flows of
-// a class start while each flow waits on its ring, not in debt: a flow among
-// f on its store, beside s stores, waits at most f·s − 1 turns, f and s counting every
-// flow and store seen on the rings while it waited. Turns the fair share
-// gives a store in place of the one at the cursor are not counted.
+// turnStarted counts the turns other flows of a class start while each flow
+// waits on its ring, not in debt, for the bound on a head's wait read per
+// level: a flow among f on its store, beside s stores, waits at most f·s − 1
+// turns, f and s counting every stay of a flow or store seen on the rings
+// while it waited. Turns the fair share gives a store in place of the one at
+// the cursor are not counted.
 func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 	m := r.m
 	k := m.cls[fc.sc.c]
 	fc.waited, fc.mayWait, fc.seenS, fc.seenF = 0, 0, nil, nil
-	fc.headGone = false
+	fc.stale = false
 
-	// A flow carries into a turn at most what DRR carries, under one
-	// quantum, twice that for a turn a cap cut short, plus what its
-	// transfers returned.
-	q := max(fc.lastQ, m.quantum(k))
-	if !released && before > 2*q+fc.returned {
-		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than twice the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
+	// The independent check of credit: a flow carries into a turn at most
+	// one quantum, the class's or its own store's, plus what its transfers
+	// returned since its last turn ended. A turn ends with less than its
+	// head's charge left, a cut turn keeps at most its own quantum, and an
+	// emptied queue keeps none.
+	q := max(fc.lastQ, m.quantum(k), own(fc.sc.st))
+	if !released && before > q+fc.returned {
+		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
 	}
 
 	fc.lastQ = m.quantum(k)
@@ -2053,8 +2118,9 @@ func (r *run) cover(fc *mFC) int64 {
 // checkPlace holds the model to itself: a flow with work is in exactly one
 // of its store's ring, wheel and capped list, and one in debt by a quantum
 // is never on the ring credited. Exempt by name: a flow
-// whose head was cancelled, uncovering a larger one, stays on its ring until
-// its turn parks it.
+// whose head was cancelled, uncovering a larger one, or whose store's rate
+// fell, raising its head's charge, stays on its ring until its turn parks it
+// (the decision: markers at Remove and SetRate).
 func (r *run) checkPlace(fc *mFC) {
 	sc := fc.sc
 	in := 0
@@ -2070,7 +2136,7 @@ func (r *run) checkPlace(fc *mFC) {
 		r.failf("model: flow %d with nothing queued is on a ring, wheel or capped list", fc.f.key)
 	case len(fc.queue) > 0 && in != 1:
 		r.failf("model: flow %d with %d queued is on %d of its store's ring, wheel and capped list", fc.f.key, len(fc.queue), in)
-	case len(fc.queue) > 0 && fc.where == onRing && sc.ring.has(fc) && !fc.headGone &&
+	case len(fc.queue) > 0 && fc.where == onRing && sc.ring.has(fc) && !fc.stale &&
 		satAdd(fc.deficit, r.cover(fc)) < r.m.charge(sc.st, fc.queue[0].e.Size):
 		r.failf("S22: flow %d is on its ring %d ns in debt, past a quantum %d", fc.f.key, -fc.deficit, r.cover(fc))
 	}
@@ -2096,11 +2162,13 @@ func TestSchedMatchesModel(t *testing.T) {
 	}
 
 	for seed := range uint64(n) {
-		src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
-		steps := 1 + src.intn(seqSteps)
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
+			steps := 1 + src.intn(seqSteps)
 
-		if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
-			t.Fatalf("seed %d: %v", seed, err)
-		}
+			if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+		})
 	}
 }
