@@ -208,3 +208,23 @@ func TestHandleDivergenceWritesBeforeReplay(t *testing.T) {
 		t.Errorf("junit before the replay = %q, want the failing case", s)
 	}
 }
+
+func TestFixtureDefaultsPerProtocol(t *testing.T) {
+	for _, tc := range []struct{ proto, want string }{
+		{"", "/var/tmp/fsfuzz"},
+		{"smb", "/var/tmp/fsfuzz"},
+		{"nfs", "/var/tmp/fsfuzz-nfs"},
+	} {
+		args := []string{}
+		if tc.proto != "" {
+			args = append(args, "--proto", tc.proto)
+		}
+		c, f := fixtureConfig(flag.NewFlagSet("fixture", flag.ContinueOnError), args)
+		if c.State != tc.want {
+			t.Fatalf("proto %q: smb state %q, want %q", tc.proto, c.State, tc.want)
+		}
+		if got := nfsConfig(f).State; got != tc.want {
+			t.Fatalf("proto %q: nfs state %q, want %q", tc.proto, got, tc.want)
+		}
+	}
+}

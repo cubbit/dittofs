@@ -132,3 +132,18 @@ func TestStateDirIsPrivate(t *testing.T) {
 		t.Errorf("in a sticky parent: %v", err)
 	}
 }
+
+func TestStateDirRefusesForeignParent(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown the parent")
+	}
+	parent := t.TempDir()
+	if err := os.Chown(parent, 65534, 65534); err != nil {
+		t.Skipf("chown: %v", err)
+	}
+	defer func() { _ = os.Chown(parent, 0, 0) }()
+	err := stateDir(filepath.Join(parent, "state"), true)
+	if err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Errorf("foreign parent: %v, want it refused for its parent", err)
+	}
+}

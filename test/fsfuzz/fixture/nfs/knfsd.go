@@ -1,0 +1,822 @@
+//go:build linux
+
+// Package fixture brings up the NFS reference: a local filesystem exported by
+// the kernel NFS server, mounted beside either a second export of itself (the
+// control) or the DittoFS share dt starts, over NFSv3.
+package fixture
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
+)
+
+// Config chooses what the fixture builds and mounts.
+type Config struct {
+	State  string // state directory
+	Dut    string // ref: a second export; dfs: the share dt started
+	Vers   string // 3 (v4 is a follow-up)
+	Server string // dfs: the NFS server dt started
+	Port   string // dfs: its NFS port
+	Export string // dfs: its export path
+	Log    io.Writer
+}
+
+const (
+	refIP      = "127.0.0.1"
+	fsidRef    = "8701"
+	fsidDut    = "8702"
+	exportBase = "rw,sync,no_subtree_check,no_root_squash,secure,sec=sys"
+)
+
+func (c Config) exportRoot() string { return filepath.Join(c.State, "export") }
+func (c Config) refExport() string  { return filepath.Join(c.State, "export", "ref") }
+func (c Config) dutExport() string  { return filepath.Join(c.State, "export", "dut") }
+func (c Config) refMount() string   { return filepath.Join(c.State, "mnt", "ref") }
+func (c Config) dutMount() string   { return filepath.Join(c.State, "mnt", "dut") }
+func (c Config) envFile() string    { return filepath.Join(c.State, "env.json") }
+func (c Config) marker() string     { return filepath.Join(c.State, "up") }
+
+func threads() int {
+	b, err := os.ReadFile("/proc/fs/nfsd/threads")
+	if err != nil {
+		return -1
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
+}
+
+// saveNFSDTimings records the namespace's grace and lease times before
+// rpc.nfsd overwrites them, so Down can put the host back as it was.
+func saveNFSDTimings(state string) error {
+	var errs []error
+	for _, f := range []string{"nfsv4gracetime", "nfsv4leasetime"} {
+		dst := filepath.Join(state, f)
+		if _, err := os.Lstat(dst); err == nil {
+			continue // keep the original across a run that did not restore
+		}
+		b, err := os.ReadFile("/proc/fs/nfsd/" + f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // this kernel has no such setting
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", f, err))
+			continue
+		}
+		fh, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		_, werr := fh.Write(b)
+		cerr := fh.Close()
+		if werr != nil || cerr != nil {
+			_ = os.Remove(dst) // a partial snapshot is not a way back
+			errs = append(errs, werr, cerr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func restoreNFSDTimings(state string) error {
+	var errs []error
+	for _, f := range []string{"nfsv4gracetime", "nfsv4leasetime"} {
+		dst := filepath.Join(state, f)
+		b, err := os.ReadFile(dst)
+		if err != nil {
+			continue
+		}
+		if _, err := strconv.Atoi(strings.TrimSpace(string(b))); err != nil {
+			_ = os.Remove(dst) // unusable: let the next Up save a fresh one
+			errs = append(errs, fmt.Errorf("%s: %w", dst, err))
+			continue
+		}
+		if err := os.WriteFile("/proc/fs/nfsd/"+f, b, 0); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", f, err))
+			continue
+		}
+		_ = os.Remove(dst)
+	}
+	return errors.Join(errs...)
+}
+
+// stopNFSD stops the namespace's nfsd and puts its timings back.
+func stopNFSD(ctx context.Context, state string) error {
+	_, err := run(ctx, "rpc.nfsd", "0")
+	return errors.Join(err, restoreNFSDTimings(state))
+}
+
+func bootID() string {
+	b, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	return strings.TrimSpace(string(b))
+}
+
+// writeMarker records that this fixture started nfsd on this boot. O_EXCL
+// refuses a symlink or a leftover marker.
+func (c Config) writeMarker() (created bool, err error) {
+	id := bootID()
+	if id == "" {
+		return false, errors.New("cannot read the boot id; refusing to mark the host's nfsd")
+	}
+	p := c.marker()
+	if fi, err := os.Lstat(p); err == nil {
+		if fi.Mode().IsRegular() {
+			if b, err := os.ReadFile(p); err == nil {
+				lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+				if len(lines) > 0 && lines[0] == id {
+					return false, nil // this fixture already owns it this boot
+				}
+			}
+		}
+		if !fi.Mode().IsRegular() {
+			return false, fmt.Errorf("state marker %s is not a regular file", p)
+		}
+		_ = os.Remove(p)
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, err
+	}
+	_, werr := f.WriteString(id)
+	cerr := f.Close()
+	if werr != nil {
+		return true, werr
+	}
+	return true, cerr
+}
+
+// safeDir creates dir and refuses anything another user could replace: a
+// symlink, or a directory owned by someone else or writable by them. The
+// mount root is reached by the fixture's root worker, so a hostile local user
+// who could plant a symlink there would redirect that worker.
+func safeDir(dir string, perm os.FileMode, gid int) error {
+	if err := os.MkdirAll(dir, perm); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s is not a directory this user owns", dir)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s: others can write to it", dir)
+	}
+	if gid >= 0 {
+		if err := os.Chown(dir, os.Geteuid(), gid); err != nil {
+			return err
+		}
+	}
+	return os.Chmod(dir, perm)
+}
+
+func (c Config) markerOwned() bool {
+	id := bootID()
+	if id == "" {
+		return false
+	}
+	b, err := os.ReadFile(c.marker())
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	return len(lines) > 0 && lines[0] == id
+}
+
+// nfsdIDs returns the nfsd kernel threads' pid:starttime identities. Only
+// threads carrying PF_KTHREAD count, which a user process cannot set, so a
+// process cannot impersonate one by taking the name. The threads keep
+// kthreadd's namespaces, so the network namespace says nothing about which
+// server owns them; the before/after diff in recordNFSD keeps out threads that
+// already ran, and Down's rpc.nfsd 0 acts only on this namespace's server.
+func nfsdIDs() []string {
+	ents, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		if start, ok := parseNFSDStat(string(b)); ok {
+			out = append(out, fmt.Sprintf("%d:%s", pid, start))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// parseNFSDStat reads one /proc/<pid>/stat line and reports the start time if
+// it is an nfsd kernel thread. comm may contain spaces and ')', so the split
+// is at the last ')'.
+func parseNFSDStat(line string) (start string, ok bool) {
+	const pfKthread = 0x00200000 // field 9, PF_KTHREAD
+	open, close := strings.IndexByte(line, '('), strings.LastIndexByte(line, ')')
+	if open < 0 || close < open || line[open+1:close] != "nfsd" {
+		return "", false
+	}
+	f := strings.Fields(line[close+1:])
+	if len(f) < 20 {
+		return "", false
+	}
+	flags, err := strconv.ParseUint(f[6], 10, 64)
+	if err != nil || flags&pfKthread == 0 {
+		return "", false
+	}
+	return f[19], true // field 22: starttime
+}
+
+// recordNFSD appends the nfsd identities that appeared since before to the
+// marker, so Down stops only threads this Up started.
+func (c Config) recordNFSD(before []string) error {
+	seen := map[string]bool{}
+	for _, id := range before {
+		seen[id] = true
+	}
+	var ids []string
+	for _, id := range nfsdIDs() {
+		if !seen[id] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return errors.New("rpc.nfsd started no new thread to record")
+	}
+	f, err := os.OpenFile(c.marker(), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString("\n" + strings.Join(ids, "\n") + "\n")
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+// ownsNFSD reports whether a running nfsd thread still carries a start time
+// this fixture recorded, so Down never stops a server it did not start.
+func (c Config) ownsNFSD() bool {
+	b, err := os.ReadFile(c.marker())
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 2 {
+		return false
+	}
+	have := map[string]bool{}
+	for _, id := range nfsdIDs() {
+		have[id] = true
+	}
+	for _, id := range lines[1:] {
+		if have[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func run(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+// stateDir is the same hardening as the SMB fixture: a directory this user
+// owns, that nobody else can write to, in a parent nobody else can replace.
+func stateDir(dir string, create bool) error {
+	if create {
+		if err := os.Mkdir(dir, 0o711); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+	for _, d := range []string{filepath.Dir(dir), dir} {
+		fi, err := os.Lstat(d)
+		if err != nil {
+			return err
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		switch {
+		case !fi.IsDir():
+			return fmt.Errorf("state directory %s: %s is not a directory", dir, d)
+		case d == dir && (!ok || int(st.Uid) != os.Geteuid()):
+			return fmt.Errorf("state directory %s belongs to another user", dir)
+		case d != dir && ok && int(st.Uid) != os.Geteuid() && int(st.Uid) != 0:
+			// The parent's owner can chmod or rename it, replacing the state
+			// directory after it was checked.
+			return fmt.Errorf("state directory %s: parent %s belongs to another user", dir, d)
+		case fi.Mode().Perm()&0o022 != 0 && (d == dir || fi.Mode()&fs.ModeSticky == 0):
+			return fmt.Errorf("state directory %s: others can write to %s", dir, d)
+		}
+	}
+	return nil
+}
+
+// MountOptions is the client mount's options for one NFS version. Both sides
+// use the same set; v3 sends flock and OFD locks to NLM, while v4 keeps them
+// local. nolock is not used: the reference's own lockd is the server here.
+func MountOptions(vers string, port string) string {
+	o := []string{"vers=" + vers, "proto=tcp", "sec=sys", "soft", "timeo=100", "retrans=2",
+		"noac", "lookupcache=none", "sync", "nosharecache", "nosuid", "nodev", "nosymfollow",
+		"rsize=1048576", "wsize=1048576"}
+	if port != "" {
+		o = append(o, "port="+port)
+	} else {
+		o = append(o, "port=2049")
+	}
+	o = append(o, "mountproto=tcp", "local_lock=none")
+	return strings.Join(o, ",")
+}
+
+func exportOpts(fsid string) string { return exportBase + ",fsid=" + fsid }
+func exportSpec(path string) string { return refIP + ":" + path }
+
+// nfsdVersions reads the versions the kernel lists and returns the -V flags
+// for want, plus the versions that are missing from the kernel.
+func nfsdVersions(list string, want []string) (flags []string, missing []string) {
+	// The file lists every version the kernel carries, "+" enabled and "-"
+	// disabled. A disabled one is still available: rpc.nfsd -V enables it.
+	listed := map[string]bool{}
+	for _, f := range strings.Fields(list) {
+		v := strings.TrimLeft(f, "+-")
+		if v == "" {
+			continue
+		}
+		listed[v] = true
+		// +4/-4 name the whole v4 family.
+		if v == "4" {
+			listed["4.0"], listed["4.1"] = true, true
+		}
+	}
+	for _, v := range want {
+		if listed[v] {
+			flags = append(flags, "-V", v)
+		} else {
+			missing = append(missing, v)
+		}
+	}
+	return flags, missing
+}
+
+// Up exports and mounts the reference, and the Dut side.
+func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
+	if os.Geteuid() != 0 {
+		return nil, errors.New("the NFS fixture must run as root")
+	}
+	if err := stateDir(c.State, true); err != nil {
+		return nil, err
+	}
+	// A refused up must not leave the last run's env for `run` to load.
+	_ = os.Remove(c.envFile())
+	if c.Dut != "ref" && c.Dut != "dfs" {
+		return nil, fmt.Errorf("--dut %q: want ref or dfs", c.Dut)
+	}
+	if c.Vers != "3" {
+		return nil, fmt.Errorf("--vers %q: only NFSv3 is supported yet", c.Vers)
+	}
+	if c.Dut == "dfs" && (c.Server == "" || c.Port == "" || c.Export == "") {
+		return nil, errors.New("the DittoFS side needs --dut-server, --dut-port and --dut-export")
+	}
+	if err := precondition(ctx); err != nil {
+		if c.markerOwned() {
+			// The marker stays: it is what lets `down` stop the nfsd an
+			// earlier run of this fixture left.
+			return nil, fmt.Errorf("%w; an earlier fixture run may still be up: run `fsfuzz fixture down --proto nfs`", err)
+		}
+		return nil, err
+	}
+	// No nfsd runs now, so any marker is stale. Clear stale mounts without
+	// touching a server, then drop the marker.
+	if c.markerOwned() {
+		_ = c.unmountAll(ctx)
+		_ = os.Remove(c.marker())
+	}
+	if err := c.exportAndStart(ctx); err != nil {
+		return nil, err
+	}
+	if err := c.mountAll(ctx); err != nil {
+		return nil, err
+	}
+	env := &fuzz.Env{Proto: "nfs", Dut: c.Dut, Vers: c.Vers,
+		RefRoot: c.refMount(), DutRoot: c.dutMount(),
+		Auth: "local", Users: map[string]fuzz.UserCred{
+			"admin": {Account: "Administrator", UID: 0, GID: 0, Groups: []int{21000}},
+			"alice": {Account: "alice", UID: 20001, GID: 21003, Groups: []int{21000}},
+			"bob":   {Account: "bob", UID: 20002, GID: 21002, Groups: []int{21000}},
+			"carol": {Account: "carol", UID: 20003, GID: 21003, Groups: []int{21000}},
+		}}
+	b, err := json.MarshalIndent(env, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(c.envFile(), b, 0o600); err != nil {
+		return nil, err
+	}
+	return env, nil
+}
+
+// precondition refuses a host whose knfsd this fixture would have to
+// reconfigure out from under someone else.
+func precondition(ctx context.Context) error {
+	if _, err := os.Stat("/proc/fs/nfsd"); err != nil {
+		return fmt.Errorf("no kernel NFS server: %w", err)
+	}
+	b, err := os.ReadFile("/proc/fs/nfsd/threads")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(b)) != "0" {
+		return errors.New("another knfsd is running (threads != 0)")
+	}
+	if _, err := exec.LookPath("exportfs"); err != nil {
+		return errors.New("exportfs is not installed")
+	}
+	return nil
+}
+
+func (c Config) exportAndStart(ctx context.Context) error {
+	if err := os.MkdirAll(c.exportRoot(), 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.exportRoot(), 0o700); err != nil {
+		return err
+	}
+	for _, p := range []string{c.refExport(), c.dutExport()} {
+		_ = os.RemoveAll(p) // a round directory an earlier run left
+		if err := os.MkdirAll(p, 0o777); err != nil {
+			return err
+		}
+		_ = os.Chmod(p, 0o777)
+	}
+	list, _ := os.ReadFile("/proc/fs/nfsd/versions")
+	flags, missing := nfsdVersions(string(list), []string{c.Vers})
+	if len(missing) > 0 {
+		return fmt.Errorf("the kernel does not serve NFS %s", strings.Join(missing, ", "))
+	}
+	args := []string{"--host", refIP, "--port", "2049", "--no-udp", "--grace-time", "10", "--lease-time", "15"}
+	args = append(args, flags...)
+	args = append(args, "8")
+	// The marker is written before nfsd starts: precondition showed no other
+	// server, so whatever nfsd this starts is ours to stop, even on failure.
+	created, err := c.writeMarker()
+	if err != nil {
+		return err
+	}
+	if err := saveNFSDTimings(c.State); err != nil {
+		return err // do not change the host without a way back
+	}
+	before := nfsdIDs()
+	if _, err := run(ctx, "rpc.nfsd", args...); err != nil {
+		if threads() == 0 {
+			if created {
+				_ = os.Remove(c.marker()) // nothing of ours is running
+			}
+			_ = restoreNFSDTimings(c.State)
+		} else {
+			_ = c.recordNFSD(before) // threads started: down must still be able to stop them
+		}
+		return err
+	}
+	if err := c.recordNFSD(before); err != nil {
+		if serr := stopNFSD(ctx, c.State); serr != nil {
+			return errors.Join(err, serr) // the marker stays: down reports it and retries the restore
+		}
+		_ = os.Remove(c.marker())
+		return err
+	}
+	if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef), exportSpec(c.refExport())); err != nil {
+		return err
+	}
+	if c.Dut == "ref" {
+		if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidDut), exportSpec(c.dutExport())); err != nil {
+			return err
+		}
+	}
+	if err := c.startMountd(ctx); err != nil {
+		return err
+	}
+	return waitRPC(ctx, c.Vers)
+}
+
+// waitRPC waits until the kernel NFS service answers on the version, so the
+// first mount does not race nfsd's registration.
+func waitRPC(ctx context.Context, vers string) error {
+	minor := vers
+	for i := 0; i < 30; i++ {
+		if _, err := run(ctx, "rpcinfo", "-t", "127.0.0.1", "100003", minor); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	return fmt.Errorf("nfsd did not answer NFS %s", vers)
+}
+
+func parsePid(s string) (int, string, bool) {
+	f := strings.Fields(s)
+	if len(f) == 0 {
+		return 0, "", false
+	}
+	pid, err := strconv.Atoi(f[0])
+	if err != nil || pid <= 0 {
+		return 0, "", false
+	}
+	if len(f) < 2 || f[1] == "" {
+		return 0, "", false
+	}
+	return pid, f[1], true
+}
+
+func procStart(pid int) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return ""
+	}
+	f := strings.Fields(string(b))
+	if len(f) < 22 {
+		return ""
+	}
+	return f[21]
+}
+
+func isMountd(pid int, start string) bool {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
+	return start != "" && err == nil && strings.TrimSpace(string(b)) == "rpc.mountd" && procStart(pid) == start
+}
+
+// startMountd runs a MOUNT server for NFSv3, whose mount handshake needs one.
+// It records the pid and start time so Down stops only this fixture's daemon.
+func (c Config) startMountd(ctx context.Context) error {
+	pidFile := filepath.Join(c.State, "mountd.pid")
+	if b, err := os.ReadFile(pidFile); err == nil {
+		if pid, start, ok := parsePid(string(b)); ok && isMountd(pid, start) {
+			return nil
+		}
+	}
+	// NLM's clients need statd; if the host already runs one, leave it alone.
+	if _, err := run(ctx, "pgrep", "-x", "rpc.statd"); err != nil {
+		_, _ = run(ctx, "rpc.statd", "--no-notify")
+	}
+	logPath := filepath.Join(c.State, "mountd.log")
+	_ = os.Remove(logPath)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	// Not CommandContext: the command's context is cancelled when `fixture up`
+	// returns, which would SIGKILL mountd with it.
+	cmd := exec.Command("rpc.mountd", "--foreground", "--no-nfs-version", "2")
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		_ = logFile.Close()
+		return err
+	}
+	go func() { _ = cmd.Wait(); _ = logFile.Close() }()
+	pid := cmd.Process.Pid
+	start := procStart(pid)
+	if start == "" {
+		_ = cmd.Process.Kill()
+		return errors.New("rpc.mountd exited before its pid could be recorded")
+	}
+	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d %s", pid, start)), 0o644); err != nil {
+		_ = cmd.Process.Kill()
+		return err
+	}
+	return nil
+}
+
+func (c Config) mountAll(ctx context.Context) error {
+	// The mounts are reached by the fixture's non-root workers, so mnt is
+	// group-traversable by the dedicated gid 21000 and by no one else. The
+	// per-round trees stay 0777 so the workers can create in them.
+	if err := safeDir(filepath.Dir(c.refMount()), 0o710, 21000); err != nil {
+		return err
+	}
+	refSrc, dutSrc := refIP+":"+c.refExport(), refIP+":"+c.dutExport()
+	for _, m := range []struct{ dir, src string }{
+		{c.refMount(), refSrc},
+	} {
+		// A mount an earlier run left serves the old export; unmount first.
+		_, _ = run(ctx, "umount", m.dir)
+		_, _ = run(ctx, "umount", "-l", m.dir)
+		if err := os.MkdirAll(m.dir, 0o755); err != nil {
+			return err
+		}
+		if _, err := run(ctx, "mount", "-t", "nfs", m.src, m.dir, "-o", MountOptions(c.Vers, "")); err != nil {
+			return err
+		}
+	}
+	_, _ = run(ctx, "umount", c.dutMount())
+	_, _ = run(ctx, "umount", "-l", c.dutMount())
+	if err := os.MkdirAll(c.dutMount(), 0o755); err != nil {
+		return err
+	}
+	var src string
+	var port string
+	if c.Dut == "ref" {
+		src = dutSrc
+	} else {
+		if c.Server == "" || c.Port == "" || c.Export == "" {
+			return errors.New("the DittoFS side needs --dut-server, --dut-port and --dut-export")
+		}
+		src, port = c.Server+":"+c.Export, c.Port
+	}
+	_, err := run(ctx, "mount", "-t", "nfs", src, c.dutMount(), "-o", MountOptions(c.Vers, port))
+	return err
+}
+
+// isMounted reads mountinfo, which, unlike mountpoint -q, never stats the
+// mount and so never waits for a soft mount whose server is gone.
+func isMounted(dir string) bool {
+	want, err := filepath.Abs(dir)
+	if err != nil {
+		return true // unknown: try the umount and report its error
+	}
+	// Resolve the parent, never the mountpoint itself: an lstat on a dead
+	// soft mount would wait for its timeout.
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(want)); err == nil {
+		want = filepath.Join(parent, filepath.Base(want))
+	}
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return true // unknown: try the umount and report its error
+	}
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	for _, ln := range strings.Split(string(b), "\n") {
+		f := strings.Fields(ln)
+		if len(f) > 4 && unescape.Replace(f[4]) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) unmountAll(ctx context.Context) error {
+	var errs []error
+	for _, d := range []string{c.dutMount(), c.refMount()} {
+		if !isMounted(d) {
+			continue // a plain directory, not a mount: nothing to unmount
+		}
+		if _, err := run(ctx, "umount", d); err != nil {
+			if _, lerr := run(ctx, "umount", "-l", d); lerr != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Down removes the mounts and the exports this fixture made.
+func Down(ctx context.Context, c Config) error {
+	if err := stateDir(c.State, false); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !c.markerOwned() {
+		_ = os.Remove(c.marker())
+		_ = os.Remove(c.envFile())
+		return nil // another boot's marker, or Up never started nfsd
+	}
+	if env, err := Load(c); err == nil {
+		c.Dut = env.Dut
+	}
+	_ = os.Remove(c.envFile())
+	cleanErr := c.unmountAll(ctx)
+	pidFile := filepath.Join(c.State, "mountd.pid")
+	if b, err := os.ReadFile(pidFile); err == nil {
+		if pid, start, ok := parsePid(string(b)); ok && isMountd(pid, start) {
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		_ = os.Remove(pidFile)
+	}
+	if _, err := run(ctx, "exportfs", "-u", refIP+":"+c.refExport()); err != nil {
+		cleanErr = errors.Join(cleanErr, err)
+	}
+	// Both paths are unexported regardless of the flags `down` got: a run
+	// interrupted before env.json was written may have exported either.
+	_, _ = run(ctx, "exportfs", "-u", refIP+":"+c.dutExport())
+	if c.ownsNFSD() {
+		if err := stopNFSD(ctx, c.State); err != nil {
+			return errors.Join(cleanErr, err)
+		}
+	} else if threads() > 0 {
+		// decision: keep the marker and the saved timings until an operator
+		// acts. The cost is a down that keeps failing while a server this
+		// fixture cannot prove it started runs; the benefit is never stopping
+		// someone else's nfsd. The message names both ways out.
+		return errors.Join(cleanErr, fmt.Errorf("nfsd runs but no thread this fixture recorded does; stop it with `rpc.nfsd 0` if it is this fixture's, or remove %s if it is not", c.marker()))
+	} else if err := restoreNFSDTimings(c.State); err != nil {
+		// No nfsd runs, so writing the settings back is safe even though the
+		// fixture's threads are gone.
+		cleanErr = errors.Join(cleanErr, err)
+	}
+	// The marker means only "this fixture started nfsd". Cleanup errors are
+	// reported below, not carried in the marker, or a partial teardown would
+	// leave it for a later down to act on.
+	_ = os.Remove(c.marker())
+	if cleanErr != nil {
+		return cleanErr
+	}
+	for _, d := range []string{c.refExport(), c.dutExport()} {
+		_ = os.RemoveAll(d)
+	}
+
+	return nil
+}
+
+// Load reads env.json written by Up.
+func Load(c Config) (*fuzz.Env, error) {
+	if err := stateDir(c.State, false); err != nil {
+		return nil, fmt.Errorf("no fixture (run `fsfuzz fixture up` first): %w", err)
+	}
+	b, err := os.ReadFile(c.envFile())
+	if err != nil {
+		return nil, fmt.Errorf("no fixture (run `fsfuzz fixture up` first): %w", err)
+	}
+	var env fuzz.Env
+	if err := json.Unmarshal(b, &env); err != nil {
+		return nil, err
+	}
+	return &env, nil
+}
+
+// WriteNotRun writes the env.json a run reads when dt cannot serve the cell.
+func WriteNotRun(state, proto, dut, reason string) error {
+	if err := stateDir(state, true); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(&fuzz.Env{Proto: proto, Dut: dut, NotRun: reason}, "", "  ")
+	if err != nil {
+		return err
+	}
+	p := filepath.Join(state, "env.json")
+	_ = os.Remove(p)
+	return os.WriteFile(p, b, 0o600)
+}
+
+// Backend is the NFS reference's fixture as the command drives it.
+type Backend struct{ C *Config }
+
+func New(c *Config) *Backend { return &Backend{C: c} }
+
+func (b *Backend) Up(ctx context.Context) (*fuzz.Env, error) { return Up(ctx, *b.C) }
+func (b *Backend) Down(ctx context.Context) error            { return Down(ctx, *b.C) }
+func (b *Backend) Load() (*fuzz.Env, error)                  { return Load(*b.C) }
+func (b *Backend) Hooks() fuzz.Hooks                         { return Hooks{C: *b.C} }
+
+// Hooks implements fuzz.Hooks for the NFS fixture.
+type Hooks struct{ C Config }
+
+func cleanDir(dir string, root string) error {
+	if strings.Contains(dir, "/") || strings.HasPrefix(dir, ".") || dir == "" {
+		return errors.New("refusing to remove " + dir)
+	}
+	return os.RemoveAll(filepath.Join(root, dir))
+}
+
+func (h Hooks) CleanRef(dir string) error { return cleanDir(dir, h.C.refExport()) }
+func (h Hooks) CleanDut(dir string) error {
+	if h.C.Dut == "ref" {
+		return cleanDir(dir, h.C.dutExport())
+	}
+	return nil // over NFS, the runner's own removal applies
+}
+func (h Hooks) ResetDut() error { return nil }
+func (h Hooks) DutAlive() (bool, string) {
+	return true, ""
+}
+func (h Hooks) Ticket(string, string) error {
+	return errors.New("the NFS fixture does not support Kerberos yet")
+}
+func (h Hooks) Remount() error { return nil }

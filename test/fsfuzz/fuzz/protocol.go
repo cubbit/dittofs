@@ -41,10 +41,50 @@ var smbProtocol = Protocol{
 	},
 }
 
-// Protocols are the file protocols a plan may target. SMB is the initial
-// one; an NFS table is its own, since a protocol expresses only what its
-// client and server can carry.
-var Protocols = map[string]*Protocol{"smb": &smbProtocol}
+// nfsProtocol is what the Linux NFS client over NFSv3, v4.0 and v4.1 can
+// express. Operations that need NFSv4.2 (xattrs, ALLOCATE, clone) and the SMB
+// security-descriptor and DOS-attribute calls are left out, so a plan for NFS
+// never draws them.
+var nfsProtocol = Protocol{
+	Name: "nfs",
+	Ops: []WeightedChoice[string]{
+		{"open", 18}, {"close", 6},
+		{"pread", 20}, {"pwrite", 24}, {"write", 8}, {"ftruncate", 8}, {"truncate", 4},
+		{"lseek", 4}, {"fsync", 2}, {"fdatasync", 2}, {"copy_file_range", 3},
+		{"mkdir", 12}, {"rmdir", 4}, {"unlink", 8}, {"rename", 12}, {"link", 4}, {"readdir", 8},
+		{"stat", 16}, {"lstat", 4}, {"fstat", 8}, {"utimensat", 4}, {"statfs", 2},
+		{"chmod", 8}, {"chown", 4},
+		{"lock", 5}, {"unlock", 3}, {"testlock", 1}, {"flock", 1},
+	},
+	Roots: []WeightedChoice[string]{
+		{"open", 40}, {"sticky", 20}, {"shared", 20}, {"private", 20},
+	},
+	MountOptionDomain: map[string][]string{
+		"vers": {"3", "4.0", "4.1"},
+		"sec":  {"sys"},
+		"noac": {"true"},
+		"lock": {"nolock"},
+	},
+}
+
+// RootSpec is an NFS round root: a mode and the owner and group that hold
+// it. The numbers are the fixture's AUTH_SYS uids and gids.
+type RootSpec struct {
+	Mode uint32
+	UID  int
+	GID  int
+}
+
+// NFSRoots are the names nfsProtocol.Roots draws.
+var NFSRoots = map[string]RootSpec{
+	"open":    {0o777, 0, 0},
+	"sticky":  {0o1777, 0, 0},
+	"shared":  {0o2770, 20001, 21003}, // alice, group fuzzers
+	"private": {0o700, 20001, 20001},  // alice
+}
+
+// Protocols are the file protocols a plan may target.
+var Protocols = map[string]*Protocol{"smb": &smbProtocol, "nfs": &nfsProtocol}
 
 // ProtocolFor returns the protocol named name.
 func ProtocolFor(name string) (*Protocol, error) {

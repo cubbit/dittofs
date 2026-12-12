@@ -27,20 +27,22 @@ type Divergence struct {
 // comparer compares one round's results, keeping the per-side state the
 // relative comparisons need (DESIGN.md §9.4).
 type comparer struct {
-	profile  string
-	res      *sd.Resolver
-	prev     [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
-	ino      [2]map[string]uint64 // side -> path -> inode
-	slotPath map[string]string
+	profile   string
+	ownerBits bool // compare uid, gid and permissions
+	res       *sd.Resolver
+	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
+	ino       [2]map[string]uint64 // side -> path -> inode
+	slotPath  map[string]string
 }
 
-func newComparer(profile string, res *sd.Resolver) *comparer {
+func newComparer(proto, profile string, res *sd.Resolver) *comparer {
 	return &comparer{
-		profile:  profile,
-		res:      res,
-		prev:     [2]map[string]int64{{}, {}},
-		ino:      [2]map[string]uint64{{}, {}},
-		slotPath: map[string]string{},
+		profile:   profile,
+		ownerBits: proto == "nfs" || profile == "posix",
+		res:       res,
+		prev:      [2]map[string]int64{{}, {}},
+		ino:       [2]map[string]uint64{{}, {}},
+		slotPath:  map[string]string{},
 	}
 }
 
@@ -364,7 +366,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	if r.Nlink != d.Nlink {
 		return classed(s, "nlink", r.Type, fmt.Sprint(r.Nlink), fmt.Sprint(d.Nlink)), nil
 	}
-	if c.profile == "posix" {
+	if c.ownerBits {
 		if r.Perm != d.Perm {
 			return classed(s, "perm", r.Type, fmt.Sprintf("%04o", r.Perm), fmt.Sprintf("%04o", d.Perm)), nil
 		}
@@ -550,14 +552,22 @@ func (c *comparer) formatSD(b []byte) string {
 	return c.res.Format(d)
 }
 
-// sillyNames replaces the counter in the name the kernel client gives a file
+// isSillyName reports a name a client gave a file it unlinked while open.
+func isSillyName(name string) bool {
+	return strings.HasPrefix(name, ".__smb") || strings.HasPrefix(name, ".nfs")
+}
+
+// sillyNames replaces the counter in the name a client gives a file
 // unlinked while open (".__smb005B"): the counter is the client's, not the
 // server's, and differs between the two mounts.
 func sillyNames(es []DirEnt) []DirEnt {
 	out := make([]DirEnt, len(es))
 	for i, e := range es {
-		if strings.HasPrefix(e.Name, ".__smb") {
-			e.Name = ".__smb*"
+		switch {
+		case strings.HasPrefix(e.Name, ".__smb"):
+			e.Name = ".__smb*" // the cifs client
+		case strings.HasPrefix(e.Name, ".nfs"):
+			e.Name = ".nfs*" // the Linux NFS client's silly rename
 		}
 		out[i] = e
 	}

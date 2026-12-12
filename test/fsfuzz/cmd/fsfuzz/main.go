@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 
+	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
 	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
 	harnessfixture "github.com/cubbit/dittofs/test/harness/fixture"
@@ -56,7 +57,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fsfuzz fixture up|down [--proto smb] [--dut dfs|ref] | plan --round N [--proto smb] | run (--from N --count M | --plan FILE)")
+	fmt.Fprintln(os.Stderr, "usage: fsfuzz fixture up|down [--proto smb|nfs] [--dut dfs|ref] | plan --round N [--proto smb|nfs] | run (--from N --count M | --plan FILE)")
 	os.Exit(2)
 }
 
@@ -72,7 +73,7 @@ func planCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("plan", flag.ExitOnError)
 	round := fs.Uint64("round", 1, "round number")
 	gen := fs.Int("gen", fuzz.LatestGen, "generator version")
-	proto := fs.String("proto", "smb", "file protocol: smb until the NFS reference lands")
+	proto := fs.String("proto", "smb", "file protocol: smb or nfs")
 	_ = fs.Parse(args)
 	p, err := fuzz.Generate(*proto, *gen, *round)
 	if err != nil {
@@ -97,26 +98,44 @@ func repoRoot() string {
 type fixtureFlags struct {
 	state, auth, profile string
 	proto, dut, vers     string
+	server, port, export string
 }
 
 func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureFlags) {
 	var f fixtureFlags
-	fs.StringVar(&f.state, "state", "/var/tmp/fsfuzz", "fixture state directory")
+	fs.StringVar(&f.state, "state", "", "fixture state directory")
 	fs.StringVar(&f.auth, "auth", "ntlm", "ntlm or krb5")
 	fs.StringVar(&f.profile, "profile", "sd", "sd or posix")
-	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb until the NFS reference lands")
+	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb or nfs")
 	fs.StringVar(&f.dut, "dut", "dfs", "dfs, or ref for the reference against itself")
 	fs.StringVar(&f.vers, "vers", "", "the NFS version, for an NFS fixture")
+	fs.StringVar(&f.server, "dut-server", "", "NFS: the DittoFS server dt started")
+	fs.StringVar(&f.port, "dut-port", "", "NFS: its port")
+	fs.StringVar(&f.export, "dut-export", "", "NFS: its export path")
 	_ = fs.Parse(args)
+	if f.state == "" {
+		f.state = "/var/tmp/fsfuzz"
+		if f.proto == "nfs" {
+			// The NFS mount root is group-only for its own workers; a shared
+			// state would lock the SMB fixture out of its mounts.
+			f.state += "-nfs"
+		}
+	}
 	return smbfixture.Config{State: f.state, Repo: repoRoot(), Auth: f.auth, Profile: f.profile, Dut: f.dut, Log: os.Stderr}, f
 }
 
-// openBackend returns the fixture for proto. A protocol whose own fixture is
-// not written yet names why instead of bringing up the wrong one.
-func openBackend(proto string, c *smbfixture.Config) (fuzz.Backend, error) {
+func nfsConfig(f fixtureFlags) nfsfixture.Config {
+	return nfsfixture.Config{State: f.state, Dut: f.dut, Vers: f.vers,
+		Server: f.server, Port: f.port, Export: f.export, Log: os.Stderr}
+}
+
+// openBackend returns the fixture for proto.
+func openBackend(proto string, c *smbfixture.Config, n *nfsfixture.Config) (fuzz.Backend, error) {
 	switch proto {
 	case "smb":
 		return smbfixture.New(c), nil
+	case "nfs":
+		return nfsfixture.New(n), nil
 	}
 	return nil, fmt.Errorf("no fixture for protocol %q", proto)
 }
@@ -130,6 +149,7 @@ func fixtureCmd(args []string) error {
 	if f.dut != "dfs" && f.dut != "ref" {
 		return fmt.Errorf("--dut %q: want dfs or ref", f.dut)
 	}
+	n := nfsConfig(f)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
@@ -147,14 +167,18 @@ func fixtureCmd(args []string) error {
 			}
 			why := harnessfixture.Unserved(fx)
 			if why != "" {
-				if err := smbfixture.WriteNotRun(f.state, f.proto, f.dut, why); err != nil {
+				write := smbfixture.WriteNotRun
+				if f.proto == "nfs" {
+					write = nfsfixture.WriteNotRun
+				}
+				if err := write(f.state, f.proto, f.dut, why); err != nil {
 					return err
 				}
 				fmt.Printf("NOT RUN: %s\n", why)
 				return nil
 			}
 		}
-		b, err := openBackend(f.proto, &c)
+		b, err := openBackend(f.proto, &c, &n)
 		if err != nil {
 			return err
 		}
@@ -165,11 +189,25 @@ func fixtureCmd(args []string) error {
 		fmt.Printf("fixture up: ref %s, dut %s\n", env.RefRoot, env.DutRoot)
 		return nil
 	case "down":
-		b, err := openBackend(f.proto, &c)
+		b, err := openBackend(f.proto, &c, &n)
 		if err != nil {
 			return err
 		}
-		return b.Down(ctx)
+		if err := b.Down(ctx); err != nil {
+			return err
+		}
+		// A bare `fixture down` defaults to smb; say so when the other
+		// protocol's fixture is still up, rather than exiting 0 silently.
+		if f.state == "/var/tmp/fsfuzz" || f.state == "/var/tmp/fsfuzz-nfs" {
+			other, otherProto := "/var/tmp/fsfuzz-nfs", "nfs"
+			if f.proto == "nfs" {
+				other, otherProto = "/var/tmp/fsfuzz", "smb"
+			}
+			if _, err := os.Stat(filepath.Join(other, "env.json")); err == nil {
+				fmt.Fprintf(os.Stderr, "fsfuzz: an %s fixture is still up in %s; run `fsfuzz fixture down --proto %s`\n", otherProto, other, otherProto)
+			}
+		}
+		return nil
 	}
 	usage()
 	return nil
@@ -188,7 +226,8 @@ func runCmd(args []string) (int, error) {
 	noProbe := fs.Bool("no-probe", false, "skip the fixture probes")
 	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
 	c, f := fixtureConfig(fs, args)
-	b, err := openBackend(f.proto, &c)
+	n := nfsConfig(f)
+	b, err := openBackend(f.proto, &c, &n)
 	if err != nil {
 		return 2, err
 	}
@@ -203,6 +242,8 @@ func runCmd(args []string) (int, error) {
 		return 2, fmt.Errorf("fixture is %s/%s, run asks for %s/%s", env.Proto, env.Dut, f.proto, f.dut)
 	}
 	c.Auth, c.Profile = env.Auth, env.Profile
+	c.Dut = env.Dut
+	n.Dut = env.Dut
 	if env.NotRun != "" {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil

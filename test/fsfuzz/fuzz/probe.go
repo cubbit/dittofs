@@ -41,6 +41,9 @@ var refOnly = map[string]bool{
 // remounted shares, for a bounded time; a fixture that is actually misbuilt
 // still fails at the deadline.
 func (r *Runner) Probe() error {
+	if r.env.Proto == "nfs" {
+		return r.probeNFS()
+	}
 	deadline := time.Now().Add(90 * time.Second)
 	for {
 		err := r.probeOnce()
@@ -192,6 +195,83 @@ func (r *Runner) probeOnce() error {
 		rep := r.call("admin", &Request{Side: side, Op: "getdosattr", Path: filepath.Join(r.root(side), dir, "alice/lockf")})
 		if rep.Errno != 0 || le32(rep.Out.Bytes)&0x2 == 0 {
 			return &probeError{side: side, err: fmt.Errorf("probe: HIDDEN did not read back on %s", side)}
+		}
+	}
+	return nil
+}
+
+// probeNFS checks that each AUTH_SYS user can create and remove a file on
+// both mounts, and that the admin's chown is honoured, before any round runs.
+func (r *Runner) probeNFS() error {
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		err := r.probeNFSOnce()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		r.Close()
+		time.Sleep(time.Second)
+	}
+}
+
+func (r *Runner) probeNFSOnce() error {
+	const dir = "probe"
+	for _, side := range sides {
+		r.removeTree(side, filepath.Join(r.root(side), dir))
+	}
+	defer func() {
+		r.Close()
+		for _, side := range sides {
+			r.removeTree(side, filepath.Join(r.root(side), dir))
+		}
+	}()
+	for _, side := range sides {
+		path := filepath.Join(r.root(side), dir)
+		if rep := r.call("admin", &Request{Side: side, Op: "mkdir", Path: path, Mode: 0o777}); rep.Errno != 0 || rep.Fatal != "" {
+			return fmt.Errorf("probe on %s: mkdir: %s%s", side, errName(rep.Errno), rep.Fatal)
+		}
+		if rep := r.call("admin", &Request{Side: side, Op: "chmod", Path: path, Mode: 0o777}); rep.Errno != 0 || rep.Fatal != "" {
+			return fmt.Errorf("probe on %s: chmod: %s%s", side, errName(rep.Errno), rep.Fatal)
+		}
+	}
+	for _, u := range []string{"alice", "bob", "carol", "admin"} {
+		for _, side := range sides {
+			path := filepath.Join(r.root(side), dir, u)
+			if rep := r.call(u, &Request{Side: side, Op: "mkdir", Path: path, Mode: 0o700}); rep.Errno != 0 || rep.Fatal != "" {
+				return fmt.Errorf("probe %q on %s: got %s%s, want OK", u+" has a session", side, errName(rep.Errno), rep.Fatal)
+			}
+			if rep := r.call(u, &Request{Side: side, Op: "rmdir", Path: path}); rep.Errno != 0 || rep.Fatal != "" {
+				return fmt.Errorf("probe %q on %s: rmdir: %s%s", u+" removes its file", side, errName(rep.Errno), rep.Fatal)
+			}
+		}
+	}
+	for _, side := range sides {
+		one := filepath.Join(r.root(side), dir, "lockf")
+		slot := side + ":alice.probe"
+		if rep := r.call("alice", &Request{Side: side, Op: "open", Path: one, Flags: unix.O_CREAT | unix.O_RDWR, Mode: 0o644, Slot2: slot}); rep.Errno != 0 || rep.Fatal != "" {
+			return fmt.Errorf("probe on %s: open lock file: %s%s", side, errName(rep.Errno), rep.Fatal)
+		}
+		if rep := r.call("alice", &Request{Side: side, Op: "lock", Slot: slot, LockType: unix.F_WRLCK, Off: 0, Len: 1}); rep.Errno != 0 || rep.Fatal != "" {
+			return fmt.Errorf("probe on %s: lock: %s%s", side, errName(rep.Errno), rep.Fatal)
+		}
+		_ = r.call("alice", &Request{Side: side, Op: "unlock", Slot: slot, Off: 0, Len: 1})
+		_ = r.call("alice", &Request{Side: side, Op: "close", Slot: slot})
+	}
+	for _, side := range sides {
+		path := filepath.Join(r.root(side), dir, "owned")
+		if rep := r.call("admin", &Request{Side: side, Op: "mkdir", Path: path, Mode: 0o755}); rep.Errno != 0 {
+			return fmt.Errorf("probe on %s: mkdir owned: %s", side, errName(rep.Errno))
+		}
+		rep := r.call("admin", &Request{Side: side, Op: "chown", Path: path, UID: 20001, GID: 20001})
+		if rep.Errno != 0 {
+			return fmt.Errorf("probe on %s: chown: %s", side, errName(rep.Errno))
+		}
+		rep = r.call("alice", &Request{Side: side, Op: "stat", Path: path})
+		if rep.Errno != 0 || rep.Out == nil || rep.Out.Stat == nil || rep.Out.Stat.UID != 20001 {
+			return fmt.Errorf("probe on %s: alice's file does not report her uid", side)
 		}
 	}
 	return nil

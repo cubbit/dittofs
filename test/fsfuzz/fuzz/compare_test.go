@@ -28,23 +28,23 @@ func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 		{"invalid ref, valid dut", all, zero, "getbtime:ftbtime:invalid:ref"},
 		{"two different invalid values", all, tick(math.MaxInt64 + 1), "getbtime:ftbtime:invalid:both"},
 	} {
-		c := newComparer("sd", testResolver())
+		c := newComparer("smb", "sd", testResolver())
 		if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tc.ref}}, Reply{Out: &Output{Bytes: tc.dut}}); d == nil || d.Sig != tc.sig {
 			t.Errorf("%s: got %+v, want %s", tc.name, d, tc.sig)
 		}
 	}
 
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: all}}, Reply{Out: &Output{Bytes: all}}); d != nil {
 		t.Fatalf("all-ones vs all-ones: got %+v, want agreement", d)
 	}
 
-	c = newComparer("sd", testResolver())
+	c = newComparer("smb", "sd", testResolver())
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(0)}}, Reply{Out: &Output{Bytes: tick(5_000_000)}}); d != nil {
 		t.Fatalf("valid values within the first-look slack: got %+v, want agreement", d)
 	}
 
-	c = newComparer("sd", testResolver())
+	c = newComparer("smb", "sd", testResolver())
 	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}, Reply{Out: &Output{Bytes: tick(math.MaxInt64)}}); d != nil {
 		t.Fatalf("largest valid FILETIME: got %+v, want agreement", d)
 	}

@@ -51,8 +51,8 @@ again when it is resolved, so an SMB-only operation (an ACE edit, a DOS attribut
 enter an NFS plan.
 
 Each protocol has its own **fixture** behind one `fuzz.Backend` seam: SMB brings up an AD-DC,
-a Samba member and two cifs mounts. An NFS backend will export a loop-mounted filesystem
-through knfsd, reusing the client-network-namespace recipe the NFS suites already have. The
+a Samba member and two cifs mounts. An NFS backend exports a local filesystem
+through knfsd, mounted over NFSv3 today (v4 is a follow-up). The
 reference and DittoFS sides always mount with the same options, and a reference run
 (`--dut ref`) compares a server against a second reference server, which is the fixture's and
 comparer's control.
@@ -192,8 +192,8 @@ differently from Samba — and reduce each one to a plan short enough to read.
 - **Not a correctness oracle.** Samba is a reference, not the specification. Where Samba is
   wrong or DittoFS deliberately differs, the divergence is listed as known (§12.2), with its
   reason, and does not fail the suite.
-- **Not NFS.** The same machinery could drive an NFS mount against knfsd; that is a later
-  RFC, and nothing here may assume it will not happen (§7 is protocol-neutral where it can be).
+- **NFSv3, not v4.** NFS runs against knfsd over v3; v4.0/v4.1 is a follow-up, and §7 stays
+  protocol-neutral where it can be.
 - **Not performance.** No timing is compared.
 
 ## 2. Requirements
@@ -430,6 +430,7 @@ bob 20002, carol 20003 — because the kernel client uses the uid only to pick t
 the `posix` profile they are the uids winbind maps the domain users to, so the client's
 translation of ownership agrees with the worker's identity. Every worker uid and gid is in
 `1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
+The NFS fixture is the exception: its admin runs as uid 0 on purpose (`no_root_squash`).
 
 At start, each worker adds its own NTLM credential to its user keyring (`add_key` of type
 `logon`, description `cifs:a:<server address>`, payload `<DOMAIN\user>:<password>`, once per
@@ -1182,6 +1183,11 @@ step that times out on both sides is agreement, like any equal errno, and the ro
     reset** to the fixture's.
   - If anything is left on DittoFS after that, the share is removed and created again at
     once.
+  - On NFS the roots are `open` (0777), `sticky` (01777), `shared` (02770, alice and group
+    fuzzers) and `private` (0700, alice), set by `chmod` and `chown` as admin; there is no
+    security descriptor. Tree objects do not get a creation time (that is a cifs xattr). The
+    reference, and a reference DUT, are removed out of band; a DittoFS DUT is removed over the
+    NFS mount as admin.
 - **Every 100 rounds** the DittoFS share is removed and created again regardless, so state that
   survives deletion (a leaked handle, a lock nobody can see, a stale entry) cannot accumulate
   across a long run.
@@ -1261,10 +1267,11 @@ under the same rule.
 
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
+fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
 fsfuzz run   --proto smb --from 1 --count 500 [--gen 1] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
-fsfuzz fixture down
+fsfuzz fixture down --proto smb|nfs
 ```
 
 `run` reads the authentication and profile back from the fixture, runs §3.6's probes, then

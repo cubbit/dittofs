@@ -84,6 +84,10 @@ func stateDir(dir string, create bool) error {
 			return fmt.Errorf("state directory %s: %s is not a directory", dir, d)
 		case d == dir && (!ok || int(st.Uid) != os.Geteuid()):
 			return fmt.Errorf("state directory %s belongs to another user", dir)
+		case d != dir && ok && int(st.Uid) != os.Geteuid() && int(st.Uid) != 0:
+			// The parent's owner can chmod or rename it, replacing the state
+			// directory after it was checked.
+			return fmt.Errorf("state directory %s: parent %s belongs to another user", dir, d)
 		case fi.Mode().Perm()&0o022 != 0 && (d == dir || fi.Mode()&fs.ModeSticky == 0):
 			return fmt.Errorf("state directory %s: others can write to %s", dir, d)
 		}

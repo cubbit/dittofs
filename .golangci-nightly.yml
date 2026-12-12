@@ -1236,9 +1236,6 @@ linters:
         source: "^\\s*\\Qc.seed(path, \"ftbtime\", int64(fileTime(t)))\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\QCredential: &syscall.Credential{Uid: uint32(cred.UID), Gid: uint32(cred.GID), Groups: []uint32{}},\\E\\s*$"
-      - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
-        linters: [gosec]
         source: "^\\s*\\Qreq.Attrs = uint32(v)\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
