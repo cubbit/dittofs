@@ -1015,7 +1015,7 @@ func TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns(t *testing.T) {
 
 	// The hook takes the ledger as the broadcast releases Sync, without
 	// blocking the seal: a hook that waited here would hold the seal the
-	// rest append below waits on.
+	// Sync below waits out.
 	snapshots := make(chan []segment.Row, 1)
 	e.s.SetAfterSealBroadcastHook(func() {
 		select {
@@ -1024,6 +1024,12 @@ func TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns(t *testing.T) {
 		}
 	})
 	t.Cleanup(func() { e.s.SetAfterSealBroadcastHook(nil) })
+
+	// The seal's record sync is held until the rest has landed: a seal that
+	// failed first would end the successor while it is still empty, and the
+	// rest's roll would pass it by for a third segment, whose Sync answers
+	// nil.
+	stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 
 	straddle := streamTestBody(3072, 0xa5)
 	h, body := streamWriteHeader(streamFileID(2), 4096, straddle, 7, core.Version{Counter: 2})
@@ -1041,6 +1047,12 @@ func TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns(t *testing.T) {
 		t.Fatalf("the AppendRoll of the rest: %v", err)
 	}
 	succ := p2r.Loc.Segment
+	select {
+	case <-stop.Reached():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its first sync")
+	}
+	stop.Release()
 
 	if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
 		t.Fatalf("the Sync after the failed seal = %v, want ErrSegmentEnded", err)
