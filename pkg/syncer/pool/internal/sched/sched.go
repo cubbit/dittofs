@@ -447,6 +447,13 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // Remove takes a queued entry out of its queue and reports true. For an
 // entry already dispatched, refused or removed it changes nothing and
 // reports false; a dispatched entry's caller then calls Done(e, 0).
+//
+// decision: removing a flow's head re-judges nothing: a head with a larger
+// charge left uncovered keeps its flow on the ring, in debt past a quantum,
+// until its turn parks it, so meanwhile the flow counts as work waiting and
+// can cap another store for one visit. Re-judging at Remove would re-park the
+// flow on a cancellation, one more wheel step on a path that has none.
+// Revisit if a profile shows stores capped beside flows that then park.
 func (s *Sched) Remove(e *Entry) (queued bool) {
 	if e.state != waiting {
 		return false
@@ -528,9 +535,7 @@ func (s *Sched) correct(e *Entry, held time.Duration) {
 	// held, 2^61 ns being about 73 years; the floor forgives only the excess.
 	fc.deficit = max(satAdd(fc.deficit, e.charge-int64(held)), minDeficit)
 	if fc.len == 0 {
-		if fc.running == 0 {
-			fc.deficit = 0
-		}
+		s.drop(fc)
 
 		return
 	}
@@ -1055,6 +1060,15 @@ func (s *Sched) wheelFlow(fc *flowClass, due uint64) {
 }
 
 // unringFlow unlinks fc from its store's ring, moving the cursor past it.
+//
+// decision: a flow that leaves its store's ring mid-turn, emptied, closed,
+// capped or parked at its turn, does not end its store's visit: the cursor
+// moves to the next flow on the store, which gets its turn in the same
+// visit. A turn that only parks the flow was no turn, a parked flow being no
+// work waiting, and one cut short leaves the store's visit unused. So a store
+// can give two flows a turn in one visit, delaying other stores by one flow
+// turn. Revisit if a profile or benchmark run shows a store's waiting flows
+// served past one round because others' visits went on this way.
 func (s *Sched) unringFlow(fc *flowClass) {
 	sc := fc.sc
 	if sc.cur == &fc.n {
@@ -1076,10 +1090,7 @@ func (s *Sched) parked(fc *flowClass) bool {
 func (s *Sched) emptied(fc *flowClass) {
 	sc := fc.sc
 	s.settle(sc)
-
-	if fc.running == 0 {
-		fc.deficit = 0
-	}
+	s.drop(fc)
 
 	switch {
 	case s.parked(fc):
@@ -1097,6 +1108,17 @@ func (s *Sched) emptied(fc *flowClass) {
 	}
 
 	fc.where, fc.turn = off, false
+}
+
+// drop resets the deficit of fc, whose queue is empty: its credit at once,
+// so a flow that refills while a transfer of it runs carries none, and its
+// debt once nothing of it runs, after its running transfers' corrections.
+func (s *Sched) drop(fc *flowClass) {
+	if fc.running == 0 {
+		fc.deficit = 0
+	} else {
+		fc.deficit = min(fc.deficit, 0)
+	}
 }
 
 // enqueue links e at the tail of its flow's queue, and of the age list if it

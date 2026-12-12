@@ -51,6 +51,10 @@ func (s *Sched) atBound(x *store) bool {
 // emptying releases; one at its bound waits for its own Done, or for its
 // bound to be raised.
 func (s *Sched) capStore(sc *storeClass) {
+	if sc.cur != &sc.ring && sc.cur.v.turn {
+		s.cutTurn(sc.cur.v)
+	}
+
 	s.endTurn(sc)
 	s.unring(sc)
 	sc.where = atCap
@@ -174,9 +178,20 @@ func (s *Sched) capFlow(fc *flowClass) {
 		s.release(fc, s.cls[fc.sc.c].quantum())
 	}
 
+	if fc.turn {
+		s.cutTurn(fc)
+	}
+
 	s.unringFlow(fc)
 	fc.sc.capped.push(&s.ops, &fc.n)
 	fc.where = atCap
+}
+
+// cutTurn caps the credit of fc, whose turn a cap cuts short, at one quantum
+// of its own store's bucket, the quantum it parks in: repeated cuts cannot
+// build credit past it.
+func (s *Sched) cutTurn(fc *flowClass) {
+	fc.deficit = min(fc.deficit, ownQuantum(fc.sc.st))
 }
 
 // uncapFlow puts each class of fl off its ring at the cap back on it, or
