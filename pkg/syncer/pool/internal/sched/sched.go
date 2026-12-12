@@ -333,6 +333,13 @@ func (s *Sched) RemoveStore(st StoreKey) {
 
 // SetRate sets st's rate, bytes per second per worker, at least 1, and moves
 // it to its new estimate's quantum bucket wherever it is on a ring.
+//
+// decision: a new rate re-judges no flow on a ring: a fall raises its flows'
+// head charges, so a flow can sit on its ring in debt past a quantum, counted
+// as work waiting, until its turn parks it; a flow sitting out keeps the
+// estimate it parked with until its store's visit. Re-judging each flow
+// would make SetRate walk the store's flows. Revisit if a profile shows
+// stores capped beside flows that a rate change left to park at their turn.
 func (s *Sched) SetRate(st StoreKey, rate int64) {
 	if x, ok := s.stores[st]; ok && !x.removed {
 		s.setRate(x, rate)
@@ -1113,6 +1120,16 @@ func (s *Sched) emptied(fc *flowClass) {
 // drop resets the deficit of fc, whose queue is empty: its credit at once,
 // so a flow that refills while a transfer of it runs carries none, and its
 // debt once nothing of it runs, after its running transfers' corrections.
+//
+// decision: credit drops when the queue empties, not when the flow's last
+// transfer ends. Kept while a transfer ran, it grew a quantum a turn for a
+// flow that refilled before each transfer ended, and was then spent as
+// several blocks in one turn beside a backlogged flow of its store, breaking
+// the rule that flows of one store hold workers within one quantum of each
+// other over a round. Debt still waits for the running transfers'
+// corrections, so an overrun is paid. Revisit if a flow that issues one
+// transfer at a time is shown starved by losing the credit a refund returns
+// while its queue is empty.
 func (s *Sched) drop(fc *flowClass) {
 	if fc.running == 0 {
 		fc.deficit = 0
