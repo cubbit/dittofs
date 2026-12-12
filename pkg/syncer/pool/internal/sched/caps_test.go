@@ -636,4 +636,24 @@ func TestStoreAtBoundAllParkedNotCounted(t *testing.T) {
 	if sc := r.sc(1, Background); sc.where != atCap || r.s.cls[Background].n != 0 {
 		t.Fatalf("store 1 at its bound, background flow parked: where %d, background count %d; want off the ring at its cap and 0", sc.where, r.s.cls[Background].n)
 	}
+	// Store 1 holds 2 background workers and 1 demand at its bound of 1,
+	// its background flow parked. The last background transfer ends
+	// holding nothing, which pays the debt: the flow comes back on the
+	// ring while the store, still at its bound, stays off it, and it
+	// waits in the class again.
+	r = bareRig(t, 8, 6)
+	r.store(1, 1)
+	es := r.add(1, Background, block, 4)
+	a, b, c := r.next(), r.next(), r.next()
+	r.add(1, Demand, block, 1)
+	r.next()
+	r.over(a, 1)
+	r.s.setBound(1, 1)
+	r.s.Done(b, 0)
+	r.s.Done(c, 0)
+
+	sc, fc := r.sc(1, Background), r.fc(1, Background)
+	if onRing := fc.n.next != nil && !r.s.parked(fc); sc.where != atCap || !onRing || es[3].state != waiting || r.s.cls[Background].n != 1 {
+		t.Fatalf("store at its bound, debt paid: store where %d, flow on its ring %v, background count %d; want off the ring at its cap, on the ring, 1", sc.where, onRing, r.s.cls[Background].n)
+	}
 }
