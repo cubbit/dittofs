@@ -682,8 +682,13 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 			}
 
 			if tc.prev {
-				if head, e := r.fc(4, Background).head(), r.next(); e != head {
-					t.Fatalf("the first jump served %v, want the third store's head", e)
+				fe := r.fc(4, Background)
+				if !r.s.parked(fe) {
+					t.Fatal("the third store's flow is not parked before the first Next")
+				}
+
+				if head, e := fe.head(), r.next(); e != head || r.s.cls[Background].jumps != 1 {
+					t.Fatalf("the first Next served %v after %d jumps, want the third store's head after one", e, r.s.cls[Background].jumps)
 				}
 			}
 

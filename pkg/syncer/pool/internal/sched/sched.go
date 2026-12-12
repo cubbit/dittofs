@@ -1101,16 +1101,17 @@ func (s *Sched) rebucket(sc *storeClass) {
 // each, before a store on the ring dispatches or, the ring empty after a
 // second jump, the first flow that jump released short is forgiven; so a Next
 // jumps at most twice, and walks the slots it reaches before the first
-// dispatch or forgive: each jump's slot plus at most one round after it.
-// Second, stores sitting out to one slot beside only faster stores on the ring
-// are credited the ring's smaller quantum, released short and parked again:
-// one Next re-parks each of n such stores, O(n), and that repeats at each slot
-// until the debt is paid: for a store eight times slower, about 6 times for a
-// debt of one own quantum, about 12 for three, up to about 37 at the 63-round
-// cap. Upgrade to a hierarchical wheel when a profile of Next shows the first.
-// The second is an open decision: crediting a sitting-out store at least its
-// own quantum per round passed would close it, and a profile showing those
-// re-parks would force it.
+// dispatch or forgive: each jump's slot plus at most one round after it while
+// the quantum holds, and one round more for each drop of the quantum in the
+// walk, at most one per bucket of the 64. Second, stores sitting out to one
+// slot beside only faster stores on the ring are credited the ring's smaller
+// quantum, released short and parked again: one Next re-parks each of n such
+// stores, O(n), and that repeats at each slot until the debt is paid: for a
+// store eight times slower, about 6 times for a debt of one own quantum, about
+// 12 for three, up to about 37 at the 63-round cap. Upgrade to a hierarchical
+// wheel when a profile of Next shows the first. The second is an open
+// decision: crediting a sitting-out store at least its own quantum per round
+// passed would close it, and a profile showing those re-parks would force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }
