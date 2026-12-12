@@ -22,13 +22,13 @@ text with this pull request's RFC 13 amendment; the code lands on `develop`, and
 below are paths there.
 **Track:** the team.
 **Epic 7 estimate: 5 subtasks, 9.25 man-days.**
-**Depends on:** **S1**, E1's frozen surface: `pkg/remote`'s errors and the codec's `MaxHeaderLen`
+**Depends on:** **S1**, E1's frozen surface: `pkg/remote`'s errors, the codec's `MaxHeaderLen` and `WriteHeaderLen`
 and `Recorder` (T1.3); the RFC 13 plan's `pkg/settings` (`Of`, `At`, `SelfKey`, `Required`,
 `SecretRef`, `FormatVersion`, the `class` and `location:"store"` tags, `Check`, `Read`,
 `Versions`), on `feat/storage-v2` already; the RFC 2 plan's epic 1, T1.1, for
 `carver.MinBlockTarget` and `carver.MaxBlockTarget`. For the conversions, **E4**'s T4.2 and T4.3
 (`NewClient`, `ClientConfig`, `Open`'s prefix refusal) and **E5**'s T5.1 and T5.4 (`judgeClass`,
-`ClientConfig.MaxBlockSize`), and **E6**'s T6.1 (`MaxHeaderLen`'s answers). For the recorders,
+`ClientConfig.MaxBlockSize`), and **E6**'s T6.1 (`MaxHeaderLen`'s and `WriteHeaderLen`'s answers). For the recorders,
 E4's T4.2 (`Recorder`), E5's T5.4 (`Capability`) and E6's T6.2 to T6.4 (what the codec records);
 for the alert, the RFC 3 plan's epic 8, whose collector in `internal/node/content` exports
 `syncer_retries_total`.
@@ -84,7 +84,8 @@ their deletion and the alert expression; the configuration guide's remote store 
 - **RFC 8 offload plan epic 21:** how a change of each key reaches the client or the codec (the
   sections' per-store apply in `newReaches`), unsealing the credential, the holding of
   one client per store configuration, the largest encoded block it passes as `MaxBlockSize`
-  (from `pool.LargestBlock`, the figure the syncer's pools use, RFC 3 epic 3's T3.5), the
+  (from `pool.LargestBlock`, the figure the syncer's pools use, RFC 3 epic 3's T3.5, with
+  `pool.Config.HeaderCap` from `codec.WriteHeaderLen`, never `MaxHeaderLen`), the
   namespace's `codec.Config.Version` read from its section, registering the collectors and the
   alert rule in the node, the label value each entity takes (§9 point 1), and the alert rules' form
   (the RFC 3 plan's O7). The sections themselves are in `newTable` already, ahead of epic 21,
@@ -124,7 +125,7 @@ their deletion and the alert expression; the configuration guide's remote store 
 - **E4**, epic 4, S3 data path, errors and client: `NewClient`, `ClientConfig`, `Open`, the
   `Recorder`.
 - **E5**, epic 5, capability check and health: `MaxBlockSize`, `judgeClass`, `Capability`.
-- **E6**, epic 6, block codec: `MaxHeaderLen`'s answers and the codec's recording.
+- **E6**, epic 6, block codec: `MaxHeaderLen`'s and `WriteHeaderLen`'s answers and the codec's recording.
 - **E7**, this epic.
 - **E8**, epic 8, integration: the client limit.
 - **E9**, epic 9, E2E green.
@@ -578,7 +579,8 @@ test/suites.yaml                 T7.4  unit's remote-allocs option widened to ./
 **Subtask T7.2 estimate: 2.5 man-days.**
 
 - **Track:** the team. **Depends on:** T7.1; the RFC 2 plan's epic 1, T1.1; E6's T6.1, whose
-  `MaxHeaderLen` answers `formatVersion.Validate` reads (at S1 it is E1's stub, which knows no
+  `MaxHeaderLen` answers `formatVersion.Validate` reads, beside `WriteHeaderLen`, which sets
+  `pool.Config.HeaderCap` (at S1 it is E1's stub, which knows no
   version).
 - **Covers:** R1–R8, R14–R17, R19.
 - **Deliverables:** `internal/node/content/remote_settings.go`: `remoteSettings` and its `Validate`
