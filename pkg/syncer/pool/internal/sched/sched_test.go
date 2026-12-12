@@ -504,14 +504,16 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 		later        uint64 // rounds after A's slot that B is due at
 		shared, prev bool   // A and B on one store; a third store served by a jump first
 		stale        int    // stores, A's first, given an early parked flow then emptied
+		ahead        bool   // a third store, as deep as A, parked to an earlier slot
 	}{
-		{"same slot, two stores", 0, false, false, 0},
-		{"later slot, two stores", 10, false, false, 0},
-		{"same slot, one store", 0, true, false, 0},
-		{"later slot, one store", 10, true, false, 0},
-		{"same slot, after a jump that served another store", 0, false, true, 0},
-		{"later slot, A's store had an early flow emptied", 10, false, false, 1},
-		{"same slot, both stores had an early flow emptied", 0, false, false, 2},
+		{"same slot, two stores", 0, false, false, 0, false},
+		{"later slot, two stores", 10, false, false, 0, false},
+		{"same slot, one store", 0, true, false, 0, false},
+		{"later slot, one store", 10, true, false, 0, false},
+		{"same slot, after a jump that served another store", 0, false, true, 0, false},
+		{"later slot, A's store had an early flow emptied", 10, false, false, 1, false},
+		{"same slot, both stores had an early flow emptied", 0, false, false, 2, false},
+		{"same slot, a deep store ahead takes the first jump", 0, false, false, 0, true},
 	}
 
 	for _, tc := range cases {
@@ -527,7 +529,7 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 			}
 
 			r.store(3, 3)
-			r.add(1, Background, block, 2)
+			r.add(1, Background, block, 40)
 			r.add(2, Background, block, 40)
 			cs := r.add(3, Background, block, 100)
 
@@ -545,21 +547,49 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 				es = r.add(4, Background, block, 2)
 			}
 
+			flows := 3 + tc.stale + len(es)/2
+			if tc.ahead {
+				r.store(7, 7)
+				r.add(7, Background, block, 2)
+				flows++
+			}
+
 			got := map[FlowKey]*Entry{}
-			for len(got) < 3+tc.stale+len(es)/2 {
+			for len(got) < flows {
 				e := r.next()
 				got[e.Flow] = e
 			}
 
 			fa, fb := r.fc(1, Background), r.fc(2, Background)
 
-			r.s.Done(got[1], time.Hour)
-			r.s.Done(got[3], time.Duration(got[3].charge))
-
-			for f, e := range got {
-				if f >= 5 {
+			// running dispatches until flow f's next entry runs.
+			running := func(f FlowKey) *Entry {
+				e := r.next()
+				for ; e.Flow != f; e = r.next() {
 					r.s.Done(e, time.Duration(e.charge))
 				}
+
+				return e
+			}
+
+			// A store as deep as A parks first, and the ring turns five
+			// rounds before A parks, so its slot comes five rounds earlier.
+			a := got[1]
+			if tc.ahead {
+				r.s.Done(got[7], time.Hour)
+				for start := r.round(Background); r.round(Background) < start+5; {
+					r.serve()
+				}
+
+				a = running(1)
+			}
+
+			r.s.Done(a, time.Hour)
+			r.s.Done(got[3], time.Duration(got[3].charge))
+
+			for i := range tc.stale {
+				e := got[FlowKey(5+i)]
+				r.s.Done(e, time.Duration(e.charge))
 			}
 
 			if tc.prev {
@@ -577,16 +607,6 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 				}
 			}
 
-			// running dispatches until flow f's next entry runs.
-			running := func(f FlowKey) *Entry {
-				e := r.next()
-				for ; e.Flow != f; e = r.next() {
-					r.s.Done(e, time.Duration(e.charge))
-				}
-
-				return e
-			}
-
 			// Each early flow ends a transfer a quantum over and parks a round
 			// or two out, so its store, its other flow parked too, sits out
 			// at that early slot.
@@ -594,7 +614,7 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 				r.over(running(FlowKey(5+i)), 1)
 			}
 
-			if tc.later > 0 || tc.stale > 0 {
+			if tc.later > 0 || tc.stale > 0 || tc.ahead {
 				b = running(2)
 			}
 
@@ -612,6 +632,10 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 			now := r.round(Background)
 			if tc.shared {
 				now = r.sc(1, Background).round
+			}
+
+			if tc.ahead && r.sc(7, Background).due >= dueA {
+				t.Fatalf("the deep store ahead is due at %d, want before A's %d", r.sc(7, Background).due, dueA)
 			}
 
 			rounds := int64(dueA + tc.later - now)
@@ -654,6 +678,24 @@ func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
 
 			if !r.s.parked(fa) || fa.deficit >= 0 {
 				t.Errorf("A parked %v with deficit %d; want it parked, still in debt", r.s.parked(fa), fa.deficit)
+			}
+
+			if !tc.ahead {
+				return
+			}
+
+			// A, kept at that Next's second jump in case nothing dispatched,
+			// is closed; with B's work gone too, the next Next jumps to the
+			// deep store ahead twice and forgives it. A flow kept by an
+			// earlier Next is not forgiven in its place.
+			r.s.CloseFlow(1)
+			for fb.len > 0 {
+				r.s.Remove(fb.head())
+			}
+
+			var e *Entry
+			if p := panicOf(func() { e = r.s.Next() }); p != "" || e == nil || e.Flow != 7 {
+				t.Errorf("Next after A closed and B drained = %v, panic %q; want the deep store's head", e, p)
 			}
 		})
 	}
@@ -1405,6 +1447,90 @@ func TestFloorCreditAtTopQuantum(t *testing.T) {
 	}
 
 	t.Fatalf("flow 1 not served within %d rounds of parking at the wheel's cap", wheelCap+4)
+}
+
+// Pool 12, cap 6: store A holds its 6 workers with more queued, so it is
+// stepped over while store B waits. B's flows 11 and 12 each end a turn one
+// quantum short, and its flow 13 ends a turn too; then 13 is served. The
+// step-overs count again after each of B's turns, so the Next serves 13
+// rather than returning nil after three step-overs with workers free.
+func TestCappedStepOverServesWaitingStore(t *testing.T) {
+	r := newRig(t, 12, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 20)
+
+	for range 6 {
+		r.next()
+	}
+
+	r.s.AddStore(2, rate)
+	for _, f := range []FlowKey{11, 12, 13} {
+		r.s.AddFlow(2, f)
+	}
+
+	// 11 and 12 each run a block and a byte and end their turns with a
+	// second byte at their head; 13 runs a block and keeps its turn.
+	smalls := map[FlowKey]*Entry{}
+	for _, f := range []FlowKey{11, 12} {
+		r.add(f, Background, block, 1)
+		r.add(f, Background, 1, 1)
+		smalls[f] = r.add(f, Background, 1, 1)[0]
+		r.add(f, Background, block, 1)
+	}
+
+	b13 := r.add(13, Background, block, 2)
+
+	runs := map[FlowKey]*Entry{}
+	for range 5 {
+		if e := r.next(); e.Size == block {
+			runs[e.Flow] = e
+		}
+	}
+
+	// 11's and 12's blocks end with the debt that leaves each two
+	// nanoseconds a quantum short of a block, and the bytes at their heads
+	// are removed, so a block heads each.
+	for _, f := range []FlowKey{11, 12} {
+		e := runs[f]
+		r.s.Done(e, time.Duration(e.charge+r.fc(f, Background).deficit+q-2))
+		r.s.Remove(smalls[f])
+	}
+
+	for _, f := range []FlowKey{11, 12} {
+		if fc := r.fc(f, Background); fc.where != onRing || fc.turn || fc.deficit+q >= block || fc.deficit+2*q < block {
+			t.Fatalf("flow %d: where %d, mid-turn %v, deficit %d; want on the ring, between turns, a quantum short of %d", f, fc.where, fc.turn, fc.deficit, block)
+		}
+	}
+
+	if fc := r.fc(13, Background); runs[13] != b13[0] || !fc.turn {
+		t.Fatalf("flow 13 ran %v, mid-turn %v; want its first block running, its turn held", runs[13], fc.turn)
+	}
+
+	if e := r.s.Next(); e != b13[1] {
+		t.Fatalf("Next with A at its cap and B's flows a quantum short = %v, want flow 13's second block", e)
+	}
+}
+
+// A store sitting out moves to its flow's slot when a Done moves the flow
+// later: the flow parked for its debt, the store's rate then rose, so its
+// own quantum fell, and a second transfer's Done, holding nothing, moved the
+// flow to the slot its debt needs in the smaller quanta.
+func TestReparkMovesStoreLater(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 3)
+	a, b := r.next(), r.next()
+	r.over(a, 10)
+
+	sc, fc := r.sc(1, Background), r.fc(1, Background)
+	before := sc.due
+
+	r.s.SetRate(1, 4*rate)
+	r.s.Done(b, 0)
+
+	if want := r.round(Background) + fc.due - sc.round; sc.due != want || want <= before {
+		t.Fatalf("store slot %d after the move, flow due at class round %d, store due %d before; want the store at the flow's slot, later than before", sc.due, want, before)
+	}
 }
 
 // A store removed while one of its transfers holds a worker stays until that

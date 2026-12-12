@@ -113,8 +113,8 @@ const bucketBits = 64
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
 const maxCharge = int64(1) << 61
 
-// forgiveAtJump is the jump, counted since the last dispatch, whose short
-// release is forgiven its debt: the second.
+// forgiveAtJump is the jump of a Next from which a flow released short is
+// kept to be forgiven if nothing else dispatches: the second.
 const forgiveAtJump = 2
 
 // minDeficit is the deepest debt a flow keeps: its negation plus the largest
@@ -180,11 +180,13 @@ type class struct {
 	// rounds gave; both only ever move forward and qsum may wrap.
 	round, qsum uint64
 
-	// jumps counts the jumps of the current Next; next clears it on entry.
-	// Each jump lands on a slot that holds a flow due there (resit keeps it
-	// so), so a first jump releases a flow, and a second forgives a short
-	// one: one Next jumps at most twice and then dispatches.
+	// jumps counts the jumps of the current Next, and spare is the first
+	// flow its second jump released short; next clears both on entry. Each
+	// jump lands on a slot that holds a flow due there (resit keeps it so),
+	// so one Next jumps at most twice: when the ring empties a third time
+	// the spare is forgiven and served instead.
 	jumps uint8
+	spare *flowClass
 }
 
 // storeClass is one store's flow level in one class.
@@ -485,13 +487,20 @@ func (s *Sched) next(k *class) *Entry {
 	// The count is this Next's: a nil return through the capped step-over
 	// would otherwise carry it into the next Next, whose first jump would
 	// then forgive.
-	k.jumps = 0
+	k.jumps, k.spare = 0, nil
 	skips := 0
 
 	for {
 		if k.ring.empty() {
 			if k.wheel.mask == 0 {
 				return nil
+			}
+
+			if k.spare != nil {
+				s.forgive(k.spare)
+				k.spare = nil
+
+				continue
 			}
 
 			s.jump(k)
@@ -533,6 +542,11 @@ func (s *Sched) next(k *class) *Entry {
 		if e := s.turn(k, sc); e != nil {
 			return e
 		}
+
+		// The turn ended without a dispatch: a capped store's step-overs
+		// count again from here, so they end a Next only when every other
+		// store has had a turn since.
+		skips = 0
 	}
 }
 
@@ -565,27 +579,6 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	h := fc.head()
 	ch := s.charge(sc.st, h.Size)
 
-	if k.jumps >= forgiveAtJump && fc.deficit < ch {
-		// decision: the first flow a Next's second jump releases short is
-		// forgiven the rest of its debt,
-		// even at its own first release. The first jump's short flows each
-		// parked again, one step each, and the ring emptied again with
-		// nothing served, so every flow the class has waiting is parked;
-		// without the forgiveness a deep flow would jump back to itself
-		// inside this Next, once per 63 of its quanta. A flow is short at a
-		// jump when its debt was past the wheel's cap of its own quanta, a
-		// rate change made it so, or its store sat out beside faster stores
-		// and was credited less than its own quanta. The cost: the forgiven
-		// flow loses its debt against every other parked flow. Flows short
-		// only at the first jump, and the flows behind the forgiven one in
-		// its slot and in later slots, keep theirs until a later Next, whose
-		// second jump may forgive the next of them: of two deep stores in
-		// one slot, the second is forgiven one Next after the first. Revisit
-		// if a profile or benchmark run shows a flow that overruns past the
-		// cap taking more than its share against others that come and go.
-		fc.deficit = ch
-	}
-
 	if ch <= fc.deficit {
 		s.unqueue(h)
 		fc.deficit -= ch
@@ -603,6 +596,10 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	}
 
 	if satAdd(fc.deficit, q) < ch {
+		if k.jumps >= forgiveAtJump && k.spare == nil {
+			k.spare = fc
+		}
+
 		s.park(fc, ch-fc.deficit)
 
 		return nil
@@ -707,6 +704,8 @@ func (s *Sched) settle(sc *storeClass) {
 	sc.bbit = bitOf(sc.st.est)
 	k.bucketAdd(sc.bbit)
 
+	// A store's slot always holds a flow of it due there (resit), so the
+	// ring is empty only if that invariant breaks; leave it then.
 	if sc.ring.empty() {
 		s.leaveRing(sc)
 	}
@@ -898,6 +897,33 @@ func (s *Sched) repark(fc *flowClass) {
 	}
 }
 
+// forgive pays the debt of fc, parked short at a Next's second jump, and puts
+// it on its store's ring, its store back on the class ring, so its head is
+// served next.
+//
+// decision: the first flow a Next's second jump releases short is forgiven
+// the rest of its debt, even at its own first release, but only when the
+// rest of that jump's slot, and every slot the walk then reaches, dispatches
+// nothing: a flow that can be served is served first. The first jump's short
+// flows each parked again, one step each, the second jump's short flows park
+// too, and the ring is empty again with nothing served; without the
+// forgiveness a deep flow would jump back to itself inside this Next, once
+// per 63 of its quanta. A flow is short at a jump when its debt was past the
+// wheel's cap of its own quanta, a rate change made it so, or its store sat
+// out beside faster stores and was credited less than its own quanta. The
+// cost: the forgiven flow loses its debt against every other parked flow;
+// every other short flow keeps its debt, and may be forgiven at a later
+// Next's second jump. Revisit if a profile or benchmark run shows a flow that
+// overruns past the cap taking more than its share against others that come
+// and go.
+func (s *Sched) forgive(fc *flowClass) {
+	sc := fc.sc
+	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
+	fc.deficit = s.charge(sc.st, fc.head().Size)
+	fc.due = sc.round
+	s.ringFlow(fc)
+}
+
 // resit moves a sitting-out store to the slot of its flow wheel's next
 // occupied slot, earlier or later than its own, or out of the store wheel
 // when no flow of it is parked: a store's slot always holds a flow of it due
@@ -1040,9 +1066,9 @@ func (s *Sched) rebucket(sc *storeClass) {
 // waiting. When a class's ring is empty its store wheel jumps to its next slot
 // before a lower class is served, at the quantum of that slot's stores, and
 // each flow or store released is credited, at its own turn, the quanta its
-// rounds gave, capped at its debt plus one quantum; a flow a second jump
-// releases short, with no dispatch since the first, is forgiven the rest (the
-// decision: in turn). A queue emptying forgives its flow's debt, as the
+// rounds gave, capped at its debt plus one quantum; a flow a Next's second
+// jump releases short is forgiven the rest when nothing else dispatches (the
+// decision: at forgive). A queue emptying forgives its flow's debt, as the
 // syncer's design says, so fairness holds only for flows that keep work
 // queued: a caller with one transfer outstanding at a time never parks. A flow
 // parks for the rounds its own store's bucket quantum covers. While its store
@@ -1069,17 +1095,17 @@ func (s *Sched) rebucket(sc *storeClass) {
 // ponytail: two cases cost more than O(1) per Next. First, a debt over 63
 // rounds re-parks once per 63 rounds, and a Next that reaches stores a round
 // or a jump spliced back, each that deep in debt, re-parks each, one step
-// each, before a store on the ring dispatches or a second jump forgives the
-// first flow it releases short; so a Next jumps at most twice. Second, stores
-// sitting out to one slot beside only faster stores on the ring are credited
-// the ring's smaller quantum, released short and parked again: one Next re-
-// parks each of n such stores, O(n), and that repeats at each slot until the
-// debt is paid: for a store eight times slower, about 6 times for a debt of
-// one own quantum, about 12 for three, up to about 37 at the 63-round cap.
-// Upgrade to a hierarchical wheel when a profile of Next shows the first. The
-// second is an open decision: crediting a sitting-out store at least its own
-// quantum per round passed would close it, and a profile showing those re-
-// parks would force it.
+// each, before a store on the ring dispatches or, the ring empty after a
+// second jump, the first flow that jump released short is forgiven; so a Next
+// jumps at most twice. Second, stores sitting out to one slot beside only
+// faster stores on the ring are credited the ring's smaller quantum, released
+// short and parked again: one Next re- parks each of n such stores, O(n), and
+// that repeats at each slot until the debt is paid: for a store eight times
+// slower, about 6 times for a debt of one own quantum, about 12 for three, up
+// to about 37 at the 63-round cap. Upgrade to a hierarchical wheel when a
+// profile of Next shows the first. The second is an open decision: crediting a
+// sitting-out store at least its own quantum per round passed would close it,
+// and a profile showing those re- parks would force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }
