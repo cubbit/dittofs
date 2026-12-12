@@ -50,7 +50,7 @@ func newRoot(out io.Writer) *cobra.Command {
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
-	root.AddCommand(newList(), newPlan(), newRun(), newReport(), newScore(), newHistory(), newDoctor(), newKnown(), newDocs(), newCoverage(), newFlaky(), alias("unit"), alias("integration"), alias("e2e"))
+	root.AddCommand(newList(), newPlan(), newRun(), newReport(), newScore(), newHistory(), newDoctor(), newKnown(), newDocs(), newCoverage(), newFlaky(), newRestart(), alias("unit"), alias("integration"), alias("e2e"))
 	root.AddCommand(newEnv()...)
 	return root
 }

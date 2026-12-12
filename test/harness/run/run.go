@@ -75,6 +75,7 @@ type Options struct {
 	Coverage bool      // --coverage: write a profile for a go-json cell's first pass, under one mode and whole-tree scope
 	start    startFunc // a fixture's start; nil is startFixture, and dt's own tests pass their own
 	limit    limitFunc // a cell's limit; nil is context.WithTimeout, and dt's own tests pass their own
+	self     string    // the dt {restart} runs; empty is this executable, and dt's own tests pass a dt they built
 }
 
 // limitFunc gives a cell's context, which its limit ends with
@@ -565,6 +566,21 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}()
 		maps.Copy(vals, server.Placeholders())
 	}
+	var hook *restartHook
+	if r, ok := server.(restarter); ok && slices.ContainsFunc(c.Unit.Cmd, holdsRestart) {
+		self := o.self
+		if self == "" {
+			if self, err = os.Executable(); err != nil {
+				return didntRun(err.Error())
+			}
+		}
+		h, err := newRestartHook(r, self)
+		if err != nil {
+			return didntRun(err.Error())
+		}
+		defer func() { _ = os.RemoveAll(filepath.Dir(h.sock)) }()
+		vals["restart"], hook = h.program, &h
+	}
 	own, err := suiteEnv(c.Unit, c.Tier, vals, lists)
 	if err != nil {
 		return didntRun(err.Error())
@@ -612,7 +628,7 @@ func runCell(ctx context.Context, c Cell, o Options, dir, commit string) (res re
 		}
 	}
 	setupDone()
-	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, out: w, log: log, coverage: o.Coverage}
+	t := tester{cell: c, ctx: cellCtx, root: o.Root, dir: workdir, inside: inside, podman: podman, env: append(needs.Environ(), own...), own: own, vals: vals, lists: lists, paths: paths, lines: lines, server: server, restart: hook, out: w, log: log, coverage: o.Coverage}
 	if c.Unit.Format == "go-json" {
 		result, note, tests := t.goJSON(c.Tests, o.Retry)
 		return report.Cell{Name: c.Name, Result: result, Note: note, Log: logName, Tests: tests}
@@ -966,6 +982,7 @@ type tester struct {
 	paths    map[string]string    // the file each test runs as {test}, when it isn't its name
 	lines    map[string]plan.Line // what each test's line in a .txt list gives it
 	server   fixtureServer        // the cell's fixture, which may run the commands on its client
+	restart  *restartHook         // where a command holding {restart} has dt restart the server
 	out, log io.Writer
 	capture  io.Writer // also gets the commands' output, for a reader
 	coverage bool      // --coverage: the first pass writes profiles under one mode
@@ -1081,8 +1098,17 @@ func (t tester) run(test string, limit time.Duration) testRun {
 		if t.capture != nil {
 			w = io.MultiWriter(w, t.capture)
 		}
+		// dt answers {restart} only while the command runs, so a restart
+		// never overlaps the cell's own use of the server.
+		stopRestarts := func() {}
+		if t.restart != nil && holdsRestart(cmd) {
+			if stopRestarts, err = t.restart.serve(ctx); err != nil {
+				return testRun{result: report.NotRun, notRun: []string{err.Error()}}
+			}
+		}
 		start := time.Now()
 		code, err := execute(ctx, argv, dir, t.env, w, sudo)
+		stopRestarts()
 		step.Duration = time.Since(start)
 		// A docker client that started, which execute says by returning no
 		// error, and was then killed leaves its container running.

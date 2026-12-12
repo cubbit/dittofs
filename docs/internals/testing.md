@@ -1455,6 +1455,14 @@ Flags:
 ```
 
 ### `dt run`
+### `dt restart`
+
+Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot, and wait for its answer; any other verb is answered at once. The program a cell's {restart} names runs it
+
+```text
+dt restart SOCKET VERB [ARG...]
+```
+
 
 Run suites and write their results and logs; exit 0 when all passed, 1 when one failed, 2 when one didn't run
 
