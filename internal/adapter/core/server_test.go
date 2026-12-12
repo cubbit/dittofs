@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -269,56 +270,40 @@ func TestStartBindsEachListenerOnEachAddress(t *testing.T) {
 }
 
 // A wildcard is bound on its own family: 0.0.0.0 is reported as itself, at
-// the port bound, and that port answers no IPv6 dial.
+// the port bound, and Start binds it although ::1 holds that port - the bind
+// is IPv4 alone, where one widened to a v6 wildcard meets the hold and fails.
 func TestStartBindsAWildcardOnItsFamilyAlone(t *testing.T) {
 	needIPv6Loopback(t)
 	deps := newDeps()
 	adaptertest.CheckLeaks(t, deps.Budgets)
 	p := testproto.New(deps)
 
-	srv, err := core.NewServer(deps, on("0.0.0.0"), tcp(p, 0, "a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopAtEnd(t, srv)
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
+	srv, port := startWildcardAlone(t, deps, netip.IPv4Unspecified(), p, "tcp6", "::1")
 
 	got := srv.Addrs()[key("a")]
-	if len(got) != 1 || got[0].Addr() != netip.IPv4Unspecified() || got[0].Port() == 0 {
-		t.Fatalf("Addrs[a] %v, want 0.0.0.0 at the port bound", got)
+	if len(got) != 1 || got[0].Addr() != netip.IPv4Unspecified() || got[0].Port() != port {
+		t.Fatalf("Addrs[a] %v, want 0.0.0.0 at the port bound, %d", got, port)
 	}
-	port := got[0].Port()
 	dialOK(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port))
-	dialRefused(t, netip.AddrPortFrom(netip.IPv6Loopback(), port))
 }
 
-// An IPv6 wildcard is bound on its own family too: its port answers no IPv4
-// dial, the widening direction of the tcp4/tcp6 decision: on tcp, Go binds
-// :: as one dual-stack socket nobody configured for.
+// An IPv6 wildcard is bound on its own family too: Start binds it although
+// 127.0.0.1 holds that port - the widening direction of the tcp4/tcp6
+// decision: on tcp, Go binds :: as one dual-stack socket nobody configured
+// for, which meets the hold and fails.
 func TestStartBindsASixWildcardOnItsFamilyAlone(t *testing.T) {
 	needIPv6Loopback(t)
 	deps := newDeps()
 	adaptertest.CheckLeaks(t, deps.Budgets)
 	p := testproto.New(deps)
 
-	srv, err := core.NewServer(deps, on("::"), tcp(p, 0, "a"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopAtEnd(t, srv)
-	if err := srv.Start(t.Context()); err != nil {
-		t.Fatalf("Start on ::: %v", err)
-	}
+	srv, port := startWildcardAlone(t, deps, netip.IPv6Unspecified(), p, "tcp4", "127.0.0.1")
 
 	got := srv.Addrs()[key("a")]
-	if len(got) != 1 || got[0].Addr() != netip.MustParseAddr("::") || got[0].Port() == 0 {
-		t.Fatalf("Addrs[a] %v, want :: at the port bound", got)
+	if len(got) != 1 || got[0].Addr() != netip.MustParseAddr("::") || got[0].Port() != port {
+		t.Fatalf("Addrs[a] %v, want :: at the port bound, %d", got, port)
 	}
-	port := got[0].Port()
 	dialOK(t, netip.AddrPortFrom(netip.IPv6Loopback(), port))
-	dialRefused(t, netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port))
 }
 
 // An IPv4-mapped address binds the IPv4 address it maps and is reported as
@@ -554,39 +539,105 @@ func TestAConfiguredPortHeldOnOneAddressClosesWhatItsGroupOpened(t *testing.T) {
 func heldOnlyOnIPv6(t *testing.T) net.Listener {
 	t.Helper()
 
+	held, _ := holdOffFamily(t, "tcp6", "::1", "tcp4", "127.0.0.1")
+
+	return held
+}
+
+// holdOffFamily holds a port on holdAddr and reports it with the listening
+// hold, having checked the port free on probeAddr: a bind widened to the held
+// family meets the listening hold and is refused, so a server that starts
+// while the hold sits there binds its own family alone. Holding the port is
+// what makes the assertion deterministic - the test owns the other family's
+// socket, so no other process can answer there. The kernel picks each family's
+// ephemeral ports without looking at the other's, so a pick taken on probeAddr
+// is let go and another one tried; the probe is closed before the server
+// binds, so a pick another process takes in that instant fails the server's
+// bind rather than passing silently. The hold stays until the test's end.
+func holdOffFamily(t *testing.T, holdNetwork, holdAddr, probeNetwork, probeAddr string) (net.Listener, uint16) {
+	t.Helper()
+
 	var err error
 
 	for range 100 {
-		var held, probe net.Listener
-
-		held, err = net.Listen("tcp6", "[::1]:0")
-		if err != nil {
-			t.Fatal(err)
+		held, herr := net.Listen(holdNetwork, net.JoinHostPort(holdAddr, "0"))
+		if herr != nil {
+			t.Fatal(herr)
 		}
 
-		port := held.Addr().(*net.TCPAddr).Port
+		port := held.Addr().(*net.TCPAddr).AddrPort().Port()
 
-		probe, err = net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
-		if err == nil {
+		probe, perr := net.Listen(probeNetwork, net.JoinHostPort(probeAddr, strconv.Itoa(int(port))))
+		if perr == nil {
 			_ = probe.Close()
 
 			t.Cleanup(func() {
 				_ = held.Close()
 			})
 
-			return held
+			return held, port
 		}
 
 		_ = held.Close()
 
-		if !errors.Is(err, syscall.EADDRINUSE) {
+		if !errors.Is(perr, syscall.EADDRINUSE) {
+			t.Fatal(perr)
+		}
+
+		err = perr
+	}
+
+	t.Fatalf("no port of 100 picked on %s was free on %s: %v", holdAddr, probeAddr, err)
+
+	return nil, 0
+}
+
+// startWildcardAlone starts a server on wildcard at a port held on the other
+// family's address holdAddr, and reports it with the port. The bind is held
+// to its own family: one widened to the held family meets the listening hold
+// and Start is refused. A port another process takes on the server's own
+// family after the probe is let go and a fresh one tried - the server's family
+// free again after the refusal means the bind met the hold, while a busy one
+// means the port was taken and the refusal says nothing about the bind.
+func startWildcardAlone(t *testing.T, deps adapter.Deps, wildcard netip.Addr, p core.Protocol, holdNetwork, holdAddr string) (*core.Server, uint16) {
+	t.Helper()
+
+	network, family := "tcp6", "IPv6"
+	if wildcard.Is4() {
+		network, family = "tcp4", "IPv4"
+	}
+	addr := wildcard.String()
+
+	var serr error
+
+	for range 100 {
+		held, port := holdOffFamily(t, holdNetwork, holdAddr, network, addr)
+
+		srv, err := core.NewServer(deps, on(addr), tcp(p, port, "a"))
+		if err != nil {
+			_ = held.Close()
 			t.Fatal(err)
+		}
+
+		serr = srv.Start(t.Context())
+		if serr == nil {
+			stopAtEnd(t, srv)
+
+			return srv, port
+		}
+
+		_ = held.Close()
+
+		probe, perr := net.Listen(network, netip.AddrPortFrom(wildcard, port).String())
+		if perr == nil {
+			_ = probe.Close()
+			t.Fatalf("Start on %s with %s holding port %d: %v; want it to bind %s alone", addr, holdAddr, port, serr, family)
 		}
 	}
 
-	t.Fatalf("no port of 100 picked on ::1 was free on 127.0.0.1: %v", err)
+	t.Fatalf("no port of 100 let Start bind %s with %s holding it: %v", addr, holdAddr, serr)
 
-	return nil
+	return nil, 0
 }
 
 // lieAboutAddr wraps a listener that reports a non-TCP address: an opener
