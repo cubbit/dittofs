@@ -108,11 +108,10 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
 
-	// The not-built error both probes on returns is not the refusal, so a
-	// missing refusal cannot pass as one.
-	_, notBuilt := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
-	if notBuilt == nil || errors.Is(notBuilt, remote.ErrInvalid) {
-		t.Fatalf("Register with both probes on = %v, want the not-built error, which wraps no remote error", notBuilt)
+	// Both probes on registers, so a refusal of every registration cannot
+	// pass as the probe refusal.
+	if id, err := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true}); err != nil || id == 0 {
+		t.Fatalf("Register with both probes on = %d, %v; want a StoreID and nil", id, err)
 	}
 
 	for _, probes := range []syncer.Probes{{PutProbe: false, GetProbe: true}, {PutProbe: true, GetProbe: false}, {}} {

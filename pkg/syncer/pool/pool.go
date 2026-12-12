@@ -3,11 +3,15 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -98,14 +102,75 @@ func New(cfg Config) (syncer.Syncer, error) {
 	if err := cfg.check(); err != nil {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
-	return &pool{cfg: cfg}, nil
+	return &pool{
+		cfg:     cfg,
+		stores:  make(map[syncer.StoreID]*store),
+		drained: make(chan struct{}),
+	}, nil
 }
 
+// pool is the syncer: the registry of stores and flows, under mu, and the
+// count of callers inside it, which Close waits on.
+//
+// Only Register, Unregister, OpenFlow, Flow.Close and Stats take mu. A
+// transfer call reads closed and inside, both atomics, and takes no lock of
+// the registry's.
 type pool struct {
 	cfg Config
+
+	mu     sync.Mutex
+	lastID uint64 // the last StoreID or FlowID minted, both from this one count
+	stores map[syncer.StoreID]*store
+
+	// closed is set by Close. inside counts the callers inside the syncer: a
+	// caller adds one, then reads closed and, if set, takes its one back and
+	// is refused. Whoever brings inside to zero with closed set closes
+	// drained, once, so Close never polls and holds no lock while it waits.
+	closed    atomic.Bool
+	inside    atomic.Int64
+	drained   chan struct{}
+	drainOnce sync.Once
 }
 
-func (p *pool) Register(name string, store syncer.Store, probe syncer.ProbeKey, probes syncer.Probes) (syncer.StoreID, error) {
+// store is one registered store and the flows open on it.
+type store struct {
+	id     syncer.StoreID
+	name   string
+	store  syncer.Store
+	probe  syncer.ProbeKey
+	probes syncer.Probes
+	flows  map[syncer.FlowID]*flow
+}
+
+// errClosed is the refusal of a call after Close.
+func errClosed() error { return fmt.Errorf("syncer: %w: the syncer is closed", remote.ErrInvalid) }
+
+// mint returns a fresh id, never zero and never reused in the process. The
+// caller holds p.mu.
+func (p *pool) mint() uint64 {
+	p.lastID++
+	return p.lastID
+}
+
+// enter counts a caller in, or refuses it once Close has begun. A caller that
+// entered calls leave once, when it returns.
+func (p *pool) enter() error {
+	p.inside.Add(1)
+	if p.closed.Load() {
+		p.leave()
+		return errClosed()
+	}
+	return nil
+}
+
+// leave counts a caller out, releasing Close when it was the last one.
+func (p *pool) leave() {
+	if p.inside.Add(-1) == 0 && p.closed.Load() {
+		p.drainOnce.Do(func() { close(p.drained) })
+	}
+}
+
+func (p *pool) Register(name string, st syncer.Store, probe syncer.ProbeKey, probes syncer.Probes) (syncer.StoreID, error) {
 	// decision: a registration with a probe off is refused. Its first caller
 	// is an immutable backup location, whose put probe would write where it
 	// must not (RFC 4 §4.14). GetProbe false is refused with it; both
@@ -113,46 +178,167 @@ func (p *pool) Register(name string, store syncer.Store, probe syncer.ProbeKey, 
 	if !probes.PutProbe || !probes.GetProbe {
 		return 0, fmt.Errorf("syncer: %w: store %q registered with a probe off (%+v)", remote.ErrInvalid, name, probes)
 	}
-	return 0, errNotBuilt
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return 0, errClosed()
+	}
+	id := syncer.StoreID(p.mint())
+	p.stores[id] = &store{id: id, name: name, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
+	return id, nil
 }
 
-func (p *pool) Unregister(syncer.StoreID) error { return errNotBuilt }
+func (p *pool) Unregister(id syncer.StoreID) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return errClosed()
+	}
+	s, ok := p.stores[id]
+	switch {
+	case !ok:
+		return fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
+	case len(s.flows) > 0:
+		return fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
+	}
+	delete(p.stores, id)
+	return nil
+}
 
-func (p *pool) OpenFlow(syncer.StoreID, bool) (syncer.Flow, error) { return nil, errNotBuilt }
+func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return nil, errClosed()
+	}
+	s, ok := p.stores[id]
+	if !ok {
+		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
+	}
+	f := &flow{p: p, id: syncer.FlowID(p.mint()), store: s, background: background}
+	s.flows[f.id] = f
+	return f, nil
+}
 
-func (p *pool) Close() error { return errNotBuilt }
+// Close stops accepting work and returns once no caller is inside the
+// syncer. A second Close is a call after Close and is refused.
+func (p *pool) Close() error {
+	if !p.closed.CompareAndSwap(false, true) {
+		return errClosed()
+	}
+	if p.inside.Load() == 0 {
+		p.drainOnce.Do(func() { close(p.drained) })
+	}
+	<-p.drained
+	return nil
+}
 
+// Stats walks the registry under its lock: each half lists every registered
+// store and every open flow, in the order their ids were minted.
 func (p *pool) Stats() syncer.Stats {
-	return syncer.Stats{
+	st := syncer.Stats{
 		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
 		Fetch:  syncer.Half{Workers: p.cfg.FetchWorkers},
 	}
+
+	p.mu.Lock()
+	var stores []syncer.StoreStats
+	var flows []syncer.FlowStats
+	for _, s := range p.stores {
+		stores = append(stores, syncer.StoreStats{Store: s.id, Name: s.name})
+		for _, f := range s.flows {
+			flows = append(flows, syncer.FlowStats{Flow: f.id, Store: s.id})
+		}
+	}
+	p.mu.Unlock()
+
+	slices.SortFunc(stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
+	slices.SortFunc(flows, func(a, b syncer.FlowStats) int { return cmp.Compare(a.Flow, b.Flow) })
+	st.Upload.Stores, st.Upload.Flows = stores, flows
+	st.Fetch.Stores, st.Fetch.Flows = slices.Clone(stores), slices.Clone(flows)
+	return st
 }
 
-// flow is the Flow behind OpenFlow, every method a stub.
-type flow struct{}
+// flow is the Flow behind OpenFlow, bound to one store. Its transfer calls
+// answer the not-built error until the halves that run them exist.
+type flow struct {
+	p          *pool
+	id         syncer.FlowID
+	store      *store
+	background bool
 
-var _ syncer.Flow = flow{}
+	// closed is set by Close under p.mu and read by the transfer calls with
+	// no lock.
+	closed atomic.Bool
+}
 
-func (flow) ID() syncer.FlowID { return 0 }
+var _ syncer.Flow = (*flow)(nil)
 
-func (flow) Upload(context.Context, remote.Name, int64, func(context.Context, remote.Meter) error) error {
+func (f *flow) ID() syncer.FlowID { return f.id }
+
+// enter counts a transfer call into the syncer, or refuses it on a closed
+// flow or after the syncer's Close.
+func (f *flow) enter() error {
+	if err := f.p.enter(); err != nil {
+		return err
+	}
+	if f.closed.Load() {
+		f.p.leave()
+		return f.errClosed()
+	}
+	return nil
+}
+
+func (f *flow) errClosed() error {
+	return fmt.Errorf("syncer: %w: flow %d is closed", remote.ErrInvalid, f.id)
+}
+
+func (f *flow) Upload(context.Context, remote.Name, int64, func(context.Context, remote.Meter) error) error {
+	if err := f.enter(); err != nil {
+		return err
+	}
+	defer f.p.leave()
 	return errNotBuilt
 }
 
-func (flow) Fetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-	return notBuilt
+func (f *flow) Fetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
+	return f.stream
 }
 
-func (flow) Prefetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-	return notBuilt
+func (f *flow) Prefetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
+	return f.stream
 }
 
-func (flow) Healthy(remote.Direction) bool { return false }
+// stream is a fetch's iterator, counted inside the syncer from its first pull
+// to the end of its caller's loop.
+func (f *flow) stream(yield func(remote.Chunk, error) bool) {
+	if err := f.enter(); err != nil {
+		yield(remote.Chunk{}, err)
+		return
+	}
+	defer f.p.leave()
+	yield(remote.Chunk{}, errNotBuilt)
+}
 
-func (flow) Health(remote.Direction) error { return errNotBuilt }
+func (f *flow) Healthy(remote.Direction) bool { return false }
 
-func (flow) Close() error { return errNotBuilt }
+func (f *flow) Health(remote.Direction) error { return errNotBuilt }
 
-// notBuilt is a stream that yields errNotBuilt once.
-func notBuilt(yield func(remote.Chunk, error) bool) { yield(remote.Chunk{}, errNotBuilt) }
+// Close takes the flow off its store, so Unregister can drop the store once
+// every flow on it is closed. A second Close, or a Close after the syncer's,
+// is refused.
+func (f *flow) Close() error {
+	p := f.p
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed.Load() {
+		return errClosed()
+	}
+	if f.closed.Load() {
+		return f.errClosed()
+	}
+	f.closed.Store(true)
+	delete(f.store.flows, f.id)
+	return nil
+}
