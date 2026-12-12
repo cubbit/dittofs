@@ -662,6 +662,8 @@ func TestKeysUnavailable(t *testing.T) {
 	ns := entity.NewNamespaceID()
 	data := keys.MaterialID{Namespace: ns, Kind: keys.KindDataKey, ID: "d1"}
 	noRecords := keys.MaterialID{Namespace: entity.NewNamespaceID()}
+	withFingerprint := data
+	withFingerprint.Fingerprint[0] = 1
 	mk := []byte{0xab, 0xcd}
 	st := provider.Status{Unavailable: []keys.MaterialID{data, noRecords}, MasterKeysUnavailable: [][]byte{mk}}
 	for _, tc := range []struct {
@@ -672,6 +674,7 @@ func TestKeysUnavailable(t *testing.T) {
 		{"one provider", []storeStatus{{"store-1", st}}, 2},
 		{"a replaced provider still published", []storeStatus{{"store-1", st}, {"store-1", st}}, 2},
 		{"another master key", []storeStatus{{"store-1", st}, {"store-2", provider.Status{MasterKeysUnavailable: [][]byte{{0x12}}}}}, 3},
+		{"one key under two fingerprints", []storeStatus{{"store-1", provider.Status{Unavailable: []keys.MaterialID{data}}}, {"store-1", provider.Status{Unavailable: []keys.MaterialID{withFingerprint}}}}, 1},
 		{"two keys of one namespace", []storeStatus{{"store-1", provider.Status{Unavailable: []keys.MaterialID{data, {Namespace: ns, Kind: keys.KindChunkingKey, ID: "c1"}}}}}, 2},
 		{"none", []storeStatus{{"store-1", provider.Status{}}}, 0},
 	} {

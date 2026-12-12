@@ -192,20 +192,23 @@ const maxPerName = 32
 
 // encodeConditions is conds as the status stores them: a JSON array, sorted
 // so the same conditions encode to the same bytes whatever order their
-// sources listed them in, at most maxPerName of each name on namespaces,
-// journals and shares, beside every one on a store, the node or the
-// installation, of which there are few and which say the most; nil when there
+// sources listed them in, every one on a store, the node or the
+// installation, of which there are few, and at most maxPerName of each name
+// on the other scopes together; nil when there
 // are none. A condition's cause and detail are left out, as their text
 // changes while the condition stands, journal_full's figures for one, and
-// each change would rewrite the status at every turn.
+// each change would rewrite the status at every turn; so conditions of one
+// name on one subject are stored once, however many details raised them,
+// as a store's material_unavailable for each master key it cannot use.
 //
 // ponytail: the conditions are stored as this package's own JSON, with no
 // cause, detail, severity or since, as no reader decodes them yet; the
 // health call serves them whole, live. Move to RFC 25's condition shape,
 // its volatile text kept out of the change check, with its first reader.
 //
-// ponytail: past maxPerName conditions of one name, those sorting last are
-// dropped silently, so the record stays small when every share raises one.
+// ponytail: past maxPerName conditions of one name on a scope other than a
+// store, the node or the installation, those sorting last are dropped
+// silently, so the record stays small when every share raises one.
 // Store a count of those dropped once a reader needs to know.
 func encodeConditions(conds []health.Condition) []byte {
 	if len(conds) == 0 {
@@ -223,7 +226,8 @@ func encodeConditions(conds []health.Condition) []byte {
 	per := make(map[string]int)
 	for _, c := range out {
 		switch c.Scope {
-		case health.ScopeNamespace.String(), health.ScopeJournal.String(), health.ScopeShare.String():
+		case health.ScopeStore.String(), health.ScopeNode.String(), health.ScopeInstallation.String():
+		default:
 			if per[c.Name] == maxPerName {
 				continue
 			}

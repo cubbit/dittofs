@@ -277,8 +277,12 @@ func (s *Materials) Collect(ch chan<- prometheus.Metric) {
 }
 
 // currentSince is the time each namespace's current data key became current,
-// over sts, each namespace once: the newest provider's, the last added, so
-// during a replacement the new provider's is the one exported.
+// over sts, each namespace once: the time the newest provider reporting one
+// for it gives, the last added first, so during a replacement the new
+// provider's is exported once it has one, and the old provider's until then,
+// as while the new one has not loaded the namespace, holds two current data
+// keys, or holds a current data-key record that does not decode or carries
+// no start time.
 func currentSince(sts []storeStatus) map[entity.NamespaceID]time.Time {
 	out := make(map[entity.NamespaceID]time.Time)
 	for _, x := range slices.Backward(sts) {
@@ -300,6 +304,9 @@ func keysUnavailable(sts []storeStatus) int {
 	for _, x := range sts {
 		for _, id := range x.st.Unavailable {
 			if id.Kind != "" {
+				// Belt and braces: Status already reports no fingerprint, so
+				// this only keeps one key counted once if a provider ever does.
+				id.Fingerprint = [32]byte{}
 				missing[id] = true
 			}
 		}

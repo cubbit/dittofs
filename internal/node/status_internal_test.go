@@ -42,10 +42,10 @@ func TestEncodeConditionsCanonical(t *testing.T) {
 	}
 }
 
-// At most maxPerName conditions of one name are stored on namespaces,
-// journals and shares, those sorting first, beside every condition of another
-// name and the store's of the same name, which sorts after the namespaces. A
-// cap that drops the store's condition with the namespaces past it fails here.
+// At most maxPerName conditions of one name are stored on every scope but
+// store, node and installation, those sorting first, beside every condition
+// of another name and the exempt scopes' of the same name. A cap that drops
+// an exempt scope's condition, or lets an unscoped one past it, fails here.
 func TestEncodeConditionsCapsEachName(t *testing.T) {
 	t.Parallel()
 	var conds []health.Condition
@@ -62,14 +62,24 @@ func TestEncodeConditionsCapsEachName(t *testing.T) {
 	for i := range maxPerName + 1 {
 		mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeNamespace, ID: fmt.Sprintf("n%03d", i)}})
 	}
-	mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: health.ScopeStore, ID: "store-1"}})
+	exempt := []health.Scope{health.ScopeStore, health.ScopeNode, health.ScopeInstallation}
+	for _, sc := range exempt {
+		mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{Scope: sc, ID: "x1"}})
+	}
+	// The zero scope is capped like a namespace.
+	mk = append(mk, health.Condition{Name: "material_unavailable", Subject: health.Subject{ID: "unscoped"}})
 	var mkStored []condition
 	if err := json.Unmarshal(encodeConditions(mk), &mkStored); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }) || len(mkStored) != maxPerName+1 {
-		t.Errorf("stored %d of %d material_unavailable on namespaces and one on store-1, store kept %v; want the first %d namespaces and the store",
-			len(mkStored), maxPerName+2, slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == "store" }), maxPerName)
+	for _, sc := range exempt {
+		if !slices.ContainsFunc(mkStored, func(c condition) bool { return c.Scope == sc.String() }) {
+			t.Errorf("stored material_unavailable %+v: no %s condition, want every exempt scope's kept past the cap", mkStored, sc)
+		}
+	}
+	if want := maxPerName + len(exempt); len(mkStored) != want {
+		t.Errorf("stored %d of %d material_unavailable on namespaces, one unscoped and one on each exempt scope; want %d: the first %d capped and the %d exempt",
+			len(mkStored), len(mk), want, maxPerName, len(exempt))
 	}
 	if len(stored) != maxPerName+1 || stored[0].Name != "journal_full" || stored[maxPerName].ID != fmt.Sprintf("s%03d", maxPerName-1) {
 		t.Errorf("stored conditions of %d share_unhealthy and one journal_full: got %d, last %+v; want journal_full and the first %d shares",
