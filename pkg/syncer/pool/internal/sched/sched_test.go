@@ -862,9 +862,9 @@ func TestJumpKeepsEachStoresDebt(t *testing.T) {
 }
 
 // Pool 8, cap 6: store A holds 6 with flow 1 queued and flow 2 parked while
-// store C waits, so A is capped; a transfer of A's ends and A, which never
-// left the ring, is served, its flow rounds having moved only by its own
-// turns and flow 2 still parked where it was.
+// store C waits, so A is capped and off the ring, never sitting out; a
+// transfer of A's ends and A is served, its flow rounds having moved only by
+// its own turns and flow 2 still parked where it was.
 func TestCappedStoreDoesNotSitOut(t *testing.T) {
 	r := newRig(t, 8, 6)
 	r.store(1, 1, 2)
@@ -900,11 +900,20 @@ func TestCappedStoreDoesNotSitOut(t *testing.T) {
 		t.Fatalf("while capped, class rounds %d to %d and A's flow rounds %d to %d; want class rounds only to move", classRound, r.round(Background), flowRound, sc.round)
 	}
 
-	if sc.where != onRing || !r.s.parked(f2) || f2.due != due {
-		t.Fatalf("A capped: where %d, flow 2 parked %v due %d; want on the ring, flow 2 parked at %d", sc.where, r.s.parked(f2), f2.due, due)
+	if sc.where != atCap || !r.s.parked(f2) || f2.due != due {
+		t.Fatalf("A capped: where %d, flow 2 parked %v due %d; want off the ring at its cap, flow 2 parked at %d", sc.where, r.s.parked(f2), f2.due, due)
 	}
 
 	r.s.Done(a[0], time.Duration(a[0].charge))
+
+	if sc.where != onRing {
+		t.Fatalf("A below its cap after a Done: where %d, want back on the ring", sc.where)
+	}
+
+	// A at 5 of 8 is above its fair share beside C, which holds none, so
+	// two more transfers end to bring it to its share of 4.
+	r.s.Done(a[1], time.Duration(a[1].charge))
+	r.s.Done(a[2], time.Duration(a[2].charge))
 
 	saw := false
 	for range 2 {
@@ -912,7 +921,7 @@ func TestCappedStoreDoesNotSitOut(t *testing.T) {
 	}
 
 	if !saw {
-		t.Fatal("A's flow 1 not served within one round of A falling below its cap")
+		t.Fatal("A's flow 1 not served within one round of A falling to its share")
 	}
 }
 
@@ -1580,8 +1589,9 @@ func TestRemoveStoreWaitsForLastDone(t *testing.T) {
 }
 
 // A capped store whose last queued flow is removed, with a flow still
-// parked, sits out at once; at its slot's round, still capped, it rejoins as
-// a capped store does and is not served while another store waits.
+// parked, sits out at once; at its slot's round, still capped, it is spliced
+// back and leaves the ring at its cap, and is not served while another store
+// waits.
 func TestCappedStoreSitsOutWhenEmptied(t *testing.T) {
 	r := newRig(t, 8, 6)
 	r.store(1, 1, 2)
@@ -1609,8 +1619,8 @@ func TestCappedStoreSitsOutWhenEmptied(t *testing.T) {
 		}
 	}
 
-	if r.round(Background) <= due || sc.where != onRing {
-		t.Fatalf("store 1 at round %d, slot due %d: where %d; want spliced onto the ring", r.round(Background), due, sc.where)
+	if r.round(Background) <= due || sc.where != atCap {
+		t.Fatalf("store 1 at round %d, slot due %d: where %d; want spliced back and off the ring at its cap", r.round(Background), due, sc.where)
 	}
 }
 
