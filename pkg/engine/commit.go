@@ -149,7 +149,7 @@ func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f 
 			}
 			checked = true
 		}
-		if err := g.awaitMarks(ctx, read); err != nil {
+		if err := g.awaitMarks(ctx, read, false); err != nil {
 			return e.waitErr(b, f, err)
 		}
 		g.mu.Lock()
