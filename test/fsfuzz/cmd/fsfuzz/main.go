@@ -244,7 +244,20 @@ func runCmd(args []string) (int, error) {
 	c.Auth, c.Profile = env.Auth, env.Profile
 	c.Dut = env.Dut
 	n.Dut = env.Dut
-	n.Vers, n.Server, n.Port, n.Export = env.Vers, env.Server, env.Port, env.Export
+	// Only fill what the fixture recorded: an env.json written before
+	// generator 2 has none of these, and the run flags still name them.
+	if env.Vers != "" {
+		n.Vers = env.Vers
+	}
+	if env.Server != "" {
+		n.Server = env.Server
+	}
+	if env.Port != "" {
+		n.Port = env.Port
+	}
+	if env.Export != "" {
+		n.Export = env.Export
+	}
 	if env.NotRun != "" {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil

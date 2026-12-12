@@ -1002,6 +1002,9 @@ suites:
     tier: nightly
     blocking: false
     format: junit
+    # No expected skips: a skipped round could not run, and R10 makes it not
+    # run, never a pass (the file has no rows; its presence sets the grade).
+    known: test/fsfuzz/known-skip.yaml
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs

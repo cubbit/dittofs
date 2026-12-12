@@ -378,3 +378,93 @@ func TestNFSCaseNamesAreDistinct(t *testing.T) {
 		t.Fatal("f0's own write mark was lost")
 	}
 }
+
+// Forgetting a name drops its marks on SMB (names fold) but not on NFS,
+// where F0 and f0 are different files.
+func TestForgetUsesTheProtocolCaseRule(t *testing.T) {
+	nfs := newComparer("nfs", "", testResolver())
+	nfs.dirty["f0"] = true
+	nfs.forget("F0")
+	if !nfs.dirty["f0"] {
+		t.Fatal("NFS forgot an unrelated case variant's write")
+	}
+	smb := newComparer("smb", "sd", testResolver())
+	smb.dirty["f0"] = true
+	smb.forget("F0")
+	if smb.dirty["f0"] {
+		t.Fatal("SMB kept a case alias's write mark")
+	}
+}
+
+// A namespace step keeps the next look strict but does not claim the path
+// had data written, so a flush cannot explain its mtime.
+func TestNamespaceStepsAreNotWrites(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.markWrites(Step{Op: "mkdir", Args: map[string]string{"path": "d0/x"}})
+	if !c.takeDirty("d0") {
+		t.Fatal("a directory whose entry was created is not strict")
+	}
+	if c.wasWritten("d0") {
+		t.Fatal("a namespace step counted as a data write")
+	}
+}
+
+// Creation and explicit times keep a look strict but are not data writes.
+func TestCreateAndUtimeAreNotWrites(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.markWrites(Step{Op: "open", Args: map[string]string{"path": "d0/new", "flags": "O_CREAT|O_EXCL"}})
+	if !c.takeDirty("d0/new") {
+		t.Fatal("a created file's next look is not strict")
+	}
+	if c.wasWritten("d0/new") {
+		t.Fatal("a create counted as a data write")
+	}
+	c.markWrites(Step{Op: "utimensat", Args: map[string]string{"path": "d0/new", "mtime": "now"}})
+	if !c.takeDirty("d0/new") {
+		t.Fatal("utimensat's next look is not strict")
+	}
+	if c.wasWritten("d0/new") {
+		t.Fatal("utimensat counted as a data write")
+	}
+}
+
+// A hard-link group survives a rename whose name has upper case on SMB.
+func TestHardLinkGroupSurvivesCaseFoldedRename(t *testing.T) {
+	f := func(mtime int64) *StatOut {
+		return &StatOut{Type: "file", Size: 1, Nlink: 2, Perm: 0o644, UID: 1, GID: 1, Mtime: mtime}
+	}
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.addLink("a", "F1")
+	c.move("F1", "g")
+	c.seed("g", "mtime", 0)
+	c.slotPath["a"] = "a"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "a"}})
+	s := Step{Op: "stat", Args: map[string]string{"path": "g"}}
+	if dv, _ := c.compareStat(s, "g", f(2_000_000_000), f(0)); dv == nil {
+		t.Fatal("a hard-link write after a folded rename was excused")
+	}
+}
+
+// A write both sides refused keeps the next look strict but is not a data
+// write, so it cannot excuse a later mtime.
+func TestFailedWriteIsNotWritten(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.slotPath["s"] = "f0"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "s"}}, false)
+	if !c.takeDirty("f0") {
+		t.Fatal("a failed write's next look is not strict")
+	}
+	if c.wasWritten("f0") {
+		t.Fatal("a failed write counted as a data write")
+	}
+}
+
+// A rename must not carry the replaced target's write mark onto the new name.
+func TestRenameDropsReplacedTargetMark(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver(), map[string]string{"actimeo": "600"})
+	c.written["b"], c.dirty["b"] = true, true
+	c.move("a", "b")
+	if c.takeDirty("b") || c.wasWritten("b") {
+		t.Fatal("the replaced target's marks survived the rename")
+	}
+}

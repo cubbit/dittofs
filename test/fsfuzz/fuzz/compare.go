@@ -118,7 +118,7 @@ func (c *comparer) markAliases(p string) {
 	for i := range c.ino {
 		ino, known := c.ino[i][p]
 		for q, qino := range c.ino[i] {
-			if strings.EqualFold(q, p) || (known && qino == ino) {
+			if (c.fold && strings.EqualFold(q, p)) || (known && qino == ino) {
 				c.dirty[q], c.written[q] = true, true
 			}
 		}
@@ -173,7 +173,13 @@ func (c *comparer) addLink(a, b string) {
 // O_CREAT open changes, and the directory a namespace step changes. Missing
 // one would let a server that does not advance that mtime pass as a caching
 // note.
-func (c *comparer) markWrites(s Step) {
+func (c *comparer) markWrites(s Step, okv ...bool) {
+	ok := true
+	if len(okv) > 0 {
+		ok = okv[0]
+	}
+	// mark records a data write: the only kind whose flush timing can make a
+	// later mtime look lie.
 	mark := func(p string) {
 		if p != "" && p != "." {
 			c.dirty[p], c.written[p] = true, true
@@ -186,47 +192,59 @@ func (c *comparer) markWrites(s Step) {
 			}
 		}
 	}
-	switch s.Op {
-	case "pwrite", "write", "truncate", "ftruncate", "fallocate", "setsparse", "utimensat":
-		mark(c.pathOf(s))
-	case "copy_file_range", "ficlone_range":
-		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
-		mark(c.slotPath[s.Args["slot2"]])
-	case "mkdir", "rmdir", "unlink":
-		mark(parentOf(c.pathOf(s)))
-	case "link":
-		// path is the source, path2 the new name in the directory that
-		// changes (DESIGN.md §7.4). Both names are the same object, so mark
-		// both: a write through one must keep a look at the other strict,
-		// even though their inode relation is not known yet.
-		mark(parentOf(s.Args["path2"]))
-		mark(s.Args["path"])
-		mark(s.Args["path2"])
-	case "rename":
-		mark(parentOf(s.Args["path"]))
-		mark(parentOf(s.Args["path2"]))
-		mark(s.Args["path2"])
-	case "open":
-		flags := s.Args["flags"]
-		if strings.Contains(flags, "O_CREAT") || strings.Contains(flags, "O_TRUNC") {
-			mark(s.Args["path"])
-			if strings.Contains(flags, "O_CREAT") {
-				mark(parentOf(s.Args["path"]))
-			}
-		}
-	}
-	// A metadata step changes no data, but a server that wrongly moves mtime
-	// on it must still be caught: keep the next look strict without making
-	// the path one a flush can excuse.
-	switch s.Op {
-	case "chmod", "chown", "setowner", "setacl", "aceadd", "acedel", "aceedit",
-		"setdosattr", "setxattr", "removexattr", "setbtime":
-		if p := c.pathOf(s); p != "" && p != "." {
+	// strict keeps the next look strict without making the path one a flush
+	// can excuse: a namespace or metadata step changes the server's mtime,
+	// but there is no buffered data whose flush could explain a difference.
+	strict := func(p string) {
+		if p != "" && p != "." {
 			c.dirty[p] = true
 			for q := range c.links[c.linkKey(p)] {
 				c.dirty[q] = true
 			}
 		}
+	}
+	data := func(p string) {
+		if ok {
+			mark(p)
+		} else {
+			// A failed write leaves no data whose flush could explain a
+			// later mtime, but the next look must still be strict.
+			strict(p)
+		}
+	}
+	switch s.Op {
+	case "pwrite", "write", "truncate", "ftruncate", "fallocate", "setsparse":
+		data(c.pathOf(s))
+	case "utimensat":
+		strict(c.pathOf(s))
+	case "copy_file_range", "ficlone_range":
+		// Slot is the source, Slot2 the destination (DESIGN.md §7.4).
+		data(c.slotPath[s.Args["slot2"]])
+	case "mkdir", "rmdir", "unlink":
+		strict(parentOf(c.pathOf(s)))
+	case "link":
+		// path is the source, path2 the new name in the directory that
+		// changes (DESIGN.md §7.4). Both names are the same object, so both
+		// stay strict, though nothing was written.
+		strict(parentOf(s.Args["path2"]))
+		strict(s.Args["path"])
+		strict(s.Args["path2"])
+	case "rename":
+		strict(parentOf(s.Args["path"]))
+		strict(parentOf(s.Args["path2"]))
+		strict(s.Args["path2"])
+	case "open":
+		flags := s.Args["flags"]
+		if strings.Contains(flags, "O_TRUNC") {
+			data(s.Args["path"])
+		}
+		if strings.Contains(flags, "O_CREAT") {
+			strict(s.Args["path"])
+			strict(parentOf(s.Args["path"]))
+		}
+	case "chmod", "chown", "setowner", "setacl", "aceadd", "acedel", "aceedit",
+		"setdosattr", "setxattr", "removexattr", "setbtime":
+		strict(c.pathOf(s))
 	}
 }
 
@@ -299,6 +317,15 @@ func aliasOf(p, of string) bool {
 	return true
 }
 
+// sameObject reports whether p is of, or below it, under this protocol's
+// name rule: case-insensitively on SMB, exactly on NFS's ext4 export.
+func (c *comparer) sameObject(p, of string) bool {
+	if c.fold {
+		return aliasOf(p, of)
+	}
+	return p == of || strings.HasPrefix(p, of+"/")
+}
+
 // forget drops what the comparer knows about paths whose object went away,
 // every path below them, and every name that differs from them only in case.
 //
@@ -324,17 +351,22 @@ func (c *comparer) forget(paths ...string) {
 			}
 		}
 		for k := range c.dirty {
-			if aliasOf(k, p) {
+			if c.sameObject(k, p) {
 				delete(c.dirty, k)
 			}
 		}
+		for k := range c.written {
+			if c.sameObject(k, p) {
+				delete(c.written, k)
+			}
+		}
 		for a := range c.links {
-			if aliasOf(a, p) {
+			if c.sameObject(a, p) {
 				delete(c.links, a)
 				continue
 			}
 			for b := range c.links[a] {
-				if aliasOf(b, p) {
+				if c.sameObject(b, p) {
 					delete(c.links[a], b)
 				}
 			}
@@ -373,6 +405,42 @@ func (c *comparer) move(from, to string) {
 	// source's case aliases (so a rename does not leave a stale inode
 	// relation), but a write before the rename is still a write after it.
 	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
+	// Only the source's state survives. The replaced target's marks and
+	// groups must not be carried onto the new name, and a case alias of the
+	// source that is not the source itself is dropped like forget does.
+	drop := func(p string) bool {
+		if c.sameObject(p, to) {
+			return true
+		}
+		if lf := strings.ToLower(from); c.fold && strings.EqualFold(p, from) && p != from &&
+			p != lf && !strings.HasPrefix(p, lf+"/") {
+			// A case alias of the source that is not a folded form of the
+			// source's own subtree; the folded key itself is the source.
+			return true
+		}
+		return false
+	}
+	for k := range dirty {
+		if drop(k) {
+			delete(dirty, k)
+		}
+	}
+	for k := range written {
+		if drop(k) {
+			delete(written, k)
+		}
+	}
+	for a, set := range links {
+		if drop(a) {
+			delete(links, a)
+			continue
+		}
+		for b := range set {
+			if drop(b) {
+				delete(set, b)
+			}
+		}
+	}
 	c.forget(from, to)
 	for i := range c.ino {
 		for k, v := range moved[i] {
@@ -404,14 +472,19 @@ func (c *comparer) move(from, to string) {
 	}
 	c.dirty, c.written = nd, nw
 	nl := map[string]map[string]bool{}
+	// Link keys are folded on SMB, so the rename's names fold too.
+	lf, lt := from, to
+	if c.fold {
+		lf, lt = strings.ToLower(from), strings.ToLower(to)
+	}
 	for a, set := range links {
 		na := a
-		if np, ok := under(a, from, to); ok {
+		if np, ok := under(a, lf, lt); ok {
 			na = np
 		}
 		for b := range set {
 			nb := b
-			if np, ok := under(b, from, to); ok {
+			if np, ok := under(b, lf, lt); ok {
 				nb = np
 			}
 			if nl[na] == nil {
@@ -447,10 +520,11 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	if n := seekDataNote(s, ref, dut); n != "" {
 		return nil, []string{n}
 	}
-	// Mark before the errno check: a write that failed after transferring
-	// bytes, or succeeded on only one side, still changed something, and the
-	// caching rule must not excuse its mtime on a later look.
-	c.markWrites(s)
+	// Mark before the errno check: a write that succeeded on only one side,
+	// or failed after transferring bytes, still changed something, and the
+	// caching rule must not excuse its mtime on a later look. A write that
+	// both sides refused is strict only, not a data write.
+	c.markWrites(s, ref.Errno == 0 || dut.Errno == 0)
 	// A crashed worker is always a finding, on one side or both (DESIGN.md
 	// §9.5): an application must not crash whatever the server answers. A
 	// timeout on both sides is agreement, like any equal errno, and falls

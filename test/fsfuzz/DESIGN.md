@@ -1313,7 +1313,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 1] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 2] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs
@@ -1339,7 +1339,9 @@ a new divergence wins over rounds not run, so a run that found one fails.
   names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
   scopes a known entry to a cell: every listed key must equal the round's effective value
   (defaults included); an entry without `where` applies to every set. This keeps a
-  difference that only a drawn option explains from muting the signature everywhere.
+  difference that only a drawn option explains from muting the signature everywhere. A known
+  `mount:refused` entry explains why an epoch could not run, but the round is still reported
+  not run (RFC 29 R10), never as a pass.
 - So that a signature names one situation, not every difference in a field, an output field
   that could otherwise differ in many unrelated ways carries a class after it:
 
@@ -1387,6 +1389,7 @@ domain, the rounds whose effective set had it and how they ended, so a nightly s
 explored and marks a value it never drew. Rounds are drawn in `MountEpoch` groups, so a run
 aligned to an epoch boundary puts every round of a set under one value; a run that starts
 mid-epoch counts only the rounds it ran.
+
 
 ### 12.4 Opening an issue for a divergence
 

@@ -16,9 +16,9 @@ import (
 )
 
 // Known is the list of accepted divergences (DESIGN.md §12.2): one entry per
-// signature, each with its reason and either the issue that tracks it or, for
-// a difference DittoFS makes by design, the rule it follows. An entry excuses
-// that signature only.
+// signature and mount-option scope, each with its reason and either the
+// issue that tracks it or, for a difference DittoFS makes by design, the
+// rule it follows. An entry excuses that signature under its options only.
 type Known struct {
 	Entries []KnownEntry `yaml:"divergences"`
 }
