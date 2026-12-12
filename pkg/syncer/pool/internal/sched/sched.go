@@ -106,7 +106,8 @@ const wheelSlots = 64
 // current.
 const wheelCap = wheelSlots - 1
 
-// bucketBits is the quantum buckets, one per bit of an estimate.
+// bucketBits is the quantum buckets, one per bit of the uint64 masks that
+// hold them.
 const bucketBits = 64
 
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
@@ -175,10 +176,10 @@ type class struct {
 	// rounds gave; both only ever move forward and qsum may wrap.
 	round, qsum uint64
 
-	// jumped is set by a jump and cleared by the next dispatch, round or
-	// flow made runnable: while it is set nothing of the class has been
-	// served or has queued since the ring emptied.
-	jumped bool
+	// jumps counts the jumps since the class last dispatched, up to two. A
+	// Next that jumps always dispatches, a second jump forgiving a short
+	// flow if need be, so the count never outlives the Next.
+	jumps uint8
 }
 
 // storeClass is one store's flow level in one class.
@@ -433,7 +434,7 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	fc.running--
 
 	if x.removed {
-		if x.held == 0 && s.stores[x.key] == x {
+		if x.held == 0 {
 			delete(s.stores, x.key)
 		}
 
@@ -554,23 +555,26 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	h := fc.head()
 	ch := s.charge(sc.st, h.Size)
 
-	if k.jumped && fc.deficit < ch {
-		// decision: a flow released short by a jump, before anything of its
-		// class was served or queued since the ring emptied, is forgiven the
-		// rest of its debt. Its debt was more than the wheel's cap of its own
-		// quanta, or a rate raised meanwhile made it so; parking it again
-		// would empty the ring and jump again inside this Next, once per 63
-		// of its quanta, with nobody else to serve. The jump already gives
-		// such a flow the rounds nobody makes; this gives it all of them.
-		// Stores both deeper than the cap with nothing else waiting lose the
-		// difference between their debts: the first one released is served.
-		// Revisit if a profile or B3 run shows a flow that overruns past the
-		// cap taking more than its share against others that come and go.
+	if k.jumps == 2 && fc.deficit < ch {
+		// decision: a flow released short by a second jump with no dispatch
+		// since the first is forgiven the rest of its debt. The first jump's
+		// short flows each parked again, one step each; the ring emptied
+		// again with nothing served, so every flow the class has waiting is
+		// parked, and parking this one again would jump back to it inside
+		// this Next, once per 63 of its quanta. Such a flow's debt was past
+		// the wheel's cap of its own quanta, or a rate change made it so, or
+		// its store sat out beside faster stores and was credited less than
+		// its own quanta. The cost: flows short at both jumps lose the
+		// difference between their debts, the first one released by the
+		// second jump being served, while the flows behind it in the second
+		// jump's slot, and in later slots, still owe theirs. Revisit if a
+		// profile or benchmark run shows a flow that overruns past the cap
+		// taking more than its share against others that come and go.
 		fc.deficit = ch
 	}
 
 	if ch <= fc.deficit {
-		k.jumped = false
+		k.jumps = 0
 		s.unqueue(h)
 		fc.deficit -= ch
 		h.charge, h.state = ch, granted
@@ -616,7 +620,6 @@ func (s *Sched) endVisit(k *class, sc *storeClass) {
 // storeRound ends one store-level round: the round number and quantum sum
 // move on, and the store-wheel slot due now is spliced onto the ring.
 func (s *Sched) storeRound(k *class) {
-	k.jumped = false
 	k.round++
 	k.qsum += uint64(k.quantum())
 	s.spliceStores(k)
@@ -632,7 +635,7 @@ func (s *Sched) jump(k *class) {
 	q := quantumOf(k.buckets | k.slotBits[(k.round+d)%wheelSlots])
 	k.round += d
 	k.qsum += uint64(q) * d
-	k.jumped = true
+	k.jumps = min(k.jumps+1, 2)
 	s.spliceStores(k)
 	step(&s.ops, &k.cur, k.ring.next)
 }
@@ -742,7 +745,6 @@ func (s *Sched) parkIfShort(fc *flowClass) bool {
 // ringFlow links fc onto its store's ring, and the store onto its class's.
 func (s *Sched) ringFlow(fc *flowClass) {
 	sc := fc.sc
-	s.cls[sc.c].jumped = false
 	fc.turn = false
 	sc.ring.push(&s.ops, &fc.n)
 
@@ -1020,48 +1022,49 @@ func (s *Sched) rebucket(sc *storeClass) {
 // and class, at most 63 rounds ahead, and a store whose flows of a class are
 // all parked sits out in the class's store wheel, built the same way, so no
 // dispatch walks past a flow or store in debt. A parked flow is not work
-// waiting. When a class's ring is empty its store wheel jumps to its next
-// slot before a lower class is served, at the quantum of that slot's stores,
-// and each flow or store released is credited, at its own turn, the quanta
-// its rounds gave, capped at its debt plus one quantum; the first flow a jump
-// releases short is forgiven the rest (the decision: in turn). A queue emptying
-// forgives its flow's debt, as the syncer's design says, so fairness holds
-// only for flows that keep work queued: a caller with one transfer
-// outstanding at a time never parks. A flow parks for the rounds its own
-// store's bucket quantum covers. While its store is on the ring every round
-// gives at least that, so a slower store leaving the ring never releases it
-// short; a slower store on the ring makes each round give more, so it can stay
-// parked past the round its debt was paid, by up to its parked rounds less
-// those over the ratio of the two quanta, at most 63, until its slot. While
-// its store sits out it is credited the ring's quantum, which beside only
-// faster stores is less than its own, so it is released short and parks
-// again; see the second exception below. A store spliced back from its wheel
-// enters its quantum bucket and the count of waiting stores only at its first
-// visit, so both can lag by up to one round, in which a store can reach its
-// cap; revisit that when a profile shows a store above its fair share across
-// rounds. Revisit the forgiveness when a profile shows flows whose queues
-// empty between overruns taking more than their share of worker-time, and the
-// parking quantum when one shows fast flows waiting out rounds they had paid
-// beside a slow store. The quanta a flow or store was given are a difference
-// of two wrapping sums, compared against what it owes; that difference is
-// exact only while the true sum of up to 63 rounds stays below 2^64, which
-// holds while the largest estimate is under about 2^58 ns (a 64 MiB block at
-// 1 B/s is under 2^56). Past that a wrap under-credits, delaying a flow, and
-// never over-credits it.
+// waiting. When a class's ring is empty its store wheel jumps to its next slot
+// before a lower class is served, at the quantum of that slot's stores, and
+// each flow or store released is credited, at its own turn, the quanta its
+// rounds gave, capped at its debt plus one quantum; a flow a second jump
+// releases short, with no dispatch since the first, is forgiven the rest (the
+// decision: in turn). A queue emptying forgives its flow's debt, as the
+// syncer's design says, so fairness holds only for flows that keep work
+// queued: a caller with one transfer outstanding at a time never parks. A flow
+// parks for the rounds its own store's bucket quantum covers. While its store
+// is on the ring every round gives at least that, so a slower store leaving
+// the ring never releases it short; a slower store on the ring makes each
+// round give more, so it can stay parked past the round its debt was paid, by
+// up to its parked rounds less those over the ratio of the two quanta, at most
+// 63, until its slot. While its store sits out it is credited the ring's
+// quantum, which beside only faster stores is less than its own, so it is
+// released short and parks again; see the second exception below. A store
+// spliced back from its wheel enters its quantum bucket and the count of
+// waiting stores only at its first visit, so both can lag by up to one round,
+// in which a store can reach its cap; revisit that when a profile shows a
+// store above its fair share across rounds. Revisit the forgiveness when a
+// profile shows flows whose queues empty between overruns taking more than
+// their share of worker-time, and the parking quantum when one shows fast
+// flows waiting out rounds they had paid beside a slow store. The quanta a
+// flow or store was given are a difference of two wrapping sums, compared
+// against what it owes; that difference is exact only while the true sum of up
+// to 63 rounds stays below 2^64, which holds while the largest estimate is
+// under about 2^58 ns (a 64 MiB block at 1 B/s is under 2^56). Past that a
+// wrap under-credits, delaying a flow, and never over-credits it.
 //
 // ponytail: two cases cost more than O(1) per Next. First, a debt over 63
 // rounds re-parks once per 63 rounds, and a Next that reaches stores a round
-// spliced back, each that deep in debt, re-parks each, one step each, before a
-// store on the ring dispatches; a jump's release never loops, since its first
-// short flow is forgiven. Second, stores sitting out to one slot beside only
-// faster stores on the ring are credited the ring's smaller quantum, released
-// short and parked again: one Next re-parks each of n such stores, O(n), and
-// that repeats at each slot until the debt is paid: for a store eight times
-// slower, about 6 times for a debt of one own quantum, about 12 for three, up
-// to about 37 at the 63-round cap. Upgrade to a hierarchical wheel when a
-// profile of Next shows the first. The second is an open decision: crediting a
-// sitting-out store at least its own quantum per round passed would close it,
-// and a profile showing those re-parks would force it.
+// or a jump spliced back, each that deep in debt, re-parks each, one step
+// each, before a store on the ring dispatches or a second jump forgives the
+// first flow it releases short; so a Next jumps at most twice. Second, stores
+// sitting out to one slot beside only faster stores on the ring are credited
+// the ring's smaller quantum, released short and parked again: one Next re-
+// parks each of n such stores, O(n), and that repeats at each slot until the
+// debt is paid: for a store eight times slower, about 6 times for a debt of
+// one own quantum, about 12 for three, up to about 37 at the 63-round cap.
+// Upgrade to a hierarchical wheel when a profile of Next shows the first. The
+// second is an open decision: crediting a sitting-out store at least its own
+// quantum per round passed would close it, and a profile showing those re-
+// parks would force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }

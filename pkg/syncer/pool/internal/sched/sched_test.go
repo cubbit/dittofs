@@ -391,11 +391,13 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 }
 
 // A lone flow in debt, with nothing else of its class waiting, is served by
-// the Next after its overrun at the same operations however deep the debt:
-// one round past the wheel's cap, an hour, the largest held, and a debt left
-// deep in its store's own quanta by a rate raised while its transfer ran. A
-// Next that released the flow short and parked it again for each 63 rounds
-// of its debt would cost operations in proportion to the debt.
+// the Next after its overrun at a fixed cost however deep the debt: one round
+// past the wheel's cap, an hour, the largest held, and a debt left deep in its
+// store's own quanta by a rate raised while its transfer ran. Past the cap the
+// Next re-parks the flow once and jumps a second time, a handful of
+// operations over a shallow debt's; a Next that parked it again for each 63
+// rounds of its debt would cost operations in proportion to the debt, about
+// 300,000 for the hour. Two such stores parked to one slot cost the same.
 func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -446,8 +448,149 @@ func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 		{"the largest held", slow, slow, func(int64) time.Duration { return math.MaxInt64 }},
 		{"50 quanta, rate raised 1024 times while it ran", slow, 1024 * slow, over(50)},
 	} {
-		if got := lone(tc.name, tc.rate, tc.after, tc.held); got != want {
-			t.Errorf("%s: the Next that serves the lone flow cost %d operations, want %d as at five quanta", tc.name, got, want)
+		if got := lone(tc.name, tc.rate, tc.after, tc.held); got > want+deepSlack {
+			t.Errorf("%s: the Next that serves the lone flow cost %d operations, want at most %d, five quanta's %d plus a re-park and a jump", tc.name, got, want+deepSlack, want)
+		}
+	}
+
+	// Two stores, each an hour in debt, parked to one slot: the Next that
+	// serves the first, and then the one that serves the second, each cost
+	// at most a re-park and a jump per store, not one per 63 quanta.
+	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+	for st := range StoreKey(2) {
+		r.s.AddStore(st, fast)
+		r.s.AddFlow(st, FlowKey(st))
+	}
+
+	es := [][]*Entry{r.add(0, Background, maxBlock, 2), r.add(1, Background, maxBlock, 2)}
+	a, b := r.next(), r.next()
+	r.s.Done(a, time.Hour)
+	r.s.Done(b, time.Hour)
+
+	if r.sc(0, Background).due != r.sc(1, Background).due {
+		t.Fatalf("the two stores parked to rounds %d and %d, want one slot", r.sc(0, Background).due, r.sc(1, Background).due)
+	}
+
+	for i, want0 := range []*Entry{es[0][1], es[1][1]} {
+		before := r.s.ops
+		if got := r.s.Next(); got != want0 {
+			t.Fatalf("two deep stores, Next %d = %v, want store %d's head", i, got, i)
+		}
+
+		if got := r.s.ops - before; got > want+2*deepSlack {
+			t.Errorf("two deep stores, Next %d cost %d operations, want at most %d, a re-park and a jump per store", i, got, want+2*deepSlack)
+		}
+	}
+}
+
+// deepSlack is what a re-park and a second jump add to a Next.
+const deepSlack = 12
+
+// A flow deep past the wheel's cap is not forgiven its debt by a jump while
+// another flow waits behind it: B, parked to A's slot behind it or to a later
+// slot within the cap, is served first and A keeps its debt. So it is with A
+// and B on two stores and on one, and after an earlier jump that served a
+// third store, whose dispatch ends that jump's window.
+func TestJumpForgivesNoDebtWhileAnotherWaits(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	cases := []struct {
+		name         string
+		later        uint64 // rounds after A's slot that B is due at
+		shared, prev bool   // A and B on one store; a third store served by a jump first
+	}{
+		{"same slot, two stores", 0, false, false},
+		{"later slot, two stores", 10, false, false},
+		{"same slot, one store", 0, true, false},
+		{"later slot, one store", 10, true, false},
+		{"same slot, after a jump that served another store", 0, false, true},
+	}
+
+	for _, tc := range cases {
+		r := bareRig(t, 1<<20, 1<<20)
+		stB := StoreKey(2)
+		if tc.shared {
+			r.store(1, 1, 2)
+			stB = 1
+		} else {
+			r.store(1, 1)
+			r.store(2, 2)
+		}
+
+		r.store(3, 3)
+		r.add(1, Background, block, 2)
+		r.add(2, Background, block, 40)
+		cs := r.add(3, Background, block, 100)
+
+		var es []*Entry
+		if tc.prev {
+			r.store(4, 4)
+			es = r.add(4, Background, block, 2)
+		}
+
+		got := map[FlowKey]*Entry{}
+		for len(got) < 3+len(es)/2 {
+			e := r.next()
+			got[e.Flow] = e
+		}
+
+		fa, fb := r.fc(1, Background), r.fc(2, Background)
+
+		r.s.Done(got[1], time.Hour)
+		r.s.Done(got[3], time.Duration(got[3].charge))
+
+		if tc.prev {
+			r.over(got[4], 1)
+		}
+
+		// For a later slot, the ring turns 20 rounds first, so B's slot is
+		// within the cap; then B's latest transfer ends with the debt that
+		// parks it to A's slot plus later: its rounds, counted at its own
+		// level, less half a quantum.
+		b := got[2]
+		if tc.later > 0 {
+			for start := r.round(Background); r.round(Background) < start+20; {
+				r.serve()
+			}
+
+			for b = r.next(); b.Flow != 2; b = r.next() {
+				r.s.Done(b, time.Duration(b.charge))
+			}
+		}
+
+		dueA, now := r.sc(1, Background).due, r.round(Background)
+		if tc.shared {
+			dueA, now = fa.due, r.sc(1, Background).round
+		}
+
+		rounds := int64(dueA + tc.later - now)
+		r.s.Done(b, time.Duration(rounds*q-q/2-block+fb.deficit+b.charge))
+
+		dueB := r.sc(stB, Background).due
+		if tc.shared {
+			dueB = fb.due
+		}
+
+		if !r.s.parked(fa) || !r.s.parked(fb) || dueB != dueA+tc.later {
+			t.Fatalf("%s: A parked %v, B parked %v due %d; want both parked, B due %d", tc.name, r.s.parked(fa), r.s.parked(fb), dueB, dueA+tc.later)
+		}
+
+		for _, c := range cs[1:] {
+			r.s.Remove(c)
+		}
+
+		if tc.prev {
+			if e := r.next(); e != es[1] {
+				t.Fatalf("%s: the first jump served %v, want the third store's head", tc.name, e)
+			}
+		}
+
+		if head, e := fb.head(), r.next(); e != head {
+			t.Errorf("%s: the jump served flow %d, want B's head", tc.name, e.Flow)
+		}
+
+		if !r.s.parked(fa) || fa.deficit >= 0 {
+			t.Errorf("%s: A parked %v with deficit %d; want it parked, still in debt", tc.name, r.s.parked(fa), fa.deficit)
 		}
 	}
 }
@@ -1056,6 +1199,14 @@ func TestPanics(t *testing.T) {
 			r.s.AddFlow(1, 2)
 		}, "sched: flow 2 added on store 1, which is not registered"},
 		{"AddStore under a registered key", func(r *rig) { r.store(1); r.s.AddStore(1, rate) }, "sched: store 1 added while already registered"},
+		{"AddStore under a removed store kept for a held worker", func(r *rig) {
+			r.store(1, 1)
+			r.add(1, Background, block, 1)
+			r.next()
+			r.s.CloseFlow(1)
+			r.s.RemoveStore(1)
+			r.s.AddStore(1, rate)
+		}, "sched: store 1 added while already registered"},
 		{"AddFlow under an open key", func(r *rig) { r.store(1, 1); r.s.AddFlow(1, 1) }, "sched: flow 1 added while already open"},
 	}
 
