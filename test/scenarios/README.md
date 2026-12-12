@@ -153,23 +153,22 @@ Slack alerts (`lib/report.sh`, posting through `lib/slack.sh`): put a bot token 
 `chat:write` scope in `~/.config/dittofs-scenarios/slack-token` and the channel ID in
 `slack-channel` next to it (both mode 0600), and invite the bot to the channel. They stay outside
 the cache, so no container sees them; `SLACK_DIR` points elsewhere (a test run can point it at an empty directory). A scenario's first failure is posted, with the
-failing command; in its thread go a later failure at a different point and the pass that ends it,
-which also shows in the channel. Repeats of the same failure are not posted. A pass that is slow
+failing command; in its thread go a later failure at a different point and the pass that ends it.
+A reply never also shows in the channel: only a thread's first message does. Repeats of the same failure are not posted. A pass that is slow
 is posted once too: the scenario, or one of its lines, took more than twice its usual time (the
 median of its last 10 normal passes) and at least 10 s more. Slow passes do not count toward the
 usual time, so a lasting slowdown stays slow; to accept a new usual time, delete the scenario's
 record in `times/`. The pass back at normal speed replies in its thread. A run of
 several scenarios (`setup.sh all`) posts one message instead and puts all of these in its thread,
-then ends with a summary there (passed, slow, failed, how long) that shows in the channel too.
+then ends with a summary there (passed, slow, failed, how long).
 A failure that `dt` grades known, as `known.yaml` lists the scenario at the line it stopped at
 (`test/harness/bin/dt known grade`), is marked known, as `failed, known #3615`, and only replies
 in a thread, the run's or the scenario's own, so a single run's first one posts nothing. A failure
 at another line, or of a scenario with no entry, posts as above, and so does the pass that ends a
 known one. A failure whose grade changed since its last graded run, which `failed/<scenario>/grade`
 keeps, posts at the same check too, so a known failure that is new now, as when a line added above
-its stop moves it, shows in the channel (`failed, no longer known`). The summary counts the known
-failures apart, as `35 of 38 failed, all known`, and when they are all its failures and no
-scenario passed again or turned slow, it stays in the thread. Without Go, or where `dt` can't
+its stop moves it, posts as a new one (`failed, no longer known`). The summary counts the known
+failures apart, as `35 of 38 failed, all known`. Without Go, or where `dt` can't
 grade within `SCENARIO_DT_TIMEOUT` seconds (120), every failure posts as new, and why goes to
 stderr.
 The summary also charts the failures per run of the last 30 days, one character per 12 hours,

@@ -237,16 +237,16 @@ same bot, the same channel. The bot's token and channel are `slack-token` and `s
   the two figures, both figures with their sub-scores and points, the worst point of each, the
   flags and failures and the develop commits since the last night. The thread's parent,
   "Nightly performance, <date>" (the date in Europe/Berlin when the night posts), comes with the
-  day's first reply; `slack-day` beside the nights keeps it.
+  day's first reply; `slack-day` beside the nights keeps it. Every night stays in the thread:
+  only the parent shows in the channel.
 - A night with a new flag or failure (one the 7 nights before did not have), or with any while no
-  alert is open, shows in the channel too, and opens an alert: `alert-open` beside the nights.
-- The first night with no flag and no failure after it shows in the channel too, headed "nothing
-  flagged or failing any more", and closes the alert.
-- Any other night stays in the thread: one that repeats flags or failures while the alert is
-  open, and a quiet one with no alert open.
+  alert is open, opens an alert: `alert-open` beside the nights. When it opens the alert with
+  flags or failures already seen, its summary is marked with a warning.
+- The first night with no flag and no failure after it is headed "nothing flagged or failing any
+  more", and closes the alert.
 - A night that exits 3 at the known failure (#7230) posts the same summary under a warning line
-  naming the SMB refusal. With a flag it alerts as above; with none it stays in the thread and
-  leaves the alert as it stands, so the refusal repeating every night is no news.
+  naming the SMB refusal. With a flag it alerts as above; with none it leaves the alert as it
+  stands, so the refusal repeating every night is no news.
 
 Smoke runs and calibration nights never post.
 

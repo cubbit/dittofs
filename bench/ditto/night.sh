@@ -29,10 +29,10 @@
 #
 # score.py then compares the two targets of each comparison point by point and posts one
 # message, with the aggregate and both figures, through the scenarios' Slack library
-# (test/scenarios/lib/slack.sh), same bot, same channel, as a reply in the day's thread: a
-# night with a new flag or failure, or with any while no alert is open, shows in the channel
-# too, and so does the first night with no flag and no failure after it; any other night
-# stays in the thread. See post.
+# (test/scenarios/lib/slack.sh), same bot, same channel, as a reply in the day's thread, which
+# never also shows in the channel. A night with a new flag or failure, or with any while no
+# alert is open, opens an alert, and the first night with no flag and no failure after it
+# closes it, headed so. See post.
 #
 #   night.sh              as root, from cron at 18:45 (setup.sh writes the cron file)
 #   SMOKE=yes night.sh    one short point of each kind, a few minutes; never posts
@@ -1021,19 +1021,18 @@ bigwrite() {
 # beside the nights, keeps. score.py's NIGHT/alert says new, same or clear; alert-open, beside the
 # nights, stays from a night with a new flag or failure, or with any while no alert is open, to the
 # next night with neither. known, which finish writes for a night that exits 3 with no flag,
-# replies in the day's thread without a broadcast and leaves alert-open as it stands.
+# leaves alert-open as it stands. Every night replies in the day's thread alone.
 post() {
-    local work text broadcast=no open="" ts
+    local work text open="" ts
     work="$(cd "$1/.." && pwd)"
     text="$(cat "$1/slack.txt")"
     case "$(cat "$1/alert" 2>/dev/null)" in
     new)
-        broadcast=yes open=yes
+        open=yes
         ;;
     same)
         # score.py marks a title only for a new flag, so an alert this opens gets its mark here.
         if test ! -e "$work/alert-open"; then
-            broadcast=yes
             case "$text" in :x:* | :warning:*) ;; *) text=":warning: $text" ;; esac
         fi
         open=yes
@@ -1041,7 +1040,7 @@ post() {
     known) ;;
     clear)
         if test -e "$work/alert-open"; then
-            broadcast=yes open=no
+            open=no
             text=":white_check_mark: *Nightly performance: nothing flagged or failing any more*
 $text"
         fi
@@ -1050,7 +1049,7 @@ $text"
     test -n "${SLACK_DIR:-}" || return 0
     # shellcheck source-path=SCRIPTDIR source=../../test/scenarios/lib/slack.sh
     . "$TREE/test/scenarios/lib/slack.sh"
-    ts="$(slack "$text" "$(slack_day "$work/slack-day" "Nightly performance")" "$broadcast")"
+    ts="$(slack "$text" "$(slack_day "$work/slack-day" "Nightly performance")")"
     # The alert state moves only with a post that went out, so the next night decides on what the
     # channel saw.
     test -n "$ts" || return 0
@@ -1276,8 +1275,8 @@ sys.exit(not (failures
     # (#7230). Its post is score.py's whole summary, the NFS comparison's areas, flags and
     # failures with it, under a warning line that names the refusal. The alert stays
     # score.py's when the night carries a flag, so an NFS regression opens or extends the
-    # alert as on any night; with no flag it is known, which broadcasts nothing and leaves
-    # the alert as it stands, since the refusal itself is no news while the entry stands.
+    # alert as on any night; with no flag it is known, which leaves the alert as it stands,
+    # since the refusal itself is no news while the entry stands.
     if test "$rc" -eq 3; then
         { echo ":warning: Nightly performance: DittoFS's SMB start refused at the known failure (#7230) — the node's SMB adapter negotiates no dialect the kernel client accepts until RFC 22 lands; the SMB comparison has no DittoFS figure tonight"
           cat "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"

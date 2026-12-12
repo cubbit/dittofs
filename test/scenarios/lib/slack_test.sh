@@ -82,7 +82,7 @@ check() {
 next_ts() { echo "$((SEEN + 1)).000000"; }
 
 # A scenario run's messages, through report.sh, go out as before the poster moved to slack.sh:
-# the color, the escaping, the thread and the broadcast.
+# the color, the escaping and the thread.
 (
     # shellcheck disable=SC2034 # report.sh reads them
     CACHE="$TMP/cache" SCENARIOS=(a.sh)
@@ -94,14 +94,14 @@ $(printf '\t')tab\\back" 1700000000.000100 >/dev/null
     slack ":warning: *a.sh passed but was slow*
 31 s (usually 3 s) line 12: x" >/dev/null
     slack ":white_check_mark: *a.sh passes again*
-host · commit \`abc\`" 2.000000 yes >/dev/null
+host · commit \`abc\`" 2.000000 >/dev/null
 )
 take
 # shellcheck disable=SC2016 # the bodies are literal
 check "a scenario run's messages are the bodies they always were" \
     '{"channel":"C0TEST","text":":x: *a.sh failed*","attachments":[{"color":"#E01E5A","text":"*Check:* `line 3: test \"$(cat f)\" = a &amp; b &lt;c&gt;`\ntab\\back","mrkdwn_in":["text"]}],"thread_ts":"1700000000.000100"}
 {"channel":"C0TEST","text":":warning: *a.sh passed but was slow*","attachments":[{"color":"#ECB22E","text":"31 s (usually 3 s) line 12: x","mrkdwn_in":["text"]}]}
-{"channel":"C0TEST","text":":white_check_mark: *a.sh passes again*","attachments":[{"color":"#2EB67D","text":"host · commit `abc`","mrkdwn_in":["text"]}],"thread_ts":"2.000000","reply_broadcast":true}'
+{"channel":"C0TEST","text":":white_check_mark: *a.sh passes again*","attachments":[{"color":"#2EB67D","text":"host · commit `abc`","mrkdwn_in":["text"]}],"thread_ts":"2.000000"}'
 
 # A one-line text is its title alone, with no attachment to repeat it.
 (
@@ -122,8 +122,8 @@ AGAIN="$(SLACK_TODAY=2026-11-20 slack_day "$TMP/day" Notes)"
 NEXT="$(SLACK_TODAY=2026-11-21 slack_day "$TMP/day" Notes)"
 take
 check "a day's parent is posted once, the next day's once" \
-    '{"channel":"C0TEST","text":":calendar: *Notes, 2026-11-20*","attachments":[{"color":"#2EB67D","text":"Each result of the day is a reply in this thread; a change also shows in the channel.","mrkdwn_in":["text"]}]}
-{"channel":"C0TEST","text":":calendar: *Notes, 2026-11-21*","attachments":[{"color":"#2EB67D","text":"Each result of the day is a reply in this thread; a change also shows in the channel.","mrkdwn_in":["text"]}]}'
+    '{"channel":"C0TEST","text":":calendar: *Notes, 2026-11-20*","attachments":[{"color":"#2EB67D","text":"Each result of the day is a reply in this thread.","mrkdwn_in":["text"]}]}
+{"channel":"C0TEST","text":":calendar: *Notes, 2026-11-21*","attachments":[{"color":"#2EB67D","text":"Each result of the day is a reply in this thread.","mrkdwn_in":["text"]}]}'
 if test -n "$FIRST" && test "$AGAIN" = "$FIRST" && test "$NEXT" != "$FIRST"; then
     ok "the same day gets the same thread, the next day another"
 else
@@ -142,9 +142,9 @@ night() {
 PARENT="$(next_ts)"
 night 2026-11-20 new
 take brief
-check "a night with a new flag or failure replies in the day's thread, shown in the channel too" \
+check "a night with a new flag or failure replies in the day's thread, never in the channel" \
     ":calendar: *Nightly performance, 2026-11-20* | top | not
-2026-11-20 summary | $PARENT | broadcast"
+2026-11-20 summary | $PARENT | not"
 
 night 2026-11-20 same
 take brief
@@ -161,9 +161,9 @@ check "a repeat on the next day stays in that day's thread" \
 PARENT="$(next_ts)"
 night 2026-11-22 clear
 take brief
-check "the first night with nothing flagged or failing after an alert shows in the channel too" \
+check "the first night with nothing flagged or failing after an alert says so in the thread" \
     ":calendar: *Nightly performance, 2026-11-22* | top | not
-:white_check_mark: *Nightly performance: nothing flagged or failing any more* | $PARENT | broadcast"
+:white_check_mark: *Nightly performance: nothing flagged or failing any more* | $PARENT | not"
 
 PARENT="$(next_ts)"
 night 2026-11-23 clear
@@ -175,9 +175,9 @@ check "a quiet night with no alert open stays in the thread" \
 PARENT="$(next_ts)"
 night 2026-11-24 same
 take brief
-check "flags or failures already seen, back after a clear night, show in the channel too, marked" \
+check "flags or failures already seen, back after a clear night, are marked" \
     ":calendar: *Nightly performance, 2026-11-24* | top | not
-:warning: 2026-11-24 summary | $PARENT | broadcast"
+:warning: 2026-11-24 summary | $PARENT | not"
 
 # A day's parent that fails to post: the night's reply goes at the top, the day is not kept, and the
 # next post that day tries the parent again.
@@ -185,7 +185,7 @@ touch "$TMP/refuse"
 night 2026-11-25 clear
 take brief
 check "a night whose parent fails to post replies at the top" \
-    ":white_check_mark: *Nightly performance: nothing flagged or failing any more* | top | broadcast"
+    ":white_check_mark: *Nightly performance: nothing flagged or failing any more* | top | not"
 PARENT="$(next_ts)"
 night 2026-11-25 clear
 take brief
@@ -274,14 +274,14 @@ take
 check "a single run's known failure posts nothing, having no thread" ""
 scenarios "$A:pass"
 take brief
-check "its pass posts its recovery, in the channel" \
-    ":white_check_mark: *$A passes again* | top | broadcast"
+check "its pass posts its recovery" \
+    ":white_check_mark: *$A passes again* | top | not"
 
 fresh
 OWN="$(next_ts)"
 scenarios "$A:1"
 take brief
-check "a single run's failure at another line than its entry's posts in the channel, as before" \
+check "a single run's failure at another line than its entry's posts as before" \
     ":x: *$A failed* | top | not"
 scenarios "$A:$A_LINE"
 take brief
@@ -289,16 +289,16 @@ check "its known failure at a different check replies in its thread only, marked
     ":warning: *$A now fails at a different check, known $A_ISSUE* | $OWN | not"
 scenarios "$A:pass"
 take brief
-check "and its pass replies there and shows in the channel, as before" \
-    ":white_check_mark: *$A passes again* | $OWN | broadcast"
+check "and its pass replies there" \
+    ":white_check_mark: *$A passes again* | $OWN | not"
 
 fresh
 scenarios "$A:$A_LINE"
 OWN="$(next_ts)"
 DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
 take brief
-check "a single run's known failure that is new now, at the same check a line later, posts in the channel" \
-    ":x: *$A failed, no longer known* | top | broadcast"
+check "a single run's known failure that is new now, at the same check a line later, posts as new" \
+    ":x: *$A failed, no longer known* | top | not"
 DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
 take
 check "and posts nothing when it repeats" ""
@@ -313,7 +313,7 @@ SLACK_DIR=/nonexistent DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
 DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))"
 take brief
 check "a run that grades nothing keeps the last grade, so the next one still posts the change" \
-    ":x: *$A failed, no longer known* | top | broadcast"
+    ":x: *$A failed, no longer known* | top | not"
 
 fresh
 RUN="$(next_ts)"
@@ -327,17 +327,17 @@ check "a run's known failures reply in its thread, marked known, and its summary
 RUN="$(next_ts)"
 DIR="$SHIFTED" scenarios "$A:$((A_LINE + 1))" "$B:$B_LINE"
 take brief
-check "a run's known failure that is new now replies in its thread and shows the summary in the channel" \
+check "a run's known failure that is new now replies in its thread, and so does the summary" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
 :x: *$A failed, no longer known* | $RUN | not
-:x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | broadcast"
+:x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | not"
 RUN="$(next_ts)"
 scenarios "$A:1" "$B:$B_LINE"
 take brief
 check "a run's failure at another check than its entry's posts as before" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
 :x: *$A now fails at a different check* | $RUN | not
-:x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | broadcast"
+:x: *Scenario run: 2 of 2 failed, 1 known* | $RUN | not"
 GOT="$(tail -1 "$TMP/posts" | python3 -c 'import json, sys; print(json.load(sys.stdin)["attachments"][0]["text"].replace(", ", "\n"))' | grep -E '^\*(Passed|slow|failed|Failed|Known):|^now ')"
 check "the summary counts the known failures apart, and among the failures" \
     "*Passed:* 0
@@ -351,17 +351,17 @@ check "and the run's row in runs.tsv counts both" "2	2"
 RUN="$(next_ts)"
 scenarios "$A:pass" "$B:$B_LINE"
 take brief
-check "a run where a scenario passes again shows its summary in the channel, though every failure is known" \
+check "a run where a scenario passes again, every failure known, keeps its summary in the thread" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
 :white_check_mark: *$A passes again* | $RUN | not
-:warning: *Scenario run: 1 of 2 failed, all known* | $RUN | broadcast"
+:warning: *Scenario run: 1 of 2 failed, all known* | $RUN | not"
 RUN="$(next_ts)"
 scenarios "$A:slow" "$B:$B_LINE"
 take brief
 check "and so does one where a scenario turns slow" \
     ":arrow_forward: *Scenario run: 2 scenarios* | top | not
 :warning: *$A passed but was slow* | $RUN | not
-:warning: *Scenario run: 1 of 2 failed, all known* | $RUN | broadcast"
+:warning: *Scenario run: 1 of 2 failed, all known* | $RUN | not"
 
 for WITH in "$TMP/nonexistent" "$TMP/dt-wrap"; do
     WHO="no dt"
@@ -379,7 +379,7 @@ for WITH in "$TMP/nonexistent" "$TMP/dt-wrap"; do
         ":arrow_forward: *Scenario run: 2 scenarios* | top | not
 :x: *$A failed* | $RUN | not
 :x: *$B failed* | $RUN | not
-:x: *Scenario run: 2 of 2 failed* | $RUN | broadcast"
+:x: *Scenario run: 2 of 2 failed* | $RUN | not"
 done
 fresh
 FAULT=fail SCENARIO_DT="$TMP/dt-wrap" scenarios "$A:$A_LINE"

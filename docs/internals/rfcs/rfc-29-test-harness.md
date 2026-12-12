@@ -1524,16 +1524,15 @@ scenario cron on the dedicated host, keep their messages, graded as `dt` grades 
 `lib/report.sh` asks `dt known grade` for each failure's grade, from where its `FAIL` line says it
 stopped (§4.7). A known failure is marked known and only replies in a thread, the run's or the
 scenario's own; a new one, a known one that is new now, at the same check too, and a scenario that
-passes again post as before. A run's summary counts the known failures apart, and stays in its
-thread when they are all its failures and no scenario passed again or turned slow. Where `dt`
+passes again post as before. A run's summary counts the known failures apart, in the run's
+thread. Where `dt`
 can't grade within its bound, `SCENARIO_DT_TIMEOUT` (120 s), as on a host without Go to build it,
 every failure posts as new, and why goes to the run's stderr. The dedicated host's nightly is a `dt`
 run too, and its `perf-night` cell posts the night's figure: its `env` gives `SLACK_DIR` the bot's
 directory (§4.10). Both post through one library, `test/scenarios/lib/slack.sh`, to the same
 channel. The scenarios keep their own threads; any other notifier posts each result as a reply in
 its thread of the day, whose parent comes with the day's first result (the date in Europe/Berlin).
-A result that changes the notifier's state, a new failure or flag or the recovery from them, shows
-in the channel too; one that repeats the state stays in the thread.
+A reply never also shows in the channel: only a thread's first message does.
 
 **Metrics.** `metrics` reads numbers, not results: `fio-json` takes bandwidth, IOPS and latency
 per job from fio's JSON, and fails a job whose `error` field is non-zero, a failed verify
@@ -2085,9 +2084,8 @@ a percentage.
   over SMB once SMB has file operations. It
   flags a
   point, an area or the night's figure that falls below its 7-day median by more than its noise
-  band, which a calibration week's repeats set. Slack gets each night in the day's thread (§4.6): a
-  night with a new flag or failure, or with any while no alert is open, shows in the channel too,
-  and so does the first night with neither after it. The
+  band, which a calibration week's repeats set. Slack gets each night in the day's thread (§4.6),
+  never also in the channel. The
   night ends five minutes before `dt`'s limit (`STOP_AFTER`), so one that overruns still cleans
   up and posts: `dt` kills at its limit with no cleanup. The
   cell fails when a step fails or times out, or the night can't be scored, and so reaches the

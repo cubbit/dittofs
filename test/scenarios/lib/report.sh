@@ -18,17 +18,17 @@
 # channel ID in SLACK_DIR/slack-channel. SLACK_DIR is ~/.config/dittofs-scenarios, outside the
 # cache, so no container sees them:
 #   - a scenario's first failure is a message; a later failure at a different check replies in its
-#     thread, and the pass that ends it replies there and shows in the channel too;
+#     thread, and the pass that ends it replies there;
 #   - its first slow pass is a message, and the pass back at normal speed replies in its thread;
 #   - a run of several scenarios (setup.sh all) posts one message instead, puts all of the above in
-#     its thread, and ends with a summary there, with the chart, that shows in the channel too;
+#     its thread, and ends with a summary there, with the chart;
 #   - a failure that dt grades known, as it grades the system suite's (known.yaml lists the scenario
 #     at the line it stopped at), is marked known, and only replies in a thread, the run's or the
 #     scenario's own, so with neither, as on a single run's first failure, it posts nothing. A
 #     failure whose grade, known or new, changed since its last graded run, which CACHE/failed/
 #     <scenario>/grade keeps, posts as a change does, at the same check too: a known failure that is
-#     new now shows in the channel. A run's summary counts the known failures apart, and when they
-#     are all its failures, and no scenario passed again or turned slow, it stays in the thread.
+#     new now posts as a new one. A run's summary counts the known failures apart;
+#   - a reply never also shows in the channel: only a thread's first message does.
 #     Where dt can't grade, as without Go to build it or past SCENARIO_DT_TIMEOUT, every failure is
 #     new, and what went wrong goes to stderr.
 # SCENARIO_HOST names the machine in messages (default: the short hostname, or uname -n where there
@@ -52,7 +52,6 @@ RUN_DONE=0
 RUN_SLOW=0
 RUN_FAILED=()
 RUN_KNOWN=()
-RUN_CHANGED=0
 RUN_START="$(date +%s)"
 
 # times SCENARIO END: this run's times, one "<seconds><tab><what>" line each: the scenario first,
@@ -167,8 +166,8 @@ grade() {
 # pass that was slow is reported as slow.
 report() {
     local S="$1" RESULT="$2" LOG="$CACHE/run/run.log" FAILDIR="$CACHE/failed/$1" SLOWDIR="$CACHE/slow/$1"
-    local TOOK SLOW="" FAIL_TS FAIL_AT SLOW_TS CONTEXT LAST LINE RAN OUT WHERE CHECK DETAILS T="" BROADCAST=yes
-    local STOP GRADE FAIL_GRADE KNOWN="" REGRADED="" HEAD WHAT=failed TAIL TO SHOW=no TS
+    local TOOK SLOW="" FAIL_TS FAIL_AT SLOW_TS CONTEXT LAST LINE RAN OUT WHERE CHECK DETAILS T=""
+    local STOP GRADE FAIL_GRADE KNOWN="" REGRADED="" HEAD WHAT=failed TAIL TO TS
     local FAILED FEWEST MOST FIRST WIDTH BARS FROM
     # The run has just ended, so its last command ended now.
     times "$S" "${EPOCHREALTIME/,/.}" >"$CACHE/run/times"
@@ -186,7 +185,6 @@ report() {
         test -n "$RUN_TS" || RUN_TS="$(slack ":arrow_forward: *Scenario run: ${#SCENARIOS[@]} scenarios*
 $CONTEXT")"
         T="$RUN_TS"
-        BROADCAST=no
     fi
 
     case "$RESULT" in
@@ -213,8 +211,8 @@ $CONTEXT · logs \`$FAILDIR/\`"
         case "$GRADE" in "" | new) ;; *) KNOWN="$GRADE" HEAD=":warning: *$S" TAIL=", $GRADE*" ;; esac
         # Its grade changed, known or new, since its last graded run.
         test -z "$GRADE" || test -z "$FAIL_GRADE" || test "${GRADE%% *}" = "${FAIL_GRADE%% *}" || REGRADED=yes
-        # A known failure that is new now is news, as a first failure is: it shows in the channel.
-        test -n "$KNOWN" || test -z "$REGRADED" || TAIL=", no longer known*" SHOW="$BROADCAST"
+        # A known failure that is new now is news, as a first failure is.
+        test -n "$KNOWN" || test -z "$REGRADED" || TAIL=", no longer known*"
         if test ! -d "$FAILDIR"; then
             TO="$T"
         elif test "${WHERE#line *: }" != "${FAIL_AT#line *: }"; then
@@ -226,7 +224,7 @@ $CONTEXT · logs \`$FAILDIR/\`"
         # A known failure only replies in a thread, the run's or its own.
         if test -n "$WHAT" && { test -z "$KNOWN" || test -n "$TO"; }; then
             TS="$(slack "$HEAD $WHAT$TAIL
-$DETAILS" "$TO" "$SHOW")"
+$DETAILS" "$TO")"
             # Its thread from now on: the run's, or this message's when it is at the top.
             test -n "$FAIL_TS" || FAIL_TS="${T:-$TS}"
         fi
@@ -239,7 +237,6 @@ $DETAILS" "$TO" "$SHOW")"
         ;;
     slow)
         echo "SLOW $S ($(date '+%F %T')): ${SLOW//$'\n'/; }"
-        test -d "$SLOWDIR" || RUN_CHANGED=$((RUN_CHANGED + 1))
         test -d "$SLOWDIR" || SLOW_TS="$(slack ":warning: *$S passed but was slow*
 ${SLOW//\`/\'}
 $CONTEXT · logs \`$SLOWDIR/\`" "$T")"
@@ -250,22 +247,18 @@ $CONTEXT · logs \`$SLOWDIR/\`" "$T")"
         ;;
     pass)
         test "${#SCENARIOS[@]}" -eq 1 || echo "PASS $S (${TOOK}s)"
-        # decision: the pass back at normal speed is no change for the summary to show: no run
-        # shows it in the channel, not even a single run, whose reply here is not broadcast.
         test -d "$SLOWDIR" && slack ":white_check_mark: *$S is back to normal speed*
 $CONTEXT" "${T:-$SLOW_TS}" >/dev/null
         rm -rf "$SLOWDIR"
         ;;
     esac
     if test "$RESULT" != fail && test -d "$FAILDIR"; then
-        RUN_CHANGED=$((RUN_CHANGED + 1))
         slack ":white_check_mark: *$S passes again*
-$CONTEXT" "${T:-$FAIL_TS}" "$BROADCAST" >/dev/null
+$CONTEXT" "${T:-$FAIL_TS}" >/dev/null
     fi
     test "$RESULT" = fail || rm -rf "$FAILDIR"
 
-    # After the last scenario of a run of several: the summary, in the thread and in the channel, or
-    # in the thread alone when nothing new happened.
+    # After the last scenario of a run of several: the summary, in the run's thread.
     RUN_DONE=$((RUN_DONE + 1))
     test "$RESULT" != fail || test -n "$KNOWN" || RUN_FAILED+=("${S%.sh}")
     test -z "$KNOWN" || RUN_KNOWN+=("${S%.sh}")
@@ -273,14 +266,11 @@ $CONTEXT" "${T:-$FAIL_TS}" "$BROADCAST" >/dev/null
     test -n "$T" && test "$RUN_DONE" -eq "${#SCENARIOS[@]}" || return 0
     TOOK=$(($(date +%s) - RUN_START))
     FAILED=$((${#RUN_FAILED[@]} + ${#RUN_KNOWN[@]}))
-    BROADCAST=yes
     if test "${#RUN_FAILED[@]}" -gt 0; then
         LINE=":x: *Scenario run: $FAILED of $RUN_DONE failed*"
         test "${#RUN_KNOWN[@]}" -eq 0 || LINE=":x: *Scenario run: $FAILED of $RUN_DONE failed, ${#RUN_KNOWN[@]} known*"
     elif test "$FAILED" -gt 0; then
-        # Every failure was known: nothing new happened unless a scenario passed again or turned slow.
         LINE=":warning: *Scenario run: $FAILED of $RUN_DONE failed, all known*"
-        test "$RUN_CHANGED" -gt 0 || BROADCAST=no
     elif test "$RUN_SLOW" -gt 0; then
         LINE=":warning: *Scenario run: all $RUN_DONE passed, $RUN_SLOW slow*"
     else
@@ -301,5 +291,5 @@ $CONTEXT" "${T:-$FAIL_TS}" "$BROADCAST" >/dev/null
 $FROM$(printf '%*s' $((WIDTH > ${#FROM} + 7 ? WIDTH - ${#FROM} : 7)) "$(date '+%-d %b')")\`\`\`"
     slack "$LINE
 $DETAILS
-$CONTEXT" "$T" "$BROADCAST" >/dev/null
+$CONTEXT" "$T" >/dev/null
 }
