@@ -413,9 +413,10 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 // evaluates the self-fence, as a write's gate does.
 //
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
-// which no content call takes, and the condition set's, which is held for no
-// call; it reads the share table and the counters without a lock and makes
-// no I/O beyond each journal's Stats.
+// which no content call takes, the condition set's, which is held for no
+// call, and each removal loop's, held for no run and no store call (a log
+// write can make it wait); it reads the share table and the counters
+// without a lock and makes no I/O beyond each journal's Stats.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
 	s := e.health.clone()
@@ -522,7 +523,8 @@ func (e *Engine) SparesReady() bool {
 }
 
 // counters copies the engine's counters into s, the removal runs summed over
-// the group commits of the shares in table.
+// the group commits of the shares in table, and each share's removals not
+// done.
 func (e *Engine) counters(s *Stats, table bindings) {
 	s.SelfFences = e.fence.fences.Load()
 	s.StabilityPoints = e.stabilityPoints.Load()
@@ -546,6 +548,14 @@ func (e *Engine) counters(s *Stats, table bindings) {
 		seen[b.gc] = true
 		for r, name := range runResultNames {
 			s.RemovalRuns[name] += b.gc.removals.runs[r].Load()
+		}
+
+		for id, f := range b.gc.removals.byShare() {
+			sh := s.Shares[id]
+			sh.RemovalsPending, sh.OldestRemoval = f.pending, f.oldest
+			s.Shares[id] = sh
+			s.RemovalsPending += f.pending
+			s.OldestRemoval = max(s.OldestRemoval, f.oldest)
 		}
 	}
 }

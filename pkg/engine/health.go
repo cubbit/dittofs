@@ -162,10 +162,11 @@ type ShareStats struct {
 	Conditions []Condition
 	// The share's offload figures, zero until offload records them:
 	// DirtyBytes is engine_dirty_bytes, DrainBytesPerSecond
-	// engine_drain_bytes_per_second, DrainTime engine_drain_seconds,
-	// OldestUnoffloaded engine_unoffloaded_oldest_seconds, RemovalsPending
-	// engine_removals_pending and OldestRemoval
-	// engine_removals_oldest_seconds. DrainTime at a zero rate is as Stats's.
+	// engine_drain_bytes_per_second, DrainTime engine_drain_seconds and
+	// OldestUnoffloaded engine_unoffloaded_oldest_seconds. DrainTime at a zero
+	// rate is as Stats's. The share's removal figures, read from its journal's
+	// removal loop: RemovalsPending is engine_removals_pending and
+	// OldestRemoval engine_removals_oldest_seconds.
 	DirtyBytes          int64
 	DrainBytesPerSecond float64
 	DrainTime           time.Duration
