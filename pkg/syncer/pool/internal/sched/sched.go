@@ -820,6 +820,8 @@ func (s *Sched) ringFlow(fc *flowClass) {
 		s.joinRing(sc)
 	case off:
 		s.joinRing(sc)
+	case atCap:
+		s.recount(sc)
 	}
 }
 

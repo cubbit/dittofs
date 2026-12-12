@@ -48,17 +48,27 @@ func (s *Sched) atBound(x *store) bool {
 
 // capStore takes sc, settled on its class's ring, off it at its cap or bound.
 // A store at the cap alone joins the class's capped list, which the ring
-// emptying releases; one at its bound waits for its own Done.
+// emptying releases; one at its bound waits for its own Done, or for its
+// bound to be raised.
 func (s *Sched) capStore(sc *storeClass) {
 	s.endTurn(sc)
 	s.unring(sc)
 	sc.where = atCap
-
-	if !s.atBound(sc.st) {
-		s.cls[sc.c].capped.push(&s.ops, &sc.n)
-	}
-
+	s.list(sc)
 	s.recount(sc)
+}
+
+// list keeps sc, off the ring at its cap, on its class's capped list exactly
+// while the cap alone holds it there and its ring has a flow, so the ring
+// emptying releases every store that can then run, whatever moved its bound.
+func (s *Sched) list(sc *storeClass) {
+	if want := !s.atBound(sc.st) && !sc.ring.empty(); want != (sc.n.next != nil) {
+		if want {
+			s.cls[sc.c].capped.push(&s.ops, &sc.n)
+		} else {
+			sc.n.unlink(&s.ops)
+		}
+	}
 }
 
 // unring unlinks sc from its class's ring and its quantum bucket.
@@ -105,10 +115,10 @@ func (s *Sched) regate(x *store) {
 			}
 		case inWheel:
 			if s.atBound(x) {
+				// It sits out at its bound from the round it has reached.
 				s.unwheelStore(sc)
 				s.catchUp(sc)
-				sc.where = atCap
-				s.recount(sc)
+				s.sitOut(sc)
 			}
 		case atCap:
 			switch {
@@ -122,13 +132,16 @@ func (s *Sched) regate(x *store) {
 				}
 
 				s.joinRing(sc)
+			default:
+				s.list(sc)
 			}
 		}
 	}
 }
 
 // setBound sets st's per-store bound, from one to the cap, and moves the
-// store as its new bound puts it.
+// store as its new bound puts it. Only tests call it until the throttle limit
+// sets the bound. It panics on a store not registered.
 //
 // decision: a bound is at least one worker: at zero a store holding no
 // worker would be off the ring with no Done to bring it back.
@@ -137,7 +150,11 @@ func (s *Sched) setBound(st StoreKey, b int) {
 		panic(fmt.Sprintf("sched: bound %d for store %d, want 1 to the cap %d", b, st, s.cfg.Cap))
 	}
 
-	x := s.stores[st]
+	x, ok := s.stores[st]
+	if !ok || x.removed {
+		panic(fmt.Sprintf("sched: bound set for store %d, which is not registered", st))
+	}
+
 	x.bound = b
 	s.regate(x)
 }
@@ -245,7 +262,9 @@ func (s *Sched) share(k *class, sc *storeClass) *storeClass {
 func (s *Sched) recount(sc *storeClass) {
 	k := &s.cls[sc.c]
 
-	if in := sc.held > 0 || sc.where == onRing || sc.where == atCap; in != sc.inN {
+	// A store off the ring at its cap waits only while its ring has a flow:
+	// one at its bound with every flow parked waits for nothing.
+	if in := sc.held > 0 || sc.where == onRing || sc.where == atCap && !sc.ring.empty(); in != sc.inN {
 		sc.inN = in
 		if in {
 			k.n++
