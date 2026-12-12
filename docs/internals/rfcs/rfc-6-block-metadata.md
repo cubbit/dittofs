@@ -133,7 +133,7 @@ than any before it for that file.
 - **Refcount**: the number of refs naming a chunk, live or kept for a snapshot;
   an index of those refs is the authority it is checked against
   ([§6.1](#6.1%20A%20refcount%20is%20exactly%20its%20refs)).
-- **Removal**: a truncate, deallocate, delete or clone target, recorded in one
+- **Removal**: a truncate down, deallocate, delete or clone target, recorded in one
   small transaction and then applied to refs in batches bounded by a key budget
   ([§6.2](#6.2%20Truncation%20and%20deallocation)).
 
@@ -152,7 +152,7 @@ than any before it for that file.
   holds.
 - Uploads and client writes never write the same record, and a commit costs what
   it changed, not the size of the file, so a 30 GB disk rewritten all day stays
-  cheap to commit; a truncate or delete returns after one small transaction.
+  cheap to commit; a truncate down or delete returns after one small transaction.
 
 ### Scenarios
 
@@ -1012,7 +1012,7 @@ The rules:
   exactly a write whose commit writes an overwrite record over committed content ([§3.3](#3.3%20Holes%2C%20not%20written%20extents)). Answered
   before it, the journal can lose the write while the old ref still covers the
   extent, which then reads the superseded chunk as current, with no error.
-  Appends and hole fills are committed lazily: losing one before its commit
+  Appends, hole fills and truncates up are committed lazily: losing one before its commit
   leaves the extent reading as before the write, never as older content. Under a
   store that commits nothing, a reply that must wait answers retry-later; that
   rule is stated once, in [RFC 8 §11.2](rfc-8-engine.md#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here).
@@ -1026,7 +1026,7 @@ The rules:
   without trace. That is what an unstable write permits; the server's write
   verifier changes on restart and on every journal loss
   ([RFC 8 §4.1](rfc-8-engine.md#4.1%20A%20write%20is%20staged%20and%20acknowledged%2C%20and%20nothing%20more)), so clients resend.
-- **Truncate, deallocate, release and clone are synchronous in their first
+- **A truncate down, deallocate, release and clone are synchronous in their first
   phase**: each commits the file's pending existence and its own existence change
   in one transaction before it returns; a release still short of it at its
   deadline is left pending and answered later
@@ -1062,7 +1062,7 @@ The rules:
 | --- | --- |
 | Write starting past `size` | `size` grows; `[old size, write offset)` becomes a hole |
 | Write over committed content | an overwrite record covers the overwritten runs ([§3.3](#3.3%20Holes%2C%20not%20written%20extents)) |
-| Truncate up | `size` grows; `[old size, new size)` becomes a hole |
+| Truncate up | `size` grows; `[old size, new size)` becomes a hole, committed lazily with the file's writes ([RFC 8 §8](rfc-8-engine.md#8.%20Truncate%2C%20deallocate%20and%20release)) |
 | Truncate down | `size` shrinks; a removal is recorded, which masks the holes and overwrite records past it until phase 2 drops them |
 | Deallocate | the extent reads as a hole at once; a removal is recorded, which masks the holes and overwrite records in the extent, and phase 1 also writes the merged hole at the removal's version, and phase 2 drops the masked records and drops or narrows the refs over it ([§6](#6.%20Reference%20counting)) |
 | Allocate | none — see below |

@@ -704,15 +704,18 @@ and one replica waits for the other rather than serving.
 journal is its authority ([RFC 6 §3.4](rfc-6-block-metadata.md#3.4%20Ordering%20against%20the%20journal)). The primary group-commits existence within
 its bounded age, and at a stability point only for overwrites of committed
 content ([RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write)); it **MUST** include only operations the whole replica set holds.
-A truncate, deallocate, release or clone is a synchronous metadata operation: its
+A truncate down, deallocate, release or clone is a synchronous metadata operation: its
 journal operation **MUST** be held by the whole replica set before its metadata
 commit, and the client is acknowledged after that commit. Recorded first, a crash
 of the primary leaves metadata describing an operation no surviving journal holds.
+A truncate up is not a synchronous metadata operation: it is acknowledged at step 4,
+once the whole replica set holds its record durably, and its existence is
+group-committed as a write's is.
 
 **A client's flush** ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)) is answered once every node of the replica set
 has synced the file's operations and the existence of those that overwrite
 committed content is committed, and, where its extent covers committed content,
-once the primary's recorded sync mark covers the sync; appends and hole fills keep the bounded age of
+once the primary's recorded sync mark covers the sync; appends, hole fills and truncates up keep the bounded age of
 [RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write), so the store need not yet reflect them.
 
 **The committed point** ([§2.1](#2.1%20Terms)) rides on every batch. A replica persists it
