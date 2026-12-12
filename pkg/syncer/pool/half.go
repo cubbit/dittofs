@@ -74,9 +74,9 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 //
 // decision: two inputs carry the bound. The header cap must count the census
 // as well as the index, one entry per stage at its longest, as the codec
-// writes it; the writer refuses a census past one entry per stage
-// (pkg/remote/codec/put.go:274). The per-chunk overhead is bounded by its value at Max, which
-// holds while every registered transform's MaxEncodedLen(n) − n does not
+// writes it: the codec's put refuses a census of more than censusStages
+// entries. The per-chunk overhead is bounded by its value at Max, which holds
+// while every registered transform's MaxEncodedLen(n) − n does not
 // shrink as n grows (RFC 5 §3.1): today each is n or n plus a constant, and
 // the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
 // under it, so a namespace whose target was lowered keeps older, larger
@@ -84,8 +84,17 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // be the largest target any served namespace has used. A separate put limit
 // at the format's maximum would lift it.
 func LargestBlock(c Config) (int64, error) {
-	if err := c.checkBlock(); err != nil {
+	n, err := c.largestBlock()
+	if err != nil {
 		return 0, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
+	}
+	return n, nil
+}
+
+// largestBlock is LargestBlock with its refusal unwrapped, for New's check.
+func (c Config) largestBlock() (int64, error) {
+	if err := c.checkBlock(); err != nil {
+		return 0, err
 	}
 	// This guard makes the bound explicit; no row can fail without it, since
 	// the next one also catches a raw that wrapped.

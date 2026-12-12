@@ -41,9 +41,9 @@ func TestShippedChainOverheadNeverShrinks(t *testing.T) {
 			t.Fatalf("MaxDecodeLen(%d) - %d = %d, below MaxDecodeLen(%d) - %d = %d", ns[i], ns[i], b, ns[i-1], ns[i-1], a)
 		}
 	}
-	// aesgcm's 30 bytes and longest key ID, 255, beside the envelope's 8.
-	const encryptOverhead = 293
-	if got[0]-ns[0] < encryptOverhead {
-		t.Errorf("MaxDecodeLen(1) - 1 = %d, below the encrypt stage's %d: a shipped transform is not registered, so the row checks less than it says", got[0]-ns[0], encryptOverhead)
+	for _, name := range []string{"lz4", "zstd", "aes-gcm"} {
+		if _, ok := chain.Process().StageOf(name); !ok {
+			t.Errorf("StageOf(%q) reports it unregistered, so the row checks less than it says", name)
+		}
 	}
 }

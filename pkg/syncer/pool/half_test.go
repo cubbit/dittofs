@@ -610,7 +610,7 @@ func TestLargestBlockRefusesAnInvalidField(t *testing.T) {
 		cfg.Clock, cfg.Logger = nil, nil
 		tc.bad(&cfg)
 		got, err := pool.LargestBlock(cfg)
-		if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(fmt.Sprint(err), "Config."+tc.field) || got != 0 {
+		if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(fmt.Sprint(err), "Config."+tc.field+" ") || got != 0 {
 			t.Errorf("LargestBlock with an invalid %s = %d, %v; want 0 and remote.ErrInvalid naming Config.%s", tc.field, got, err, tc.field)
 		}
 	}

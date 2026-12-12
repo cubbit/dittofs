@@ -62,7 +62,8 @@ type Config struct {
 
 	// HeaderCap is the block format's header cap: the largest header the
 	// codec writes, its fixed fields, MaxChunks index entries and one census
-	// entry per transform stage at its longest (RFC 3 §2.2).
+	// entry per transform stage at its longest (RFC 3 §2.2). Set it from
+	// codec.WriteHeaderLen(v), not MaxHeaderLen, the read cap.
 	HeaderCap int64
 
 	// BlockTarget is the largest block target any served namespace has
@@ -79,24 +80,31 @@ type Config struct {
 	Logger *slog.Logger
 }
 
-// check returns the first field of c that is invalid, naming it.
-func (c Config) check() error {
+// check returns the largest encoded block c gives, or the first field of c
+// that is invalid, naming it: the worker counts, then the fields the block
+// reads, then Clock and Logger.
+func (c Config) check() (int64, error) {
 	switch {
 	case c.UploadWorkers < 1:
-		return fmt.Errorf("Config.UploadWorkers is %d, want at least 1", c.UploadWorkers)
+		return 0, fmt.Errorf("Config.UploadWorkers is %d, want at least 1", c.UploadWorkers)
 	case c.FetchWorkers < 1:
-		return fmt.Errorf("Config.FetchWorkers is %d, want at least 1", c.FetchWorkers)
-	case c.Clock == nil:
-		return errors.New("Config.Clock is nil")
-	case c.Logger == nil:
-		return errors.New("Config.Logger is nil")
+		return 0, fmt.Errorf("Config.FetchWorkers is %d, want at least 1", c.FetchWorkers)
 	}
-	return c.checkBlock()
+	maxBlock, err := c.largestBlock()
+	switch {
+	case err != nil:
+		return 0, err
+	case c.Clock == nil:
+		return 0, errors.New("Config.Clock is nil")
+	case c.Logger == nil:
+		return 0, errors.New("Config.Logger is nil")
+	}
+	return maxBlock, nil
 }
 
 // checkBlock returns the first field the largest encoded block reads that is
-// invalid, naming it. It reads no Clock or Logger, so LargestBlock can run it
-// on a Config built for the store's limit alone.
+// invalid, naming it. It reads no Clock or Logger, so LargestBlock runs it on
+// a Config built for the store's limit alone.
 func (c Config) checkBlock() error {
 	switch {
 	case c.Max < minMax:
@@ -116,12 +124,9 @@ func (c Config) checkBlock() error {
 // New builds the syncer from cfg, or refuses cfg naming its first invalid
 // field, wrapping remote.ErrInvalid.
 func New(cfg Config) (syncer.Syncer, error) {
-	if err := cfg.check(); err != nil {
-		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
-	}
-	maxBlock, err := LargestBlock(cfg)
+	maxBlock, err := cfg.check()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
 	return &pool{
 		cfg:     cfg,
