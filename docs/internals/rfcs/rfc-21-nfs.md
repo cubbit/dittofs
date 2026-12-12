@@ -3535,12 +3535,13 @@ adapters that need a request no client's tool sends, run in `unit` on the
 composed single-node harness too, driven by the scripted clients. §13's rows
 that name pynfs, cthon04 or nfstest run in `pynfs`, `cthon04` and `nfstest`,
 the release goal's pynfs at minor 2 in `pynfs/minor-2` and over krb5 in
-`pynfs/kerberos`, and POSIX semantics through a mount in `pjdfstest`; the
-steps of its other single-node rows that check what a kernel client does run
-against a real server in `e2e`, those reaching one file over NFS and SMB in
-`e2e/cross-protocol` and those under Kerberos in `e2e/kerberos`. A row with
-both kinds of step is split that way. No suite runs yet xfstests (§9.3),
-pynfs's reboot tests, the wire tests against a reference NFS server, or any
+`pynfs/kerberos`, the reboot row's pynfs reboot tests, against a restart of
+the single node, in `pynfs/reboot`, and POSIX semantics through a mount in
+`pjdfstest`; the steps of its other single-node rows that check what a kernel
+client does run against a real server in `e2e`, those reaching one file over
+NFS and SMB in `e2e/cross-protocol` and those under Kerberos in
+`e2e/kerberos`. A row with both kinds of step is split that way. No suite runs
+yet xfstests (§9.3), the wire tests against a reference NFS server, or any
 row's cluster steps.
 
 ## 14. Observability

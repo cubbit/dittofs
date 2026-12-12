@@ -841,6 +841,20 @@ suites:
                   10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
                   10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
           kerberos: true
+      # The reboot tests (REBT*), against a restart of the single node (RFC 21 §13): the reboot
+      # flag, which all leaves out, REBT8 with it at minor 0. Each has dt restart the node
+      # through --serverhelper {restart}, then waits out the grace, one lease and 5 s, after
+      # each restart, and some restart twice, so the cell is long and runs nightly. The
+      # suite's fixture keeps its 30 s lease across a restart: the node reads it as it starts.
+      reboot:
+        cmd: >-
+          {tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor}
+          --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml
+          --serverhelper {restart} {names}
+        names: reboot
+        matrix: { profile: [badger], minor: ["0", "1"] }
+        tier: nightly
+        timeout: { test: 45m }
   wpts:
     format: trx
     image: mcr.microsoft.com/windowsprotocoltestsuites:fileserver-v8

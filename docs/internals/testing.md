@@ -822,6 +822,7 @@ Localstack. The table comes from the registry:
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/minor-2` | NFS | `badger` | minor: `2` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/kerberos` | NFS | `badger` | none | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
+| `pynfs/reboot` | NFS | `badger` | minor: `0`, `1` | `nightly` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
@@ -1454,7 +1455,6 @@ Flags:
       --results string          where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
-### `dt run`
 ### `dt restart`
 
 Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot, and wait for its answer; any other verb is answered at once. The program a cell's {restart} names runs it
@@ -1463,6 +1463,7 @@ Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell
 dt restart SOCKET VERB [ARG...]
 ```
 
+### `dt run`
 
 Run suites and write their results and logs; exit 0 when all passed, 1 when one failed, 2 when one didn't run
 
@@ -1505,6 +1506,7 @@ Flags:
       --parallel int                              run up to N cells at once; cells that conflict, as two on one fixed port, still run one at a time (default 1)
       --place string                              run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met
       --portmap[=true|false]                      run the suite's portmap option
+      --reboot[=true|false]                       run the suite's reboot option
       --remote-allocs[=true|false]                run the suite's remote-allocs option
       --restart[=true|false]                      run the suite's restart option
       --restart-drain[=true|false]                run the suite's restart-drain option
