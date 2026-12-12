@@ -1439,9 +1439,12 @@ Each half runs its own scheduler over its own pool:
   waiters. A call that finds its flow's queue full **MUST** be refused. **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
-  of flows holding waiters, this one included. Otherwise the youngest queued
-  transfer of the flow holding the most waiters, of the same class or a lower
-  one, is refused in its place (`displaced`), and the call takes its slot. A
+  of flows holding waiters, this one included. Otherwise a queued transfer of
+  the same class or a lower one is refused in its place (`displaced`), from
+  the flow holding the most waiters that holds one, the lowest class first and
+  the youngest within it, and the call takes its slot.
+  If no other flow at or above its share holds a queued transfer of the call's
+  class or a lower one, the call is refused. A
   shared bound with no share in it lets two busy flows fill it and refuse a
   third flow's first call. Above both rules, a demand that would be refused
   evicts the **youngest queued speculative** entry, of any flow, and takes its
@@ -1914,7 +1917,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S17 | No store holds more workers of a half than its cap while another store has work waiting in the half, nor more than its throttle limit; no flow more than its cap while another flow on its store does; and no store gets a worker beyond its fair share while another store with work waiting holds none. |
 | S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
-| S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full. |
+| S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
 | S22 | Turns are charged in worker-time: over a round, flows of one class with work waiting hold workers for times within one quantum of each other. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
