@@ -900,7 +900,8 @@ func (n *cloneNode) wantServicePattern(t *testing.T, h vfs.Handle, off, size int
 	for at := int64(0); at < size; at += fillChunk {
 		k := min(int64(fillChunk), size-at)
 		got := buf[:k]
-		nread, _, err := fs.Read(t.Context(), rootCall(), vfs.Anonymous(h), off+at, got)
+		rd, err := fs.Read(t.Context(), rootCall(), vfs.Anonymous(h), off+at, got)
+		nread := rd.N
 		if err != nil {
 			t.Fatalf("%s: read at %d: %v", what, off+at, err)
 		}

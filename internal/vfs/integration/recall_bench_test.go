@@ -387,11 +387,11 @@ func (f *recallFixture) endRound(b *testing.B, round int, name string, h vfs.Han
 	b.Helper()
 	ctx := b.Context()
 	got := make([]byte, len(recallPayload))
-	if n, _, err := f.svc.Read(ctx, f.writer, vfs.Anonymous(h), 0, got); err != nil || string(got[:n]) != string(recallPayload) {
-		b.Fatalf("round %d: read back %q, %v; want %q", round, got[:n], err, recallPayload)
+	if rd, err := f.svc.Read(ctx, f.writer, vfs.Anonymous(h), 0, got); err != nil || string(got[:rd.N]) != string(recallPayload) {
+		b.Fatalf("round %d: read back %q, %v; want %q", round, got[:rd.N], err, recallPayload)
 	}
 	var se *vfs.StateError
-	if _, _, err := f.svc.Read(ctx, holder, vfs.Delegated(r.Grant.ID, h), 0, got); !errors.As(err, &se) || se.Kind != gone {
+	if _, err := f.svc.Read(ctx, holder, vfs.Delegated(r.Grant.ID, h), 0, got); !errors.As(err, &se) || se.Kind != gone {
 		b.Fatalf("round %d: the holder's read under its recalled delegation: %v, want StateError %v", round, err, gone)
 	}
 	if _, err := f.svc.Close(ctx, holder, r.Ref, vfs.Seqs{}); err != nil {

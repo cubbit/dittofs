@@ -122,7 +122,8 @@ func (c *composition) writeAtBound(t *testing.T, h vfs.Handle, p []byte) error {
 func (c *composition) read(t *testing.T, h vfs.Handle, off int64, n int) []byte {
 	t.Helper()
 	p := make([]byte, n)
-	got, _, err := c.fs.Read(bounded(t), c.admin, vfs.Anonymous(h), off, p)
+	rd, err := c.fs.Read(bounded(t), c.admin, vfs.Anonymous(h), off, p)
+	got := rd.N
 	if err != nil {
 		t.Fatalf("read %d bytes at %d: %v", n, off, err)
 	}

@@ -1400,7 +1400,8 @@ func TestSizeSetAttrNoRecall(t *testing.T) {
 
 	buf := make([]byte, 3)
 
-	n, _, err := s.Read(ctx, bob, vfs.Delegated(theirs.ID, h), 0, buf)
+	rd, err := s.Read(ctx, bob, vfs.Delegated(theirs.ID, h), 0, buf)
+	n := rd.N
 	if err != nil || string(buf[:n]) != "abc" {
 		t.Errorf("bob's read through his delegation: %q, %v; want abc", buf[:n], err)
 	}

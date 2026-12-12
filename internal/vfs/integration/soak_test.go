@@ -947,7 +947,8 @@ func (r *soakRun) check() {
 		for _, p := range f.pieces(attr.Size) {
 			buf := make([]byte, p[1]-p[0])
 			rctx, rcancel := r.bounded()
-			n, _, err := r.c.fs.Read(rctx, r.c.admin, vfs.Anonymous(h), p[0], buf)
+			rd, err := r.c.fs.Read(rctx, r.c.admin, vfs.Anonymous(h), p[0], buf)
+			n := rd.N
 			rcancel()
 			corrupt := errors.Is(err, vfs.ErrCorrupt)
 			lost := corrupt || errors.Is(err, vfs.ErrLost)

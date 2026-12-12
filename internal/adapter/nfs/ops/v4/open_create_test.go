@@ -293,7 +293,8 @@ func TestACreatingOpenSetsItsSize(t *testing.T) {
 	}
 	put(t, rn, made, 0, []byte(wrote))
 	b := make([]byte, read)
-	n, eof, err := rn.Mem.Read(t.Context(), rn.Mem.Admin(), vfs.Anonymous(made), 0, b)
+	rd, err := rn.Mem.Read(t.Context(), rn.Mem.Admin(), vfs.Anonymous(made), 0, b)
+	n, eof := rd.N, rd.EOF
 	want := append([]byte(wrote), make([]byte, read-len(wrote))...)
 	if err != nil || eof || !bytes.Equal(b[:n], want) {
 		t.Errorf("READ of %d bytes after the write: %q, eof %v, %v; want %q and no eof", read, b[:n], eof, err, want)

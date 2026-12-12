@@ -292,7 +292,8 @@ func BenchmarkOps(b *testing.B) {
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			for b.Loop() {
-				n, _, err := f.svc.Read(ctx, f.call, ref, 0, buf)
+				rd, err := f.svc.Read(ctx, f.call, ref, 0, buf)
+				n := rd.N
 				if err != nil || n != size {
 					b.Fatalf("Read: %d bytes, %v; want %d", n, err, size)
 				}
@@ -448,7 +449,8 @@ func (f *opsFixture) awaitSpare(b *testing.B, err error) bool {
 func (f *opsFixture) readBack(b *testing.B, file opsFile, want []byte) {
 	b.Helper()
 	got := make([]byte, len(want))
-	n, _, err := f.svc.Read(b.Context(), f.call, vfs.Anonymous(file.h), 0, got)
+	rd, err := f.svc.Read(b.Context(), f.call, vfs.Anonymous(file.h), 0, got)
+	n := rd.N
 	if err != nil || n != len(want) || !bytes.Equal(got, want) {
 		b.Fatalf("read back: %d bytes, %v; want the %d written", n, err, len(want))
 	}

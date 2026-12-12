@@ -122,7 +122,7 @@ func TestATypeRefusalNamesTheHandlesType(t *testing.T) {
 			return err
 		}},
 		{"Read", noContent, func(h vfs.Handle) error {
-			_, _, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1))
+			_, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1))
 			return err
 		}},
 		{"Write", noContent, func(h vfs.Handle) error {

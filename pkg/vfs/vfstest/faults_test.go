@@ -350,11 +350,11 @@ func (filled) Copy(_ context.Context, _ vfs.Call, a vfs.CopyArgs) (vfs.CopyResul
 	return vfs.CopyResult{N: n, Verifier: copiedVerifier}, nil
 }
 
-func (filled) Read(_ context.Context, _ vfs.Call, _ vfs.OpenRef, _ int64, dst []byte) (int, bool, error) {
+func (filled) Read(_ context.Context, _ vfs.Call, _ vfs.OpenRef, _ int64, dst []byte) (vfs.ReadResult, error) {
 	for i := range dst {
 		dst[i] = byte(i + 1)
 	}
-	return len(dst), true, nil
+	return vfs.ReadResult{N: len(dst), EOF: true}, nil
 }
 
 // A torn Read reaches inner and answers the first n bytes of inner's answer,
@@ -375,15 +375,16 @@ func TestTearCutsAReadsAnswer(t *testing.T) {
 			s := vfstest.Faults(filled{})
 			s.Tear(vfs.OpRead, c.n, errFault)
 			dst := make([]byte, 8)
-			n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst)
+			rd, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst)
+			n, eof := rd.N, rd.EOF
 			if n != c.wantN || eof || err != errFault {
 				t.Errorf("the torn Read answered %d, eof %v, %v; want %d, eof false, the tear's error", n, eof, err, c.wantN)
 			}
 			if dst[0] != 1 {
 				t.Errorf("the torn Read left %x, want inner's bytes", dst)
 			}
-			if n, eof, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst); n != 8 || !eof || err != nil {
-				t.Errorf("the Read after it answered %d, eof %v, %v; want 8, eof true, nil", n, eof, err)
+			if rd, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, dst); rd.N != 8 || !rd.EOF || err != nil {
+				t.Errorf("the Read after it answered %d, eof %v, %v; want 8, eof true, nil", rd.N, rd.EOF, err)
 			}
 		})
 	}
@@ -392,8 +393,8 @@ func TestTearCutsAReadsAnswer(t *testing.T) {
 	inner.Fail(vfs.OpRead, vfs.ErrAccess)
 	s := vfstest.Faults(inner)
 	s.Tear(vfs.OpRead, 3, errFault)
-	if n, _, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, make([]byte, 8)); n != 0 || err != vfs.ErrAccess {
-		t.Errorf("a torn Read inner refuses answered %d, %v; want 0, inner's refusal", n, err)
+	if rd, err := s.Read(t.Context(), vfs.Call{}, vfs.OpenRef{}, 0, make([]byte, 8)); rd.N != 0 || err != vfs.ErrAccess {
+		t.Errorf("a torn Read inner refuses answered %d, %v; want 0, inner's refusal", rd.N, err)
 	}
 
 	defer func() {

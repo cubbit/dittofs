@@ -214,7 +214,9 @@ func BenchmarkReadPath(b *testing.B) {
 					if via == "engine" {
 						n, err = f.nc.e.Read(ctx, share, id, off, buf)
 					} else {
-						n, _, err = f.nc.fs.Read(ctx, call, ref, off, buf)
+						var rd vfs.ReadResult
+						rd, err = f.nc.fs.Read(ctx, call, ref, off, buf)
+						n = rd.N
 					}
 					if err != nil || n != rpRead {
 						b.Errorf("Read at %d: %d, %v", off, n, err)
@@ -252,8 +254,8 @@ func BenchmarkReadPath(b *testing.B) {
 			for b.Loop() {
 				off := offs[i%len(offs)]
 				i++
-				if n, _, err := f.nc.fs.Read(ctx, sys, ref, off, buf); err != nil || n != rpRead {
-					b.Fatalf("Read at %d: %d, %v", off, n, err)
+				if rd, err := f.nc.fs.Read(ctx, sys, ref, off, buf); err != nil || rd.N != rpRead {
+					b.Fatalf("Read at %d: %d, %v", off, rd.N, err)
 				}
 			}
 			check(b, offs[(i-1)%len(offs)], buf)
@@ -267,8 +269,8 @@ func BenchmarkReadPath(b *testing.B) {
 			for b.Loop() {
 				off := offs[i%len(offs)]
 				i++
-				if n, _, err := f.nc.fs.Read(ctx, call, ref, off, buf); err != nil || n != rpRead {
-					b.Fatalf("Read at %d: %d, %v", off, n, err)
+				if rd, err := f.nc.fs.Read(ctx, call, ref, off, buf); err != nil || rd.N != rpRead {
+					b.Fatalf("Read at %d: %d, %v", off, rd.N, err)
 				}
 			}
 			check(b, offs[(i-1)%len(offs)], buf)

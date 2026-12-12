@@ -245,7 +245,8 @@ func (f *contentionFixture) writers(b *testing.B, n int) {
 	}
 	buf := make([]byte, contentionWrite)
 	for p := range written {
-		k, _, err := f.svc.Read(ctx, f.calls[0], ref, int64(p)*contentionWrite, buf)
+		rd, err := f.svc.Read(ctx, f.calls[0], ref, int64(p)*contentionWrite, buf)
+		k := rd.N
 		if err != nil || k != contentionWrite || !slices.Equal(buf, pages[p]) {
 			b.Fatalf("page %d: %d bytes, %v; want its %d bytes", p, k, err, contentionWrite)
 		}

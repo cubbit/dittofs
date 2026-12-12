@@ -178,8 +178,8 @@ func (Null) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.LockO
 	return nil
 }
 
-func (Null) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
-	return 0, true, nil
+func (Null) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
+	return vfs.ReadResult{EOF: true}, nil
 }
 
 func (Null) Write(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, src []byte, s vfs.Stability) (vfs.WriteResult, error) {

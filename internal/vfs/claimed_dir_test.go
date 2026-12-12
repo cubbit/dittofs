@@ -202,7 +202,7 @@ func TestClaimedOneUIDTwoProofs(t *testing.T) {
 	_, err = c.SetACL(ctx, admin, vfs.Target{H: f.Handle}, entity.ACL{Entries: []entity.ACE{{Type: entity.ACEAllow, Mask: entity.ReadData | entity.ReadAttributes, Who: finance}}})
 	c.must(t, err)
 	read := func(call vfs.Call) error {
-		_, _, err := c.Read(ctx, call, vfs.Anonymous(f.Handle), 0, make([]byte, 1))
+		_, err := c.Read(ctx, call, vfs.Anonymous(f.Handle), 0, make([]byte, 1))
 		return err
 	}
 	if err := read(c.ticket(alice, inLab, 0)); err != nil {

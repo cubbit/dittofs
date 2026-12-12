@@ -42,11 +42,11 @@ func (g *rig) put(t *testing.T, h vfs.Handle, off int64, data []byte) {
 func (g *rig) get(t *testing.T, h vfs.Handle, off int64, n int) []byte {
 	t.Helper()
 	b := make([]byte, n)
-	m, _, err := g.rn.Mem.Read(t.Context(), g.admin, vfs.Anonymous(h), off, b)
+	rd, err := g.rn.Mem.Read(t.Context(), g.admin, vfs.Anonymous(h), off, b)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	return b[:m]
+	return b[:rd.N]
 }
 
 // verifier is the share's write verifier now, a Commit's of h.
@@ -59,14 +59,15 @@ func (g *rig) verifier(t *testing.T, h vfs.Handle) vfs.Verifier {
 	return v
 }
 
-// readOK is a READ's success laid out by hand: its status, no post_op_attr,
-// the count, eof and the data, padded.
-func readOK(data []byte, eof bool) []byte {
+// readOK is a READ's success laid out by hand: its status, the file's
+// attributes as post_op_attr, the count, eof and the data, padded.
+func readOK(attrs, data []byte, eof bool) []byte {
 	e := uint32(0)
 	if eof {
 		e = 1
 	}
-	b := append(words(nfs3OK, 0, uint32(len(data)), e, uint32(len(data))), data...)
+	b := append(append(words(nfs3OK, 1), attrs...), words(uint32(len(data)), e, uint32(len(data)))...)
+	b = append(b, data...)
 	return append(b, make([]byte, (4-len(data)%4)%4)...)
 }
 
@@ -81,7 +82,9 @@ func pattern(n int) []byte {
 
 // A READ asking 2 MiB of a file past 1 MiB is answered rtmax's 1 MiB with
 // eof false, never refused nor answered past the cap; one asking a few bytes
-// at the end is answered them with eof true.
+// at the end is answered them with eof true. Each answers the file's
+// attributes, its size, times and fileid, as post_op_attr, which a client
+// refreshes its attribute cache from.
 func TestReadClampsToRtmax(t *testing.T) {
 	g := newRig(t)
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -89,11 +92,11 @@ func TestReadClampsToRtmax(t *testing.T) {
 	g.put(t, h, 0, data)
 
 	got := g.call(t, procRead, &read3Args{File: nfsFH3{Data: h}, Count: 2 << 20}, adaptertest.Expect{})
-	if want := readOK(data[:rtmax], false); !bytes.Equal(got, want) {
+	if want := readOK(g.fattrNow(t, h), data[:rtmax], false); !bytes.Equal(got, want) {
 		t.Errorf("a 2 MiB READ answered %d bytes beginning %x, want %d beginning %x", len(got), got[:min(len(got), 20)], len(want), want[:20])
 	}
 	got = g.call(t, procRead, &read3Args{File: nfsFH3{Data: h}, Offset: rtmax, Count: 100}, adaptertest.Expect{})
-	if want := readOK(data[rtmax:], true); !bytes.Equal(got, want) {
+	if want := readOK(g.fattrNow(t, h), data[rtmax:], true); !bytes.Equal(got, want) {
 		t.Errorf("a READ of the last 5 bytes answered %x, want %x", got, want)
 	}
 }
@@ -262,8 +265,8 @@ func TestOffsetEdges(t *testing.T) {
 		t.Errorf("a COMMIT whose range wraps answered %x, want %x", got, want)
 	}
 	read := &read3Args{File: nfsFH3{Data: h}, Offset: 1 << 63, Count: 10}
-	if got := g.call(t, procRead, read, adaptertest.Expect{}); !bytes.Equal(got, readOK(nil, true)) {
-		t.Errorf("a READ at 2^63 answered %x, want %x", got, readOK(nil, true))
+	if got, want := g.call(t, procRead, read, adaptertest.Expect{}), readOK(g.fattrNow(t, h), nil, true); !bytes.Equal(got, want) {
+		t.Errorf("a READ at 2^63 answered %x, want %x", got, want)
 	}
 	g.rn.Faults.Fail(vfs.OpRead, vfs.ErrAccess)
 	if got := g.call(t, procRead, read, adaptertest.Expect{}); !bytes.Equal(got, words(nfs3Acces, 0)) {

@@ -78,7 +78,7 @@ func TestClaimedPrivilegeFollowsTheProof(t *testing.T) {
 		return err
 	}
 	read := func(call vfs.Call, h vfs.Handle) error {
-		_, _, err := c.Read(ctx, call, vfs.Anonymous(h), 0, make([]byte, 1))
+		_, err := c.Read(ctx, call, vfs.Anonymous(h), 0, make([]byte, 1))
 		return err
 	}
 	n := 0
@@ -162,7 +162,7 @@ func TestClaimedSquashDropsTheReplacedPrincipal(t *testing.T) {
 		want   error
 	}{{entity.SquashAll, vfs.ErrAccess}, {entity.SquashNone, nil}} {
 		c.squash(t, row.squash)
-		_, _, err := c.Read(ctx, alice, vfs.Anonymous(c.bobFile), 0, make([]byte, 1))
+		_, err := c.Read(ctx, alice, vfs.Anonymous(c.bobFile), 0, make([]byte, 1))
 		if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
 			t.Errorf("a claim of alice's uid reading a file only alice may read, squash %v: %v, want %v", row.squash, err, row.want)
 		}

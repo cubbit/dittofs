@@ -266,7 +266,7 @@ func TestNFSv3OneUIDTwoProofs(t *testing.T) {
 
 	ticket := vfs.Call{Identity: vfs.Identity{Proof: vfs.ProofTicket, Protection: vfs.ProtectionPrivacy, Client: host(1),
 		Evidence: vfs.Evidence{Principal: alice, Expires: n.h.Clock().Now().Add(24 * time.Hour)}}, Caps: vfs.NFSv4Caps}
-	if _, _, err := fs.Read(ctx, ticket, vfs.Anonymous(f), 0, make([]byte, 1)); err != nil {
+	if _, err := fs.Read(ctx, ticket, vfs.Anonymous(f), 0, make([]byte, 1)); err != nil {
 		t.Fatalf("alice's read signed in, through Finance: %v, want granted", err)
 	}
 	hits := series(t, n.h, "dittofs_vfs_caller_cache_hits_total", "")

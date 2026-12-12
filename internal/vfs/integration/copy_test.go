@@ -28,7 +28,8 @@ const backstop = 10 * time.Second
 func (c *composition) readAt(t *testing.T, h vfs.Handle, off int64, n int) ([]byte, error) {
 	t.Helper()
 	p := make([]byte, n)
-	got, _, err := c.fs.Read(t.Context(), c.admin, vfs.Anonymous(h), off, p)
+	rd, err := c.fs.Read(t.Context(), c.admin, vfs.Anonymous(h), off, p)
+	got := rd.N
 	return p[:got], err
 }
 
@@ -463,7 +464,7 @@ func TestARunningCloneHoldsNoLockOfItsFiles(t *testing.T) {
 	delayClone := &vfs.Delay{Cause: vfs.DelayClone}
 	read := func(off int64) func(ctx context.Context) error {
 		return func(ctx context.Context) error {
-			_, _, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(dst), off, make([]byte, 4))
+			_, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(dst), off, make([]byte, 4))
 			return err
 		}
 	}
@@ -631,7 +632,7 @@ func TestACloneInItsStep1HoldsNoLockOfItsFiles(t *testing.T) {
 		}
 	}
 	call("a read outside the extent", func(ctx context.Context) error {
-		_, _, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(dst), 4, make([]byte, 4))
+		_, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(dst), 4, make([]byte, 4))
 		return err
 	})
 	call("a write outside the extent", func(ctx context.Context) error {

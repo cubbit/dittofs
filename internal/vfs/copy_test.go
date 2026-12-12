@@ -75,7 +75,8 @@ func (s *copier) state(t *testing.T, h vfs.Handle) (string, uint32) {
 		t.Fatalf("GetAttr: %v", err)
 	}
 	buf := make([]byte, 64)
-	n, _, err := s.Read(t.Context(), s.Admin(), vfs.Anonymous(h), 0, buf)
+	rd, err := s.Read(t.Context(), s.Admin(), vfs.Anonymous(h), 0, buf)
+	n := rd.N
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}

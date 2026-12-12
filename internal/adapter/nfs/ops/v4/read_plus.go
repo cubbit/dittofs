@@ -96,11 +96,11 @@ func (h *Handlers) readPlus(ctx context.Context, r *core.Request, a readArgs) (r
 	}
 	off, count := translate.ReadWindow(a.Offset, a.Count)
 	if count == 0 {
-		_, eof, err := h.VFS.Read(ctx, r.Call, ref, off, nil)
+		rd, err := h.VFS.Read(ctx, r.Call, ref, off, nil)
 		if err != nil {
 			return readPlusRes{}, err
 		}
-		return readPlusRes{Ok: &readPlusResOk{EOF: eof}}, nil
+		return readPlusRes{Ok: &readPlusResOk{EOF: rd.EOF}}, nil
 	}
 	end := off + int64(count)
 	hole, _, err := h.VFS.Seek(ctx, r.Call, ref, off, vfs.SeekHole, int64(count))
@@ -121,12 +121,13 @@ func (h *Handlers) readPlus(ctx context.Context, r *core.Request, a readArgs) (r
 		}
 	}
 	buf := protocol.ReadBuffer(h.Reads, int(min(hole, end)-off))
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
+	rd, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
 	if err != nil {
 		buf.Release()
 		return readPlusRes{}, err
 	}
-	ok := &readPlusResOk{EOF: eof}
+	n := rd.N
+	ok := &readPlusResOk{EOF: rd.EOF}
 	if isHole && n == len(buf.B) && zeros(buf.B) {
 		buf.Release()
 		ok.Contents = []readPlusContent{{What: contentHole, Hole: readPlusHole{Offset: uint64(off), Length: uint64(n)}}}
