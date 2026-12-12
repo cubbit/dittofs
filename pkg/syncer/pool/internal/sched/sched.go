@@ -98,8 +98,16 @@ type Config struct {
 	MaxBlock int64
 }
 
-// wheelCap is how many rounds ahead a wheel parks: its 64 slots less the current.
-const wheelCap = 63
+// wheelSlots is a wheel's slots, one round each, one bit each of its
+// occupancy mask.
+const wheelSlots = 64
+
+// wheelCap is how many rounds ahead a wheel parks: its slots less the
+// current.
+const wheelCap = wheelSlots - 1
+
+// bucketBits is the quantum buckets, one per bit of an estimate.
+const bucketBits = 64
 
 // maxCharge bounds an estimate, so a quantum of twice it fits an int64.
 const maxCharge = int64(1) << 61
@@ -154,18 +162,23 @@ type class struct {
 
 	// slotBits is, per store-wheel slot, the OR of its stores' bucket bits,
 	// slotCount the stores per bit and slotLen the stores in the slot.
-	slotBits  [64]uint64
-	slotCount [64][64]int32
-	slotLen   [64]int
+	slotBits  [wheelSlots]uint64
+	slotCount [wheelSlots][bucketBits]int32
+	slotLen   [wheelSlots]int
 
 	// buckets holds the bucket bits of the stores on the ring, count the
 	// stores per bit.
 	buckets uint64
-	count   [64]int32
+	count   [bucketBits]int32
 
 	// round is the class's store-level round number, qsum the quanta its
 	// rounds gave; both only ever move forward and qsum may wrap.
 	round, qsum uint64
+
+	// jumped is set by a jump and cleared by the next dispatch, round or
+	// flow made runnable: while it is set nothing of the class has been
+	// served or has queued since the ring emptied.
+	jumped bool
 }
 
 // storeClass is one store's flow level in one class.
@@ -222,8 +235,13 @@ func New(c Config) *Sched {
 }
 
 // AddStore registers st at rate, the default rate before its first transfer
-// is folded.
+// is folded. It panics on a key already registered, a removed store still
+// kept for a worker it holds included.
 func (s *Sched) AddStore(st StoreKey, rate int64) {
+	if _, ok := s.stores[st]; ok {
+		panic(fmt.Sprintf("sched: store %d added while already registered", st))
+	}
+
 	x := &store{key: st}
 	for c := range x.sc {
 		sc := &x.sc[c]
@@ -536,7 +554,23 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	h := fc.head()
 	ch := s.charge(sc.st, h.Size)
 
+	if k.jumped && fc.deficit < ch {
+		// decision: a flow released short by a jump, before anything of its
+		// class was served or queued since the ring emptied, is forgiven the
+		// rest of its debt. Its debt was more than the wheel's cap of its own
+		// quanta, or a rate raised meanwhile made it so; parking it again
+		// would empty the ring and jump again inside this Next, once per 63
+		// of its quanta, with nobody else to serve. The jump already gives
+		// such a flow the rounds nobody makes; this gives it all of them.
+		// Stores both deeper than the cap with nothing else waiting lose the
+		// difference between their debts: the first one released is served.
+		// Revisit if a profile or B3 run shows a flow that overruns past the
+		// cap taking more than its share against others that come and go.
+		fc.deficit = ch
+	}
+
 	if ch <= fc.deficit {
+		k.jumped = false
 		s.unqueue(h)
 		fc.deficit -= ch
 		h.charge, h.state = ch, granted
@@ -582,6 +616,7 @@ func (s *Sched) endVisit(k *class, sc *storeClass) {
 // storeRound ends one store-level round: the round number and quantum sum
 // move on, and the store-wheel slot due now is spliced onto the ring.
 func (s *Sched) storeRound(k *class) {
+	k.jumped = false
 	k.round++
 	k.qsum += uint64(k.quantum())
 	s.spliceStores(k)
@@ -594,9 +629,10 @@ func (s *Sched) storeRound(k *class) {
 // nobody makes.
 func (s *Sched) jump(k *class) {
 	d := k.wheel.dist(k.round)
-	q := quantumOf(k.buckets | k.slotBits[(k.round+d)%64])
+	q := quantumOf(k.buckets | k.slotBits[(k.round+d)%wheelSlots])
 	k.round += d
 	k.qsum += uint64(q) * d
+	k.jumped = true
 	s.spliceStores(k)
 	step(&s.ops, &k.cur, k.ring.next)
 }
@@ -605,7 +641,7 @@ func (s *Sched) jump(k *class) {
 // ring in one step. Each store settles, catching up the rounds it sat out, at
 // its first visit or touch.
 func (s *Sched) spliceStores(k *class) {
-	i := k.round % 64
+	i := k.round % wheelSlots
 
 	h := k.wheel.take(&s.ops, i)
 	if h == nil {
@@ -616,7 +652,7 @@ func (s *Sched) spliceStores(k *class) {
 
 	// The slot's bits drop with it: a spliced store enters its bucket at its
 	// first visit, so one still in debt raises no other store's quantum.
-	k.slotBits[i], k.slotCount[i] = 0, [64]int32{}
+	k.slotBits[i], k.slotCount[i] = 0, [bucketBits]int32{}
 	k.ringLen += k.slotLen[i]
 	k.slotLen[i] = 0
 }
@@ -631,7 +667,7 @@ func (s *Sched) flowRound(sc *storeClass) {
 }
 
 func (s *Sched) spliceFlows(sc *storeClass) {
-	if h := sc.wheel.take(&s.ops, sc.round%64); h != nil {
+	if h := sc.wheel.take(&s.ops, sc.round%wheelSlots); h != nil {
 		if sc.ring.empty() {
 			sc.cur = h
 		}
@@ -706,6 +742,7 @@ func (s *Sched) parkIfShort(fc *flowClass) bool {
 // ringFlow links fc onto its store's ring, and the store onto its class's.
 func (s *Sched) ringFlow(fc *flowClass) {
 	sc := fc.sc
+	s.cls[sc.c].jumped = false
 	fc.turn = false
 	sc.ring.push(&s.ops, &fc.n)
 
@@ -768,7 +805,7 @@ func (s *Sched) sitOut(sc *storeClass) {
 // wheelStore puts sc in the store-wheel slot due at round due.
 func (s *Sched) wheelStore(sc *storeClass, due uint64) {
 	k := &s.cls[sc.c]
-	i := due % 64
+	i := due % wheelSlots
 	k.wheel.push(&s.ops, i, &sc.n)
 	k.slotCount[i][sc.bbit]++
 	k.slotBits[i] |= 1 << sc.bbit
@@ -779,7 +816,7 @@ func (s *Sched) wheelStore(sc *storeClass, due uint64) {
 // unwheelStore takes sc, sitting out, out of its store-wheel slot.
 func (s *Sched) unwheelStore(sc *storeClass) {
 	k := &s.cls[sc.c]
-	i := sc.due % 64
+	i := sc.due % wheelSlots
 	k.wheel.remove(&s.ops, i, &sc.n)
 
 	if k.slotCount[i][sc.bbit]--; k.slotCount[i][sc.bbit] == 0 {
@@ -830,7 +867,7 @@ func (s *Sched) repark(fc *flowClass) {
 	given := sc.qsum - fc.recSum
 	need := s.charge(sc.st, fc.head().Size) - fc.deficit
 
-	sc.wheel.remove(&s.ops, fc.due%64, &fc.n)
+	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 
 	if need <= 0 || uint64(need) <= given {
 		// Paid: on the ring, credited at its turn as a released flow is.
@@ -861,7 +898,7 @@ func (s *Sched) earlier(sc *storeClass) {
 func (s *Sched) wheelFlow(fc *flowClass, due uint64) {
 	fc.turn = false
 	fc.where, fc.due = inWheel, due
-	fc.sc.wheel.push(&s.ops, due%64, &fc.n)
+	fc.sc.wheel.push(&s.ops, due%wheelSlots, &fc.n)
 }
 
 // unringFlow unlinks fc from its store's ring, moving the cursor past it.
@@ -893,7 +930,7 @@ func (s *Sched) emptied(fc *flowClass) {
 
 	switch {
 	case s.parked(fc):
-		sc.wheel.remove(&s.ops, fc.due%64, &fc.n)
+		sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 
 		if sc.where == inWheel && sc.wheel.mask == 0 {
 			s.unwheelStore(sc)
@@ -986,7 +1023,8 @@ func (s *Sched) rebucket(sc *storeClass) {
 // waiting. When a class's ring is empty its store wheel jumps to its next
 // slot before a lower class is served, at the quantum of that slot's stores,
 // and each flow or store released is credited, at its own turn, the quanta
-// its rounds gave, capped at its debt plus one quantum. A queue emptying
+// its rounds gave, capped at its debt plus one quantum; the first flow a jump
+// releases short is forgiven the rest (the decision: in turn). A queue emptying
 // forgives its flow's debt, as the syncer's design says, so fairness holds
 // only for flows that keep work queued: a caller with one transfer
 // outstanding at a time never parks. A flow parks for the rounds its own
@@ -1012,17 +1050,18 @@ func (s *Sched) rebucket(sc *storeClass) {
 // never over-credits it.
 //
 // ponytail: two cases cost more than O(1) per Next. First, a debt over 63
-// rounds re-parks once per 63 rounds, and a Next where every flow of the
-// class is that deep in debt re-parks each it reaches. Second, stores sitting
-// out to one slot beside only faster stores on the ring are credited the
-// ring's smaller quantum, released short and parked again: one Next re-parks
-// each of n such stores, O(n), and that repeats at each slot until the debt
-// is paid: for a store eight times slower, about 6 times for a debt of one
-// own quantum, about 12 for three, up to about 37 at the 63-round cap. Upgrade
-// to a hierarchical wheel when a profile of Next shows the first. The second
-// is an open decision: crediting a sitting-out store at least its own quantum
-// per round passed would close it, and a profile showing those re-parks would
-// force it.
+// rounds re-parks once per 63 rounds, and a Next that reaches stores a round
+// spliced back, each that deep in debt, re-parks each, one step each, before a
+// store on the ring dispatches; a jump's release never loops, since its first
+// short flow is forgiven. Second, stores sitting out to one slot beside only
+// faster stores on the ring are credited the ring's smaller quantum, released
+// short and parked again: one Next re-parks each of n such stores, O(n), and
+// that repeats at each slot until the debt is paid: for a store eight times
+// slower, about 6 times for a debt of one own quantum, about 12 for three, up
+// to about 37 at the 63-round cap. Upgrade to a hierarchical wheel when a
+// profile of Next shows the first. The second is an open decision: crediting a
+// sitting-out store at least its own quantum per round passed would close it,
+// and a profile showing those re-parks would force it.
 func rounds(need, q int64) uint64 {
 	return uint64(min((need-1)/q+1, wheelCap))
 }
@@ -1081,9 +1120,10 @@ func spliceBefore[T any](ops *uint64, at, h *node[T]) {
 	t.next, at.prev = at, t
 }
 
-// wheel is 64 slots of one round each, with one occupancy bit per slot.
+// wheel is wheelSlots slots of one round each, with one occupancy bit per
+// slot.
 type wheel[T any] struct {
-	slots [64]*node[T]
+	slots [wheelSlots]*node[T]
 	mask  uint64
 }
 
@@ -1128,7 +1168,7 @@ func (w *wheel[T]) take(ops *uint64, i uint64) *node[T] {
 }
 
 // dist is how many rounds after round the next occupied slot comes due,
-// 1 to 64; the wheel must not be empty.
+// 1 to wheelSlots; the wheel must not be empty.
 func (w *wheel[T]) dist(round uint64) uint64 {
-	return uint64(bits.TrailingZeros64(bits.RotateLeft64(w.mask, -int((round+1)%64)))) + 1
+	return uint64(bits.TrailingZeros64(bits.RotateLeft64(w.mask, -int((round+1)%wheelSlots)))) + 1
 }

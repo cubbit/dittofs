@@ -390,6 +390,68 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 	}
 }
 
+// A lone flow in debt, with nothing else of its class waiting, is served by
+// the Next after its overrun at the same operations however deep the debt:
+// one round past the wheel's cap, an hour, the largest held, and a debt left
+// deep in its store's own quanta by a rate raised while its transfer ran. A
+// Next that released the flow short and parked it again for each 63 rounds
+// of its debt would cost operations in proportion to the debt.
+func TestDeepLoneDebtNextIsFlat(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	// The block is 1 GiB. At 2 MiB/s its estimate is near 2^39 ns, so the
+	// largest held, floored, is about 2^22 rounds of debt; at 512 GiB/s it is
+	// near 2^21 ns, so an hour is about 2^21 rounds.
+	const (
+		maxBlock = 1 << 30
+		slow     = 2 << 20
+		fast     = 512 << 30
+	)
+
+	// lone dispatches the first of a lone flow's three entries at rate, sets
+	// the store's rate to after, ends the entry having held held, and returns
+	// the operations of the Next that serves the flow's second entry.
+	lone := func(name string, rate, after int64, held func(charge int64) time.Duration) uint64 {
+		r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+		r.s.AddStore(1, rate)
+		r.s.AddFlow(1, 1)
+		es := r.add(1, Background, maxBlock, 3)
+
+		e := r.next()
+		r.s.SetRate(1, after)
+		r.s.Done(e, held(e.charge))
+
+		before := r.s.ops
+		if got := r.s.Next(); got != es[1] {
+			t.Fatalf("%s: Next after the overrun = %v, want the flow's second entry", name, got)
+		}
+
+		return r.s.ops - before
+	}
+
+	q := ownQuantum(&store{est: New(Config{Pool: 1, Cap: 1, MaxBlock: maxBlock}).charge(&store{rate: slow}, maxBlock)})
+	over := func(n int64) func(int64) time.Duration {
+		return func(ch int64) time.Duration { return time.Duration(ch + n*q) }
+	}
+
+	want := lone("five quanta", slow, slow, over(5))
+
+	for _, tc := range []struct {
+		name        string
+		rate, after int64
+		held        func(int64) time.Duration
+	}{
+		{"64 quanta, one round past the cap", slow, slow, over(64)},
+		{"an hour", fast, fast, func(int64) time.Duration { return time.Hour }},
+		{"the largest held", slow, slow, func(int64) time.Duration { return math.MaxInt64 }},
+		{"50 quanta, rate raised 1024 times while it ran", slow, 1024 * slow, over(50)},
+	} {
+		if got := lone(tc.name, tc.rate, tc.after, tc.held); got != want {
+			t.Errorf("%s: the Next that serves the lone flow cost %d operations, want %d as at five quanta", tc.name, got, want)
+		}
+	}
+}
+
 // indebted dispatches one entry of each of n flows, ends each five quanta
 // over, so every flow parks to the same round, and returns the operations of
 // the Next that reaches them.
@@ -993,6 +1055,7 @@ func TestPanics(t *testing.T) {
 			r.s.RemoveStore(1)
 			r.s.AddFlow(1, 2)
 		}, "sched: flow 2 added on store 1, which is not registered"},
+		{"AddStore under a registered key", func(r *rig) { r.store(1); r.s.AddStore(1, rate) }, "sched: store 1 added while already registered"},
 		{"AddFlow under an open key", func(r *rig) { r.store(1, 1); r.s.AddFlow(1, 1) }, "sched: flow 1 added while already open"},
 	}
 
