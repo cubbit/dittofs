@@ -929,7 +929,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     giving its slot back through `Done(e, 0)` when `Remove` returns `false` and `e.Refused` is
     `None`, so the entry was dispatched; dispatch on every arrival and every slot returned;
     `Flow.Close` and `Close` as D6 says; D5's estimate, and the largest encoded block as RFC 3 §2.2
-    defines it from `Config`'s `HeaderCap`, `BlockTarget`, `Max`, `MaxDecodeLen` and `MaxChunks`,
+    defines it from `Config`'s `HeaderCap` (from `codec.WriteHeaderLen(1)`), `BlockTarget`, `Max`,
+    `MaxDecodeLen` and `MaxChunks`,
     which the quantum and a whole-block fetch's charge read; E7's per-worker figure reuses
     `MaxDecodeLen` from `Config` and takes the header read cap, `codec.MaxHeaderLen(1)`, per
     its D7, not this figure.
@@ -937,7 +938,9 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     a `remote.Meter` that counts moved bytes for D5, returning its error as it is (D1).
   - `stats.go`: D11's counters and `Stats`' walk.
   - `LargestBlock`, exported and frozen; the node passes it to the store's `MaxBlockSize`, so
-    the syncer's charges and memory and the store's put limit read one figure.
+    the syncer's charges and the store's put limit read one figure.
+  - `pkg/remote/codec/codec.go`: `WriteHeaderLen`, the write cap `Config.HeaderCap` takes, with
+    its format test pinning 42,025 bytes and its line in the codec's surface pin.
   - `export_test.go`: the half for tests, and the bubble's clock over the standard library's time
     (D12).
 
