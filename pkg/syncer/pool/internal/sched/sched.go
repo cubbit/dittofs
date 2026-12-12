@@ -139,14 +139,19 @@ type store struct {
 	rate    int64 // bytes per second per worker, at least 1
 	est     int64 // the largest block's charge at rate, in nanoseconds
 	held    int   // workers held, across classes
+	bound   int   // the per-store bound, at most the cap; inert at it
 	flows   int   // open flows
 	removed bool
 	sc      [classes]storeClass
 }
 
 type flow struct {
-	key    FlowKey
-	st     *store
+	key FlowKey
+	st  *store
+	// held is the workers held across classes, the per-flow cap's count,
+	// kept so a cap check reads one field rather than summing its classes'
+	// running counts.
+	held   int
 	closed bool
 	fc     [classes]flowClass
 }
@@ -156,6 +161,7 @@ const (
 	off uint8 = iota
 	onRing
 	inWheel // in a wheel slot, or spliced onto the ring from one and not yet settled
+	atCap   // off the ring at its cap or bound, with work queued
 )
 
 // class is the store level of one class.
@@ -164,6 +170,14 @@ type class struct {
 	cur     *node[*storeClass]
 	ringLen int
 	wheel   wheel[*storeClass]
+
+	// capped holds the stores off the ring at the cap alone, which rejoin
+	// once no other store is on the ring; starved the stores on the ring
+	// holding no worker of the class; n the stores holding a worker of the
+	// class or waiting in it, the fair share's divisor.
+	capped  node[*storeClass]
+	starved node[*storeClass]
+	n       int
 
 	// slotBits is, per store-wheel slot, the OR of its stores' bucket bits,
 	// slotCount the stores per bit and slotLen the stores in the slot.
@@ -195,16 +209,20 @@ type storeClass struct {
 	c     Class
 	n     node[*storeClass]
 	where uint8
-	due   uint64 // the class round its store-wheel slot is due at
-	bbit  int    // its bucket bit on the ring, or the bit it parked with
+	due   uint64            // the class round its store-wheel slot is due at
+	bbit  int               // its bucket bit on the ring, or the bit it parked with
+	held  int               // workers held in this class
+	inN   bool              // counted in its class's n
+	sn    node[*storeClass] // its link in its class's starved list
 
 	// rec and recSum are the class round and quantum sum when it last left
 	// the ring to sit out, or last caught up while sitting out.
 	rec, recSum uint64
 
-	ring  node[*flowClass] // sentinel: passing it ends a flow round
-	cur   *node[*flowClass]
-	wheel wheel[*flowClass]
+	ring   node[*flowClass] // sentinel: passing it ends a flow round
+	cur    *node[*flowClass]
+	wheel  wheel[*flowClass]
+	capped node[*flowClass] // sentinel: its flows off the ring at their cap
 
 	round, qsum uint64
 }
@@ -226,7 +244,13 @@ type flowClass struct {
 
 // New returns an empty scheduler. It panics on a Config no fixed table
 // yields: a pool, cap or largest block below one, or a cap under half the
-// pool, which would let two stores hold their caps with a worker free.
+// pool.
+//
+// decision: a cap under half the pool is refused because the cap rule and
+// the rule that no worker idles while work waits then contradict each other:
+// two stores, or two flows of one store, could each hold their cap with a
+// worker free, so one would be served past its cap beside the other's work.
+// The syncer's cap, three quarters of the pool, is never under half of it.
 func New(c Config) *Sched {
 	if c.Pool < 1 || c.Cap < 1 || c.MaxBlock < 1 || 2*c.Cap < c.Pool {
 		panic(fmt.Sprintf("sched: invalid Config %+v", c))
@@ -237,6 +261,8 @@ func New(c Config) *Sched {
 		k := &s.cls[i]
 		k.ring.self()
 		k.cur = &k.ring
+		k.capped.self()
+		k.starved.self()
 	}
 
 	return s
@@ -250,13 +276,14 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 		panic(fmt.Sprintf("sched: store %d added while already registered", st))
 	}
 
-	x := &store{key: st}
+	x := &store{key: st, bound: s.cfg.Cap}
 	for c := range x.sc {
 		sc := &x.sc[c]
 		sc.st, sc.c = x, Class(c)
-		sc.n.v = sc
+		sc.n.v, sc.sn.v = sc, sc
 		sc.ring.self()
 		sc.cur = &sc.ring
+		sc.capped.self()
 	}
 
 	s.stores[st] = x
@@ -438,7 +465,10 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	x := sc.st
 	s.inflight--
 	x.held--
+	sc.held--
 	fc.running--
+	fc.f.held--
+	s.recount(sc)
 
 	if x.removed {
 		// The store in the map is x: AddStore refuses a key still held.
@@ -449,11 +479,21 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 		return
 	}
 
+	s.regate(x)
+
 	if fc.f.closed {
 		return
 	}
 
 	s.settle(sc)
+	s.correct(e, held)
+	s.uncapFlow(fc.f)
+}
+
+// correct moves e's flow's deficit by the difference between held and e's
+// charge, and parks, moves or forgives the flow as its debt then needs.
+func (s *Sched) correct(e *Entry, held time.Duration) {
+	fc := e.fc
 
 	held = max(held, 0) // charge is bounded, so charge - held cannot overflow
 	// The floor keeps a charge or quantum less the deficit, and its negation
@@ -481,17 +521,23 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 // next serves class k: the store at the cursor gives one of its flows its
 // turn. The store level has no deficit of its own: each visit gives one flow
 // on the store its turn, so a store's share is one flow turn a round whatever
-// its number of flows, and a round is counted per level. It walks no store or
-// flow that may not run, but for the one capped store a pool's caps allow.
+// its number of flows, and a round is counted per level. A store found at its
+// cap or bound leaves the ring, one step, and a store holding more than its
+// fair share gives the visit to a store holding none.
 func (s *Sched) next(k *class) *Entry {
 	// The count and the spare are this Next's: every return leaves them
 	// set, and a count carried in would make the next Next's first jump
 	// count as its second.
 	k.jumps, k.spare = 0, nil
-	skips := 0
 
 	for {
 		if k.ring.empty() {
+			// A store off the ring at its cap may run once nothing else
+			// waits: before a jump, since its work is not in debt.
+			if s.uncapStores(k) {
+				continue
+			}
+
 			if k.wheel.mask == 0 {
 				return nil
 			}
@@ -519,34 +565,25 @@ func (s *Sched) next(k *class) *Entry {
 			continue
 		}
 
-		if s.capped(sc) {
-			// ponytail: a stand-in for the caps. A capped store stays on the
-			// ring and is stepped over, one step, since New holds the cap at
-			// half the pool or more, so one store at a time holds its cap
-			// with a worker free. No per-flow cap is applied: a lone store's
-			// flow can take the whole pool beside a sibling with work. A
-			// per-store bound below the cap would let several stores be
-			// capped at once, and a Next finding them all capped would pass
-			// the sentinel and count a round nobody was given. Unlink a store
-			// at its cap, and add the per-flow cap, with the caps proper.
-			if skips++; skips > k.ringLen {
-				return nil
-			}
-
-			s.endTurn(sc)
-			step(&s.ops, &k.cur, k.cur.next)
+		if s.gated(sc) {
+			s.capStore(sc)
 
 			continue
+		}
+
+		if b := s.share(k, sc); b != nil {
+			if s.gated(b) {
+				s.capStore(b)
+
+				continue
+			}
+
+			sc = b
 		}
 
 		if e := s.turn(k, sc); e != nil {
 			return e
 		}
-
-		// The turn ended without a dispatch: a capped store's step-overs
-		// count again from here, so they end a Next only when every other
-		// store has had a turn since.
-		skips = 0
 	}
 }
 
@@ -554,21 +591,25 @@ func (s *Sched) next(k *class) *Entry {
 // the entry dispatched, or nil once the turn, and so the store's visit, ended
 // without one.
 func (s *Sched) turn(k *class, sc *storeClass) *Entry {
-	for sc.cur == &sc.ring {
-		s.flowRound(sc)
+	var fc *flowClass
+
+	for {
+		for sc.cur == &sc.ring {
+			s.flowRound(sc)
+		}
+
+		if fc = sc.cur.v; !s.flowGated(fc) {
+			break
+		}
+
+		s.capFlow(fc)
 	}
 
-	fc := sc.cur.v
 	q := k.quantum()
 
 	if !fc.turn {
 		if fc.where == inWheel {
-			// Released from the wheel: credited the quanta its rounds gave,
-			// in place of this turn's.
-			given := sc.qsum - fc.recSum
-			limit := uint64(max(-fc.deficit, 0)) + uint64(q)
-			fc.deficit = satAdd(fc.deficit, int64(min(given, limit)))
-			fc.where = onRing
+			s.release(fc, q)
 		} else {
 			fc.deficit = satAdd(fc.deficit, q)
 		}
@@ -584,13 +625,18 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 		fc.deficit -= ch
 		h.charge, h.state = ch, granted
 		fc.running++
+		fc.f.held++
+		sc.held++
 		sc.st.held++
 		s.inflight++
+		s.recount(sc)
 
 		if fc.len == 0 {
 			s.emptied(fc)
 			s.endVisit(k, sc)
 		}
+
+		s.gate(k, fc)
 
 		return h
 	}
@@ -609,6 +655,15 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	s.endVisit(k, sc)
 
 	return nil
+}
+
+// release credits fc, released from its store's flow wheel, the quanta its
+// rounds gave, in place of a turn's quantum q.
+func (s *Sched) release(fc *flowClass, q int64) {
+	given := fc.sc.qsum - fc.recSum
+	limit := uint64(max(-fc.deficit, 0)) + uint64(q)
+	fc.deficit = satAdd(fc.deficit, int64(min(given, limit)))
+	fc.where = onRing
 }
 
 // endTurn ends the turn of the flow at sc's cursor, if one is mid-turn.
@@ -703,6 +758,7 @@ func (s *Sched) settle(sc *storeClass) {
 	s.spliceFlows(sc)
 	sc.bbit = bitOf(sc.st.est)
 	k.bucketAdd(sc.bbit)
+	s.recount(sc)
 
 	// A store's slot always holds a flow of it due there (resit), so the
 	// ring is empty only if that invariant breaks; leave it then.
@@ -718,12 +774,6 @@ func (s *Sched) catchUp(sc *storeClass) {
 	sc.round += k.round - sc.rec
 	sc.qsum += k.qsum - sc.recSum
 	sc.rec, sc.recSum = k.round, k.qsum
-}
-
-// capped reports whether sc's store holds its cap while another store has
-// work waiting in the class.
-func (s *Sched) capped(sc *storeClass) bool {
-	return sc.st.held >= s.cfg.Cap && s.cls[sc.c].ringLen > 1
 }
 
 // runnable places a flow whose queue was empty and now holds one entry: on
@@ -754,6 +804,8 @@ func (s *Sched) parkIfShort(fc *flowClass) bool {
 }
 
 // ringFlow links fc onto its store's ring, and the store onto its class's.
+// Every path that puts a flow back with work, Add, place, repark and
+// forgive, comes here.
 func (s *Sched) ringFlow(fc *flowClass) {
 	sc := fc.sc
 	fc.turn = false
@@ -767,10 +819,26 @@ func (s *Sched) ringFlow(fc *flowClass) {
 	case inWheel:
 		s.unwheelStore(sc)
 		s.catchUp(sc)
-		s.joinRing(sc)
+		s.joinStore(sc)
 	case off:
-		s.joinRing(sc)
+		s.joinStore(sc)
+	case atCap:
+		s.recount(sc)
 	}
+}
+
+// joinStore puts sc, off the ring with a flow now on its ring, back on its
+// class's ring, or off the ring at its cap while it holds its bound: such a
+// store cannot run, and on the ring each Next would pay a step to take it off.
+func (s *Sched) joinStore(sc *storeClass) {
+	if s.atBound(sc.st) {
+		sc.where = atCap
+		s.recount(sc)
+
+		return
+	}
+
+	s.joinRing(sc)
 }
 
 // joinRing links sc onto its class's ring and into its quantum bucket.
@@ -786,20 +854,22 @@ func (s *Sched) joinRing(sc *storeClass) {
 	sc.where = onRing
 	sc.bbit = bitOf(sc.st.est)
 	k.bucketAdd(sc.bbit)
+	s.recount(sc)
 }
 
-// leaveRing unlinks sc, whose flow ring is empty, from its class's ring: it
-// sits out in the store wheel while a flow of it is parked, else it is off.
+// leaveRing unlinks sc, whose flow ring is empty, from its class's ring or
+// from its cap: it sits out in the store wheel while a flow of it is parked,
+// else it is off.
 func (s *Sched) leaveRing(sc *storeClass) {
-	k := &s.cls[sc.c]
-	if k.cur == &sc.n {
-		step(&s.ops, &k.cur, sc.n.next)
+	switch {
+	case sc.where != atCap:
+		s.unring(sc)
+	case sc.n.next != nil:
+		sc.n.unlink(&s.ops)
 	}
 
-	sc.n.unlink(&s.ops)
-	k.ringLen--
-	k.bucketDrop(sc.bbit)
 	sc.where = off
+	s.recount(sc)
 
 	if sc.wheel.mask != 0 {
 		s.sitOut(sc)
@@ -807,8 +877,18 @@ func (s *Sched) leaveRing(sc *storeClass) {
 }
 
 // sitOut parks sc, off the ring with a flow parked, in its class's store
-// wheel at the round its next flow slot comes due.
+// wheel at the round its next flow slot comes due; a store at its bound below
+// the cap stays off the ring at its cap instead, so no jump lands on a slot
+// whose stores cannot run.
 func (s *Sched) sitOut(sc *storeClass) {
+	if s.atBound(sc.st) {
+		// It returns at its own Done, which regate turns into a sit-out.
+		sc.where = atCap
+		s.recount(sc)
+
+		return
+	}
+
 	k := &s.cls[sc.c]
 	sc.rec, sc.recSum = k.round, k.qsum
 	sc.bbit = bitOf(sc.st.est)
@@ -857,12 +937,12 @@ func (s *Sched) park(fc *flowClass, need int64) {
 	fc.recSum = sc.qsum
 	s.wheelFlow(fc, sc.round+rounds(need, q))
 
-	switch {
-	case sc.where == onRing && sc.ring.empty():
-		s.leaveRing(sc)
-	case sc.where == off:
+	switch sc.where {
+	case onRing, atCap:
+		s.vacated(sc)
+	case off:
 		s.sitOut(sc)
-	case sc.where == inWheel:
+	case inWheel:
 		s.resit(sc)
 	}
 }
@@ -978,15 +1058,15 @@ func (s *Sched) emptied(fc *flowClass) {
 	case s.parked(fc):
 		sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 
-		if sc.where == inWheel {
+		switch sc.where {
+		case inWheel:
 			s.resit(sc)
+		case atCap:
+			s.vacated(sc)
 		}
 	case fc.where != off:
 		s.unringFlow(fc)
-
-		if sc.where == onRing && sc.ring.empty() {
-			s.leaveRing(sc)
-		}
+		s.vacated(sc)
 	}
 
 	fc.where, fc.turn = off, false

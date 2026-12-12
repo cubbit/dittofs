@@ -181,7 +181,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The per-store and per-flow cap is three quarters of the pool, rounded down, at least one worker, and with a pool of more than one at most the pool less one | invariant | §2.10, "per-store and per-flow cap" | T3.5 |
-| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
+| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A store off the ring at its per-store bound does not count as waiting, so another store may pass its cap beside it. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 | R27 | A store's dispatch is also gated by its per-store bound, which is inert while it equals the cap and, once lowered below the cap, binds whatever else waits. In E3 it always equals the cap; E4 lowers it to the throttle limit, never above the cap | invariant | §2.1; §2.9; §6, RFC 3 S17 | T3.3 |
 | R28 | No store gets a worker beyond its fair share, the pool divided by the stores holding or waiting for workers in the class being served, while another store with work waiting in that class holds none, but for D3's lag of up to one round while stores rejoining from the store wheel wait for their turns; a store holding no worker may always take its first, so a pool smaller than the waiting stores is served by the round robin (D13) | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 
@@ -242,7 +242,11 @@ already state with their two exceptions.
     other flows on the store with work waiting in it. A lower class's queue never caps a higher
     class, and class order never stops a capped store's worker from going to the higher class's
     other work, so no worker idles while the class being served waits (R26). A store also leaves
-    its rings while it holds its per-store bound, if E4 has lowered that below the cap (R27).
+    its rings while it holds its per-store bound, if E4 has lowered that below the cap (R27), and
+    caps no other store while it is off them, so another store may pass its cap beside it; a store
+    at its bound whose flows are all parked stays off its rings rather than sitting out in the store
+    wheel, and sits out at the `Done` that takes it below, so a jump never lands on a slot whose
+    stores cannot run.
   - Deficits are per flow and class, so are debt and parking (R17). A flow whose deficit plus one
     quantum of its own store's bucket (D4's bucket of that store's estimate, not the class
     quantum) still does not cover its head's charge, after an overrun returned by `Done`, does not
