@@ -825,8 +825,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - A call on a closed flow, a second `Flow.Close` among them, wraps `remote.ErrInvalid` (R8).
   - `StoreID` and `FlowID` are never zero and never reused within a process.
 - **Tests:** at `Syncer`'s and `Flow`'s methods, through the unexported registry from
-  `export_test.go`, since `Register` needs a `Store` value and none can be built before RFC 4 plan
-  epic 6 (T3.7 repeats them through `Register`). A table of each invalid call and its error
+  `export_test.go`, since `Register` refuses a nil `Store`, and building a real one is the opener's
+  work (T3.7 repeats them through `Register`). A table of each invalid call and its error
   (catches a refusal that returns `nil`, R8, R11). A thousand flows opened and closed on one store
   under `-race`, then `Unregister` succeeding (catches an open count that drifts). No test double.
 

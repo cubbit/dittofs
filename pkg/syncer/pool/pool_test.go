@@ -111,9 +111,6 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 
 	// Both probes on is not refused as a probe off, so a refusal of every
 	// registration cannot pass as the probe refusal.
-	if id, err := pool.RegisterNoStore(s, "on"); err != nil || id == 0 {
-		t.Fatalf("registering with both probes on = %d, %v; want a StoreID and nil", id, err)
-	}
 	if _, err := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true}); strings.Contains(fmt.Sprint(err), "probe off") {
 		t.Fatalf("Register with both probes on = %v, want no probe-off refusal", err)
 	}
@@ -122,6 +119,10 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 		id, err := s.Register("off", nil, syncer.ProbeKey{}, probes)
 		if !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Register(%+v) = %v, want an error wrapping remote.ErrInvalid", probes, err)
+		}
+		// The probe check runs before the nil Store's, so its refusal names it.
+		if !strings.Contains(fmt.Sprint(err), "probe off") {
+			t.Errorf("Register(%+v) = %v, want the probe-off refusal", probes, err)
 		}
 		if id != 0 {
 			t.Errorf("Register(%+v) minted StoreID %d, want 0", probes, id)

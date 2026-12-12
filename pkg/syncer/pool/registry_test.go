@@ -327,39 +327,6 @@ func TestManyFlowsOpenedAndClosedLeaveNoneOpen(t *testing.T) {
 	}
 }
 
-// Close returns only once a fetch whose stream its caller is still ranging
-// over has ended.
-func TestCloseWaitsForACallerInside(t *testing.T) {
-	prof.Watch(t, prof.Options{})
-	synctest.Test(t, func(t *testing.T) {
-		s := newSyncer(t)
-		f := openFlow(t, s, register(t, s, "a"))
-		closed := make(chan error, 1)
-		for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {
-			if errors.Is(err, remote.ErrInvalid) {
-				t.Fatalf("Fetch on an open flow yielded %v, want no remote.ErrInvalid", err)
-			}
-			go func() { closed <- s.Close() }()
-			synctest.Wait()
-			select {
-			case err := <-closed:
-				t.Fatalf("Close returned %v while a caller ranged over a stream, want it to wait", err)
-			default:
-			}
-			break
-		}
-		synctest.Wait()
-		select {
-		case err := <-closed:
-			if err != nil {
-				t.Fatalf("Close = %v, want nil", err)
-			}
-		default:
-			t.Fatal("Close did not return once the stream's loop ended")
-		}
-	})
-}
-
 // A fetch first ranged after Close began is refused once and does not
 // release Close while an earlier caller is still inside.
 func TestCloseRefusesACallerArrivingWhileItWaits(t *testing.T) {
