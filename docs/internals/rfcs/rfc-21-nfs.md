@@ -3505,6 +3505,7 @@ expects these and the one cluster entry below the table.
 | pynfs `WRT2`: a `WRITE` under the all-ones stateid | the all-ones stateid is refused where data changes, by §5.2's decision against RFC 8881 §8.2.3 |
 | pynfs `EXCHANGE_ID` tests that leave more than 16 unconfirmed clients from one source (`EID1`, `EID1b`, `EID2`, `EID5a`–`EID5h`, `EID6a`, `EID9`) | at most 16 pending proposals per source address, past which an `EXCHANGE_ID` is answered `NFS4ERR_DELAY` ([RFC 14 §2.9](rfc-14-open-state.md#2.9%20Clients%20pending%20confirmation)) |
 | pynfs directory-delegation and `CB_NOTIFY` tests (`GET_DIR_DELEGATION`) | no directory delegations (§5.3) |
+| pynfs `nfs4.1` reboot tests (`REBT*`), which expect `CREATE_SESSION` under the client ID from before the restart to be `NFS4ERR_STALE_CLIENTID` | the client record is durable, so `CREATE_SESSION` under it is accepted after a restart (§3.2), and the client learns to reclaim from `SEQ4_STATUS_RESTART_RECLAIM_NEEDED` (§5.4) |
 | pynfs `SP4_SSV` state-protection tests | `SP4_SSV` refused (§3.3) |
 | pynfs and xfstests `ALLOCATE` / `fallocate` reservation tests | `ALLOCATE` not served (§9.3) |
 | pynfs labeled-NFS tests (`sec_label`) | no labeled NFS (§8.2) |

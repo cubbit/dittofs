@@ -69,6 +69,13 @@ again; any other verb, as the delegation tests' `unlink`, is answered at once
 with nothing done. After each restart a test reclaims and waits out the grace,
 one lease and 5 s: the fixture's 30 s lease is a setting the node reads again
 as it starts.
+Its cells grade against `known-reboot.yaml`, since pynfs lists every test
+outside the flag as skipped. At minor 1 each reboot test stops where pynfs
+wants `NFS4ERR_STALE_CLIENTID` for a `CREATE_SESSION` under the client ID from
+before the restart, which the node accepts (RFC 21 §3.2), so none reaches its
+reclaims there. At minor 0, `REBT8` gets no read delegation to reclaim, as the
+node grants none to NFSv4.0 clients (RFC 21 §5.3), and pynfs passes it with a
+warning.
 
 CI runs the `badger` cells, and the `minor-2` and `kerberos` options, on pull
 requests, and the `reboot` option nightly. The `badger-s3` cells keep a

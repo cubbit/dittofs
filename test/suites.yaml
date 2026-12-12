@@ -853,6 +853,7 @@ suites:
           --serverhelper {restart} {names}
         names: reboot
         matrix: { profile: [badger], minor: ["0", "1"] }
+        known: test/nfs-conformance/pynfs/known-reboot.yaml
         tier: nightly
         timeout: { test: 45m }
   wpts:
