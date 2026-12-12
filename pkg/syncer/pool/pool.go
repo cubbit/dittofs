@@ -60,15 +60,19 @@ type Config struct {
 	// never less than Max.
 	MaxDecodeLen int64
 
-	// HeaderCap is the block format's header cap.
+	// HeaderCap is the block format's header cap: the largest header the
+	// codec writes, its fixed fields, MaxChunks index entries and one census
+	// entry per transform stage at its longest (RFC 3 §2.2).
 	HeaderCap int64
 
-	// BlockTarget is the largest block target of the namespaces served at
-	// start.
+	// BlockTarget is the largest block target any served namespace has
+	// used, not only its current one: a target lowered with no migration
+	// leaves its older, larger blocks in place.
 	BlockTarget int64
 
 	// MaxChunks is the block format's cap on the chunks one block carries,
-	// its count cap N (RFC 2 §5, P4).
+	// its count cap N (RFC 2 §5, P4): at least the largest any served
+	// namespace uses, never one namespace's smaller setting.
 	MaxChunks int
 
 	Clock  Clock
@@ -106,7 +110,7 @@ func New(cfg Config) (syncer.Syncer, error) {
 	if err := cfg.check(); err != nil {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
-	maxBlock := largestBlock(cfg)
+	maxBlock := LargestBlock(cfg)
 	return &pool{
 		cfg:     cfg,
 		halves:  [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
@@ -134,13 +138,14 @@ type pool struct {
 	// caller adds one, then reads closed and, if set, takes its one back and
 	// is refused. Whoever brings inside to zero with closed set closes
 	// drained, once, so Close never polls and holds no lock while it waits.
-	closed atomic.Bool
-	inside atomic.Int64
+	closed    atomic.Bool
+	inside    atomic.Int64
+	drained   chan struct{}
+	drainOnce sync.Once
+
 	// closeHook, when set, runs in Flow.Close between setting the flow's
 	// closed flag and taking it out of the halves; only tests set it.
 	closeHook func()
-	drained   chan struct{}
-	drainOnce sync.Once
 }
 
 // store is one registered store and the flows open on it.

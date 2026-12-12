@@ -43,11 +43,11 @@ const (
 	Closed
 
 	// NumReasons is the count of reasons, None included: a new reason goes
-	// above it.
+	// before it in the list.
 	NumReasons
 )
 
-var reasons = [...]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
+var reasons = [NumReasons]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
 
 // Error names the reason as the refusal counter's label does.
 func (r Reason) Error() string {

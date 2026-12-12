@@ -103,6 +103,3 @@ func SetCloseHook(s syncer.Syncer, hook func()) { s.(*pool).closeHook = hook }
 
 // WorkerCap is the per-store and per-flow cap of a half of pool workers.
 func WorkerCap(pool int) int { return workerCap(pool) }
-
-// LargestBlock is the largest encoded block cfg gives.
-func LargestBlock(cfg Config) int64 { return largestBlock(cfg) }

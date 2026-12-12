@@ -742,7 +742,12 @@ func brokenSubjects() []brokenSubject {
 		{"a bound under any material following its own settings", broken(func(f *frame) transform.Transform { return settingsBound{f} }),
 			map[string]string{"bound": "over the default decoder's MaxEncodedLen(1, nil) = 3"}},
 		{"a bound that shrinks as n grows", broken(func(f *frame) transform.Transform { return boundBy{frame: f, pinned: 2, loose: 2, at: 99} }),
-			map[string]string{"monotone": "MaxEncodedLen(100, pinned) = 104, below MaxEncodedLen(99, pinned) = 105"}},
+			map[string]string{
+				"monotone": "MaxEncodedLen(100, pinned) = 104, below MaxEncodedLen(99, pinned) = 105",
+				"overhead": "MaxEncodedLen(100, pinned) - 100 = 4, below MaxEncodedLen(99, pinned) - 99 = 6",
+			}},
+		{"an overhead that shrinks as n grows", broken(func(f *frame) transform.Transform { return boundBy{frame: f, pinned: 1, loose: 1, at: 99} }),
+			map[string]string{"overhead": "MaxEncodedLen(100, pinned) - 100 = 4, below MaxEncodedLen(99, pinned) - 99 = 5"}},
 		{"state shared between calls", broken(newShared),
 			map[string]string{"concurrent": "a concurrent Encode gave another body than a sequential one"}},
 		{"a foreign error on a flip", broken(func(f *frame) transform.Transform { return foreign{f} }),

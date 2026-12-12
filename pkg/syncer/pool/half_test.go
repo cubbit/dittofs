@@ -545,38 +545,46 @@ func TestWorkerCap(t *testing.T) {
 	}
 }
 
-// No block the format allows encodes past the largest encoded block: the
-// header at its cap and each chunk at its raw length plus the overhead at
-// Max, for the worst blocks a fold can close, and the figure saturates rather
-// than overflowing.
-func TestLargestBlockHoldsEveryBlock(t *testing.T) {
-	for _, cfg := range []pool.Config{validConfig(), func() pool.Config {
+// The largest encoded block is tight: the worst block a fold can close, its
+// header at the cap and MaxChunks chunks whose raw bytes reach BlockTarget +
+// Max - 1, each at its raw length plus the overhead at Max, encodes to the
+// figure less at most one byte, at three chunk caps and targets. The figure
+// saturates rather than overflowing, whichever field is too large.
+func TestLargestBlockIsTheWorstBlockItBounds(t *testing.T) {
+	with := func(target, header int64, chunks int) pool.Config {
 		c := validConfig()
-		c.BlockTarget, c.HeaderCap, c.MaxChunks = carver.MaxBlockTarget, 4096, 1024
+		c.BlockTarget, c.HeaderCap, c.MaxChunks = target, header, chunks
 		return c
-	}()} {
-		overhead := cfg.MaxDecodeLen - cfg.Max
+	}
+	for _, cfg := range []pool.Config{
+		validConfig(),
+		with(4<<20, 4096, 16),
+		with(carver.MaxBlockTarget, 4096, 1024),
+	} {
 		n := int64(cfg.MaxChunks)
-		// The fold closes a block at the first chunk that takes it to the
-		// target, so its chunks' raw bytes are at most BlockTarget + Max - 1.
+		// The fold closes a block at the chunk cap, or at the first chunk
+		// that takes it to the target, so its raw bytes reach at most
+		// BlockTarget + Max - 1, which n chunks of at most Max can hold here.
 		most := cfg.BlockTarget + cfg.Max - 1
-		worst := map[string]int64{
-			"MaxChunks chunks of one byte":                   n * (1 + overhead),
-			"MaxChunks chunks filling the block":             most + n*overhead,
-			"chunks of Max filling the block, under the cap": most + min(n, most/cfg.Max+1)*overhead,
+		if n*cfg.Max < most {
+			t.Fatalf("config %+v: %d chunks of Max cannot reach %d raw bytes, so the worst case below is not one", cfg, n, most)
 		}
-		figure := pool.LargestBlock(cfg)
-		for name, chunks := range worst {
-			if got := cfg.HeaderCap + chunks; got > figure {
-				t.Errorf("block target %d, header cap %d: %s encodes to %d, past the largest encoded block, %d",
-					cfg.BlockTarget, cfg.HeaderCap, name, got, figure)
-			}
+		worst := cfg.HeaderCap + most + n*(cfg.MaxDecodeLen-cfg.Max)
+		if got := pool.LargestBlock(cfg); got < worst || got > worst+1 {
+			t.Errorf("LargestBlock with block target %d, header cap %d, %d chunks = %d, want %d to %d, the worst block",
+				cfg.BlockTarget, cfg.HeaderCap, n, got, worst, worst+1)
 		}
 	}
-	cfg := validConfig()
-	cfg.MaxDecodeLen = math.MaxInt64
-	if got := pool.LargestBlock(cfg); got != math.MaxInt64 {
-		t.Errorf("LargestBlock with MaxDecodeLen at the largest int64 = %d, want %d", got, int64(math.MaxInt64))
+	for name, bad := range map[string]func(*pool.Config){
+		"MaxDecodeLen": func(c *pool.Config) { c.MaxDecodeLen = math.MaxInt64 },
+		"BlockTarget":  func(c *pool.Config) { c.BlockTarget = math.MaxInt64 },
+		"HeaderCap":    func(c *pool.Config) { c.HeaderCap = math.MaxInt64 - c.BlockTarget },
+	} {
+		cfg := validConfig()
+		bad(&cfg)
+		if got := pool.LargestBlock(cfg); got != math.MaxInt64 {
+			t.Errorf("LargestBlock with %s too large to sum = %d, want %d", name, got, int64(math.MaxInt64))
+		}
 	}
 }
 
@@ -986,7 +994,7 @@ func TestUploadOnAClosingFlowDisplacesNoWaiter(t *testing.T) {
 		})
 		release := make(chan struct{})
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
-		errs := make(chan error, 9)
+		errs := make(chan error, 10)
 		name := 0
 		start := func(f syncer.Flow, class int, out chan<- error) {
 			i := name
@@ -1013,10 +1021,26 @@ func TestUploadOnAClosingFlowDisplacesNoWaiter(t *testing.T) {
 			t.Fatalf("Flow.Close = %v, want nil", err)
 		}
 
-		for _, fs := range r.s.Stats().Upload.Flows {
-			if fs.Flow == y.ID() && fs.QueueDepth.Speculation != 4 {
-				t.Errorf("the other flow's queued speculation after a call on the closing flow = %d, want 4, none displaced", fs.QueueDepth.Speculation)
+		speculation := func() int {
+			for _, fs := range r.s.Stats().Upload.Flows {
+				if fs.Flow == y.ID() {
+					return fs.QueueDepth.Speculation
+				}
 			}
+			t.Fatalf("Stats lists no flow %d", y.ID())
+			return 0
+		}
+		if got := speculation(); got != 4 {
+			t.Errorf("the other flow's queued speculation after a call on the closing flow = %d, want 4, none displaced", got)
+		}
+
+		// The control: the same call on an open flow does displace one, so
+		// the count above can tell.
+		z := openFlow(t, r.s, register(t, r.s, "third"))
+		start(z, pool.Background, errs)
+		returned(t, errs, 1, "the speculation an open flow's call displaced", isThrottled)
+		if got := speculation(); got != 3 {
+			t.Errorf("the other flow's queued speculation after a call on an open flow = %d, want 3, one displaced", got)
 		}
 		close(release)
 		collect(t, errs, 9, "an upload on the other flow", isNil)

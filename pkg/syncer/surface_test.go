@@ -48,6 +48,7 @@ var frozen = map[string][]string{
 	"pool": {
 		"type Clock interface{After(d time.Duration) <-chan struct{}; Elapsed() time.Duration}",
 		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; MaxChunks int; Clock Clock; Logger *slog.Logger}",
+		"func LargestBlock(c Config) int64",
 		"func New(cfg Config) (syncer.Syncer, error)",
 	},
 	"pool/internal/sched": {

@@ -60,12 +60,11 @@ const (
 // folded transfer moves them by one eighth like any other rather than
 // replacing them. One failed first transfer, a byte then a 30 s hang, leaves
 // (7/8 × R × 1 s) / (7/8 × 1 s + 30 s / 8), about R / 5.3, at any
-// configuration, not 1 B/s. The correction at each transfer's end repays any
-// error in a charge made at it; a store whose first transfers are charged far
-// off is the evidence to seed it from the link instead. Its cost is warm-up:
-// at a 1 MiB block the seed weighs about 20 blocks, so about 22 transfers
-// pass before real data outweighs it, and a fast store reaches half its true
-// rate only after about 34 folds. The correction at each end repays every
+// configuration, not 1 B/s. A store whose first transfers are charged far off
+// is the evidence to seed it from the link instead. Its cost is warm-up: at a
+// 1 MiB block the seed weighs about 20 blocks, so about 22 transfers pass
+// before real data outweighs it, and a store moving about 100 MiB/s reaches
+// half its true rate only after about 34 folds. The correction at each end repays every
 // charge, so only fairness between rounds is skewed meanwhile.
 const defaultRate = 20 << 20
 
