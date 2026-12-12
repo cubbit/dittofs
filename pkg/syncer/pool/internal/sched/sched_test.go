@@ -1748,3 +1748,17 @@ func TestHasHoldsAStoreUntilItsLastWorkerReturns(t *testing.T) {
 		t.Fatal("Has(1) after the last entry's Done = true, want false")
 	}
 }
+
+// A charge is capped at the largest block: an entry of twice its size is
+// charged as one of exactly it.
+func TestChargeIsCappedAtTheLargestBlock(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	big := r.add(1, Background, 2*block, 1)[0]
+	whole := r.add(1, Background, block, 1)[0]
+	r.next()
+	r.next()
+	if big.charge != whole.charge {
+		t.Errorf("charge of an entry of %d bytes = %d, want %d, the charge of the largest block, %d bytes", 2*block, big.charge, whole.charge, block)
+	}
+}
