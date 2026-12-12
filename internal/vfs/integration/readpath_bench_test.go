@@ -71,9 +71,13 @@ const (
 	// The accepted reply's head: xid, msg_type, reply_stat, the verifier's
 	// flavour and length, accept_stat.
 	rpcReplyHead = 6 * xdrWord
+	// fattr3: type, mode, nlink, uid, gid, size, used, rdev, fsid, fileid
+	// and the three times, 21 words (RFC 1813 section 2.6).
+	fattr3Len = 21 * xdrWord
 	// READ3res's words before its data: status, post_op_attr's
-	// attributes_follow, count, eof, the data's length.
-	read3Head   = 5 * xdrWord
+	// attributes_follow and the fattr3 it is followed by, count, eof, the
+	// data's length.
+	read3Head   = 5*xdrWord + fattr3Len
 	rpReplyHead = rpcReplyHead + read3Head
 )
 
