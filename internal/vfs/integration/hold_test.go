@@ -56,9 +56,21 @@ func composeAwaiting(t *testing.T, n int) (*composition, *awaiting) {
 	return composeOver(t, a.over), a
 }
 
+// cloneSpares is the content spares a clone's reservation asks the pool for:
+// its pieces need one each beside one more, and every source these tests
+// clone is one segment cap, so two.
+const cloneSpares = 2
+
 // startClone runs a clone of x from src to dst as the administrator, its
 // next clone held at phase 1 until release, and answers once it is held,
-// with the channel its answer arrives on.
+// with the channel its answer arrives on. A write holds content spares for
+// as long as it runs, so the pool the setup writes have drawn on may still
+// be refilling, in real time, when the clone's reservation asks for two.
+// The wait for them is the pause between attempts, not a proof the
+// reservation fits: Stats reports the ready spares with the ones an open
+// hold has, and the pool answers a clone's hold against ready minus held, so
+// a clone refused retry-later before its phase 1 (RFC 8 §10.2) is sent again,
+// as a client does, until it reaches it.
 func (c *composition) startClone(t *testing.T, src, dst vfs.Handle, x vfs.Extent) (cloned <-chan error, release func()) {
 	t.Helper()
 	entered, release := c.HoldNextClone()
@@ -66,7 +78,17 @@ func (c *composition) startClone(t *testing.T, src, dst vfs.Handle, x vfs.Extent
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), backstop)
 		defer cancel()
-		_, err := c.fs.Clone(ctx, c.admin, copyArgs(src, dst, x))
+		var err error
+		for {
+			if err = c.spares(ctx, cloneSpares); err != nil {
+				break
+			}
+			_, err = c.fs.Clone(ctx, c.admin, copyArgs(src, dst, x))
+			var d *vfs.Delay
+			if !errors.As(err, &d) || d.Cause != vfs.DelayCapacity {
+				break
+			}
+		}
 		ch <- err
 	}()
 	select {
@@ -77,6 +99,26 @@ func (c *composition) startClone(t *testing.T, src, dst vfs.Handle, x vfs.Extent
 		t.Fatalf("the clone's phase 1 did not reach the store within %v", backstop)
 	}
 	return ch, release
+}
+
+// spares returns once the composition's journal holds want content spares:
+// a write holds them while it runs and a reservation holds the ones its
+// pieces need, so a pool that served the setup writes may still be making
+// more, in real time, which no clock reaches. It polls the real condition.
+func (c *composition) spares(ctx context.Context, want int) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if js, ok := c.E.Stats().Journals[c.Dir]; ok && js.Stats != nil && js.Stats.Spares >= want {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Millisecond):
+		}
+	}
 }
 
 // waits takes n waits from a's reached, failing the test past the backstop:
