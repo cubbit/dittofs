@@ -51,8 +51,8 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 	default:
 		why = WaitersFull
 
-		if !s.atShare(fl, s.holders(fl)) {
-			if v := s.displaceable(fl, c); v != nil {
+		if m := s.holders(fl); !s.atShare(fl, m) {
+			if v := s.displaceable(fl, c, m); v != nil {
 				s.refuse(v, Displaced)
 
 				return v, nil
@@ -87,7 +87,8 @@ func (s *Sched) atShare(f *flow, m int) bool {
 }
 
 // displaceable returns the entry to refuse in place of a call of class c from
-// caller, under its share at a full bound, or nil when none may be.
+// caller, under its share at a full bound among m flows, or nil when none
+// may be.
 //
 // decision: a victim comes only from a flow other than the caller's at or
 // above its share, so no flow below its share is ever refused for the bound;
@@ -102,10 +103,8 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // ponytail: the scan walks every flow holding waiters, at most the bound, and
 // runs only at a full bound, never on dispatch. Keep the flows in buckets by
 // waiter count per class when a profile of an overloaded half shows it.
-func (s *Sched) displaceable(caller *flow, c Class) *Entry {
+func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 	var best *flow
-
-	m := s.holders(caller)
 
 	for n := s.holding.next; n != &s.holding; n = n.next {
 		s.ops++

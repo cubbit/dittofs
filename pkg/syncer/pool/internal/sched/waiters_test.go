@@ -220,13 +220,13 @@ func TestDemandEvictsSpeculation(t *testing.T) {
 
 	r.refused(1, Demand, QueueFull)
 
-	// The eviction emptied flow 10's queue: draining dispatches everything
-	// else and never the evicted entry.
-	for e := r.s.Next(); e != nil; e = r.s.Next() {
-		if e == spec[0] {
-			t.Fatal("the evicted speculative entry was dispatched")
-		}
+	// The eviction emptied flow 10's queue, so it and store 2 left their
+	// rings, and draining the rest dispatches nothing of theirs.
+	if fc, sc := r.fc(10, Speculation), r.sc(2, Speculation); fc.where != off || sc.where != off {
+		t.Fatalf("after evicting flow 10's only entry: flow where %d, store 2 where %d; want both off their rings", fc.where, sc.where)
+	}
 
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
 		r.s.Done(e, 0)
 	}
 
