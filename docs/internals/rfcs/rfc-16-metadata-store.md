@@ -1627,6 +1627,9 @@ type ControlPlaneTx interface {
 	User(p Principal) (User, bool, error)                           // tracked read
 	Holder(id ProtocolID) (User, bool, error)                       // tracked read, over the spelling's row and the record: the user or machine holding id
 	Group(p Principal) (Group, bool, error)                         // tracked read: false for a group marked deleted, or a principal of another kind
+	UserNamed(name string) (User, bool, error)                      // tracked read, over the name's index row and the record: a provisioning apply resolves a declaring name inside its transaction (RFC 13 §2.4)
+	GroupNamed(name string) (Group, bool, error)                    // tracked read, as UserNamed
+	ShareNamed(name string) (Share, bool, error)                    // tracked read, as UserNamed, under the share-name fold
 	Grant(share ShareID, p Principal) (ShareGrant, bool, error)     // tracked read: the stored grant, whose Version a write replacing or deleting it expects
 	Member(m Membership) (bool, error)                              // tracked read: whether the membership is stored; it has no version, so it exists or does not
 	Netgroup(name string) (Netgroup, bool, error)                   // tracked read, by name

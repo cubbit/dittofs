@@ -114,38 +114,56 @@ func (c ControlPlane) Group(ctx context.Context, p entity.Principal) (g entity.G
 // it; false when none holds it.
 func (c ControlPlane) UserNamed(ctx context.Context, name string) (u entity.User, found bool, err error) {
 	err = c.s.kv.View(ctx, func(r kv.Reader) error {
-		b, ok, err := get(r, nameKey(keys.NXUser, name))
-		if err != nil || !ok {
-			return err
-		}
-		id, err := decodeNameRow(b)
-		if err != nil {
-			return err
-		}
-		if u, found, err = userIn(r, entity.Principal{Kind: entity.PrincipalUser, ID: id}); err != nil || !found {
-			return err
-		}
-		u.Primary, err = primaryIn(r, u)
+		u, found, err = userNamedIn(r, name)
 		return err
 	})
 	return u, found, err
 }
 
+func (c controlTx) UserNamed(name string) (entity.User, bool, error) { return userNamedIn(c.tx, name) }
+
+// userNamedIn reads the name's index row and the user record it names.
+func userNamedIn(r kv.Reader, name string) (entity.User, bool, error) {
+	b, ok, err := get(r, nameKey(keys.NXUser, name))
+	if err != nil || !ok {
+		return entity.User{}, false, err
+	}
+	id, err := decodeNameRow(b)
+	if err != nil {
+		return entity.User{}, false, err
+	}
+	u, found, err := userIn(r, entity.Principal{Kind: entity.PrincipalUser, ID: id})
+	if err != nil || !found {
+		return entity.User{}, false, err
+	}
+	u.Primary, err = primaryIn(r, u)
+	return u, err == nil, err
+}
+
 // GroupNamed is the group the name names; false when none holds it.
 func (c ControlPlane) GroupNamed(ctx context.Context, name string) (g entity.Group, found bool, err error) {
 	err = c.s.kv.View(ctx, func(r kv.Reader) error {
-		b, ok, err := get(r, nameKey(keys.NXGroup, name))
-		if err != nil || !ok {
-			return err
-		}
-		id, err := decodeNameRow(b)
-		if err != nil {
-			return err
-		}
-		g, found, err = groupIn(r, entity.Principal{Kind: entity.PrincipalGroup, ID: id})
+		g, found, err = groupNamedIn(r, name)
 		return err
 	})
 	return g, found, err
+}
+
+func (c controlTx) GroupNamed(name string) (entity.Group, bool, error) {
+	return groupNamedIn(c.tx, name)
+}
+
+// groupNamedIn reads the name's index row and the group record it names.
+func groupNamedIn(r kv.Reader, name string) (entity.Group, bool, error) {
+	b, ok, err := get(r, nameKey(keys.NXGroup, name))
+	if err != nil || !ok {
+		return entity.Group{}, false, err
+	}
+	id, err := decodeNameRow(b)
+	if err != nil {
+		return entity.Group{}, false, err
+	}
+	return groupIn(r, entity.Principal{Kind: entity.PrincipalGroup, ID: id})
 }
 
 // groupIn reads p's group record, tracked in a transaction. A record marked
