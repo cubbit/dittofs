@@ -74,6 +74,7 @@ type Entry struct {
 	Refused Reason
 
 	n      node[*Entry]
+	sn     node[*Entry] // its link in the age list of queued speculation
 	fc     *flowClass
 	state  uint8
 	charge int64
@@ -129,6 +130,15 @@ type Sched struct {
 	cls      [classes]class
 	inflight int
 
+	// waiters is the half's queued entries, holding the flows holding any,
+	// m their count, spec the queued speculation, oldest first, and
+	// lastVictim the flow last displaced from.
+	waiters    int
+	holding    node[*flow]
+	m          int
+	spec       node[*Entry]
+	lastVictim FlowKey
+
 	// ops counts each operation on a queue, ring or wheel, cursor steps
 	// included: the scheduler's own output, read by its tests.
 	ops uint64
@@ -151,9 +161,11 @@ type flow struct {
 	// held is the workers held across classes, the per-flow cap's count,
 	// kept so a cap check reads one field rather than summing its classes'
 	// running counts.
-	held   int
-	closed bool
-	fc     [classes]flowClass
+	held    int
+	waiters int         // queued entries, across classes
+	wn      node[*flow] // its link in the list of flows holding waiters
+	closed  bool
+	fc      [classes]flowClass
 }
 
 // Where a store or a flow of one class is.
@@ -243,8 +255,8 @@ type flowClass struct {
 }
 
 // New returns an empty scheduler. It panics on a Config no fixed table
-// yields: a pool, cap or largest block below one, or a cap under half the
-// pool.
+// yields: a pool, cap, queue length, waiter bound or largest block below
+// one, or a cap under half the pool.
 //
 // decision: a cap under half the pool is refused because the cap rule and
 // the rule that no worker idles while work waits then contradict each other:
@@ -252,11 +264,13 @@ type flowClass struct {
 // worker free, so one would be served past its cap beside the other's work.
 // The syncer's cap, three quarters of the pool, is never under half of it.
 func New(c Config) *Sched {
-	if c.Pool < 1 || c.Cap < 1 || c.MaxBlock < 1 || 2*c.Cap < c.Pool {
+	if c.Pool < 1 || c.Cap < 1 || c.QueueLen < 1 || c.Waiters < 1 || c.MaxBlock < 1 || 2*c.Cap < c.Pool {
 		panic(fmt.Sprintf("sched: invalid Config %+v", c))
 	}
 
 	s := &Sched{cfg: c, stores: map[StoreKey]*store{}, flows: map[FlowKey]*flow{}}
+	s.holding.self()
+	s.spec.self()
 	for i := range s.cls {
 		k := &s.cls[i]
 		k.ring.self()
@@ -351,6 +365,7 @@ func (s *Sched) AddFlow(st StoreKey, f FlowKey) {
 	}
 
 	fl := &flow{key: f, st: x}
+	fl.wn.v = fl
 	for c := range fl.fc {
 		fc := &fl.fc[c]
 		fc.f, fc.sc = fl, &x.sc[c]
@@ -392,9 +407,12 @@ func (s *Sched) CloseFlow(f FlowKey) []*Entry {
 	return out
 }
 
-// Add queues e on its flow's queue of its class. A flow not open, never added
-// or closed, refuses it as Closed. It panics on an entry already queued or
-// holding a worker, and on a class that does not exist.
+// Add queues e on its flow's queue of its class, and returns the one entry,
+// if any, refused in its place, its Refused set to Displaced or Evicted. A
+// flow not open, never added or closed, refuses e as Closed; a full queue or
+// the waiter bound refuses it as QueueFull or WaitersFull. It panics on an
+// entry already queued or holding a worker, and on a class that does not
+// exist.
 func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	if e.state != idle || e.Class >= classes {
 		panic(fmt.Sprintf("sched: Add of an entry in state %d, class %d", e.state, e.Class))
@@ -406,15 +424,24 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	}
 
 	fc := &fl.fc[e.Class]
-	e.fc, e.state, e.Refused, e.n.v = fc, waiting, None, e
-	fc.queue.push(&s.ops, &e.n)
-	fc.len++
+
+	v, err := s.admit(fl, fc, e.Class)
+	if err != nil {
+		return nil, err
+	}
+
+	e.fc, e.state, e.Refused, e.n.v, e.sn.v = fc, waiting, None, e, e
+	s.enqueue(e)
 
 	if fc.len == 1 {
 		s.runnable(fc)
 	}
 
-	return nil, nil
+	if v != nil {
+		victims = []*Entry{v}
+	}
+
+	return victims, nil
 }
 
 // Remove takes a queued entry out of its queue and reports true. For an
@@ -1072,10 +1099,28 @@ func (s *Sched) emptied(fc *flowClass) {
 	fc.where, fc.turn = off, false
 }
 
-// unqueue unlinks a queued entry from its flow's queue.
+// enqueue links e at the tail of its flow's queue, and of the age list if it
+// is speculation, and counts it a waiter.
+func (s *Sched) enqueue(e *Entry) {
+	e.fc.queue.push(&s.ops, &e.n)
+	e.fc.len++
+	s.wait(e.fc.f, 1)
+
+	if e.Class == Speculation {
+		s.spec.push(&s.ops, &e.sn)
+	}
+}
+
+// unqueue unlinks a queued entry from its flow's queue and the age list, and
+// stops counting it a waiter.
 func (s *Sched) unqueue(e *Entry) {
 	e.n.unlink(&s.ops)
 	e.fc.len--
+	s.wait(e.fc.f, -1)
+
+	if e.sn.next != nil {
+		e.sn.unlink(&s.ops)
+	}
 }
 
 func (fc *flowClass) head() *Entry { return fc.queue.next.v }

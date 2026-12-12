@@ -436,7 +436,7 @@ func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 	// the store's rate to after, ends the entry having held held, and returns
 	// the operations of the Next that serves the flow's second entry.
 	lone := func(name string, rate, after int64, held func(charge int64) time.Duration) uint64 {
-		r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+		r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: maxBlock})}
 		r.s.AddStore(1, rate)
 		r.s.AddFlow(1, 1)
 		es := r.add(1, Background, maxBlock, 3)
@@ -453,7 +453,7 @@ func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 		return r.s.ops - before
 	}
 
-	q := ownQuantum(&store{est: New(Config{Pool: 1, Cap: 1, MaxBlock: maxBlock}).charge(&store{rate: slow}, maxBlock)})
+	q := ownQuantum(&store{est: New(Config{Pool: 1, Cap: 1, QueueLen: 1, Waiters: 1, MaxBlock: maxBlock}).charge(&store{rate: slow}, maxBlock)})
 	over := func(n int64) func(int64) time.Duration {
 		return func(ch int64) time.Duration { return time.Duration(ch + n*q) }
 	}
@@ -478,7 +478,7 @@ func TestDeepLoneDebtNextIsFlat(t *testing.T) {
 	// Two stores, each an hour in debt, parked to one slot: the Next that
 	// serves the first, and then the one that serves the second, each cost
 	// at most a re-park and a jump per store, not one per 63 quanta.
-	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: maxBlock})}
 	for st := range StoreKey(2) {
 		r.s.AddStore(st, fast)
 		r.s.AddFlow(st, FlowKey(st))
@@ -1003,7 +1003,7 @@ func TestClosedParkedFlowLeavesStoreWheel(t *testing.T) {
 // gave, not at the quantum current when it returns.
 func TestSlowStorePaysInQuantaGiven(t *testing.T) {
 	prof.Watch(t, prof.Options{})
-	r := &rig{t: t, s: New(Config{Pool: 1 << 20, Cap: 1 << 20, MaxBlock: 1 << 20})}
+	r := &rig{t: t, s: New(Config{Pool: 1 << 20, Cap: 1 << 20, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: 1 << 20})}
 	r.s.AddStore(1, 1<<20)
 	r.s.AddStore(2, 10<<20)
 	r.s.AddFlow(1, 1)
@@ -1243,7 +1243,7 @@ func TestQuantumBuckets(t *testing.T) {
 
 	for b := range 61 {
 		for _, est := range []int64{1 << b, 1<<b + 1, 1<<(b+1) - 1} {
-			s := New(Config{Pool: 8, Cap: 6, MaxBlock: est})
+			s := New(Config{Pool: 8, Cap: 6, QueueLen: 1, Waiters: 1, MaxBlock: est})
 			s.AddStore(1, rate)
 			s.AddFlow(1, 1)
 
@@ -1326,7 +1326,7 @@ func panicOf(f func()) (msg string) {
 
 // Each misuse the scheduler's caller can make panics with its own message: a
 // store removed with a flow open, even an idle one, a cap under half the
-// pool, an entry added while busy or with no such class, and a flow added on
+// pool, no queue length or waiter bound, an entry added while busy or with no such class, and a flow added on
 // a removed store or under a key already open.
 func TestPanics(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -1339,7 +1339,9 @@ func TestPanics(t *testing.T) {
 		{"RemoveStore with an open idle flow", func(r *rig) { r.store(1, 1); r.s.RemoveStore(1) }, "sched: store 1 removed with 1 flows open"},
 		{"setBound to zero", func(r *rig) { r.store(1); r.s.setBound(1, 0) }, "sched: bound 0 for store 1"},
 		{"setBound above the cap", func(r *rig) { r.store(1); r.s.setBound(1, 7) }, "sched: bound 7 for store 1"},
-		{"New with a cap under half the pool", func(*rig) { New(Config{Pool: 8, Cap: 3, MaxBlock: block}) }, "sched: invalid Config"},
+		{"New with a cap under half the pool", func(*rig) { New(Config{Pool: 8, Cap: 3, QueueLen: 1, Waiters: 1, MaxBlock: block}) }, "sched: invalid Config"},
+		{"New with no queue length", func(*rig) { New(Config{Pool: 8, Cap: 6, Waiters: 1, MaxBlock: block}) }, "sched: invalid Config"},
+		{"New with no waiter bound", func(*rig) { New(Config{Pool: 8, Cap: 6, QueueLen: 1, MaxBlock: block}) }, "sched: invalid Config"},
 		{"Add of a queued entry", func(r *rig) {
 			r.store(1, 1)
 			_, _ = r.s.Add(r.add(1, Background, block, 1)[0])
@@ -1467,7 +1469,7 @@ func TestFloorCreditAtTopQuantum(t *testing.T) {
 
 	const maxBlock = 1 << 40
 
-	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, MaxBlock: maxBlock})}
+	r := &rig{t: t, s: New(Config{Pool: 8, Cap: 6, QueueLen: 1 << 20, Waiters: 1 << 20, MaxBlock: maxBlock})}
 	r.s.AddStore(1, 1<<50) // an estimate near 2^20 ns
 	r.s.AddFlow(1, 1)
 	r.s.AddStore(2, 1) // an estimate of the largest charge
