@@ -64,6 +64,13 @@ var fixtureInstall = journal.InstallationID{'e', 'n', 'g', 'i', 'n', 'e'}
 // headroom, 1 reserve) instead of the defaults' 18 of 256 MiB each.
 var fixtureSettings = journal.Settings{Streams: 2, SpareTarget: 2}
 
+// SegmentCap is the format's segment size, in bytes: what every segment the
+// fixture's journal opens gives unless the row names another with
+// WithSegmentCap. A row derives from it how many content spares a reservation
+// raised at once takes - one per cap its bytes cross, plus one - which the
+// pool must hold ready before the call is served.
+const SegmentCap = journaltest.SegmentCap
+
 // sparesBackstop bounds the wait for a journal's first spares.
 const sparesBackstop = 10 * time.Second
 
