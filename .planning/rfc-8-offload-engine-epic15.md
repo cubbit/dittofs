@@ -35,6 +35,11 @@ record to the transaction T15.4 shapes and Mark's destroyed-material check to T1
 whose reseed reads the `encodings` T15.3 persists; epic 20, which reads the pipeline's outcomes and
 failing-file counts.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal
@@ -95,7 +100,7 @@ the RFC 8 §2.1 and §6.7 and RFC 6 §10.1 amendments (D12).
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Stats` and the declarations recorded in
   its T11.5.
 - **E2**, epic 12, red rows and test foundations: the fixture's component options and the rows
-  listed in `test/engine/known.yaml`.
+  listed in `test/engine/offload-known.yaml`.
 - **S1**, interfaces frozen: the end of epic 11.
 - **S2**, red rows in CI: the end of epic 12; this epic starts here.
 - **S3**, a pass runs end to end: the end of epic 16, over S5 and S6.
@@ -492,7 +497,7 @@ pkg/engine/
 internal/node/content/
   content.go               T15.5  Carver, Chain, Puts in Deps (D2)
   carver.go                T15.5  Settings(ns) over carve.NewSettings, BlockName, the fold's constructor
-test/engine/known.yaml     T15.5  41 messages rewritten; T15.10 O1's crash leg
+test/engine/offload-known.yaml  T15.5  41 messages rewritten; T15.10 O1's crash leg
 test/suites.yaml           T15.8  unit/engine-allocs; T15.3 the fuzz target's line
 docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.1's three rows, §3.1, §6.3, §6.7 (D12)
 docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content gains Budget, Abandon (D12)
@@ -707,7 +712,7 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
     configuration's provider), and, for D2, `Puts` (refusing a store outside the namespace's
     configuration, D16); `enginetest`'s `WithCarver` and
     `WithChain` composed through it, over one `keystest` provider per store configuration; every entry of
-    `test/engine/known.yaml` whose message is `fixture: the carver is not composed`, 41 of them,
+    `test/engine/offload-known.yaml` whose message is `fixture: the carver is not composed`, 41 of them,
     rewritten to `fixture: the syncer is not composed`, the refusal they now meet.
   - Epic 12's D8 controls for RFC 5's engine rows, made real with `WithChain`:
     `RestartWithFreshKeys()`, a restart over the same metadata store, journal directory and remote

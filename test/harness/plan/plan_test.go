@@ -46,7 +46,7 @@ func TestPRTier(t *testing.T) {
 		"lint-go", "lint-repo", "shellcheck",
 		"unit", "unit/windows", "unit/journal-index", "unit/journal-plant", "unit/journal-conformance-norace", "unit/adapter-allocs", "unit/nfs-pipeline-bench", "unit/carver-allocs", "unit/carver-rows", "unit/transform-allocs", "unit/remote-allocs", "unit/vfs-allocs", "unit/whole-tree",
 		"journal-conformance",
-		"engine-conformance", "engine-soak", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
+		"engine-conformance", "engine-soak", "engine-offload", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",

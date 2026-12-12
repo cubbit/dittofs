@@ -21,7 +21,8 @@ speculation budget, the `Stats` fields `Fetches`, `FetchBytes`, `Fills`, `Specul
 `SpeculationUsedBytes`, `Reresolves`, and the recorded declarations `Handle.Fill` and the flow's
 `Fetch` and `Prefetch`; **epic 16's T16.1**: the binding's `flow`, opened at attach as a demand flow, and
 every engine the fixture and the in-package tests build composing RFC 3's syncer over two in-memory
-stores, with `FaultRemote` real (its D9, D10), which T17.2's tests stand in for with a flow they open
+stores, with `Remote()` and `RemoteOf` real, faulted with `memory` rules (`Fail`, `Lose`, `Hold`, `Cut`,
+`Flip`; epic 12's D2 amendment) (its D9, D10), which T17.2's tests stand in for with a flow they open
 themselves until it lands (the offload plan's §3.3); **epic 16's T16.6**, the gates' switch
 `Deps.Gates policy.Gates` (its D6), which `fill` reads from T17.9;
 **S5's first half, partly**: RFC 3's syncer (`pkg/syncer/pool`) over RFC 4's in-memory store through
@@ -33,6 +34,11 @@ syncer options made real) and on **S6** for the rows that evict through the real
 `Release`.
 **Blocks:** epic 18, which calls T17.7's cancellation of queued speculation from `write.go` for
 every write it paces or refuses; epic 19, through track C's order only.
+
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
 
@@ -876,7 +882,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   - Each row that turns green here was seen failing on its own assertion with this epic's change to
     its path reverted, as epic 12's §9 asks.
 - **Tests:** `fill`'s table run ungated, every row filling (catches a gate that ignores the
-  switch, R63). The thirteen rows, in `engine-conformance`. Doubles: RFC 4's in-memory store, kind 2,
+  switch, R63). The thirteen rows, in `engine-offload` (epic 12's D9). Doubles: RFC 4's in-memory store, kind 2,
   under its fault wrapper, kind 3; the fixture's fault `kv.KV`, kind 3. "§7.1 the order" is also run
   once over a build with the two steps swapped, which must fail it (R51).
 - **Rules:** rule 6, the entries; rule 8, the rows run over the real journal on a real directory.

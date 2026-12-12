@@ -102,7 +102,7 @@ the cutting is fixed now, because changing it later re-cuts all stored content.
 - **chunker**, **carver** — the chunker says where a chunk ends; the carver runs
   it over a stretch and hashes each chunk ([§1.2](#1.2%20Two%20layers%3A%20the%20chunker%20and%20the%20carver)).
 - **stretch** — one unbroken run of a file's bytes handed to one call. Its end is
-  *real* (a hole, the file's end) or *artificial* (the offer stopped there); an
+  *real* (a hole, the file's settled end) or *artificial* (the offer stopped there); an
   artificial end leaves its tail uncut for the next offer ([§2.4](#2.4%20An%20artificial%20end%20leaves%20the%20tail%20uncut)).
 - **Target**, **Min**, **Max** — the one chunking setting, chosen per namespace,
   default 256 KiB, and the bounds derived from it, Target ÷ 4 and 4 × Target
@@ -460,7 +460,9 @@ which (`realEnd`):
 - **Real**: the bytes stop there for good — a hole, the file's settled end, or a
   neighbour already offloaded and committed as chunks — or the caller ends the
   stretch so that no chunk's commit passes the key budget ([§5.2](#5.2%20Packing%20rules)'s P2). The last chunk is cut at whatever length is left
-  ([§2.1](#2.1%20One%20unbroken%20stretch%20per%20call)).
+  ([§2.1](#2.1%20One%20unbroken%20stretch%20per%20call)). A file's end is settled once the tail's oldest byte has
+  reached the offload pass's maximum age ([RFC 8 §6.7](rfc-8-engine.md#6.7%20A%20run%20is%20what%20the%20journal%20offers%2C%20widened%20only%20to%20re-tile)); before that, a growing
+  file's current end is artificial.
 - **Artificial**: the caller stopped reading — the offer's byte limit, or its age
   ([RFC 1 §3.3](rfc-1-journal.md#3.3%20Offload)). The bytes carry on past the end; the caller just has not offered them.
 
@@ -479,7 +481,9 @@ boundary and cuts exactly as one long stretch would have.
 Two exceptions keep a tail from waiting forever:
 
 - **Age.** The caller **MAY** declare an artificial end real once the held tail's
-  oldest byte has reached the offload pass's maximum age ([RFC 8 §6.2](rfc-8-engine.md#6.2%20When%20a%20file%20is%20offered)). That is
+  oldest byte has reached the offload pass's maximum age ([RFC 8 §6.2](rfc-8-engine.md#6.2%20When%20a%20file%20is%20offered)),
+  for a tail held mid-file at a limit cut; at a file's end the settled-end rule
+  above decides, and the end is real. That is
   the only forced cut of a held tail, so a stream that stops writing is fully offloaded
   within that age.
 - **Widening back.** Where the chunk before the stretch is a ref shorter than

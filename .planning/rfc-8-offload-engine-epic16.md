@@ -21,7 +21,7 @@ series' names and labels).
 **Track:** B.
 **Epic 16 estimate: 10 subtasks, 24 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `WithSyncer`,
-`FaultRemote`, `RunPass`, `PrimaryPair` and `WithoutGates`, each refusing by name; **epic 13**'s
+`Remote()`, `RunPass`, `PrimaryPair` and `WithoutGates`, each refusing by name; **epic 13**'s
 `Tenant.Paused`, `SetTenant`, `CancelTenant` and `WaitTenant`; **epic 14**'s offload source,
 registered, rebuilt and posted, whose `Run` answers `Done` and offers nothing (its D7), and the
 removal source this epic adds the prune kind to; **epic 15**'s `offload.Run(ctx, offload.Deps,
@@ -37,6 +37,11 @@ which evicts what passes made offloaded, offloads at once from the refusal path'
 reads the put health T16.4 keeps and makes its gates obey T16.6's switch; epic 19, whose reseed
 gates the re-offer T16.3's passes make; epic 20, which reads the pass outcomes and put health
 T16.3 and T16.4 keep; and S3, which this epic's end is.
+
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
 
@@ -61,7 +66,7 @@ committed and reported offloaded, end to end: S3.
 - a share whose namespace's chunking settings are invalid or changed is refused at `Bind`, the
   change reported as a migration;
 - the fixture's gates' switch reruns every Group A row with every gate this part has built off;
-- every row T16.10 lists is green, and no other row's `known.yaml` message is stale.
+- every row T16.10 lists is green but the guard-is-not-a-fence row (#6580), and no other row's `known.yaml` message is stale.
 
 ### 1.1 In scope
 
@@ -104,7 +109,7 @@ made real; T16.10's rows; the RFC 8 §2.4 and §15.3 amendments (D11).
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Share.Store`, `Stats` and the
   declarations its T11.5 records.
 - **E2**, epic 12, red rows and test foundations: the fixture's component options, its controls and
-  the rows listed in `test/engine/known.yaml`.
+  the rows listed in `test/engine/offload-known.yaml`.
 - **S1**, interfaces frozen: the end of epic 11.
 - **S2**, red rows in CI: the end of epic 12.
 - **S3**, a pass runs end to end: the end of this epic, over S5 and S6.
@@ -173,7 +178,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R17 | At capture, under each file's guard, the engine records the pass's `Newest` and captured write namespace against the file, and clears them when the pass returns; a file has at most one entry | MUST | RFC 8 §6.4 (A pass in flight is registered) | T16.2 |
 | R18 | A removal record is pruned only once done and at or below the file's in-flight floor, the lowest `Newest` of the passes in flight, which the prune reads from the registry under the file's guard | MUST | RFC 8 §8.1, §6.4, §8.3 (F3); RFC 6 §6.2 | T16.2 |
 | R19 | §6.4 guard across a removal: an offer waits for a truncate stalled between its journal step and its transaction, and no ref lies past `size` after both | test row | RFC 8 §15.1, §6.4, §13 E6 | T16.10 |
-| R20 | §6.4 guard is not a fence: two engines each believing it is primary for one file, with separate guards; the store refuses the stale primary's commits on both paths | test row | RFC 8 §15.1, §6.4, §13 E17 | T16.10 |
+| R20 | §6.4 guard is not a fence: two engines each believing it is primary for one file, with separate guards; the store refuses the stale primary's commits on both paths | test row | RFC 8 §15.1, §6.4, §13 E17 | T16.10 (made real, stays red: #6580) |
 
 **Put health**
 
@@ -232,7 +237,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R43 | §6.6 minted names and intents: a retried put keeps its name and bytes, a new pass mints a new name, a removed intent fails the commit and the content is re-offered, a delayed delete touches no committed block | test row | RFC 8 §15.1 | T16.10 |
-| R44 | §6.7 widening: a release of an offloaded neighbour waits for the pass widened over it, and the new refs read correctly | test row | RFC 8 §15.1 | T16.10 |
+| R44 | §6.7 widening: a release of an offloaded neighbour succeeds mid-pass, the pass widened over it reads the neighbour's frozen old bytes, and the new refs read correctly | test row | RFC 8 §15.1 | T16.10 |
 | R45 | §6.7 stretch ends: passes cut by `limit` report no byte past `consumed`, the next starts at a content boundary, the chunking equals one pass over the whole file, and the tail is offloaded within the age ceiling | test row | RFC 8 §15.1 | T16.10 |
 | R46 | §6.8 per-block reporting: with the second of three block commits failed, the journal marks exactly the first and third blocks' extents | test row | RFC 8 §15.1 | T16.10 |
 | R47 | §5.1 overwrite waits for existence, the offload half: an overwrite inside an offloaded extent answers only after its existence commit wrote the overwrite record, and once the journal's record is dropped the range fails as **Lost**, never the offloaded bytes | test row | RFC 8 §15.1 | T16.10 |
@@ -329,7 +334,9 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   refused nil at `New` (R4), so every engine the fixture, the unit fixture and the in-package tests
   build has RFC 3's syncer over RFC 4's in-memory stores, two registered so a row can fault one
   store and not the other; every fixture share names the first unless it asks for the second.
-  `FaultRemote`'s rules match the store by name in the key RFC 8 §2.1's `Fault` is handed. `WithSyncer`
+  `Remote()` is the store the fixture's share names, and T16.1 adds `RemoteOf(store string)
+  *memory.Wrapper` for the second, each faulted with `memory` rules (`Fail`, `Lose`, `Hold`; epic 12's
+  D2 amendment). `WithSyncer`
   stays, accepted and composing nothing more, since 41 rows call it and the integration epic decides
   the options' fate (epic 12 §9). No marker. Prior art: the first part's fixture, which composes every
   member of `Deps`.
@@ -362,6 +369,15 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   writer of a held tenant, epic 14's pressure cap included, goes through it. A `decision:` at
   `retune`. Prior art: Kubernetes controllers' single reconcile of desired state
   (from memory).
+- **D14, the capture commits existence through the newest content write's version.** The pass's
+  capture commits a file's pending existence through the version of its newest content write, never
+  a pending removal's (`commitThrough`, not `commitNow`), and that version is the offer's `Through`
+  (epic 15 R11, T15.5). So it never waits on a removal stalled between its journal step and its
+  transaction, and what holds the offer back across such a removal is the offload guard alone (RFC 8
+  §6.4).
+  `TestRFC8A_GuardAcrossARemoval` relies on this: with the writes' existence committed first, it fails
+  if the guard is skipped. Prior art: `commitThrough` in `groupcommit.go`, which `Commit` already
+  uses for its range.
 
 ## 5. Target tree
 
@@ -384,7 +400,7 @@ pkg/engine/
   internal/policy/        T16.6  Gates, Ungated (D6)
   enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
-  enginetest/remote.go    T16.1  FaultRemote made real, over RFC 4's fault wrapper, two stores
+  enginetest/remote.go    T16.1  Remote made real and RemoteOf added, over RFC 4's fault wrapper, two stores
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
   enginetest/work.go      T16.3  BlockNextRun("offload") made real
   enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
@@ -399,7 +415,7 @@ internal/node/
   content/content.go      T16.1  the syncer built over the stores (pool.New, Register); T16.9 Params.Settings, Settings(ns) compares the recorded Target
   content/content_test.go T16.9  the comparison's table
 docs/internals/rfcs/rfc-8-engine.md  T16.6  §2.6's Deps gains Gates (D6); T16.7 §8.3's rule, E16 and §15.1's row clip a straddler (D4); §2.4 and §15.3's row are amended by this document's pull request (D11)
-test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
+test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten, entries removed, the rerun's entries added
 ```
 
 ## 6. Subtasks
@@ -435,13 +451,14 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
     `Share.Store` from that registration, and refuses a share whose configuration names no store,
     naming it (R3); the wiring closes the syncer after the engine. Epic 11's acceptance "a share with
     a zero `Store` binds" no longer holds and its test is rewritten to the refusal.
-  - In `enginetest`: every engine composes the syncer (D9); `FaultRemote(s sim.Fault)` made real
-    over RFC 4's fault wrapper. In-package tests that build `Deps` by hand get one from
-    `export_test.go`. Every `known.yaml` entry whose message is `fixture: the syncer is not composed`
+  - In `enginetest`: every engine composes the syncer (D9); `Remote()` made real, the share's store
+    under RFC 4's fault wrapper, and `RemoteOf(store string) *memory.Wrapper` added for the second
+    store (epic 12's D2 amendment). In-package tests that build `Deps` by hand get one from
+    `export_test.go`. Every `offload-known.yaml` entry whose message is `fixture: the syncer is not composed`
     rewritten, in the same change, to the first refusal its row meets now: `WithRefs`'s for a row
     that asks for it, since `New` checks it right after the syncer (epic 12 D1); `PrimaryPair`'s for
     a row that calls it before its first pass; otherwise the first unbuilt control it calls,
-    `fixture: RunPass is not built` for most.
+    `fixture: the offload pass is not built` for most.
     `Recorder()`, epic 12's D8 control for RFC 5's engine rows, made real: what the codec under the
     syncer recorded (RFC 4's outputs, such as its verification failures), read after the fact.
   Consumed by T16.3 (the flow a pass puts through), T16.4 (`Healthy`), T16.5 (the close order),
@@ -499,8 +516,9 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
 **Subtask T16.3 estimate: 3.25 man-days.**
 
 - **Track:** B. **Depends on:** T16.2.
-- **Covers:** R10, R11, R12, R13 (`Throttled`), R14, R15, R16, R48 (the passes' series).
+- **Covers:** R10, R11, R12, R13 (`Throttled`), R14, R15, R16, R48 (the passes' series); D14.
 - **Deliverables:**
+  - The capture commits each file's pending existence through its newest content write's version (D14).
   - In `pass.go`, the offload source's `Run`, replacing epic 14's D7 body and its `decision:`: it
     reads the batch's shard binding, gathers each file's dirty figures, calls `offloadDue` with
     `uploadWorkers` in `journalStats.Workers` (D8) and runs each pass it returns through `offload.Run`, one goroutine per pass
@@ -516,8 +534,8 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
     map[entity.NamespaceID]CarverStats` (epic 15 D14).
   - In `enginetest`: `RunPass(ctx, share)` made real, posting every dirty file of the share and
     waiting until their runs return; `BlockNextRun("offload", shard)` made real, a hold on the
-    in-memory store's next put for that shard (kind 3); every `known.yaml` entry whose message is
-    `fixture: RunPass is not built` rewritten to the failure it meets now, over the real journal the
+    in-memory store's next put for that shard (kind 3); every `offload-known.yaml` entry whose message is
+    `fixture: the offload pass is not built` rewritten to the failure it meets now, over the real journal the
     journal's `stub: Offload`; epic 15's O1 crash test (`TestRFC8A_OffloadSurvivesACrashInEachState`)
     rewritten to the same.
   Consumed by T16.4 to T16.10, epic 18 (the passes its refusal path's step 3 starts by posting
@@ -538,7 +556,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   itself returns `ErrThrottled`, and the file's count read through `offload.Stats` (catches a
   throttled pass counted, R13); `uploadWorkers` set to 2 on the instance with four block targets dirty, the offer read from
   the in-memory journal's offer record (catches an unbounded pass, R11); a file below the block target failed
-  twice through `FaultRemote` under pressure, then dispatched with pressure off and so placed in no
+  twice through a `Fail` rule on `Remote()` under pressure, then dispatched with pressure off and so placed in no
   pass, then due by age and failed again, its next dispatch on the test clock later than twice
   `offload.retry_min` with its jitter, where a reset backoff dispatches it within one (catches a
   `Done` resetting it); RFC 8 §6.1's "one run per
@@ -579,7 +597,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   every put and probe for 24 simulated hours, the tenant paused, its entries held, nothing
   dispatched, every count below five, and every file offered within one age tick of the faults
   clearing, with no pass dispatched before the probe turned the store healthy (R22, R25);
-  the pressure leg epic 14's T14.4 hands over, one file failing every put through a `FaultRemote`
+  the pressure leg epic 14's T14.4 hands over, one file failing every put through a `Fail` rule on `Remote()`
   rule matching its share's namespace, beside a second share on the same store whose file is written
   and offloaded at every age tick, so not every put in RFC 3 §2.8's failure window fails and the
   store stays put-healthy, which the test asserts at each tick, since a put-unhealthy store would
@@ -653,7 +671,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
 - **Acceptance criteria:**
   - With `Ungated()`, a put-unhealthy store's shards are never paused and every file with dirty
     bytes is due at each tick; a removing share is still paused.
-  - Every Group A row runs twice in `engine-conformance`, and every subtest is green or graded known
+  - Every Group A row runs twice in `engine-offload` (epic 12's D9), and every subtest is green or graded known
     at its own entry.
 - **Tests:** at `offloadDue`'s result and the scheduler's `Stats`: `Ungated()` with a put-unhealthy
   store, the tenant not paused and its passes dispatched (catches a gate that ignores the switch,
@@ -726,7 +744,7 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
   namespace before the flow opens, refuse the share with its error, the binding as it was, `Start`
   whole (R40), and keep the settings on the binding for its passes (§9). In `internal/node/content`,
   `Params.Settings` and `Settings(ns)` as D7 says, with its `decision:`; the fixture's settings table
-  registers `pkg/carver/section`. `TestRFC8C_Settings/the_pool_half` corrected to the row D11 amends
+  registers `pkg/carver/section`. `TestRFC8C_SettingsPoolHalf` corrected to the row D11 amends
   if it differs, and its `known.yaml` entry removed. Consumed by T16.3, which hands each pass the
   binding's settings.
 - **Acceptance criteria:**
@@ -750,19 +768,23 @@ test/engine/known.yaml    T16.1, T16.3, T16.6, T16.9, T16.10  messages rewritten
 **Subtask T16.10 estimate: 2.5 man-days.**
 
 - **Track:** B. **Depends on:** T16.6, T16.7, T16.8, T16.9. Also S5 and S6.
-- **Covers:** R8, R19, R20, R30, R34, R42, R43, R44, R45, R46, R47.
+- **Covers:** R8, R19, R20 (made real, stays red: #6580), R30, R34, R42, R43, R44, R45, R46, R47.
 - **Deliverables:** `PrimaryPair()` made real, a second engine over the fixture's store and journal
   directory with its own guard and a later node epoch. Each row below run over the real journal and
   corrected where it meets a detail its RFC row did not foresee, a correction that weakens the RFC
   row being an RFC amendment in the same pull request; each one's `known.yaml` entry removed, with
   its §3.2 rerun subtest's: `TestRFC8A_PerBlockReporting`, `TestRFC8A_GuardAcrossARemoval`,
-  `TestRFC8A_GuardIsNotAFence`, `TestRFC8A_MintedNamesAndIntents`, `TestRFC8A_Widening`,
+  `TestRFC8A_MintedNamesAndIntents`, `TestRFC8A_Widening`,
   `TestRFC8A_StretchEnds`, `TestRFC8A_TransferSurvivesARemoval`,
   `TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence`, `TestRFC8B_JoinWaitsForAPassInAStalledPut`.
   `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains §15.2's "§2.3 unbind and drop" leg with a
   pass in flight, green. Every other row's message checked against the failure it meets now.
+  `TestRFC8A_GuardIsNotAFence` stays red, its message rewritten to the failure it meets with the pair
+  real: a single node skips the comparison of the fenced epoch in both commits (RFC 6 §5.4), so
+  nothing refuses the stale primary until the cluster stage brings that comparison, and its entry
+  names #6580.
 - **Acceptance criteria:**
-  - Each listed row and its rerun subtest pass in `engine-conformance`, their entries gone; no
+  - Each listed row and its rerun subtest pass in `engine-offload`, their entries gone; no
     remaining entry's message is stale.
 - **Tests:** the rows. Each one's assertion is broken once by reverting the code it guards (the
   straddler's drop, the registry's floor, the join, the report per block) and seen failing on it

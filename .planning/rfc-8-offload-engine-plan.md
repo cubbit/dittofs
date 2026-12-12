@@ -168,13 +168,13 @@ first part's in-memory journal already holds the journal's two consumers.
 
 ### 1.4 What epic 12 must deliver
 
-**The suite and its registration.** The rows join the engine's conformance suite the first part
-registered, `engine-conformance` (`pkg/engine/conformance`, tag `engine_conformance`,
-`known: test/engine/known.yaml`, `tier: pr`, in group `engine`), so no new suite, tag or group is
-registered and RFC 8's suites paragraph needs no change. Each red row is one `known.yaml` entry as
-`CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue of the epic that turns it green;
-those issues exist before epic 12's pull request lands (§1.5's instruction). Four entries stay as
-they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
+**The suite and its registration.** The rows run in their own suite, `engine-offload`
+(`pkg/engine/conformance`, tag `engine_offload`, `known: test/engine/offload-known.yaml`,
+`tier: pr`), never in the first part's `engine-conformance`, whose tests and entries v1.0 keeps as
+they are (epic 12's D9); the two fold into one once v1.0 has shipped. Each red row is one
+`offload-known.yaml` entry as `CLAUDE.md` "By kind" lists its fields, with `issue:` the epic issue
+of the epic that turns it green; those issues exist before epic 12's pull request lands (§1.5's
+instruction). Four entries of `test/engine/known.yaml` stay as they are: `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_Clone`,
 `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8B_SharedJournal` already name #5757 ("the share
 limit and clone rows pass with the offload", under roadmap epic #5487), as the first part's epic 10
 does. They are not re-pointed. Epic 18's settled answer for a put-healthy store turns them green,
@@ -189,7 +189,7 @@ and the pull request that does so closes #5757 (`Closes #5757`).
   unsuitable journal at start; §2.5 unread range at start; §2.5 reseed gates offer and eviction; §6.6
   minted names and intents; §6.7 widening; §6.7 stretch ends; §9.1 clone keeps writes outside its
   extent (offload half); §9.1 no pre-clone fill (a leg this plan adds, a demand read's fill stalled,
-  since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence; §7.1 stale ref; §7.1 the
+  since the row's own leg pre-warms and is deferred with `PreWarm`, §6.1); §6.4 guard is not a fence (the cluster stage's, #6580); §7.1 stale ref; §7.1 the
   order; §7.2 streaming, verified; §7.2 fill cannot fail a read; §7.2 fill loses to a write; §7.7
   re-resolution; §5.1 durable commits; §5.1 overwrite waits for existence (offload half); §7.6 zero ref
   under an overwrite; §9.1 Lost source run carried; §9.1 one source state; §2.5 clone resumed at a full
@@ -400,7 +400,7 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
 | # | Epic | Content | Subtasks | Man-days | Track | Blocks |
 | --- | --- | --- | --- | --- | --- | --- |
 | 11 | **Interfaces** ⛔ | `Settings` keys, `WaitOffloaded`, `pkg/workqueue`'s surface; the component signatures agreed at S1a to S1d | 5 | 9.5 | team | **everything** |
-| 12 | **Red rows and test foundations** ⛔ | 50 rows in `engine-conformance`, red; the fixture's component options | 7 | 24 | team | **all testing** in 13 to 22 |
+| 12 | **Red rows and test foundations** ⛔ | 50 rows in `engine-offload`, red; the fixture's component options | 7 | 24 | team | **all testing** in 13 to 22 |
 | 13 | **The shared work scheduler** ⛔ | `pkg/workqueue`: keys and states, batches, backoff, reservations, fairness, watchdog turns | 7 | 20 | A | 14 |
 | 14 | **The work queue** ⛔ | the offload and removal sources, the four events, the age tick, the rescan, the first part's removal loop moved onto the scheduler; the rebuild's decoders fuzzed | 6 | 15 | A | 16, 18, 19, 20 |
 | 15 | **The offload pipeline** ⛔ | `offload/`: Capture to Mark over the store's existing calls; the chain pin; `encodings` at commit; O1 to O8 but O7, O1's crash leg over the real journal | 8 | 33.5 | B | 16 |
@@ -548,7 +548,7 @@ What each point means for this plan's epics:
   epic 17's tests open a flow over RFC 4's in-memory store themselves), E19 (the reseed gates the
   re-offer) and E20 (pass outcomes feed offload health).
 - **E15 and E16 block E17's finish.** Its conformance rows ask the carver, chain and syncer options
-  and `FaultRemote`, which epics 15 and 16 make real, so epic 17 builds from S2 but turns its rows
+  and `Remote()` with its `memory` rules (epic 12's D2 amendment), which epics 15 and 16 make real, so epic 17 builds from S2 but turns its rows
   green, and meets its "Done when", only after E16.
 - **E17** blocks E18 partly (speculation is cancelled on pressure), and E19 through track C's order
   only.
@@ -611,7 +611,7 @@ pkg/engine/                             the first part's package
 pkg/metadata/kvstore/                   E19: Inspect.Refs, Existence.Versions
 internal/node/                          E21: build and stop order, keys, alert rules
   content/                              the node's content wiring, moved from pkg/engine/enginewire by #5775; E15, E16: the carver, the transforms and the syncer built for the fixture; E21: stores, a codec.Store per store (D5), clients per store configuration
-test/engine/known.yaml                  E12
+test/engine/offload-known.yaml          E12
 ```
 
 ### 4.2 Decisions
@@ -721,9 +721,9 @@ S1d, and RFC 8 §15.3's "§2.1 declared interfaces" row stays green.
 
 **Epic 12 estimate: 7 subtasks, 24 man-days.**
 
-§1.4 whole: 50 rows written red over the fixture and listed in `known.yaml`, #5757's four entries
+§1.4 whole: 50 rows written red over the fixture and listed in `offload-known.yaml`, #5757's four entries
 left as they are, and the fixture's options for the new components. **Owns:** RFC 8 §15.1 to §15.3 for the
-rows §1.4 lists, and §15's composition rule. **Done when:** S2: `engine-conformance` runs them all,
+rows §1.4 lists, and §15's composition rule. **Done when:** S2: `engine-offload` runs them all,
 each red at its named check.
 
 **Expected content:**
@@ -861,8 +861,7 @@ messages rewritten. **Owns:** RFC 8
 §2.3's remote side, flow, key scope and the passes `Unbind` and `Drop` join, §2.4's chunking half
 (D11), §6.4, §8.3, §11.1's put-unhealthy pause. **Done when:** RFC 8 §15.1's "§6.6 minted names and intents", "§6.7 widening", "§6.7
 stretch ends", "§6.8 per-block reporting", "§6.4 guard across a
-removal", "§8.3 transfer survives a removal" (both orders, every removal kind), "§6.4 guard is not a
-fence", "§3.2 no gate is safety" and "§5.1 overwrite waits for existence" (offload half), §15.2's "§2.5
+removal", "§8.3 transfer survives a removal" (both orders, every removal kind), "§3.2 no gate is safety" and "§5.1 overwrite waits for existence" (offload half), §15.2's "§2.5
 join", and §15.3's "§2.4 settings" turn green; `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains
 §15.2's "§2.3 unbind and drop" leg with a pass in flight, green (§1.4); RFC 8 E6, E13, E16, E17, E39
 hold.
@@ -1135,10 +1134,10 @@ it after, as RFC 8 §2.6 orders.
 
 **Epic 22 estimate: 7 subtasks, 21.5 man-days.**
 
-`test/engine/known.yaml` burnt down to empty of this part's entries, as S5 and S6 land, and the
+`test/engine/offload-known.yaml` burnt down to empty but #6580's entry, as S5 and S6 land, and the
 benchmarks RFC 8 §15.4 names. Its size follows the components' and the journal's, not this part's
 (§6 point 2). **Owns:** RFC 8 §15.4 (B1 to B4, B6, B8; B5, B7 and B9 again with offload composed).
-**Done when:** every row of §1.4 is green over the real journal and the composed components, and each
+**Done when:** every row of §1.4 but #6580's is green over the real journal and the composed components, and each
 benchmark has a recorded baseline against LocalStack. A LocalStack baseline does not replace §15.4's
 proposed targets: the first real-service run does (§6.1).
 
@@ -1192,6 +1191,7 @@ proposed targets: the first real-service run does (§6.1).
 
 | Deferred | Why | Owner | Trigger |
 | --- | --- | --- | --- |
+| A delete fault in RFC 4's in-memory fault wrapper, which epic 22's soak needs for its refused delete | `memory.Wrapper`'s `Rule.Op` covers only put, get and health | the RFC 4 plan | epic 22 starts |
 | GC composed in the node, a namespace added to GC, GC's scheduler instance, the collection of the first object in §15.1's "§2.5 restart re-offer" (header; D3; #4276's GC half) | GC is planned later. Ceiling while it is: orphaned objects (§8.3's dropped refs, the abandoned intents of a restart, an `Abandon` after a put that landed) and dead blocks stay in the bucket and only grow, and no metric reports their rate; bucket-setting drift goes undetected while epic 18 evicts (the drift row below), so a loss it causes is permanent | RFC 9 | GC is built |
 | Snapshot-hold ordering in the pipeline, `Unbind`'s `keepHolds` offload, the cut's `PrepareCut` and `CommitCut`, `Deps.Gate` (RFC 8 §16 Q7), the clone across a cut and between batches (D7), the snapshot-capture visit of §15.1's "§2.5 metadata reconcile" | no snapshot exists before RFC 12 | RFC 12 | snapshots are built |
 | A re-home `Bind` joining the old namespace's passes, `State: Closing`'s clone counting, a re-home's switch, a copied image's `Fenced` state and §11.2's copied-image row (D8) | re-homes and namespace claims are RFC 27's | RFC 27 | RFC 27 is built |

@@ -53,6 +53,11 @@ gate on eviction, and whose reseed reads `Content.Materials` and unmarks through
 (T18.4); epic 21, which wires `Deps.Destroyed` from each store configuration's key provider (T18.4,
 D9); epic 22, which burns the rows down over the real journal once S6 lands.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal
@@ -981,12 +986,12 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     next retry, not at the deadline.
 - **Tests:**
   - **§10.2 retry later, the store legs** (R27, R22, R25),
-    `TestRFC8A_RetryLaterAtTheStore`, over `FaultRemote`'s outage,
+    `TestRFC8A_RetryLaterAtTheStore`, over a `Fail` rule on `Remote()` for the outage (epic 12's D2 amendment),
     quota, `413` and `403` rules: green over the in-memory journal;
   - **§2.5 clone resumed at a full limit, the remote half** (R27),
     `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, its restart handing `Start` both shares
     through the fixture's `CrashAll`, made real here: green, as above;
-  - **V20, the offload half** (R27), `TestV20/the_offload_half`: green;
+  - **V20, the offload half** (R27), `TestV20OffloadHalf`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
     `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`:
     green, their entries removed, and the pull request closing #5757;
@@ -999,11 +1004,11 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     (the leg the first part's `settled` answered `ErrNoSpace`);
   - a writer retrying with the store's fault switched from outage to quota mid-way: the next retry
     answers `ErrNoSpace` (R25).
-  Doubles: `FaultRemote`, RFC 4's fault wrapper (kind 3).
+  Doubles: `Remote()`, RFC 4's in-memory store under its fault wrapper, with `memory` rules (kind 3; epic 12's D2 amendment).
 - **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheShareLimit`,
   `TestRFC8A_RetryLaterAtTheStore`, `TestRFC8A_CloneResumedAtAFullLimit`,
   `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
-  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20/the_offload_half` removed, or a row over
+  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20OffloadHalf` removed, or a row over
   the real journal rewritten until S6 if any still fails there; rule 9: the deleted and kept
   markers.
 
