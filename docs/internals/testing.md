@@ -182,7 +182,11 @@ extra-trusted-public-keys = dittofs-nix-cache-1:exJ0N2AQfobuiU2WsLi2KnIVurRIDV03
 ```
 
 The cache holds the sources at the revisions `flake.lock` pins once a push to `develop` has run
-a cell that uses them.
+any cell that uses Nix. Determinate Nix does not substitute a git input, so CI copies each pinned
+source in from the cache before a cell evaluates the flake; on a host running Determinate Nix,
+`nix copy --from https://s3.cubbit.eu/dittofs-nix-cache <path>` does the same, with the path
+`nix-store --print-fixed-path --recursive sha256 <narHash> source` gives for each git input's
+`narHash` in `flake.lock`.
 
 `cthon04` and `nfstest` run only on a Linux host: they mount from a client in its own network
 namespace, as an ordinary user with passwordless `sudo`, and dtc runs everything as root, so it
