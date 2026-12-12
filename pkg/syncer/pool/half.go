@@ -66,9 +66,12 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // decision: RFC 3 §2.2 bounds a chunk's encoding at MaxDecodeLen(Max), so the
 // target is read as whole chunks of Max. A block cut into chunks shorter than
 // Max carries one fixed overhead per chunk beyond those counted, about 0.25%
-// at a 4 MiB block, and can exceed this figure by that much; the bound feeds
-// only the charge cap and the quantum, never an allocation. Count the
-// format's chunk-count cap instead if a block is ever sized from it.
+// at a 4 MiB block, and can exceed this figure by that much. Here it feeds
+// only the charge cap and the quantum, never an allocation, but RFC 3 uses
+// the figure as a bound in §2.2's per-worker memory bound, the staging budget,
+// the export parts cut at it and the copy-staging row, and each carries that
+// slack. A chunk-count field in Config, from which the per-chunk overhead of
+// the format's largest block can be counted, would withdraw it.
 func largestBlock(c Config) int64 {
 	chunks := (c.BlockTarget+c.Max-1)/c.Max + 1
 	if c.MaxDecodeLen > (math.MaxInt64-c.HeaderCap)/chunks {
