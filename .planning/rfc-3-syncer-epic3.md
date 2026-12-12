@@ -929,8 +929,9 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     giving its slot back through `Done(e, 0)` when `Remove` returns `false` and `e.Refused` is
     `None`, so the entry was dispatched; dispatch on every arrival and every slot returned;
     `Flow.Close` and `Close` as D6 says; D5's estimate, and the largest encoded block as RFC 3 §2.2
-    defines it from `Config`'s `HeaderCap`, `BlockTarget`, `Max` and `MaxDecodeLen`, which the
-    quantum and a whole-block fetch's charge read and E7's per-worker figure reuses.
+    defines it from `Config`'s `HeaderCap`, `BlockTarget`, `Max`, `MaxDecodeLen` and `MaxChunks`,
+    which the quantum and a whole-block fetch's charge read; E7's per-worker figure reuses
+    `HeaderCap` and `MaxDecodeLen` from `Config`, not this figure.
   - `upload.go`: `Upload` in the background class, charged at `size`, running `attempt` once with
     a `remote.Meter` that counts moved bytes for D5, returning its error as it is (D1).
   - `stats.go`: D11's counters and `Stats`' walk.
@@ -965,8 +966,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   idle: neither's busy count moves the other's (catches shared state, R3). The cap as a
   function, at 1 for pools of 1 and 2 (R25's floor and its pool-less-one ceiling), and as
   behaviour on pools of 8 and 1: on 8, a store holding all the workers gets none back while at or
-  past its cap of 6 beside a waiting store; on 1, the second store runs only once the first's
-  transfer ends. Pool 2 is not used for the behaviour, since there the fair share, one worker
+  past its cap of 6 beside a waiting store; on pool 1 the cap's floor of one lets the
+  first store run, and the second runs once its transfer ends. Pool 2 is not used for the behaviour, since there the fair share, one worker
   each, equals the cap and catches a broken cap first. In the bubble, a caller's `ctx` cancelled at the
   fake instant its entry is dispatched, over many seeds of which wake-up the `select` takes: the
   pool's busy count returns to zero every time (catches a `Remove` that drops a granted slot). An
