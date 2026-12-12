@@ -1057,8 +1057,10 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   one quantum of its own store; D7's and D8's victims; `SetRate`'s moves between buckets. The
   invariant layer, the RFC check, reads the model's plain counts and queues, never its rings or
   wheels, and a few fields the model records for it at its turn ends, releases and placings (the
-  quantum a flow may carry credit of, `lastQ` and `endQ`, and `stale`, whether anything has judged
-  a flow on its ring since its head or its store's estimate changed): RFC 3 S1, S3, S13, S17, S18, S20 and S22 as this epic reads them (`checkDispatch`,
+  quantum a flow may carry credit of, `lastQ` and `endQ`, and `stale`, set when a flow's head is
+  removed, or when its store's estimate changes so that neither its own quantum nor `lastQ`
+  covers its head, until its turn, a correction or its leaving the ring judges it again): RFC 3
+  S1, S3, S13, S17, S18, S20 and S22 as this epic reads them (`checkDispatch`,
   `checkAdmission`, `checkPlace`, `turnStarted`'s bound on a head's wait and on carried credit, and
   the ledger's reset rule). S17 but its throttle clause, checked at each dispatch rather than after
   an arrival, per class, with a store's first worker exempt from the fair share and a store not
@@ -1085,6 +1087,9 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   and is reverted (rule 10). The model keeps its own round numbers and debts as plain fields, so a
   wheel fault in `sched` is not copied into it. No double: the model is a second implementation the test compares
   against, never answering for `sched`.
+  Two replay rows, `TestCarryAcrossOwnQuantumFall` and its small-pool twin, replay recorded steps,
+  each an `op{kind, a, b, c}` literal, so a case does not depend on how runs are drawn; a failing
+  run's trace prints its steps in that form, ready to paste as a row.
 - **Changed merged code:** T3.8 changed two rules of the merged `sched`, both found by the model's
   S22 checks and both breaking S22 as merged: a flow whose queue empties drops its credit at once,
   rather than when its last transfer ends, and a flow whose turn a cap cuts short keeps at most one
