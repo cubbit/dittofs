@@ -262,6 +262,21 @@ func TestNoVictimBelowShare(t *testing.T) {
 	if got := r.fc(3, Background).len; got != 1 {
 		t.Fatalf("flow 3 below its share holds %d background entries, want its 1", got)
 	}
+
+	// A flow exactly at its share is at it: flow 1 holds 2 of the bound of 8
+	// among four flows, 2 × 4 = 8, so its background call is refused rather
+	// than displacing flow 2, which holds 4 background entries.
+	r = &rig{t: t, s: New(Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})}
+	r.store(1, 1, 2, 3, 4)
+	r.add(1, Demand, block, 2)
+	r.add(2, Background, block, 4)
+	r.add(3, Demand, block, 1)
+	r.add(4, Demand, block, 1)
+	r.refused(1, Background, WaitersFull)
+
+	if got := r.fc(2, Background).len; got != 4 {
+		t.Fatalf("flow 2 holds %d background entries after a call from a flow at its share, want its 4", got)
+	}
 }
 
 // An under-share demand displacing and a demand at its full queue evicting
