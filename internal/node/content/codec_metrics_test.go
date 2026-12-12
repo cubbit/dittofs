@@ -393,7 +393,9 @@ func unexported(t *testing.T, m *metrics.Metrics, expr string, stores ...string)
 
 // Two namespaces' codec recorders beside the syncer's series for the two
 // stores, under the same names: every series and label verifyAlert selects
-// is in the scrape under both names, and a planted rename is not.
+// is in the scrape under both names, and a planted rename is not. It holds
+// series and label names; the label values verifyAlert selects (half="fetch",
+// reason="verify") are covered by the decision: marker at verifyAlert.
 func TestVerifyAlertSelectsExportedSeries(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
