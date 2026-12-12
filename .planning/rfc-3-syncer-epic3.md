@@ -432,7 +432,11 @@ already state with their two exceptions.
   so no estimate, quantum or round count divides by zero or overflows. `pool` gives each store
   the default rate when it is registered, before its first `Add`. Before a store's first folded
   transfer the rate is 20 MiB/s per worker, RFC 3 §2.10's figure for a 4 MiB block in about 200
-  ms, behind a `decision:` marker: corrections at each end fix any error in it. `ponytail:` a mean with a fixed weight lags a store whose speed changes
+  ms, behind a `decision:` marker: corrections at each end fix any error in it. The two means
+  are seeded with what that rate moves in one second, whatever the block size, so a store's
+  first folded transfer moves them by one eighth like any other rather than replacing them: one
+  failed first transfer, a byte then a 30 s hang, leaves about a fifth of the default, not 1 B/s.
+  `ponytail:` a mean with a fixed weight lags a store whose speed changes
   faster than about eight transfers; upgrade to a time window when B3's wait exceeds one round
   after a store slows. E4's floor reads its own aggregate, not this. Prior art: TCP's smoothed
   round-trip time, a mean with weight one eighth (RFC 6298, from memory).
@@ -695,6 +699,7 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   func (s *Sched) AddStore(st StoreKey, rate int64)      // bytes per second per worker, the default at first (D5)
   func (s *Sched) RemoveStore(st StoreKey)               // at Unregister; dropped once no entry is granted (D6)
   func (s *Sched) SetRate(st StoreKey, rate int64)       // D5's mean, at least 1; re-buckets (D4)
+  func (s *Sched) Has(st StoreKey) bool                  // held, removed or not; pool's tests only (T3.5)
   func (s *Sched) AddFlow(st StoreKey, f FlowKey)
   func (s *Sched) CloseFlow(f FlowKey) []*Entry          // its queued entries, Refused = Closed; parked or not
   func (s *Sched) Add(e *Entry) (victims []*Entry, err error) // T3.4 adds refusals and victims
@@ -957,8 +962,12 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   `export_test.go`, with `attempt` a closure over the in-memory store's `Put` under E2's `Hold`
   (kind 2 under kind 3), in a bubble (kind 1). Sixteen uploads on pool 8: peak 8 (catches a second
   limiter or none, R1, R2). Each criterion above. The two halves each saturated with the other
-  idle: neither's busy count moves the other's (catches shared state, R3). A pool of 1 and of 2:
-  the cap at 1 (R25's floor and its pool-less-one ceiling). In the bubble, a caller's `ctx` cancelled at the
+  idle: neither's busy count moves the other's (catches shared state, R3). The cap as a
+  function, at 1 for pools of 1 and 2 (R25's floor and its pool-less-one ceiling), and as
+  behaviour on pools of 8 and 1: on 8, a store holding all the workers gets none back while at or
+  past its cap of 6 beside a waiting store; on 1, the second store runs only once the first's
+  transfer ends. Pool 2 is not used for the behaviour, since there the fair share, one worker
+  each, equals the cap and catches a broken cap first. In the bubble, a caller's `ctx` cancelled at the
   fake instant its entry is dispatched, over many seeds of which wake-up the `select` takes: the
   pool's busy count returns to zero every time (catches a `Remove` that drops a granted slot). An
   upload under `Hold` ending at the instant it started: the rate is unchanged and no charge is
