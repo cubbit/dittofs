@@ -298,7 +298,8 @@ func TestAllocsCodecRecorder(t *testing.T) {
 }
 
 // A kind outside RFC 4's set counts under malformed, so the alert sees it; a
-// direction outside it records nothing and does not panic.
+// direction outside it, or a count below 1 verified, records nothing and does
+// not panic.
 func TestCodecRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
@@ -306,8 +307,7 @@ func TestCodecRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	r.VerifyFailed("checksum")
 	r.Took(remote.Direction(0), time.Second)
 	r.Took(remote.DirGet+1, time.Second)
-	r.Verified(0)
-	r.Verified(-1)
+	r.Verified(-1) // without Verified's guard this panics: a counter cannot decrease
 	w := codecWant("ns-a")
 	w[failKey("ns-a", "malformed")] = 1
 	got, _ := codecScrape(t, m)

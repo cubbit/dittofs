@@ -338,9 +338,10 @@ var (
 // decision: the codec's failure kinds and directions are RFC 4 §4.12's,
 // restated because the codec passes them as plain values; a new kind needs an
 // RFC 4 amendment, whose review must reach this list. A kind outside it counts
-// under malformed, as a denial naming no known cause counts under none: the
-// alert cannot see a kind until the list has it, and a dropped failure would
-// let a recovered re-get cancel a real one, so the only alert would fail open.
+// under malformed, as a denial naming no known cause counts under an empty
+// cause: the alert cannot see a kind until the list has it, and a dropped
+// failure would let a recovered re-get cancel a real one, so the only alert
+// would fail open.
 // A direction outside the list records nothing, since no alert reads
 // codec_seconds. The directions are indexed by remote.Direction less one:
 // DirPut encodes, DirGet decodes.
@@ -384,9 +385,9 @@ var _ codec.Recorder = (*codecRecorder)(nil)
 // count and the delete on the last release. Share it when a third recorder
 // needs the same.
 //
-// Every series is resolved at
-// construction, so a call indexes and adds (RFC 25 §2.9), and every failure
-// kind is exported at 0 from then, since an alert reads them (RFC 25 §2.3).
+// Every series is resolved at construction, so a call indexes and adds (RFC
+// 25 §2.9), and every failure kind is exported at 0 from then, since an alert
+// reads them (RFC 25 §2.3).
 type codecRecorder struct {
 	key  recorderKey
 	refs int // under codecRecorders' lock
