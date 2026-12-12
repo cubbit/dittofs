@@ -62,7 +62,7 @@ func TestCoresCommitInTheirCallersTransaction(t *testing.T) {
 		var id entity.ShareID
 		audit := entity.AuditRecord{Target: entity.ResourceRef{Kind: entity.ResourceShare}, Outcome: []byte("applied")}
 		err := cp.Write(t.Context(), entity.WriteMeta{Audit: &audit}, func(tx entity.ControlPlaneTx) error {
-			_, wrote, err := createShare(t.Context(), tx, writeIn[apiv1.NewShare, struct{}]{Body: apiv1.NewShare{
+			_, wrote, err := createShare(t.Context(), tx, writeIn[apiv1.NewShare, struct{}]{d: Deps{Store: cp}, Body: apiv1.NewShare{
 				Spec:         apiv1.ShareSpec{Name: "photos", Path: "/photos", Namespace: idString(ns)},
 				ExportPolicy: apiv1.ExportPolicySpec{Flavors: []string{"sys"}, Clients: []apiv1.ClientRule{}},
 			}})
@@ -70,7 +70,7 @@ func TestCoresCommitInTheirCallersTransaction(t *testing.T) {
 				return fmt.Errorf("the share's core: %w", err)
 			}
 			id = entity.ShareID(wrote)
-			if _, _, err := putGrant(t.Context(), tx, writeIn[grantDoc, struct{}]{ID: wrote, Sub: idString(user.ID), Body: grantDoc{Spec: apiv1.GrantSpec{Access: "read"}}}); err != nil {
+			if _, _, err := putGrant(t.Context(), tx, writeIn[grantDoc, struct{}]{d: Deps{Store: cp}, ID: wrote, Sub: idString(user.ID), Body: grantDoc{Spec: apiv1.GrantSpec{Access: "read"}}}); err != nil {
 				return fmt.Errorf("the grant's core: %w", err)
 			}
 			return nil

@@ -85,10 +85,17 @@ type writing[B any] struct {
 
 // writeIn is all a write core reads besides its context and its
 // transaction. A core reads its caller from ctx, as every role check in it
-// does, so a caller other than a route, holding its own transaction with an
-// admin in ctx, is judged as an admin calling the route is. A core commits
-// nothing itself: whatever the transaction it is handed holds commits with
+// does; several cores judge no caller at all, so a caller other than a
+// route runs them as an admin, holding its own transaction with an admin in
+// ctx. A core commits nothing itself, by convention only: d holds the
+// store, and a core that wrote through it would commit outside the
+// transaction it is handed. Whatever that transaction holds commits with
 // it, or none of it does.
+//
+// A caller other than a route owes what the route does around the core: the
+// row's right gate, hidden's 404, the tag read in the transaction,
+// idempotency, the audit record, the wait for the write to be applied, and
+// start, set wherever its writes may start an operation.
 type writeIn[B, S any] struct {
 	ID     [16]byte // the record the write names; zero for a create
 	Sub    string   // the path's {sub} segment: a setting's key, a grant's principal
