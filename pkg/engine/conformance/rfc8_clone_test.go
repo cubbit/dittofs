@@ -11,7 +11,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
-	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
@@ -52,7 +51,7 @@ func TestRFC8A_Clone(t *testing.T) {
 	// copies' charge, the extent's dirty half with each write's records,
 	// stays below n, so n sizes the caps it crosses; the count stays within
 	// the fixture's content target, or the pool would never hold it.
-	const cloneSpares = (n+journaltest.SegmentCap-1)/journaltest.SegmentCap + 1
+	const cloneSpares = (n+enginetest.SegmentCap-1)/enginetest.SegmentCap + 1
 	f.AwaitSpares(cloneSpares)
 	// The test clock never moves, so a clone that waited on it, or on
 	// anything else, would answer the bound's deadline.
