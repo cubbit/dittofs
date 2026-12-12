@@ -814,7 +814,10 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   `sched.FlowKey` in each half (E1's D2); D6's count of callers inside the syncer. `New` builds
   the registry and calls T3.5's halves once they exist; until then a flow's transfer calls keep
   E1's not-built error. The registry makes no `Store` call. Consumed by T3.5 (flows' queues,
-  `Close`), T3.7 and E5 (probe groups by `ProbeKey`).
+  `Close`), T3.7 and E5 (probe groups by `ProbeKey`). As built, a flow holds no `sched.FlowKey`
+  yet, since no half exists to key it in: T3.5 adds the key per half and derives it from the
+  flow's `FlowID`. A flow's closed flag is an
+  atomic read with no lock until T3.5's `admit` reads it under the half's lock.
 - **Acceptance criteria:**
   - `OpenFlow` on an unknown `StoreID`, after `Close`, and `Unregister` with a flow open each wrap
     `remote.ErrInvalid` (R12); `Unregister` after the store's flows are closed succeeds, and the
@@ -822,8 +825,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - A call on a closed flow, a second `Flow.Close` among them, wraps `remote.ErrInvalid` (R8).
   - `StoreID` and `FlowID` are never zero and never reused within a process.
 - **Tests:** at `Syncer`'s and `Flow`'s methods, through the unexported registry from
-  `export_test.go`, since `Register` needs a `Store` value and none can be built before RFC 4 plan
-  epic 6 (T3.7 repeats them through `Register`). A table of each invalid call and its error
+  `export_test.go`, since `Register` refuses a nil `Store`, and building a real one is the opener's
+  work (T3.7 repeats them through `Register`). A table of each invalid call and its error
   (catches a refusal that returns `nil`, R8, R11). A thousand flows opened and closed on one store
   under `-race`, then `Unregister` succeeding (catches an open count that drifts). No test double.
 

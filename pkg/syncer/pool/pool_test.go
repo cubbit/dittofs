@@ -2,6 +2,7 @@ package pool_test
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -108,17 +109,20 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
 
-	// The not-built error both probes on returns is not the refusal, so a
-	// missing refusal cannot pass as one.
-	_, notBuilt := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
-	if notBuilt == nil || errors.Is(notBuilt, remote.ErrInvalid) {
-		t.Fatalf("Register with both probes on = %v, want the not-built error, which wraps no remote error", notBuilt)
+	// Both probes on is not refused as a probe off, so a refusal of every
+	// registration cannot pass as the probe refusal.
+	if _, err := s.Register("on", nil, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true}); strings.Contains(fmt.Sprint(err), "probe off") {
+		t.Fatalf("Register with both probes on = %v, want no probe-off refusal", err)
 	}
 
 	for _, probes := range []syncer.Probes{{PutProbe: false, GetProbe: true}, {PutProbe: true, GetProbe: false}, {}} {
 		id, err := s.Register("off", nil, syncer.ProbeKey{}, probes)
 		if !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Register(%+v) = %v, want an error wrapping remote.ErrInvalid", probes, err)
+		}
+		// The probe check runs before the nil Store's, so its refusal names it.
+		if !strings.Contains(fmt.Sprint(err), "probe off") {
+			t.Errorf("Register(%+v) = %v, want the probe-off refusal", probes, err)
 		}
 		if id != 0 {
 			t.Errorf("Register(%+v) minted StoreID %d, want 0", probes, id)
