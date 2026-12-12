@@ -90,15 +90,15 @@ func (s *Sched) atShare(f *flow, m int) bool {
 // caller, under its share at a full bound among m flows, or nil when none
 // may be.
 //
-// decision: a victim comes only from a flow other than the caller's at or
-// above its share, so no flow below its share is ever refused for the bound;
+// decision: a victim comes only from a flow at or above its share, which the
+// caller's never is, so no flow below its share is ever refused for the bound;
 // the fullest flow is always one, since the caller is below its share and the
-// bound is full. Among them the fullest holding an entry of class c or a
-// lower one is chosen, ties going to the first flow key after the last
-// victim's, wrapping, so no one flow is always displaced first; within it the
-// lowest class first, speculation, then background, then demand, and the
-// youngest entry of that class. When none holds such an entry, as when each
-// holds only waiters of a higher class, the call is refused.
+// bound is full. Among them the fullest holding an entry of class c or a lower
+// one is chosen, ties going to the first flow key after the last victim's,
+// wrapping, so no one flow is always displaced first; within it the lowest
+// class first, speculation, then background, then demand, and the youngest
+// entry of that class. When none holds such an entry, as when each holds only
+// waiters of a higher class, the call is refused.
 //
 // ponytail: the scan walks every flow holding waiters, at most the bound, and
 // runs only at a full bound, never on dispatch. Keep the flows in buckets by
@@ -110,7 +110,7 @@ func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 		s.ops++
 
 		f := n.v
-		if f == caller || !s.atShare(f, m) || f.lowest(c) == nil {
+		if !s.atShare(f, m) || f.lowest(c) == nil {
 			continue
 		}
 
