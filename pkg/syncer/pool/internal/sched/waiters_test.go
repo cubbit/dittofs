@@ -7,6 +7,52 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 )
 
+// cfgRig is a watched rig over a scheduler built from c.
+func cfgRig(t *testing.T, c Config) *rig {
+	t.Helper()
+	prof.Watch(t, prof.Options{})
+
+	return &rig{t: t, s: New(c)}
+}
+
+// checkWaiters recounts, from every open flow's queues, each flow's waiters,
+// the half's, the flows holding any and the list that holds them, and fails
+// on the first count the scheduler keeps that differs.
+func (r *rig) checkWaiters(when string) {
+	r.t.Helper()
+
+	total, m := 0, 0
+	listed := map[*flow]bool{}
+
+	for n := r.s.holding.next; n != &r.s.holding; n = n.next {
+		listed[n.v] = true
+	}
+
+	for _, fl := range r.s.flows {
+		w := 0
+		for c := range fl.fc {
+			w += fl.fc[c].len
+		}
+
+		if fl.waiters != w {
+			r.t.Fatalf("%s: flow %d counts %d waiters, its queues hold %d", when, fl.key, fl.waiters, w)
+		}
+
+		if listed[fl] != (w > 0) {
+			r.t.Fatalf("%s: flow %d with %d waiters listed as holding %v", when, fl.key, w, listed[fl])
+		}
+
+		total += w
+		if w > 0 {
+			m++
+		}
+	}
+
+	if r.s.waiters != total || r.s.m != m || len(listed) != m {
+		r.t.Fatalf("%s: half counts %d waiters over %d flows, %d listed; queues hold %d over %d flows", when, r.s.waiters, r.s.m, len(listed), total, m)
+	}
+}
+
 // boundRig is a rig with a pool of 1, so the syncer's queue length of four
 // times the pool is 4 and its waiter bound of eight times is 8.
 func boundRig(t *testing.T) *rig {
@@ -29,9 +75,11 @@ func (r *rig) victim(f FlowKey, c Class, why Reason) *Entry {
 	r.t.Helper()
 
 	e, v, err := r.try(f, c)
-	if err != nil || len(v) != 1 || v[0].Refused != why || e.state != waiting {
-		r.t.Fatalf("Add on flow %d class %d = %v, %v; want accepted with one victim refused as %v", f, c, v, err, why)
+	if err != nil || len(v) != 1 || v[0].Refused != why || v[0].state != idle || e.state != waiting {
+		r.t.Fatalf("Add on flow %d class %d = %v, %v; want accepted with one idle victim refused as %v", f, c, v, err, why)
 	}
+
+	r.checkWaiters("after a " + why.Error() + " call")
 
 	return v[0]
 }
@@ -44,6 +92,8 @@ func (r *rig) refused(f FlowKey, c Class, why Reason) {
 	if e, v, err := r.try(f, c); !errors.Is(err, why) || v != nil || e.state != idle {
 		r.t.Fatalf("Add on flow %d class %d = %v, %v; want refused as %v with no victim", f, c, v, err, why)
 	}
+
+	r.checkWaiters("after a refused call")
 }
 
 // A flow's queue of a class holds the queue length, and the next call is
@@ -64,7 +114,7 @@ func TestQueueLength(t *testing.T) {
 	r.add(1, Demand, block, 4)
 
 	if v := r.victim(1, Demand, Evicted); v != spec[1] {
-		t.Fatal("a demand at its full queue evicted an entry other than the youngest speculation")
+		t.Fatalf("a demand at its full queue evicted flow %d class %d, want flow 2's youngest speculation", v.Flow, v.Class)
 	}
 
 	if got := r.fc(1, Demand).len; got != 5 {
@@ -76,8 +126,7 @@ func TestQueueLength(t *testing.T) {
 // and end at it, whatever the number of flows (a bound per flow lets them
 // pass it).
 func TestWaitersBoundedWhateverTheFlows(t *testing.T) {
-	r := newRig(t, 2, 1)
-	r.s = New(Config{Pool: 2, Cap: 1, QueueLen: 8, Waiters: 16, MaxBlock: block})
+	r := cfgRig(t, Config{Pool: 2, Cap: 1, QueueLen: 8, Waiters: 16, MaxBlock: block})
 	r.s.AddStore(1, rate)
 
 	for f := FlowKey(1); f <= 1000; f++ {
@@ -104,8 +153,7 @@ func TestWaitersBoundedWhateverTheFlows(t *testing.T) {
 // fuller flow's youngest entry displaced (a shared bound with no share
 // refuses it).
 func TestUnderShareDisplacesFullest(t *testing.T) {
-	r := newRig(t, 1, 1)
-	r.s = New(Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 16, MaxBlock: block})
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 16, MaxBlock: block})
 	r.store(1, 1, 2, 3)
 	full := r.add(1, Background, block, 10)
 	r.add(2, Background, block, 6)
@@ -119,8 +167,7 @@ func TestUnderShareDisplacesFullest(t *testing.T) {
 // background, and a background call under its share displaces the second
 // flow's entry (displacing only from the fullest flow refuses the call).
 func TestDisplacesFromAnyFlowAtShare(t *testing.T) {
-	r := newRig(t, 1, 1)
-	r.s = New(Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 16, MaxBlock: block})
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 16, MaxBlock: block})
 	r.store(1, 1, 2, 3)
 	r.add(1, Demand, block, 10)
 	bg := r.add(2, Background, block, 6)
@@ -134,8 +181,7 @@ func TestDisplacesFromAnyFlowAtShare(t *testing.T) {
 // and among flows equally full the first key after the last victim's, so the
 // same flow is not always displaced first.
 func TestDisplacementOrder(t *testing.T) {
-	r := newRig(t, 1, 1)
-	r.s = New(Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 8, MaxBlock: block})
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 8, MaxBlock: block})
 	r.store(1, 1, 2, 3)
 	spec := r.add(1, Speculation, block, 2)
 	r.add(1, Background, block, 2)
@@ -174,6 +220,20 @@ func TestDemandEvictsSpeculation(t *testing.T) {
 
 	r.refused(1, Demand, QueueFull)
 
+	// The eviction emptied flow 10's queue: draining dispatches everything
+	// else and never the evicted entry.
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
+		if e == spec[0] {
+			t.Fatal("the evicted speculative entry was dispatched")
+		}
+
+		r.s.Done(e, 0)
+	}
+
+	if r.s.waiters != 0 || spec[0].state != idle {
+		t.Fatalf("after draining: %d waiters, evicted entry in state %d; want none, and idle", r.s.waiters, spec[0].state)
+	}
+
 	r = boundRig(t)
 	r.store(1, 1, 2, 3)
 	r.add(1, Demand, block, 3)
@@ -187,8 +247,7 @@ func TestDemandEvictsSpeculation(t *testing.T) {
 // refused, as flows 1 and 2, the flows at their share, hold only demand, and
 // flow 3, below its share, keeps its entry (a below-share victim takes it).
 func TestNoVictimBelowShare(t *testing.T) {
-	r := newRig(t, 1, 1)
-	r.s = New(Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 4, Waiters: 8, MaxBlock: block})
 	r.store(1, 1, 2, 3, 4)
 	r.add(1, Demand, block, 4)
 	r.add(2, Demand, block, 2)
@@ -201,8 +260,8 @@ func TestNoVictimBelowShare(t *testing.T) {
 	}
 }
 
-// An under-share demand displacing and an at-share demand evicting the same
-// speculative entry: its Refused is Displaced in one and Evicted in the other
+// An under-share demand displacing and a demand at its full queue evicting
+// the same speculative entry: its Refused is Displaced in one and Evicted in the other
 // (one reason for both hides which rule refused it).
 func TestDisplacedAndEvictedReasons(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -223,6 +282,36 @@ func TestDisplacedAndEvictedReasons(t *testing.T) {
 
 	r, want = build()
 	if v := r.victim(2, Demand, Evicted); v != want {
-		t.Fatalf("at-share demand evicted flow %d class %d, want flow 1's youngest speculation", v.Flow, v.Class)
+		t.Fatalf("demand at its full queue evicted flow %d class %d, want flow 1's youngest speculation", v.Flow, v.Class)
+	}
+}
+
+// The waiter counts follow every way an entry leaves its queue: a Remove, a
+// dispatch, a displacement and a CloseFlow.
+func TestWaiterCountsFollowQueues(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 1, Cap: 1, QueueLen: 16, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2, 3)
+	a := r.add(1, Background, block, 3)
+	r.add(2, Speculation, block, 5)
+	r.checkWaiters("after adds")
+
+	r.s.Remove(a[2])
+	r.checkWaiters("after a Remove")
+
+	r.s.Done(r.next(), 0)
+	r.checkWaiters("after a dispatch")
+
+	for range 2 {
+		r.add(3, Background, block, 1)
+	}
+
+	r.victim(3, Background, Displaced)
+
+	r.s.CloseFlow(2)
+	r.checkWaiters("after a CloseFlow")
+
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
+		r.s.Done(e, 0)
+		r.checkWaiters("after draining a dispatch")
 	}
 }

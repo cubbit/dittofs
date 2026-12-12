@@ -51,7 +51,7 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 	default:
 		why = WaitersFull
 
-		if !s.atShare(fl, fl) {
+		if !s.atShare(fl, s.holders(fl)) {
 			if v := s.displaceable(fl, c); v != nil {
 				s.refuse(v, Displaced)
 
@@ -70,15 +70,19 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 	return nil, why
 }
 
-// atShare reports whether f holds at least its share of the waiter bound:
-// w × m ≥ the bound, w its waiters and m the flows holding waiters with the
-// caller's counted, compared exactly.
-func (s *Sched) atShare(f, caller *flow) bool {
-	m := s.m
+// holders is the flows holding waiters, with caller's counted though it
+// holds none yet: the m of a share.
+func (s *Sched) holders(caller *flow) int {
 	if caller.waiters == 0 {
-		m++
+		return s.m + 1
 	}
 
+	return s.m
+}
+
+// atShare reports whether f holds at least its share of the waiter bound
+// among m flows: w × m ≥ the bound, w its waiters, compared exactly.
+func (s *Sched) atShare(f *flow, m int) bool {
 	return f.waiters*m >= s.cfg.Waiters
 }
 
@@ -101,14 +105,19 @@ func (s *Sched) atShare(f, caller *flow) bool {
 func (s *Sched) displaceable(caller *flow, c Class) *Entry {
 	var best *flow
 
+	m := s.holders(caller)
+
 	for n := s.holding.next; n != &s.holding; n = n.next {
 		s.ops++
 
 		f := n.v
-		if f == caller || !s.atShare(f, caller) || f.lowest(c) == nil {
+		if f == caller || !s.atShare(f, m) || f.lowest(c) == nil {
 			continue
 		}
 
+		// Keys are compared by their distance after the last victim's,
+		// modulo 2^64: the unsigned wrap makes the key just past it the
+		// smallest, and the last victim's own the largest.
 		if best == nil || f.waiters > best.waiters ||
 			f.waiters == best.waiters && f.key-s.lastVictim-1 < best.key-s.lastVictim-1 {
 			best = f
@@ -127,6 +136,8 @@ func (s *Sched) displaceable(caller *flow, c Class) *Entry {
 // lowest returns fl's queue of the lowest class at or below c that holds an
 // entry, or nil.
 func (fl *flow) lowest(c Class) *flowClass {
+	// Class is unsigned, so the decrement past Demand wraps to above every
+	// class and the k < classes guard ends the loop.
 	for k := Speculation; k >= c && k < classes; k-- {
 		if fc := &fl.fc[k]; fc.len > 0 {
 			return fc
