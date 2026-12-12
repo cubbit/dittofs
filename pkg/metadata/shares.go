@@ -42,19 +42,28 @@ func (c ControlPlane) SharesAfter(ctx context.Context, after string) iter.Seq2[e
 // removed among them.
 func (c ControlPlane) ShareNamed(ctx context.Context, name string) (sh entity.Share, found bool, err error) {
 	err = c.s.kv.View(ctx, func(r kv.Reader) error {
-		b, ok, err := get(r, nameKey(keys.NXShare, name))
-		if err != nil || !ok {
-			return err
-		}
-		id, err := decodeID(b)
-		if err != nil {
-			return err
-		}
-		sh, err = shareIn(r, id)
-		found = err == nil
+		sh, found, err = shareNamedIn(r, name)
 		return err
 	})
 	return sh, found, err
+}
+
+func (c controlTx) ShareNamed(name string) (entity.Share, bool, error) {
+	return shareNamedIn(c.tx, name)
+}
+
+// shareNamedIn reads the name's index row and the share it names.
+func shareNamedIn(r kv.Reader, name string) (entity.Share, bool, error) {
+	b, ok, err := get(r, nameKey(keys.NXShare, name))
+	if err != nil || !ok {
+		return entity.Share{}, false, err
+	}
+	id, err := decodeID(b)
+	if err != nil {
+		return entity.Share{}, false, err
+	}
+	sh, err := shareIn(r, id)
+	return sh, err == nil, err
 }
 
 // NamespaceShares lists the shares the namespace index counts in ns, a

@@ -132,6 +132,14 @@ type ControlPlaneTx interface {
 	Setting(scope SettingScope, key string) (Setting, bool, error)
 	User(p Principal) (User, bool, error)   // false for a user or machine marked deleted, or a record of another kind than p's
 	Group(p Principal) (Group, bool, error) // false for a group marked deleted, or a principal of another kind
+	// UserNamed, GroupNamed and ShareNamed are the record a name names, read
+	// tracked over the name's index row and the record, so a concurrent
+	// create, rename or deletion under the name conflicts; false when none
+	// holds it. A user's name is folded as sign-in folds it, a share's
+	// under the share-name fold.
+	UserNamed(name string) (User, bool, error)
+	GroupNamed(name string) (Group, bool, error)
+	ShareNamed(name string) (Share, bool, error)
 	// Grant is the stored grant naming p's ID on share, its version the
 	// expect of a write replacing or deleting it; false when none does.
 	Grant(share ShareID, p Principal) (ShareGrant, bool, error)

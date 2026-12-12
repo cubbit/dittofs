@@ -209,6 +209,7 @@ func Run(t *testing.T, open Opener) {
 		{"AdminRenameKeepsCount", testAdminRenameKeepsCount},
 		{"InstallationInWrite", testInstallationInWrite},
 		{"HolderInWrite", testHolderInWrite},
+		{"NamedInWrite", testNamedInWrite},
 		{"WriteNow", testWriteNow},
 		{"Idempotency", testIdempotency},
 		{"IdempotencyRace", testIdempotencyRace},
