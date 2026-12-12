@@ -1724,3 +1724,120 @@ func TestPoolBoundsInFlight(t *testing.T) {
 		t.Fatal("Next after a Done returned nil")
 	}
 }
+
+// A flow whose queue empties while a transfer of it still runs drops its
+// credit at once: refilled before that transfer ends, it carries none, so
+// beside a backlogged flow of its store it takes one block a turn, not the
+// quanta its tiny transfers left unspent.
+func TestEmptiedQueueDropsCreditWhileRunning(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+
+	r.add(1, Background, block, 1)
+	r.next() // flow 1's long transfer, left running
+
+	for i := range 20 {
+		e := r.add(1, Background, 1, 1)[0]
+		if got := r.next(); got != e {
+			t.Fatalf("tiny entry %d: Next = flow %d, want flow 1's tiny entry", i, got.Flow)
+		}
+
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	for range 6 {
+		r.add(2, Background, block, 1)
+		r.add(1, Background, block, 1)
+	}
+
+	var got []FlowKey
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
+		got = append(got, e.Flow)
+	}
+
+	if want := []FlowKey{2, 1, 2, 1, 2, 1, 2}; !slices.Equal(got, want) {
+		t.Errorf("dispatch order = %v, want %v: a flow refilled while its transfer ran carried credit", got, want)
+	}
+}
+
+// A flow whose turns its cap cuts short again and again keeps at most one
+// quantum of its own store's credit, however many cuts.
+func TestCapCutTurnKeepsOneQuantum(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1, 2)
+
+	// Both flows stay backlogged with one-byte entries, so each turn
+	// dispatches one, takes its flow to the cap of one worker beside the
+	// other and is cut short with nearly a whole quantum unspent.
+	r.add(1, Background, 1, 40)
+	r.add(2, Background, 1, 40)
+
+	for i := range 20 {
+		for range 2 {
+			r.s.Done(r.next(), 1)
+		}
+
+		if d := r.fc(1, Background).deficit; d > q {
+			t.Fatalf("after cut %d: flow 1's deficit = %d, want at most one quantum %d", i, d, q)
+		}
+	}
+}
+
+// A refund that lands while a flow's queue is empty, a transfer of it still
+// running, is dropped like the rest of its credit: refilled beside a
+// backlogged flow of its store, it takes one block a turn.
+func TestRefundWhileEmptyIsDropped(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+
+	r.add(1, Background, block, 2)
+	first, second := r.next(), r.next() // two turns of flow 1, its queue now empty
+
+	if second.Flow != 1 || first.Flow != 1 {
+		t.Fatalf("dispatched flows %d and %d, want flow 1 twice", first.Flow, second.Flow)
+	}
+
+	r.s.Done(first, 0) // returns its whole charge, about a quantum, while second runs
+
+	for range 6 {
+		r.add(2, Background, block, 1)
+		r.add(1, Background, block, 1)
+	}
+
+	var got []FlowKey
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
+		got = append(got, e.Flow)
+	}
+
+	if want := []FlowKey{2, 1, 2, 1, 2, 1, 2}; !slices.Equal(got, want) {
+		t.Errorf("dispatch order = %v, want %v: a refund returned while the queue was empty was carried", got, want)
+	}
+}
+
+// A flow whose turns its store's cap cuts short, beside a slower store,
+// keeps at most one quantum of its own store's credit, however many cuts,
+// though each turn gives it the slower store's larger quantum.
+func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
+	const slower = 8 // store 2's estimate is eight times store 1's
+
+	r := newRig(t, 2, 1)
+	r.store(1, 1)
+	r.s.AddStore(2, rate/slower)
+	r.s.AddFlow(2, 2)
+
+	// Each flow is alone on its store, so no flow cap binds: each dispatch
+	// takes its store to the cap of one worker beside the other store, which
+	// cuts the turn short with nearly a whole quantum unspent.
+	r.add(1, Background, 1, 40)
+	r.add(2, Background, 1, 40)
+
+	for i := range 20 {
+		for range 2 {
+			r.s.Done(r.next(), 1)
+		}
+
+		if d := r.fc(1, Background).deficit; d > q {
+			t.Fatalf("after cut %d: flow 1's deficit = %d, want at most store 1's own quantum %d", i, d, q)
+		}
+	}
+}

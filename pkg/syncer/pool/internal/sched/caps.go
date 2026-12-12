@@ -51,6 +51,10 @@ func (s *Sched) atBound(x *store) bool {
 // emptying releases; one at its bound waits for its own Done, or for its
 // bound to be raised.
 func (s *Sched) capStore(sc *storeClass) {
+	if sc.cur != &sc.ring && sc.cur.v.turn {
+		s.cutTurn(sc.cur.v)
+	}
+
 	s.endTurn(sc)
 	s.unring(sc)
 	sc.where = atCap
@@ -174,9 +178,29 @@ func (s *Sched) capFlow(fc *flowClass) {
 		s.release(fc, s.cls[fc.sc.c].quantum())
 	}
 
+	if fc.turn {
+		s.cutTurn(fc)
+	}
+
 	s.unringFlow(fc)
 	fc.sc.capped.push(&s.ops, &fc.n)
 	fc.where = atCap
+}
+
+// cutTurn caps the credit of fc, whose turn a cap cuts short, at one quantum
+// of its own store's bucket, the quantum it parks in: repeated cuts cannot
+// build credit past it.
+//
+// decision: the cap is one quantum of the flow's own store, the quantum its
+// debt parks in, not the class quantum: a turn's head never charges more
+// than its own store's largest block, so one own quantum always covers the
+// next head, and a slower store on the ring cannot raise what a cut flow
+// keeps. A cut flow loses the rest of what its turn gave, so a flow cut at
+// its cap again and again is held to its quantum like any other. Revisit if
+// a benchmark run shows flows cut at their cap taking less than their share
+// of worker-time once the cap stops binding.
+func (s *Sched) cutTurn(fc *flowClass) {
+	fc.deficit = min(fc.deficit, ownQuantum(fc.sc.st))
 }
 
 // uncapFlow puts each class of fl off its ring at the cap back on it, or
