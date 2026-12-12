@@ -1439,9 +1439,10 @@ Each half runs its own scheduler over its own pool:
   waiters. A call that finds its flow's queue full **MUST** be refused. **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
-  of flows holding waiters, this one included. Otherwise the youngest queued
-  transfer of the flow holding the most waiters, of the same class or a lower
-  one, is refused in its place (`displaced`), and the call takes its slot.
+  of flows holding waiters, this one included. Otherwise a queued transfer of
+  the same class or a lower one is refused in its place (`displaced`), from
+  the flow holding the most waiters that holds one, the lowest class first and
+  the youngest within it, and the call takes its slot.
   If no other flow at or above its share holds a queued transfer of the call's
   class or a lower one, the call is refused. A
   shared bound with no share in it lets two busy flows fill it and refuse a
