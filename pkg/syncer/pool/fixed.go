@@ -45,9 +45,7 @@ func workerCap(pool int) int {
 }
 
 // queueMultiple is a flow's queue length per class, and waiterMultiple the
-// half's waiter bound, each in multiples of the pool (RFC 3 §2.10). The class
-// order, demand, then background, then speculation, is the order of sched's
-// classes.
+// half's waiter bound, each in multiples of the pool (RFC 3 §2.10).
 const (
 	queueMultiple  = 4
 	waiterMultiple = 8
@@ -57,8 +55,11 @@ const (
 // transfer is folded into its estimate: 20 MiB/s, a 4 MiB block in about
 // 200 ms (RFC 3 §2.10's quantum).
 //
-// decision: a guess, not a measurement. The correction at each transfer's end
-// repays any error in a charge made at it, and the first folded transfer
-// replaces it; a store whose first transfers are charged far off is the
-// evidence to seed it from the link instead.
+// decision: a guess, not a measurement. It seeds the estimate's means, as the
+// largest block moved at this rate, so the first folded transfer moves them by
+// one eighth like any other rather than replacing them: one failed first
+// transfer, a byte then a 30 s hang, leaves the rate above a sixteenth of
+// this, not at 1 B/s. The correction at each transfer's end repays any error
+// in a charge made at it; a store whose first transfers are charged far off
+// is the evidence to seed it from the link instead.
 const defaultRate = 20 << 20

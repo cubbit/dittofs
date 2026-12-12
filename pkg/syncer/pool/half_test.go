@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -131,6 +132,14 @@ func isNil(err error) bool { return err == nil }
 
 func isInvalid(err error) bool { return errors.Is(err, remote.ErrInvalid) }
 
+func isThrottled(err error) bool { return errors.Is(err, remote.ErrThrottled) }
+
+// syncerClosed is the refusal of a call caught by the syncer's Close, which
+// names the syncer, not a flow nobody closed.
+func syncerClosed(err error) bool {
+	return isInvalid(err) && strings.Contains(err.Error(), "the syncer is closed")
+}
+
 // Sixteen uploads on a pool of 8, puts held: the store sees 8 at once, the
 // other 8 wait in the flow's background queue, and the peak stays 8 after
 // all have run.
@@ -175,15 +184,15 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 }
 
 // An upload whose ctx ends while queued returns ctx.Err() and leaves its
-// queue: Stats shows it empty, and the flow's queue takes its full length
-// again.
+// queue and its waiter slot: Stats shows them empty, and the flow's queue and
+// the half's waiter bound each take their full count again.
 func TestUploadCancelledWhileQueuedLeavesItsQueue(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1, 1, pool.NewBubbleClock())
 		release := make(chan struct{})
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
-		errs := make(chan error, 8)
+		errs := make(chan error, 16)
 		r.upload(t.Context(), r.f, 0, errs)
 		synctest.Wait()
 
@@ -200,15 +209,21 @@ func TestUploadCancelledWhileQueuedLeavesItsQueue(t *testing.T) {
 				ss.QueueDepth.Background, ss.Waiters.Background)
 		}
 
-		// The queue holds four times the pool: four more fit only if the
-		// cancelled call left it.
-		const queueLen = 4
-		for i := range queueLen {
-			r.upload(t.Context(), r.f, 2+i, errs)
+		// A flow's queue holds four times the pool and the half eight times
+		// it: four more on this flow fit only if the cancelled call left its
+		// queue, and four on a second flow only if it left its waiter slot.
+		const queueLen, waiters = 4, 8
+		other := openFlow(t, r.s, r.id)
+		for i := range waiters {
+			f := r.f
+			if i >= queueLen {
+				f = other
+			}
+			r.upload(t.Context(), f, 2+i, errs)
+			synctest.Wait()
 		}
-		synctest.Wait()
 		close(release)
-		collect(t, errs, 1+queueLen, "Upload queued after a cancelled one", isNil)
+		collect(t, errs, 1+waiters, "Upload queued after a cancelled one", isNil)
 	})
 }
 
@@ -319,7 +334,7 @@ func TestCloseRefusesQueuedUploadsAndWaitsForOneThatEntered(t *testing.T) {
 
 		closed := make(chan error, 1)
 		go func() { closed <- r.s.Close() }()
-		returned(t, queued, 2, "a queued Upload at Close", isInvalid)
+		returned(t, queued, 2, "a queued Upload at Close", syncerClosed)
 		synctest.Wait()
 		select {
 		case err := <-closed:
@@ -487,7 +502,7 @@ func TestHalvesAreSaturatedApart(t *testing.T) {
 			errs := make(chan error, 2*tc.pool)
 			for i := range 2 * tc.pool {
 				go func() {
-					errs <- pool.RunInHalf(tc.half, r.f, t.Context(), 1, put(r.w, blockName(i), []byte{1}))
+					errs <- pool.RunInHalf(tc.half, r.f, t.Context(), pool.Background, 1, put(r.w, blockName(i), []byte{1}))
 				}()
 			}
 			synctest.Wait()
@@ -574,8 +589,9 @@ func TestUploadFoldsOnlyATransferThatTookTimeAndMovedBytes(t *testing.T) {
 		if err := r.f.Upload(t.Context(), blockName(2), size, put(r.w, blockName(2), make([]byte, size))); err != nil {
 			t.Fatalf("Upload over the link = %v, want nil", err)
 		}
-		if got, want := rate(), int64(1_000_000); got != want {
-			t.Errorf("rate after 1 MiB in 1.048576 s, the first transfer folded = %d, want %d", got, want)
+		// The means move one eighth of the way from the default toward it.
+		if got := rate(); got <= 1_000_000 || got >= pool.DefaultRate {
+			t.Errorf("rate after 1 MiB in 1.048576 s, the first transfer folded = %d, want between 10^6 and the default, %d", got, pool.DefaultRate)
 		}
 	})
 }
@@ -613,4 +629,272 @@ func TestStatsAndUploadTakeNoLockTheOtherHolds(t *testing.T) {
 	}
 	unlock()
 	wg.Wait()
+}
+
+// A caller whose ctx ends, paused before it takes the half's lock while its
+// entry is dispatched, finds the entry dispatched and gives the worker back:
+// it returns ctx.Err(), its dispatch is counted, the busy count returns to
+// zero, and on a pool of 1 the next caller is served.
+func TestUploadCancelledAfterItsDispatchGivesTheWorkerBack(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		paused, resume := make(chan struct{}), make(chan struct{})
+		pool.SetWaitHook(r.s, pool.UploadHalf, func() {
+			paused <- struct{}{}
+			<-resume
+		})
+		release := make(chan struct{})
+		r.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Hold(0, release))
+		first := make(chan error, 1)
+		r.upload(t.Context(), r.f, 0, first)
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		second := make(chan error, 1)
+		r.upload(ctx, r.f, 1, second)
+		synctest.Wait()
+
+		cancel()
+		<-paused
+		close(release)
+		if err := <-first; err != nil {
+			t.Fatalf("the held upload = %v, want nil", err)
+		}
+		synctest.Wait()
+		close(resume)
+		if err := <-second; err != context.Canceled {
+			t.Errorf("the upload cancelled before its dispatch was settled = %v, want %v", err, context.Canceled)
+		}
+		ss := r.storeStats(t, pool.UploadHalf)
+		var dispatched uint64
+		for _, n := range ss.QueueWait.Background.Counts {
+			dispatched += n
+		}
+		if dispatched != 2 || ss.WorkersBusy != 0 {
+			t.Fatalf("Stats after the cancelled upload was dispatched: dispatches %d, busy %d; want 2, 0", dispatched, ss.WorkersBusy)
+		}
+		nextCtx, cancelNext := context.WithCancel(t.Context())
+		defer cancelNext()
+		next := make(chan error, 1)
+		r.upload(nextCtx, r.f, 2, next)
+		synctest.Wait()
+		select {
+		case err := <-next:
+			if err != nil {
+				t.Errorf("Upload after the cancelled dispatch on pool 1 = %v, want nil", err)
+			}
+		default:
+			t.Error("Upload after the cancelled dispatch on pool 1 was not served: the worker was lost")
+		}
+	})
+}
+
+// An upload whose ctx has already ended returns ctx.Err() without queuing:
+// not a refusal for a full queue, and never a call of attempt.
+func TestUploadWithAnEndedCtxNeverQueues(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		calls := 0
+		attempt := func(context.Context, remote.Meter) error {
+			calls++
+			return nil
+		}
+		if err := r.f.Upload(ended, blockName(0), 1, attempt); err != context.Canceled || calls != 0 {
+			t.Errorf("Upload with an ended ctx on an idle pool = %v after %d attempts, want %v after none", err, calls, context.Canceled)
+		}
+
+		release := make(chan struct{})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
+		const queueLen = 4
+		errs := make(chan error, 1+queueLen)
+		for i := range 1 + queueLen {
+			r.upload(t.Context(), r.f, 1+i, errs)
+			synctest.Wait()
+		}
+		if err := r.f.Upload(ended, blockName(9), 1, attempt); err != context.Canceled {
+			t.Errorf("Upload with an ended ctx on a full queue = %v, want %v", err, context.Canceled)
+		}
+		if ss := r.storeStats(t, pool.UploadHalf); ss.Refused != (syncer.Refused{}) {
+			t.Errorf("Stats after an upload with an ended ctx: refused %+v, want none", ss.Refused)
+		}
+		close(release)
+		collect(t, errs, 1+queueLen, "an Upload filling the queue", isNil)
+	})
+}
+
+// On a pool of 1, a queue of 4 per flow and class and a waiter bound of 8:
+// each throttled refusal fails with remote.ErrThrottled and is counted on the
+// store of the call it refuses, the caller's for a full queue or bound, the
+// victim's for a displacement or an eviction.
+func TestUploadHalfRefusalsCountOnTheirStores(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		ids := map[string]syncer.StoreID{}
+		flows := map[string]syncer.Flow{}
+		for _, n := range []string{"A", "B", "C", "D"} {
+			ids[n] = register(t, r.s, n)
+			flows[n] = openFlow(t, r.s, ids[n])
+		}
+		release := make(chan struct{})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
+		errs := make(chan error, 16)
+		name := 0
+		start := func(store string, class int, out chan<- error) {
+			i := name
+			name++
+			go func() {
+				out <- pool.RunInHalf(pool.UploadHalf, flows[store], t.Context(), class, 1, put(r.w, blockName(i), []byte{1}))
+			}()
+			synctest.Wait()
+		}
+
+		start("D", pool.Background, errs) // holds the one worker
+		start("A", pool.Speculation, errs)
+		start("A", pool.Speculation, errs)
+		for range 4 {
+			start("B", pool.Background, errs)
+		}
+		start("B", pool.Demand, errs)
+		start("B", pool.Demand, errs) // eight waiters: A 2, B 6
+
+		refused := make(chan error, 2)
+		start("B", pool.Background, refused) // B's background queue is full
+		returned(t, refused, 1, "a background call on a full queue", isThrottled)
+		start("B", pool.Speculation, refused) // B is at its share of a full bound
+		returned(t, refused, 1, "a call at its share of a full waiter bound", isThrottled)
+		start("C", pool.Background, errs) // below its share: B's youngest background is displaced
+		returned(t, errs, 1, "the displaced upload", isThrottled)
+		start("B", pool.Demand, errs) // at its share: A's youngest speculation is evicted
+		returned(t, errs, 1, "the evicted upload", isThrottled)
+
+		want := map[string]syncer.Refused{
+			"A": {Evicted: 1},
+			"B": {QueueFull: 1, WaitersFull: 1, Displaced: 1},
+			"C": {},
+			"D": {},
+		}
+		for _, ss := range r.s.Stats().Upload.Stores {
+			if w, ok := want[ss.Name]; ok && ss.Refused != w {
+				t.Errorf("store %s refused %+v, want %+v", ss.Name, ss.Refused, w)
+			}
+		}
+		close(release)
+		collect(t, errs, 9, "a queued upload", isNil)
+	})
+}
+
+// holdEach holds each put named blockName(i) for i in [from, to) until its
+// own channel closes, and returns the channels.
+func holdEach(w *memory.Wrapper, from, to int) map[int]chan struct{} {
+	out := map[int]chan struct{}{}
+	for i := from; i < to; i++ {
+		out[i] = make(chan struct{})
+		w.Inject(memory.Rule{Op: "put", Name: blockName(i)}, memory.Hold(0, out[i]))
+	}
+	return out
+}
+
+// On a pool of 8 the cap is 6: store A, alone, runs all 8, and once store B
+// has work waiting no dispatch takes A past 6: A is not preempted, but
+// gets no worker back while at or above the cap. On a pool of 1 the cap is the
+// one worker, which still runs.
+func TestUploadStoreCapBindsWhileAnotherStoreWaits(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 8, 1, pool.NewBubbleClock())
+		other := register(t, r.s, "b")
+		b := openFlow(t, r.s, other)
+		holds := holdEach(r.w, 0, 13)
+		errs := make(chan error, 13)
+		for i := range 10 { // in order, so uploads 0 to 7 hold the workers
+			r.upload(t.Context(), r.f, i, errs)
+			synctest.Wait()
+		}
+		busy := func() (a, b int) {
+			for _, ss := range r.s.Stats().Upload.Stores {
+				if ss.Store == r.id {
+					a = ss.WorkersBusy
+				} else {
+					b = ss.WorkersBusy
+				}
+			}
+			return a, b
+		}
+		if a, _ := busy(); a != 8 {
+			t.Fatalf("store A alone with 10 uploads on pool 8 runs %d, want 8, the whole pool", a)
+		}
+		for i := 10; i < 13; i++ {
+			r.upload(t.Context(), b, i, errs)
+		}
+		synctest.Wait()
+		// A store above its cap is not preempted: each of A's ends frees a
+		// worker, which A may take back only while it stays under the cap.
+		const cap8 = 6
+		prevA := 8
+		for i := range 3 {
+			close(holds[i])
+			synctest.Wait()
+			a, bb := busy()
+			if want := max(cap8, prevA-1); a > want {
+				t.Errorf("after %d of A's uploads ended with B waiting: A runs %d, B %d; want A at most %d", i+1, a, bb, want)
+			}
+			prevA = a
+		}
+		for i := 3; i < 13; i++ {
+			close(holds[i])
+		}
+		collect(t, errs, 13, "an upload", isNil)
+	})
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		b := openFlow(t, r.s, register(t, r.s, "b"))
+		errs := make(chan error, 2)
+		r.upload(t.Context(), r.f, 0, errs)
+		r.upload(t.Context(), b, 1, errs)
+		collect(t, errs, 2, "an upload on pool 1 beside another store's", isNil)
+	})
+}
+
+// A first transfer that moves one byte in 30 s moves the estimate one eighth
+// of the way, so the rate stays above a sixteenth of the default, and each
+// normal transfer after it raises the rate again.
+func TestUploadSlowFirstFoldLeavesTheRateNearTheDefault(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, 1, 1, clock)
+		rate := func() int64 { return pool.Rate(r.s, pool.UploadHalf, r.id) }
+		const floor = pool.DefaultRate / 16
+		errHung := errors.New("hung after one byte")
+		err := r.f.Upload(t.Context(), blockName(0), 1, func(_ context.Context, m remote.Meter) error {
+			m.Moved(1)
+			time.Sleep(30 * time.Second)
+			return errHung
+		})
+		if err != errHung {
+			t.Fatalf("the slow first Upload = %v, want %v", err, errHung)
+		}
+		prev := rate()
+		if prev < floor {
+			t.Fatalf("rate after one byte in 30 s, the first transfer folded = %d, want at least %d", prev, floor)
+		}
+
+		// 50 ns a byte is 2*10^7 bytes a second, about the default.
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, 50*time.Nanosecond))
+		const size = 1 << 20
+		for i := 1; i <= 8; i++ {
+			if err := r.f.Upload(t.Context(), blockName(i), size, put(r.w, blockName(i), make([]byte, size))); err != nil {
+				t.Fatalf("normal upload %d = %v, want nil", i, err)
+			}
+			if got := rate(); got <= prev {
+				t.Errorf("rate after normal upload %d = %d, want above %d, the rate before it", i, got, prev)
+			} else {
+				prev = got
+			}
+		}
+	})
 }

@@ -12,9 +12,15 @@ import (
 // error as it is. It is counted inside the syncer from entry to return, so
 // Close waits for it.
 func (f *flow) Upload(ctx context.Context, _ remote.Name, size int64, attempt func(context.Context, remote.Meter) error) error {
+	return f.transfer(upHalf, ctx, sched.Background, size, attempt)
+}
+
+// transfer runs one transfer of class in half i, counted inside the syncer
+// from entry to return.
+func (f *flow) transfer(i int, ctx context.Context, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error) error {
 	if err := f.p.enter(); err != nil {
 		return err
 	}
 	defer f.p.leave()
-	return f.p.halves[upHalf].run(ctx, f, sched.Background, size, attempt)
+	return f.p.halves[i].run(ctx, f, c, size, attempt)
 }

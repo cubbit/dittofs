@@ -1724,3 +1724,35 @@ func TestPoolBoundsInFlight(t *testing.T) {
 		t.Fatal("Next after a Done returned nil")
 	}
 }
+
+// Has holds a store from AddStore until it is removed and holds no worker: a
+// store removed with an entry running is held until that entry's Done.
+func TestHasHoldsAStoreUntilItsLastWorkerReturns(t *testing.T) {
+	r := newRig(t, 8, 6)
+	if r.s.Has(1) {
+		t.Fatal("Has(1) before AddStore = true, want false")
+	}
+	r.store(1, 1)
+	r.add(1, Background, block, 1)
+	e := r.next()
+	if !r.s.Has(1) {
+		t.Fatal("Has(1) after AddStore = false, want true")
+	}
+	r.s.CloseFlow(1)
+	r.s.RemoveStore(1)
+	if !r.s.Has(1) {
+		t.Fatal("Has(1) after RemoveStore with an entry running = false, want true until its Done")
+	}
+	r.s.Done(e, time.Duration(e.charge))
+	if r.s.Has(1) {
+		t.Fatal("Has(1) after the last entry's Done = true, want false")
+	}
+}
+
+// Closed is the last reason, so pool's refusal counters, one per reason and
+// sized by Closed, have room for every one.
+func TestClosedIsTheLastReason(t *testing.T) {
+	if got, want := (Closed + 1).Error(), fmt.Sprintf("reason %d", Closed+1); got != want {
+		t.Errorf("Reason(Closed+1).Error() = %q, want %q: a reason past Closed", got, want)
+	}
+}

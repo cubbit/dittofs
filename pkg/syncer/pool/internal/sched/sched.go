@@ -306,6 +306,10 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 
 // Has reports whether st is held: registered, or removed while an entry of it
 // still holds a worker.
+//
+// decision: only pool's tests call it, to see a removed store dropped after
+// its last worker returns; pool itself never asks. Drop it if those tests
+// read the drop another way.
 func (s *Sched) Has(st StoreKey) bool {
 	_, ok := s.stores[st]
 	return ok

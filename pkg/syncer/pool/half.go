@@ -31,8 +31,13 @@ const (
 // The lock is held only for scheduler calls and the wake-ups they produce,
 // never across a transfer or a wait.
 type half struct {
-	i     int // the half's index into each store's and flow's counters
-	clock Clock
+	i        int // the half's index into each store's and flow's counters
+	clock    Clock
+	maxBlock int64
+
+	// waitHook, when set, runs in wait between a ctx's end and the lock that
+	// settles it; only tests set it, before any call.
+	waitHook func()
 
 	mu      sync.Mutex
 	s       *sched.Sched
@@ -41,8 +46,9 @@ type half struct {
 
 func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 	return &half{
-		i:     i,
-		clock: clock,
+		i:        i,
+		clock:    clock,
+		maxBlock: maxBlock,
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
@@ -59,6 +65,13 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // target is counted in chunks of Max, rounded up, so a chunk's encoding
 // overhead is counted once per chunk the target can hold. It saturates at the
 // largest int64; the scheduler bounds every charge below that.
+//
+// decision: RFC 3 §2.2 bounds a chunk's encoding at MaxDecodeLen(Max), so the
+// target is read as whole chunks of Max. A block cut into chunks shorter than
+// Max carries one fixed overhead per chunk beyond those counted, about 0.25%
+// at a 4 MiB block, and can exceed this figure by that much; the bound feeds
+// only the charge cap and the quantum, never an allocation. Count the
+// format's chunk-count cap instead if a block is ever sized from it.
 func largestBlock(c Config) int64 {
 	chunks := (c.BlockTarget+c.Max-1)/c.Max + 1
 	if c.MaxDecodeLen > (math.MaxInt64-c.HeaderCap)/chunks {
@@ -74,7 +87,7 @@ type storeHalf struct {
 
 	busy    atomic.Int64
 	wait    [classes]histogram
-	refused [sched.Closed + 1]atomic.Uint64 // by sched.Reason; None unused
+	refused [sched.Closed + 1]atomic.Uint64 // by sched.Reason, Closed the last; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
 	// the worker-time of the transfers folded, and the rate they give.
@@ -96,20 +109,18 @@ const meanWeight = 8
 const maxRate = 1 << 62
 
 // fold folds a transfer that moved bytes in held into the store's estimate
-// and returns the rate it gives, at least 1. The caller holds the half's lock
-// and folds only a transfer with bytes and held both positive.
+// and returns the rate it gives, at least 1. The means start at the largest
+// block at the default rate, so the first transfer moves them by one eighth,
+// as every later one does. The caller holds the half's lock and folds only a
+// transfer with bytes and held both positive.
 //
 // ponytail: a mean with a fixed weight lags a store whose speed changes faster
 // than about eight transfers. Replace it with a time window when a store that
 // slows makes a flow wait more than one round.
 func (sh *storeHalf) fold(bytes int64, held time.Duration) int64 {
 	b, n := float64(bytes), float64(held)
-	if sh.nanos == 0 {
-		sh.bytes, sh.nanos = b, n
-	} else {
-		sh.bytes += (b - sh.bytes) / meanWeight
-		sh.nanos += (n - sh.nanos) / meanWeight
-	}
+	sh.bytes += (b - sh.bytes) / meanWeight
+	sh.nanos += (n - sh.nanos) / meanWeight
 	sh.rate = int64(min(max(sh.bytes/sh.nanos*float64(time.Second), 1), maxRate))
 	return sh.rate
 }
@@ -118,6 +129,7 @@ func (sh *storeHalf) fold(bytes int64, held time.Duration) int64 {
 // waits on, closed once under the half's lock when the entry is dispatched or
 // refused.
 type call struct {
+	f     *flow
 	e     sched.Entry
 	wake  chan struct{}
 	sh    *storeHalf
@@ -129,6 +141,8 @@ type call struct {
 func (h *half) addStore(s *store) {
 	sh := &s.halves[h.i]
 	sh.key, sh.rate = sched.StoreKey(s.id), defaultRate
+	sh.bytes = float64(h.maxBlock)
+	sh.nanos = sh.bytes / defaultRate * float64(time.Second)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.s.AddStore(sh.key, sh.rate)
@@ -164,7 +178,11 @@ func (h *half) closeFlow(f *flow) {
 // queues the call, waits for a worker, runs attempt once with a meter
 // counting the bytes it moves, and returns attempt's error as it is.
 func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	cl := &call{
+		f:    f,
 		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
 		wake: make(chan struct{}),
 		sh:   &f.store.halves[h.i],
@@ -182,12 +200,19 @@ func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, atte
 	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
 }
 
-// admit queues the call, refusing it as the scheduler says, and refuses the
-// entry the scheduler refused in its place, if any. Every call passes it
-// before it queues.
+// admit queues the call, refusing it on a closed flow or syncer or as the
+// scheduler says, and refuses the entry the scheduler refused in its place,
+// if any. Every call passes it before it queues. The flow's closed flag is
+// read under the half's lock, which Flow.Close and Close take after setting
+// it, so a call racing either is refused here or queued first and refused by
+// it; the scheduler's own refusal of a closed flow is the backstop.
 func (h *half) admit(cl *call) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if cl.f.closed.Load() {
+		cl.sh.refused[sched.Closed].Add(1)
+		return sched.Closed
+	}
 	victims, err := h.s.Add(&cl.e)
 	if err != nil {
 		cl.sh.refused[err.(sched.Reason)].Add(1)
@@ -210,6 +235,9 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 	select {
 	case <-cl.wake:
 	case <-ctx.Done():
+		if h.waitHook != nil {
+			h.waitHook()
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		switch {
@@ -275,14 +303,16 @@ func (h *half) unqueue(cl *call) {
 	cl.fh.depth[cl.e.Class].Add(-1)
 }
 
-// refusal is the error a call refused with reason r returns: a closed flow
-// or syncer wraps remote.ErrInvalid, every other refusal remote.ErrThrottled
+// refusal is the error a call refused with reason r returns: a closed syncer
+// or flow wraps remote.ErrInvalid, naming the syncer once Close has begun, every other refusal remote.ErrThrottled
 // (RFC 3 §1.3). Any other error is the caller's ctx ending, returned as is.
 func (f *flow) refusal(err error) error {
 	r, ok := err.(sched.Reason)
 	switch {
 	case !ok:
 		return err
+	case r == sched.Closed && f.p.closed.Load():
+		return errClosed()
 	case r == sched.Closed:
 		return f.errClosed()
 	}

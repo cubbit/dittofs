@@ -37,16 +37,22 @@ const (
 	FetchHalf  = fetchHalf
 )
 
-// RunInHalf runs attempt as a background transfer of f in half i, counted
-// inside the syncer as Upload is: Upload's path, through either half.
-func RunInHalf(i int, f syncer.Flow, ctx context.Context, size int64, attempt func(context.Context, remote.Meter) error) error {
-	fl := f.(*flow)
-	if err := fl.p.enter(); err != nil {
-		return err
-	}
-	defer fl.p.leave()
-	return fl.p.halves[i].run(ctx, fl, sched.Background, size, attempt)
+// The classes, for RunInHalf.
+const (
+	Demand      = int(sched.Demand)
+	Background  = int(sched.Background)
+	Speculation = int(sched.Speculation)
+)
+
+// RunInHalf runs attempt as a transfer of class c of f in half i: Upload's
+// own path, through either half and in any class.
+func RunInHalf(i int, f syncer.Flow, ctx context.Context, c int, size int64, attempt func(context.Context, remote.Meter) error) error {
+	return f.(*flow).transfer(i, ctx, sched.Class(c), size, attempt)
 }
+
+// SetWaitHook makes half i run hook in each wait between the caller's ctx
+// ending and the lock that settles it. Call it before any transfer.
+func SetWaitHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].waitHook = hook }
 
 // LockHalf takes half i's lock and returns the func that releases it.
 func LockHalf(s syncer.Syncer, i int) (unlock func()) {

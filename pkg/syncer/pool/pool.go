@@ -263,6 +263,7 @@ func (p *pool) Close() error {
 	p.mu.Lock()
 	for _, s := range p.stores {
 		for _, f := range s.flows {
+			f.closed.Store(true)
 			for _, h := range p.halves {
 				h.closeFlow(f)
 			}
@@ -285,9 +286,9 @@ type flow struct {
 	background bool
 	halves     [halves]flowHalf
 
-	// closed is set by Close under p.mu and read by the fetch calls with no
-	// lock. Upload reads none: the upload half's scheduler refuses a closed
-	// flow's call under the half's lock, which Flow.Close takes.
+	// closed is set by Flow.Close and by the syncer's Close, under p.mu and
+	// before either takes a half's lock. Admission reads it under the half's
+	// lock; the fetch calls read it with no lock.
 	//
 	// ponytail: read without the half's lock, so a fetch racing Flow.Close
 	// can pass the check and run after Flow.Close returned. Admit fetches

@@ -34,7 +34,7 @@ func (h *histogram) load() syncer.Histogram {
 }
 
 func byClass[T any](v [classes]T) syncer.ByClass[T] {
-	return syncer.ByClass[T]{Demand: v[0], Background: v[1], Speculation: v[2]}
+	return syncer.ByClass[T]{Demand: v[sched.Demand], Background: v[sched.Background], Speculation: v[sched.Speculation]}
 }
 
 // Stats walks the registry under its lock, reading each store's and flow's
@@ -42,7 +42,12 @@ func byClass[T any](v [classes]T) syncer.ByClass[T] {
 // transfer call and no dispatch takes it. Each half lists every registered
 // store and every open flow, in the order their ids were minted. A store's
 // queue depth is the sum of its open flows', since a closed flow holds no
-// queued call.
+// queued call. An unregistered store is no longer listed, though uploads that
+// Flow.Close let finish may still be running on it, and flows stay listed
+// after Close, which closes them in the halves but not in the registry.
+//
+// ponytail: Waiters equals QueueDepth, since no caller joins another yet.
+// Add the joined callers to it when fetches join.
 func (p *pool) Stats() syncer.Stats {
 	st := syncer.Stats{
 		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
