@@ -73,7 +73,7 @@ func TestAMarkedCallIsJudgedByTheHolder(t *testing.T) {
 		}
 	}
 	buf := make([]byte, 1)
-	if _, _, err := s.Read(ctx, alice, ref, 0, buf); err != nil || buf[0] != 'a' {
+	if _, err := s.Read(ctx, alice, ref, 0, buf); err != nil || buf[0] != 'a' {
 		t.Errorf("the file after the refused writes: %q, %v; want %q", buf, err, "a")
 	}
 
@@ -192,7 +192,7 @@ func TestAMarkedFreeStateFreesForTheHolder(t *testing.T) {
 	if err := s.FreeState(ctx, byHolder(s.as(t, 1000, inLab)), 0, ref.State); err != nil {
 		t.Errorf("the opener's marked FreeState of its revoked open: %v, want freed", err)
 	}
-	if _, _, err := s.Read(ctx, byHolder(s.as(t, 1000, inLab)), ref, 0, make([]byte, 1)); !errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState}) {
+	if _, err := s.Read(ctx, byHolder(s.as(t, 1000, inLab)), ref, 0, make([]byte, 1)); !errors.Is(err, &vfs.StateError{Kind: vfs.StateBadState}) {
 		t.Errorf("the freed open's next read: %v, want BadState", err)
 	}
 }

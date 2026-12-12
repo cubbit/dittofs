@@ -46,13 +46,13 @@ func TestAWriteIsReadBack(t *testing.T) {
 		t.Fatalf("Write: %+v, %v", w, err)
 	}
 	buf := make([]byte, 3)
-	if n, eof, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || n != 3 || eof || string(buf) != "hel" {
-		t.Errorf("Read of the start: %d %v %q, %v", n, eof, buf[:n], err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || rd.N != 3 || rd.EOF || string(buf) != "hel" {
+		t.Errorf("Read of the start: %d %v %q, %v", rd.N, rd.EOF, buf[:rd.N], err)
 	}
-	if n, eof, err := s.Read(ctx, alice, vfs.Anonymous(h), 3, buf); err != nil || n != 2 || !eof || string(buf[:n]) != "lo" {
-		t.Errorf("Read to the end: %d %v %q, %v", n, eof, buf[:n], err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 3, buf); err != nil || rd.N != 2 || !rd.EOF || string(buf[:rd.N]) != "lo" {
+		t.Errorf("Read to the end: %d %v %q, %v", rd.N, rd.EOF, buf[:rd.N], err)
 	}
-	if _, _, err := s.Read(ctx, proven(s.bob.Principal, inLab), vfs.Anonymous(h), 0, buf); !errors.Is(err, vfs.ErrAccess) {
+	if _, err := s.Read(ctx, proven(s.bob.Principal, inLab), vfs.Anonymous(h), 0, buf); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("bob's anonymous read of alice's 0600 file: %v, want ErrAccess", err)
 	}
 }
@@ -150,8 +150,8 @@ func TestAnEmptyWriteOrReadChangesNothingAndRecallsNothing(t *testing.T) {
 			t.Errorf("bob's deallocate of no byte at %d beside alice's lease: %v, want nil", off, err)
 		}
 		wantWCC("deallocate", off, w)
-		if _, eof, err := s.Read(ctx, bob, vfs.Anonymous(h), off, nil); err != nil || eof != (off >= 4) {
-			t.Errorf("bob's read of no byte at %d: eof %v, %v; want eof %v", off, eof, err, off >= 4)
+		if rd, err := s.Read(ctx, bob, vfs.Anonymous(h), off, nil); err != nil || rd.EOF != (off >= 4) {
+			t.Errorf("bob's read of no byte at %d: eof %v, %v; want eof %v", off, rd.EOF, err, off >= 4)
 		}
 	}
 	after, err := s.GetAttr(ctx, admin, h)
@@ -262,7 +262,7 @@ func TestAReadAndADeallocateHoldTheAdmissionLock(t *testing.T) {
 	}
 	s.on(contenttest.OpRead, probe("read"))
 	s.on(contenttest.OpDeallocate, probe("deallocate"))
-	if _, _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, make([]byte, 5)); err != nil {
+	if _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, make([]byte, 5)); err != nil {
 		t.Errorf("Read: %v", err)
 	}
 	if _, err := s.Deallocate(ctx, alice, vfs.Anonymous(h), 0, 2); err != nil {
@@ -693,7 +693,8 @@ func TestSeekFindsDataAndHoles(t *testing.T) {
 		}
 	}
 	buf := make([]byte, 16)
-	n, _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf)
+	rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf)
+	n := rd.N
 	if err != nil || !bytes.Equal(buf[:n], content) {
 		t.Errorf("the sparse file read back %q, %v", buf[:n], err)
 	}
@@ -736,8 +737,8 @@ func TestAnAppendDataOpenOnlyAppends(t *testing.T) {
 		t.Errorf("the append left mode %o, want 640", m)
 	}
 	buf := make([]byte, 8)
-	if n, _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:n]) != "hello!" {
-		t.Errorf("the file read back %q, %v; want hello!", buf[:n], err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:rd.N]) != "hello!" {
+		t.Errorf("the file read back %q, %v; want hello!", buf[:rd.N], err)
 	}
 }
 
@@ -987,7 +988,7 @@ func TestDataNeedsContent(t *testing.T) {
 		want error
 	}{{d, vfs.ErrIsDir}, {ln, vfs.ErrInvalid}} {
 		h, want := c.h, c.want
-		if _, _, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1)); !errors.Is(err, want) {
+		if _, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1)); !errors.Is(err, want) {
 			t.Errorf("Read: %v, want %v", err, want)
 		}
 		if _, err := s.Commit(ctx, admin, vfs.Anonymous(h), 0, 0); !errors.Is(err, want) {
@@ -1003,7 +1004,7 @@ func TestANegativeOffsetOrLengthIsInvalid(t *testing.T) {
 	ctx := t.Context()
 	h := s.file(t, "f", s.alice.Principal, 0o666)
 	alice := proven(s.alice.Principal, inLab)
-	read := func() error { _, _, err := s.Read(ctx, alice, vfs.Anonymous(h), -1, make([]byte, 1)); return err }
+	read := func() error { _, err := s.Read(ctx, alice, vfs.Anonymous(h), -1, make([]byte, 1)); return err }
 	write := func() error {
 		_, err := s.Write(ctx, alice, vfs.Anonymous(h), -1, []byte("x"), vfs.Unstable)
 		return err
@@ -1035,8 +1036,8 @@ func TestAFailedReadAnswersItsBytesAndNoEnd(t *testing.T) {
 	s.must(t, err)
 	s.fail(contenttest.OpRead, vfs.ErrLost)
 	buf := make([]byte, 5)
-	if n, eof, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); n != 5 || eof || !errors.Is(err, vfs.ErrLost) {
-		t.Errorf("a read failing after its bytes: %d %v %v; want 5, no end, ErrLost", n, eof, err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); rd.N != 5 || rd.EOF || !errors.Is(err, vfs.ErrLost) {
+		t.Errorf("a read failing after its bytes: %d %v %v; want 5, no end, ErrLost", rd.N, rd.EOF, err)
 	}
 }
 

@@ -147,7 +147,8 @@ func TestACommittedWriteSurvivesACrash(t *testing.T) {
 		t.Errorf("the store's size after the crash %d, want %d: the start re-applied no existence", got, len(data))
 	}
 	buf := make([]byte, len(data))
-	n, _, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(h), 0, buf)
+	rd, err := c.fs.Read(ctx, c.admin, vfs.Anonymous(h), 0, buf)
+	n := rd.N
 	if err != nil || !bytes.Equal(buf[:n], data) {
 		t.Errorf("the read after the crash: %q, %v; want %q", buf[:n], err, data)
 	}

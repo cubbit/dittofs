@@ -105,7 +105,8 @@ func put(t *testing.T, rn *adaptertest.Runner, h vfs.Handle, off int64, data []b
 func get(t *testing.T, rn *adaptertest.Runner, h vfs.Handle, off int64, n int) []byte {
 	t.Helper()
 	b := make([]byte, n)
-	m, _, err := rn.Mem.Read(t.Context(), rn.Mem.Admin(), vfs.Anonymous(h), off, b)
+	rd, err := rn.Mem.Read(t.Context(), rn.Mem.Admin(), vfs.Anonymous(h), off, b)
+	m := rd.N
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
@@ -514,7 +515,7 @@ type filling struct {
 	dst []byte
 }
 
-func (f *filling) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
+func (f *filling) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
 	f.dst = dst
 	return f.Service.Read(ctx, c, ref, off, dst)
 }

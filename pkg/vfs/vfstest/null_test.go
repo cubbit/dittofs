@@ -20,7 +20,7 @@ func TestNullKeepsTheContract(t *testing.T) {
 	if p, _ := svc.ReadDir(ctx, vfs.Call{}, nil, 0, 10, 0); !p.EOF {
 		t.Error("ReadDir answered no end")
 	}
-	if _, eof, _ := svc.Read(ctx, vfs.Call{}, vfs.Anonymous(nil), 0, nil); !eof {
+	if rd, _ := svc.Read(ctx, vfs.Call{}, vfs.Anonymous(nil), 0, nil); !rd.EOF {
 		t.Error("Read answered no end")
 	}
 	if w, _ := svc.Write(ctx, vfs.Call{}, vfs.Anonymous(nil), 0, make([]byte, 3), vfs.Unstable); w.N != 3 {

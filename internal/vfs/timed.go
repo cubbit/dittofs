@@ -321,7 +321,7 @@ func (tm timed) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o vfs.L
 	return tm.fs.Refuse(ctx, c, ref, o, q, cause)
 }
 
-func (tm timed) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ int, _ bool, err error) {
+func (tm timed) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ vfs.ReadResult, err error) {
 	err = errNoReturn // still set only if the call never returns
 	defer tm.fs.observe(ctx, vfs.OpRead, tm.fs.clock.Elapsed(), &err)
 	return tm.fs.Read(ctx, c, ref, off, dst)

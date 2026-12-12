@@ -303,7 +303,8 @@ func (f *vfsFile) WriteAt(ctx context.Context, p []byte, off int64) error {
 func (f *vfsFile) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	read := 0
 	for read < len(p) {
-		n, eof, err := f.d.svc.Read(ctx, f.d.call, f.ref, off+int64(read), p[read:])
+		rd, err := f.d.svc.Read(ctx, f.d.call, f.ref, off+int64(read), p[read:])
+		n, eof := rd.N, rd.EOF
 		read += n
 		if err != nil {
 			return read, pathErr("read", f.path, err)

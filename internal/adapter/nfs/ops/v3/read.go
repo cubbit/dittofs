@@ -61,7 +61,10 @@ func readBound(_ *core.Request, a *read3Args, room int) (int, bool) {
 // read answers READ: one Read of the handle through the anonymous open, its
 // bytes into a buffer from the handlers' read pool lent to the reply as its
 // data, at the window translate.ReadWindow gives its offset and count. The
-// reply carries no post_op_attr, since Read answers no File. The buffer's
+// reply's post_op_attr is the File the Read answers, as it judged the read,
+// so its size is the size at the read; a client refreshes its attribute
+// cache from it as from a GETATTR. A refused Read answers none, and a READ
+// whose owner or group cannot be spelled answers its data without them. The buffer's
 // bytes are charged once, by the reply reservation core takes at the row's
 // Bound, which counts the data; core releases the handler's reference once
 // the request has its final answer, and the reply's own once it is sent.
@@ -69,13 +72,20 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a read3Args) (read
 	fh, _ := a.File.handle()
 	off, count := translate.ReadWindow(a.Offset, a.Count)
 	buf := protocol.ReadBuffer(h.Reads, count)
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, buf.B))
-	// ShortRead answers an error with no byte read, so Lend releases buf.
-	data := protocol.Lend(buf, n)
+	rd, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, vfs.Anonymous(fh), off, buf.B))
 	if err != nil {
+		buf.Release()
 		return read3Res{}, err
 	}
-	return read3Res{Ok: &read3ResOk{Count: uint32(n), EOF: eof, Data: data}}, nil
+	// decision: a READ whose attributes cannot be spelled answers its data
+	// with none, since post_op_attr is optional and the bytes are already
+	// read; the client then refreshes its attributes by GETATTR. WRITE's wcc
+	// fails the call instead, as its reply has no data to keep.
+	attrs, aerr := h.postOpAttr(ctx, rd.File)
+	if aerr != nil {
+		attrs = nil
+	}
+	return read3Res{FileAttributes: attrs, Ok: &read3ResOk{Count: uint32(rd.N), EOF: rd.EOF, Data: protocol.Lend(buf, rd.N)}}, nil
 }
 
 // Release drops the handler's reference to the data's buffer, which core

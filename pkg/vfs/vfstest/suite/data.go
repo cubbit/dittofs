@@ -68,7 +68,8 @@ func data(t *testing.T, newFile func(t *testing.T) File) {
 				f := newFile(t)
 				row.shape(t, f)
 				dst := bytes.Repeat([]byte{marker}, 3*run)
-				n, _, err := f.Read(t.Context(), f.Call, vfs.Anonymous(f.H), 0, dst)
+				rd, err := f.Read(t.Context(), f.Call, vfs.Anonymous(f.H), 0, dst)
+				n := rd.N
 				switch {
 				case row.stops && err == nil:
 					t.Errorf("Read answered %d bytes and no error, want the error of the run it cannot read", n)

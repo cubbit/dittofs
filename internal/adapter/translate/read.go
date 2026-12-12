@@ -19,19 +19,20 @@ func ReadWindow(offset uint64, count uint32) (off int64, n int) {
 	return int64(offset), int(min(uint64(count), math.MaxInt64-offset))
 }
 
-// ShortRead is what a read answers for Read's n, eof and err: n verified
+// ShortRead is what a read answers for Read's result and err: N verified
 // bytes followed by a failure of the chunk after them, ErrUnavailable,
 // ErrCorrupt, ErrLost or ErrIO, are a short read of those bytes, not at the
 // end, and the client's next read meets the error; with no byte read, or for
-// any other error, the error, its bytes dropped (RFC 17 section 5.2, RFC 21
+// any other error, the error, its bytes and attributes dropped (RFC 17 section 5.2, RFC 21
 // section 11.5).
-func ShortRead(n int, eof bool, err error) (int, bool, error) {
+func ShortRead(r vfs.ReadResult, err error) (vfs.ReadResult, error) {
 	switch {
 	case err == nil:
-		return n, eof, nil
-	case n > 0 && (errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrCorrupt) ||
+		return r, nil
+	case r.N > 0 && (errors.Is(err, vfs.ErrUnavailable) || errors.Is(err, vfs.ErrCorrupt) ||
 		errors.Is(err, vfs.ErrLost) || errors.Is(err, vfs.ErrIO)):
-		return n, false, nil
+		r.EOF = false
+		return r, nil
 	}
-	return 0, false, err
+	return vfs.ReadResult{}, err
 }

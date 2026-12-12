@@ -554,6 +554,15 @@ type CreateArgs struct {
 	ACL       *ACLSet
 }
 
+// ReadResult is what Read answers: N, the bytes read, whether they reach the
+// file's end, and the file's attributes as the read judged them, under the
+// admission hold that read its bytes, so its size is the size at the read.
+type ReadResult struct {
+	N    int
+	EOF  bool
+	File File
+}
+
 // WriteResult is what Write answers.
 type WriteResult struct {
 	N        int

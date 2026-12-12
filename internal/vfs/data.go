@@ -26,35 +26,36 @@ import (
 // and its After once the engine answers, in two holds.
 
 // Read reads the file ref names into dst from off, and answers how many
-// verified bytes it read and whether they reach the file's end. The engine
+// verified bytes it read, whether they reach the file's end, and the file as
+// the read's judgement found it, in the hold that read the bytes. The engine
 // may answer n bytes and then the error for the chunk after them; both are
 // answered, and the bytes that failed are never padded. The engine writes
 // every byte of dst[:n], as vfs.Data's Read promises; past n, dst may hold
 // what the engine wrote before it stopped.
-func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (n int, eof bool, err error) {
+func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (r vfs.ReadResult, err error) {
 	err = fs.held(ctx, []entity.FileID{fileOf(ref.Handle)}, func(ctx context.Context) error {
-		n, eof, err = fs.read(ctx, c, ref, off, dst)
+		r, err = fs.read(ctx, c, ref, off, dst)
 		return err
 	})
-	return n, eof, err
+	return r, err
 }
 
 // read is one attempt of Read, run again by held.
-func (fs *Filesystem) read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
+func (fs *Filesystem) read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
 	_, f, unlock, release, err := fs.io(ctx, c, ref, vfs.OpRead, off, int64(len(dst)), false)
 	if err != nil {
-		return 0, false, err
+		return vfs.ReadResult{}, err
 	}
 	defer release()
 	defer unlock()
 	if len(dst) == 0 { // a read of no byte returns once judged
-		return 0, off >= f.Size, nil
+		return vfs.ReadResult{EOF: off >= f.Size, File: f}, nil
 	}
 	// decision: a read asks open state for no suspended times, as no read
 	// moves the access time, so there is none to leave alone (RFC 14 §2.2).
 	// Overturned once a read moves it: then read the mask as write does.
 	n, err := fs.engine.Read(ctx, f.Share, f.ID, off, dst)
-	return n, err == nil && off+int64(n) >= f.Size, storeErr(err)
+	return vfs.ReadResult{N: n, EOF: err == nil && off+int64(n) >= f.Size, File: f}, storeErr(err)
 }
 
 // Write stages src at off in the file ref names, and answers the engine's

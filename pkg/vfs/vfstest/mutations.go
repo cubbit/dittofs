@@ -292,7 +292,7 @@ func (rec *Mutations) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 	return rec.s.Refuse(ctx, c, ref, o, q, cause)
 }
 
-func (rec *Mutations) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ int, _ bool, err error) {
+func (rec *Mutations) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ vfs.ReadResult, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRead})(&err)
 	return rec.s.Read(ctx, c, ref, off, dst)
 }

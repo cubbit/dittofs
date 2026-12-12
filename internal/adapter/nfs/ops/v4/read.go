@@ -80,13 +80,13 @@ func (h *Handlers) read(ctx context.Context, r *core.Request, a readArgs) (readR
 	}
 	off, count := translate.ReadWindow(a.Offset, a.Count)
 	buf := protocol.ReadBuffer(h.Reads, count)
-	n, eof, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
+	rd, err := translate.ShortRead(h.VFS.Read(ctx, r.Call, ref, off, buf.B))
 	// ShortRead answers an error with no byte read, so Lend releases buf.
-	data := protocol.Lend(buf, n)
+	data := protocol.Lend(buf, rd.N)
 	if err != nil {
 		return readRes{}, h.revoked40(ctx, r, ref, err)
 	}
-	return readRes{Ok: &readResOk{EOF: eof, Data: data}}, nil
+	return readRes{Ok: &readResOk{EOF: rd.EOF, Data: data}}, nil
 }
 
 // Release drops the handler's reference to the data's buffer, which core

@@ -25,8 +25,8 @@ func TestTheOwnerKeepsItsDataAccessAfterChmodZero(t *testing.T) {
 		t.Fatalf("the owner's v3 write after chmod 0: n=%d, %v; want it written", w.N, err)
 	}
 	buf := make([]byte, 5)
-	if n, _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:n]) != "hello" {
-		t.Errorf("the owner's v3 read after chmod 0: %q, %v; want it served", buf[:n], err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:rd.N]) != "hello" {
+		t.Errorf("the owner's v3 read after chmod 0: %q, %v; want it served", buf[:rd.N], err)
 	}
 	if _, err := s.SetAttr(ctx, alice, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(2)}); err != nil {
 		t.Errorf("the owner's truncate after chmod 0: %v; want it truncated", err)
@@ -61,8 +61,8 @@ func TestTheOwnerKeepsItsDataAccessThroughAnACLDenyingIt(t *testing.T) {
 		t.Errorf("the owner's v3 write through an ACL denying OWNER@ write data: %v; want it written", err)
 	}
 	buf := make([]byte, 5)
-	if n, _, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:n]) != "hello" {
-		t.Errorf("the owner's v3 read through the ACL: %q, %v; want it served", buf[:n], err)
+	if rd, err := s.Read(ctx, alice, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:rd.N]) != "hello" {
+		t.Errorf("the owner's v3 read through the ACL: %q, %v; want it served", buf[:rd.N], err)
 	}
 	if _, err := s.Write(ctx, bob, vfs.Anonymous(h), 0, []byte("x"), vfs.Unstable); !errors.Is(err, vfs.ErrAccess) {
 		t.Errorf("another caller's v3 write through the ACL: %v; want ErrAccess", err)
@@ -101,8 +101,8 @@ func TestAnOwnerKeepsItsOpenThroughChmodZero(t *testing.T) {
 		t.Errorf("the owner's write through its open after chmod 0: %v; want it written", err)
 	}
 	buf := make([]byte, 5)
-	if n, _, err := s.Read(ctx, pc, ref, 0, buf); err != nil || string(buf[:n]) != "hello" {
-		t.Errorf("the owner's read through its open after chmod 0: %q, %v; want it served", buf[:n], err)
+	if rd, err := s.Read(ctx, pc, ref, 0, buf); err != nil || string(buf[:rd.N]) != "hello" {
+		t.Errorf("the owner's read through its open after chmod 0: %q, %v; want it served", buf[:rd.N], err)
 	}
 }
 

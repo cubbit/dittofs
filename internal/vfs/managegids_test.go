@@ -39,7 +39,7 @@ func (c *caching) readOnly(t *testing.T, dir vfs.Handle, name string, who entity
 
 // read reads one byte of h as call.
 func (c *caching) read(call vfs.Call, h vfs.Handle) error {
-	_, _, err := c.Read(context.Background(), call, vfs.Anonymous(h), 0, make([]byte, 1))
+	_, err := c.Read(context.Background(), call, vfs.Anonymous(h), 0, make([]byte, 1))
 	return err
 }
 
