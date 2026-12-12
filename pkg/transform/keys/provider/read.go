@@ -747,3 +747,36 @@ func (p *Provider) encryptsRows(rows []Row) bool {
 	}
 	return !wrapped
 }
+
+// RecordedCurrent is the ID and fingerprint of ns's current key of kind, read
+// from records alone, so it answers on a node whose provider for the store is
+// not running and unwraps nothing: what the management API shows of a
+// namespace's current data key. False when ns holds no record of kind, as a
+// namespace that does not encrypt holds no data key. A kind with no current
+// record, two, or one in a state no version names is the error Current
+// answers it with, and a record that does not decode is
+// keys.ErrMaterialUnavailable.
+func RecordedCurrent(ctx context.Context, records KeyRecords, ns entity.NamespaceID, kind string) (keys.MaterialID, bool, error) {
+	rows, err := records.Load(ctx, ns)
+	if err != nil {
+		return keys.MaterialID{}, false, fmt.Errorf("provider: load the key records of namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+	}
+	set := make(map[slot]*entry, len(rows))
+	for _, row := range rows {
+		if row.Kind == kind {
+			set[slot{row.Kind, row.ID}] = &entry{row: row}
+		}
+	}
+	if len(set) == 0 {
+		return keys.MaterialID{}, false, nil
+	}
+	cur, err := currentOf(ns, set, kind)
+	if err != nil {
+		return keys.MaterialID{}, true, err
+	}
+	rec, err := decodeKeyRecord(cur.row.Record)
+	if err != nil {
+		return keys.MaterialID{}, true, fmt.Errorf("provider: the current %s of namespace %s: %w: %w", kind, ns, keys.ErrMaterialUnavailable, err)
+	}
+	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: rec.fingerprint}, true, nil
+}

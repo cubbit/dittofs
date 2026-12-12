@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -29,9 +30,11 @@ import (
 // metadata store, and a call that needs them then refuses as unavailable.
 type Keys struct {
 	Records provider.KeyRecords
-	// Settings reads a store's committed settings.
+	// Settings reads a store's committed settings, and a namespace's record,
+	// which names its store.
 	Settings interface {
 		Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
+		Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
 	}
 	// Passphrase opens the stores' key files (RFC 13 Appendix C).
 	Passphrase string
@@ -39,9 +42,23 @@ type Keys struct {
 	// file may hold.
 	StorageKeys []provider.StorageKey
 
+	// KeysObjects returns the remote store whose bucket holds the keys
+	// objects of store's namespaces. Nil while the node composes no remote
+	// store, which keeps the remote and transform composition behind its
+	// flag: a namespace's create then makes no keys (CreateKeys).
+	KeysObjects func(ctx context.Context, store [16]byte) (provider.ControlStore, error)
+	// After returns a channel closed once d has passed, the wait between two
+	// tries of a keys object's put; nil, a timer of the real clock.
+	After func(d time.Duration) <-chan struct{}
+
 	// slot holds one escrow check at a time; once makes it.
 	once sync.Once
 	slot chan struct{}
+
+	// creating maps each namespace a create is making keys for, and whose
+	// record is not committed yet, to its store, under mu.
+	mu       sync.Mutex
+	creating map[entity.NamespaceID][16]byte
 }
 
 // ProviderConfig is the provider's Config of store's committed remote
@@ -251,4 +268,100 @@ func (k *Keys) AppendEscrow(row, pass []byte) ([]byte, error) {
 		return row, nil
 	}
 	return json.Marshal(append(passes, e))
+}
+
+// CreateKeys gives ns, a namespace being created on store whose record is not
+// committed yet, its keys (RFC 5 Appendix B.2): a chunk-ID key and an export
+// key, and, when encrypts, a data key and a chunking key, made by a provider
+// over store's committed remote section. It returns once the namespace's keys
+// object holds them, the provider retrying a bucket that refuses its put
+// until ctx ends. An encrypting namespace on a key-file master key with no
+// committed escrow pass is keys.ErrNotEscrowed, naming the key, before any key
+// is made. It registers ns with store first, so KeysObjectsOf answers ns
+// before its record names the store, and the caller calls Unregister once its
+// write has committed or failed; a call that fails holds no registration.
+//
+// decision: with KeysObjects nil, the node composing no remote store, it makes
+// no keys and returns nil, so a namespace's create is what it was before the
+// remote tier, its escrow gate included. A namespace created then holds no
+// keys, and nothing gives it any later. Withdraw it once the flag that
+// composes the remote tier is on by default.
+//
+// ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
+// key file of the store and a walk of every namespace's key records. Ask the
+// store's running provider once the node holds one.
+func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool) (err error) {
+	if k.KeysObjects == nil {
+		return nil
+	}
+	k.mu.Lock()
+	if k.creating == nil {
+		k.creating = map[entity.NamespaceID][16]byte{}
+	}
+	k.creating[ns] = store
+	k.mu.Unlock()
+	defer func() {
+		if err != nil {
+			k.Unregister(store, ns)
+		}
+	}()
+	cfg, _, err := k.ProviderConfig(ctx, store)
+	if err != nil {
+		return err
+	}
+	p, err := provider.New(ctx, cfg, provider.Deps{
+		Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys,
+		KeysObjects: k.KeysObjectsOf, After: k.After,
+	})
+	if err != nil {
+		return openFailed("", "", err)
+	}
+	defer p.Close()
+	return p.CreateKeys(ctx, ns, encrypts)
+}
+
+// Unregister drops CreateKeys' registration of ns with store, once the
+// create's write has committed, its record naming the store, or failed, its
+// ID never asked for again.
+func (k *Keys) Unregister(store [16]byte, ns entity.NamespaceID) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.creating[ns] == store {
+		delete(k.creating, ns)
+	}
+}
+
+// KeysObjectsOf is the remote store holding ns's keys object: its store's,
+// as CreateKeys registered it while ns's create runs, else as ns's record
+// names it. A namespace with neither is keys.ErrUnknownMaterial. A provider's
+// Deps.KeysObjects is wired to it.
+func (k *Keys) KeysObjectsOf(ctx context.Context, ns entity.NamespaceID) (provider.ControlStore, error) {
+	if k.KeysObjects == nil || k.Settings == nil {
+		return nil, fmt.Errorf("content: the node composes no remote store: %w", keys.ErrMaterialUnavailable)
+	}
+	k.mu.Lock()
+	store, ok := k.creating[ns]
+	k.mu.Unlock()
+	if !ok {
+		n, found, err := k.Settings.Namespace(ctx, ns)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("content: read namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+		case !found:
+			return nil, fmt.Errorf("content: namespace %s has no record and no create in flight: %w", ns, keys.ErrUnknownMaterial)
+		}
+		store = n.Store
+	}
+	return k.KeysObjects(ctx, store)
+}
+
+// CurrentDataKey is the ID and fingerprint of ns's current data key, read
+// from its key records alone, never its bytes; false for a namespace holding
+// no data key, as one that does not encrypt.
+func (k *Keys) CurrentDataKey(ctx context.Context, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error) {
+	if k.Records == nil {
+		return "", fingerprint, false, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
+	}
+	m, ok, err := provider.RecordedCurrent(ctx, k.Records, ns, keys.KindDataKey)
+	return m.ID, m.Fingerprint, ok, err
 }

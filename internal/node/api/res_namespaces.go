@@ -3,7 +3,9 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -57,8 +60,11 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // change racing each other read each other's row, and one of the two retries.
 // Withdrawn if the store's chain is ever read from a record the namespace's
 // own section can reach.
-func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[namespaceDoc, struct{}]) (apiv1.Namespace, [16]byte, error) {
-	id := entity.NewNamespaceID()
+func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[namespaceDoc, namespaceStep]) (apiv1.Namespace, [16]byte, error) {
+	id := in.Step.id
+	if id == (entity.NamespaceID{}) {
+		id = entity.NewNamespaceID()
+	}
 	spec := in.Body.Spec
 	st, err := entity.ParseShareID(spec.Store)
 	if err != nil {
@@ -79,7 +85,7 @@ func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[n
 	if err := createSettings(ctx, in.d, tx, namespaceScope(id), spec.Settings); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
-	if err := encryptsMatches(in.d, tx, st, spec.Settings[keyEncrypts]); err != nil {
+	if err := encryptsMatches(in.d, tx.Setting, st, spec.Settings[keyEncrypts]); err != nil {
 		return apiv1.Namespace{}, id, err
 	}
 	if err := prefixFree(tx, st, spec.Settings[keyPrefix]); err != nil {
@@ -103,6 +109,65 @@ func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[n
 	gen, err := tx.PutNamespace(entity.Namespace{ID: id, Store: st, Bound: b}, 0)
 
 	return apiv1.Namespace{ID: idString(id), Generation: gen, Spec: spec}, id, err
+}
+
+// namespaceStep is a namespace create's pre-write step's result: the ID the
+// namespace is created under, drawn once per request, and, once its keys are
+// made, the store they were registered with and the Keys holding the
+// registration, which end drops.
+type namespaceStep struct {
+	id    entity.NamespaceID
+	store [16]byte
+	keys  storeKeys
+}
+
+func (s namespaceStep) end() {
+	if s.keys != nil {
+		s.keys.Unregister(s.store, s.id)
+	}
+}
+
+// prepareNamespace is POST /namespaces' pre-write step: it draws the new
+// namespace's ID and makes its keys before the write commits its record under
+// that ID (RFC 5 Appendix B.2), so a create the escrow gate refuses leaves no
+// namespace, and a conflict retry of the write reuses the ID and the keys. A
+// stated encrypts that differs from the store's chain, read untracked, is
+// refused first, as the write refuses it, so no key is made for it. A store
+// that names nothing, and an encrypts that is absent or not true or false, are
+// left to the write, which refuses them, and make no keys.
+//
+// ponytail: a request whose write then fails, or a client's retry that finds
+// no idempotency record, leaves the keys made here under an ID no namespace
+// takes, up to four small rows and, under a key file, four wraps of the master
+// key's count each. They stay until a namespace's removal erases its keys,
+// which lands with the provider's removal; sweep the records whose namespace
+// has no record if a store shows them accumulating.
+func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceStep, error) {
+	step := namespaceStep{id: entity.NewNamespaceID()}
+	spec := rq.Body.Spec
+	stated := spec.Settings[keyEncrypts]
+	st, err := entity.ParseShareID(spec.Store)
+	if rq.d.Keys == nil || err != nil || (string(stated) != "true" && string(stated) != "false") {
+		return step, nil
+	}
+	read := func(scope entity.SettingScope, key string) (entity.Setting, bool, error) {
+		return rq.d.Store.Setting(ctx, scope, key)
+	}
+	if _, ok, err := read(storeScope(st), storeEndpoint); err != nil || !ok {
+		return step, err
+	}
+	if err := encryptsMatches(rq.d, read, st, stated); err != nil {
+		return step, err
+	}
+	if err := rq.d.Keys.CreateKeys(ctx, st, step.id, string(stated) == "true"); err != nil {
+		if errors.Is(err, keys.ErrNotEscrowed) {
+			// Its text names the master key by ID, never a byte of it.
+			return step, &componentError{field: storeMaterials, detail: err.Error(), err: err}
+		}
+		return step, err
+	}
+	step.store, step.keys = st, rq.d.Keys
+	return step, nil
 }
 
 // keyPrefix and keyBucket are a namespace's prefix and its store's bucket,
@@ -259,15 +324,15 @@ const (
 )
 
 // encryptsMatches refuses a stated encrypts that differs from whether store's
-// chain, read tracked, holds a transform of the encrypt stage, naming
-// spec.settings.encrypts.
+// chain, read through read, tracked in the write's transaction, holds a
+// transform of the encrypt stage, naming spec.settings.encrypts.
 //
 // decision: an absent value is read as false rather than refused here, since
 // the node's table declares the key required and refuses its absence first;
 // only a table without the key, a test's, reaches this with none, and its
 // store can then hold no chain that encrypts. Refuse an absent value here if a
 // table without the key ever serves a node.
-func encryptsMatches(d Deps, tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage) error {
+func encryptsMatches(d Deps, read func(entity.SettingScope, string) (entity.Setting, bool, error), store [16]byte, stated json.RawMessage) error {
 	if d.Encrypting == nil {
 		return errNoEncrypting
 	}
@@ -281,7 +346,7 @@ func encryptsMatches(d Deps, tx entity.ControlPlaneTx, store [16]byte, stated js
 			return &fieldError{field: "spec.settings." + keyEncrypts, detail: "not true or false"}
 		}
 	}
-	row, _, err := tx.Setting(storeScope(store), keyTransforms)
+	row, _, err := read(storeScope(store), keyTransforms)
 	if err != nil {
 		return err
 	}
@@ -336,12 +401,21 @@ func deleteNamespace(ctx context.Context, rq request[none], keys []string, tx en
 	return none{}, rq.ID, removeScope(tx, namespaceScope(rq.ID), keys)
 }
 
-// namespaceOn is n on the wire, with its settings.
+// namespaceOn is n on the wire, with its settings and its current data key's
+// ID and fingerprint, read from its key records, never a byte of the key
+// (RFC 5 Appendix B.6).
 func namespaceOn(ctx context.Context, d Deps, n entity.Namespace) (apiv1.Namespace, error) {
 	all, err := scopeSettings(ctx, d.Store, namespaceScope(n.ID))
 	v := apiv1.Namespace{ID: idString(n.ID), Generation: n.Generation, Spec: apiv1.NamespaceSpec{Store: idString(n.Store), Settings: map[string]json.RawMessage{}}, Managed: managedOf(n.Managed)}
 	for k, s := range all {
 		v.Spec.Settings[k] = s.Value
+	}
+	if err != nil || d.Keys == nil {
+		return v, err
+	}
+	id, fp, ok, err := d.Keys.CurrentDataKey(ctx, n.ID)
+	if ok && err == nil {
+		v.Status.DataKey = &apiv1.KeyID{ID: hex.EncodeToString([]byte(id)), Fingerprint: hex.EncodeToString(fp[:])}
 	}
 	return v, err
 }

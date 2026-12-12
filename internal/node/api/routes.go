@@ -253,7 +253,7 @@ var baseRoutes = []route{
 	{method: http.MethodPut, pattern: "/api/v1/installation/keytab", kind: entity.ResourceInstallation, right: auth.Installation, serve: write(keytabWrites, keytabs.seal, keytabs.put)},
 	{method: http.MethodDelete, pattern: "/api/v1/installation/keytab", kind: entity.ResourceInstallation, right: auth.Installation, serve: write(tagsOf(keytabWrites), nil, keytabs.remove)},
 	{method: http.MethodGet, pattern: "/api/v1/namespaces", kind: entity.ResourceNamespace, right: auth.View, serve: list(namespaceList)},
-	{method: http.MethodPost, pattern: "/api/v1/namespaces", kind: entity.ResourceNamespace, right: auth.Stores, serve: write(namespaces, nil, routed(createNamespace))},
+	{method: http.MethodPost, pattern: "/api/v1/namespaces", kind: entity.ResourceNamespace, right: auth.Stores, serve: write(namespaces, prepareNamespace, routed(createNamespace))},
 	{method: http.MethodGet, pattern: "/api/v1/namespaces/{id}", kind: entity.ResourceNamespace, right: auth.View, serve: watch(namespace)},
 	{method: http.MethodDelete, pattern: "/api/v1/namespaces/{id}", kind: entity.ResourceNamespace, right: auth.Stores, serve: write(tagsOf(namespaces), settingKeys(namespaceScope), deleteNamespace)},
 	{method: http.MethodGet, pattern: "/api/v1/adapters", kind: entity.ResourceAdapter, right: auth.View, serve: list(adapterList)},

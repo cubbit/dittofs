@@ -173,6 +173,16 @@ type storeKeys interface {
 	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
 	// added once.
 	AppendEscrow(row, pass []byte) ([]byte, error)
+	// CreateKeys gives ns, a namespace being created on store, its keys, and
+	// returns once its keys object holds them; an encrypting namespace on a
+	// key-file master key with no escrow pass is keys.ErrNotEscrowed. It
+	// registers ns with store until Unregister, unless it fails.
+	CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool) error
+	// Unregister ends CreateKeys' registration of ns with store.
+	Unregister(store [16]byte, ns entity.NamespaceID)
+	// CurrentDataKey is ns's current data key's ID and fingerprint, never its
+	// bytes; false when it holds none.
+	CurrentDataKey(ctx context.Context, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)
 }
 
 // controlPlane is the metadata store's control plane as the API reaches it:

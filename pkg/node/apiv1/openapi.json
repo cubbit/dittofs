@@ -832,6 +832,21 @@
         },
         "type": "object"
       },
+      "KeyID": {
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "fingerprint"
+        ],
+        "type": "object"
+      },
       "LeaveDomainParamsRequest": {
         "additionalProperties": false,
         "properties": {
@@ -943,6 +958,14 @@
           },
           "store": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "NamespaceStatus": {
+        "properties": {
+          "data_key": {
+            "$ref": "#/components/schemas/KeyID"
           }
         },
         "type": "object"
@@ -4099,7 +4122,7 @@
                             "$ref": "#/components/schemas/NamespaceSpec"
                           },
                           "status": {
-                            "type": "object"
+                            "$ref": "#/components/schemas/NamespaceStatus"
                           }
                         },
                         "required": [
@@ -4204,7 +4227,7 @@
                       "$ref": "#/components/schemas/NamespaceSpec"
                     },
                     "status": {
-                      "type": "object"
+                      "$ref": "#/components/schemas/NamespaceStatus"
                     }
                   },
                   "required": [
@@ -4403,7 +4426,7 @@
                       "$ref": "#/components/schemas/NamespaceSpec"
                     },
                     "status": {
-                      "type": "object"
+                      "$ref": "#/components/schemas/NamespaceStatus"
                     }
                   },
                   "required": [
