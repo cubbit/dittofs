@@ -167,13 +167,13 @@ them.
 | --- | --- | --- | --- | --- |
 | R15 | Every transfer has one class: demand (`Fetch` on a flow that is not background), background (every `Upload`, and `Fetch` on a background flow), speculation (`Prefetch`). A freed worker serves the highest class with work waiting, and the rounds, the caps, the per-store bound's peers and the fair share are reckoned only among that class's flows and stores: "work waiting" in R22, R26 and R28 means work waiting in the class being served (D3, D13) | invariant | §1.3; §2.9; §6, RFC 3 S13; §2.10, "class order" | T3.1, T3.5, T3.6, T3.8, T3.9 |
 | R16 | One queue per flow and class, never a global one | invariant | §2.9 | T3.1 |
-| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections. The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
+| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections, and a flow a second jump releases short, with every flow of the class parked and nothing dispatched since the first, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
 | R18 | The size charged is an upload's `size`, the sum of a fetch's `want` lengths, and for a whole-block fetch the largest encoded block; no charge exceeds the largest encoded block's, so a `want` naming one range twice charges no more than the whole block | invariant | §2.9; §2.2 | T3.5, T3.6 |
 | R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
-| R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches (a jump's release never loops: its first short flow is forgiven); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
+| R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or a second jump forgives the first flow it releases short (so a `Next` jumps at most twice); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
 | R21 | Two levels: the scheduler picks a store by round robin over stores with work waiting, then a flow on that store | invariant | §2.9 | T3.1, T3.9 |
 | R22 | A transfer at the head of its flow's queue is dispatched within one round of its class, once no higher class has work waiting, unless its flow or store is at its cap or bound, or its flow is in debt from a correction (R17). A round is counted per level (D3): one turn per store with work waiting in the class, and on its store one turn per flow with work waiting there. So between its turns a flow waits one turn of each other flow on its own store, and before each of those turns and its own, one turn of each other store: 15 turns for a flow among eight on store A beside one flow on B (D13) | invariant | §2.9; §6, RFC 3 S18 | T3.1, T3.8, T3.9 |
-| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
+| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, but for D3's forgiveness at a second jump, where flows short at both jumps lose the difference between their debts. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
 | R24 | All flows have equal weight: `sched` takes no weight, and two flows with equal charges get equal turns | invariant | §2.9 | T3.1 |
 
 **Caps and shares**
@@ -333,19 +333,24 @@ already state with their two exceptions.
     rounds the jump skipped rather than nothing. Each released store still enters its bucket once,
     at its own turn. Each store and flow it releases is credited as above, at its own turn, so two stores
     both in debt keep their difference, and a lone flow in debt is served at once rather than
-    waiting for rounds nobody makes. A flow a jump releases still short, before anything of the
-    class was served or queued since the ring emptied, is forgiven the rest of its debt and served:
-    its debt was more than 63 of its own quanta, or a rate raised meanwhile made it so, and parking
-    it again would empty the ring and jump again inside the same `Next`, once per 63 of its quanta,
-    unbounded (the review of 2026-12-12 measured 299,723 operations for an hour's overrun). Its
-    cost: stores each deeper than the cap with nothing else waiting lose the difference between
-    their debts, and the first one released is served; a profile or B3 run showing a flow that
-    overruns past the cap taking more than its share against others that come and go overturns it.
-  - One `Next` costs a fixed number of steps except in two cases. First, stores a round splices
-    back, each in debt past the 63-round cap, re-park, one step each, in the `Next` that reaches
-    them, before a store on the ring dispatches; a flow parks ⌈*r* / 63⌉ times for a debt of *r*
-    rounds over its life. A jump's release never loops: its first short flow is forgiven, as
-    above. Second, pending the user's decision, stores sitting out
+    waiting for rounds nobody makes. A flow a jump releases still short parks again, one step; if the
+    ring empties again with nothing dispatched, a second jump forgives the first flow it releases
+    short the rest of its debt and serves it. Parking it again would jump back to it inside the
+    same `Next`, once per 63 of its quanta, unbounded (the review of 2026-12-12 measured 299,723
+    operations for an hour's overrun), and every flow of the class with work waiting is then
+    parked. A flow is short at a jump when its debt was past 63 of its own quanta, when a rate
+    change made it so, or when its store sat out beside faster stores and was credited less than
+    its own quanta (the open exception below). Its cost, exactly: flows short at both jumps lose the
+    difference between their debts, the first one the second jump releases being served, while the
+    flows behind it in that slot and in later slots still owe theirs; a flow short only at the
+    first jump, and every flow that is not short, keeps its debt. A `Next` therefore jumps at most
+    twice. A profile or B3 run showing a flow that overruns past the cap taking more than its share
+    against others that come and go overturns it.
+  - One `Next` costs a fixed number of steps except in two cases. First, stores a round or a jump
+    splices back, each in debt past the 63-round cap, re-park, one step each, in the `Next` that
+    reaches them, before a store on the ring dispatches or a second jump forgives the first flow it
+    releases short, as above; a flow parks ⌈*r* / 63⌉ times for a debt of *r* rounds over its
+    life, and a `Next` jumps at most twice. Second, pending the user's decision, stores sitting out
     beside only faster stores are released short and re-park, one step each, as the parking bullet
     below says. R20 names both exceptions. `ponytail:` upgrade to a hierarchical
     wheel when a profile of `Next` shows those re-parks, with debts over 63 rounds; the plan's
@@ -578,6 +583,10 @@ already state with their two exceptions.
     wheel, when one `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds", and §8.4's B2 bullet
     ("queue operations counted at 1, 10, 100 and 1,000 waiting flows **MUST** be the same") gains
     "except in §2.9's one case, every flow of the class in debt past the wheel's cap" (D3, R20).
+    D3's forgiveness at a second jump needs no RFC 3 edit for S22 or §2.9's fairness text: it
+    fires only when every flow of the class with work waiting is parked and nothing has been served
+    since the ring emptied, so no flow is waiting on the ring to be held against it, and §2.9's
+    "a lone flow in debt is served at once" already intends it; R17 and R23 name it.
     D3 now names a second exception, stores sitting out beside only faster stores; its wording in
     §2.9 and B2 waits on the user's choice of crediting a sitting-out store at least its own quantum
     per round passed, which would remove it, and lands with that choice.
@@ -1151,9 +1160,10 @@ A suggestion only: one pull request per subtask works as well.
   under R38's `reason` while one flow's `syncer_waiters` holds most of the bound (R38 reports it
   per flow; the refusal counter has no flow label).
 - **One `Next` can cost more than O(1); two exceptions, one decided** (D3, R20). When stores a
-  round splices back are each in debt past the wheel's 63-round cap, one `Next` re-parks each it
-  reaches before a store on the ring dispatches; a jump's release forgives its first short flow,
-  so a lone deep debt costs one `Next` a fixed number of steps. This stands against RFC 3 §2.9's "Each dispatch costs O(1)" and §8.4's equal counts (B2). The
+  round or a jump splices back are each in debt past the wheel's 63-round cap, one `Next` re-parks
+  each it reaches before a store on the ring dispatches; a second jump with no dispatch since the
+  first forgives the first flow it releases short, so a `Next` jumps at most twice and a lone deep
+  debt costs it a fixed number of steps. This stands against RFC 3 §2.9's "Each dispatch costs O(1)" and §8.4's equal counts (B2). The
   user decided on 2026-11-26 to amend RFC 3 to name the exception in both places; D13 lists the two
   edits, which land with T3.8's pull request. T3.1 keeps the capped wheel and its `ponytail:`
   marker. The second exception, stores sitting out beside only faster stores re-parking at their
