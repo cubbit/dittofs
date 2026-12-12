@@ -336,11 +336,14 @@ var (
 )
 
 // decision: the codec's failure kinds and directions are RFC 4 §4.12's,
-// restated because the codec passes them as plain values. A kind or a
-// direction outside them records nothing, as the remote recorder's sets do; a
-// new kind needs an RFC 4 amendment, whose review must reach this list. The
-// directions are indexed by remote.Direction less one: DirPut encodes, DirGet
-// decodes.
+// restated because the codec passes them as plain values; a new kind needs an
+// RFC 4 amendment, whose review must reach this list. A kind outside it counts
+// under malformed, as a denial naming no known cause counts under none: the
+// alert cannot see a kind until the list has it, and a dropped failure would
+// let a recovered re-get cancel a real one, so the only alert would fail open.
+// A direction outside the list records nothing, since no alert reads
+// codec_seconds. The directions are indexed by remote.Direction less one:
+// DirPut encodes, DirGet decodes.
 var (
 	codecKinds      = [...]string{"hash", "name", "version", "malformed"}
 	codecDirections = [...]string{"encode", "decode"}
@@ -357,9 +360,15 @@ var (
 // failure and its re-get split across the window's edge raise a spurious
 // ticket; the subtraction assumes one re-get per failed chunk, so a
 // whole-block get failing several chunks and recovered by one re-get leaves a
-// remainder; a counter reset in the hour, or a series younger than it,
-// silences the ticket for an hour after a restart. Replace it with a counter
-// of unrecovered failures kept by whoever sees both, if any of these shows.
+// remainder; a reset of the codec's counter in the hour, or a series younger
+// than it, silences the ticket for an hour after a restart, while a reset of
+// the syncer's counter alone makes its delta negative, so recovered failures
+// raise a ticket; and a scrape that misses the syncer's snapshot drops its
+// side, so the `or … * 0` branch raises a false ticket on every failure. So
+// whoever registers the rule gives it a `for:` longer than one scrape, or
+// takes the `or` branch only when the syncer's series never existed, and both
+// counters must survive a store's re-register. Replace it with a counter of
+// unrecovered failures kept by whoever sees both, if any of these shows.
 // No test evaluates the expression: its selectors are checked against a
 // scrape, its arithmetic is reasoned.
 const verifyAlert = `sum by (store) (dittofs_codec_verify_failures_total - dittofs_codec_verify_failures_total offset 1h)` +
@@ -369,7 +378,13 @@ const verifyAlert = `sum by (store) (dittofs_codec_verify_failures_total - ditto
 var _ codec.Recorder = (*codecRecorder)(nil)
 
 // codecRecorder implements codec.Recorder for one codec.Store, under the name
-// the syncer registers it by (RFC 4 §4.12). Every series is resolved at
+// the syncer registers it by (RFC 4 §4.12).
+//
+// ponytail: its holder counting repeats remoteRecorder's shell, the map, the
+// count and the delete on the last release. Share it when a third recorder
+// needs the same.
+//
+// Every series is resolved at
 // construction, so a call indexes and adds (RFC 25 §2.9), and every failure
 // kind is exported at 0 from then, since an alert reads them (RFC 25 §2.3).
 type codecRecorder struct {
@@ -393,7 +408,9 @@ var codecRecorders = struct {
 // newCodecRecorder returns the recorder for store on m, building and
 // resolving it when none is live, and counts the caller among its holders;
 // release releases the caller's hold, once however often it is called; the
-// last release deletes every codec series carrying store.
+// last release deletes every codec series carrying store. A holder releases
+// only after its store's last read, or later failures land in series no
+// longer exported.
 func newCodecRecorder(m *metrics.Metrics, store string) (r *codecRecorder, release func()) {
 	codecRecorders.Lock()
 	defer codecRecorders.Unlock()
@@ -429,16 +446,22 @@ func newCodecRecorder(m *metrics.Metrics, store string) (r *codecRecorder, relea
 }
 
 // Verified counts n chunks verified.
-func (r *codecRecorder) Verified(n int) { r.verified.Add(float64(n)) }
+func (r *codecRecorder) Verified(n int) {
+	if n > 0 {
+		r.verified.Add(float64(n))
+	}
+}
 
 // MeasuringPass counts one measuring pass.
 func (r *codecRecorder) MeasuringPass() { r.measuring.Inc() }
 
 // VerifyFailed counts one chunk that failed verification under kind.
 func (r *codecRecorder) VerifyFailed(kind string) {
-	if i := slices.Index(codecKinds[:], kind); i >= 0 {
-		r.failures[i].Inc()
+	i := slices.Index(codecKinds[:], kind)
+	if i < 0 {
+		i = slices.Index(codecKinds[:], "malformed")
 	}
+	r.failures[i].Inc()
 }
 
 // Took records one block's encode (remote.DirPut) or decode (remote.DirGet).

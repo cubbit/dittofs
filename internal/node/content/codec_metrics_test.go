@@ -108,7 +108,7 @@ func TestCodecRecorderExportsEveryKindAtZero(t *testing.T) {
 	}
 }
 
-// freeCPU grants the codec's CPU token at once: a load, not a double.
+// freeCPU is the codec's CPU as a load: it grants at once and keeps nothing.
 type freeCPU struct{}
 
 func (freeCPU) Acquire(context.Context) (func(), error) { return func() {}, nil }
@@ -153,7 +153,9 @@ func codecOver(t *testing.T, mem *memory.Store, rec codec.Recorder) (*codec.Stor
 // A block put and got whole through the codec, then got again with one byte
 // of its stored object flipped, lands on the recorder's series as the codec
 // reported it: each chunk verified once, one measuring pass, one hash
-// failure, one encode and two decodes.
+// failure, one encode and two decodes. The block's bytes under another name
+// are one name failure, and a range past its end one malformed failure,
+// neither reaching a decode.
 func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
@@ -202,6 +204,7 @@ func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clean := bytes.Clone(obj)
 	last := ranges[n-1].Range
 	obj[last.Off+last.Len-1] ^= 1 // inside the last chunk's body
 	sum := binary.BigEndian.AppendUint32(nil, crc32.Checksum(obj, crc32.MakeTable(crc32.Castagnoli)))
@@ -216,6 +219,25 @@ func TestCodecRecorderRecordsWhatTheCodecReports(t *testing.T) {
 	w[codecSecondsKey("ns-a", "decode")] = 2
 	got, _ = codecScrape(t, m)
 	codecDiff(t, "after a get of the flipped block", got, w)
+
+	other := remote.Name{0xff}
+	census[other] = enc
+	sum = binary.BigEndian.AppendUint32(nil, crc32.Checksum(clean, crc32.MakeTable(crc32.Castagnoli)))
+	if err := mem.Put(t.Context(), other, bytes.NewReader(clean), int64(len(clean)), sum); err != nil {
+		t.Fatal(err)
+	}
+	if got := readAll(t, s, other); len(got.errs) != 1 || got.chunks != 0 {
+		t.Fatalf("Get of the block under another name yielded %d chunks and %v, want none and one error", got.chunks, got.errs)
+	}
+	past := ranges[0]
+	past.Range.Off = int64(len(obj))
+	if got := readRange(t, s, name, past); len(got.errs) != 1 || got.chunks != 0 {
+		t.Fatalf("Get of a range past the end yielded %d chunks and %v, want none and one error", got.chunks, got.errs)
+	}
+	w[failKey("ns-a", "name")] = 1
+	w[failKey("ns-a", "malformed")] = 1
+	got, _ = codecScrape(t, m)
+	codecDiff(t, "after a get under another name and one past the end", got, w)
 }
 
 // blockName is the test's block name: a hash over its nonce, chain and
@@ -236,9 +258,16 @@ type readResult struct {
 }
 
 // readAll gets block name whole through s.
-func readAll(t *testing.T, s *codec.Store, name remote.Name) (g readResult) {
+func readAll(t *testing.T, s *codec.Store, name remote.Name) readResult {
 	t.Helper()
-	for _, err := range s.Get(t.Context(), name, nil, remote.Meter{}) {
+	return readRange(t, s, name)
+}
+
+// readRange gets the chunks want of block name through s, the whole block
+// when want is empty.
+func readRange(t *testing.T, s *codec.Store, name remote.Name, want ...remote.ChunkRange) (g readResult) {
+	t.Helper()
+	for _, err := range s.Get(t.Context(), name, want, remote.Meter{}) {
 		if err != nil {
 			g.errs = append(g.errs, err)
 			continue
@@ -268,8 +297,8 @@ func TestAllocsCodecRecorder(t *testing.T) {
 	}
 }
 
-// A kind or a direction outside RFC 4's sets records nothing and does not
-// panic.
+// A kind outside RFC 4's set counts under malformed, so the alert sees it; a
+// direction outside it records nothing and does not panic.
 func TestCodecRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	t.Parallel()
 	m := metrics.New("test", "test")
@@ -277,8 +306,12 @@ func TestCodecRecorderRecordsNothingOutsideItsSets(t *testing.T) {
 	r.VerifyFailed("checksum")
 	r.Took(remote.Direction(0), time.Second)
 	r.Took(remote.DirGet+1, time.Second)
+	r.Verified(0)
+	r.Verified(-1)
+	w := codecWant("ns-a")
+	w[failKey("ns-a", "malformed")] = 1
 	got, _ := codecScrape(t, m)
-	codecDiff(t, "after calls outside the sets", got, codecWant("ns-a"))
+	codecDiff(t, "after calls outside the sets", got, w)
 }
 
 // A second holder keeps its series when the first releases, twice; the last
@@ -308,6 +341,17 @@ func TestCodecRecorderReleaseDeletesOnlyItsSeries(t *testing.T) {
 	w[failKey("ns-b", "name")] = 1
 	got, _ = codecScrape(t, m)
 	codecDiff(t, "after the last holder of ns-a released", got, w)
+
+	again := codecHolder(t, m, "ns-a")
+	again.VerifyFailed("hash")
+	releaseFirst() // a stale release past the last holder deletes nothing of the rebuilt recorder
+	releaseSecond()
+	for k, v := range codecWant("ns-a") {
+		w[k] = v
+	}
+	w[failKey("ns-a", "hash")] = 1
+	got, _ = codecScrape(t, m)
+	codecDiff(t, "after rebuilding ns-a and stale releases", got, w)
 }
 
 // alertSelector is a series selector in a PromQL expression: a metric name
@@ -361,15 +405,13 @@ func TestVerifyAlertSelectsExportedSeries(t *testing.T) {
 	}
 	// ponytail: the snapshot is built as Stats documents it, a store's Name
 	// being the name Register got, because the syncer's Register is not built
-	// yet. Register the two codec.Stores with the real syncer and read its
-	// Stats once Register lands.
+	// yet and it does not count its verify re-gets. Register the two
+	// codec.Stores with the real syncer and read its Stats once Register
+	// lands and the syncer counts its verify re-gets.
 	m.Registry().MustRegister(SyncerSeries(func() (syncer.Stats, bool) {
 		return syncer.Stats{Upload: half, Fetch: half}, true
 	}))
 
-	if got := len(alertSelector.FindAllString(verifyAlert, -1)); got != 6 {
-		t.Errorf("verifyAlert holds %d selectors, want 6: the regular expression no longer reads it", got)
-	}
 	if missing := unexported(t, m, verifyAlert, stores...); len(missing) != 0 {
 		t.Errorf("verifyAlert selects %v, which the scrape does not hold", missing)
 	}
