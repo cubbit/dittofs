@@ -227,6 +227,10 @@ func TestDemandEvictsSpeculation(t *testing.T) {
 	}
 
 	for e := r.s.Next(); e != nil; e = r.s.Next() {
+		if e.Flow == 10 || r.s.flows[e.Flow].st.key == 2 {
+			t.Fatalf("draining after the eviction dispatched flow %d class %d, want nothing of flow 10 or store 2", e.Flow, e.Class)
+		}
+
 		r.s.Done(e, 0)
 	}
 
