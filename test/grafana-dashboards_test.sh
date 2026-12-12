@@ -12,6 +12,7 @@ ASSERTIONS=0
 
 ok()   { ASSERTIONS=$((ASSERTIONS + 1)); echo "ok: $1"; }
 fail() { FAILURES=$((FAILURES + 1));     echo "FAIL: $1"; }
+skip() { echo "skip: $1"; }
 
 WORK=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK"' EXIT
@@ -159,6 +160,9 @@ expect "a malformed query is a failure, not a pass" 1 "a.json: could not read th
 reset; printf '%s' '"str"' >"$WORK/d/a.json"; dash b 2 "what" 'up' >"$WORK/d/b.json"
 expect "a JSON file that is not an object is refused" 1 "a.json: not valid JSON"
 
+reset; { dash a 2 "what" 'up'; dash b 3 "what" 'up'; } >"$WORK/d/a.json"
+expect "two JSON documents in one file are refused" 1 "a.json: not valid JSON, or not exactly one JSON object"
+
 reset; dash '' 2 "what" 'up' >"$WORK/d/a.json"
 expect "a dashboard with no uid is refused" 1 "a.json: has no uid"
 
@@ -206,6 +210,62 @@ expect "a series name with a colon is read whole and refused" 1 "dittofs_engine_
 
 reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"
 expect "a missing stats file is one FAIL line" 1 "FAIL: $WORK/missing.go" "$WORK/missing.go"
+
+# The promise is one line, so count the FAIL lines, not only look for the text.
+reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"
+out=$(bash "$SCRIPT" "$WORK/d" "$WORK/missing.go" 2>&1); n=$(grep -c '^FAIL:' <<<"$out")
+if [ "$n" -eq 1 ]; then ok "a missing stats file gives exactly one FAIL line"; else fail "a missing stats file gives $n FAIL lines, want 1: $out"; fi
+
+reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"; chmod 000 "$WORK/stats.go"
+if [ -r "$WORK/stats.go" ]; then
+	skip "an unreadable stats file: this user reads files of mode 000"
+else
+	expect "an unreadable stats file is one FAIL line, not a sed error" 1 "FAIL: $WORK/stats.go: cannot be read"
+fi
+chmod 644 "$WORK/stats.go"
+
+reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"; mkdir -p "$WORK/statsdir"
+out=$(bash "$SCRIPT" "$WORK/d" "$WORK/statsdir" 2>&1); got=$?; n=$(grep -c '^FAIL:' <<<"$out")
+if [ "$got" -eq 1 ] && [ "$n" -eq 1 ]; then ok "a directory as the stats path is one FAIL line"; else fail "a directory as the stats path: exit $got, $n FAIL lines: $out"; fi
+
+reset; dash a 3 "what" 'up' >"$WORK/d/engine.json"
+cp "$WORK/stats.go" "$WORK/-s.go"
+out=$(cd "$WORK" && bash "$SCRIPT" "$WORK/d" -s.go 2>&1); got=$?
+if [ "$got" -eq 0 ] && [[ "$out" == *"ok: "* ]]; then
+	ok "a stats path starting with a dash is read"
+else
+	fail "a stats path starting with a dash is read: exit $got; output: $out"
+fi
+
+reset; dash a 2 "what" 'up{i=~"[[a-f]]+"}' >"$WORK/d/a.json"
+expect "a regex class that is not closed as a variable is not read as one" 0 "ok:"
+
+reset; dash a 2 "what" 'up{instance="[[instance:csv]]"}' >"$WORK/d/a.json"
+expect "a [[variable:format]] of a defined variable passes" 0 "ok:"
+
+reset; dash a 2 "what" 'up{instance="[[nope:csv]]"}' >"$WORK/d/a.json"
+expect "an undefined [[variable:format]] is refused" 1 'a query uses $nope, which the dashboard does not define'
+
+reset; dash a 2 "what" 'up{x="[[instance:a]] [[nope:b]]"}' >"$WORK/d/a.json"
+expect "the second of two [[variable:format]] is still read" 1 'a query uses $nope, which the dashboard does not define'
+
+reset; dash a 2 "what" 'up{instance="[[nope"}' >"$WORK/d/a.json"
+expect "an unclosed [[name is not read as a variable" 0 "ok:"
+
+reset; dash a 2 "what" 'up' >"$WORK/d/a.json"
+jq '.panels[1].description = "\u200b \u200d \u2060\ufeff"' "$WORK/d/a.json" >"$WORK/t.json" && mv "$WORK/t.json" "$WORK/d/a.json"
+expect "a description of zero-width characters only is refused" 1 "has no description"
+
+reset; dash a 2 5 'up' >"$WORK/d/a.json"
+jq '.panels[1].description = 5' "$WORK/d/a.json" >"$WORK/t.json" && mv "$WORK/t.json" "$WORK/d/a.json"
+expect "a numeric description is refused" 1 'panel "P" has no description'
+
+reset; dash a 2 "x" 'up' >"$WORK/d/a.json"
+jq '.panels[1].description = {}' "$WORK/d/a.json" >"$WORK/t.json" && mv "$WORK/t.json" "$WORK/d/a.json"
+expect "an object description is refused" 1 'panel "P" has no description'
+
+reset; printf '%s' '{"uid":"a","panels":[{"id":2,"type":"stat","title":"\n"}]}' >"$WORK/d/a.json"
+expect "a panel whose title is only a newline and has no description is refused" 1 'panel "id 2" has no description'
 
 reset; dash a 2 "   " 'up' >"$WORK/d/a.json"
 expect "a whitespace-only description is refused" 1 'panel "P" has no description'
