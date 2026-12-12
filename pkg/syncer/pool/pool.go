@@ -66,8 +66,8 @@ type Config struct {
 	// codec.WriteHeaderLen(v), not MaxHeaderLen, the read cap. It bounds
 	// what the codec writes, so a fetched header can be larger, up to
 	// codec.MaxHeaderLen. A fetch's charge will be capped at the largest
-	// encoded block like any other, and fetch memory is to be bounded from
-	// the read cap by RFC 3 epic 7's per-worker figure.
+	// encoded block like any other, and fetch memory is to be bounded per
+	// worker from the read cap.
 	HeaderCap int64
 
 	// BlockTarget is the largest block target any served namespace has

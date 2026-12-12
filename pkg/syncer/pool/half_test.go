@@ -605,7 +605,7 @@ func TestLargestBlockRefusesAnInvalidField(t *testing.T) {
 		{"HeaderCap", func(c *pool.Config) { c.HeaderCap = 0 }},
 		{"BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MaxBlockTarget + 1 }},
 		{"MaxChunks", func(c *pool.Config) { c.MaxChunks = 0 }},
-		{"HeaderCap", func(c *pool.Config) { c.HeaderCap, c.MaxChunks = 0, 0 }}, // the first of two
+		{"HeaderCap", func(c *pool.Config) { c.HeaderCap, c.MaxChunks = 0, 0 }}, // HeaderCap before MaxChunks
 	} {
 		cfg := validConfig()
 		cfg.Clock, cfg.Logger = nil, nil

@@ -1758,7 +1758,7 @@ func TestChargeIsCappedAtTheLargestBlock(t *testing.T) {
 	whole := r.add(1, Background, block, 1)[0]
 	r.next()
 	r.next()
-	if big.charge != whole.charge {
-		t.Errorf("charge of an entry of %d bytes = %d, want %d, the charge of the largest block, %d bytes", 2*block, big.charge, whole.charge, block)
+	if big.charge != whole.charge || whole.charge != block {
+		t.Errorf("charges of entries of %d and %d bytes = %d and %d, want both %d, the largest block's charge at one byte per nanosecond", 2*block, block, big.charge, whole.charge, block)
 	}
 }

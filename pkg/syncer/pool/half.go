@@ -60,14 +60,14 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 
 // LargestBlock is the largest encoded block c gives (RFC 3 §2.2), the one
 // figure for the syncer's charges and for the store's put limit: the remote
-// store's MaxBlockSize must come from it. Fetch memory is to take the read cap
-// instead, through RFC 3 epic 7's per-worker figure. It is the header cap
-// plus the encoded bound of every chunk a block can carry. A block holds at
-// most MaxChunks chunks, each at most Max bytes, and closes at the chunk cap
-// or at the first chunk that takes its carried bytes to the target, so its
-// chunks' raw bytes sum to less than BlockTarget + Max. Each chunk encodes to
-// its raw length plus an overhead of at most MaxDecodeLen − Max, so the
-// chunks encode to at most BlockTarget + Max + MaxChunks × (MaxDecodeLen −
+// store's MaxBlockSize must come from it. Fetch memory is to be bounded per
+// worker from the read cap, codec.MaxHeaderLen, not from this figure. It is the
+// header cap plus the encoded bound of every chunk a block can carry. A block
+// holds at most MaxChunks chunks, each at most Max bytes, and closes at the
+// chunk cap or at the first chunk that takes its carried bytes to the target,
+// so its chunks' raw bytes sum to less than BlockTarget + Max. Each chunk
+// encodes to its raw length plus an overhead of at most MaxDecodeLen − Max, so
+// the chunks encode to at most BlockTarget + Max + MaxChunks × (MaxDecodeLen −
 // Max). It refuses, wrapping remote.ErrInvalid and naming the field, a Config
 // whose Max, MaxDecodeLen, HeaderCap, BlockTarget or MaxChunks New would
 // refuse, so a figure below real blocks is never returned; it reads no other
@@ -78,9 +78,8 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // writes it: the codec's put refuses a census of more than the codec's
 // censusStages entries. The per-chunk overhead is bounded by its value at
 // Max, which holds while every registered transform's MaxEncodedLen(n) − n
-// does not
-// shrink as n grows (RFC 5 §3.1): today each is n or n plus a constant, and
-// the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
+// does not shrink as n grows (RFC 5 §3.1): today each is n or n plus a
+// constant, and the envelope is a constant. Its limit: BlockTarget bounds only blocks cut
 // under it, so a namespace whose target was lowered keeps older, larger
 // blocks that a raw copy would put past this figure; Config.BlockTarget must
 // be the largest target any served namespace has used. A separate put limit
