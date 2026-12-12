@@ -95,7 +95,7 @@ import (
 //     own store, the quantum it parks in (the decision: at cutTurn).
 //
 //   - A flow whose head is cancelled, uncovering a larger one, or whose
-//     store's rate falls, stays on its ring in debt past a quantum until its
+//     store's estimate changes so that it no longer covers its head, stays on its ring in debt past a quantum until its
 //     turn parks it (the decision: markers at Remove and SetRate); the checks
 //     exempt it by name.
 //
@@ -243,9 +243,10 @@ type mFC struct {
 	joins           int            // times it joined its store's ring
 	returned        int64
 	// lastQ is the largest quantum it may carry credit of into its next
-	// turn: its last turn's, or a release's off its turn; endQ the largest
-	// own quantum at any end of a turn of it, cut short or not, since its
-	// last turn started.
+	// turn: its last turn's, or a release's off its turn; endQ its own
+	// quantum when its last turn ended, cut short or not. Both bound the
+	// credit turnStarted allows, since rates and the class quantum can fall
+	// before its next turn; lastQ also widens cover until then.
 	lastQ, endQ int64
 	visit       bool // its current turn is its store's visit, counted or cut short before
 	// ledger is its deficit as the checks reckon it: the credit its turns
@@ -256,10 +257,11 @@ type mFC struct {
 	// corrections and the reset rule. The turn-start bound in turnStarted is
 	// the independent check of credit.
 	ledger int64
-	// stale reports that its head was taken out of its queue, or its
-	// store's rate changed, while it sat on its ring, and nothing has judged it
-	// since: no turn, no correction or placing that kept it on the ring, no
-	// leaving the ring. Its head's charge is judged again only then.
+	// stale reports that its head was taken out of its queue, wherever the
+	// flow was, or that its store's estimate changed so that, on its ring, it
+	// no longer covers its head; and that nothing has judged it since: no
+	// turn, no correction or placing that kept it on the ring, no leaving the
+	// ring. Its head's charge is judged again only then.
 	stale bool
 }
 
@@ -416,7 +418,6 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 		return
 	}
 
-	was := x.est
 	x.rate = max(rate, 1)
 	x.est = m.charge(x, m.cfg.MaxBlock)
 
@@ -424,10 +425,12 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 		m.settle(sc)
 
 		for _, fc := range sc.ring.items {
-			// A slower rate raises the head's charge, and a faster one
-			// shrinks the quantum a flow in debt was judged against; the
-			// same rate leaves the flow as it was judged.
-			fc.stale = fc.stale || x.est != was
+			// Judged at the new estimate: stale only if one quantum of its
+			// own store no longer covers its head. Its own quantum, not
+			// cover: cover's class quantum can fall later with no event on
+			// this flow, and the own quantum is what a correction judged it
+			// against.
+			fc.stale = fc.stale || satAdd(fc.deficit, own(x)) < m.charge(x, fc.queue[0].e.Size)
 		}
 	}
 }
@@ -935,6 +938,9 @@ func (m *model) runnable(fc *mFC) {
 func (m *model) parkIfShort(fc *mFC) bool {
 	ch := m.charge(fc.sc.st, fc.queue[0].e.Size)
 	if satAdd(fc.deficit, own(fc.sc.st)) >= ch {
+		// Judged and kept on the ring. Kept by reading; no fault can show
+		// it: a park the scheduler skips here is caught the same with or
+		// without this clear.
 		fc.stale = false
 
 		return false
@@ -1079,6 +1085,8 @@ func (m *model) resit(sc *mSC) {
 
 func (m *model) wheelFlow(fc *mFC, due uint64) {
 	m.endsTurn(fc)
+	// Leaving the ring: judged again at its release. Kept by reading; no
+	// fault can show it.
 	fc.stale = false
 	fc.where, fc.due = inWheel, due
 	fc.sc.wheel = append(fc.sc.wheel, fc)
@@ -1091,17 +1099,16 @@ func (m *model) unringFlow(fc *mFC) {
 
 	fc.sc.ring.drop(fc)
 	m.endsTurn(fc)
-	fc.stale = false
+	fc.stale = false // leaving the ring: judged again when it comes back
 }
 
 // endsTurn sets fc's turn over. If a turn of it was running, the refunds the
-// checks count toward its next turn start from here, and the own quantum now
-// bounds what it carries: a turn ends with less than its head's charge, or a
-// cut keeps at most one own quantum, at the rate of that moment.
+// checks count toward its next turn start from here, and endQ records its own
+// quantum now.
 func (m *model) endsTurn(fc *mFC) {
 	if fc.turn {
 		fc.returned = 0
-		fc.endQ = max(fc.endQ, own(fc.sc.st))
+		fc.endQ = own(fc.sc.st)
 	}
 
 	fc.turn = false
@@ -1316,6 +1323,8 @@ func (m *model) capFlow(fc *mFC) {
 		was, q := fc.deficit, m.quantum(m.cls[fc.sc.c])
 		m.release(fc, q)
 		m.credit(fc, fc.deficit-was)
+		// Kept by reading: no sequence found in a million seeds needs it.
+		// It also widens cover for this flow until its next turn.
 		fc.lastQ = max(fc.lastQ, q)
 	}
 
@@ -1469,6 +1478,7 @@ type run struct {
 	ents []*sched.Entry   // every entry added, in order
 	live []sched.StoreKey // stores registered and not removed
 	pre  dispatch         // the model's state at its last grant
+	ops  []op             // the steps applied, for replay
 }
 
 // The bounds of a run's draws.
@@ -1504,6 +1514,25 @@ func newRun(src source) *run {
 		cfg.QueueLen, cfg.Waiters = 1+src.intn(4), 1+src.intn(8)
 	}
 
+	r.attach(cfg)
+
+	for range 1 + src.intn(4) {
+		r.addStore()
+	}
+
+	return r
+}
+
+// newRunOf is a run of cfg with no source, for replay.
+func newRunOf(cfg sched.Config) *run {
+	r := &run{}
+	r.attach(cfg)
+
+	return r
+}
+
+// attach builds the scheduler and the model of cfg, with the checks' hooks.
+func (r *run) attach(cfg sched.Config) {
 	r.s, r.m = sched.New(cfg), newModel(cfg)
 	r.m.event = r.turnStarted
 	r.m.grant = func(me *mEntry) {
@@ -1512,12 +1541,6 @@ func newRun(src source) *run {
 	}
 	r.m.credit = func(fc *mFC, d int64) { fc.ledger += d }
 	r.logf("config %+v", cfg)
-
-	for range 1 + src.intn(4) {
-		r.addStore()
-	}
-
-	return r
 }
 
 func (r *run) logf(format string, args ...any) {
@@ -1544,8 +1567,12 @@ func (r *run) addStore() {
 		return
 	}
 
+	r.doAddStore(r.rate())
+}
+
+func (r *run) doAddStore(rate int64) {
 	r.key++
-	rate := r.rate()
+	r.record(op{opAddStore, rate, 0, 0})
 	r.logf("AddStore(%d, %d)", r.key, rate)
 	r.s.AddStore(r.key, rate)
 	r.m.addStore(r.key, rate)
@@ -1560,7 +1587,11 @@ func (r *run) setRate() {
 		return
 	}
 
-	st, rate := r.live[r.src.intn(len(r.live))], r.rate()
+	r.doSetRate(r.live[r.src.intn(len(r.live))], r.rate())
+}
+
+func (r *run) doSetRate(st sched.StoreKey, rate int64) {
+	r.record(op{opSetRate, int64(st), rate, 0})
 	r.logf("SetRate(%d, %d)", st, rate)
 	r.s.SetRate(st, rate)
 	r.m.setRate(st, rate)
@@ -1610,8 +1641,12 @@ func (r *run) openFlow() {
 		return
 	}
 
-	st := r.live[r.src.intn(len(r.live))]
+	r.doAddFlow(r.live[r.src.intn(len(r.live))])
+}
+
+func (r *run) doAddFlow(st sched.StoreKey) {
 	r.flow++
+	r.record(op{opAddFlow, int64(st), 0, 0})
 	r.logf("AddFlow(%d, %d)", st, r.flow)
 	r.s.AddFlow(st, r.flow)
 	r.m.addFlow(st, r.flow)
@@ -1623,7 +1658,11 @@ func (r *run) closeFlow() {
 		return
 	}
 
-	f := r.open[r.src.intn(len(r.open))]
+	r.doCloseFlow(r.open[r.src.intn(len(r.open))])
+}
+
+func (r *run) doCloseFlow(f sched.FlowKey) {
+	r.record(op{opCloseFlow, int64(f), 0, 0})
 	r.open = dropFrom(r.open, f)
 	r.logf("CloseFlow(%d)", f)
 
@@ -1636,14 +1675,19 @@ func (r *run) closeFlow() {
 func (r *run) removeStore() {
 	for _, st := range r.live {
 		if x := r.m.stores[st]; x.flows == 0 {
-			r.live = dropFrom(r.live, st)
-			r.logf("RemoveStore(%d)", st)
-			r.s.RemoveStore(st)
-			r.m.removeStore(st)
+			r.doRemoveStore(st)
 
 			return
 		}
 	}
+}
+
+func (r *run) doRemoveStore(st sched.StoreKey) {
+	r.record(op{opRemoveStore, int64(st), 0, 0})
+	r.live = dropFrom(r.live, st)
+	r.logf("RemoveStore(%d)", st)
+	r.s.RemoveStore(st)
+	r.m.removeStore(st)
 }
 
 func (r *run) add() {
@@ -1658,7 +1702,12 @@ func (r *run) add() {
 
 	mb := r.m.cfg.MaxBlock
 	size := [...]int64{0, 1, mb, mb + 1, int64(r.src.intn(int(2 * mb)))}[r.src.intn(5)]
-	e := &sched.Entry{Flow: f, Class: sched.Class(r.src.intn(nClasses)), Size: size}
+	r.doAdd(f, sched.Class(r.src.intn(nClasses)), size)
+}
+
+func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
+	r.record(op{opAdd, int64(f), int64(c), size})
+	e := &sched.Entry{Flow: f, Class: c, Size: size}
 	r.ents = append(r.ents, e)
 	r.logf("Add(%s)", r.name(e))
 
@@ -1676,6 +1725,7 @@ func (r *run) add() {
 }
 
 func (r *run) next() {
+	r.record(op{opNext, 0, 0, 0})
 	got, want := r.s.Next(), r.m.next()
 	r.logf("Next() = %s", r.name(got))
 
@@ -1723,8 +1773,13 @@ func (r *run) done() {
 	ch := me.charge
 	ownQ := own(me.fc.sc.st)
 	t := [...]int64{0, ch / 2, ch, ch, 2 * ch, ch + int64(r.src.intn(int(min(4*ch, math.MaxInt32)))), ch + 3*ownQ, ch + deepQuanta*ownQ}[r.src.intn(8)]
+	r.doDone(me, t)
+}
+
+func (r *run) doDone(me *mEntry, t int64) {
+	r.record(op{opDone, int64(slices.Index(r.ents, me.e)), t, 0})
 	r.logf("Done(%s, %d)", r.name(me.e), t)
-	me.fc.ledger += ch - t
+	me.fc.ledger += me.charge - t
 	r.s.Done(me.e, time.Duration(t))
 	r.m.done(me.e, time.Duration(t))
 }
@@ -1742,12 +1797,74 @@ func (r *run) remove() {
 		return
 	}
 
-	e := queued[r.src.intn(len(queued))]
+	r.doRemove(queued[r.src.intn(len(queued))])
+}
+
+func (r *run) doRemove(e *sched.Entry) {
+	r.record(op{opRemove, int64(slices.Index(r.ents, e)), 0, 0})
 	r.logf("Remove(%s)", r.name(e))
 
 	if got, want := r.s.Remove(e), r.m.remove(e); got != want {
 		r.failf("Remove(%s) = %v, the model %v", r.name(e), got, want)
 	}
+}
+
+// op is one step of a run, recorded so a run can be replayed without its
+// source: a row the generator does not draw.
+type op struct {
+	kind    opKind
+	a, b, c int64
+}
+
+type opKind uint8
+
+const (
+	opAddStore    opKind = iota // rate
+	opSetRate                   // store, rate
+	opAddFlow                   // store
+	opCloseFlow                 // flow
+	opRemoveStore               // store
+	opAdd                       // flow, class, size
+	opNext                      //
+	opDone                      // entry index, held
+	opRemove                    // entry index
+)
+
+func (r *run) record(o op) { r.ops = append(r.ops, o) }
+
+// replay runs ops on a run of cfg, checking after each as steps does.
+func replay(cfg sched.Config, ops []op) error {
+	r := newRunOf(cfg)
+	for _, o := range ops {
+		if r.err != nil {
+			break
+		}
+
+		switch o.kind {
+		case opAddStore:
+			r.doAddStore(o.a)
+		case opSetRate:
+			r.doSetRate(sched.StoreKey(o.a), o.b)
+		case opAddFlow:
+			r.doAddFlow(sched.StoreKey(o.a))
+		case opCloseFlow:
+			r.doCloseFlow(sched.FlowKey(o.a))
+		case opRemoveStore:
+			r.doRemoveStore(sched.StoreKey(o.a))
+		case opAdd:
+			r.doAdd(sched.FlowKey(o.a), sched.Class(o.b), o.c)
+		case opNext:
+			r.next()
+		case opDone:
+			r.doDone(r.m.entries[r.ents[o.a]], o.b)
+		case opRemove:
+			r.doRemove(r.ents[o.a])
+		}
+
+		r.check()
+	}
+
+	return r.err
 }
 
 func (r *run) name(e *sched.Entry) string {
@@ -2026,10 +2143,7 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 	// returned since its last turn ended. A turn ends with less than its
 	// head's charge left, a cut turn keeps at most its own quantum, and an
 	// emptied queue keeps none.
-	q := max(fc.lastQ, fc.endQ, m.quantum(k), own(fc.sc.st))
-	// lastQ holds a release's quantum off the flow's turn, and endQ its own
-	// quantum when a turn of it ended, since rates and the class quantum can
-	// fall before its next turn.
+	q := max(fc.lastQ, fc.endQ, m.quantum(k), own(fc.sc.st)) // lastQ and endQ: see mFC
 	if !released && before > q+fc.returned {
 		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
 	}
@@ -2122,17 +2236,19 @@ func (r *run) check() {
 }
 
 // cover is the quantum a flow on its ring may be short of its head by: its
-// own store's, which it parks against at a correction, or the class's, now or
-// at its last turn, which it parks against at its turn.
-func (r *run) cover(fc *mFC) int64 {
-	return max(own(fc.sc.st), fc.lastQ, r.m.quantum(r.m.cls[fc.sc.c]))
+// own store's, which it parks against at a correction, or the class's, now,
+// at its last turn or at a release off its turn (lastQ), which it parks
+// against at its turn.
+func (m *model) cover(fc *mFC) int64 {
+	return max(own(fc.sc.st), fc.lastQ, m.quantum(m.cls[fc.sc.c]))
 }
 
 // checkPlace holds the model to itself: a flow with work is in exactly one
 // of its store's ring, wheel and capped list, and one in debt by a quantum
 // is never on the ring credited. Exempt by name: a flow
-// whose head was cancelled, uncovering a larger one, or whose store's rate
-// fell, raising its head's charge, stays on its ring until its turn parks it
+// whose head was cancelled, uncovering a larger one, or whose store's
+// estimate changed so that it no longer covers its head, stays on its ring
+// until something judges it
 // (the decision: markers at Remove and SetRate).
 func (r *run) checkPlace(fc *mFC) {
 	sc := fc.sc
@@ -2150,8 +2266,8 @@ func (r *run) checkPlace(fc *mFC) {
 	case len(fc.queue) > 0 && in != 1:
 		r.failf("model: flow %d with %d queued is on %d of its store's ring, wheel and capped list", fc.f.key, len(fc.queue), in)
 	case len(fc.queue) > 0 && fc.where == onRing && sc.ring.has(fc) && !fc.stale &&
-		satAdd(fc.deficit, r.cover(fc)) < r.m.charge(sc.st, fc.queue[0].e.Size):
-		r.failf("S22: flow %d is on its ring %d ns in debt, past a quantum %d", fc.f.key, -fc.deficit, r.cover(fc))
+		satAdd(fc.deficit, r.m.cover(fc)) < r.m.charge(sc.st, fc.queue[0].e.Size):
+		r.failf("S22: flow %d is on its ring %d ns in debt, past a quantum %d", fc.f.key, -fc.deficit, r.m.cover(fc))
 	}
 }
 
@@ -2165,15 +2281,6 @@ const (
 	seqSteps   = 1000
 )
 
-func seedRange(n int) []uint64 {
-	out := make([]uint64, n)
-	for i := range out {
-		out[i] = uint64(i)
-	}
-
-	return out
-}
-
 // TestSchedMatchesModel runs seeded sequences against sched and the model,
 // and fails on the first step where they disagree on what is dispatched,
 // queued or refused, or where an invariant of RFC 3 breaks.
@@ -2183,18 +2290,96 @@ func TestSchedMatchesModel(t *testing.T) {
 		n = shortSeeds
 	}
 
-	// endSeeds are sequences whose flows carry credit kept at a turn's end
-	// across a fall of their own quantum, which the bound must allow.
-	endSeeds := []uint64{104149, 143333}
-
-	for _, seed := range append(seedRange(n), endSeeds...) {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
-			steps := 1 + src.intn(seqSteps)
-
-			if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
-				t.Fatalf("seed %d: %v", seed, err)
-			}
-		})
+	for seed := range uint64(n) {
+		runSeed(t, seed)
 	}
+
+	// Sequences whose flows carry credit kept at a turn's end across a fall
+	// of their own quantum, which the bound must allow; found by search, so a
+	// change to how runs are drawn must find them again.
+	for _, seed := range []uint64{104149, 143333} {
+		runSeed(t, seed)
+	}
+}
+
+// A flow's turn holds nearly two quanta when the pool fills, its store's rate
+// falls so its head no longer fits and the turn ends, then the rate rises
+// again before its next turn: it carries credit past both its last turn's
+// quantum and its own quantum now, which only its own quantum at the turn's
+// end bounds. Replayed from recorded steps, shrunk from a seeded run, so it
+// does not depend on how runs are drawn. It goes through the model's checks,
+// which is where the bound lives, so it is here rather than among sched's
+// rows.
+func TestCarryAcrossOwnQuantumFall(t *testing.T) {
+	cfg := sched.Config{Pool: 7, Cap: 5, QueueLen: 28, Waiters: 56, MaxBlock: 156249}
+	ops := []op{
+		{opAddStore, 1048576, 0, 0},
+		{opAddStore, 134217728, 0, 0},
+		{opAddStore, 131072, 0, 0},
+		{opAddStore, 2048, 0, 0},
+		{opAddFlow, 2, 0, 0},
+		{opAddFlow, 2, 0, 0},
+		{opAdd, 2, 1, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 2, 0, 0},
+		{opAdd, 3, 0, 156249},
+		{opAdd, 3, 0, 0},
+		{opAdd, 3, 1, 156249},
+		{opAdd, 3, 1, 0},
+		{opAdd, 3, 0, 156249},
+		{opAdd, 3, 0, 1},
+		{opAddFlow, 3, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 4, 0, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 5, 1, 156250},
+		{opDone, 2, 1, 0},
+		{opAddFlow, 2, 0, 0},
+		{opSetRate, 2, 4194304, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAddFlow, 2, 0, 0},
+		{opAdd, 3, 1, 224237},
+		{opAddFlow, 2, 0, 0},
+		{opAddFlow, 4, 0, 0},
+		{opDone, 3, 37252664, 0},
+		{opAddFlow, 4, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 3, 0, 0},
+		{opDone, 6, 476, 0},
+		{opDone, 0, 201326593, 0},
+		{opAdd, 2, 0, 156249},
+		{opNext, 0, 0, 0},
+		{opAdd, 8, 1, 1},
+		{opNext, 0, 0, 0},
+		{opAddStore, 65536, 0, 0},
+		{opNext, 0, 0, 0},
+		{opAdd, 9, 0, 156250},
+		{opAdd, 8, 0, 136881},
+		{opDone, 7, 152586914062, 0},
+		{opDone, 5, 2328290, 0},
+		{opDone, 10, 51871434, 0},
+		{opNext, 0, 0, 0},
+		{opNext, 0, 0, 0},
+		{opSetRate, 2, 524288, 0},
+		{opNext, 0, 0, 0},
+		{opSetRate, 2, 536870912, 0},
+		{opNext, 0, 0, 0},
+	}
+
+	if err := replay(cfg, ops); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runSeed(t *testing.T, seed uint64) {
+	t.Run(fmt.Sprint(seed), func(t *testing.T) {
+		src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
+		steps := 1 + src.intn(seqSteps)
+
+		if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+	})
 }
