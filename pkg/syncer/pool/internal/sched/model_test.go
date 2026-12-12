@@ -432,6 +432,9 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 			// which its turn did, covers its head. Not cover's class
 			// quantum, which can fall later with no event on this flow;
 			// lastQ does not fall before its next turn, which clears stale.
+			// est can stay put while a smaller head's charge moves only when
+			// est is clamped (maxCharge or 1) or by a sub-nanosecond floor;
+			// drawn rates are powers of two, so drawn runs reach neither.
 			fc.stale = fc.stale || x.est != was && satAdd(fc.deficit, max(own(x), fc.lastQ)) < m.charge(x, fc.queue[0].e.Size)
 		}
 	}
@@ -1833,7 +1836,17 @@ const (
 	opRemove                    // entry index
 )
 
-var opNames = [...]string{"opAddStore", "opSetRate", "opAddFlow", "opCloseFlow", "opRemoveStore", "opAdd", "opNext", "opDone", "opRemove"}
+var opNames = [...]string{
+	opAddStore:    "opAddStore",
+	opSetRate:     "opSetRate",
+	opAddFlow:     "opAddFlow",
+	opCloseFlow:   "opCloseFlow",
+	opRemoveStore: "opRemoveStore",
+	opAdd:         "opAdd",
+	opNext:        "opNext",
+	opDone:        "opDone",
+	opRemove:      "opRemove",
+}
 
 func (r *run) record(o op) { r.ops = append(r.ops, o) }
 
@@ -1864,7 +1877,7 @@ func replay(cfg sched.Config, ops []op) *run {
 		case opNext:
 			r.next()
 		case opDone:
-			me := r.held(o.a)
+			me := r.entry(o.a)
 			if me == nil || me.state != granted {
 				r.failf("replay op %d: entry %d not held", i, o.a)
 
@@ -1873,8 +1886,8 @@ func replay(cfg sched.Config, ops []op) *run {
 
 			r.doDone(me, o.b)
 		case opRemove:
-			if r.held(o.a) == nil {
-				r.failf("replay op %d: entry %d not held", i, o.a)
+			if me := r.entry(o.a); me == nil || me.state != waiting {
+				r.failf("replay op %d: entry %d not waiting", i, o.a)
 
 				break
 			}
@@ -1890,8 +1903,8 @@ func replay(cfg sched.Config, ops []op) *run {
 	return r
 }
 
-// held returns the model's entry for index i of the run's entries, or nil.
-func (r *run) held(i int64) *mEntry {
+// entry returns the model's entry for index i of the run's entries, or nil.
+func (r *run) entry(i int64) *mEntry {
 	if i < 0 || i >= int64(len(r.ents)) {
 		return nil
 	}
@@ -2175,12 +2188,13 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 	// returned since its last turn ended. A turn ends with less than its
 	// head's charge left, a cut turn keeps at most its own quantum, and an
 	// emptied queue keeps none.
-	q := max(fc.lastQ, fc.endQ, m.quantum(k), own(fc.sc.st)) // lastQ and endQ: see mFC
+	base := max(fc.lastQ, m.quantum(k), own(fc.sc.st))
+	q := max(base, fc.endQ) // lastQ and endQ: see mFC
 	if !released && before > q+fc.returned {
 		r.failf("S22: flow %d starts a %s turn holding %d ns of deficit, more than the quantum %d plus the %d its transfers returned", fc.f.key, className(k.c), before, q, fc.returned)
 	}
 
-	if !released && before > max(fc.lastQ, m.quantum(k), own(fc.sc.st))+fc.returned {
+	if !released && before > base+fc.returned {
 		r.endOnly = true // only endQ let this turn start through the bound
 	}
 
@@ -2507,28 +2521,49 @@ func replayCarry(t *testing.T, cfg sched.Config, ops []op) {
 // TestReplayMatchesRun replays a seeded run's recorded steps and compares the
 // two runs' logs line by line, so every step a run takes is recorded.
 func TestReplayMatchesRun(t *testing.T) {
-	const seed = 7
+	drawn := map[opKind]bool{}
 
-	src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
-	steps := 1 + src.intn(seqSteps)
-	r := newRun(src)
-	_ = r.steps(steps, func() bool { return false })
-
-	got := replay(r.m.cfg, r.ops)
-	if !slices.Equal(got.log, r.log) {
-		for i := range min(len(got.log), len(r.log)) {
-			if got.log[i] != r.log[i] {
-				t.Fatalf("replay line %d = %q, the run's %q", i, got.log[i], r.log[i])
-			}
+	for seed := uint64(0); len(drawn) < len(opNames); seed++ {
+		if seed == seeds {
+			t.Fatalf("%d seeds drew only %d of the %d kinds of step", seeds, len(drawn), len(opNames))
 		}
 
-		t.Fatalf("replay logged %d lines, the run %d", len(got.log), len(r.log))
+		src := seedSource(seed)
+		steps := 1 + src.intn(seqSteps)
+		r := newRun(src)
+		if err := r.steps(steps, func() bool { return false }); err != nil {
+			t.Fatalf("seed %d: %v", seed, err)
+		}
+
+		got := replay(r.m.cfg, r.ops)
+		if got.err != nil {
+			t.Fatalf("seed %d replayed: %v", seed, got.err)
+		}
+
+		if !slices.Equal(got.log, r.log) {
+			for i := range min(len(got.log), len(r.log)) {
+				if got.log[i] != r.log[i] {
+					t.Fatalf("seed %d: replay line %d = %q, the run's %q", seed, i, got.log[i], r.log[i])
+				}
+			}
+
+			t.Fatalf("seed %d: replay logged %d lines, the run %d", seed, len(got.log), len(r.log))
+		}
+
+		for _, o := range r.ops {
+			drawn[o.kind] = true
+		}
 	}
+}
+
+// seedSource is the source of seeded run seed.
+func seedSource(seed uint64) randSource {
+	return randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
 }
 
 func runSeed(t *testing.T, seed uint64) {
 	t.Run(fmt.Sprint(seed), func(t *testing.T) {
-		src := randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
+		src := seedSource(seed)
 		steps := 1 + src.intn(seqSteps)
 
 		if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
