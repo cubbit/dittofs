@@ -17,6 +17,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfswire"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/test/harness/fixture"
 	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
@@ -37,10 +38,23 @@ func build(t *testing.T, pkg string) string {
 	return bin
 }
 
+// journalMount skips the test on a host whose temporary directory's mount the
+// journal's platform check refuses: dfs init opens its journal under that
+// check, on the same mount.
+func journalMount(t *testing.T) {
+	t.Helper()
+	if _, err := journal.Init(t.Context(), t.TempDir(), [16]byte{1}); errors.Is(err, journal.ErrUnsuitableStorage) {
+		t.Skipf("the journal's platform check refuses the temporary directory's mount (%v); set TMPDIR to a directory on a suitable mount", err)
+	} else if err != nil {
+		t.Fatalf("journal init on a scratch directory: %v", err)
+	}
+}
+
 // startServer builds dfs and starts fixture f from it, and returns the server
 // and its output directory, where dfs.log is.
 func startServer(t *testing.T, ctx context.Context, f registry.Fixture) (*fixture.Server, string) {
 	t.Helper()
+	journalMount(t)
 	dfs := build(t, "github.com/cubbit/dittofs/cmd/dfs")
 	out := t.TempDir()
 	var w strings.Builder
@@ -143,6 +157,7 @@ func TestRestartAnswersAFailure(t *testing.T) {
 // restart the cell's server while the command runs; once the cell ends, the
 // program and its socket are gone.
 func TestRestartCell(t *testing.T) {
+	journalMount(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	dt := build(t, "github.com/cubbit/dittofs/cmd/dt")
