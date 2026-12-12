@@ -304,6 +304,13 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 	s.setRate(x, rate)
 }
 
+// Has reports whether st is held: registered, or removed while an entry of it
+// still holds a worker.
+func (s *Sched) Has(st StoreKey) bool {
+	_, ok := s.stores[st]
+	return ok
+}
+
 // RemoveStore drops st, whose flows are all closed: at once when it holds no
 // worker, else at the Done that returns its last.
 func (s *Sched) RemoveStore(st StoreKey) {

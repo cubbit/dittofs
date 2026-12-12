@@ -25,3 +25,40 @@ const (
 	// backoffMaxShift is the shift that reaches the cap: 100 ms << 6 = 6.4 s > 5 s.
 	backoffMaxShift = 6
 )
+
+// The per-store and per-flow cap: three quarters of the pool, rounded down, at
+// least one worker and, with a pool of more than one, at most the pool less
+// one (RFC 3 §2.10). The cap binds only while another store, or another flow
+// on the store, has work waiting in the class being served.
+const (
+	capNum = 3
+	capDen = 4
+)
+
+// workerCap is the cap of a half of pool workers.
+func workerCap(pool int) int {
+	c := pool * capNum / capDen
+	if pool > 1 {
+		c = min(c, pool-1)
+	}
+	return max(c, 1)
+}
+
+// queueMultiple is a flow's queue length per class, and waiterMultiple the
+// half's waiter bound, each in multiples of the pool (RFC 3 §2.10). The class
+// order, demand, then background, then speculation, is the order of sched's
+// classes.
+const (
+	queueMultiple  = 4
+	waiterMultiple = 8
+)
+
+// defaultRate is a store's per-worker rate in each direction before its first
+// transfer is folded into its estimate: 20 MiB/s, a 4 MiB block in about
+// 200 ms (RFC 3 §2.10's quantum).
+//
+// decision: a guess, not a measurement. The correction at each transfer's end
+// repays any error in a charge made at it, and the first folded transfer
+// replaces it; a store whose first transfers are charged far off is the
+// evidence to seed it from the link instead.
+const defaultRate = 20 << 20

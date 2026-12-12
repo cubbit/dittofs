@@ -3,13 +3,11 @@
 package pool
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,8 +100,10 @@ func New(cfg Config) (syncer.Syncer, error) {
 	if err := cfg.check(); err != nil {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
+	maxBlock := largestBlock(cfg)
 	return &pool{
 		cfg:     cfg,
+		halves:  [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
 		stores:  make(map[syncer.StoreID]*store),
 		drained: make(chan struct{}),
 	}, nil
@@ -112,11 +112,13 @@ func New(cfg Config) (syncer.Syncer, error) {
 // pool is the syncer: the registry of stores and flows, under mu, and the
 // count of callers inside it, which Close waits on.
 //
-// Only Register, Unregister, OpenFlow, Flow.Close and Stats take mu. A
-// transfer call reads closed and inside, both atomics, and takes no lock of
-// the registry's.
+// Only Register, Unregister, OpenFlow, Flow.Close, Close and Stats take mu;
+// all but Stats then take each half's lock inside it, never the other way
+// round. A transfer call reads closed and inside, both atomics, and takes no
+// lock of the registry's.
 type pool struct {
-	cfg Config
+	cfg    Config
+	halves [halves]*half
 
 	mu     sync.Mutex
 	lastID uint64 // the last StoreID or FlowID minted, both from this one count
@@ -140,6 +142,7 @@ type store struct {
 	probe  syncer.ProbeKey
 	probes syncer.Probes
 	flows  map[syncer.FlowID]*flow
+	halves [halves]storeHalf
 }
 
 // errClosed is the refusal of a call after Close.
@@ -196,7 +199,11 @@ func (p *pool) register(name string, st syncer.Store, probe syncer.ProbeKey, pro
 		return 0, errClosed()
 	}
 	id := syncer.StoreID(p.mint())
-	p.stores[id] = &store{id: id, name: name, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
+	s := &store{id: id, name: name, store: st, probe: probe, probes: probes, flows: make(map[syncer.FlowID]*flow)}
+	for _, h := range p.halves {
+		h.addStore(s)
+	}
+	p.stores[id] = s
 	return id, nil
 }
 
@@ -214,6 +221,9 @@ func (p *pool) Unregister(id syncer.StoreID) error {
 		return fmt.Errorf("syncer: %w: store %q has %d flows open", remote.ErrInvalid, s.name, len(s.flows))
 	}
 	delete(p.stores, id)
+	for _, h := range p.halves {
+		h.removeStore(s)
+	}
 	return nil
 }
 
@@ -228,12 +238,16 @@ func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error)
 		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
 	}
 	f := &flow{p: p, id: syncer.FlowID(p.mint()), store: s, background: background}
+	for _, h := range p.halves {
+		h.addFlow(f)
+	}
 	s.flows[f.id] = f
 	return f, nil
 }
 
-// Close stops accepting work and returns once no caller is inside the
-// syncer and no registry call is under way. A second Close is a call after
+// Close stops accepting work, refuses every queued transfer as closed, and
+// returns once no caller is inside the syncer and no registry call is under
+// way; the transfers already running finish. A second Close is a call after
 // Close and is refused. Close called from inside a transfer call or a Fetch
 // loop body deadlocks, and a loop body that never ends holds it.
 func (p *pool) Close() error {
@@ -241,10 +255,20 @@ func (p *pool) Close() error {
 		return errClosed()
 	}
 	// A registry call that passed its closed check before the flag was set
-	// still holds mu; taking it once waits that call out, and every later
-	// one sees the flag.
+	// still holds mu; taking it waits that call out, and every later one
+	// sees the flag. Each flow then leaves the halves' schedulers, so a
+	// caller that entered before the flag but has not queued yet is refused
+	// as closed when it does. The flows stay in the registry: a flow dies
+	// with its syncer.
 	p.mu.Lock()
-	p.mu.Unlock() //nolint:staticcheck // an empty critical section is the wait
+	for _, s := range p.stores {
+		for _, f := range s.flows {
+			for _, h := range p.halves {
+				h.closeFlow(f)
+			}
+		}
+	}
+	p.mu.Unlock()
 	if p.inside.Load() == 0 {
 		p.release()
 	}
@@ -252,48 +276,22 @@ func (p *pool) Close() error {
 	return nil
 }
 
-// Stats walks the registry under its lock: each half lists every registered
-// store and every open flow, in the order their ids were minted. The halves'
-// own counters replace this shared walk with per-half data; they do not
-// extend it.
-func (p *pool) Stats() syncer.Stats {
-	st := syncer.Stats{
-		Upload: syncer.Half{Workers: p.cfg.UploadWorkers},
-		Fetch:  syncer.Half{Workers: p.cfg.FetchWorkers},
-	}
-
-	p.mu.Lock()
-	var stores []syncer.StoreStats
-	var flows []syncer.FlowStats
-	for _, s := range p.stores {
-		stores = append(stores, syncer.StoreStats{Store: s.id, Name: s.name})
-		for _, f := range s.flows {
-			flows = append(flows, syncer.FlowStats{Flow: f.id, Store: s.id})
-		}
-	}
-	p.mu.Unlock()
-
-	slices.SortFunc(stores, func(a, b syncer.StoreStats) int { return cmp.Compare(a.Store, b.Store) })
-	slices.SortFunc(flows, func(a, b syncer.FlowStats) int { return cmp.Compare(a.Flow, b.Flow) })
-	st.Upload.Stores, st.Upload.Flows = stores, flows
-	st.Fetch.Stores, st.Fetch.Flows = slices.Clone(stores), slices.Clone(flows)
-	return st
-}
-
-// flow is the Flow behind OpenFlow, bound to one store. Its transfer calls
-// answer the not-built error until the halves that run them exist.
+// flow is the Flow behind OpenFlow, bound to one store. Its fetch calls
+// answer the not-built error until the fetch half runs them.
 type flow struct {
 	p          *pool
 	id         syncer.FlowID
 	store      *store
 	background bool
+	halves     [halves]flowHalf
 
-	// closed is set by Close under p.mu and read by the transfer calls with
-	// no lock.
+	// closed is set by Close under p.mu and read by the fetch calls with no
+	// lock. Upload reads none: the upload half's scheduler refuses a closed
+	// flow's call under the half's lock, which Flow.Close takes.
 	//
-	// ponytail: read without the half's lock, so a transfer call racing
-	// Flow.Close can pass the check and run after Flow.Close returned. Read it
-	// under the half's lock in admission once the halves queue transfers.
+	// ponytail: read without the half's lock, so a fetch racing Flow.Close
+	// can pass the check and run after Flow.Close returned. Admit fetches
+	// through the fetch half as Upload is admitted once that half runs them.
 	closed atomic.Bool
 }
 
@@ -316,14 +314,6 @@ func (f *flow) enter() error {
 
 func (f *flow) errClosed() error {
 	return fmt.Errorf("syncer: %w: flow %d is closed", remote.ErrInvalid, f.id)
-}
-
-func (f *flow) Upload(context.Context, remote.Name, int64, func(context.Context, remote.Meter) error) error {
-	if err := f.enter(); err != nil {
-		return err
-	}
-	defer f.p.leave()
-	return errNotBuilt
 }
 
 func (f *flow) Fetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
@@ -364,5 +354,8 @@ func (f *flow) Close() error {
 	}
 	f.closed.Store(true)
 	delete(f.store.flows, f.id)
+	for _, h := range p.halves {
+		h.closeFlow(f)
+	}
 	return nil
 }
