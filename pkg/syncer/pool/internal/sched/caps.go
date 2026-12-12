@@ -1,5 +1,7 @@
 package sched
 
+import "fmt"
+
 // The caps, the per-store bound and the fair share.
 //
 // decision: the per-store and per-flow caps bind only against work that can
@@ -19,29 +21,29 @@ package sched
 //
 // The per-store bound is held per store, at most the cap. At the cap it adds
 // nothing to the cap's rule; below it, it binds whatever else waits. A store
-// off the ring for its bound rejoins only at its own Done.
+// off the ring for its bound rejoins only at its own Done, or when its bound
+// is raised. A store at its bound below the cap never sits in the store
+// wheel: one whose flows are all parked stays off the ring at its cap, and
+// sits out at the Done that takes it below, so a jump never lands on a slot
+// whose stores cannot run and a Next still jumps at most twice. A store may
+// pass its cap beside a store off the ring at its bound, since that store's
+// work cannot run.
 
 // gated reports whether sc's store may get no worker of its class now: it
 // holds its bound below the cap, or its cap while another store is on the
 // class's ring.
-//
-// ponytail: a store that reaches the ring at its bound without a dispatch,
-// spliced back from the store wheel or there when its bound is lowered,
-// leaves it one step at the Next that visits it, so a Next reaching n such
-// stores costs n steps, and a jump whose slot holds only such stores releases
-// nothing that can run, so the Next jumps again. With the cap at half the
-// pool or more, the cap alone puts at most one store there. Only a bound
-// below the cap reaches the rest; keep a store at its bound out of the store
-// wheel when a profile of Next under a lowered bound shows those steps.
 func (s *Sched) gated(sc *storeClass) bool {
 	others := s.cls[sc.c].ringLen
 	if sc.where == onRing {
 		others--
 	}
 
-	x := sc.st
+	return s.atBound(sc.st) || sc.st.held >= s.cfg.Cap && others > 0
+}
 
-	return x.held >= x.bound && (x.bound < s.cfg.Cap || others > 0)
+// atBound reports whether x holds its bound, lowered below the cap.
+func (s *Sched) atBound(x *store) bool {
+	return x.bound < s.cfg.Cap && x.held >= x.bound
 }
 
 // capStore takes sc, settled on its class's ring, off it at its cap or bound.
@@ -52,7 +54,7 @@ func (s *Sched) capStore(sc *storeClass) {
 	s.unring(sc)
 	sc.where = atCap
 
-	if x := sc.st; x.held < x.bound || x.bound == s.cfg.Cap {
+	if !s.atBound(sc.st) {
 		s.cls[sc.c].capped.push(&s.ops, &sc.n)
 	}
 
@@ -87,21 +89,57 @@ func (s *Sched) uncapStores(k *class) bool {
 	return !k.ring.empty()
 }
 
-// uncapStore puts x back on the ring of each class it is off at its cap or
-// bound, once a Done has taken it below.
-func (s *Sched) uncapStore(x *store) {
+// regate moves x, in each class, to where its held count and bound now put
+// it, after a dispatch, a Done or a change of its bound: off the ring at its
+// cap or bound, out of the store wheel at its bound, or back on the ring, or
+// into the store wheel when its flows are all parked, once below.
+func (s *Sched) regate(x *store) {
 	for c := range x.sc {
 		sc := &x.sc[c]
-		if sc.where != atCap || s.gated(sc) {
-			continue
-		}
+		s.settle(sc)
 
-		if sc.n.next != nil {
-			sc.n.unlink(&s.ops)
-		}
+		switch sc.where {
+		case onRing:
+			if s.gated(sc) {
+				s.capStore(sc)
+			}
+		case inWheel:
+			if s.atBound(x) {
+				s.unwheelStore(sc)
+				s.catchUp(sc)
+				sc.where = atCap
+				s.recount(sc)
+			}
+		case atCap:
+			switch {
+			case sc.ring.empty():
+				if !s.atBound(x) {
+					s.leaveRing(sc)
+				}
+			case !s.gated(sc):
+				if sc.n.next != nil {
+					sc.n.unlink(&s.ops)
+				}
 
-		s.joinRing(sc)
+				s.joinRing(sc)
+			}
+		}
 	}
+}
+
+// setBound sets st's per-store bound, from one to the cap, and moves the
+// store as its new bound puts it.
+//
+// decision: a bound is at least one worker: at zero a store holding no
+// worker would be off the ring with no Done to bring it back.
+func (s *Sched) setBound(st StoreKey, b int) {
+	if b < 1 || b > s.cfg.Cap {
+		panic(fmt.Sprintf("sched: bound %d for store %d, want 1 to the cap %d", b, st, s.cfg.Cap))
+	}
+
+	x := s.stores[st]
+	x.bound = b
+	s.regate(x)
 }
 
 // flowGated reports whether fc's flow holds its cap while another flow of
@@ -162,7 +200,7 @@ func (s *Sched) vacated(sc *storeClass) {
 
 // gate caps, after a dispatch to fc, its flow in each class where it now
 // holds its cap beside another flow, ending its store's visit if fc itself
-// left, and its store in each class where it now holds its cap or bound.
+// left, and regates its store.
 func (s *Sched) gate(k *class, fc *flowClass) {
 	if fl := fc.f; fl.held >= s.cfg.Cap {
 		for c := range fl.fc {
@@ -176,12 +214,7 @@ func (s *Sched) gate(k *class, fc *flowClass) {
 		}
 	}
 
-	x := fc.sc.st
-	for c := range x.sc {
-		if sc := &x.sc[c]; sc.where == onRing && s.gated(sc) {
-			s.capStore(sc)
-		}
-	}
+	s.regate(fc.sc.st)
 }
 
 // share returns the store to serve in place of sc when sc holds k ≥ 1

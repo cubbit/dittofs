@@ -146,9 +146,12 @@ type store struct {
 }
 
 type flow struct {
-	key    FlowKey
-	st     *store
-	held   int // workers held, across classes
+	key FlowKey
+	st  *store
+	// held is the workers held across classes, the per-flow cap's count,
+	// kept so a cap check reads one field rather than summing its classes'
+	// running counts.
+	held   int
 	closed bool
 	fc     [classes]flowClass
 }
@@ -465,6 +468,7 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 	sc.held--
 	fc.running--
 	fc.f.held--
+	s.recount(sc)
 
 	if x.removed {
 		// The store in the map is x: AddStore refuses a key still held.
@@ -475,8 +479,7 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 		return
 	}
 
-	s.recount(sc)
-	s.uncapStore(x)
+	s.regate(x)
 
 	if fc.f.closed {
 		return
@@ -856,8 +859,18 @@ func (s *Sched) leaveRing(sc *storeClass) {
 }
 
 // sitOut parks sc, off the ring with a flow parked, in its class's store
-// wheel at the round its next flow slot comes due.
+// wheel at the round its next flow slot comes due; a store at its bound below
+// the cap stays off the ring at its cap instead, so no jump lands on a slot
+// whose stores cannot run.
 func (s *Sched) sitOut(sc *storeClass) {
+	if s.atBound(sc.st) {
+		// It returns at its own Done, which regate turns into a sit-out.
+		sc.where = atCap
+		s.recount(sc)
+
+		return
+	}
+
 	k := &s.cls[sc.c]
 	sc.rec, sc.recSum = k.round, k.qsum
 	sc.bbit = bitOf(sc.st.est)
@@ -1027,8 +1040,11 @@ func (s *Sched) emptied(fc *flowClass) {
 	case s.parked(fc):
 		sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 
-		if sc.where == inWheel {
+		switch sc.where {
+		case inWheel:
 			s.resit(sc)
+		case atCap:
+			s.vacated(sc)
 		}
 	case fc.where != off:
 		s.unringFlow(fc)

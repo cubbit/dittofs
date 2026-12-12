@@ -57,7 +57,7 @@ func TestCapBindsOnlyWhileAnotherStoreWaits(t *testing.T) {
 		t.Fatalf("store 1 beside a store only holding a worker holds %d, want 7", got)
 	}
 
-	queued := r.add(10, Background, block, 20)
+	queued := r.add(10, Background, block, 40)
 	r.s.Done(a[0], time.Duration(a[0].charge))
 	r.s.Done(a[1], time.Duration(a[1].charge))
 
@@ -79,8 +79,15 @@ func TestCapBindsOnlyWhileAnotherStoreWaits(t *testing.T) {
 		r.s.Done(e, time.Duration(e.charge))
 	}
 
+	removed := 0
 	for _, e := range queued {
-		r.s.Remove(e)
+		if r.s.Remove(e) {
+			removed++
+		}
+	}
+
+	if removed == 0 {
+		t.Fatal("store 2's queue was already empty; the case needs it emptied by Remove")
 	}
 
 	if h := r.held(1); h < 6 {
@@ -95,15 +102,22 @@ func TestCapBindsOnlyWhileAnotherStoreWaits(t *testing.T) {
 	}
 }
 
-// Pool 8, cap 6: store 1 holds 6 and store 2 waits with none; the next free
-// slot goes to store 2.
+// Pool 8, cap 6: store 1 holds 6 and store 2, holding one, waits; the next
+// free slot goes to store 2. Store 2 holds a worker, so the fair share does
+// not redirect, and only the cap keeps store 1 from its seventh.
 func TestCappedStoreGivesSlotToWaitingStore(t *testing.T) {
 	r := newRig(t, 8, 6)
 	r.store(1, 1)
 	r.store(2, 10)
-	r.add(1, Background, block, 20)
+	r.add(10, Background, block, 1)
+	r.next()
+	r.add(1, Background, 1, 20)
 	r.nexts(6)
 	r.add(10, Background, block, 5)
+
+	if c := r.s.cls[Background].cur; c != &r.sc(1, Background).n {
+		t.Fatal("store 1 is not at the class cursor mid-turn; the case needs it next")
+	}
 
 	if e := r.next(); storeOf(e) != 2 {
 		t.Fatalf("Next with store 1 at its cap went to flow %d, want store 2's flow 10", e.Flow)
@@ -142,13 +156,13 @@ func TestPoolOfOne(t *testing.T) {
 
 	e := r.next()
 	if x := r.s.Next(); x != nil {
-		t.Fatalf("Next with the one slot held = flow %d, want nil", x.Flow)
+		t.Fatalf("Next with the one slot held = flow %d class %d, want nil", x.Flow, x.Class)
 	}
 
 	r.s.Done(e, time.Duration(e.charge))
 
 	if x := r.next(); x.Flow != 10 || e != a[0] {
-		t.Fatalf("after flow %d's transfer ended, Next = flow %d, want the waiting flow 10", e.Flow, x.Flow)
+		t.Fatalf("first dispatch flow %d, then after it ended flow %d; want flow 1, then the waiting flow 10", e.Flow, x.Flow)
 	}
 }
 
@@ -235,7 +249,7 @@ func TestBound(t *testing.T) {
 		r := bareRig(t, 8, 6)
 		r.store(1, 1)
 		r.add(1, Background, block, 20)
-		r.s.stores[1].bound = tc.bound
+		r.s.setBound(1, tc.bound)
 
 		var running []*Entry
 		for e := r.s.Next(); e != nil; e = r.s.Next() {
@@ -359,5 +373,190 @@ func TestFairShareLagLastsOneRound(t *testing.T) {
 
 	if checked < 100 {
 		t.Fatalf("checked %d dispatches after the spliced stores' turns, want at least 100", checked)
+	}
+}
+
+// A store removed while one of its transfers runs leaves its class's fair
+// share count at that transfer's Done.
+func TestRemovedStoreLeavesShareCount(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 1)
+	e := r.next()
+	r.s.CloseFlow(1)
+	r.s.RemoveStore(1)
+	r.s.Done(e, time.Duration(e.charge))
+
+	if n := r.s.cls[Background].n; n != 0 {
+		t.Fatalf("fair share count after the removed store's last Done = %d, want 0", n)
+	}
+}
+
+// Pool 8, cap 6: flow 1 holds 6 with more queued while its sibling flow 2 is
+// parked in debt. A parked flow is not work waiting, so flow 1 takes the
+// next workers and none idles.
+func TestParkedSiblingCapsNoFlow(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1, 2)
+	r.add(2, Background, block, 2)
+	r.over(r.next(), 10)
+	r.add(1, Background, block, 20)
+
+	for i := range 8 {
+		if e := r.next(); e.Flow != 1 {
+			t.Fatalf("dispatch %d went to flow %d, want flow 1 beside its parked sibling", i, e.Flow)
+		}
+	}
+}
+
+// boundStores builds pool 16, cap 12, and n stores 1 to n of one flow each,
+// whose flows are parked 1 to n rounds out while each store holds one
+// worker, with each store's bound lowered to that one worker: after the
+// flows park, or before, while each store holds two.
+func boundStores(t *testing.T, r *rig, n int, first bool) []*Entry {
+	t.Helper()
+
+	for st := 1; st <= n; st++ {
+		r.store(StoreKey(st), FlowKey(st))
+		r.add(FlowKey(st), Background, block, 3)
+	}
+
+	got := map[FlowKey][]*Entry{}
+	for range 2 * n {
+		e := r.next()
+		got[e.Flow] = append(got[e.Flow], e)
+	}
+
+	lower := func() {
+		for st := 1; st <= n; st++ {
+			r.s.setBound(StoreKey(st), 1)
+		}
+	}
+
+	if first {
+		lower()
+	}
+
+	var held []*Entry
+	for st := 1; st <= n; st++ {
+		es := got[FlowKey(st)]
+		r.over(es[0], int64(st))
+		held = append(held, es[1])
+	}
+
+	if !first {
+		lower()
+	}
+
+	return held
+}
+
+// Stores at their bound below the cap, whose flows are all parked, stay out
+// of the store wheel, so a Next whose ring is empty jumps once, to the one
+// store that can run, rather than to each of their slots in turn; and each
+// sits out at the Done that takes it below its bound, and is served then.
+func TestStoreAtBoundStaysOutOfWheel(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, first := range []bool{false, true} {
+		r := bareRig(t, 16, 12)
+		held := boundStores(t, r, 5, first)
+
+		r.store(9, 90)
+		r.add(90, Background, block, 2)
+		r.over(r.next(), 20)
+
+		if e := r.next(); e.Flow != 90 || r.s.cls[Background].jumps > 2 {
+			t.Fatalf("bound lowered first %v: Next = flow %d after %d jumps, want store 9's flow 90 after at most 2", first, e.Flow, r.s.cls[Background].jumps)
+		}
+
+		for st := StoreKey(1); st <= 5; st++ {
+			if sc := r.sc(st, Background); sc.where != atCap {
+				t.Fatalf("bound lowered first %v: store %d at its bound with its flow parked: where %d, want off the ring at its cap", first, st, sc.where)
+			}
+		}
+
+		for _, e := range held {
+			r.s.Done(e, time.Duration(e.charge))
+		}
+
+		served := map[FlowKey]bool{}
+		for range 200 {
+			e := r.s.Next()
+			if e == nil {
+				break
+			}
+
+			served[e.Flow] = true
+			r.s.Done(e, time.Duration(e.charge))
+		}
+
+		for f := FlowKey(1); f <= 5; f++ {
+			if !served[f] {
+				t.Fatalf("bound lowered first %v: flow %d of a store once at its bound never served after its Done", first, f)
+			}
+		}
+	}
+}
+
+// setBound raises and lowers the bound of a store on the ring, in the store
+// wheel and off the ring at its cap, and the store moves at once.
+func TestSetBound(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.add(1, Background, block, 20)
+	r.nexts(3)
+
+	r.s.setBound(1, 2)
+	if sc := r.sc(1, Background); sc.where != atCap || r.s.Next() != nil {
+		t.Fatalf("store on the ring holding 3, bound lowered to 2: where %d; want off the ring, no dispatch", sc.where)
+	}
+
+	r.s.setBound(1, 6)
+	if e := r.s.Next(); e == nil {
+		t.Fatal("store at its bound, bound raised to the cap: no dispatch, want one")
+	}
+
+	// In the store wheel: one worker held, its flow parked.
+	w := bareRig(t, 8, 6)
+	w.store(1, 1)
+	w.add(1, Background, block, 3)
+	a := w.next()
+	w.next()
+	w.over(a, 10)
+
+	if sc := w.sc(1, Background); sc.where != inWheel {
+		t.Fatalf("store whose flow parked: where %d, want sitting out", sc.where)
+	}
+
+	w.s.setBound(1, 1)
+	if sc := w.sc(1, Background); sc.where != atCap {
+		t.Fatalf("sitting-out store, bound lowered to its one worker: where %d, want off the ring at its cap", sc.where)
+	}
+
+	w.s.setBound(1, 6)
+	if sc := w.sc(1, Background); sc.where != inWheel {
+		t.Fatalf("store at its bound, bound raised to the cap: where %d, want sitting out again", sc.where)
+	}
+
+	// Off the ring at its cap beside a waiting store.
+	c := bareRig(t, 8, 6)
+	c.store(1, 1)
+	c.store(2, 10)
+	c.add(1, Background, block, 20)
+	c.nexts(6)
+	q := c.add(10, Background, block, 1)
+	c.next()
+
+	c.s.setBound(1, 3)
+	c.s.Remove(q[0])
+
+	if e := c.s.Next(); e != nil {
+		t.Fatalf("capped store holding 6, bound lowered to 3, other store empty: Next = flow %d, want nil", e.Flow)
+	}
+
+	c.s.setBound(1, 6)
+	if e := c.s.Next(); e == nil || e.Flow != 1 {
+		t.Fatalf("bound raised to the cap with nothing else waiting: Next = %v, want store 1's flow", e)
 	}
 }

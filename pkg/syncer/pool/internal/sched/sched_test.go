@@ -1315,6 +1315,8 @@ func TestPanics(t *testing.T) {
 		want string
 	}{
 		{"RemoveStore with an open idle flow", func(r *rig) { r.store(1, 1); r.s.RemoveStore(1) }, "sched: store 1 removed with 1 flows open"},
+		{"setBound to zero", func(r *rig) { r.store(1); r.s.setBound(1, 0) }, "sched: bound 0 for store 1"},
+		{"setBound above the cap", func(r *rig) { r.store(1); r.s.setBound(1, 7) }, "sched: bound 7 for store 1"},
 		{"New with a cap under half the pool", func(*rig) { New(Config{Pool: 8, Cap: 3, MaxBlock: block}) }, "sched: invalid Config"},
 		{"Add of a queued entry", func(r *rig) {
 			r.store(1, 1)
@@ -1617,6 +1619,10 @@ func TestCappedStoreSitsOutWhenEmptied(t *testing.T) {
 		if e := r.serve(); e.Flow != 3 {
 			t.Fatalf("store 1 at its cap was served flow %d at round %d while store 2 waits", e.Flow, r.round(Background))
 		}
+	}
+
+	if j := r.s.cls[Background].jumps; j > 2 {
+		t.Fatalf("a Next jumped %d times, want at most 2", j)
 	}
 
 	if r.round(Background) <= due || sc.where != atCap {
