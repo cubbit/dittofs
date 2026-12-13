@@ -658,8 +658,8 @@ func TestPutLimitBoundsABlockCutAtTheLargestTarget(t *testing.T) {
 			t.Errorf("PutLimit with block target %d = %d, want at least LargestBlock, %d", cfg.BlockTarget, limit, figure)
 		}
 		if cfg.BlockTarget < carver.MaxBlockTarget && worst <= figure {
-			t.Errorf("worst block at target %d = %d, LargestBlock at target %d = %d; want the worst block above the figure, so the limit is not the figure",
-				carver.MaxBlockTarget, worst, cfg.BlockTarget, figure)
+			t.Fatalf("row with block target %d is not a lower target: the worst block at target %d, %d, is not above LargestBlock, %d",
+				cfg.BlockTarget, carver.MaxBlockTarget, worst, figure)
 		}
 		if cfg.BlockTarget == carver.MaxBlockTarget && limit != figure {
 			t.Errorf("PutLimit at the largest target = %d, want LargestBlock, %d", limit, figure)
@@ -702,6 +702,7 @@ func TestPutLimitBoundsABlockCutAtTheLargestTarget(t *testing.T) {
 // raw copy of a block cut before the target was lowered is, is admitted and
 // put whole: the figure caps its charge, never its admission.
 func TestUploadAdmitsABlockLargerThanTheLargestBlock(t *testing.T) {
+	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		cfg := validConfig()
 		cfg.BlockTarget, cfg.HeaderCap, cfg.UploadWorkers, cfg.Clock = carver.MinBlockTarget, 4096, 1, pool.NewBubbleClock()

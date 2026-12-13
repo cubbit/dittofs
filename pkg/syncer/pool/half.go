@@ -84,8 +84,7 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // decision: this figure is not the store's put limit; PutLimit is. A
 // namespace may lower its block target with no migration, since moving every
 // block of a petabyte store is not practical, so blocks cut under the higher
-// target stay in the store, and a raw copy or relocation of one must still be
-// put. Sizing memory and charges at the format's largest target would cost
+// target stay in the store, and a raw copy of one must still be put. Sizing memory and charges at the format's largest target would cost
 // about twelve times the memory at the defaults, for blocks only a raw path
 // moves; such a block is admitted and dispatched at this figure's charge
 // (see sched's charge).
@@ -98,16 +97,17 @@ func LargestBlock(c Config) (int64, error) {
 }
 
 // PutLimit is the largest block c's stores may be put (RFC 3 §2.2), the
-// store's MaxBlockSize: LargestBlock's arithmetic at the format's largest
-// block target, maxBlockTarget, in place of c.BlockTarget, so a block cut
-// under any target the format admits fits it however far the namespace's
-// target was since lowered. It is never below LargestBlock(c), refuses what
-// LargestBlock refuses, the same way, and saturates the same way.
+// store's MaxBlockSize: LargestBlock at the format's largest block target,
+// maxBlockTarget, in place of c.BlockTarget, which it checks first. A block
+// cut under any target the format admits fits it, however far the
+// namespace's target was since lowered. It is never below LargestBlock(c),
+// and refuses and saturates as LargestBlock does.
 func PutLimit(c Config) (int64, error) {
-	if _, err := c.largestBlock(); err != nil {
-		return 0, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
+	if _, err := LargestBlock(c); err != nil {
+		return 0, err
 	}
-	return c.blockBound(maxBlockTarget), nil
+	c.BlockTarget = maxBlockTarget
+	return LargestBlock(c)
 }
 
 // largestBlock is LargestBlock with its refusal unwrapped, for New's check:
@@ -127,26 +127,20 @@ func (c Config) largestBlock() (int64, error) {
 	case c.MaxChunks < 1:
 		return 0, fmt.Errorf("Config.MaxChunks is %d, want at least 1", c.MaxChunks)
 	}
-	return c.blockBound(c.BlockTarget), nil
-}
-
-// blockBound is the largest encoded block of a valid c cut under target,
-// saturating at the largest int64.
-func (c Config) blockBound(target int64) int64 {
 	// This guard makes the bound explicit; no row can fail without it, since
 	// the next one also catches a raw that wrapped.
-	if target > math.MaxInt64-c.Max {
-		return math.MaxInt64
+	if c.BlockTarget > math.MaxInt64-c.Max {
+		return math.MaxInt64, nil
 	}
-	raw := target + c.Max
+	raw := c.BlockTarget + c.Max
 	if c.HeaderCap > math.MaxInt64-raw {
-		return math.MaxInt64
+		return math.MaxInt64, nil
 	}
 	overhead := c.MaxDecodeLen - c.Max
 	if overhead > (math.MaxInt64-c.HeaderCap-raw)/int64(c.MaxChunks) {
-		return math.MaxInt64
+		return math.MaxInt64, nil
 	}
-	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead
+	return c.HeaderCap + raw + int64(c.MaxChunks)*overhead, nil
 }
 
 // storeHalf is one store's counters and estimate in one half. The counters
