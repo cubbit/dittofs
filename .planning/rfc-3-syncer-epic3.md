@@ -167,7 +167,7 @@ them.
 | --- | --- | --- | --- | --- |
 | R15 | Every transfer has one class: demand (`Fetch` on a flow that is not background), background (every `Upload`, and `Fetch` on a background flow), speculation (`Prefetch`). A freed worker serves the highest class with work waiting, and the rounds, the caps, the per-store bound's peers and the fair share are reckoned only among that class's flows and stores: "work waiting" in R22, R26 and R28 means work waiting in the class being served (D3, D13) | invariant | §1.3; §2.9; §6, RFC 3 S13; §2.10, "class order" | T3.1, T3.5, T3.6, T3.8, T3.9 |
 | R16 | One queue per flow and class, never a global one | invariant | §2.9 | T3.1 |
-| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties has its deficit reset to zero, after its running transfers' corrections, and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
+| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties drops any credit at once and has its debt reset to zero after its running transfers' corrections (the RFC 3 §2.9 text T3.8 amends, pending the user's decision, since credit kept while a transfer ran breaks S22), and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
 | R18 | The size charged is an upload's `size`, the sum of a fetch's `want` lengths, and for a whole-block fetch the largest encoded block; no charge exceeds the largest encoded block's, so a `want` naming one range twice charges no more than the whole block | invariant | §2.9; §2.2 | T3.5, T3.6 |
 | R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
 | R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or, the ring empty after a second jump, the first flow that jump released short is forgiven (so a `Next` jumps at most twice, walking each jump's slot plus at most one round after it before the first dispatch or forgive, one round more for each drop of the quantum in the walk, at most one per bucket of the 64); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
@@ -181,7 +181,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The per-store and per-flow cap is three quarters of the pool, rounded down, at least one worker, and with a pool of more than one at most the pool less one | invariant | §2.10, "per-store and per-flow cap" | T3.5 |
-| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A store off the ring at its per-store bound does not count as waiting, so another store may pass its cap beside it. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
+| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 | R27 | A store's dispatch is also gated by its per-store bound, which is inert while it equals the cap and, once lowered below the cap, binds whatever else waits. In E3 it always equals the cap; E4 lowers it to the throttle limit, never above the cap | invariant | §2.1; §2.9; §6, RFC 3 S17 | T3.3 |
 | R28 | No store gets a worker beyond its fair share, the pool divided by the stores holding or waiting for workers in the class being served, while another store with work waiting in that class holds none, but for D3's lag of up to one round while stores rejoining from the store wheel wait for their turns; a store holding no worker may always take its first, so a pool smaller than the waiting stores is served by the round robin (D13) | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 
@@ -324,7 +324,9 @@ already state with their two exceptions.
     the sum it recorded, capped at its debt plus one quantum: the quanta its rounds actually gave,
     so a slow store whose leaving its bucket lowered the quantum pays its debt in those smaller
     quanta, not at the quantum current when it returns. Still short, it parks again for the rounds
-    still needed, one more O(1) step.
+    still needed, one more O(1) step. Likewise a flow whose turn a cap cuts short keeps at most one
+    quantum of its own store, the quantum it parks in, so repeated cuts cannot build credit past it
+    (added by T3.8, which found S22 broken without it).
   - For class order, a class whose store wheel is not empty has work waiting. When its store ring is
     empty, its store wheel jumps to its next occupied slot through the mask before a lower class is
     served. Each store-wheel slot keeps the OR of its stores' bucket bits, set at park and cleared at unlink once no other store of the slot shares the bit, by a count per bit
@@ -419,7 +421,8 @@ already state with their two exceptions.
   slot's bits keep the estimate it parked with, and it enters the bucket of its rate then at its
   own turn. A `decision:` marker at the site names the rounding and that
   it keeps R19; R23 is judged against the quantum used (§9). Prior art: Linux's timer wheel buckets
-  by magnitude (from memory).
+  by magnitude (from memory). "Work waiting" in R19 means on the ring: a store off it at its cap
+  is in no bucket and not counted, and the quantum rises when it rejoins.
 - **D5, the estimate is a running mean per store and direction.** Each ended transfer that held
   its slot for a positive time and moved at least one byte, whatever its outcome, folds its bytes,
   from the `Meter` T3.5 passes in (E1's surface, RFC 3 §2.4), and its worker-time, from the
@@ -577,10 +580,13 @@ already state with their two exceptions.
   - S17, accepted text: "No dispatch gives a store more workers of a half than its cap while another
     store has work waiting in the class being served, nor more than its throttle limit; …; and no
     store holding a worker gets another beyond its fair share while another store with work waiting
-    in that class holds none." This epic checks S17 with D3's one-round lag of *n* while stores
-    rejoining from the store wheel wait for their turns, as the user accepted on 2026-11-27 (R28);
-    RFC 3's text does not change for it. Without the class, a store with only speculation waiting caps a store
-    whose demand it cannot overtake, and workers idle (pool 8, cap 6: 2 idle). Without "holding a
+    in that class holds none. A store held at its throttle limit, below its cap, does not count as
+    waiting, so another store may pass its cap beside it." (The last sentence was added after the
+    acceptance, in review: R26's exception.) This epic checks S17 with D3's
+    one-round lag of *n* while stores rejoining from the store wheel wait for their turns, as the
+    user accepted on 2026-11-27 (R28); RFC 3's text does not change for it. Without the class, a
+    store with only speculation waiting caps a store whose demand it cannot overtake, and workers
+    idle (pool 8, cap 6: 2 idle). Without "holding a
     worker", a pool of 1 with two stores waiting breaks it on every dispatch. Checked at dispatch,
     since a lone store above its cap when another arrives is not preempted (§2.9: "the cap binds
     from then on"). The same edit makes §2.9's cap paragraph ("the per-store cap applies only while
@@ -595,7 +601,9 @@ already state with their two exceptions.
     cap binds from then on" stays, read as binding each later dispatch. §8.4's fairness bullet ("no
     flow or store above its cap (B3)") becomes "no dispatch takes a flow or store past its cap while
     another has work waiting (B3)"; that §8.4 edit was added after the acceptance and follows from
-    the accepted cap text. Otherwise RFC 3 contradicts itself.
+    the accepted cap text. R26's exception, a store held at its throttle limit not counting as
+    waiting, is stated in S17, §2.9's cap bullet, §2.10's cap row and §8.4's fairness bullet.
+    Otherwise RFC 3 contradicts itself.
   - O(1) dispatch, the user's decision of 2026-11-26: §2.9's "Each dispatch costs O(1)" gains
     "except when every flow of a class is in debt past the 63-round cap of the scheduler's debt
     wheel, when one `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds", and §8.4's B2 bullet
@@ -723,7 +731,7 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - `Next` returns the head of the highest class with work waiting, by store round robin, then
     flow round robin, then deficit; the store level gives one flow turn per store visit (§9).
   - A visited flow gains one quantum; its head is dispatched while its charge fits; a flow whose
-    queues empty has its deficit reset once its running entries are `Done`.
+    queue empties drops its credit at once, and its debt once its running entries are `Done`.
   - `Done` returns or subtracts the difference between `held` and the charge; a flow left in debt is
     parked in its store's wheel of that class and rejoins on the round that covers it, or at once,
     through the wheel's jump, when no other flow of its class waits on any store.
@@ -1069,21 +1077,40 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
 
 - **Track:** A. **Depends on:** T3.3, T3.4, and RFC 2 plan epic 2's `fuzz` suite for its command.
 - **Covers:** R1, R4, R15, R17, R19, R22, R23, R26, R28, R29, R30, R31, R32, R33.
-- **Deliverables:** `model_test.go`, package `sched_test`: a reference written from RFC 3 §2.9 as
-  plain loops over slices, O(n) per step, importing only the standard library and `sched`; a
-  property test over seeded sequences (kind 1) of arrivals, classes, charges, cancellations, ends
-  with their held time, and flow closes. The model derives the quantum as D4 does, credits a parked
-  flow as D3 does, its 63-round cap included, copies D3's lag of up to one round in *n* and the
-  quantum while stores rejoining from the store wheel wait for their turns, and picks a victim as D7 and D8 do; everything else is
-  written from §2.9. After every step the two agree on the entry dispatched, and RFC 3 S1, S3, S13,
-  S17, S18, S20 and S22 hold as this epic reads them: S17 but its throttle clause, checked at each
-  dispatch rather than after an arrival, per class, with a store's first worker exempt from the fair
-  share and D3's one-round lag allowed (R26, R28); S18 and S22 with a round counted per level, and a flow in debt exempt until its
-  debt is paid (R22, R23); S20 with D7's refused case named. This pull request lands every RFC 3
-  edit D13 lists, and S20's (D7) lands with T3.4's. `fuzz_test.go`'s `FuzzSched` over the same
-  steps, its seeds committed. Its command in the `fuzz` suite in `test/suites.yaml` and a line in
-  RFC 3's suites paragraph. Consumed by every later change to `sched`, E4's bound and E6's joins
-  among them.
+- **Deliverables:** `model_test.go`, package `sched_test`, in two layers, importing only the
+  standard library and `sched`. The model, plain loops over slices, O(n) per step, with its own
+  round numbers, quantum sums and debts as plain fields: it copies `sched`'s decisions, so it
+  checks that a refactor of `sched` still makes them, and cannot judge a rule the two share. What
+  it copies: D4's quantum, rounded up to a power of two; D3's parking in rounds of a flow's own
+  quantum, its 63-round cap, the credit at a released flow's turn capped at its debt plus one
+  quantum, the lag of up to one round in *n* and the quantum while stores rejoining from the store
+  wheel wait for their turns, the jumps and the forgiveness at a `Next`'s second jump, a sitting-out
+  store's slot estimate (`wheelEst`), and the cap on the credit a turn cut short by a cap keeps,
+  one quantum of its own store; D7's and D8's victims; `SetRate`'s moves between buckets. The
+  invariant layer, the RFC check, reads the model's plain counts and queues for the class order,
+  the bounds, admission, the ledger's reset rule and the no-idle check after a nil `Next`; the cap
+  and fair-share checks read work waiting through the model's flow wheel, due and caught-up round,
+  and so inherit its parking, the wait bound counts turns over its rings, and the bounds on the
+  model's and the scheduler's quanta over the stores on the model's ring with work waiting (at
+  least each one's estimate, R19, and at most twice the largest, R23) read its ring; and a few
+  fields the model records for it at its turn ends, releases and placings (the
+  quantum a flow may carry credit of, `lastQ` and `endQ`, and `stale`, set when a flow's head is
+  removed, or when its store's estimate changes so that neither its own quantum nor `lastQ`
+  covers its head, until its turn, a correction or its leaving the ring judges it again): RFC 3
+  S1, S3, S13, S17, S18, S20 and S22 as this epic reads them (`checkDispatch`,
+  `checkAdmission`, `checkPlace`, `turnStarted`'s bound on a head's wait and on carried credit, and
+  the ledger's reset rule). S17 but its throttle clause, checked at each dispatch rather than after
+  an arrival, per class, with a store's first worker exempt from the fair share and a store not
+  yet visited since its splice left out of it (R26, R28); S18 and S22 with a round counted per
+  level, and a flow in debt exempt until its debt is paid (R22, R23); S20 with D7's refused case
+  named; and no `Next` returning nil with a worker free and work queued. Every exemption the checks
+  make names a `decision:` marker in `sched`. A property test over seeded sequences (kind 1), one
+  subtest per seed, of arrivals, classes, sizes, cancellations, ends with their held time, flows
+  opened and closed, and `AddStore`, `RemoveStore` and `SetRate`, compares the two after every step
+  on the entry dispatched, queued or refused. This pull request lands every RFC 3 edit D13 lists,
+  and S20's (D7) lands with T3.4's. `fuzz_test.go`'s `FuzzSched` over the same steps, its seeds
+  committed. Its command in the `fuzz` suite in `test/suites.yaml` and a line in RFC 3's suites
+  paragraph. Consumed by every later change to `sched`, E4's bound and E6's joins among them.
 - **Acceptance criteria:**
   - Ten thousand seeded sequences of up to a thousand steps agree with the model and hold every
     invariant.
@@ -1097,6 +1124,14 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   and is reverted (rule 10). The model keeps its own round numbers and debts as plain fields, so a
   wheel fault in `sched` is not copied into it. No double: the model is a second implementation the test compares
   against, never answering for `sched`.
+  Two replay rows, `TestCarryAcrossOwnQuantumFall` and its small-pool twin, replay recorded steps,
+  each an `op{kind, a, b, c}` literal, so a case does not depend on how runs are drawn; a failing
+  run's trace prints its steps in that form, ready to paste as a row.
+- **Changed merged code:** T3.8 changed two rules of the merged `sched`, both found by the model's
+  S22 checks and both breaking S22 as merged: a flow whose queue empties drops its credit at once,
+  rather than when its last transfer ends, and a flow whose turn a cap cuts short keeps at most one
+  quantum of its own store. Each is a `decision:` at its site (`drop`, `cutTurn`), with a row in
+  `sched_test.go`; the RFC 3 §2.9 reset text changes with it, pending the user's decision.
 
 ### T3.9 The fairness rows
 
