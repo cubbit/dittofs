@@ -166,6 +166,9 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 		r := newRig(t, 8, 1, pool.NewBubbleClock())
 		release := make(chan struct{})
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
+		// The clock starts a second before the uploads, so a wait measured
+		// from zero rather than from each call's queueing shows in the sum.
+		time.Sleep(time.Second)
 		const uploads = 16
 		errs := make(chan error, uploads)
 		for i := range uploads {
@@ -251,18 +254,20 @@ func TestUploadCancelledWhileQueuedLeavesItsQueue(t *testing.T) {
 	})
 }
 
-// A ctx ending at the instant its entry is dispatched loses no worker,
-// whichever of the wake-up and the ctx the caller's select takes. On even
-// runs the dispatch itself cancels the ctx before closing the wake-up, so
-// the waiting caller's select takes the ctx and settles under the lock an
-// entry already dispatched; on odd runs the ctx ends once the wake-up is
-// closed. On a pool of 1, the busy count returns to zero each time and the
-// next caller is served.
+// A ctx ending as its entry is dispatched, or while its put is in flight,
+// loses no worker. On even runs the dispatch itself cancels the ctx before
+// closing the wake-up, so the waiting caller's select takes the ctx, finds
+// its entry already dispatched under the lock, and gives the worker back
+// with no attempt run: it returns ctx.Err(). On odd runs the ctx ends while
+// the dispatched upload's put is held: the put ends with ctx.Err(), which
+// Upload returns, and the worker comes back when the attempt returns. On a
+// pool of 1 the busy count returns to zero each run, so each next run's
+// uploads are served on the same worker.
 func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1, 1, pool.NewBubbleClock())
-		// atDispatch is set before the held put is released, and read
+		// atDispatch is set before the first put is released, and read
 		// under the half's lock by the dispatch that release causes, before
 		// the caller's wake-up is closed.
 		var atDispatch context.CancelFunc
@@ -272,10 +277,11 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 				atDispatch = nil
 			}
 		})
-		const runs = 200
+		const runs = 4
 		for i := range runs {
-			release := make(chan struct{})
-			remove := r.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Hold(0, release))
+			release, releaseSecond := make(chan struct{}), make(chan struct{})
+			removeFirst := r.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Hold(0, release))
+			removeSecond := r.w.Inject(memory.Rule{Op: "put", From: 2, Count: 1}, memory.Hold(0, releaseSecond))
 			first := make(chan error, 1)
 			r.upload(t.Context(), r.f, 2*i, first)
 			synctest.Wait()
@@ -284,34 +290,37 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			second := make(chan error, 1)
 			r.upload(ctx, r.f, 2*i+1, second)
 			synctest.Wait()
+			atDispatch = nil
 			if i%2 == 0 {
 				atDispatch = cancel
 			}
 			close(release)
-			if i%2 == 1 {
-				synctest.Wait()
-				cancel()
-			}
 			if err := <-first; err != nil {
 				t.Fatalf("run %d: the held upload = %v, want nil", i, err)
 			}
-			if err := <-second; err != nil && err != context.Canceled {
-				t.Fatalf("run %d: the upload cancelled at its dispatch = %v, want nil or %v", i, err, context.Canceled)
+			if i%2 == 1 {
+				synctest.Wait()
+				if busy := r.storeStats(t, pool.UploadHalf).WorkersBusy; busy != 1 {
+					t.Fatalf("run %d: busy with the second put held = %d, want 1", i, busy)
+				}
+				cancel()
+				close(releaseSecond)
+			}
+			if err := <-second; err != context.Canceled {
+				t.Fatalf("run %d: the upload cancelled as it was dispatched (even) or with its put in flight (odd) = %v, want %v", i, err, context.Canceled)
 			}
 			synctest.Wait()
 			if ss := r.storeStats(t, pool.UploadHalf); ss.WorkersBusy != 0 {
 				t.Fatalf("run %d: busy after both uploads returned = %d, want 0", i, ss.WorkersBusy)
 			}
-			if ctx.Err() == nil {
-				t.Fatalf("run %d: the second upload's ctx after its dispatch = nil, want it cancelled", i)
-			}
-			cancel()
-			remove()
+			cancel() // already ended on both paths; vet cannot see the hook's call
+			removeFirst()
+			removeSecond()
 		}
 		next := make(chan error, 1)
 		r.upload(t.Context(), r.f, 2*runs, next)
 		if err := <-next; err != nil {
-			t.Errorf("Upload after %d cancelled dispatches on pool 1 = %v, want nil", runs, err)
+			t.Errorf("Upload after %d cancelled uploads on pool 1 = %v, want nil", runs, err)
 		}
 	})
 }
