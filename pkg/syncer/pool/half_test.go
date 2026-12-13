@@ -168,6 +168,8 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Hold(0, release))
 		// The clock starts a second before the uploads, so a wait measured
 		// from zero rather than from each call's queueing shows in the sum.
+		// The sleep only moves the bubble's fake time forward; nothing runs
+		// meanwhile.
 		time.Sleep(time.Second)
 		const uploads = 16
 		errs := make(chan error, uploads)
@@ -290,7 +292,6 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			second := make(chan error, 1)
 			r.upload(ctx, r.f, 2*i+1, second)
 			synctest.Wait()
-			atDispatch = nil
 			if i%2 == 0 {
 				atDispatch = cancel
 			}
@@ -304,6 +305,7 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 					t.Fatalf("run %d: busy with the second put held = %d, want 1", i, busy)
 				}
 				cancel()
+				synctest.Wait()
 				close(releaseSecond)
 			}
 			if err := <-second; err != context.Canceled {
@@ -312,6 +314,13 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			synctest.Wait()
 			if ss := r.storeStats(t, pool.UploadHalf); ss.WorkersBusy != 0 {
 				t.Fatalf("run %d: busy after both uploads returned = %d, want 0", i, ss.WorkersBusy)
+			}
+			path, want := "cancelled at its dispatch, so no attempt runs", 0
+			if i%2 == 1 {
+				path, want = "cancelled with its put in flight", 1
+			}
+			if got := r.mem.Load().Puts[blockName(2*i+1)]; got != want {
+				t.Fatalf("run %d, %s: puts of the second upload's block = %d, want %d", i, path, got, want)
 			}
 			cancel() // already ended on both paths; vet cannot see the hook's call
 			removeFirst()
