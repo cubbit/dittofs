@@ -1492,7 +1492,9 @@ Each half runs its own scheduler over its own pool:
   turn comes round. The cap is not a reservation, and it binds only where there
   is someone to leave room for: the per-store cap applies only while another
   store has work waiting in the class being served, and the per-flow cap only while another
-  flow on the same store does. A store or flow that merely holds a worker, with
+  flow on the same store does. A store held at its throttle limit, below its
+  cap, does not count as waiting, so another store may pass its cap beside it.
+  A store or flow that merely holds a worker, with
   nothing queued, needs no room left for it: a cap that bound for it would idle
   a quarter of the pool beside one long transfer. A store merely configured,
   such as an idle backup's block folder, leaves no room it would not use. So an
@@ -1606,7 +1608,7 @@ setting:
 | Value | Is | Because |
 | --- | --- | --- |
 | DRR quantum | the worker-time estimate of the largest encoded block on the slowest store with work waiting ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) needs it to be at least that, and nothing is gained above it |
-| per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
+| per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
 | per-flow queue length | four times the pool, per class | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), so the length bounds bookkeeping, not memory |
@@ -1998,7 +2000,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S14 | A call in a direction in which its store is unhealthy fails without taking a worker or calling the backend; a put failure never refuses a get. |
 | S15 | An unhealthy direction is probed until it is healthy, where its registration probes it; it turns healthy only on two consecutive successes and never within its re-admission backoff; one made unhealthy by the failure window is cleared only by its own evidence. |
 | S16 | Log volume while a store is unhealthy does not grow with traffic. |
-| S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. |
+| S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
 | S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
 | S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
@@ -2214,7 +2216,8 @@ benchmark:
   1,000 waiting flows **MUST** be the same, except in §2.9's one case, every flow
   of the class in debt past the wheel's cap (B2);
 - **fairness**: bytes dispatched per flow within one quantum, and no dispatch
-  takes a flow or store past its cap while another has work waiting (B3);
+  takes a flow or store past its cap while another has work waiting, a store
+  held at its throttle limit not counting as waiting (§2.9) (B3);
 - **single flight**: one `Get` for N readers of one cold chunk (B4);
 - **peak in flight** never above the pool size (S1);
 - **retries** on a store in a scripted all-failing run never above its budget, and never more than four attempts per transfer (S21);
