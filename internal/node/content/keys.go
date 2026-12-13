@@ -363,6 +363,10 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	return nil
 }
 
+// MakesKeys reports whether CreateKeys makes keys: only while the node
+// composes a remote store, KeysObjects set.
+func (k *Keys) MakesKeys() bool { return k.KeysObjects != nil }
+
 // Unregister drops CreateKeys' registration of ns, once the create's write
 // has committed, its record then naming the store, or failed, its keys left
 // as orphans with no record.

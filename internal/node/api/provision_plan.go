@@ -489,9 +489,19 @@ func (p *planner) planNamespaces() error {
 		}
 		id, found := p.namespaces[name]
 		if !found {
+			// decision: a plan runs in one transaction its caller commits, and a
+			// namespace's keys are made outside any transaction before its
+			// record commits, so while the node makes keys, a remote store
+			// composed, a plan creates no namespace rather than commit one
+			// without them; with none composed a create makes no keys, as a
+			// POST's does. Withdrawn once the apply makes a namespace's keys
+			// before its transaction, or the node's reconcile makes them.
+			if p.d.Keys != nil && p.d.Keys.MakesKeys() {
+				return judged(item, &refusal{code: apiv1.CodeUnavailable, detail: "a provisioning file cannot create a namespace while the node makes namespace keys; create it with POST /namespaces"})
+			}
 			spec := ns.NamespaceSpec
 			spec.Store = idString(st)
-			_, wrote, err := createNamespace(p.ctx, p.tx, coreIn(p, [16]byte{}, "", namespaceDoc{spec}, struct{}{}, 0))
+			_, wrote, err := createNamespace(p.ctx, p.tx, coreIn(p, [16]byte{}, "", namespaceDoc{spec}, namespaceStep{id: entity.NewNamespaceID()}, 0))
 			if err != nil {
 				return judged(item, err)
 			}

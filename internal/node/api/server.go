@@ -189,6 +189,9 @@ type storeKeys interface {
 	CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error
 	// Unregister ends CreateKeys' registration of ns.
 	Unregister(ns entity.NamespaceID)
+	// MakesKeys reports whether CreateKeys makes keys, which it does only
+	// while the node composes a remote store.
+	MakesKeys() bool
 	// CurrentDataKey is ns's current data key's ID and fingerprint, never its
 	// bytes; false when it holds none.
 	CurrentDataKey(ctx context.Context, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)

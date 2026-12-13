@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -8,8 +10,10 @@ import (
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/internal/node/content"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
+	keyprov "github.com/cubbit/dittofs/pkg/transform/keys/provider"
 )
 
 // planSource is the source every file these tests plan names.
@@ -470,5 +474,27 @@ func TestPlanRemovesANamespacesDroppedSetting(t *testing.T) {
 	}
 	if v, ok := p.settingRow(t, scope, "ns.codec"); ok {
 		t.Errorf("ns1's ns.codec after the file stopped stating it: %s, want no row", v)
+	}
+}
+
+// While the node makes namespace keys, a remote store composed, a plan
+// creates no namespace: its keys are made outside the plan's transaction,
+// so the file's namespace is refused unavailable, naming it, and the store
+// holds no namespace record. A plan that commits a namespace with no keys
+// fails here.
+func TestPlanRefusesANamespaceWhileKeysAreMade(t *testing.T) {
+	k := &content.Keys{KeysObjects: func(context.Context, [16]byte, string) (keyprov.ControlStore, error) {
+		return nil, errors.New("no bucket in this test")
+	}}
+	p := planServeWith(t, nil, func(d *api.Deps) { d.Keys = k })
+	_, err := p.plan(t, planFile, p.sealCredential(t, "main"))
+	if reason, item, ok := api.PlanRefused(err); !ok || reason != "unavailable" || item != "namespaces.ns1" {
+		t.Errorf("a plan creating a namespace while keys are made: %v, want refused unavailable naming namespaces.ns1", err)
+	}
+	for n, err := range p.store.Namespaces(t.Context(), entity.NamespaceID{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("namespace %s recorded by a refused plan, want none", n.ID)
 	}
 }
