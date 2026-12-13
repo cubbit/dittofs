@@ -38,6 +38,11 @@ type half struct {
 	// settles it; only tests set it, before any call.
 	waitHook func()
 
+	// dispatchHook, when set, runs under the lock as each call is
+	// dispatched, before its wake-up is closed; only tests set it, before
+	// any call.
+	dispatchHook func()
+
 	mu      sync.Mutex
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
@@ -348,6 +353,9 @@ func (h *half) dispatch() {
 		cl.start = h.clock.Elapsed()
 		cl.sh.busy.Add(1)
 		cl.sh.wait[e.Class].observe(cl.start - cl.since)
+		if h.dispatchHook != nil {
+			h.dispatchHook()
+		}
 		close(cl.wake)
 	}
 }

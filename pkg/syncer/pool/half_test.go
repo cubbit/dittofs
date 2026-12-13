@@ -245,13 +245,26 @@ func TestUploadCancelledWhileQueuedLeavesItsQueue(t *testing.T) {
 }
 
 // A ctx ending at the instant its entry is dispatched loses no worker,
-// whichever of the wake-up and the ctx the caller's select takes: on a pool
-// of 1, the busy count returns to zero each time and the next caller is
-// served.
+// whichever of the wake-up and the ctx the caller's select takes. On even
+// runs the dispatch itself cancels the ctx before closing the wake-up, so
+// the waiting caller's select takes the ctx and settles under the lock an
+// entry already dispatched; on odd runs the ctx ends once the wake-up is
+// closed. On a pool of 1, the busy count returns to zero each time and the
+// next caller is served.
 func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, 1, 1, pool.NewBubbleClock())
+		// atDispatch is set before the held put is released, and read
+		// under the half's lock by the dispatch that release causes, before
+		// the caller's wake-up is closed.
+		var atDispatch context.CancelFunc
+		pool.SetDispatchHook(r.s, pool.UploadHalf, func() {
+			if atDispatch != nil {
+				atDispatch()
+				atDispatch = nil
+			}
+		})
 		const runs = 200
 		for i := range runs {
 			release := make(chan struct{})
@@ -264,8 +277,14 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			second := make(chan error, 1)
 			r.upload(ctx, r.f, 2*i+1, second)
 			synctest.Wait()
+			if i%2 == 0 {
+				atDispatch = cancel
+			}
 			close(release)
-			cancel()
+			if i%2 == 1 {
+				synctest.Wait()
+				cancel()
+			}
 			if err := <-first; err != nil {
 				t.Fatalf("run %d: the held upload = %v, want nil", i, err)
 			}
@@ -276,6 +295,10 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			if ss := r.storeStats(t, pool.UploadHalf); ss.WorkersBusy != 0 {
 				t.Fatalf("run %d: busy after both uploads returned = %d, want 0", i, ss.WorkersBusy)
 			}
+			if ctx.Err() == nil {
+				t.Fatalf("run %d: the second upload's ctx after its dispatch = nil, want it cancelled", i)
+			}
+			cancel()
 			remove()
 		}
 		next := make(chan error, 1)

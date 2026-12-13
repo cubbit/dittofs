@@ -54,6 +54,12 @@ func RunInHalf(i int, f syncer.Flow, ctx context.Context, c int, size int64, att
 // ending and the lock that settles it. Call it before any transfer.
 func SetWaitHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].waitHook = hook }
 
+// SetDispatchHook makes half i run hook under its lock as each call is
+// dispatched, before its wake-up is closed. Call it before any transfer.
+func SetDispatchHook(s syncer.Syncer, i int, hook func()) {
+	s.(*pool).halves[i].dispatchHook = hook
+}
+
 // LockHalf takes half i's lock and returns the func that releases it.
 func LockHalf(s syncer.Syncer, i int) (unlock func()) {
 	h := s.(*pool).halves[i]
