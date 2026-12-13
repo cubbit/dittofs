@@ -46,6 +46,7 @@ func (a planAction) String() string {
 // and a namespace's marks are on their settings. A grant or a quota also
 // carries its principal, whose kind its reference lacks.
 type planItem struct {
+	item       string // its path in the file, as a refusal names it
 	name       string
 	action     planAction
 	ref        entity.ResourceRef
@@ -235,7 +236,7 @@ func (p *planner) add(item, name string, action planAction, ref entity.ResourceR
 		return &planRefusal{reason: reasonInvalid, item: item, err: errors.New("declares the record " + strconv.Quote(other) + " declares")}
 	}
 	p.planned[key] = name
-	p.items = append(p.items, planItem{name: name, action: action, ref: ref, createOnly: createOnly})
+	p.items = append(p.items, planItem{item: item, name: name, action: action, ref: ref, createOnly: createOnly})
 	return nil
 }
 

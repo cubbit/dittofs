@@ -165,8 +165,11 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 				return err
 			}
 			rep.Items = append(rep.Items, provisionedItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
-			// A store has no record of its own: its settings' items audit it.
-			if it.ref.Kind != entity.ResourceRemoteStore && (marked || it.action == planCreate || it.action == planReplace) {
+			// A store has no record of its own: a new one's settings' items
+			// audit it, and a replaced one is audited too, as its PATCH is,
+			// since its patch also removes the settings the file dropped,
+			// which no item names.
+			if audited(it, marked) {
 				recs = append(recs, provisionAudit(actor, f, it.ref, it.name, it.action.String()))
 			}
 		}
@@ -331,6 +334,16 @@ func (g sourceGuard) PutNamespace(n entity.Namespace, expect uint64) (uint64, er
 	return g.ControlPlaneTx.PutNamespace(n, expect)
 }
 
+// audited reports whether an apply's item gets an audit record: one it
+// marked, created or replaced, but a new store, whose settings' items
+// audit it.
+func audited(it planItem, marked bool) bool {
+	if it.ref.Kind == entity.ResourceRemoteStore {
+		return it.action == planReplace
+	}
+	return marked || it.action == planCreate || it.action == planReplace
+}
+
 // markItem writes m on the record it names, unless the record holds m
 // already, reporting whether it wrote; it refuses, other_source, a record
 // another source manages. A store has no record of its own, its settings
@@ -342,7 +355,7 @@ func markItem(tx entity.ControlPlaneTx, it planItem, m entity.Managed) (bool, er
 		case cur == m:
 			return false, nil
 		case cur.Source != "" && cur.Source != m.Source:
-			return false, &planRefusal{reason: reasonOtherSource, item: it.name, err: managedRefusal(cur)}
+			return false, &planRefusal{reason: reasonOtherSource, item: it.item, err: managedRefusal(cur)}
 		}
 		return true, nil
 	}
@@ -609,7 +622,7 @@ func (s *Server) sealOne(ctx context.Context, t sealTarget) (entity.Secret, bool
 		return entity.Secret{}, false, errNoSealer
 	}
 	sec, err := s.d.Sealer.Seal(ctx, t.kind, t.owner, t.ref, v, false)
-	return sec, err == nil, err
+	return sec, err == nil, judged(t.name, err)
 }
 
 // referenced reads the value r names: the environment variable's, or the

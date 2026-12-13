@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -263,15 +264,19 @@ func TestProvisionFollowsTheSourceNotTheHash(t *testing.T) {
 // record keeps its source: a user, which its write rebuilds from the stored
 // record, and a grant, which its write builds anew, holding no mark.
 func TestProvisionRefusesAnotherSourcesRecord(t *testing.T) {
-	for _, tc := range []struct{ name, file string }{
-		{"user", "source: other\nrevision: 1\nusers:\n  alice:\n    email: a@other\n"},
-		{"grant", "source: other\nrevision: 1\ngrants:\n  photos:\n    - group: staff\n      access: read-write\n"},
+	for _, tc := range []struct{ name, file, item string }{
+		{"user", "source: other\nrevision: 1\nusers:\n  alice:\n    email: a@other\n", "users.alice"},
+		{"user as it is stored", "source: other\nrevision: 1\nusers:\n  alice: {}\n", "users.alice"},
+		{"grant", "source: other\nrevision: 1\ngrants:\n  photos:\n    - group: staff\n      access: read-write\n", `grants.photos[group "staff"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := planServe(t)
 			p.apply(t, planFile)
 			_, err := p.provision(t, tc.file)
 			wantRefused(t, "another source declaring a "+tc.name, err, "other_source")
+			if _, item, _ := api.PlanRefused(err); item != tc.item {
+				t.Errorf("another source declaring a %s: refusal names %q, want %q", tc.name, item, tc.item)
+			}
 			u, _, err := p.store.UserNamed(t.Context(), "alice")
 			if err != nil || u.Managed.Source != planSource || u.Email != "" {
 				t.Errorf("alice after the refusal: mark %+v, email %q, %v; want %s's, unchanged", u.Managed, u.Email, err, planSource)
@@ -402,6 +407,48 @@ func TestProvisionRetryKeepsTheFirstSeal(t *testing.T) {
 	}
 	if string(got) != planCredential {
 		t.Errorf("store main's credential after a retried apply opens to %q, want %q, the value its first attempt sealed", got, planCredential)
+	}
+}
+
+// A store setting the next revision stops stating is removed, and the
+// store is audited for it: the removed key has no item of its own.
+func TestProvisionAuditsAStoreSettingRemoved(t *testing.T) {
+	p := planServe(t)
+	with := strings.Replace(planFile, "      remote.bucket: b1\n", "      remote.bucket: b1\n      remote.region: eu-west-1\n", 1)
+	var store []byte
+	for _, it := range p.apply(t, with) {
+		if it.Kind == entity.ResourceRemoteStore {
+			store = it.Ref
+		}
+	}
+	scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: [16]byte(store)}
+	if _, ok := p.settingRow(t, scope, "remote.region"); !ok {
+		t.Fatal("store main's remote.region after revision 1: no row, want it written")
+	}
+	before := len(p.audits(t))
+	p.apply(t, revised(planFile, 2))
+	if v, ok := p.settingRow(t, scope, "remote.region"); ok {
+		t.Fatalf("store main's remote.region after revision 2 dropped it: %s, want no row", v)
+	}
+	found := false
+	for _, a := range p.audits(t)[before:] {
+		found = found || a.Target.Kind == entity.ResourceRemoteStore && bytes.Equal(a.Target.ID, store)
+	}
+	if !found {
+		t.Errorf("revision 2's audit records name no store main, want one for the remote.region it removed")
+	}
+}
+
+// A store's credential whose referenced value changed is refused whole as
+// the API refuses a second credential, naming the credential's item.
+func TestProvisionRefusesAChangedStoreCredential(t *testing.T) {
+	p := planServe(t)
+	p.apply(t, planFile)
+	t.Setenv("CRED", `{"access_key_id":"AKID2","secret_access_key":"s2"}`)
+	_, err := p.provision(t, revised(planFile, 2))
+	reason, item, ok := api.PlanRefused(err)
+	if !ok || reason != "refused" || item != "stores.main.settings.remote.credential" {
+		t.Fatalf("revision 2 with the credential's value changed: %v; want refused naming stores.main.settings.remote.credential", err)
 	}
 }
 

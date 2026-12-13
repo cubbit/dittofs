@@ -34,6 +34,7 @@ type remoteFields struct {
 	Bucket     string           `json:"bucket"     class:"bound" location:"store"`
 	Credential entity.SecretRef `json:"credential" class:"live"  location:"store"`
 	Target     int64            `json:"target"     class:"bound"`
+	Region     string           `json:"region"     class:"live"`
 }
 
 func (remoteFields) Validate() error {
