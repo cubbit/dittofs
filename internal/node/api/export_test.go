@@ -411,7 +411,15 @@ func DeclaredWrites() []string {
 }
 
 // PlanItem is one item of a provisioning file's plan, as an apply reports it.
-type PlanItem = ProvisionedItem
+type PlanItem = provisionedItem
+
+// ProvisionReport is what one provisioning apply did.
+type ProvisionReport = provisionReport
+
+// Provision applies a provisioning file as the node will.
+func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditRecord) (ProvisionReport, error) {
+	return s.provision(ctx, file, actor)
+}
 
 // Plan decodes file and plans it inside tx, the secrets it names sealed as
 // seals holds them.
@@ -432,5 +440,6 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 	return out, err
 }
 
-// PlanRefused is ProvisionRefusal, for a plan's refusal.
-var PlanRefused = ProvisionRefusal
+// PlanRefused is the reason and the item a plan's or an apply's refusal
+// names; ok false for an error that is no refusal.
+var PlanRefused = provisionRefusal

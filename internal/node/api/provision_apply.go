@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -24,23 +25,23 @@ const (
 	reasonTooLarge     = "too_large"     // writes past what one transaction of the store commits
 )
 
-// ProvisionReport is what one provisioning apply did: the source, revision
+// provisionReport is what one provisioning apply did: the source, revision
 // and content hash it applied, and every item the file declares, with what
 // the apply did to it. An item whose CreateOnly is not empty was left as
 // created, the fields named there differing from the file: a case the caller
 // reports rather than refuses.
-type ProvisionReport struct {
+type provisionReport struct {
 	Source   string
 	Revision uint64
 	Hash     [sha256.Size]byte
-	Items    []ProvisionedItem
+	Items    []provisionedItem
 }
 
-// ProvisionedItem is one item of an apply: its kind, its declaring name,
+// provisionedItem is one item of an apply: its kind, its declaring name,
 // what the apply did to it (create, replace, unchanged or
 // create-only-differs), its record's reference, and the fields set at the
 // record's creation that the file states otherwise.
-type ProvisionedItem struct {
+type provisionedItem struct {
 	Kind       entity.ResourceKind
 	Name       string
 	Action     string
@@ -59,7 +60,7 @@ type opener interface {
 // commits nothing, no audit record among it.
 var errNothingWritten = errors.New("api: the apply writes nothing")
 
-// Provision applies file, a provisioning file, as the API would write each
+// provision applies file, a provisioning file, as the API would write each
 // record it declares, in one Write: it reads the file's source record and
 // refuses a revision below the one recorded (stale) and the recorded
 // revision with another content (same_revision); plans the file inside the
@@ -71,9 +72,10 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // record's change names the source, revision and item, so actor's request
 // names only what started the apply, a route's request or the file's path
 // on the host. On an error the report holds the source, revision and hash
-// alone. The file's
-// secrets are read from their references and sealed before the
-// transaction, each only when its value differs from the version held.
+// alone. The file's secrets are read from their references and sealed in
+// the transaction, after the source is judged, each only when its value
+// differs from the version held, and once: a retried attempt takes the
+// version the first sealed.
 // The recorded revision and hash applied again is no refusal: its plan
 // writes only what an API call changed, which managed records refuse, so
 // nothing. It never waits for the node to apply what it committed, since at
@@ -82,22 +84,24 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // A refusal is a *planRefusal naming the item and the reason, and leaves
 // the store as it was; any other error is the store's or the node's.
 //
-// decision: this is the one method the node calls on the server besides
-// New, Start, Stop and Close, so an apply is the API's own writes and
-// judging, not a second writer beside it. Withdraw it if a caller outside
-// the node appears.
+// decision: the apply is the API's own writes and judging, not a second
+// writer beside it, and its one Write, audited, is the one the API makes
+// outside the write adapter, which serves an HTTP request and so cannot
+// carry a file. It stays unexported until the node calls it at start;
+// export it then, beside New, Start, Stop and Close. Withdraw this if a
+// caller outside the node appears.
 //
 // ponytail: the whole file is one transaction, so a file is bounded by what
 // the store commits at once, and one past it is refused too_large: measured
 // on Badger with an 8 MiB memtable, a file of bare users passes it near
 // 12,000 users. Batch the apply under a durable cursor once a file past that
 // limit is needed.
-func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditRecord) (ProvisionReport, error) {
+func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditRecord) (provisionReport, error) {
 	if s.d.Store == nil {
-		return ProvisionReport{}, errNoStore
+		return provisionReport{}, errNoStore
 	}
 	if s.d.Settings == nil {
-		return ProvisionReport{}, errNoTable
+		return provisionReport{}, errNoTable
 	}
 	f, err := decodeProvisioning(file, s.d.Settings)
 	if err != nil {
@@ -106,25 +110,30 @@ func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditR
 		if errors.As(err, &fe) {
 			item = fe.field
 		}
-		return ProvisionReport{}, &planRefusal{reason: reasonInvalid, item: item, err: err}
+		return provisionReport{}, &planRefusal{reason: reasonInvalid, item: item, err: err}
 	}
 	hash, err := provisioningHash(f)
 	if err != nil {
-		return ProvisionReport{}, err
+		return provisionReport{}, err
 	}
-	seals, err := s.sealProvisioned(ctx, f, hash)
-	if err != nil {
-		return ProvisionReport{}, err
+	newStores := map[string][16]byte{}
+	for name := range f.Stores {
+		newStores[name] = entity.NewShareID()
 	}
+	sealedOnce := map[string]sealedValue{}
 	if actor.Node == (entity.NodeID{}) {
 		actor.Node = s.d.Node
 	}
-	var rep ProvisionReport
+	var rep provisionReport
 	var first entity.AuditRecord
 	var more []entity.AuditRecord
 	err = s.d.Store.Write(ctx, entity.WriteMeta{Audit: &first, More: &more}, func(tx entity.ControlPlaneTx) error {
-		rep = ProvisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}
+		rep = provisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}
 		src, found, err := judgeSource(tx, f, hash)
+		if err != nil {
+			return err
+		}
+		seals, err := s.sealProvisioned(ctx, tx, f, newStores, sealedOnce)
 		if err != nil {
 			return err
 		}
@@ -155,7 +164,7 @@ func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditR
 			if err != nil {
 				return err
 			}
-			rep.Items = append(rep.Items, ProvisionedItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
+			rep.Items = append(rep.Items, provisionedItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
 			// A store has no record of its own: its settings' items audit it.
 			if it.ref.Kind != entity.ResourceRemoteStore && (marked || it.action == planCreate || it.action == planReplace) {
 				recs = append(recs, provisionAudit(actor, f, it.ref, it.name, it.action.String()))
@@ -174,7 +183,7 @@ func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditR
 		err = &planRefusal{reason: reasonTooLarge, err: fmt.Errorf("the file's writes pass the store's limit of one transaction's bytes or entries: %w", err)}
 	}
 	if err != nil {
-		return ProvisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}, err
+		return provisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}, err
 	}
 	return rep, nil
 }
@@ -195,11 +204,11 @@ func judgeSource(tx entity.ControlPlaneTx, f provisioningFile, hash [sha256.Size
 	return src, found, nil
 }
 
-// ProvisionRefusal is the reason and the item an apply's refusal names, the
+// provisionRefusal is the reason and the item an apply's refusal names, the
 // reason one of invalid, refused, unresolved, unavailable, other_source,
 // stale, same_revision and too_large; ok false for an error that is no
 // refusal, the store's or the node's own.
-func ProvisionRefusal(err error) (reason, item string, ok bool) {
+func provisionRefusal(err error) (reason, item string, ok bool) {
 	var r *planRefusal
 	if !errors.As(err, &r) {
 		return "", "", false
@@ -410,34 +419,28 @@ type sealTarget struct {
 
 // sealProvisioned reads every secret f names by reference and seals each
 // whose value differs from the version held, or that has none, keyed as
-// planSeals keys it. Each new store takes an ID here, which its credential
-// is sealed for and its create then takes, so every attempt of the apply's
-// transaction creates the store under one ID. The rows a reference's
-// version is found by are read in a transaction of their own, which commits
-// nothing: the apply's transaction reads them again, and a row changed
-// since refuses the write as stale, as the API's write does.
+// planSeals keys it, reading the rows a version is found by in tx. A new
+// store's credential is sealed for its ID in newStores, which its create
+// then takes, so every attempt creates the store under one ID. once holds
+// what an earlier attempt sealed, by declaring name: a secret whose owner,
+// and reference when held, are as that attempt found them takes the same
+// version, so a conflict retry reads no reference and seals nothing again.
 //
 // ponytail: the walk restates the plan's scopes and its resolution of a
-// store or namespace by its mark, since the seal runs before the plan's
-// transaction. Fold the two walks into one once a kind gains a secret.
+// store or namespace by its mark, since the seals are handed to the plan.
+// Fold the two walks into one once a kind gains a secret.
+//
+// ponytail: the provider opens a held version through its own read of the
+// store, outside tx, so a version rotated between that read and the commit
+// is compared stale; tx's row read makes such a write conflict and retry.
 //
 // ponytail: a secret at the scope of a namespace or share the same file
 // creates is refused, since its owner's ID is the create's, made inside the
 // transaction. Mint those IDs here too, as a store's is, once a file needs
 // one.
-func (s *Server) sealProvisioned(ctx context.Context, f provisioningFile, hash [sha256.Size]byte) (planSeals, error) {
-	newStores := map[string][16]byte{}
-	for name := range f.Stores {
-		newStores[name] = entity.NewShareID()
-	}
+func (s *Server) sealProvisioned(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, newStores map[string][16]byte, once map[string]sealedValue) (planSeals, error) {
 	var targets []sealTarget
-	err := s.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
-		targets = targets[:0]
-		// A stale or same-revision file is refused before any reference is
-		// read, so its refusal is that, whatever its references hold now.
-		if _, _, err := judgeSource(tx, f, hash); err != nil {
-			return err
-		}
+	err := func() error {
 		p := &planner{tx: tx, f: f, stores: map[string][16]byte{}, namespaces: map[string]entity.NamespaceID{}}
 		if err := p.marked(); err != nil {
 			return err
@@ -530,22 +533,36 @@ func (s *Server) sealProvisioned(ctx context.Context, f provisioningFile, hash [
 				return err
 			}
 		}
-		return errNothingWritten
-	})
-	if !errors.Is(err, errNothingWritten) {
+		return nil
+	}()
+	if err != nil {
 		return nil, err
 	}
 	seals := planSeals{}
 	for _, t := range targets {
-		sec, changed, err := s.sealOne(ctx, t)
-		if err != nil {
-			return nil, err
+		v, ok := once[t.name]
+		if !ok || !reflect.DeepEqual(v.owner, t.owner) || v.held != t.held || t.held && v.ref != t.ref {
+			v = sealedValue{owner: t.owner, held: t.held, ref: t.ref}
+			if v.sec, v.changed, err = s.sealOne(ctx, t); err != nil {
+				return nil, err
+			}
+			once[t.name] = v
 		}
-		if changed {
-			seals[t.name] = sec
+		if v.changed {
+			seals[t.name] = v.sec
 		}
 	}
 	return seals, nil
+}
+
+// sealedValue is what an attempt sealed for one secret, and the owner,
+// reference and held state it sealed it under.
+type sealedValue struct {
+	owner   entity.SecretOwner
+	held    bool
+	ref     entity.SecretRef
+	sec     entity.Secret
+	changed bool
 }
 
 // sealOne reads t's value from its reference and seals it as the next

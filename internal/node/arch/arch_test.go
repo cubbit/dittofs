@@ -1327,9 +1327,10 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 }
 
 // writeAdapters are the functions of package api that may call the store's
-// Write, each named by its receiver and name: the write adapter and the
-// refusal's audit.
-var writeAdapters = []string{"write", "(*Server).refuse"}
+// Write, each named by its receiver and name: the write adapter, the
+// refusal's audit, and the provisioning apply, whose one Write carries a
+// file rather than an HTTP request and audits each record it writes.
+var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).provision"}
 
 // signInCounts are auth's sign-in count and the takeback of an attempt the
 // store could not check, the functions of auth's whose Write sets no audit
