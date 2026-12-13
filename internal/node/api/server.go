@@ -132,6 +132,10 @@ type Deps struct {
 	// interface, must not be handed in: it is not nil here, and its Seal
 	// would be called.
 	Sealer sealer
+	// Opener opens a secret's current version, what a provisioning apply
+	// compares a referenced value with; nil, an apply naming a secret the
+	// store holds answers 503, failing closed as a nil Sealer does.
+	Opener opener
 	// CheckCredential refuses a remote store's credential value the S3
 	// client could not use, before any seal of it; nil, every write of one
 	// answers 503, failing closed as a nil Sealer does. Its error is shown to

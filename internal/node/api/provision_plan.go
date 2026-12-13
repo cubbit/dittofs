@@ -43,12 +43,14 @@ func (a planAction) String() string {
 // whose file value differs from the record's, which are left as the record
 // holds them. A store, which has no record of its own, is one item, and
 // each setting at its scope or at a namespace's another, since a store's
-// and a namespace's marks are on their settings.
+// and a namespace's marks are on their settings. A grant or a quota also
+// carries its principal, whose kind its reference lacks.
 type planItem struct {
 	name       string
 	action     planAction
 	ref        entity.ResourceRef
 	createOnly []string
+	principal  entity.Principal
 }
 
 // The reasons a plan refuses a file for.
@@ -844,18 +846,17 @@ func (p *planner) planGrants() error {
 			if err != nil {
 				return err
 			}
-			if found && cur.Access.String() == g.Access {
-				if err := p.add(item, name, planUnchanged, ref); err != nil {
-					return err
+			action := planUnchanged
+			if !found || cur.Access.String() != g.Access {
+				if _, _, err := putGrant(p.ctx, p.tx, coreIn(p, share, idString(pr.ID), grantDoc{g.GrantSpec}, struct{}{}, cur.Version)); err != nil {
+					return judged(item, err)
 				}
-				continue
+				action = createdOr(found)
 			}
-			if _, _, err := putGrant(p.ctx, p.tx, coreIn(p, share, idString(pr.ID), grantDoc{g.GrantSpec}, struct{}{}, cur.Version)); err != nil {
-				return judged(item, err)
-			}
-			if err := p.add(item, name, createdOr(found), ref); err != nil {
+			if err := p.add(item, name, action, ref); err != nil {
 				return err
 			}
+			p.items[len(p.items)-1].principal = pr
 		}
 	}
 	return nil
@@ -910,13 +911,18 @@ func (p *planner) quota(shareName, name, item string, n *principalName, spec api
 	if err != nil {
 		return err
 	}
-	if have := quotaSpecOf(cur); found && have == spec || !found && spec == (apiv1.QuotaSpec{}) {
-		return p.add(item, name, planUnchanged, ref)
+	action := planUnchanged
+	if have := quotaSpecOf(cur); found && have != spec || !found && spec != (apiv1.QuotaSpec{}) {
+		if _, _, err := putQuota(p.ctx, p.tx, coreIn(p, share, sub, quotaDoc{spec}, struct{}{}, cur.Version)); err != nil {
+			return judged(item, err)
+		}
+		action = createdOr(found)
 	}
-	if _, _, err := putQuota(p.ctx, p.tx, coreIn(p, share, sub, quotaDoc{spec}, struct{}{}, cur.Version)); err != nil {
-		return judged(item, err)
+	if err := p.add(item, name, action, ref); err != nil {
+		return err
 	}
-	return p.add(item, name, createdOr(found), ref)
+	p.items[len(p.items)-1].principal = pr
+	return nil
 }
 
 // planSettings puts each setting the file states at the installation's

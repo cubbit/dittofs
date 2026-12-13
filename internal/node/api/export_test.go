@@ -410,16 +410,8 @@ func DeclaredWrites() []string {
 	return out
 }
 
-// PlanItem is one item of a provisioning file's plan: its kind, declaring
-// name and action, the reference of its record, and the fields set at the
-// record's creation that the file states otherwise.
-type PlanItem struct {
-	Kind       entity.ResourceKind
-	Name       string
-	Action     string
-	Ref        []byte
-	CreateOnly []string
-}
+// PlanItem is one item of a provisioning file's plan, as an apply reports it.
+type PlanItem = ProvisionedItem
 
 // Plan decodes file and plans it inside tx, the secrets it names sealed as
 // seals holds them.
@@ -440,12 +432,5 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 	return out, err
 }
 
-// PlanRefused is the reason and the item a plan's refusal names; ok false
-// for an error that is no plan's refusal.
-func PlanRefused(err error) (reason, item string, ok bool) {
-	var r *planRefusal
-	if !errors.As(err, &r) {
-		return "", "", false
-	}
-	return r.reason, r.item, true
-}
+// PlanRefused is ProvisionRefusal, for a plan's refusal.
+var PlanRefused = ProvisionRefusal

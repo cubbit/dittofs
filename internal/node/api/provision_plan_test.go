@@ -33,13 +33,28 @@ type nodeFields struct {
 
 func (nodeFields) Validate() error { return nil }
 
-func planServe(t *testing.T) *planned {
+// planCredential is the remote credential the files' references name.
+const planCredential = `{"access_key_id":"AKID","secret_access_key":"s"}`
+
+func planServe(t *testing.T) *planned { return planServeWith(t, nil, nil) }
+
+// planServeWith is planServe, first editing the Deps before the sealer is
+// built over their store, and last after.
+func planServeWith(t *testing.T, first, last func(*api.Deps)) *planned {
 	t.Helper()
+	t.Setenv("CRED", planCredential)
+	t.Setenv("CRED2", planCredential)
 	p := &planned{}
 	p.served = serveWith(t, as(entity.RoleAdmin, false), func(srv *api.Server) { p.srv = srv }, func(d *api.Deps) {
+		if first != nil {
+			first(d)
+		}
 		d.Settings = append(writeTable(), settings.Of("nd", settings.At(entity.ScopeNode), nodeFields{}))
 		p.sealer = storeSealer(t, d)
-		d.Sealer = p.sealer
+		d.Sealer, d.Opener = p.sealer, p.sealer
+		if last != nil {
+			last(d)
+		}
 	})
 	return p
 }
@@ -56,52 +71,16 @@ func (p *planned) plan(t *testing.T, file string, seals map[string]entity.Secret
 	return items, err
 }
 
-// apply plans file, failing the test on a refusal, and marks the stores
-// and namespaces it declares as the apply marks them, so the next plan
-// finds them by their declaring names.
-func (p *planned) apply(t *testing.T, file string, seals map[string]entity.Secret) []api.PlanItem {
+// apply applies file through the server's own apply, failing the test on
+// a refusal, so the next plan finds its stores and namespaces by the marks
+// the apply wrote.
+func (p *planned) apply(t *testing.T, file string) []api.PlanItem {
 	t.Helper()
-	items, err := p.plan(t, file, seals)
+	rep, err := p.srv.Provision(t.Context(), []byte(file), entity.AuditRecord{ActorName: "test"})
 	if err != nil {
-		t.Fatalf("plan: %v, want no refusal", err)
+		t.Fatalf("apply: %v, want no refusal", err)
 	}
-	for _, it := range items {
-		switch it.Kind {
-		case entity.ResourceRemoteStore:
-			scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: [16]byte(it.Ref)}
-			var keys []string
-			for st, err := range p.store.Settings(t.Context(), scope) {
-				if err != nil {
-					t.Fatal(err)
-				}
-				keys = append(keys, st.Key)
-			}
-			p.mark(t, func(tx entity.ControlPlaneTx) error {
-				for _, k := range keys {
-					st, _, err := tx.Setting(scope, k)
-					if err != nil {
-						return err
-					}
-					st.Managed = entity.Managed{Source: planSource, Name: "stores." + it.Name + ".settings." + k, Revision: 1}
-					if _, err := tx.PutSetting(st, st.Generation); err != nil {
-						return err
-					}
-				}
-				return nil
-			})
-		case entity.ResourceNamespace:
-			p.mark(t, func(tx entity.ControlPlaneTx) error {
-				n, _, err := tx.Namespace(entity.NamespaceID(it.Ref))
-				if err != nil {
-					return err
-				}
-				n.Managed = entity.Managed{Source: planSource, Name: it.Name, Revision: 1}
-				_, err = tx.PutNamespace(n, n.Generation)
-				return err
-			})
-		}
-	}
-	return items
+	return rep.Items
 }
 
 // sealCredential seals a new store's credential, as the apply does before
@@ -109,7 +88,7 @@ func (p *planned) apply(t *testing.T, file string, seals map[string]entity.Secre
 func (p *planned) sealCredential(t *testing.T, store string) map[string]entity.Secret {
 	t.Helper()
 	owner := entity.SecretOwner{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: entity.NewShareID()}, Key: "remote.credential"}
-	sec, err := p.sealer.Seal(t.Context(), entity.SecretRemoteCredential, owner, entity.SecretRef(entity.NewShareID()), []byte(`{"access_key_id":"AKID","secret_access_key":"s"}`), false)
+	sec, err := p.sealer.Seal(t.Context(), entity.SecretRemoteCredential, owner, entity.SecretRef(entity.NewShareID()), []byte(planCredential), false)
 	if err != nil {
 		t.Fatalf("seal the credential: %v", err)
 	}
@@ -183,7 +162,7 @@ func TestPlanCreatesThenFindsUnchanged(t *testing.T) {
 	// testNode is the node the served API names, and so the applying one.
 	node := entity.ShareID(testNode).String()
 	file := planFile + "nodes:\n  " + node + ":\n    settings:\n      nd.note: here\n"
-	created := p.apply(t, file, p.sealCredential(t, "main"))
+	created := p.apply(t, file)
 	all := map[string]string{
 		"setting stores.main.settings.remote.endpoint": "create", "setting stores.main.settings.remote.bucket": "create",
 		"setting stores.main.settings.remote.credential": "create", "setting namespaces.ns1.settings.ns.prefix": "create",
@@ -214,9 +193,7 @@ func TestPlanReplacesAndReportsCreateOnly(t *testing.T) {
 	first := strings.Replace(planFile, "grants:\n", "  docs:\n    namespace: ns1\n    path: /docs\n    export_policy: {flavors: [sys], clients: []}\ngrants:\n", 1)
 	spare := "  spare:\n    credential: {env: CRED2}\n    settings:\n      remote.endpoint: \"https://s3.example\"\n      remote.bucket: b2\n      remote.target: 8388608\n"
 	first = strings.Replace(first, "namespaces:\n", spare+"namespaces:\n", 1)
-	seals := p.sealCredential(t, "main")
-	maps.Copy(seals, p.sealCredential(t, "spare"))
-	p.apply(t, first, seals)
+	p.apply(t, first)
 
 	second := strings.Replace(first, "path: /photos", "path: /pictures", 1)
 	second = strings.Replace(second, "    path: /docs\n", "    path: /docs\n    case_sensitivity: insensitive\n", 1)
@@ -277,7 +254,7 @@ func TestPlanResolvesAPrincipalByItsKind(t *testing.T) {
 	file := strings.Replace(planFile, "groups:\n  staff: {}\n", "", 1)
 	file = strings.Replace(file, "    root: {owner: alice, group: staff}\n", "", 1)
 	file += "    - user: staff\n      hard: {bytes: 8192, files: 0}\n"
-	items := p.apply(t, file, p.sealCredential(t, "main"))
+	items := p.apply(t, file)
 	sh, _, err := p.store.ShareNamed(t.Context(), "photos")
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +285,7 @@ func TestPlanResolvesADeclaredPrincipalByItsKind(t *testing.T) {
 	p := planServe(t)
 	file := strings.Replace(planFile, "users:\n", "users:\n  staff: {}\n", 1)
 	file += "    - user: staff\n      hard: {bytes: 8192, files: 0}\n"
-	items := p.apply(t, file, p.sealCredential(t, "main"))
+	items := p.apply(t, file)
 	user, _, err := p.store.UserNamed(t.Context(), "staff")
 	if err != nil {
 		t.Fatal(err)
@@ -349,7 +326,7 @@ func TestPlanRefusesAReferentDeletedOrRenamedThroughTheAPI(t *testing.T) {
 				t.Fatalf("POST /users carol: %d %s, want 201", r.status, r.body)
 			}
 			file := strings.Replace(planFile, "      access: read\n", "      access: read\n    - user: carol\n      access: read-write\n", 1)
-			p.apply(t, file, p.sealCredential(t, "main"))
+			p.apply(t, file)
 
 			carol, _, err := p.store.UserNamed(t.Context(), "carol")
 			if err != nil {
@@ -447,7 +424,7 @@ func (p *planned) namespaceCount(t *testing.T) int {
 // file declares, judged first, is not in the store after.
 func TestPlanRefusesABoundSettingWithContent(t *testing.T) {
 	p := planServe(t)
-	p.apply(t, planFile, p.sealCredential(t, "main"))
+	p.apply(t, planFile)
 	file := strings.Replace(planFile, "      ns.prefix: p1/\n", "      ns.prefix: p2/\n", 1)
 	file = strings.Replace(file, "namespaces:\n", "namespaces:\n  early:\n    store: main\n    settings:\n      ns.prefix: e/\n", 1)
 	_, err := p.plan(t, file, nil)
@@ -458,7 +435,7 @@ func TestPlanRefusesABoundSettingWithContent(t *testing.T) {
 	if n := p.namespaceCount(t); n != 1 {
 		t.Errorf("namespaces after the refusal: %d, want ns1 alone", n)
 	}
-	for _, it := range p.apply(t, planFile, nil) {
+	for _, it := range p.apply(t, planFile) {
 		if it.Kind == entity.ResourceNamespace {
 			if v, _ := p.settingRow(t, entity.SettingScope{Kind: entity.ScopeNamespace, ID: [16]byte(it.Ref)}, "ns.prefix"); v != `"p1/"` {
 				t.Errorf("ns1's ns.prefix after the refusal: %s, want \"p1/\"", v)
@@ -474,7 +451,7 @@ func TestPlanRemovesANamespacesDroppedSetting(t *testing.T) {
 	p := planServe(t)
 	held := strings.Replace(planFile, "      ns.prefix: p1/\n", "      ns.prefix: p1/\n      ns.codec: zstd\n", 1)
 	var ns [16]byte
-	for _, it := range p.apply(t, held, p.sealCredential(t, "main")) {
+	for _, it := range p.apply(t, held) {
 		if it.Kind == entity.ResourceNamespace {
 			ns = [16]byte(it.Ref)
 		}
