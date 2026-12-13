@@ -206,7 +206,9 @@ func records(t *testing.T, s *served) []entity.Namespace {
 }
 
 // freshProvider is a provider built now from store's committed settings,
-// over its bucket.
+// over its bucket. Its KeysObjects is narrower than the content wiring's: it
+// reads a committed namespace's prefix row alone, for the namespaces these
+// tests read back once their records commit.
 func freshProvider(t *testing.T, s *served, k *content.Keys, b *buckets, store string) *keyprov.Provider {
 	t.Helper()
 	cfg, _, err := k.ProviderConfig(t.Context(), idOf(t, store))
@@ -574,7 +576,7 @@ func TestNamespaceListSurvivesOneUnreadableKeySet(t *testing.T) {
 // setting the table refuses, is refused before any key is made, so it leaves
 // no orphaned key records.
 func TestNamespaceCreateRefusedByTheWriteMakesNoKeys(t *testing.T) {
-	s, _, _, _, _ := keysServe(t)
+	s, _, b, _, _ := keysServe(t)
 	st, copy := encStore(t, s, `[{"name":"aes-gcm"}]`)
 	if r := verifyEscrow(t, s, st, copy); r.status != http.StatusOK {
 		t.Fatalf("verify-escrow: answered %d %s, want 200", r.status, r.body)
@@ -592,7 +594,18 @@ func TestNamespaceCreateRefusedByTheWriteMakesNoKeys(t *testing.T) {
 			t.Errorf("%s: answered %d %s, want 400 naming %s", tc.name, r.status, r.body, tc.field)
 		}
 	}
+	for _, tc := range []struct{ name, settings string }{
+		{"no prefix", `{"encrypts":true}`},
+		{"a prefix that is no string", `{"remote.prefix":1,"encrypts":true}`},
+	} {
+		if r := createNS(s, t, st, tc.settings); r.status != http.StatusBadRequest {
+			t.Errorf("%s: answered %d %s, want 400", tc.name, r.status, r.body)
+		}
+	}
 	if got := keyed(t, s, st); !slices.Equal(got, []entity.NamespaceID{first}) {
 		t.Errorf("namespaces the key records list after the refused creates %v, want only %s", got, first)
+	}
+	if obj, _, err := b.of(idOf(t, st), "").GetControl(t.Context(), remote.RoleKeys); err == nil || len(obj) != 0 {
+		t.Errorf("a keys object at the store's root after the refused creates: %d bytes, %v; want none", len(obj), err)
 	}
 }

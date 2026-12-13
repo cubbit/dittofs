@@ -117,9 +117,10 @@ type Deps struct {
 	// KeysObjects returns the remote store holding ns's keys object, which
 	// every write of ns's key records puts before it commits. It must answer
 	// every namespace KeyRecords.Namespaces lists for Store, so no namespace
-	// stalls a rotation's walk: a namespace with no record, whose keys object
-	// has no place, is answered with a nil ControlStore and no error, and its
-	// records are then written to KeyRecords alone, with no keys object.
+	// stalls a rotation's walk: one whose keys object has no place, such as a
+	// namespace with no record, is ErrNoKeysObject, which a master-key
+	// re-wrap takes as records only and every other write as a failure. A
+	// nil store with a nil error is refused as a wiring error.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.

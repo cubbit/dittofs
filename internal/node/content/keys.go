@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,10 +44,11 @@ type Keys struct {
 	StorageKeys []provider.StorageKey
 
 	// KeysObjects returns the remote store holding the keys object of the
-	// namespace at prefix on store, its remote.prefix. Nil while the node
-	// composes no remote store, which keeps the remote and transform
-	// composition behind its flag: a namespace's create then makes no keys
-	// (CreateKeys).
+	// namespace at prefix on store, its remote.prefix; it never answers a nil
+	// store with a nil error, which objectsOf refuses as a wiring error. Nil
+	// while the node composes no remote store, which keeps the remote and
+	// transform composition behind its flag: a namespace's create then makes
+	// no keys (CreateKeys).
 	KeysObjects func(ctx context.Context, store [16]byte, prefix string) (provider.ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; nil, a timer of the real clock.
@@ -282,10 +284,22 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // namespace's keys object holds the keys, the provider retrying a bucket that
 // refuses its put until ctx ends. An encrypting namespace on a key-file master
 // key with no committed escrow pass is keys.ErrNotEscrowed, naming the key,
-// before any key is made. It registers ns at store and prefix, the create's
-// remote.prefix, so a provider resolves ns's keys object before its record
-// names them (objectsOf), and the caller calls Unregister once its write has
-// committed or failed; a call that fails holds no registration.
+// before any key is made. It first registers ns at store and prefix, the
+// create's remote.prefix, refusing it with entity.ErrRecordChanged, a
+// retryable conflict, while another create in flight on store holds an
+// overlapping prefix, then runs check; so a provider resolves ns's keys object
+// before its record names them (objectsOf), and the caller calls Unregister
+// once its write has committed or failed; a call that fails holds no
+// registration.
+//
+// decision: two creates in flight at overlapping prefixes would both pass
+// their checks, whose prefix refusal sees only committed namespaces, and both
+// put a keys object at one place, a late put landing over the winner's live
+// object; the registration refuses the second. It keys on the store's ID,
+// not on the endpoint and bucket prefixFree judges, so two stores naming one
+// bucket are not judged against each other, and it holds in one process
+// only: a create on another node is not seen. Withdrawn once the namespace
+// claim proves a prefix free across every node.
 //
 // decision: with KeysObjects nil, the node composing no remote store, it runs
 // no check, makes no keys and returns nil, so a namespace's create is what it
@@ -300,12 +314,15 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	if k.KeysObjects == nil {
 		return nil
 	}
-	if err := check(); err != nil {
-		return err
-	}
 	k.mu.Lock()
 	if k.creating == nil {
 		k.creating = map[entity.NamespaceID]place{}
+	}
+	for other, at := range k.creating {
+		if at.store == store && (strings.HasPrefix(at.prefix, prefix) || strings.HasPrefix(prefix, at.prefix)) {
+			k.mu.Unlock()
+			return fmt.Errorf("content: namespace %s is being created at %q on the store, which overlaps %q: %w", other, at.prefix, prefix, entity.ErrRecordChanged)
+		}
 	}
 	k.creating[ns] = place{store, prefix}
 	k.mu.Unlock()
@@ -314,6 +331,9 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 			k.Unregister(ns)
 		}
 	}()
+	if err := check(); err != nil {
+		return err
+	}
 	cfg, _, err := k.ProviderConfig(ctx, store)
 	if err != nil {
 		return err
@@ -344,18 +364,27 @@ type place struct {
 
 // objectsOf is the Deps.KeysObjects of every provider the content wiring
 // builds: ns's keys object at the store and prefix a create in flight
-// registered, else at the store its record names and its bound remote.prefix,
-// else, for a namespace with no record, a nil ControlStore, so its records
-// are written to the key records alone.
+// registered, else at the store its record names and its namespace-scope
+// remote.prefix row; for a namespace with neither, provider.ErrNoKeysObject.
+// A committed namespace whose prefix row is absent or cannot be read, and a
+// KeysObjects that answers no store and no error, are
+// keys.ErrMaterialUnavailable, never ErrNoKeysObject.
 //
-// decision: a namespace with no record, deleted and awaiting its drain or an
-// orphan of a create that failed after its keys, is given no place, never one
-// guessed from the store whose walk found it: its prefix is gone, or was never
-// committed, and a new namespace may hold it now, so a guess could overwrite a
-// live namespace's keys object or reach another store's bucket. A master-key
-// rotation then re-wraps its records in the control plane alone, the
-// provider's records-only write, so they pin no retired key file. No rotating
-// provider is built over this wiring in production yet. Overturned if a
+// decision: a namespace with no record and no registration, deleted and
+// awaiting its drain or an orphan of a create that failed after its keys, is
+// given no place, never one guessed from the store whose walk found it: its
+// prefix is gone, or was never committed, and a new namespace may hold it
+// now, so a guess could overwrite a live namespace's keys object or reach
+// another store's bucket. A master-key re-wrap then writes its records in the
+// control plane alone, so they pin no retired key file; every other write of
+// it fails. No rotating provider is built over this wiring in production yet.
+// The place is resolved once, before the write's passes, so a write retried
+// under a refusing bucket while its namespace is deleted and another takes
+// the freed prefix lands its late put over that namespace's keys object, a
+// window as long as the bucket's outage; closing it needs a freed prefix kept
+// out of reuse until its objects drain. creating is one process's memory, so
+// a provider on another node finds neither a registration nor a record for a
+// create in flight here, and re-wraps its records only. Overturned if a
 // recovery path needs a deleted namespace's bucket copy, or once a key set
 // records its own location.
 func (k *Keys) objectsOf(ctx context.Context, ns entity.NamespaceID) (provider.ControlStore, error) {
@@ -371,7 +400,7 @@ func (k *Keys) objectsOf(ctx context.Context, ns entity.NamespaceID) (provider.C
 		case err != nil:
 			return nil, fmt.Errorf("content: read namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
 		case !found:
-			return nil, nil
+			return nil, fmt.Errorf("content: namespace %s has no record and no create in flight: %w", ns, provider.ErrNoKeysObject)
 		}
 		row, found, err := k.Settings.Setting(ctx, entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, keyNamespacePrefix)
 		if err == nil && !found {
@@ -386,7 +415,11 @@ func (k *Keys) objectsOf(ctx context.Context, ns entity.NamespaceID) (provider.C
 		}
 		at = place{n.Store, prefix}
 	}
-	return k.KeysObjects(ctx, at.store, at.prefix)
+	s, err := k.KeysObjects(ctx, at.store, at.prefix)
+	if s == nil && err == nil {
+		return nil, fmt.Errorf("content: the keys object of namespace %s: KeysObjects answered no store and no error: %w", ns, keys.ErrMaterialUnavailable)
+	}
+	return s, err
 }
 
 // keyNamespacePrefix is a namespace's remote.prefix, where its objects, its

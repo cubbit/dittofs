@@ -189,14 +189,85 @@ func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 		t.Errorf("while registered: keys object %p, %v with %d registrations; want the registered place's %p and 1", got, err, k.registrations(), places.of(store, "p/"))
 	}
 	k.Unregister(ns)
-	if got, err := k.objectsOf(t.Context(), ns); err != nil || got != nil || k.registrations() != 0 {
-		t.Errorf("after Unregister, with no record: keys object %v, %v with %d registrations; want none and 0", got, err, k.registrations())
+	if got, err := k.objectsOf(t.Context(), ns); !errors.Is(err, provider.ErrNoKeysObject) || got != nil || k.registrations() != 0 {
+		t.Errorf("after Unregister, with no record: keys object %v, %v with %d registrations; want ErrNoKeysObject and 0", got, err, k.registrations())
 	}
 
 	other, rec := [16]byte(uuid.New()), entity.NewNamespaceID()
 	recordAt(t, k, rec, other, "elsewhere/")
 	if got, err := k.objectsOf(t.Context(), rec); err != nil || got != places.of(other, "elsewhere/") {
 		t.Errorf("a namespace whose record names another store: keys object %p, %v; want that store's place at its prefix, %p", got, err, places.of(other, "elsewhere/"))
+	}
+
+	// A committed namespace whose prefix cannot be had is unavailable, never
+	// a namespace with no place.
+	bare := entity.NewNamespaceID()
+	if _, err := k.Settings.(metadata.ControlPlane).PutNamespace(t.Context(), entity.Namespace{ID: bare, Store: store}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.objectsOf(t.Context(), bare); !errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, provider.ErrNoKeysObject) {
+		t.Errorf("a committed namespace with no prefix row: %v, want ErrMaterialUnavailable alone", err)
+	}
+	settings := k.Settings
+	k.Settings = failingPrefix{settings}
+	if _, err := k.objectsOf(t.Context(), rec); !errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, provider.ErrNoKeysObject) {
+		t.Errorf("a committed namespace whose prefix row read fails: %v, want ErrMaterialUnavailable alone", err)
+	}
+	k.Settings = settings
+	k.KeysObjects = func(context.Context, [16]byte, string) (provider.ControlStore, error) { return nil, nil }
+	if _, err := k.objectsOf(t.Context(), rec); !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("a KeysObjects answering no store and no error: %v, want ErrMaterialUnavailable", err)
+	}
+}
+
+// failingPrefix is a node's settings reads, a fault failing every read of a
+// namespace's remote.prefix row.
+type failingPrefix struct {
+	settingsReads
+}
+
+type settingsReads interface {
+	Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
+	Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
+}
+
+func (f failingPrefix) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
+	if key == keyNamespacePrefix {
+		return entity.Setting{}, false, errors.New("the prefix row cannot be read")
+	}
+	return f.settingsReads.Setting(ctx, scope, key)
+}
+
+// Of two creates in flight on one store at one prefix, the second
+// is refused, a retryable conflict, before its check runs and before any key
+// is made, while the first holds its registration; the first's keys object
+// is its own. A second create that reaches its check, or puts a keys object
+// over the first's, fails here.
+func TestCreateKeysRefusesAnOverlappingCreateInFlight(t *testing.T) {
+	k, store, _ := keysOver(t)
+	places := &placed{}
+	k.KeysObjects = places.at
+	first, second := entity.NewNamespaceID(), entity.NewNamespaceID()
+	var refused error
+	checked := false
+	err := k.CreateKeys(t.Context(), store, "ns/", first, false, func() error {
+		refused = k.CreateKeys(t.Context(), store, "ns/", second, false, func() error {
+			checked = true
+			return nil
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the first create: %v", err)
+	}
+	if !errors.Is(refused, entity.ErrRecordChanged) || checked {
+		t.Errorf("the second create at an overlapping prefix: %v, its check run %v; want ErrRecordChanged before its check", refused, checked)
+	}
+	if rows, err := k.Records.Load(t.Context(), second); err != nil || len(rows) != 0 {
+		t.Errorf("the refused create's key records: %d, %v; want none", len(rows), err)
+	}
+	if places.object(t, store, "ns/") == nil {
+		t.Errorf("the first create's keys object is missing at its prefix")
 	}
 }
 

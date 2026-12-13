@@ -271,6 +271,11 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 
   `Deps.KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)` returns
   the namespace's store, which the content wiring opens; the provider passes only `remote.RoleKeys`.
+  It answers every namespace the key records list for the store: one whose keys object has no place,
+  as a namespace with no record (deleted before its drain, or an orphan of a failed create), is
+  `provider.ErrNoKeysObject`, which a master-key re-wrap alone takes as a write to the key records
+  with no keys object and every other write as a failure; a nil store with a nil error is refused as
+  a wiring error.
   The method set is `remote.Store`'s own, so RFC 4's stores and `pkg/remote/memory`'s satisfy it with
   no adapter, and an absent object is `remote.ErrNotFound`, not a copy. Prior art: E6's D1, the same
   consumer-declared shape for the metadata store.

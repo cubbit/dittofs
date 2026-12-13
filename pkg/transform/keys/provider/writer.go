@@ -132,7 +132,14 @@ func realAfter(d time.Duration) <-chan struct{} {
 // committed, and a write with no change returns at once, leaving them; the
 // next write with a change puts over them.
 func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
-	return p.run(ctx, ns, change, nil)
+	return p.run(ctx, ns, change, nil, false)
+}
+
+// rewrite is write for a master-key re-wrap, the one write that takes a
+// namespace whose keys object has no place, ErrNoKeysObject from
+// Deps.KeysObjects, as records only: see recordsOnly.
+func (p *Provider) rewrite(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
+	return p.run(ctx, ns, change, nil, true)
 }
 
 // ClearAheadKeysObject puts ns's committed key records over a keys object a
@@ -163,7 +170,7 @@ func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.Namespace
 	if err := p.refuseClosed(); err != nil {
 		return err
 	}
-	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{})
+	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{}, false)
 }
 
 // clearing is one ClearAheadKeysObject call's put: the claim it made and the
@@ -175,7 +182,7 @@ type clearing struct {
 }
 
 // run is write, or ClearAheadKeysObject when clr is set and change has no rows.
-func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error), clr *clearing) error {
+func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error), clr *clearing, recordsOK bool) error {
 	op := "write the keys"
 	if clr != nil {
 		op = "clear the keys object"
@@ -195,14 +202,13 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	}
 
 	store, err := p.objects(ctx, ns)
-	if err != nil {
-		return fmt.Errorf("provider: %s of namespace %s: the remote store: %w", op, ns, err)
-	}
-	if store == nil {
-		if clr != nil {
-			return fmt.Errorf("provider: %s of namespace %s: the namespace has no keys object to clear", op, ns)
-		}
+	switch {
+	case errors.Is(err, ErrNoKeysObject) && recordsOK:
 		return p.recordsOnly(ctx, ns, change)
+	case err != nil:
+		return fmt.Errorf("provider: %s of namespace %s: the remote store: %w", op, ns, err)
+	case store == nil:
+		return fmt.Errorf("provider: %s of namespace %s: Deps.KeysObjects answered no store and no error", op, ns)
 	}
 
 	wait := &backoff{d: putBackoffMin, clear: clr != nil}
@@ -219,18 +225,19 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	}
 }
 
-// recordsOnly is write for a namespace whose keys object has no place, one
-// with no namespace record: change's rows commit to the key records alone,
-// the key lock's sequence left as it is, and no bucket is read or written.
-//
-// decision: a namespace with no record, deleted and awaiting its drain or an
-// orphan of a create that failed after its keys, has no location to put a
-// keys object at, and no restore reads one: nothing restores a namespace with
-// no record. So its records are re-wrapped in the control plane alone, which
-// keeps them off a retired master key, and no copy goes to any bucket, where
-// a guessed place could overwrite a live namespace's object or reach another
-// store. Overturned if a recovery path ever needs a deleted namespace's
-// bucket copy, or once a key set records its own location.
+// ErrNoKeysObject is Deps.KeysObjects' answer for a namespace whose keys
+// object has no place, such as one with no namespace record. A master-key
+// re-wrap writes such a namespace's records alone (recordsOnly); every other
+// write fails with it.
+var ErrNoKeysObject = errors.New("provider: the namespace's keys object has no place")
+
+// recordsOnly is a master-key re-wrap of a namespace whose keys object has no
+// place: change's rows commit to the key records alone, the key lock's
+// sequence left as it is, and no bucket is read or written, so the records
+// leave a retired master key with no copy put anywhere. Only a re-wrap takes
+// this path, which keeps every record's ID and kind, so no export key of a new
+// generation is written here and the kept sequence never meets one; why a
+// caller answers ErrNoKeysObject is its own decision.
 func (p *Provider) recordsOnly(ctx context.Context, ns entity.NamespaceID, change func([]Row) ([]Row, error)) error {
 	for {
 		rows, err := p.loadRecords(ctx, ns)

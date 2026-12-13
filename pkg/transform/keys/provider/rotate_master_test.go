@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -1518,5 +1519,94 @@ func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
 		t.Errorf("RotateMasterKey cancelled as its pass is withdrawn = %v, want the cancel alone, as a stop before a namespace", err)
+	}
+}
+
+// A namespace whose keys object has no place, ErrNoKeysObject from
+// Deps.KeysObjects, is re-wrapped by RotateMasterKey in its key records
+// alone: its records leave the old master key, its key lock keeps its
+// sequence and its bucket is neither read nor written. Every other write
+// refuses it: CreateKeys, RotateDataKey and ClearAheadKeysObject. A re-wrap
+// that puts a keys object, moves the lock, or fails the rotation, and a
+// write other than the re-wrap that takes the namespace as records only,
+// fails here.
+func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(t, records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nowhere, fresh := entity.NewNamespaceID(), entity.NewNamespaceID()
+	var mu sync.Mutex
+	unplaced := map[entity.NamespaceID]bool{fresh: true}
+	objects := func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+		mu.Lock()
+		no := unplaced[ns]
+		mu.Unlock()
+		if no {
+			return nil, fmt.Errorf("namespace %s has no record: %w", ns, ErrNoKeysObject)
+		}
+		return r.buckets.objects(ctx, ns)
+	}
+	open := func(cfg Config) *Provider {
+		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: objects, Store: r.store, Logger: r.leaks.log})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		r.leaks.watch(p)
+		return p
+	}
+	p := open(configOf(a, nil, a.pass))
+	create(t, p, records, nowhere, r.store, true)
+	mu.Lock()
+	unplaced[nowhere] = true
+	mu.Unlock()
+	bucket := r.buckets.of(nowhere)
+	bucket.putSeqs()
+	object, _, err := bucket.GetControl(ctx, remote.RoleKeys)
+	if err != nil {
+		t.Fatalf("the namespace's keys object: %v", err)
+	}
+	seq := func() uint64 {
+		var at uint64
+		_ = records.Update(ctx, nowhere, func(s uint64, _ []Row) (uint64, []Row, error) {
+			at = s
+			return 0, nil, errors.New("only a read of the key lock")
+		})
+		return at
+	}
+	lock := seq()
+
+	q := open(configOf(b, []masterKey{a}, a.pass, b.pass))
+	if err := r.leaks.err(q.RotateMasterKey(ctx)); err != nil {
+		t.Fatalf("RotateMasterKey over a namespace with no keys object place: %v, want nil", err)
+	}
+	allUnder(t, records, b.id, nowhere)
+	if got := seq(); got != lock {
+		t.Errorf("the key lock's sequence after the records-only re-wrap = %d, want %d, unchanged", got, lock)
+	}
+	if puts := bucket.putSeqs(); len(puts) != 0 {
+		t.Errorf("the records-only re-wrap put keys objects at %v, want none", puts)
+	}
+	if got, _, err := bucket.GetControl(ctx, remote.RoleKeys); err != nil || !bytes.Equal(got, object) {
+		t.Errorf("the namespace's keys object after the records-only re-wrap changed (%v), want it as it was", err)
+	}
+
+	if err := records.AddNamespace(fresh, r.store); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"CreateKeys", func() error { return q.CreateKeys(ctx, fresh, false) }},
+		{"RotateDataKey", func() error { _, err := q.RotateDataKey(ctx, nowhere); return err }},
+		{"ClearAheadKeysObject", func() error { return q.ClearAheadKeysObject(ctx, nowhere) }},
+	} {
+		if err := tc.call(); !errors.Is(err, ErrNoKeysObject) {
+			t.Errorf("%s of a namespace with no keys object place = %v, want ErrNoKeysObject", tc.name, err)
+		}
+	}
+	if rows := loadRows(t, records, fresh); len(rows) != 0 {
+		t.Errorf("the refused CreateKeys wrote %d key records, want none", len(rows))
 	}
 }

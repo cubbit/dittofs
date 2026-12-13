@@ -160,11 +160,12 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // which makes the write refuse a prefix or an encrypts the dry run passed, a
 // window as long as the bucket's outage; a conflict that turns into a
 // refusal, a commit that fails, and a client's retry that finds no
-// idempotency record. An orphan costs only its stored records, up to four
-// small rows and, under a key file, the four wraps its creation counted; a
-// master-key rotation re-wraps it as any namespace, so it pins no retired key
-// file, and once one holds a data key the escrow gate counts the
-// configuration as encrypting. They stay until a namespace's removal erases
+// idempotency record. An orphan costs its stored records, up to four small
+// rows, and, under a key file, the four wraps its creation counted; the keys
+// object its create put stays in the bucket at the prefix it was made for;
+// once one holds a data key the escrow gate counts the configuration as
+// encrypting; and every master-key rotation spends wraps re-wrapping its
+// records, in the key records alone, so it pins no retired key file. They stay until a namespace's removal erases
 // its keys, which lands with the provider's removal; sweep the records whose
 // namespace has no record if a store shows them accumulating.
 func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceStep, error) {

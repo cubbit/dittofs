@@ -543,8 +543,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     runs, since the key records are written before the namespace record commits (that epic's D6),
     else the store and bound prefix its record names. The registration lasts until the record
     commits or the create fails; an ID with neither a record nor a registration is given no place,
-    a nil `ControlStore`, and its records are written to the key records alone, no keys object put
-    anywhere.
+    `provider.ErrNoKeysObject`: a master-key re-wrap then writes its records to the key records
+    alone, no keys object put anywhere, and every other write fails. A nil store with a nil error is
+    refused as a wiring error.
   - `provider_test.go`: RFC 5's key-record suite over `kvstore` on the memory KV, Badger under
     `t.TempDir()` and FoundationDB where it runs, unless the RFC 5 plan's epic 6 moves that run into
     `kvstore`'s own tests first (§9 point 1).
@@ -575,7 +576,7 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   through RFC 4's fault wrapper, the share bound with the `Store` it keeps after the retry opens it, read from the
   engine's bindings (catches a binding replaced on recovery, or a share refused while pending,
   D12); a namespace create driven to its key put, `KeysObjects` answering the drawn ID with no
-  record at the create's prefix, then the create failed and the ID given no place (catches the
+  record at the create's prefix, then the create failed and the ID answering `ErrNoKeysObject` (catches the
   create's key put refused for a missing record, or a registration left behind).
 - **Rules:** rule 8, the backends; rule 9, D10's and D12's `decision:`s.
 

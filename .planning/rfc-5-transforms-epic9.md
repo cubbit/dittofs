@@ -344,7 +344,8 @@ tests can cite them. Where another epic does the rest, the row says so.
   creates in flight. The registration carries the store and the create's `remote.prefix`, and
   `Keys.KeysObjects` takes `(ctx, store, prefix)`, never a store alone, since a store's objects live
   under each namespace's prefix. A namespace with no record and no registration, a deleted one
-  awaiting its drain or an orphan, is given no place: `RotateMasterKey` re-wraps its records in the
+  awaiting its drain or an orphan, is given no place, `provider.ErrNoKeysObject`: `RotateMasterKey`
+  alone takes it as a write to the key records, every other write failing; it re-wraps its records in the
   control plane alone, writing no keys object anywhere, so it pins no retired key file and no
   guessed place overwrites a live namespace's object. The pre-write step runs once per request, so a
   conflict retry of the transaction reuses the ID and the keys; the paths that still leave an
@@ -1034,7 +1035,7 @@ A suggestion only: one pull request per subtask works as well.
   prefix)`, the remote store rooted at a namespace's `remote.prefix` on its store; the content
   wiring's `Deps.KeysObjects` answers an ID `Keys.CreateKeys` registered with its store and prefix,
   until the record commits or the create fails, then the store and bound prefix its record names,
-  and gives a namespace with neither no place, so its records are re-wrapped in the control plane
+  and answers a namespace with neither `provider.ErrNoKeysObject`, so its records are re-wrapped in the control plane
   alone and no keys object is put for it (D6). Edited in that epic's document too.
 - **O9 (the RFC 5 plan's), settled by E7 and E8:** PyKMIP 0.10.0 cannot rotate a key in place but
   can retarget a Name, the alias case. T9.5's end-to-end row retargets, and no row moves to the
