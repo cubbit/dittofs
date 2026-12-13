@@ -312,7 +312,7 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // key file of the store and a walk of every namespace's key records. Ask the
 // store's running provider once the node holds one.
 func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
-	if k.KeysObjects == nil {
+	if !k.MakesKeys() {
 		return nil
 	}
 	// A prefix that is empty or does not end in "/" is no place a write could

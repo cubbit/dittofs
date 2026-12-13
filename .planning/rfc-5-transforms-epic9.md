@@ -1040,6 +1040,10 @@ A suggestion only: one pull request per subtask works as well.
   declares only the walk inside the provider. A key file's ID and fingerprint (`Keys.KeyFileID`)
   come from `internal/keyfile` with the passphrase from the root, which E6's R2 places there. Not
   edited here; for E8's document.
+- **A provisioning file's namespaces while the remote tier is composed.** The provisioning plan
+  refuses a namespace create, unavailable and final, on a node that makes namespace keys, since its
+  keys are made before its transaction (D6); the RFC 5 plan's §6.1 has the row, owned by the RFC 23
+  plan's epic 9 (the apply).
 - **Needs on the RFC 8 offload plan's epic 21.** Its T21.3 builds `Keys.KeysObjects(ctx, store,
   prefix)`, the remote store rooted at a namespace's `remote.prefix` on its store; the content
   wiring's `Deps.KeysObjects` answers an ID `Keys.CreateKeys` registered with its store and prefix,

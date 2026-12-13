@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -477,24 +476,67 @@ func TestPlanRemovesANamespacesDroppedSetting(t *testing.T) {
 	}
 }
 
-// While the node makes namespace keys, a remote store composed, a plan
-// creates no namespace: its keys are made outside the plan's transaction,
-// so the file's namespace is refused unavailable, naming it, and the store
-// holds no namespace record. A plan that commits a namespace with no keys
-// fails here.
+// A plan creates a file's namespace on a node that makes no namespace keys,
+// with no Keys or with the v1.0 Keys, which composes no remote store, and
+// commits it. While the node makes keys, a remote store composed, the
+// namespace is refused unavailable, for good and so not retryable, naming
+// it, with no record committed; a malformed namespace there is refused
+// invalid, its own checks first. No plan reaches a bucket. A plan that
+// commits a namespace with no keys, refuses on a v1.0 node, or masks an
+// invalid item, fails here.
 func TestPlanRefusesANamespaceWhileKeysAreMade(t *testing.T) {
-	k := &content.Keys{KeysObjects: func(context.Context, [16]byte, string) (keyprov.ControlStore, error) {
-		return nil, errors.New("no bucket in this test")
-	}}
-	p := planServeWith(t, nil, func(d *api.Deps) { d.Keys = k })
-	_, err := p.plan(t, planFile, p.sealCredential(t, "main"))
-	if reason, item, ok := api.PlanRefused(err); !ok || reason != "unavailable" || item != "namespaces.ns1" {
-		t.Errorf("a plan creating a namespace while keys are made: %v, want refused unavailable naming namespaces.ns1", err)
+	makes := func(t *testing.T) *content.Keys {
+		return &content.Keys{KeysObjects: func(context.Context, [16]byte, string) (keyprov.ControlStore, error) {
+			t.Fatal("a plan reached a keys object's bucket")
+			return nil, nil
+		}}
 	}
-	for n, err := range p.store.Namespaces(t.Context(), entity.NamespaceID{}) {
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Errorf("namespace %s recorded by a refused plan, want none", n.ID)
+	malformed := strings.Replace(planFile, "      ns.prefix: p1/\n", "      ns.prefix: p1/\n      no.such.key: 1\n", 1)
+	if malformed == planFile {
+		t.Fatal("control: the malformed file is the plain one")
+	}
+	for _, tc := range []struct {
+		name   string
+		keys   func(*testing.T) *content.Keys
+		file   string
+		reason string // empty: the plan creates and commits ns1
+	}{
+		{"no Keys", func(*testing.T) *content.Keys { return nil }, planFile, ""},
+		{"the v1.0 Keys", func(*testing.T) *content.Keys { return &content.Keys{} }, planFile, ""},
+		{"keys made", makes, planFile, "unavailable"},
+		{"a malformed namespace, keys made", makes, malformed, "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := tc.keys(t)
+			p := planServeWith(t, nil, func(d *api.Deps) {
+				if k != nil {
+					d.Keys = k
+				}
+			})
+			_, err := p.plan(t, tc.file, p.sealCredential(t, "main"))
+			var n int
+			for _, err := range p.store.Namespaces(t.Context(), entity.NamespaceID{}) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				n++
+			}
+			if tc.reason == "" {
+				if err != nil || n != 1 {
+					t.Errorf("the plan: %v with %d namespace records committed, want none refused and ns1 committed", err, n)
+				}
+				return
+			}
+			reason, item, ok := api.ProvisionRefusal(err)
+			if !ok || reason != tc.reason || item != "namespaces.ns1" {
+				t.Errorf("the plan: %v, want refused %s naming namespaces.ns1", err, tc.reason)
+			}
+			if tc.reason == "unavailable" && api.ProblemOf(err).Retryable {
+				t.Errorf("the refusal %v is retryable, want final", err)
+			}
+			if n != 0 {
+				t.Errorf("%d namespace records committed by a refused plan, want none", n)
+			}
+		})
 	}
 }
