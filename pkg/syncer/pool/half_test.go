@@ -182,6 +182,10 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 				ss.WorkersBusy, ss.QueueDepth.Background, ss.Waiters.Background)
 		}
 
+		// The eight queued uploads each wait this long in fake time; the
+		// eight dispatched at once wait none.
+		const held = 5 * time.Second
+		time.Sleep(held)
 		close(release)
 		collect(t, errs, uploads, "Upload with its put released", isNil)
 		synctest.Wait()
@@ -196,6 +200,9 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 		if ss.WorkersBusy != 0 || ss.QueueDepth.Background != 0 || waited != uploads {
 			t.Errorf("Stats after the uploads: busy %d, background depth %d, queue waits observed %d; want 0, 0, %d",
 				ss.WorkersBusy, ss.QueueDepth.Background, waited, uploads)
+		}
+		if got, want := ss.QueueWait.Background.Sum, 8*held; got != want {
+			t.Errorf("Stats after the uploads: background queue wait sum %v, want %v, eight uploads queued %v each", got, want, held)
 		}
 	})
 }
