@@ -1290,7 +1290,8 @@ how to test them: they are specific to each backend and live in its profile
   services change checksum, digest and server-side encryption behaviour with
   object size, and a digest is trusted as a content digest only where the check
   proved it at that size. At the defaults the put limit is about 65 MiB, so each
-  open sends about 130 MiB, two puts of it ([Appendix C.4](#C.4%20The%20capability%20check)); proving once per
+  open sends about 130 MiB under a checksum, two puts of it, or about 65 MiB under
+  the ETag, one put ([Appendix C.4](#C.4%20The%20capability%20check)); proving once per
   client configuration rather than per namespace is the upgrade once many
   namespaces share one;
 - the client's checksum mode is pinned explicitly in the profile, never left to
@@ -1880,7 +1881,7 @@ in-memory store).
 | [§4.10](#4.10%20The%20connection%20pool%20is%20derived%20from%20its%20callers) | Construct with syncer pools of 8 and 8 and a GC bound of 4: every client limit is 22. | |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Against each fault profile [§7.2](#7.2%20Fault%20transport) says must refuse, open fails and names the missing feature. A cleanup that fails does not fail the open. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Against the [§7.2](#7.2%20Fault%20transport) profile that ignores every put checksum, a mutable store's open succeeds with the ETag as its put integrity, and a put whose body the transport corrupts returns `ErrCorrupt`. | T |
-| [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | A transport that corrupts or drops the integrity check only above a size threshold below the maximum block size: open fails. The check puts an object of the maximum encoded block size. | T |
+| [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | A transport that corrupts or drops the integrity check only above a size threshold below the maximum block size: open fails. The check puts an object of the put limit's size, the largest block the store accepts. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | A transport whose listing omits new keys for the first few pages: open succeeds within the profile's re-list bound, and fails past it. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Open, then turn on versioning or add a lifecycle rule whose filter could match the prefix: `Recheck` fails naming it; turn it off: `Recheck` passes. | T |
 | [§4.7](#4.7%20Health%20is%20one%20probe%20call) | The put probe fails while the namespace is read-only, and succeeds on the next call once write access returns; the get probe succeeds throughout. Revoke access to the store's own prefix only: both probes of that direction fail although a neighbouring prefix stays accessible. | |
@@ -2238,7 +2239,7 @@ its capability check.
 | Feature | Used for | Required behaviour | Verified |
 | --- | --- | --- | --- |
 | `PutObject`, single part | put, put probe | atomic replace; readers never see a partial object | from the service's documentation; it cannot be provoked |
-| Put integrity: an enforced `x-amz-checksum-crc32c` or `Content-MD5`, or else an ETag equal to the MD5 of the stored bytes | put | a corrupted body is rejected, or detected from the ETag — at the maximum encoded block size, not only on small objects | check step 1 |
+| Put integrity: an enforced `x-amz-checksum-crc32c` or `Content-MD5`, or else an ETag equal to the MD5 of the stored bytes | put | a corrupted body is rejected, or detected from the ETag — at the put limit's size, the largest block the store accepts, not only on small objects | check step 1 |
 | `GetObject` after `PutObject` | get | strong read-after-write for a new key and an overwritten one: a get from any client after the put's `200` returns the new object ([§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly)) | check step 2, by a get issued at once after the put; and from the service's documentation, since a lag that the check happens to miss cannot be provoked |
 | `x-amz-storage-class` on every put; the class each get reports | put, open | every object written in the remote store's configured class ([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)), `STANDARD` when none is configured, never the service default; no archive class (one whose get needs a restore). The class is one of `STANDARD`, `REDUCED_REDUNDANCY`, `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER_IR` and `EXPRESS_ONEZONE`, whose gets need no restore; `GLACIER` and `DEEP_ARCHIVE` need one, and any class not listed is refused until it is shown to need none. `INTELLIGENT_TIERING` is listed because its own tiers need no restore; its optional archive tiers are a bucket configuration, refused by the tiering row below | at write, by the remote store's settings validator; check step 2: the class reported for the check object |
 | `GetBucketIntelligentTieringConfiguration` (list) | open, `Recheck` | no configuration with an archive tier whose filter could match the prefix | check step 5 |

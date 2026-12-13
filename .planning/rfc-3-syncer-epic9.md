@@ -263,8 +263,9 @@ a schedule, which is RFC 4's (§1.2).
     the fair-share rule, which is what RFC 3 §2.10's decision note reads B3 for.
   - RFC 3 uses "one round" in time (§2.12, `syncer_queue_wait_seconds`) without stating it in
     time. A round is one visit per flow with work waiting, and each visit needs a freed worker,
-    so k flows on a pool of P take ceil(k / P) transfers of the largest encoded block on the
-    slowest store with work waiting, retries excluded. One transfer would not hold past a pool's worth of flows: 1,000 flows on a pool
+    so k flows on a pool of P take ceil(k / P) transfers of the largest transfer in flight on the
+    slowest store with work waiting (the largest encoded block, or the put limit while raw copies
+    share the half), retries excluded. One transfer would not hold past a pool's worth of flows: 1,000 flows on a pool
     of 128 take 8, and `syncer_queue_wait_seconds` would flag a correct scheduler as starving.
     B3's two flows are the case k ≤ P, one transfer: B3 takes a round as the link's time for one
     largest encoded block on the slow store, `perCall + bytes × perByte`, within which every busy
@@ -302,11 +303,15 @@ a schedule, which is RFC 4's (§1.2).
 
   A `decision:` marker at the benchmark names the round and why it differs from §7.4's setup.
   T9.5's pull request amends RFC 3 with the decided text: §2.9, "In time, a round is at most
-  ceil(flows waiting / pool) transfers of the largest encoded block on the slowest store with
-  work waiting, retries excluded: each visit needs a freed worker, and every busy worker frees
-  within one such transfer"; §2.12's `syncer_queue_wait_seconds` row, "a flow whose wait exceeds
+  ceil(flows waiting / pool) transfers of the largest transfer in flight on the slowest store
+  with work waiting, retries excluded: each visit needs a freed worker, and every busy worker
+  frees within the largest transfer in flight: the largest encoded block, or the put limit when
+  raw copies share the half"; §2.12's `syncer_queue_wait_seconds` row, "a flow whose wait exceeds
   one round, in time as §2.9 states it, is being starved", so the metric's threshold grows with
-  the flows waiting; §7.4's B3 setup, "one flow saturating uploads on a slow store; a second
+  the flows waiting, and with the largest transfer in flight: a raw copy of a block cut under a
+  target since lowered, up to the put limit, widens the round while it runs, so the threshold
+  never flags a correct scheduler that is waiting on one. B3 runs no raw copy, so its round is
+  the largest encoded block's; §7.4's B3 setup, "one flow saturating uploads on a slow store; a second
   flow uploading to it, wanting fewer workers than the first's cap leaves free, so only the cap holds the
   first back", and the cross-half shape moved
   under B5. Prior art: none found.

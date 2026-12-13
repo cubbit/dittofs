@@ -885,7 +885,10 @@ the uploader's number plus the fetcher's.
 A namespace may lower its block target with no migration ([RFC 2 §5.2](rfc-2-carver.md#5.2%20Packing%20rules), [§5.6](rfc-2-carver.md#5.6%20Assembly%20is%20sequential%2C%20and%20may%20change%20without%20migration)), and at
 the scale a store reaches, petabytes, moving every block to re-cut it is not
 practical, so blocks cut under the higher target stay in the store, and a raw
-copy, a relocation or a re-home of one **MUST** still be put. The block target
+copy of one, a copying backup's or a restore's through `UploadRaw`, **MUST** still be
+put. Relocation and a re-home never put such a block whole: each reads live
+chunks and puts new blocks its assembler cuts at the current target
+([RFC 9 §4.2](rfc-9-gc.md#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move), [RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)), so their blocks are within the largest encoded block. The block target
 the largest encoded block reads is therefore the largest current target of the
 namespaces served, and it sizes memory and charges only. The **put limit** is
 the same arithmetic at the format's largest block target, 64 MiB: the header cap
@@ -1074,12 +1077,21 @@ again after every backoff. Throttling says nothing about the store's health
 **Bounded time is enforced by throughput, not by a fixed deadline.** A fixed
 per-transfer timeout is too short for a maximum-size block on a slow link and far
 too long for a connection that has stopped moving. The floor is fixed
-([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link, and high enough that no
-transfer crawls for long. At the floor, a block of the largest encoded block,
-5,584,937 B at the defaults, takes 5,584,937 ÷ 65,536 ≈ 85 s; the largest block a
-store accepts, the put limit ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), 68,499,497 B, which only a raw copy of a block
-cut under a target since lowered reaches, takes 68,499,497 ÷ 65,536 ≈ 1,045 s,
-about 17.4 minutes.
+([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link. Alone on its store at the floor, a block
+of the largest encoded block, 5,584,937 B at the defaults, takes
+5,584,937 ÷ 65,536 ≈ 85 s; the largest block a store accepts, the put limit
+([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), 68,499,497 B, which only a raw copy of a block cut under a target
+since lowered reaches, takes 68,499,497 ÷ 65,536 ≈ 1,045 s, about 17.4 minutes.
+The floor bounds the store's aggregate, not one transfer (below), so a transfer
+that shares its store is not held to it: with *n* transfers in flight and the
+aggregate at the floor, one may move at a quarter of the mean, floor ÷ 4*n*, and
+fail no test. Its time is then bounded only by **size × 4 × *n* ÷ floor**, with
+*n* at most the pool, or the store's cap while another store has work waiting:
+at *n* = 96, about 9.1 hours for the largest encoded block
+(5,584,937 × 4 × 96 ÷ 65,536 s) and about 111 hours for the put limit. Beyond
+the time its caller allows, the `ctx` the caller passes ends it
+([§1.3](#1.3%20Interface); the engine's, [RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); the syncer adds no
+per-transfer floor, which would fail transfers sharing a link that works.
 
 **The floor is judged on the store's aggregate, per direction.** Thirty-two
 workers sharing a 1 MiB/s uplink get 32 KiB/s each; judging each transfer alone
@@ -1523,11 +1535,14 @@ or a higher class has work waiting.
 work, so nothing outranks an upload. An upload with *k* transfers ahead of it in
 its flow's queue waits for at most about ⌈*k* ÷ the flow's cap⌉ + 1 of its
 flow's turns, and a worker frees no later than the longest transfer the
-throughput floor allows ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget: an offload
-block, at most the largest encoded block, about 85 s at the floor
-(5,584,937 B ÷ 64 KiB/s), and a raw copy sharing the half, at most the put limit,
-about 17.4 minutes (68,499,497 B ÷ 64 KiB/s). The second is the ceiling whenever
-raw copies of blocks cut under a higher target run beside offload. That ceiling is
+throughput floor allows ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget. Alone on its
+store at the floor that is about 85 s for an offload block, at most the largest
+encoded block (5,584,937 B ÷ 64 KiB/s), and about 17.4 minutes for a raw copy
+sharing the half, at most the put limit (68,499,497 B ÷ 64 KiB/s), the ceiling
+whenever raw copies of blocks cut under a higher target run beside offload.
+Sharing its store, a transfer is bounded only by size × 4 × the transfers in
+flight on the store ÷ the floor ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), hours at a full pool, and past the wait
+its caller allows its `ctx` ends it. That ceiling is
 far above what a working link produces, and the engine bounds the wait further
 with the `ctx` it passes ([RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); `queue_wait_seconds` shows where in
 between a deployment sits ([§2.12](#2.12%20What%20the%20syncer%20makes%20observable)). Background fetches, in the fetcher, can

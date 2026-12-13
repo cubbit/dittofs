@@ -48,8 +48,8 @@ against that object with one request.
 **At the end of the epic:**
 
 - `s3.Open` refuses to open, with one error and one `Error` log line naming every missing
-  feature, a service that enforces no put integrity and returns no proven digest at the largest
-  encoded block size, lags a read after a write, stores in another or an archive class, answers a
+  feature, a service that enforces no put integrity and returns no proven digest at the put limit's
+  size, lags a read after a write, stores in another or an archive class, answers a
   range or an absent key wrongly, misreports a batch delete, lists out of order or lags past the
   bound, or whose bucket holds versioning, an expiring or transitioning lifecycle rule, an archive
   tiering rule, or, with the ETag chosen, a default encryption that breaks it;
@@ -163,7 +163,7 @@ row's work is shared, the other part's owner is named.
 | --- | --- | --- | --- | --- |
 | R8 | For `x-amz-checksum-crc32c`, then `Content-MD5`: a put with the correct value succeeds and one with a wrong value is rejected with nothing stored; the first to pass both is the one the store sends, and the status and code of its rejection are recorded for `ErrCorrupt` | MUST | C.1, C.4 step 1, C.3 | T5.2 |
 | R9 | If neither is enforced, a known body put with a wrong `Content-MD5` must answer `200` with an ETag equal to the MD5 of the body sent, and then the store verifies the ETag (`Checksum` is `None`); if that fails too, the open is refused | MUST | §4.3, C.1, C.3, C.4 step 1 | T5.2 |
-| R10 | The chosen mechanism is proved again with an object of the largest encoded block size the store will be asked to put: a correct put, and one with a wrong checksum or a known body whose ETag must match. A digest is trusted only where the check proved it at that size, so no put is larger than the size proved | MUST | §4.11, §8 item 2, C.4 step 1 | T5.2, T5.4 |
+| R10 | The chosen mechanism is proved again with an object of the put limit's size, the largest the store will be asked to put (RFC 3 §2.2): a correct put, and one with a wrong checksum or a known body whose ETag must match. A digest is trusted only where the check proved it at that size, so no put is larger than the size proved | MUST | §4.11, §8 item 2, C.4 step 1 | T5.2, T5.4 |
 | R11 | A service that ignores every put checksum makes the check choose the ETag; a service enforcing only CRC32C, refusing with its own code, makes it choose CRC32C and record that code | MUST | §7.2, Appendix B | T5.2 |
 
 **Reads, deletes and listings** (C.4 steps 2 to 4)
@@ -218,7 +218,7 @@ row's work is shared, the other part's owner is named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R34 | §4.11: against each fault profile of §7.2 the check judges as §7.2 says: a service ignoring every put checksum opens with the ETag, and refuses once a default encryption that breaks the ETag is set for real; versioning or an expiring lifecycle rule set for real refuses. Each refusal names the missing feature; a cleanup that fails does not fail the open (T) | test row | §7.1, §7.2 | T5.2, T5.4 |
-| R35 | §4.11: a transport that corrupts or drops the integrity check only above a size threshold below the maximum block size: the open fails; the check puts an object of the maximum encoded block size (T) | test row | §7.1 | T5.2 |
+| R35 | §4.11: a transport that corrupts or drops the integrity check only above a size threshold below the maximum block size: the open fails; the check puts an object of the put limit's size (T) | test row | §7.1 | T5.2 |
 | R36 | §4.11: a transport whose listing omits new keys for the first few pages: the open succeeds within the re-list bound and fails past it (T) | test row | §7.1 | T5.3 |
 | R37 | §4.11: a bucket storing what the check wrote in an archive class, or holding a tiering rule with an archive tier whose filter could match the prefix: the open fails naming it (T). The `Recheck` half is RFC 9's; a half LocalStack cannot hold is E9's | test row | §7.1 | T5.1, T5.4 |
 | R38 | §4.7: the put probe fails while the namespace is read-only and succeeds on the next call once write access returns; the get probe succeeds throughout. The prefix-revoke half is E9's | test row | §7.1 | T5.5 |
@@ -245,7 +245,7 @@ row's work is shared, the other part's owner is named.
   plan's D10 ("nothing exported changes") only by D2's additions. Prior art: none found; rclone and
   restic make no such check (from memory).
 - **D2. Additions to E4's surface, approved and carried by #5803 and #5795.** The check needs
-  the largest encoded block size, and hands the claim back:
+  the put limit's size, and hands the claim back:
 
   ```go
   package s3 // pkg/remote/s3, additions to E4's D1
