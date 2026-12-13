@@ -214,10 +214,6 @@ func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 		t.Errorf("a committed namespace whose prefix row read fails: %v, want ErrMaterialUnavailable alone", err)
 	}
 	k.Settings = settings
-	k.KeysObjects = func(context.Context, [16]byte, string) (provider.ControlStore, error) { return nil, nil }
-	if _, err := k.objectsOf(t.Context(), rec); !errors.Is(err, keys.ErrMaterialUnavailable) {
-		t.Errorf("a KeysObjects answering no store and no error: %v, want ErrMaterialUnavailable", err)
-	}
 }
 
 // failingPrefix is a node's settings reads, a fault failing every read of a
@@ -238,36 +234,101 @@ func (f failingPrefix) Setting(ctx context.Context, scope entity.SettingScope, k
 	return f.settingsReads.Setting(ctx, scope, key)
 }
 
-// Of two creates in flight on one store at one prefix, the second
-// is refused, a retryable conflict, before its check runs and before any key
-// is made, while the first holds its registration; the first's keys object
-// is its own. A second create that reaches its check, or puts a keys object
-// over the first's, fails here.
+// A create in flight on a store refuses another at an overlapping prefix on
+// the same store, a retryable conflict, before that one's check runs and
+// before any key is made: "ns/" against "ns/" and against "ns/sub/", in both
+// orders. Another store's "ns/" and the same store's "nt/" are taken, and so
+// is "ns/" once the first is unregistered; an empty prefix registers nothing
+// and is left to its check. A guard that misses a nested prefix, judges two
+// stores together, or survives Unregister fails here.
 func TestCreateKeysRefusesAnOverlappingCreateInFlight(t *testing.T) {
 	k, store, _ := keysOver(t)
 	places := &placed{}
 	k.KeysObjects = places.at
-	first, second := entity.NewNamespaceID(), entity.NewNamespaceID()
-	var refused error
-	checked := false
-	err := k.CreateKeys(t.Context(), store, "ns/", first, false, func() error {
-		refused = k.CreateKeys(t.Context(), store, "ns/", second, false, func() error {
-			checked = true
+	other := [16]byte(uuid.New())
+	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: other}, Key: keyMaterials, Value: mustMaterials(t, k, store)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	none := func() error { return nil }
+	for _, tc := range []struct {
+		name          string
+		first, second string
+		at            [16]byte
+		refused       bool
+	}{
+		{"one prefix", "ns/", "ns/", store, true},
+		{"a nested prefix after its parent", "ns/", "ns/sub/", store, true},
+		{"a parent after its nested prefix", "ns/sub/", "ns/", store, true},
+		{"another store at one prefix", "ns/", "ns/", other, false},
+		{"a sibling prefix", "ns/", "nt/", store, false},
+	} {
+		first, second := entity.NewNamespaceID(), entity.NewNamespaceID()
+		var err2 error
+		checked := false
+		err := k.CreateKeys(t.Context(), store, tc.first, first, false, func() error {
+			err2 = k.CreateKeys(t.Context(), tc.at, tc.second, second, false, func() error {
+				checked = true
+				return nil
+			})
 			return nil
 		})
-		return nil
+		if err != nil {
+			t.Fatalf("%s: the first create: %v", tc.name, err)
+		}
+		rows, lerr := k.Records.Load(t.Context(), second)
+		switch {
+		case tc.refused && (!errors.Is(err2, entity.ErrRecordChanged) || checked || lerr != nil || len(rows) != 0):
+			t.Errorf("%s: the second create = %v, check run %v, %d key records; want ErrRecordChanged before its check, none made", tc.name, err2, checked, len(rows))
+		case !tc.refused && (err2 != nil || !checked || len(rows) == 0):
+			t.Errorf("%s: the second create = %v, check run %v, %d key records; want it made", tc.name, err2, checked, len(rows))
+		}
+		k.Unregister(first)
+		k.Unregister(second)
+	}
+
+	first, again := entity.NewNamespaceID(), entity.NewNamespaceID()
+	if err := k.CreateKeys(t.Context(), store, "ns/", first, false, none); err != nil {
+		t.Fatal(err)
+	}
+	k.Unregister(first)
+	if err := k.CreateKeys(t.Context(), store, "ns/", again, false, none); err != nil {
+		t.Errorf("a create at a prefix whose earlier create was unregistered: %v, want it made", err)
+	}
+	k.Unregister(again)
+
+	refuse := errors.New("no prefix")
+	held := entity.NewNamespaceID()
+	err := k.CreateKeys(t.Context(), store, "ns/", held, false, func() error {
+		return k.CreateKeys(t.Context(), store, "", entity.NewNamespaceID(), false, func() error { return refuse })
 	})
+	if !errors.Is(err, refuse) || k.registrations() != 0 {
+		t.Errorf("an empty prefix while another create is in flight: %v with %d registrations after; want its check's refusal and 0", err, k.registrations())
+	}
+}
+
+// mustMaterials is store's remote.materials row, for another store over the
+// same key file.
+func mustMaterials(t *testing.T, k *Keys, store [16]byte) []byte {
+	t.Helper()
+	row, _, err := k.Settings.Setting(t.Context(), entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, keyMaterials)
 	if err != nil {
-		t.Fatalf("the first create: %v", err)
+		t.Fatal(err)
 	}
-	if !errors.Is(refused, entity.ErrRecordChanged) || checked {
-		t.Errorf("the second create at an overlapping prefix: %v, its check run %v; want ErrRecordChanged before its check", refused, checked)
-	}
-	if rows, err := k.Records.Load(t.Context(), second); err != nil || len(rows) != 0 {
-		t.Errorf("the refused create's key records: %d, %v; want none", len(rows), err)
-	}
-	if places.object(t, store, "ns/") == nil {
-		t.Errorf("the first create's keys object is missing at its prefix")
+	return row.Value
+}
+
+// A CreateKeys that panics after its registration leaves none behind, so a
+// later create at the same prefix is not refused as in flight.
+func TestCreateKeysUnregistersOnAPanic(t *testing.T) {
+	k, store, _ := keysOver(t)
+	places := &placed{}
+	k.KeysObjects = places.at
+	func() {
+		defer func() { _ = recover() }()
+		_ = k.CreateKeys(t.Context(), store, "ns/", entity.NewNamespaceID(), false, func() error { panic("the check panics") })
+	}()
+	if n := k.registrations(); n != 0 {
+		t.Errorf("%d registrations after a panicking create, want 0", n)
 	}
 }
 

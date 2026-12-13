@@ -341,7 +341,13 @@ tests can cite them. Where another epic does the rest, the row says so.
   registers the drawn ID with the store it is called for, and `Deps.KeysObjects` answers that ID
   from it (§9, needs on the RFC 8 offload plan's epic 21); the create unregisters it once its
   transaction loop has ended, committed or failed, so the registrations held are those of the
-  creates in flight. The registration carries the store and the create's `remote.prefix`, and
+  creates in flight. `Keys.CreateKeys` registers first, before its check: a second create in
+  flight on the same store at an overlapping prefix is refused `409` `record_changed`, retryable,
+  before any key is made, since both would pass a check that sees only committed namespaces and both
+  put a keys object at one place; an empty prefix registers nothing and is left to the check's
+  `400`. The guard keys on the store's ID, not the endpoint and bucket `prefixFree` judges, and holds
+  in one process only, under a `decision:` there withdrawn once the namespace claim proves a prefix
+  free across every node (the RFC 5 plan's §6.1 row on the cross-node guard). The registration carries the store and the create's `remote.prefix`, and
   `Keys.KeysObjects` takes `(ctx, store, prefix)`, never a store alone, since a store's objects live
   under each namespace's prefix. A namespace with no record and no registration, a deleted one
   awaiting its drain or an orphan, is given no place, `provider.ErrNoKeysObject`: `RotateMasterKey`
@@ -699,7 +705,10 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     `Keys.CurrentDataKey(ctx, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)`,
     read from the key records alone (`provider.RecordedCurrent`), with no load where the node composes
     no remote store.
-  - `Keys.CreateKeys` registers the drawn ID with its store before E6's `CreateKeys` runs, so the
+  - `Keys.CreateKeys` registers the drawn ID with its store and prefix first, refusing it `409`
+    `record_changed`, retryable, while another create in flight on the store holds an overlapping
+    prefix (one process, keyed by the store's ID, D6), then runs the create's check, before E6's
+    `CreateKeys` runs, so the
     content wiring's `Deps.KeysObjects` answers a namespace with no record yet, and returns once the
     `keys` object put has succeeded (D6); `Keys.Unregister(ns entity.NamespaceID)`,
     which the create calls once its transaction loop ends, committed or failed (D6).

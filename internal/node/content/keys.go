@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -45,8 +44,8 @@ type Keys struct {
 
 	// KeysObjects returns the remote store holding the keys object of the
 	// namespace at prefix on store, its remote.prefix; it never answers a nil
-	// store with a nil error, which objectsOf refuses as a wiring error. Nil
-	// while the node composes no remote store, which keeps the remote and
+	// store with a nil error, which the provider refuses as a wiring error.
+	// Nil while the node composes no remote store, which keeps the remote and
 	// transform composition behind its flag: a namespace's create then makes
 	// no keys (CreateKeys).
 	KeysObjects func(ctx context.Context, store [16]byte, prefix string) (provider.ControlStore, error)
@@ -314,20 +313,27 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	if k.KeysObjects == nil {
 		return nil
 	}
+	// An empty prefix is no place a write could take, and the check refuses
+	// it; registering it would overlap every create on the store.
+	if prefix == "" {
+		return check()
+	}
 	k.mu.Lock()
 	if k.creating == nil {
 		k.creating = map[entity.NamespaceID]place{}
 	}
 	for other, at := range k.creating {
-		if at.store == store && (strings.HasPrefix(at.prefix, prefix) || strings.HasPrefix(prefix, at.prefix)) {
+		if at.store == store && entity.PrefixesOverlap(at.prefix, prefix) {
 			k.mu.Unlock()
 			return fmt.Errorf("content: namespace %s is being created at %q on the store, which overlaps %q: %w", other, at.prefix, prefix, entity.ErrRecordChanged)
 		}
 	}
 	k.creating[ns] = place{store, prefix}
 	k.mu.Unlock()
+	done := false
 	defer func() {
-		if err != nil {
+		// Unregistered unless the call succeeded, a panic included.
+		if !done {
 			k.Unregister(ns)
 		}
 	}()
@@ -343,7 +349,11 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 		return openFailed("", "", err)
 	}
 	defer p.Close()
-	return p.CreateKeys(ctx, ns, encrypts)
+	if err := p.CreateKeys(ctx, ns, encrypts); err != nil {
+		return err
+	}
+	done = true
+	return nil
 }
 
 // Unregister drops CreateKeys' registration of ns, once the create's write
@@ -366,8 +376,7 @@ type place struct {
 // builds: ns's keys object at the store and prefix a create in flight
 // registered, else at the store its record names and its namespace-scope
 // remote.prefix row; for a namespace with neither, provider.ErrNoKeysObject.
-// A committed namespace whose prefix row is absent or cannot be read, and a
-// KeysObjects that answers no store and no error, are
+// A committed namespace whose prefix row is absent or cannot be read is
 // keys.ErrMaterialUnavailable, never ErrNoKeysObject.
 //
 // decision: a namespace with no record and no registration, deleted and
@@ -415,11 +424,7 @@ func (k *Keys) objectsOf(ctx context.Context, ns entity.NamespaceID) (provider.C
 		}
 		at = place{n.Store, prefix}
 	}
-	s, err := k.KeysObjects(ctx, at.store, at.prefix)
-	if s == nil && err == nil {
-		return nil, fmt.Errorf("content: the keys object of namespace %s: KeysObjects answered no store and no error: %w", ns, keys.ErrMaterialUnavailable)
-	}
-	return s, err
+	return k.KeysObjects(ctx, at.store, at.prefix)
 }
 
 // keyNamespacePrefix is a namespace's remote.prefix, where its objects, its

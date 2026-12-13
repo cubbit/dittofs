@@ -1566,15 +1566,21 @@ func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the namespace's keys object: %v", err)
 	}
+	peek := errors.New("only a read of the key lock")
 	seq := func() uint64 {
 		var at uint64
-		_ = records.Update(ctx, nowhere, func(s uint64, _ []Row) (uint64, []Row, error) {
+		if err := records.Update(ctx, nowhere, func(s uint64, _ []Row) (uint64, []Row, error) {
 			at = s
-			return 0, nil, errors.New("only a read of the key lock")
-		})
+			return 0, nil, peek
+		}); !errors.Is(err, peek) {
+			t.Fatalf("read the key lock: %v", err)
+		}
 		return at
 	}
 	lock := seq()
+	if lock == 0 {
+		t.Fatal("control: the namespace's key lock is at 0 after its creation")
+	}
 
 	q := open(configOf(b, []masterKey{a}, a.pass, b.pass))
 	if err := r.leaks.err(q.RotateMasterKey(ctx)); err != nil {
@@ -1594,6 +1600,7 @@ func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
 	if err := records.AddNamespace(fresh, r.store); err != nil {
 		t.Fatal(err)
 	}
+	rewrapped := loadRows(t, records, nowhere)
 	for _, tc := range []struct {
 		name string
 		call func() error
@@ -1608,5 +1615,47 @@ func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
 	}
 	if rows := loadRows(t, records, fresh); len(rows) != 0 {
 		t.Errorf("the refused CreateKeys wrote %d key records, want none", len(rows))
+	}
+	if rows := loadRows(t, records, nowhere); !sameRows(rows, rewrapped) {
+		t.Errorf("the refused RotateDataKey or ClearAheadKeysObject changed the namespace's records: %s, want %s", rowNames(rows), rowNames(rewrapped))
+	}
+	if got := seq(); got != lock {
+		t.Errorf("the key lock's sequence after the refused writes = %d, want %d, unchanged", got, lock)
+	}
+}
+
+// A Deps.KeysObjects that answers no store and no error is refused as a
+// wiring error: CreateKeys fails and writes no record. A provider that puts
+// through the nil store, or takes it as records only, fails here.
+func TestANilKeysObjectStoreIsRefused(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	a := newMasterKey(t)
+	store := uuid.New()
+	p, err := New(ctx, configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, Store: store,
+		KeysObjects: func(context.Context, entity.NamespaceID) (ControlStore, error) { return nil, nil }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer p.Close()
+	ns := entity.NewNamespaceID()
+	if err := records.AddNamespace(ns, store); err != nil {
+		t.Fatal(err)
+	}
+	var cerr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				cerr = fmt.Errorf("panicked: %v", v)
+				t.Errorf("CreateKeys over a nil keys object store panicked: %v, want an error", v)
+			}
+		}()
+		cerr = p.CreateKeys(ctx, ns, false)
+	}()
+	if cerr == nil {
+		t.Errorf("CreateKeys over a nil keys object store = nil, want a wiring error")
+	}
+	if rows := loadRows(t, records, ns); len(rows) != 0 {
+		t.Errorf("CreateKeys over a nil keys object store wrote %d records, want none", len(rows))
 	}
 }

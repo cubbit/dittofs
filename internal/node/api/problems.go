@@ -89,7 +89,9 @@ var components = []struct {
 	{entity.ErrTagsExhausted, answerOf{http.StatusConflict, "tags_exhausted", false}},
 	// Open state's conditional writes, which open state answers itself: a
 	// client record another write changed first, and an NSM state number
-	// another raise already passed.
+	// another raise already passed; and a namespace create refused while
+	// another create on its store holds an overlapping prefix, which a retry
+	// after it ends judges again.
 	{entity.ErrRecordChanged, answerOf{http.StatusConflict, "record_changed", true}},
 	{entity.ErrNSMNotRaised, answerOf{http.StatusConflict, "nsm_not_raised", false}},
 	// The write path's answers: a release of a held file, and a sync marks

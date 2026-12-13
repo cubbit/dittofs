@@ -165,9 +165,10 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // object its create put stays in the bucket at the prefix it was made for;
 // once one holds a data key the escrow gate counts the configuration as
 // encrypting; and every master-key rotation spends wraps re-wrapping its
-// records, in the key records alone, so it pins no retired key file. They stay until a namespace's removal erases
-// its keys, which lands with the provider's removal; sweep the records whose
-// namespace has no record if a store shows them accumulating.
+// records, in the key records alone, so it pins no retired key file. They
+// stay until a namespace's removal erases its keys, which lands with the
+// provider's removal; sweep the records whose namespace has no record if a
+// store shows them accumulating.
 func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceStep, error) {
 	step := namespaceStep{id: entity.NewNamespaceID()}
 	spec := rq.Body.Spec
@@ -272,7 +273,7 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 		if err != nil {
 			return err
 		}
-		if ok && prefixesOverlap(prefix, theirs) {
+		if ok && entity.PrefixesOverlap(prefix, theirs) {
 			return &fieldError{field: "spec.settings." + keyPrefix, detail: fmt.Sprintf(
 				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another",
 				prefix, theirs, idString(n.ID))}
@@ -312,15 +313,6 @@ func locationOf(tx entity.ControlPlaneTx, store [16]byte) (location, bool, error
 		return location{}, false, err
 	}
 	return location{endpoint: endpointKey(ep), bucket: b}, true, nil
-}
-
-// prefixesOverlap reports whether one prefix is the other or begins with
-// it, compared as bytes, as S3 compares keys: case and Unicode form count.
-// Every prefix is non-empty and ends in "/", which the prefix's own check
-// holds, so no prefix names the whole bucket and a byte prefix is a whole
-// path segment's: ns/ does not overlap ns2/.
-func prefixesOverlap(a, b string) bool {
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 // endpointKey is endpoint spelled so two spellings of one URL compare equal:

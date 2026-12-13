@@ -88,17 +88,23 @@ type checkRig struct {
 
 	mu        sync.Mutex
 	rotations [][]byte
-	asked     map[entity.NamespaceID]int // KeysObjects calls by namespace, since the last takeAsked
+	asked     map[entity.NamespaceID]int  // KeysObjects calls by namespace, since the last takeAsked
+	unplaced  map[entity.NamespaceID]bool // answered ErrNoKeysObject, as a namespace with no record
 }
 
-// objects is the rig's Deps.KeysObjects: its buckets, each call recorded.
+// objects is the rig's Deps.KeysObjects: its buckets, each call recorded,
+// and ErrNoKeysObject for an unplaced namespace.
 func (r *checkRig) objects(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
 	r.mu.Lock()
 	if r.asked == nil {
 		r.asked = make(map[entity.NamespaceID]int)
 	}
 	r.asked[ns]++
+	unplaced := r.unplaced[ns]
 	r.mu.Unlock()
+	if unplaced {
+		return nil, fmt.Errorf("namespace %s has no record: %w", ns, ErrNoKeysObject)
+	}
 	return r.buckets.objects(ctx, ns)
 }
 
@@ -1434,5 +1440,50 @@ func TestDestroyedIsFinalForAMarking(t *testing.T) {
 	}
 	if slices.ContainsFunc(st.MasterKeysUnavailable, func(id []byte) bool { return bytes.Equal(id, a.id[:]) }) {
 		t.Errorf("Status().MasterKeysUnavailable = %x names A %x, destroyed", st.MasterKeysUnavailable, a.id)
+	}
+}
+
+// A namespace whose keys object has no place, an orphan or a namespace
+// deleted before its drain, is dropped from the repair queue once a destroy's
+// marking queued it: its records hold the marks, and no bucket copy exists to
+// bring forward, so no period tries it again. A repair that leaves it queued,
+// failing on ErrNoKeysObject every period, fails here.
+func TestARepairOfANamespaceWithNoKeysObjectEnds(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newCheckRig(t, records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	first, _ := r.open(t, configOf(a, nil, a.pass), nil)
+	orphan := entity.NewNamespaceID()
+	if err := first.CreateKeys(ctx, orphan, false); err != nil {
+		t.Fatalf("CreateKeys: %v", err)
+	}
+	rotating, _ := r.open(t, configOf(b, []masterKey{a}, a.pass, b.pass), nil)
+	if err := rotating.RotateMasterKey(ctx); err != nil {
+		t.Fatalf("RotateMasterKey: %v", err)
+	}
+	// A record still under A, the master key about to be destroyed, beside
+	// an export key under B that survives it.
+	old := Row{Kind: keys.KindChunkIDKey, ID: "old", State: stateRetired, Record: rotating.record(fingerprint(key32(4)), a.id[:], []byte("a wrap under A"))}
+	if err := records.Update(ctx, orphan, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, []Row{old}, nil }); err != nil {
+		t.Fatalf("plant a record under A: %v", err)
+	}
+	before := loadRows(t, records, orphan)
+	// Opened after the plant, so its walk at open finds the record under A.
+	p, cue := r.open(t, configOf(b, []masterKey{a}, a.pass, b.pass), nil)
+	r.mu.Lock()
+	r.unplaced = map[entity.NamespaceID]bool{orphan: true}
+	r.asked = nil
+	r.mu.Unlock()
+	g := r.run(t, p)
+	cue.answer(a.id, keys.ErrMaterialDestroyed)
+	g.period()
+	checkMarks(t, records, orphan, a.id, before)
+	repairsDone(t, p)
+	r.mu.Lock()
+	asked := r.asked[orphan]
+	r.mu.Unlock()
+	if asked == 0 {
+		t.Error("control: no repair pass asked for the orphan's keys object")
 	}
 }

@@ -609,3 +609,37 @@ func TestNamespaceCreateRefusedByTheWriteMakesNoKeys(t *testing.T) {
 		t.Errorf("a keys object at the store's root after the refused creates: %d bytes, %v; want none", len(obj), err)
 	}
 }
+
+// While a create is in flight, held on a bucket refusing its keys object's
+// put, a second create on the store at its prefix is 409 record_changed,
+// retryable, and a create with no prefix is 400, its own refusal; once the
+// put passes, the first commits.
+func TestNamespaceCreatesInFlightAtOnePrefix(t *testing.T) {
+	s, _, b, clock, _ := keysServe(t)
+	st, copy := encStore(t, s, `[{"name":"aes-gcm"}]`)
+	if r := verifyEscrow(t, s, st, copy); r.status != http.StatusOK {
+		t.Fatalf("verify-escrow: answered %d %s, want 200", r.status, r.body)
+	}
+	b.setReadOnly(true)
+	armed := clock.Armed(time.Second)
+	held := s.async(t, http.MethodPost, "/api/v1/namespaces", `{"spec":{"store":"`+st+`","settings":{"remote.prefix":"p/","encrypts":true}}}`, "Idempotency-Key", "held")
+	select {
+	case <-armed:
+	case r := <-held:
+		t.Fatalf("the first create answered %d %s before its put was retried", r.status, r.body)
+	case <-time.After(10 * time.Second): // backstop: a regression fails here rather than hangs
+		t.Fatal("the first create's put retry: not reached in 10s")
+	}
+	r := createNS(s, t, st, `{"remote.prefix":"p/","encrypts":true}`)
+	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "record_changed" || !p.Retryable {
+		t.Errorf("a second create at the prefix in flight: answered %d %s, want 409 record_changed, retryable", r.status, r.body)
+	}
+	if r := createNS(s, t, st, `{"encrypts":true}`); r.status != http.StatusBadRequest {
+		t.Errorf("a create with no prefix while another is in flight: answered %d %s, want 400", r.status, r.body)
+	}
+	b.setReadOnly(false)
+	clock.Advance(time.Second)
+	if r := within(t, held, "the first create once its put passes"); r.status != http.StatusCreated {
+		t.Errorf("the first create once its put passes: answered %d %s, want 201", r.status, r.body)
+	}
+}

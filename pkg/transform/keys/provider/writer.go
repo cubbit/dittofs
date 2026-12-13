@@ -48,6 +48,11 @@ var (
 	// ErrKeysObjectNotAhead refuses ClearAheadKeysObject on a namespace whose
 	// keys object is not the one a write refuses with errKeysObjectAhead.
 	ErrKeysObjectNotAhead = errors.New("provider: the keys object is not further ahead of the key lock than lost commits leave it")
+	// ErrNoKeysObject is Deps.KeysObjects' answer for a namespace whose keys
+	// object has no place, such as one with no namespace record. A master-key
+	// re-wrap writes such a namespace's records alone (recordsOnly), a repair
+	// drops it, and every other write fails with it.
+	ErrNoKeysObject = errors.New("provider: the namespace's keys object has no place")
 )
 
 // maxAhead is how far above the key lock a write takes the sequence of the
@@ -224,12 +229,6 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 		}
 	}
 }
-
-// ErrNoKeysObject is Deps.KeysObjects' answer for a namespace whose keys
-// object has no place, such as one with no namespace record. A master-key
-// re-wrap writes such a namespace's records alone (recordsOnly); every other
-// write fails with it.
-var ErrNoKeysObject = errors.New("provider: the namespace's keys object has no place")
 
 // recordsOnly is a master-key re-wrap of a namespace whose keys object has no
 // place: change's rows commit to the key records alone, the key lock's
