@@ -1625,8 +1625,9 @@ func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
 }
 
 // A Deps.KeysObjects that answers no store and no error is refused as a
-// wiring error: CreateKeys fails and writes no record. A provider that puts
-// through the nil store, or takes it as records only, fails here.
+// wiring error, unavailable material: CreateKeys fails and writes no record,
+// and RotateMasterKey fails and leaves the records as they were. A provider
+// that puts through the nil store, or takes it as records only, fails here.
 func TestANilKeysObjectStoreIsRefused(t *testing.T) {
 	ctx := context.Background()
 	records := keystest.NewRecords()
@@ -1652,10 +1653,40 @@ func TestANilKeysObjectStoreIsRefused(t *testing.T) {
 		}()
 		cerr = p.CreateKeys(ctx, ns, false)
 	}()
-	if cerr == nil {
-		t.Errorf("CreateKeys over a nil keys object store = nil, want a wiring error")
+	if !errors.Is(cerr, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over a nil keys object store = %v, want a wiring error, ErrMaterialUnavailable", cerr)
 	}
 	if rows := loadRows(t, records, ns); len(rows) != 0 {
 		t.Errorf("CreateKeys over a nil keys object store wrote %d records, want none", len(rows))
+	}
+
+	// A namespace whose keys are under A, for a rotation over the nil store.
+	r := newRotation(t, records)
+	r.store = store
+	b := newMasterKey(t)
+	held := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, held, store, false)
+	before := loadRows(t, records, held)
+	q, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: store,
+		KeysObjects: func(context.Context, entity.NamespaceID) (ControlStore, error) { return nil, nil }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer q.Close()
+	var rerr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				rerr = fmt.Errorf("panicked: %v", v)
+				t.Errorf("RotateMasterKey over a nil keys object store panicked: %v, want an error", v)
+			}
+		}()
+		rerr = q.RotateMasterKey(ctx)
+	}()
+	if !errors.Is(rerr, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateMasterKey over a nil keys object store = %v, want ErrMaterialUnavailable", rerr)
+	}
+	if after := loadRows(t, records, held); !sameRows(after, before) {
+		t.Errorf("RotateMasterKey over a nil keys object store changed the records: %s, want %s", rowNames(after), rowNames(before))
 	}
 }

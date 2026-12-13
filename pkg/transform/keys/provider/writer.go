@@ -213,7 +213,7 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	case err != nil:
 		return fmt.Errorf("provider: %s of namespace %s: the remote store: %w", op, ns, err)
 	case store == nil:
-		return fmt.Errorf("provider: %s of namespace %s: Deps.KeysObjects answered no store and no error", op, ns)
+		return fmt.Errorf("provider: %s of namespace %s: Deps.KeysObjects answered no store and no error, a wiring error: %w", op, ns, keys.ErrMaterialUnavailable)
 	}
 
 	wait := &backoff{d: putBackoffMin, clear: clr != nil}

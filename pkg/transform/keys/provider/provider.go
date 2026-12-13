@@ -120,7 +120,8 @@ type Deps struct {
 	// stalls a rotation's walk: one whose keys object has no place, such as a
 	// namespace with no record, is ErrNoKeysObject, which a master-key
 	// re-wrap takes as records only and every other write as a failure. A
-	// nil store with a nil error is refused as a wiring error.
+	// nil store with a nil error is refused as a wiring error,
+	// keys.ErrMaterialUnavailable.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +45,8 @@ type Keys struct {
 
 	// KeysObjects returns the remote store holding the keys object of the
 	// namespace at prefix on store, its remote.prefix; it never answers a nil
-	// store with a nil error, which the provider refuses as a wiring error.
+	// store with a nil error, which the provider refuses as a wiring error,
+	// keys.ErrMaterialUnavailable.
 	// Nil while the node composes no remote store, which keeps the remote and
 	// transform composition behind its flag: a namespace's create then makes
 	// no keys (CreateKeys).
@@ -309,14 +311,19 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
 // key file of the store and a walk of every namespace's key records. Ask the
 // store's running provider once the node holds one.
-func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) (err error) {
+func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
 	if k.KeysObjects == nil {
 		return nil
 	}
-	// An empty prefix is no place a write could take, and the check refuses
-	// it; registering it would overlap every create on the store.
-	if prefix == "" {
-		return check()
+	// A prefix that is empty or does not end in "/" is no place a write could
+	// take, and the check refuses it; registering it would bounce valid
+	// creates on the store as overlapping. A check that passes one anyway
+	// makes no keys.
+	if prefix == "" || !strings.HasSuffix(prefix, "/") {
+		if err := check(); err != nil {
+			return err
+		}
+		return fmt.Errorf("content: prefix %q passed the create's check, which refuses every prefix not ending in \"/\": %w", prefix, keys.ErrMaterialUnavailable)
 	}
 	k.mu.Lock()
 	if k.creating == nil {
@@ -393,7 +400,9 @@ type place struct {
 // window as long as the bucket's outage; closing it needs a freed prefix kept
 // out of reuse until its objects drain. creating is one process's memory, so
 // a provider on another node finds neither a registration nor a record for a
-// create in flight here, and re-wraps its records only. Overturned if a
+// create in flight here: it re-wraps that namespace's records only, and a
+// repair it checks then is dropped and never queued again, so the namespace's
+// bucket copy lacks the marks until its next write. Overturned if a
 // recovery path needs a deleted namespace's bucket copy, or once a key set
 // records its own location.
 func (k *Keys) objectsOf(ctx context.Context, ns entity.NamespaceID) (provider.ControlStore, error) {

@@ -213,6 +213,10 @@ func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 	if _, err := k.objectsOf(t.Context(), rec); !errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, provider.ErrNoKeysObject) {
 		t.Errorf("a committed namespace whose prefix row read fails: %v, want ErrMaterialUnavailable alone", err)
 	}
+	k.Settings = failingNamespace{settings}
+	if _, err := k.objectsOf(t.Context(), rec); !errors.Is(err, keys.ErrMaterialUnavailable) || errors.Is(err, provider.ErrNoKeysObject) {
+		t.Errorf("a namespace whose record read fails: %v, want ErrMaterialUnavailable alone", err)
+	}
 	k.Settings = settings
 }
 
@@ -225,6 +229,16 @@ type failingPrefix struct {
 type settingsReads interface {
 	Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error)
 	Namespace(ctx context.Context, id entity.NamespaceID) (entity.Namespace, bool, error)
+}
+
+// failingNamespace is a node's settings reads, a fault failing every read of
+// a namespace's record.
+type failingNamespace struct {
+	settingsReads
+}
+
+func (f failingNamespace) Namespace(context.Context, entity.NamespaceID) (entity.Namespace, bool, error) {
+	return entity.Namespace{}, false, errors.New("the namespace record cannot be read")
 }
 
 func (f failingPrefix) Setting(ctx context.Context, scope entity.SettingScope, key string) (entity.Setting, bool, error) {
@@ -278,9 +292,9 @@ func TestCreateKeysRefusesAnOverlappingCreateInFlight(t *testing.T) {
 		rows, lerr := k.Records.Load(t.Context(), second)
 		switch {
 		case tc.refused && (!errors.Is(err2, entity.ErrRecordChanged) || checked || lerr != nil || len(rows) != 0):
-			t.Errorf("%s: the second create = %v, check run %v, %d key records; want ErrRecordChanged before its check, none made", tc.name, err2, checked, len(rows))
+			t.Errorf("%s: the second create = %v, check run %v, %d key records (%v); want ErrRecordChanged before its check, none made", tc.name, err2, checked, len(rows), lerr)
 		case !tc.refused && (err2 != nil || !checked || len(rows) == 0):
-			t.Errorf("%s: the second create = %v, check run %v, %d key records; want it made", tc.name, err2, checked, len(rows))
+			t.Errorf("%s: the second create = %v, check run %v, %d key records (%v); want it made", tc.name, err2, checked, len(rows), lerr)
 		}
 		k.Unregister(first)
 		k.Unregister(second)
@@ -304,6 +318,28 @@ func TestCreateKeysRefusesAnOverlappingCreateInFlight(t *testing.T) {
 	if !errors.Is(err, refuse) || k.registrations() != 0 {
 		t.Errorf("an empty prefix while another create is in flight: %v with %d registrations after; want its check's refusal and 0", err, k.registrations())
 	}
+
+	// A prefix not ending in "/" is not registered, so it bounces no valid
+	// create beside it, and makes no keys even when its check passes.
+	for _, bad := range []string{"", "ns"} {
+		var inner error
+		malformed := entity.NewNamespaceID()
+		err := k.CreateKeys(t.Context(), store, "ns2/", entity.NewNamespaceID(), false, func() error {
+			inner = k.CreateKeys(t.Context(), store, bad, malformed, false, none)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("the create at ns2/: %v", err)
+		}
+		rows, lerr := k.Records.Load(t.Context(), malformed)
+		if !errors.Is(inner, keys.ErrMaterialUnavailable) || errors.Is(inner, entity.ErrRecordChanged) || lerr != nil || len(rows) != 0 {
+			t.Errorf("prefix %q whose check passes, beside ns2/ in flight: %v, %d key records (%v); want ErrMaterialUnavailable, no conflict, none made", bad, inner, len(rows), lerr)
+		}
+		if n := k.registrations(); n != 1 {
+			t.Errorf("prefix %q: %d registrations, want the ns2/ create's alone", bad, n)
+		}
+		k.creating = nil
+	}
 }
 
 // mustMaterials is store's remote.materials row, for another store over the
@@ -324,7 +360,11 @@ func TestCreateKeysUnregistersOnAPanic(t *testing.T) {
 	places := &placed{}
 	k.KeysObjects = places.at
 	func() {
-		defer func() { _ = recover() }()
+		defer func() {
+			if recover() == nil {
+				t.Error("control: the create did not panic")
+			}
+		}()
 		_ = k.CreateKeys(t.Context(), store, "ns/", entity.NewNamespaceID(), false, func() error { panic("the check panics") })
 	}()
 	if n := k.registrations(); n != 0 {

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"math"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -317,13 +316,4 @@ type CloneSpec struct {
 	SrcOff, DstOff int64
 	Len            int64
 	AsOf           JournalVersion // the source's change version it was read at
-}
-
-// PrefixesOverlap reports whether one prefix is the other or begins with
-// it, compared as bytes, as S3 compares keys: case and Unicode form count.
-// Every prefix is non-empty and ends in "/", which the prefix's own check
-// holds, so no prefix names the whole bucket and a byte prefix is a whole
-// path segment's: ns/ does not overlap ns2/.
-func PrefixesOverlap(a, b string) bool {
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
