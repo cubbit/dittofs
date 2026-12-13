@@ -189,12 +189,9 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	case <-ctx.Done():
 		return nil, nil, nil, ctx.Err()
 	}
-	p, err := provider.New(ctx, cfg, provider.Deps{
-		Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys,
-		KeysObjects: func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
-			return nil, errors.New("content: an escrow check writes no keys object")
-		},
-	})
+	p, err := provider.New(ctx, cfg, k.deps(store, func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
+		return nil, errors.New("content: an escrow check writes no keys object")
+	}))
 	if err != nil {
 		// The provider opens every held file and its error names the one that
 		// failed, which is the key file's only when no retired file is held.
@@ -270,29 +267,39 @@ func (k *Keys) AppendEscrow(row, pass []byte) ([]byte, error) {
 	return json.Marshal(append(passes, e))
 }
 
+// deps is what a provider of store's configuration is built over, its keys
+// objects reached through objects.
+func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.NamespaceID) (provider.ControlStore, error)) provider.Deps {
+	return provider.Deps{Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys, KeysObjects: objects, After: k.After}
+}
+
 // CreateKeys gives ns, a namespace being created on store whose record is not
 // committed yet, its keys (RFC 5 Appendix B.2): a chunk-ID key and an export
 // key, and, when encrypts, a data key and a chunking key, made by a provider
-// over store's committed remote section. It returns once the namespace's keys
-// object holds them, the provider retrying a bucket that refuses its put
-// until ctx ends. An encrypting namespace on a key-file master key with no
-// committed escrow pass is keys.ErrNotEscrowed, naming the key, before any key
-// is made. It registers ns with store first, so KeysObjectsOf answers ns
-// before its record names the store, and the caller calls Unregister once its
-// write has committed or failed; a call that fails holds no registration.
+// over store's committed remote section. check runs first, and its error
+// refuses the call before anything is registered or made. It returns once the
+// namespace's keys object holds the keys, the provider retrying a bucket that
+// refuses its put until ctx ends. An encrypting namespace on a key-file master
+// key with no committed escrow pass is keys.ErrNotEscrowed, naming the key,
+// before any key is made. It registers ns with store, so KeysObjectsOf answers
+// ns before its record names the store, and the caller calls Unregister once
+// its write has committed or failed; a call that fails holds no registration.
 //
-// decision: with KeysObjects nil, the node composing no remote store, it makes
-// no keys and returns nil, so a namespace's create is what it was before the
-// remote tier, its escrow gate included. A namespace created then holds no
+// decision: with KeysObjects nil, the node composing no remote store, it runs
+// no check, makes no keys and returns nil, so a namespace's create is what it
+// was before the remote tier, its escrow gate included. A namespace created then holds no
 // keys, and nothing gives it any later. Withdraw it once the flag that
 // composes the remote tier is on by default.
 //
 // ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
 // key file of the store and a walk of every namespace's key records. Ask the
 // store's running provider once the node holds one.
-func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool) (err error) {
+func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool, check func() error) (err error) {
 	if k.KeysObjects == nil {
 		return nil
+	}
+	if err := check(); err != nil {
+		return err
 	}
 	k.mu.Lock()
 	if k.creating == nil {
@@ -302,17 +309,14 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.Namespa
 	k.mu.Unlock()
 	defer func() {
 		if err != nil {
-			k.Unregister(store, ns)
+			k.Unregister(ns)
 		}
 	}()
 	cfg, _, err := k.ProviderConfig(ctx, store)
 	if err != nil {
 		return err
 	}
-	p, err := provider.New(ctx, cfg, provider.Deps{
-		Records: k.Records, Rand: rand.Reader, Store: store, StorageKeys: k.StorageKeys,
-		KeysObjects: k.KeysObjectsOf, After: k.After,
-	})
+	p, err := provider.New(ctx, cfg, k.deps(store, k.KeysObjectsOf))
 	if err != nil {
 		return openFailed("", "", err)
 	}
@@ -320,15 +324,13 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.Namespa
 	return p.CreateKeys(ctx, ns, encrypts)
 }
 
-// Unregister drops CreateKeys' registration of ns with store, once the
-// create's write has committed, its record naming the store, or failed, its
-// ID never asked for again.
-func (k *Keys) Unregister(store [16]byte, ns entity.NamespaceID) {
+// Unregister drops CreateKeys' registration of ns, once the create's write
+// has committed, its record then naming the store, or failed, its keys left
+// as orphans that KeysObjectsOf resolves to no store.
+func (k *Keys) Unregister(ns entity.NamespaceID) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.creating[ns] == store {
-		delete(k.creating, ns)
-	}
+	delete(k.creating, ns)
 }
 
 // KeysObjectsOf is the remote store holding ns's keys object: its store's,
@@ -357,8 +359,12 @@ func (k *Keys) KeysObjectsOf(ctx context.Context, ns entity.NamespaceID) (provid
 
 // CurrentDataKey is the ID and fingerprint of ns's current data key, read
 // from its key records alone, never its bytes; false for a namespace holding
-// no data key, as one that does not encrypt.
+// no data key, as one that does not encrypt, and, with no read, on a node
+// whose KeysObjects is nil, where no create makes keys.
 func (k *Keys) CurrentDataKey(ctx context.Context, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error) {
+	if k.KeysObjects == nil {
+		return "", fingerprint, false, nil
+	}
 	if k.Records == nil {
 		return "", fingerprint, false, fmt.Errorf("content: the node has not opened the store's key records: %w", keys.ErrMaterialUnavailable)
 	}

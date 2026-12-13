@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1518,5 +1519,49 @@ func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
 		t.Errorf("RotateMasterKey cancelled as its pass is withdrawn = %v, want the cancel alone, as a stop before a namespace", err)
+	}
+}
+
+// A namespace's records whose keys object resolves to no store, an orphan of
+// a namespace create that failed after its keys, are skipped by
+// RotateMasterKey, which still re-wraps the configuration's namespace and
+// spends no wrap on the orphan. A rotation that fails on the orphan, or wraps
+// its records before it finds the store missing, fails here.
+func TestRotateMasterKeySkipsAnOrphan(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(t, records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	enc, orphan := entity.NewNamespaceID(), entity.NewNamespaceID()
+	var orphaned atomic.Bool
+	objects := func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+		if ns == orphan && orphaned.Load() {
+			return nil, fmt.Errorf("namespace %s has no record: %w", ns, keys.ErrUnknownMaterial)
+		}
+		return r.buckets.objects(ctx, ns)
+	}
+	open := func(cfg Config) *Provider {
+		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: objects, Store: r.store, Logger: r.leaks.log})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		r.leaks.watch(p)
+		return p
+	}
+	p := open(configOf(a, nil, a.pass))
+	create(t, p, records, enc, r.store, true)
+	if err := p.CreateKeys(ctx, orphan, true); err != nil {
+		t.Fatalf("CreateKeys of the orphan: %v", err)
+	}
+	orphaned.Store(true)
+
+	q := open(configOf(b, []masterKey{a}, a.pass, b.pass))
+	if err := r.leaks.err(q.RotateMasterKey(ctx)); err != nil {
+		t.Fatalf("RotateMasterKey with an orphan present: %v, want nil", err)
+	}
+	allUnder(t, records, b.id, enc)
+	allUnder(t, records, a.id, orphan)
+	if got := wrapCount(t, records, b.fp[:]); got != 4 {
+		t.Errorf("B's wrap count = %d, want 4, the configuration's namespace's records alone", got)
 	}
 }

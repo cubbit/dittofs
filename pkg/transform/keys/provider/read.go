@@ -772,11 +772,11 @@ func RecordedCurrent(ctx context.Context, records KeyRecords, ns entity.Namespac
 	}
 	cur, err := currentOf(ns, set, kind)
 	if err != nil {
-		return keys.MaterialID{}, true, err
+		return keys.MaterialID{}, false, err
 	}
 	rec, err := decodeKeyRecord(cur.row.Record)
 	if err != nil {
-		return keys.MaterialID{}, true, fmt.Errorf("provider: the current %s of namespace %s: %w: %w", kind, ns, keys.ErrMaterialUnavailable, err)
+		return keys.MaterialID{}, false, fmt.Errorf("provider: the current %s of namespace %s: %w: %w", kind, ns, keys.ErrMaterialUnavailable, err)
 	}
 	return keys.MaterialID{Namespace: ns, Kind: kind, ID: cur.row.ID, Fingerprint: rec.fingerprint}, true, nil
 }

@@ -339,15 +339,24 @@ tests can cite them. Where another epic does the rest, the row says so.
   bucket holds its keys; since no record names the namespace's store yet, `Keys.CreateKeys`
   registers the drawn ID with the store it is called for, and `Deps.KeysObjects` answers that ID
   from it (§9, needs on the RFC 8 offload plan's epic 21); the create unregisters it once its
-  transaction loop has ended, committed or failed, since a committed record names the store and a
-  failed create's ID is never asked for again, so the registrations held are those of the creates
-  in flight. The pre-write step runs once per request, so a conflict
+  transaction loop has ended, committed or failed, so the registrations held are those of the
+  creates in flight: a committed record names the store, and a failed create's ID then resolves to
+  no store. Before `CreateKeys` the step also runs the write's own refusals (the settings table and
+  the prefix check) in a transaction that commits nothing, so a create the write would refuse makes
+  no keys. The pre-write step runs once per request, so a conflict
   retry of the transaction reuses the ID and the keys; a request whose transaction fails, or a
   client's retry that finds no idempotency record, draws a new ID and leaves the first one's records
   under an ID no namespace holds. `ponytail:` those records stay until a namespace's removal erases
   its keys, which lands with `Provider.Remove` (RFC 9): each costs up to four small rows and four
-  wraps of the master key's count; sweep records whose namespace has no record if a store shows them
-  accumulating. Prior art: two-phase creation with an idempotent first phase, as Kubernetes'
+  wraps of the master key's count, `RotateMasterKey` skips it (its keys object resolves to no store,
+  `keys.ErrUnknownMaterial`) and leaves it under the old master key, so that key's retired file
+  stays, and the escrow gate counts the configuration as encrypting once one holds a data key;
+  sweep records whose namespace has no record if a store shows them accumulating. A `decision:`
+  marker at the step says it breaks the rule that the API never changes a component: it writes key
+  records outside the control-plane transaction with no audit record, puts the keys object and
+  registers the ID, because the escrow refusal must leave no namespace record, and it holds the
+  request open while the bucket refuses its put; withdrawn once the node's reconcile makes a
+  namespace's keys. Prior art: two-phase creation with an idempotent first phase, as Kubernetes'
   finalizers (from memory).
 
 - **D7, a rotation step is idempotent by what it reads, with no token.** RFC 23 §4.6 makes each step
@@ -688,12 +697,13 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
 - **Track:** the team. **Depends on:** T9.2, T9.3; E6's `CreateKeys`.
 - **Covers:** R14, R15, R17, R30 (the key ID).
 - **Deliverables:**
-  - `Keys.CreateKeys(ctx, store [16]byte, ns entity.NamespaceID, encrypts bool) error` and
-    `Keys.CurrentDataKey(ctx, store [16]byte, ns entity.NamespaceID) (keys.MaterialID, bool, error)`,
-    the `MaterialID` carrying the key's ID and fingerprint.
+  - `Keys.CreateKeys(ctx, store [16]byte, ns entity.NamespaceID, encrypts bool, check func() error) error` and
+    `Keys.CurrentDataKey(ctx, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)`,
+    read from the key records alone (`provider.RecordedCurrent`), with no load where the node composes
+    no remote store.
   - `Keys.CreateKeys` registers the drawn ID with its store before E6's `CreateKeys` runs, so the
     content wiring's `Deps.KeysObjects` answers a namespace with no record yet, and returns once the
-    `keys` object put has succeeded (D6); `Keys.Unregister(store [16]byte, ns entity.NamespaceID)`,
+    `keys` object put has succeeded (D6); `Keys.Unregister(ns entity.NamespaceID)`,
     which the create calls once its transaction loop ends, committed or failed (D6).
   - `res_namespaces.go`: the create's pre-write step draws the ID, reads `encrypts` from the request,
     refuses it missing or different from the store's chain (D5's check, untracked here), and only

@@ -1299,3 +1299,64 @@ func TestAKeyFileProviderBeforeItsConfigIsNotEscrowed(t *testing.T) {
 		t.Errorf("wrapGate of a non-encrypting wrap before setConfig = %v, want ErrNotEscrowed", err)
 	}
 }
+
+// RecordedCurrent answers what Current answers of a namespace's current data
+// key from its records alone: the same ID and fingerprint for a sound
+// record, false and no error for a namespace holding no data key, and, with
+// false, the error Current answers for two current records, a data key in a
+// state no version gives it, and a record that does not decode. A
+// RecordedCurrent that reads a different record, reports one it holds none
+// of, or answers an error with true fails here.
+func TestRecordedCurrentAnswersAsCurrent(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(t, records)
+	a := newMasterKey(t)
+	p := r.provider(t, configOf(a, nil, a.pass))
+	enc, plain := entity.NewNamespaceID(), entity.NewNamespaceID()
+	create(t, p, records, enc, r.store, true)
+	create(t, p, records, plain, r.store, false)
+
+	want, err := p.Current(ctx, enc, keys.KindDataKey)
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	if got, ok, err := RecordedCurrent(ctx, records, enc, keys.KindDataKey); err != nil || !ok || got != want {
+		t.Errorf("RecordedCurrent of a sound data key = %+v, %v, %v; want %+v, true, nil", got, ok, err, want)
+	}
+	if got, ok, err := RecordedCurrent(ctx, records, plain, keys.KindDataKey); err != nil || ok {
+		t.Errorf("RecordedCurrent of a namespace with no data key = %+v, %v, %v; want false, nil", got, ok, err)
+	}
+
+	var cur Row
+	for _, row := range loadRows(t, records, enc) {
+		if row.Kind == keys.KindDataKey {
+			cur = row
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		row  Row
+	}{
+		{"two current records", Row{Kind: keys.KindDataKey, ID: "second", State: stateCurrent, Record: cur.Record}},
+		{"a state no version gives a data key", Row{Kind: keys.KindDataKey, ID: "retiring", State: stateRetiring, Record: cur.Record}},
+		{"a record that does not decode", Row{Kind: keys.KindDataKey, ID: cur.ID, State: stateCurrent, Record: []byte{9}}},
+	} {
+		ns := entity.NewNamespaceID()
+		rows := []Row{tc.row}
+		if tc.row.ID != cur.ID {
+			rows = append(rows, cur)
+		}
+		if err := records.AddNamespace(ns, r.store); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.Update(ctx, ns, func(seq uint64, _ []Row) (uint64, []Row, error) { return seq, rows, nil }); err != nil {
+			t.Fatalf("%s: plant the records: %v", tc.name, err)
+		}
+		_, curErr := r.provider(t, configOf(a, nil, a.pass)).Current(ctx, ns, keys.KindDataKey)
+		got, ok, err := RecordedCurrent(ctx, records, ns, keys.KindDataKey)
+		if !isOnly(err, keys.ErrMaterialUnavailable) || !isOnly(curErr, keys.ErrMaterialUnavailable) || ok {
+			t.Errorf("%s: RecordedCurrent = %+v, %v, %v; Current = %v; want both ErrMaterialUnavailable alone, and false", tc.name, got, ok, err, curErr)
+		}
+	}
+}
