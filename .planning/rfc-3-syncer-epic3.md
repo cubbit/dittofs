@@ -181,7 +181,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R25 | The per-store and per-flow cap is three quarters of the pool, rounded down, at least one worker, and with a pool of more than one at most the pool less one | invariant | §2.10, "per-store and per-flow cap" | T3.5 |
-| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A store off the ring at its per-store bound does not count as waiting, so another store may pass its cap beside it. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
+| R26 | No dispatch gives a store more workers than its cap while another store has work waiting in the class being served, nor a flow more than its cap while another flow on its store has; a store or flow that only holds workers, with nothing queued, only has work in a lower class, or is only registered, binds nothing. A store already above its cap when another arrives is not preempted: it gets no further worker until it is below. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. A lone busy flow on a lone busy store uses the whole pool, and no worker idles while work of the class being served waits | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 | R27 | A store's dispatch is also gated by its per-store bound, which is inert while it equals the cap and, once lowered below the cap, binds whatever else waits. In E3 it always equals the cap; E4 lowers it to the throttle limit, never above the cap | invariant | §2.1; §2.9; §6, RFC 3 S17 | T3.3 |
 | R28 | No store gets a worker beyond its fair share, the pool divided by the stores holding or waiting for workers in the class being served, while another store with work waiting in that class holds none, but for D3's lag of up to one round while stores rejoining from the store wheel wait for their turns; a store holding no worker may always take its first, so a pool smaller than the waiting stores is served by the round robin (D13) | invariant | §2.9; §6, RFC 3 S17 | T3.3, T3.8, T3.9 |
 
@@ -421,7 +421,8 @@ already state with their two exceptions.
   slot's bits keep the estimate it parked with, and it enters the bucket of its rate then at its
   own turn. A `decision:` marker at the site names the rounding and that
   it keeps R19; R23 is judged against the quantum used (§9). Prior art: Linux's timer wheel buckets
-  by magnitude (from memory).
+  by magnitude (from memory). "Work waiting" in R19 means on the ring: a store off it at its cap
+  is in no bucket and not counted, and the quantum rises when it rejoins.
 - **D5, the estimate is a running mean per store and direction.** Each ended transfer that held
   its slot for a positive time and moved at least one byte, whatever its outcome, folds its bytes,
   from the `Meter` T3.5 passes in (E1's surface, RFC 3 §2.4), and its worker-time, from the
@@ -580,10 +581,12 @@ already state with their two exceptions.
     store has work waiting in the class being served, nor more than its throttle limit; …; and no
     store holding a worker gets another beyond its fair share while another store with work waiting
     in that class holds none. A store held at its throttle limit, below its cap, does not count as
-    waiting, so another store may pass its cap beside it." This epic checks S17 with D3's
+    waiting, so another store may pass its cap beside it." (The last sentence was added after the
+    acceptance, in review: R26's exception.) This epic checks S17 with D3's
     one-round lag of *n* while stores rejoining from the store wheel wait for their turns, as the
     user accepted on 2026-11-27 (R28); RFC 3's text does not change for it. Without the class, a
-    store with only speculation waiting caps a store whose demand it cannot overtake, and workers idle (pool 8, cap 6: 2 idle). Without "holding a
+    store with only speculation waiting caps a store whose demand it cannot overtake, and workers
+    idle (pool 8, cap 6: 2 idle). Without "holding a
     worker", a pool of 1 with two stores waiting breaks it on every dispatch. Checked at dispatch,
     since a lone store above its cap when another arrives is not preempted (§2.9: "the cap binds
     from then on"). The same edit makes §2.9's cap paragraph ("the per-store cap applies only while

@@ -1687,10 +1687,9 @@ func (r *run) doCloseFlow(f sched.FlowKey) {
 	r.checkRefusals("CloseFlow", reasons, want)
 }
 
-// refusals copies each entry's reason as the scheduler wrote it, before the
-// model, sharing the entries, writes its own over it: checkRefusals compares
-// the scheduler's reasons, and checkAdmission reads the model's, written
-// after.
+// refusals copies the scheduler's reasons before the model, which shares the
+// entries, overwrites them: checkRefusals compares the scheduler's reasons,
+// and checkAdmission reads the model's, written after.
 func refusals(es []*sched.Entry) []sched.Reason {
 	out := make([]sched.Reason, len(es))
 	for i, e := range es {
@@ -2303,30 +2302,32 @@ func (r *run) check() {
 		r.failf("S1/S20: %d in flight of %d, %d waiters of %d", m.inflight, m.cfg.Pool, m.waiters, m.cfg.Waiters)
 	}
 
-	// The quanta, the model's and the scheduler's, over the stores on the
-	// ring with work waiting: at least each one's estimate, and at most twice
-	// the largest of them. A store spliced back and not yet visited, or off
-	// the ring at its cap, is not counted.
+	// The quanta over the stores on the model's ring, the set both derive
+	// from: at least the largest estimate, and at most twice it. The model's
+	// half only tests pow2Above; the scheduler's, from its bucket mask, is the
+	// real guard. A store spliced back and not yet visited, or off the ring at
+	// its cap, is not counted.
 	for c, k := range m.cls {
-		var hi int64
-		var lo *mStore
+		hi := m.ringMax(k)
+		var top *mStore
 
 		for _, x := range m.stores {
-			if x.sc[c].where == onRing && m.storeWaits(x, sched.Class(c)) && x.est >= hi {
-				hi, lo = x.est, x
+			if x.sc[c].where == onRing && k.ring.has(x.sc[c]) && x.est == hi && (top == nil || x.key < top.key) {
+				top = x
 			}
 		}
 
-		if lo == nil {
+		if top == nil {
 			continue
 		}
 
+		ceil := 2 * max(1, hi)
 		for _, q := range []struct {
 			who string
 			q   int64
 		}{{"the model's", m.quantum(k)}, {"the scheduler's", r.s.Quantum(sched.Class(c))}} {
-			if q.q < hi || q.q > 2*max(1, hi) {
-				r.failf("%s %s quantum %d is outside [%d, %d], store %d's estimate and twice it", q.who, className(sched.Class(c)), q.q, hi, 2*max(1, hi), lo.key)
+			if q.q < hi || q.q > ceil {
+				r.failf("%s %s quantum %d is outside [%d, %d], store %d's estimate and twice it", q.who, className(sched.Class(c)), q.q, hi, ceil, top.key)
 			}
 		}
 	}
