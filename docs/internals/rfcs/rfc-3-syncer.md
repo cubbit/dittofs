@@ -648,7 +648,10 @@ more than a block's, so the quantum, S18 and the time ceilings of [§2.4](#2.4%2
 for it unchanged. A head grows with its export and can pass the small-body cap,
 so it rides a raw transfer too ([RFC 26 §2.1](rfc-26-catalog-backups.md#2.1%20A%20backup%20is%20an%20export%20of%20one%20snapshot%27s%20metadata)), and one that would pass the
 largest encoded block is cut into head parts like the export's
-([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer of an export stays within a block's size; a raw copy of a block cut under a target since lowered stays within the put limit ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). `FetchRaw` takes an
+([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer of an export stays within the largest encoded block,
+the size its writer cuts at. The store refuses only above the put limit
+([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), the object bound, which a raw copy of a block cut under a target since
+lowered also stays within. `FetchRaw` takes an
 exact size, so a head's size is recorded where its version is: the backup
 record keeps the export head's size beside its head version
 ([RFC 26 §2.2](rfc-26-catalog-backups.md#2.2%20A%20backup%20holds%20its%20snapshot)), and a read of a head never guesses it from a listing. A raw transfer
@@ -920,7 +923,16 @@ staging budget at the defaults: the multiplier is the fetcher's per-flow cap, an
 lowering it below that would stall a copy that the fetch pool could otherwise
 feed. A reservation is the transfer's real `size`, so a block cut under a target
 since lowered, larger than the largest encoded block and within the put limit,
-reserves its own size from the same budget. Above it staging spills to
+reserves its own size from the same budget. The budget always exceeds the put
+limit, so one reservation always fits: the put limit is the largest encoded
+block plus the 64 MiB maximum target less the current one, at most 63 MiB more,
+and the budget holds 97 largest encoded blocks beyond the first, each above the
+1 MiB smallest target, so at least 97 MiB more (at the defaults 547,323,826 B
+against 68,499,497 B). It stays true while the multiplier times the smallest
+block target is at least the largest block target, 98 × 1 MiB against 64 MiB
+today: a change that lowers the multiplier below 64, raises the largest target
+or lowers the smallest **MUST** recheck it, or a reservation of the largest
+block could wait forever. Above it staging spills to
 local disk under `backups.spill_path`, a bootstrap fact beside the journal
 devices that start checks against them ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so a slow destination
 never fills the device writers need; the spill is cleared at every start.
@@ -1062,8 +1074,12 @@ again after every backoff. Throttling says nothing about the store's health
 **Bounded time is enforced by throughput, not by a fixed deadline.** A fixed
 per-transfer timeout is too short for a maximum-size block on a slow link and far
 too long for a connection that has stopped moving. The floor is fixed
-([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link, and high enough that a
-maximum-size block cannot crawl for more than about five minutes.
+([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link, and high enough that no
+transfer crawls for long. At the floor, a block of the largest encoded block,
+5,584,937 B at the defaults, takes 5,584,937 ÷ 65,536 ≈ 85 s; the largest block a
+store accepts, the put limit ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), 68,499,497 B, which only a raw copy of a block
+cut under a target since lowered reaches, takes 68,499,497 ÷ 65,536 ≈ 1,045 s,
+about 17.4 minutes.
 
 **The floor is judged on the store's aggregate, per direction.** Thirty-two
 workers sharing a 1 MiB/s uplink get 32 KiB/s each; judging each transfer alone
@@ -1507,8 +1523,11 @@ or a higher class has work waiting.
 work, so nothing outranks an upload. An upload with *k* transfers ahead of it in
 its flow's queue waits for at most about ⌈*k* ÷ the flow's cap⌉ + 1 of its
 flow's turns, and a worker frees no later than the longest transfer the
-throughput floor allows, a maximum-size block at the floor, about five minutes
-([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget. That ceiling is
+throughput floor allows ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget: an offload
+block, at most the largest encoded block, about 85 s at the floor
+(5,584,937 B ÷ 64 KiB/s), and a raw copy sharing the half, at most the put limit,
+about 17.4 minutes (68,499,497 B ÷ 64 KiB/s). The second is the ceiling whenever
+raw copies of blocks cut under a higher target run beside offload. That ceiling is
 far above what a working link produces, and the engine bounds the wait further
 with the `ctx` it passes ([RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); `queue_wait_seconds` shows where in
 between a deployment sits ([§2.12](#2.12%20What%20the%20syncer%20makes%20observable)). Background fetches, in the fetcher, can

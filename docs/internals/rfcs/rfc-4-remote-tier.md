@@ -1286,10 +1286,13 @@ how to test them: they are specific to each backend and live in its profile
 - a feature is verified by provoking what it exists to do and seeing it happen.
   A service accepting a request is not evidence that it honoured it;
 - integrity and digest behaviour are verified with an object of the largest
-  encoded block size the store will be asked to put, not only a small one:
+  size the store will be asked to put, the put limit ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), not only a small one:
   services change checksum, digest and server-side encryption behaviour with
   object size, and a digest is trusted as a content digest only where the check
-  proved it at that size;
+  proved it at that size. At the defaults the put limit is about 65 MiB, so each
+  open sends about 130 MiB, two puts of it ([Appendix C.4](#C.4%20The%20capability%20check)); proving once per
+  client configuration rather than per namespace is the upgrade once many
+  namespaces share one;
 - the client's checksum mode is pinned explicitly in the profile, never left to
   a client library's default, which can change between releases;
 - the namespace claim ([§4.13](#4.13%20Control%20objects)) is read, and handed to the opener; the store
@@ -1747,7 +1750,8 @@ and backup ID, through `PutObject`, `GetObject`, `ObjectRetention`,
   read and written through the syncer's `Small`, so its body is at most the
   small-body cap ([RFC 3 §2.10](rfc-3-syncer.md#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), and a progress object's batch is sized to fit.
   An export head grows with its export, so it rides a raw transfer as a part
-  does, and a head that would pass the object bound is cut into head parts like
+  does, and a head that would pass the largest encoded block, the size every part is cut
+  at and within the object bound, is cut into head parts like
   the export's parts, listed by a small root head ([RFC 26 §3.1](rfc-26-catalog-backups.md#3.1%20Layout)), so no export
   size makes its head unputtable;
 - at an immutable location each put adds a version and returns it, carries its
@@ -1843,7 +1847,7 @@ S3-compatible object storage, the primary backend, is profiled in
 | R17 | A drifted service setting, found by the store's one `Recheck` caller — GC for a namespace's store, the folder record's holder for a backup location's, or the snapshot service at a location with no folder record — stops that caller's deletes and puts and makes the store's put direction unhealthy until a re-check passes. A suspended store with a repair proof is not listed again. |
 | R18 | An immutable store issues no delete and no put probe, reads by recorded version, sets a retain-until on every put, at a generation's end and under the location's cap, refuses locally with `ErrInvalid` any put or extension later than one day inside that cap, only ever raises one, and extends its health object's version at every open and every `Recheck`, never past one day inside the cap. |
 | R19 | Stores opened from one store configuration share one client, whose limits are derived once from the callers' total concurrency. |
-| R20 | A backup location's export heads and parts, state, progress and key-records (`ObjKeys`) objects are reached by fixed kind, put whole, verified and at most the largest encoded block each, read by version at an immutable location, and listed by version, page by page, never by current object only; every call at a backup location goes through a background flow of the syncer. |
+| R20 | A backup location's export heads and parts, state, progress and key-records (`ObjKeys`) objects are reached by fixed kind, put whole, verified, cut by their writer at the largest encoded block and refused by the store above the put limit, the object bound ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), read by version at an immutable location, and listed by version, page by page, never by current object only; every call at a backup location goes through a background flow of the syncer. |
 | R21 | Every `ErrDenied` carries its cause; a service's quota or storage-full reply is `ErrDenied` of cause `quota`, and a block put's size refusal `ErrDenied` of cause `size`, never `ErrInvalid`; any other put's size refusal is `ErrInvalid`. |
 
 ## 7. Test plan and benchmarks
@@ -1907,7 +1911,7 @@ in-memory store).
 | [§4.7](#4.7%20Health%20is%20one%20probe%20call) | Create a location record while the read of an existing health object fails with `503`: the creation fails and no health object is put; retried, it adopts the existing nonce or version. Rotate the credential and prove it while the version exists, then let the version lapse: the next open under the rotated credential re-puts it; under a credential changed after it lapsed, the open is refused. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Run a `Recheck` pass on a suspended store holding 10⁶ versions and no repair proof: every `RecheckSetting` and `VersionsPage` call sends one request, no page is larger than its `n`, and a failure mid-walk resumes from the last marker. | T |
 | [§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens) | Lower a backup location's lock or suspend its versioning between two copies: the folder record's holder runs `Recheck` before the next copy, finds the drift, and the copy fails before any put; the location's put direction is unhealthy until a `Recheck` passes. A design whose only `Recheck` caller is GC copies into the drifted folder. | T |
-| [§4.8](#4.8%20Errors%20are%20a%20closed%20set) | Answer puts with each quota or storage-full reply the profile lists, and with `507`: each is `ErrDenied` of cause `quota`. Answer with `403`: `ErrDenied` of cause `access`. Answer block puts with `413` with and without an error code, and with `400 EntityTooLarge`: each is `ErrDenied` of cause `size`, never `ErrInvalid`. Answer a `PutObject` and a `PutControl` the same way: each is `ErrInvalid`. `PutObject` a body one byte over the largest encoded block: `ErrInvalid` with no request sent. | T |
+| [§4.8](#4.8%20Errors%20are%20a%20closed%20set) | Answer puts with each quota or storage-full reply the profile lists, and with `507`: each is `ErrDenied` of cause `quota`. Answer with `403`: `ErrDenied` of cause `access`. Answer block puts with `413` with and without an error code, and with `400 EntityTooLarge`: each is `ErrDenied` of cause `size`, never `ErrInvalid`. Answer a `PutObject` and a `PutControl` the same way: each is `ErrInvalid`. `PutObject` a body one byte over the put limit, the object bound: `ErrInvalid` with no request sent. | T |
 | [§4.4](#4.4%20Get%3A%20a%20whole%20block%20or%20one%20range%2C%20exactly) | Flip one byte of a ranged get's body: the codec reports `ErrCorrupt`, and the syncer's single re-get returns the chunk ([RFC 3 §7.1](rfc-3-syncer.md#7.1%20Group%20A%20%E2%80%94%20silent%20data%20loss)). Flip a byte of a whole-block get on a service that returns a response checksum: the get yields the body and then fails `ErrTransient` at its end, and the stored checksum it reports is the one the service stored, not one of the bytes sent. | T |
 | [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | On an immutable store, `Delete` returns `ErrInvalid` for every name and the transport sees no request; `PutVersion` twice under one name returns two versions, and `GetVersion` of the first returns the first bytes; `ExtendRetention` to an earlier time is refused without a request. | T |
 | [§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes) | Open a mutable store on a bucket configured for an immutable location: open fails. Open an immutable store over a bucket with no versioning: open fails. | T |
@@ -2343,10 +2347,13 @@ namespace, with the production client configuration of [Appendix C.3](#C.3%20How
    a known body with a wrong `Content-MD5` and expect `200` with an ETag equal to
    the MD5 of the body actually sent; that proves the ETag is computed from the
    stored bytes, not echoed. If that fails too, refuse. Whichever mechanism was
-   chosen is then proved again with an object of the maximum encoded block size
-   — a correct put, and one with a wrong checksum or a known body whose ETag must
-   match — since services change checksum, ETag and server-side encryption
-   behaviour with size.
+   chosen is then proved again with an object of the put limit's size
+   ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), about 65 MiB at the defaults — a correct put, and one with a
+   wrong checksum or a known body whose ETag must match, about 130 MiB sent per
+   open under a checksum and 65 MiB under the ETag — since services change
+   checksum, ETag and server-side encryption behaviour with size. On a versioned
+   bucket the cleanup leaves a noncurrent version of that size per open and per
+   prefix.
 2. Put a 10-byte object in the configured storage class; get it at once, and
    expect it back, with that class reported (no class reported reads as
    `STANDARD`) and on [Appendix C.1](#C.1%20Required%20service%20features)'s list of classes

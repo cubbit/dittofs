@@ -988,6 +988,13 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   running). `Unregister` racing the last `Done` under `-race`, over many seeds: the store is
   dropped exactly once, after the last entry ends (catches a removal both sides skip or both make).
   Under `internal/prof`'s leak check, no queued caller outlives `Close`.
+  `TestPutLimitBoundsABlockCutAtTheLargestTarget`: at block targets of 1, 4, 16 and 64 MiB,
+  `PutLimit` is the worst block at the 64 MiB maximum target, never below `LargestBlock`, equal
+  to it at 64 MiB, and above it at every lower target; it saturates at the largest int64 for a
+  field too large to sum, and refuses each invalid field as `LargestBlock` does (catches a put
+  limit taken at the current target, so a block cut before the target was lowered is refused).
+  `TestUploadAdmitsABlockLargerThanTheLargestBlock`: an `Upload` one byte over `LargestBlock` is
+  admitted and put whole (catches the charge figure used as an admission limit).
 
 ### T3.6 The single-attempt `Fetch` and `Prefetch`
 
