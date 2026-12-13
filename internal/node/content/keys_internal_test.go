@@ -3,6 +3,7 @@ package content
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -109,32 +110,50 @@ func (k *Keys) registrations() int {
 	return len(k.creating)
 }
 
-// placed is one in-memory remote store per store and namespace, the keys
-// objects' places, made on first use.
+// placed is one in-memory remote store per store and prefix, as a real
+// store is rooted at one namespace's prefix, made on first use.
 type placed struct {
 	mu sync.Mutex
-	m  map[[32]byte]*memory.Store
+	m  map[place]*memory.Store
 }
 
-func (p *placed) at(_ context.Context, store [16]byte, ns entity.NamespaceID) (provider.ControlStore, error) {
+func (p *placed) at(_ context.Context, store [16]byte, prefix string) (provider.ControlStore, error) {
+	return p.of(store, prefix), nil
+}
+
+func (p *placed) of(store [16]byte, prefix string) *memory.Store {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.m == nil {
-		p.m = map[[32]byte]*memory.Store{}
+		p.m = map[place]*memory.Store{}
 	}
-	key := [32]byte(append(store[:], ns[:]...))
-	if p.m[key] == nil {
-		p.m[key] = memory.New(time.Now, remote.ChecksumNone)
+	at := place{store, prefix}
+	if p.m[at] == nil {
+		p.m[at] = memory.New(time.Now, remote.ChecksumNone)
 	}
-	return p.m[key], nil
+	return p.m[at]
+}
+
+// object is the keys object at store and prefix, nil when none was put.
+func (p *placed) object(t *testing.T, store [16]byte, prefix string) []byte {
+	t.Helper()
+	b, _, err := p.of(store, prefix).GetControl(t.Context(), remote.RoleKeys)
+	if errors.Is(err, remote.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("read the keys object at %s: %v", prefix, err)
+	}
+	return b
 }
 
 // A CreateKeys that fails, refused by its check, by the escrow gate or by its
 // ended context, holds no registration; one that succeeds holds its
-// namespace's until Unregister, and a provider of another store resolves the
-// namespace's keys object to the registered store meanwhile and, with no
-// record, to its own afterwards. A registration that outlives a failure or
-// Unregister fails here.
+// namespace's until Unregister, its keys object resolved to the registered
+// store and prefix meanwhile; a namespace whose record names a store resolves
+// to that store and its bound prefix; one with neither resolves to no place.
+// A registration that outlives a failure or Unregister, or a record's store
+// or prefix ignored, fails here.
 func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 	k, store, _ := keysOver(t)
 	places := &placed{}
@@ -154,7 +173,7 @@ func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 		{"refused by the escrow gate", t.Context(), true, none, keys.ErrNotEscrowed},
 		{"its context ended", cancelled, false, none, context.Canceled},
 	} {
-		if err := k.CreateKeys(tc.ctx, store, entity.NewNamespaceID(), tc.encrypts, tc.check); !errors.Is(err, tc.want) {
+		if err := k.CreateKeys(tc.ctx, store, "p/", entity.NewNamespaceID(), tc.encrypts, tc.check); !errors.Is(err, tc.want) {
 			t.Errorf("%s: CreateKeys = %v, want %v", tc.name, err, tc.want)
 		}
 		if n := k.registrations(); n != 0 {
@@ -162,44 +181,65 @@ func TestCreateKeysRegistersOnlyWhileTheCreateRuns(t *testing.T) {
 		}
 	}
 
-	ns, other := entity.NewNamespaceID(), [16]byte(uuid.New())
-	if err := k.CreateKeys(t.Context(), store, ns, false, none); err != nil {
+	ns := entity.NewNamespaceID()
+	if err := k.CreateKeys(t.Context(), store, "p/", ns, false, none); err != nil {
 		t.Fatalf("CreateKeys of a plain namespace: %v", err)
 	}
-	ours, _ := places.at(t.Context(), store, ns)
-	theirs, _ := places.at(t.Context(), other, ns)
-	if got, err := k.objectsOn(other)(t.Context(), ns); err != nil || got != ours || k.registrations() != 1 {
-		t.Errorf("while registered: keys object %p, %v with %d registrations; want the registered store's %p and 1", got, err, k.registrations(), ours)
+	if got, err := k.objectsOf(t.Context(), ns); err != nil || got != places.of(store, "p/") || k.registrations() != 1 {
+		t.Errorf("while registered: keys object %p, %v with %d registrations; want the registered place's %p and 1", got, err, k.registrations(), places.of(store, "p/"))
 	}
 	k.Unregister(ns)
-	if got, err := k.objectsOn(other)(t.Context(), ns); err != nil || got != theirs || k.registrations() != 0 {
-		t.Errorf("after Unregister: keys object %p, %v with %d registrations; want the resolving store's %p and 0", got, err, k.registrations(), theirs)
+	if got, err := k.objectsOf(t.Context(), ns); err != nil || got != nil || k.registrations() != 0 {
+		t.Errorf("after Unregister, with no record: keys object %v, %v with %d registrations; want none and 0", got, err, k.registrations())
+	}
+
+	other, rec := [16]byte(uuid.New()), entity.NewNamespaceID()
+	recordAt(t, k, rec, other, "elsewhere/")
+	if got, err := k.objectsOf(t.Context(), rec); err != nil || got != places.of(other, "elsewhere/") {
+		t.Errorf("a namespace whose record names another store: keys object %p, %v; want that store's place at its prefix, %p", got, err, places.of(other, "elsewhere/"))
 	}
 }
 
+// recordAt commits ns's record on store with its bound remote.prefix,
+// returning the record's generation.
+func recordAt(t *testing.T, k *Keys, ns entity.NamespaceID, store [16]byte, prefix string) uint64 {
+	t.Helper()
+	cp := k.Settings.(metadata.ControlPlane)
+	gen, err := cp.PutNamespace(t.Context(), entity.Namespace{ID: ns, Store: store}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := json.Marshal(prefix)
+	if _, err := cp.PutSetting(t.Context(), entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeNamespace, ID: ns}, Key: keyNamespacePrefix, Value: v}, 0); err != nil {
+		t.Fatal(err)
+	}
+	return gen
+}
+
 // A master-key rotation over the content wiring re-wraps the records of a
-// namespace deleted before its drain and of an orphan, a create that failed
-// after its keys, as it does a live namespace's: afterwards the store's
-// records name the new master key alone, so the old key's file can leave
-// retired_files, and nothing is left stale for the check to report. A
-// rotation that skips or fails on either fails here.
+// live namespace, of one deleted before its drain and of an orphan, a create
+// that failed after its keys: afterwards each one's records name the new
+// master key alone, so the old key's file can leave retired_files, and nothing
+// is left stale for the check to report. The live namespace's keys object is
+// rewritten at its own prefix; none is written for the other two, not at the
+// orphan's prefix nor at the prefix the deleted namespace held, which a new
+// live namespace holds now. A rotation that skips or fails on either, or puts
+// a keys object for a namespace with no record, fails here.
 func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 	k, store, _ := keysOver(t)
 	places := &placed{}
 	k.KeysObjects = places.at
 	cp := k.Settings.(metadata.ControlPlane)
 	none := func() error { return nil }
-	live, deleted, orphan := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
+	live, deleted, orphan, reused := entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID(), entity.NewNamespaceID()
+	prefixes := map[entity.NamespaceID]string{live: "live/", deleted: "old/", orphan: "orphan/", reused: "old/"}
 	var gen uint64
 	for _, ns := range []entity.NamespaceID{live, deleted, orphan} {
-		if err := k.CreateKeys(t.Context(), store, ns, false, none); err != nil {
+		if err := k.CreateKeys(t.Context(), store, prefixes[ns], ns, false, none); err != nil {
 			t.Fatalf("CreateKeys of %s: %v", ns, err)
 		}
 		if ns != orphan {
-			g, err := cp.PutNamespace(t.Context(), entity.Namespace{ID: ns, Store: store}, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			g := recordAt(t, k, ns, store, prefixes[ns])
 			if ns == deleted {
 				gen = g
 			}
@@ -226,10 +266,31 @@ func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The reused namespace is made under the next key, so the rotation has
+	// nothing of its own to write at the prefix it took over.
+	materials := entity.SettingScope{Kind: entity.ScopeRemote, ID: store}
+	row, _, err := cp.Setting(t.Context(), materials, keyMaterials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := json.Marshal(materialsSetting{KeyFile: next, RetiredFiles: []string{old.KeyFile}})
+	if _, err := cp.PutSetting(t.Context(), entity.Setting{Scope: materials, Key: keyMaterials, Value: m}, row.Generation); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.CreateKeys(t.Context(), store, prefixes[reused], reused, false, none); err != nil {
+		t.Fatalf("CreateKeys of the namespace reusing the deleted one's prefix: %v", err)
+	}
+	recordAt(t, k, reused, store, prefixes[reused])
+	k.Unregister(reused)
+	before := map[string][]byte{}
+	for _, prefix := range []string{"live/", "old/", "orphan/"} {
+		before[prefix] = places.object(t, store, prefix)
+	}
+
 	cfg := provider.Config{KeyFile: next, RetiredKeyFiles: []string{old.KeyFile}, Passphrase: k.Passphrase}
 	var stale [][]byte
 	var mu sync.Mutex
-	deps := k.deps(store, k.objectsOn(store))
+	deps := k.deps(store, k.objectsOf)
 	deps.RotationNeeded = func(id []byte) { mu.Lock(); stale = append(stale, id); mu.Unlock() }
 	p, err := provider.New(t.Context(), cfg, deps)
 	if err != nil {
@@ -240,17 +301,26 @@ func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 		t.Fatalf("RotateMasterKey with a deleted and an orphaned namespace: %v", err)
 	}
 
-	own := func(ns entity.NamespaceID) (bool, error) {
-		n, found, err := cp.Namespace(t.Context(), ns)
-		return found && n.Store == store, err
+	for _, ns := range []entity.NamespaceID{live, deleted, orphan} {
+		named, _, err := provider.MasterKeysNamed(t.Context(), k.Records, store, func(x entity.NamespaceID) (bool, error) { return x == ns, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(named) == 0 {
+			t.Errorf("namespace %s: its records name no master key, want them read", ns)
+		}
+		for _, id := range named {
+			if !bytes.Equal(id, nextID) {
+				t.Errorf("namespace %s: a record names master key %x after the rotation, want only the next key %x", ns, id, nextID)
+			}
+		}
 	}
-	mine, other, err := provider.MasterKeysNamed(t.Context(), k.Records, store, own)
-	if err != nil {
-		t.Fatal(err)
+	if bytes.Equal(places.object(t, store, "live/"), before["live/"]) {
+		t.Errorf("the live namespace's keys object is unchanged by the rotation, want it rewritten at its prefix")
 	}
-	for _, id := range append(mine, other...) {
-		if !bytes.Equal(id, nextID) {
-			t.Errorf("a record still names master key %x after the rotation, want only the next key %x, so the old file can retire", id, nextID)
+	for _, prefix := range []string{"old/", "orphan/"} {
+		if !bytes.Equal(places.object(t, store, prefix), before[prefix]) {
+			t.Errorf("the keys object at %s changed in the rotation, want none written for a namespace with no record", prefix)
 		}
 	}
 	mu.Lock()

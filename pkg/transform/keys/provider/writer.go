@@ -198,6 +198,12 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	if err != nil {
 		return fmt.Errorf("provider: %s of namespace %s: the remote store: %w", op, ns, err)
 	}
+	if store == nil {
+		if clr != nil {
+			return fmt.Errorf("provider: %s of namespace %s: the namespace has no keys object to clear", op, ns)
+		}
+		return p.recordsOnly(ctx, ns, change)
+	}
 
 	wait := &backoff{d: putBackoffMin, clear: clr != nil}
 	held := make(map[heldKey][]byte) // export keys unwrapped, by row ID and record
@@ -209,6 +215,49 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	for {
 		if err := p.pass(ctx, ns, store, change, clr, held, wait); !errors.Is(err, errAgain) {
 			return err
+		}
+	}
+}
+
+// recordsOnly is write for a namespace whose keys object has no place, one
+// with no namespace record: change's rows commit to the key records alone,
+// the key lock's sequence left as it is, and no bucket is read or written.
+//
+// decision: a namespace with no record, deleted and awaiting its drain or an
+// orphan of a create that failed after its keys, has no location to put a
+// keys object at, and no restore reads one: nothing restores a namespace with
+// no record. So its records are re-wrapped in the control plane alone, which
+// keeps them off a retired master key, and no copy goes to any bucket, where
+// a guessed place could overwrite a live namespace's object or reach another
+// store. Overturned if a recovery path ever needs a deleted namespace's
+// bucket copy, or once a key set records its own location.
+func (p *Provider) recordsOnly(ctx context.Context, ns entity.NamespaceID, change func([]Row) ([]Row, error)) error {
+	for {
+		rows, err := p.loadRecords(ctx, ns)
+		if err != nil {
+			return err
+		}
+		out, err := change(rows)
+		if err != nil {
+			return err
+		}
+		if _, err := apply(ns, rows, out); err != nil {
+			return err
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		err = p.commit(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
+			if !sameRows(now, rows) {
+				return 0, nil, errAgain
+			}
+			return seq, out, nil
+		})
+		if !errors.Is(err, errAgain) {
+			if err != nil {
+				return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+			}
+			return nil
 		}
 	}
 }

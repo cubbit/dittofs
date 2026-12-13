@@ -115,7 +115,11 @@ type Deps struct {
 	// a CSPRNG, safe for concurrent use: crypto/rand.Reader in production.
 	Rand io.Reader
 	// KeysObjects returns the remote store holding ns's keys object, which
-	// every write of ns's key records puts before it commits.
+	// every write of ns's key records puts before it commits. It must answer
+	// every namespace KeyRecords.Namespaces lists for Store, so no namespace
+	// stalls a rotation's walk: a namespace with no record, whose keys object
+	// has no place, is answered with a nil ControlStore and no error, and its
+	// records are then written to KeyRecords alone, with no keys object.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.

@@ -174,7 +174,7 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 		return step, nil
 	}
 	// The dry run refuses a store ID that does not parse and an encrypts that
-	// is not true or false before any key is made.
+	// is not true or false before any key is made; CreateKeys runs it first.
 	st, _ := entity.ParseShareID(spec.Store)
 	refusals := func() error {
 		err := rq.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
@@ -186,7 +186,10 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 		}
 		return err
 	}
-	if err := rq.d.Keys.CreateKeys(ctx, st, step.id, string(spec.Settings[keyEncrypts]) == "true", refusals); err != nil {
+	// The dry run refuses a prefix that is absent or no string too.
+	var prefix string
+	_ = json.Unmarshal(spec.Settings[keyPrefix], &prefix)
+	if err := rq.d.Keys.CreateKeys(ctx, st, prefix, step.id, string(spec.Settings[keyEncrypts]) == "true", refusals); err != nil {
 		if errors.Is(err, keys.ErrNotEscrowed) {
 			// Its text names the master key by ID, never a byte of it.
 			return step, &componentError{field: storeMaterials, detail: err.Error(), err: err}

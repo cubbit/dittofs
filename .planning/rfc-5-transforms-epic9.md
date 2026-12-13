@@ -341,9 +341,12 @@ tests can cite them. Where another epic does the rest, the row says so.
   registers the drawn ID with the store it is called for, and `Deps.KeysObjects` answers that ID
   from it (§9, needs on the RFC 8 offload plan's epic 21); the create unregisters it once its
   transaction loop has ended, committed or failed, so the registrations held are those of the
-  creates in flight. A namespace with no record, a deleted one awaiting its drain or an orphan, is
-  answered on the store of the provider whose walk found it, so `RotateMasterKey` re-wraps it as
-  any namespace and it pins no retired key file. The pre-write step runs once per request, so a
+  creates in flight. The registration carries the store and the create's `remote.prefix`, and
+  `Keys.KeysObjects` takes `(ctx, store, prefix)`, never a store alone, since a store's objects live
+  under each namespace's prefix. A namespace with no record and no registration, a deleted one
+  awaiting its drain or an orphan, is given no place: `RotateMasterKey` re-wraps its records in the
+  control plane alone, writing no keys object anywhere, so it pins no retired key file and no
+  guessed place overwrites a live namespace's object. The pre-write step runs once per request, so a
   conflict retry of the transaction reuses the ID and the keys; the paths that still leave an
   orphan are listed at the step's `ponytail:` marker, which also says what one costs. A `decision:`
   marker at the step says it breaks the rule that the API never changes a component: it writes key
@@ -691,7 +694,7 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
 - **Track:** the team. **Depends on:** T9.2, T9.3; E6's `CreateKeys`.
 - **Covers:** R14, R15, R17, R30 (the key ID).
 - **Deliverables:**
-  - `Keys.CreateKeys(ctx, store [16]byte, ns entity.NamespaceID, encrypts bool, check func() error) error` and
+  - `Keys.CreateKeys(ctx, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error` and
     `Keys.CurrentDataKey(ctx, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)`,
     read from the key records alone (`provider.RecordedCurrent`), with no load where the node composes
     no remote store.
@@ -1027,10 +1030,12 @@ A suggestion only: one pull request per subtask works as well.
   declares only the walk inside the provider. A key file's ID and fingerprint (`Keys.KeyFileID`)
   come from `internal/keyfile` with the passphrase from the root, which E6's R2 places there. Not
   edited here; for E8's document.
-- **Needs on the RFC 8 offload plan's epic 21.** Its T21.3 passes E8's `Deps.KeysObjects`, which
-  resolves a namespace's remote store; at a create no record names it yet, so the function it
-  passes answers an ID `Keys.CreateKeys` registered with its store, until the record commits or the
-  create fails (D6). Not edited here; for that epic's document.
+- **Needs on the RFC 8 offload plan's epic 21.** Its T21.3 builds `Keys.KeysObjects(ctx, store,
+  prefix)`, the remote store rooted at a namespace's `remote.prefix` on its store; the content
+  wiring's `Deps.KeysObjects` answers an ID `Keys.CreateKeys` registered with its store and prefix,
+  until the record commits or the create fails, then the store and bound prefix its record names,
+  and gives a namespace with neither no place, so its records are re-wrapped in the control plane
+  alone and no keys object is put for it (D6). Edited in that epic's document too.
 - **O9 (the RFC 5 plan's), settled by E7 and E8:** PyKMIP 0.10.0 cannot rotate a key in place but
   can retarget a Name, the alias case. T9.5's end-to-end row retargets, and no row moves to the
   cloud-key-service ledger row.

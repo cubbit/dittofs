@@ -180,13 +180,13 @@ type storeKeys interface {
 	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
 	// added once.
 	AppendEscrow(row, pass []byte) ([]byte, error)
-	// CreateKeys gives ns, a namespace being created on store, its keys,
-	// once check, run first, passes, and returns once its keys object holds
-	// them; an encrypting namespace on a key-file master key with no escrow
+	// CreateKeys gives ns, a namespace being created at prefix on store, its
+	// keys once check, run first, passes, and returns once its keys object at
+	// that prefix holds them; an encrypting namespace on a key-file master key with no escrow
 	// pass is keys.ErrNotEscrowed. A node composing no remote store runs no
 	// check and makes no keys. It registers ns until Unregister, unless it
 	// fails.
-	CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool, check func() error) error
+	CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error
 	// Unregister ends CreateKeys' registration of ns.
 	Unregister(ns entity.NamespaceID)
 	// CurrentDataKey is ns's current data key's ID and fingerprint, never its

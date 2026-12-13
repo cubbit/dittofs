@@ -537,11 +537,14 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     RFC 5 plan's epic 8 asks.
   - D10's retry of a store whose provider failed at start, and of a store whose checked `Open`
     failed; D12's pending store, registered at start and swapped for the opened store.
-  - `Deps.KeysObjects`, which resolves a namespace to its store's `keys` object, answering also a
-    namespace ID that the RFC 5 plan's epic 9 `Keys.CreateKeys` registered with its store while its
-    create runs, since the key records are written before the namespace record commits (that
-    epic's D6). The registration lasts until the record commits or the create fails; an ID with
-    neither a record nor a registration answers not found.
+  - `Keys.KeysObjects(ctx, store [16]byte, prefix string)`, the remote store rooted at a
+    namespace's `remote.prefix` on its store, whose `keys` object the RFC 5 plan's epic 9 wiring
+    resolves: a namespace ID `Keys.CreateKeys` registered with its store and prefix while its create
+    runs, since the key records are written before the namespace record commits (that epic's D6),
+    else the store and bound prefix its record names. The registration lasts until the record
+    commits or the create fails; an ID with neither a record nor a registration is given no place,
+    a nil `ControlStore`, and its records are written to the key records alone, no keys object put
+    anywhere.
   - `provider_test.go`: RFC 5's key-record suite over `kvstore` on the memory KV, Badger under
     `t.TempDir()` and FoundationDB where it runs, unless the RFC 5 plan's epic 6 moves that run into
     `kvstore`'s own tests first (§9 point 1).
@@ -556,8 +559,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   - A destroyed material's notice reaches the engine for that store and no other.
   - A share whose store is pending binds, and its binding's `Store` is the one the opened store
     serves under, with no `Bind` between (D12).
-  - `KeysObjects` resolves a namespace registered by a create in flight, before its record commits,
-    and stops resolving it once the create fails.
+  - `KeysObjects` resolves a namespace registered by a create in flight, at its store and prefix,
+    before its record commits, and gives it no place once the create fails.
 - **Tests:** at the engine's read, which the filesystem calls, over `nodetest` with the in-memory
   store: a block written, the node restarted, read back verified (catches a chain rebuilt from other
   material); a provider failed through the RFC 5 plan's fault wrapper around `keystest`'s provider
@@ -572,8 +575,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
   through RFC 4's fault wrapper, the share bound with the `Store` it keeps after the retry opens it, read from the
   engine's bindings (catches a binding replaced on recovery, or a share refused while pending,
   D12); a namespace create driven to its key put, `KeysObjects` answering the drawn ID with no
-  record, then the create failed and the ID answering not found (catches the create's key put
-  refused for a missing record, or a registration left behind).
+  record at the create's prefix, then the create failed and the ID given no place (catches the
+  create's key put refused for a missing record, or a registration left behind).
 - **Rules:** rule 8, the backends; rule 9, D10's and D12's `decision:`s.
 
 ### T21.4 A `codec.Store` per store, the syncer's fixed inputs and the CPU token

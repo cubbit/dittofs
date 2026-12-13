@@ -30,22 +30,22 @@ import (
 // exportKeyKind is the provider's export key kind, which no package exports.
 const exportKeyKind = "export-key"
 
-// buckets is one in-memory remote store per store and namespace, a keys
-// object's place, each behind a fault wrapper, made on first use and made
-// read-only while readOnly is set.
+// buckets is one in-memory remote store per store and prefix, as a real
+// store is rooted at one namespace's prefix, each behind a fault wrapper,
+// made on first use and made read-only while readOnly is set.
 type buckets struct {
 	mu       sync.Mutex
-	m        map[[32]byte]*memory.Wrapper
+	m        map[string]*memory.Wrapper
 	readOnly bool
 }
 
-func (b *buckets) of(store [16]byte, ns entity.NamespaceID) *memory.Wrapper {
+func (b *buckets) of(store [16]byte, prefix string) *memory.Wrapper {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {
-		b.m = map[[32]byte]*memory.Wrapper{}
+		b.m = map[string]*memory.Wrapper{}
 	}
-	key := [32]byte(append(store[:], ns[:]...))
+	key := hex.EncodeToString(store[:]) + "/" + prefix
 	w, ok := b.m[key]
 	if !ok {
 		w = memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
@@ -77,8 +77,8 @@ func keysServe(t *testing.T, edit ...func(*api.Deps)) (*served, *content.Keys, *
 	}}, edit...)...)
 	b := &buckets{}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	k.KeysObjects = func(_ context.Context, store [16]byte, ns entity.NamespaceID) (keyprov.ControlStore, error) {
-		return b.of(store, ns), nil
+	k.KeysObjects = func(_ context.Context, store [16]byte, prefix string) (keyprov.ControlStore, error) {
+		return b.of(store, prefix), nil
 	}
 	k.After = clock.After
 	return s, k, b, clock, regs
@@ -92,8 +92,8 @@ type registered struct {
 	live map[entity.NamespaceID]bool
 }
 
-func (r *registered) CreateKeys(ctx context.Context, store [16]byte, ns entity.NamespaceID, encrypts bool, check func() error) error {
-	err := r.Keys.CreateKeys(ctx, store, ns, encrypts, check)
+func (r *registered) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
+	err := r.Keys.CreateKeys(ctx, store, prefix, ns, encrypts, check)
 	if err == nil && r.KeysObjects != nil {
 		r.mu.Lock()
 		r.live[ns] = true
@@ -216,7 +216,12 @@ func freshProvider(t *testing.T, s *served, k *content.Keys, b *buckets, store s
 	p, err := keyprov.New(t.Context(), cfg, keyprov.Deps{
 		Records: s.db.KeyRecords(), Rand: rand.Reader, Store: idOf(t, store),
 		KeysObjects: func(_ context.Context, ns entity.NamespaceID) (keyprov.ControlStore, error) {
-			return b.of(idOf(t, store), ns), nil
+			row, _ := s.settingRow(t, namespaceAt(ns), "remote.prefix")
+			var prefix string
+			if err := json.Unmarshal([]byte(row), &prefix); err != nil {
+				return nil, err
+			}
+			return b.of(idOf(t, store), prefix), nil
 		},
 	})
 	if err != nil {
@@ -419,9 +424,8 @@ func TestNamespaceCreateFailedCommitLeavesOnlyItsKeys(t *testing.T) {
 	if r.status != http.StatusCreated {
 		t.Fatalf("a create after the failed one: answered %d %s, want 201", r.status, r.body)
 	}
-	ns := entity.NamespaceID(idOf(t, strings.TrimPrefix(r.header.Get("Location"), "/api/v1/namespaces/")))
-	if obj, _, err := b.of(idOf(t, st), ns).GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
-		t.Errorf("the committed namespace's keys object in its place: %d bytes, %v; want it written", len(obj), err)
+	if obj, _, err := b.of(idOf(t, st), "g/").GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
+		t.Errorf("the committed namespace's keys object at its prefix: %d bytes, %v; want it written", len(obj), err)
 	}
 }
 
@@ -477,8 +481,7 @@ func TestNamespaceCreateWaitsForItsKeysObject(t *testing.T) {
 	if r.status != http.StatusCreated {
 		t.Fatalf("the create once the put passes: answered %d %s, want 201", r.status, r.body)
 	}
-	ns := entity.NamespaceID(idOf(t, strings.TrimPrefix(r.header.Get("Location"), "/api/v1/namespaces/")))
-	if obj, _, err := b.of(idOf(t, st), ns).GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
+	if obj, _, err := b.of(idOf(t, st), "w/").GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
 		t.Errorf("the bucket's keys object at the record's commit: %d bytes, %v; want it written", len(obj), err)
 	}
 }
@@ -499,7 +502,8 @@ func TestNamespaceCreateWithoutARemoteStoreMakesNoKeys(t *testing.T) {
 		t.Errorf("the namespace's key records %v, want none with no remote store composed", got)
 	}
 	// With no remote store composed the read loads no key records, so it
-	// answers whole even with none to load from.
+	// answers whole even with none to load from. No other goroutine reads
+	// k.Records: the server's calls have all returned.
 	k.Records = nil
 	if n, _ := readNS(t, s, ns.String()); n.Status.DataKey != nil {
 		t.Errorf("the namespace's read shows data key %+v, want none", n.Status.DataKey)
