@@ -622,6 +622,105 @@ func TestLargestBlockRefusesAnInvalidField(t *testing.T) {
 	}
 }
 
+// The put limit is the worst block at the format's largest block target,
+// whatever the current target: never below the figure for memory and
+// charges, equal to it at the largest target, and above it at any lower
+// target, so a block cut before the target was lowered still fits. It
+// saturates where LargestBlock does, and refuses what LargestBlock refuses.
+func TestPutLimitBoundsABlockCutAtTheLargestTarget(t *testing.T) {
+	with := func(target, header int64, chunks int) pool.Config {
+		c := validConfig()
+		c.BlockTarget, c.HeaderCap, c.MaxChunks = target, header, chunks
+		return c
+	}
+	for _, cfg := range []pool.Config{
+		validConfig(),
+		with(carver.MinBlockTarget, 4096, 1024),
+		with(16<<20, 4096, 128),
+		with(carver.MaxBlockTarget, 4096, 1024),
+	} {
+		n := int64(cfg.MaxChunks)
+		most := int64(carver.MaxBlockTarget) + cfg.Max - 1
+		if n*cfg.Max < most {
+			t.Fatalf("config %+v: %d chunks of Max cannot reach %d raw bytes, so the worst case below is not one", cfg, n, most)
+		}
+		worst := cfg.HeaderCap + most + n*(cfg.MaxDecodeLen-cfg.Max)
+		limit, err := pool.PutLimit(cfg)
+		if err != nil || limit < worst || limit > worst+1 {
+			t.Errorf("PutLimit with block target %d, %d chunks = %d, %v; want %d to %d, the worst block at target %d, and nil",
+				cfg.BlockTarget, n, limit, err, worst, worst+1, carver.MaxBlockTarget)
+		}
+		figure, err := pool.LargestBlock(cfg)
+		if err != nil {
+			t.Fatalf("LargestBlock(%+v) = %v, want nil", cfg, err)
+		}
+		if limit < figure {
+			t.Errorf("PutLimit with block target %d = %d, want at least LargestBlock, %d", cfg.BlockTarget, limit, figure)
+		}
+		if cfg.BlockTarget < carver.MaxBlockTarget && worst <= figure {
+			t.Errorf("worst block at target %d = %d, LargestBlock at target %d = %d; want the worst block above the figure, so the limit is not the figure",
+				carver.MaxBlockTarget, worst, cfg.BlockTarget, figure)
+		}
+		if cfg.BlockTarget == carver.MaxBlockTarget && limit != figure {
+			t.Errorf("PutLimit at the largest target = %d, want LargestBlock, %d", limit, figure)
+		}
+	}
+	for name, bad := range map[string]func(*pool.Config){
+		"MaxDecodeLen": func(c *pool.Config) { c.MaxDecodeLen = math.MaxInt64 },
+		"HeaderCap":    func(c *pool.Config) { c.HeaderCap = math.MaxInt64 - carver.MaxBlockTarget },
+		"Max": func(c *pool.Config) {
+			c.Max, c.MaxDecodeLen = math.MaxInt64-carver.MaxBlockTarget+1, math.MaxInt64-carver.MaxBlockTarget+1
+		},
+	} {
+		cfg := validConfig()
+		bad(&cfg)
+		if got, err := pool.PutLimit(cfg); err != nil || got != math.MaxInt64 {
+			t.Errorf("PutLimit with %s too large to sum = %d, %v; want %d, nil", name, got, err, int64(math.MaxInt64))
+		}
+	}
+	for _, tc := range []struct {
+		field string
+		bad   func(*pool.Config)
+	}{
+		{"Max", func(c *pool.Config) { c.Max = 1<<20 - 1 }},
+		{"MaxDecodeLen", func(c *pool.Config) { c.MaxDecodeLen = c.Max - 1 }},
+		{"HeaderCap", func(c *pool.Config) { c.HeaderCap = 0 }},
+		{"BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MaxBlockTarget + 1 }},
+		{"MaxChunks", func(c *pool.Config) { c.MaxChunks = 0 }},
+	} {
+		cfg := validConfig()
+		cfg.Clock, cfg.Logger = nil, nil
+		tc.bad(&cfg)
+		got, err := pool.PutLimit(cfg)
+		if !errors.Is(err, remote.ErrInvalid) || !strings.Contains(fmt.Sprint(err), "Config."+tc.field+" ") || got != 0 {
+			t.Errorf("PutLimit with an invalid %s = %d, %v; want 0 and remote.ErrInvalid naming Config.%s", tc.field, got, err, tc.field)
+		}
+	}
+}
+
+// An upload of a block larger than the figure for memory and charges, as a
+// raw copy of a block cut before the target was lowered is, is admitted and
+// put whole: the figure caps its charge, never its admission.
+func TestUploadAdmitsABlockLargerThanTheLargestBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := validConfig()
+		cfg.BlockTarget, cfg.HeaderCap, cfg.UploadWorkers, cfg.Clock = carver.MinBlockTarget, 4096, 1, pool.NewBubbleClock()
+		r := newRigOf(t, cfg)
+		figure, err := pool.LargestBlock(cfg)
+		if err != nil {
+			t.Fatalf("LargestBlock = %v, want nil", err)
+		}
+		size := figure + 1
+		if err := r.f.Upload(t.Context(), blockName(0), size, put(r.w, blockName(0), make([]byte, size))); err != nil {
+			t.Fatalf("Upload of %d bytes, over the largest block %d = %v, want nil", size, figure, err)
+		}
+		infos, _, _, err := r.mem.List(t.Context(), "", 1)
+		if err != nil || len(infos) != 1 || infos[0].Size != size {
+			t.Errorf("List after the upload = %v, %v; want one block of %d bytes", infos, err, size)
+		}
+	})
+}
+
 // A store's rate starts at the default, and moves only for a transfer that
 // took time and moved bytes: one ending at the instant it started, or one
 // moving no byte, leaves it as it was.

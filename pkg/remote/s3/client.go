@@ -38,7 +38,7 @@ type ClientConfig struct {
 	SecretAccessKey string         `json:"-"` // the credential's secret; prints masked
 	TrustRoots      *x509.CertPool // nil: the system's roots; never a way to skip verification
 	Limit           int            // the derived connection limit (RFC 4 §4.10); at least 1
-	MaxBlockSize    int64          // the largest encoded block the store is put (RFC 3 §2.2); at least 1
+	MaxBlockSize    int64          // the largest block the store is put, the syncer's put limit (RFC 3 §2.2); at least 1
 }
 
 // Format prints the configuration with its credentials masked, whatever the

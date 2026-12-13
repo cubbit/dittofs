@@ -70,9 +70,10 @@ type Config struct {
 	// worker from the read cap.
 	HeaderCap int64
 
-	// BlockTarget is the largest block target any served namespace has
-	// used, not only its current one: a target lowered with no migration
-	// leaves its older, larger blocks in place.
+	// BlockTarget is the largest current block target of the namespaces
+	// served, which LargestBlock's figure for memory and charges reads. A
+	// target lowered with no migration leaves older, larger blocks in place;
+	// PutLimit, not this field, bounds those, at the format's largest target.
 	BlockTarget int64
 
 	// MaxChunks is the block format's cap on the chunks one block carries,
