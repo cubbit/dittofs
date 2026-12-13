@@ -120,9 +120,11 @@ func smallProof(ctx context.Context, c *Client, ns string) (choice, bool, error)
 // ErrInvalid and never retried. The cost is refusing such a service outright;
 // record a code per size if one is ever measured.
 //
-// ponytail: two puts of the largest block per open, one under the ETag, a few
-// MiB at the defaults. Prove once per client if opens of many namespaces on one
-// configuration show it.
+// ponytail: the large proof is at the put limit, about 65 MiB at the
+// defaults, since the store must prove the largest put it accepts; each open
+// puts it twice under a checksum (about 130 MiB) or once under the ETag
+// (about 65 MiB). Prove once per client configuration, not per namespace, when
+// opens of many namespaces on one configuration make that traffic show.
 func largeProof(ctx context.Context, c *Client, key string, ch choice, size int64) (bool, error) {
 	if ch.sum == remote.ChecksumNone {
 		etag, refused, err := putSum(ctx, c, key, blockOf(size), size, remote.ChecksumNone, nil)

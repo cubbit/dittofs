@@ -39,6 +39,7 @@ var frozenExports = []string{
 	"func (*Put).Attempt(ctx context.Context, m remote.Meter) error",
 	"func (*Put).Stored() (ranges []remote.ChunkRange, census []transform.Encoded)",
 	"func MaxHeaderLen(v uint8) (n int, ok bool)",
+	"func WriteHeaderLen(v uint8) (n int, ok bool)",
 }
 
 // exportImporter reads each import from compiled export data; the package

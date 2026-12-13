@@ -180,6 +180,7 @@ func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
 					MaxDecodeLen:  1 << 20,
 					HeaderCap:     1 << 20,
 					BlockTarget:   4 << 20,
+					MaxChunks:     1024,
 					Clock:         sim.NewTestClock(time.Unix(0, 0)),
 					Logger:        slog.New(slog.DiscardHandler),
 				}

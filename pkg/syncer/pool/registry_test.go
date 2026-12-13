@@ -1,6 +1,7 @@
 package pool_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"iter"
@@ -189,7 +190,7 @@ func TestRegistryLeavesAnOpenFlowsCallsUnrefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
 	f := openFlow(t, s, register(t, s, "a"))
-	if err := f.Upload(t.Context(), remote.Name{}, 1, nil); errors.Is(err, remote.ErrInvalid) {
+	if err := f.Upload(t.Context(), remote.Name{}, 1, func(context.Context, remote.Meter) error { return nil }); errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("Upload on an open flow = %v, want no remote.ErrInvalid", err)
 	}
 	for _, err := range f.Fetch(t.Context(), remote.Name{}, nil) {

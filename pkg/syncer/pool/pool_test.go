@@ -28,6 +28,7 @@ func validConfig() pool.Config {
 		MaxDecodeLen:  1<<20 + 4096,
 		HeaderCap:     1 << 20,
 		BlockTarget:   4 << 20,
+		MaxChunks:     1024,
 		Clock:         sim.NewTestClock(time.Unix(0, 0)),
 		Logger:        slog.New(slog.DiscardHandler),
 	}
@@ -73,8 +74,12 @@ func TestNewRefusesAnInvalidConfigNamingTheField(t *testing.T) {
 		{"negative BlockTarget", "BlockTarget", func(c *pool.Config) { c.BlockTarget = -1 }},
 		{"BlockTarget below 1 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MinBlockTarget - 1 }},
 		{"BlockTarget above 64 MiB", "BlockTarget", func(c *pool.Config) { c.BlockTarget = carver.MaxBlockTarget + 1 }},
+		{"zero MaxChunks", "MaxChunks", func(c *pool.Config) { c.MaxChunks = 0 }},
 		{"nil Clock", "Clock", func(c *pool.Config) { c.Clock = nil }},
 		{"nil Logger", "Logger", func(c *pool.Config) { c.Logger = nil }},
+		// Two fields wrong: the first in New's order is named.
+		{"no upload workers and Max below 1 MiB", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers, c.Max = 0, 1<<20-1 }},
+		{"zero MaxChunks and nil Clock", "MaxChunks", func(c *pool.Config) { c.MaxChunks, c.Clock = 0, nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

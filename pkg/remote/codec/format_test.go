@@ -111,6 +111,19 @@ func atEveryBound() rawHeader {
 	return h
 }
 
+// The write cap is RFC 3 §2.2's header cap: 93 fixed bytes, 1,024 index
+// entries of 40 and three census entries of 324, 42,025 bytes.
+func TestWriteHeaderLen(t *testing.T) {
+	if n, ok := WriteHeaderLen(1); n != 42_025 || !ok {
+		t.Errorf("WriteHeaderLen(1) = %d, %v, want 42025, true", n, ok)
+	}
+	for _, v := range []uint8{0, 2} {
+		if n, ok := WriteHeaderLen(v); n != 0 || ok {
+			t.Errorf("WriteHeaderLen(%d) = %d, %v, want 0, false", v, n, ok)
+		}
+	}
+}
+
 func TestMaxHeaderLen(t *testing.T) {
 	if n, ok := MaxHeaderLen(1); n != 1_036_381 || !ok {
 		t.Errorf("MaxHeaderLen(1) = %d, %v, want 1036381, true", n, ok)

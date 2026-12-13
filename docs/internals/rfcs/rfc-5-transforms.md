@@ -823,6 +823,16 @@ per-body length check before allocating — uses `MaxDecodeLen`, the maximum ove
 every registered transform, never the current chain's bound. Removing parity
 from a chain must not make the parity bodies still stored unreadable.
 
+**A chunk's overhead never shrinks as the chunk grows.** Every transform's
+`MaxEncodedLen(n, m) − n` **MUST NOT** decrease as `n` grows, under its pinned
+material and under none, so `MaxDecodeLen(n) − n` does not either. The overhead
+at the chunk maximum then bounds every shorter chunk's, which the largest
+encoded block counts once per chunk
+([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). The chain's `MaxDecodeLen` keeps the property from its
+transforms', since each stage takes the largest of its transforms' bounds and
+the envelope adds a constant. The transform conformance suite checks it at
+every `n` from 1 to 4,096, then at its sampled sizes and at the chunk maximum.
+
 ### 3.2 Configuration
 
 A chain is part of a **store configuration** ([RFC 4 §4.2](rfc-4-remote-tier.md#4.2%20Names%20in%2C%20locations%20kept%20inside)), which the control
@@ -2188,18 +2198,29 @@ What a bucket reader can still see:
 Not shipped. An example of a transform that makes bodies **larger**, written the
 way a custom transform would be ([§4](#4.%20Writing%20a%20custom%20transform)).
 
-**What it does.** Splits the body into `k` data fragments, adds `m` Reed-Solomon
-parity fragments, and stores all of them in the one body. `Decode` rebuilds the
-body from any `k` intact fragments, so it can repair damage to up to `m` fragments
-without fetching anything else. A per-fragment CRC32C tells it which fragments are
+**What it does.** Splits the body into `k` data fragments of `f = ceil(n / k)`
+bytes each, the last zero-padded to `f`, adds `m` Reed-Solomon parity fragments of
+`f` bytes computed over the padded fragments, and stores the `n` data bytes and
+the parity in the one body. The padding is not stored: the header records the
+original length, so `Decode` puts the zeros back before it rebuilds the body from
+any `k` intact fragments, and can repair damage to up to `m` fragments without
+fetching anything else. A per-fragment CRC32C tells it which fragments are
 damaged.
 
 **Its header.** Version, `k`, `m`, the original length, and one CRC per fragment.
 
-**Bound.** `MaxEncodedLen(n) = ceil(n / k) × (k + m) + header`: with `k = 4`,
-`m = 2`, a 16 MiB chunk encodes to about 24 MiB. The chain's bound grows with it,
-and so do the block size and the syncer's memory bound ([§3.1](#3.1%20Interfaces)). `LengthOf`
-is exact, so parity needs no measuring pass.
+**Bound.** `MaxEncodedLen(n) = n + m × ceil(n / k) + header`, where the header is
+a fixed size: version, `k` and `m`, 1 byte each, an 8-byte original length and
+`k + m` 4-byte CRCs, 3 + 8 + 6 × 4 = 35 B at `k = 4`, `m = 2`. Its overhead, `m × ceil(n / k) + header`, never decreases as `n`
+grows, as [§3.1](#3.1%20Interfaces) requires: at `k = 4`, `m = 2` a 4,093-byte chunk and a
+4,096-byte one each add 2,048 B plus the header, and a 4,097-byte one 2,050 B. Had
+the padding been stored, the body would be `ceil(n / k) × (k + m) + header` and its
+overhead would fall as `n` rises to a multiple of `k`: 2,051 B at 4,093 against
+2,048 B at 4,096, so the overhead at the chunk maximum would not bound a shorter
+chunk's. With `k = 4`, `m = 2`, a 16 MiB chunk encodes to about 24 MiB. The chain's
+bound grows with it, and so do the block size and the syncer's memory bound
+([§3.1](#3.1%20Interfaces)). `LengthOf` and `MaxEncodedLen` are both exact, the body's real
+length, so the bound is the true worst case and parity needs no measuring pass.
 
 **Stage.** Redundancy, last in every chain ([§2.3](#2.3%20The%20chain%20order%20is%20fixed)), so it protects the bytes
 actually stored. Placed before encryption, a flipped ciphertext bit would fail

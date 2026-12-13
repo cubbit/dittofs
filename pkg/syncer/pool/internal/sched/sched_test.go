@@ -1724,3 +1724,64 @@ func TestPoolBoundsInFlight(t *testing.T) {
 		t.Fatal("Next after a Done returned nil")
 	}
 }
+
+// Has holds a store from AddStore until it is removed and holds no worker: a
+// store removed with an entry running is held until that entry's Done.
+func TestHasHoldsAStoreUntilItsLastWorkerReturns(t *testing.T) {
+	r := newRig(t, 8, 6)
+	if r.s.Has(1) {
+		t.Fatal("Has(1) before AddStore = true, want false")
+	}
+	r.store(1, 1)
+	r.add(1, Background, block, 1)
+	e := r.next()
+	if !r.s.Has(1) {
+		t.Fatal("Has(1) after AddStore = false, want true")
+	}
+	r.s.CloseFlow(1)
+	r.s.RemoveStore(1)
+	if !r.s.Has(1) {
+		t.Fatal("Has(1) after RemoveStore with an entry running = false, want true until its Done")
+	}
+	r.s.Done(e, time.Duration(e.charge))
+	if r.s.Has(1) {
+		t.Fatal("Has(1) after the last entry's Done = true, want false")
+	}
+}
+
+// A charge is capped at the largest block: an entry of twice its size is
+// charged as one of exactly it. Its flow still pays for the time it held:
+// once it ends having held twice a block, the debt parks the flow, and a
+// second flow on the store is served before it runs again. Ended at the
+// capped time instead, it owes nothing, and flow 1, first on the ring, is
+// served first.
+func TestChargeIsCappedAtTheLargestBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		held int64
+		want FlowKey
+	}{
+		{"held twice the block", 2 * block, 2},
+		{"held the capped charge", block, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, 8, 6)
+			r.store(1, 1, 2)
+			big := r.add(1, Background, 2*block, 1)[0]
+			whole := r.add(1, Background, block, 1)[0]
+			r.next()
+			r.next()
+			if big.charge != whole.charge || whole.charge != block {
+				t.Errorf("charges of entries of %d and %d bytes = %d and %d, want both %d, the largest block's charge at one byte per nanosecond", 2*block, block, big.charge, whole.charge, block)
+			}
+
+			r.add(1, Background, block, 2)
+			r.s.Done(whole, time.Duration(whole.charge))
+			r.s.Done(big, time.Duration(tc.held))
+			r.add(2, Background, block, 2)
+			if e := r.serve(); e.Flow != tc.want {
+				t.Errorf("flow of the first dispatch after flow 1's entry of %d bytes held %d ns = %d, want %d", 2*block, tc.held, e.Flow, tc.want)
+			}
+		})
+	}
+}

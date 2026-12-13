@@ -284,7 +284,7 @@ epic's code must honour them.
   `node.New` would otherwise inline, so the RFC 3 plan's epic 9 builds B5 from them. `Max` and the
   block target are each the largest over the namespaces the records list at start, floored at RFC
   2's defaults; `MaxDecodeLen` comes from the chain over every registered transform; `HeaderCap` from
-  `codec.MaxHeaderLen`; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
+  `codec.WriteHeaderLen`, the write cap, not `MaxHeaderLen`, the read cap; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
   namespace opened later with a larger figure is left unopened: it joins the node's restart-pending
   set (RFC 23 §2.4, `node_restart_pending`), and the node raises `namespace_restart_needed`, degraded,
   ticket at once, naming the namespace, the figure and both values, cleared at the next start. RFC 25
@@ -490,7 +490,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     loaded at `New` (a `ponytail:` naming the RFC 4 plan's epic 8), and `S3Opener(rt
     http.RoundTripper)`, building the client config with the limit it is passed, the credential
     unsealed through the RFC 4 plan's epic 7's parse, and opening each namespace's store through the
-    checked `Open` on the held client, passing `MaxBlockSize` and handing the `Claim` on. A changed
+    checked `Open` on the held client, passing `MaxBlockSize` from `pool.PutLimit` (the put limit at the format's largest block
+    target, never `pool.LargestBlock`, RFC 3 §2.2) and handing the `Claim` on. A changed
     store configuration closes the old store after its bindings are replaced through `Bind` (R2).
   - The RFC 23 plan's `ponytail:` on the in-memory store withdrawn; `internal/node`'s arch test gains
     a planted fixture refusing `pkg/remote/memory` in production code.

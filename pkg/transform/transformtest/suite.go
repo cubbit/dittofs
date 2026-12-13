@@ -124,6 +124,7 @@ var rows = []row{
 	{"buffers", false, buffers},
 	{"bound", false, bound},
 	{"monotone", false, monotone},
+	{"overhead", false, overhead},
 	{"concurrent", false, concurrent},
 	{"flips", false, flips},
 	{"deterministic", false, deterministic},
@@ -555,18 +556,7 @@ const denseBound = 4096
 // at the chunk maximum bounds every smaller chunk. Catches a bound that
 // shrinks somewhere.
 func monotone(_ context.Context, e *env) error {
-	sizes := make([]int, 0, denseBound+inputCount)
-	for n := range min(denseBound, e.s.Max) + 1 {
-		sizes = append(sizes, n)
-	}
-
-	for i := range inputCount {
-		sizes = append(sizes, e.s.size(i))
-	}
-
-	slices.Sort(sizes)
-	sizes = slices.Compact(sizes)
-
+	sizes := e.boundSizes()
 	for _, m := range []struct {
 		name string
 		tr   transform.Transform
@@ -576,6 +566,51 @@ func monotone(_ context.Context, e *env) error {
 			a, b := sizes[i-1], sizes[i]
 			if la, lb := m.tr.MaxEncodedLen(a, m.m), m.tr.MaxEncodedLen(b, m.m); lb < la {
 				return fmt.Errorf("MaxEncodedLen(%d, %s) = %d, below MaxEncodedLen(%d, %s) = %d", b, m.name, lb, a, m.name, la)
+			}
+		}
+	}
+
+	return nil
+}
+
+// boundSizes are the sizes the bound rows check: every n up to denseBound,
+// every round-trip size beyond it, and the chunk maximum, in order.
+func (e *env) boundSizes() []int {
+	sizes := make([]int, 0, denseBound+inputCount+1)
+	for n := range min(denseBound, e.s.Max) + 1 {
+		sizes = append(sizes, n)
+	}
+
+	for i := range inputCount {
+		sizes = append(sizes, e.s.size(i))
+	}
+
+	sizes = append(sizes, e.s.Max)
+	slices.Sort(sizes)
+
+	return slices.Compact(sizes)
+}
+
+// MaxEncodedLen(n) − n never shrinks as n grows, under the pinned material
+// and under nil, of the encoder and of the default decoder, from n = 1 to the
+// chunk maximum (RFC 5 §3.1), so the overhead at the chunk maximum bounds
+// every shorter chunk's, as the syncer's largest encoded block counts it.
+// Catches an overhead larger for a short chunk than for a long one.
+func overhead(_ context.Context, e *env) error {
+	sizes := e.boundSizes()
+	if sizes[0] == 0 {
+		sizes = sizes[1:]
+	}
+
+	for _, m := range []struct {
+		name string
+		tr   transform.Transform
+		m    []keys.MaterialID
+	}{{"pinned", e.enc, e.pin}, {"nil", e.enc, nil}, {"nil, by the default decoder", e.dec, nil}} {
+		for i := 1; i < len(sizes); i++ {
+			a, b := sizes[i-1], sizes[i]
+			if oa, ob := m.tr.MaxEncodedLen(a, m.m)-a, m.tr.MaxEncodedLen(b, m.m)-b; ob < oa {
+				return fmt.Errorf("MaxEncodedLen(%d, %s) - %d = %d, below MaxEncodedLen(%d, %s) - %d = %d", b, m.name, b, ob, a, m.name, a, oa)
 			}
 		}
 	}

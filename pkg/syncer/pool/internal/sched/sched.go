@@ -41,9 +41,16 @@ const (
 	Displaced
 	Evicted
 	Closed
+
+	// NumReasons is the count of reasons, None included: a new reason goes
+	// before it in the list.
+	NumReasons
 )
 
 var reasons = [...]string{"none", "queue_full", "waiters_full", "displaced", "evicted", "closed"}
+
+// A name missing from reasons, or one too many, fails to compile.
+var _ = [1]struct{}{}[len(reasons)-int(NumReasons)]
 
 // Error names the reason as the refusal counter's label does.
 func (r Reason) Error() string {
@@ -302,6 +309,17 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 
 	s.stores[st] = x
 	s.setRate(x, rate)
+}
+
+// Has reports whether st is held: registered, or removed while an entry of it
+// still holds a worker.
+//
+// decision: only pool's tests call it, to see a removed store dropped after
+// its last worker returns; pool itself never asks. Drop it if those tests
+// read the drop another way.
+func (s *Sched) Has(st StoreKey) bool {
+	_, ok := s.stores[st]
+	return ok
 }
 
 // RemoveStore drops st, whose flows are all closed: at once when it holds no
@@ -1127,6 +1145,24 @@ func (fc *flowClass) head() *Entry { return fc.queue.next.v }
 
 // charge is size's worker-time on x, in nanoseconds: size capped at the
 // largest block, over x's rate, at least one nanosecond.
+//
+// decision: an entry larger than the largest block, such as a raw copy of a
+// block cut under a target since lowered, which the store's put limit
+// admits, is dispatched at the charge of one largest block, so no dispatch
+// exceeds a quantum, the largest block's estimate. The flow still pays for
+// the whole block: Done debits the worker-time the transfer really held, and
+// the debt left parks the flow for as many rounds as it owes. The debt is
+// forgiven only as any overrun's is: when the flow's queue has emptied with
+// nothing running, when the flow is kept aside as short at a Next's second
+// jump and nothing else dispatches (forgive), or past the minDeficit floor,
+// a debt beyond 2^61 ns, about 73 years. The charge is worker-time, not
+// memory: the transfer holds no whole block in a worker, and FetchRaw fills
+// copy staging with the whole block, reserved from the staging budget at its
+// real size.
+// Relocation and a re-home put only blocks their assembler cuts at the
+// current target, so they never reach this cap. Charge the real size at
+// dispatch if flows moving such blocks are seen holding workers past their
+// share between corrections.
 func (s *Sched) charge(x *store, size int64) int64 {
 	size = min(max(size, 0), s.cfg.MaxBlock)
 
