@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -356,6 +357,51 @@ func TestProvisionRetriesOverAConcurrentWrite(t *testing.T) {
 	}
 	if fmt.Sprint(eve.IDs) == fmt.Sprint(staff.IDs) {
 		t.Errorf("groups eve and staff hold one gid %v, want each its own", eve.IDs)
+	}
+}
+
+// A conflict retry takes the version its first attempt sealed and seals
+// none again: the credential's reference names another value by the retry,
+// yet the store's credential opens to the value the first attempt read. An
+// apply that sealed on every attempt commits the second value.
+func TestProvisionRetryKeepsTheFirstSeal(t *testing.T) {
+	const rotated = `{"access_key_id":"AKID2","secret_access_key":"s2"}`
+	var race *racing
+	p := planServeWith(t, nil, func(d *api.Deps) {
+		race = &racing{ControlPlane: d.Store.(metadata.ControlPlane)}
+		d.Store = race
+	})
+	race.during = func() {
+		t.Setenv("CRED", rotated)
+		if r := p.do(t, http.MethodPost, "/api/v1/groups", `{"spec":{"name":"eve"}}`, "Idempotency-Key", "eve"); r.status != http.StatusCreated {
+			t.Errorf("POST /groups eve during the apply: %d %s, want 201", r.status, r.body)
+		}
+	}
+	rep := p.apply(t, planFile)
+	if _, ok, err := p.store.GroupNamed(t.Context(), "eve"); err != nil || !ok {
+		t.Fatalf("group eve after the apply: %v, %v; want the concurrent write kept, so the apply retried", ok, err)
+	}
+	var store []byte
+	for _, it := range rep {
+		if it.Kind == entity.ResourceRemoteStore && it.Name == "main" {
+			store = it.Ref
+		}
+	}
+	scope := entity.SettingScope{Kind: entity.ScopeRemote, ID: [16]byte(store)}
+	row, ok, err := p.store.Setting(t.Context(), scope, "remote.credential")
+	if err != nil || !ok {
+		t.Fatalf("store main's credential row: %v, %v", ok, err)
+	}
+	var ref entity.SecretRef
+	if err := json.Unmarshal(row.Value, &ref); err != nil {
+		t.Fatalf("store main's credential row %s: %v", row.Value, err)
+	}
+	got, err := p.sealer.Open(t.Context(), entity.SecretRemoteCredential, entity.SecretOwner{Scope: scope, Key: "remote.credential"}, ref)
+	if err != nil {
+		t.Fatalf("open store main's credential: %v", err)
+	}
+	if string(got) != planCredential {
+		t.Errorf("store main's credential after a retried apply opens to %q, want %q, the value its first attempt sealed", got, planCredential)
 	}
 }
 

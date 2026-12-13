@@ -426,6 +426,16 @@ type sealTarget struct {
 // and reference when held, are as that attempt found them takes the same
 // version, so a conflict retry reads no reference and seals nothing again.
 //
+// decision: the seal runs inside the apply's one audited Write, once per
+// declaring name, a retried attempt taking the version the first sealed,
+// rather than before the transaction as the API's pre-write steps run. The
+// rows a reference's version is found by are read through the transaction,
+// since the store offers no read-only view of them, and a Write of its own
+// for those reads would be a Write with no audit record. Move it before the
+// transaction once the store has a read-only view of the control plane, or
+// once a provider is slow enough that holding the transaction open across
+// its seals makes applies conflict.
+//
 // ponytail: the walk restates the plan's scopes and its resolution of a
 // store or namespace by its mark, since the seals are handed to the plan.
 // Fold the two walks into one once a kind gains a secret.
