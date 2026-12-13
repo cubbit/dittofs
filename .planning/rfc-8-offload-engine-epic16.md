@@ -66,7 +66,7 @@ committed and reported offloaded, end to end: S3.
 - a share whose namespace's chunking settings are invalid or changed is refused at `Bind`, the
   change reported as a migration;
 - the fixture's gates' switch reruns every Group A row with every gate this part has built off;
-- every row T16.10 lists is green but the guard-is-not-a-fence row (#6580), and no other row's `known.yaml` message is stale.
+- every row T16.10 lists is green but the guard-is-not-a-fence row (#6580), and no other row's `offload-known.yaml` message is stale.
 
 ### 1.1 In scope
 

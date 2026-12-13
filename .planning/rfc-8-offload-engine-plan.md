@@ -332,8 +332,8 @@ In this plan E1 and E2 are epics 11 and 12, and the integration epic is epic 21 
    behaviour the epic enables, including concurrency under `-race`. Test at the layer that
    **consumes** a value (see `CLAUDE.md`, "Verifying a change"): an offloaded bit at the journal's
    `Release`, a ref at the store's covering lookup, a health cause at the refusal table's answer.
-6. **Known failures shrink.** A red test that turns green leaves `test/engine/known.yaml` (or
-   `test/engine/soak-known.yaml`) in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
+6. **Known failures shrink.** A red test that turns green leaves `test/engine/known.yaml`,
+   `test/engine/soak-known.yaml` or `test/engine/offload-known.yaml` in the same change (`CLAUDE.md`, "Writing tests", "By kind"; RFC 29
    §4.7 fails a run whose known failure passes), a component plan's or the journal's pull request
    included. A change that makes a red row fail at a later check rewrites its `message:` in the same
    change.
@@ -863,8 +863,9 @@ messages rewritten. **Owns:** RFC 8
 stretch ends", "§6.8 per-block reporting", "§6.4 guard across a
 removal", "§8.3 transfer survives a removal" (both orders, every removal kind), "§3.2 no gate is safety" and "§5.1 overwrite waits for existence" (offload half), §15.2's "§2.5
 join", and §15.3's "§2.4 settings" turn green; `TestRFC8A_UnbindThenDropLeavesNoEntryForTheTag` gains
-§15.2's "§2.3 unbind and drop" leg with a pass in flight, green (§1.4); RFC 8 E6, E13, E16, E17, E39
-hold.
+§15.2's "§2.3 unbind and drop" leg with a pass in flight, green (§1.4); RFC 8 E6, E13, E16, E39
+hold, and E17 holds on a single node, where RFC 8 §6.4 skips only the epoch comparison (the
+guard-is-not-a-fence row stays red until #6580).
 
 **Expected content:**
 - The offload source's `Run`: a pass per batch, one result per file, `Throttled` and the pause not
