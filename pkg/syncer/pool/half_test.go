@@ -675,21 +675,21 @@ func TestPutLimitBoundsABlockCutAtTheLargestTarget(t *testing.T) {
 			t.Fatalf("config %+v: %d chunks of Max cannot reach %d raw bytes, so the worst case below is not one", cfg, n, most)
 		}
 		worst := cfg.HeaderCap + most + n*(cfg.MaxDecodeLen-cfg.Max)
+		figure, err := pool.LargestBlock(cfg)
+		if err != nil {
+			t.Fatalf("LargestBlock(%+v) = %v, want nil", cfg, err)
+		}
+		if cfg.BlockTarget < carver.MaxBlockTarget && worst <= figure {
+			t.Fatalf("row with block target %d is not a lower target: the worst block at target %d, %d, is not above LargestBlock, %d",
+				cfg.BlockTarget, carver.MaxBlockTarget, worst, figure)
+		}
 		limit, err := pool.PutLimit(cfg)
 		if err != nil || limit < worst || limit > worst+1 {
 			t.Errorf("PutLimit with block target %d, %d chunks = %d, %v; want %d to %d, the worst block at target %d, and nil",
 				cfg.BlockTarget, n, limit, err, worst, worst+1, carver.MaxBlockTarget)
 		}
-		figure, err := pool.LargestBlock(cfg)
-		if err != nil {
-			t.Fatalf("LargestBlock(%+v) = %v, want nil", cfg, err)
-		}
 		if limit < figure {
 			t.Errorf("PutLimit with block target %d = %d, want at least LargestBlock, %d", cfg.BlockTarget, limit, figure)
-		}
-		if cfg.BlockTarget < carver.MaxBlockTarget && worst <= figure {
-			t.Fatalf("row with block target %d is not a lower target: the worst block at target %d, %d, is not above LargestBlock, %d",
-				cfg.BlockTarget, carver.MaxBlockTarget, worst, figure)
 		}
 		if cfg.BlockTarget == carver.MaxBlockTarget && limit != figure {
 			t.Errorf("PutLimit at the largest target = %d, want LargestBlock, %d", limit, figure)

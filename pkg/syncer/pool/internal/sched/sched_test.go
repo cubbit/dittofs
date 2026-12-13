@@ -1750,15 +1750,25 @@ func TestHasHoldsAStoreUntilItsLastWorkerReturns(t *testing.T) {
 }
 
 // A charge is capped at the largest block: an entry of twice its size is
-// charged as one of exactly it.
+// charged as one of exactly it. Its flow still pays for the time it held:
+// once it ends having held twice a block, the debt parks the flow, and a
+// second flow on the store is served before it runs again.
 func TestChargeIsCappedAtTheLargestBlock(t *testing.T) {
 	r := newRig(t, 8, 6)
-	r.store(1, 1)
+	r.store(1, 1, 2)
 	big := r.add(1, Background, 2*block, 1)[0]
 	whole := r.add(1, Background, block, 1)[0]
 	r.next()
 	r.next()
 	if big.charge != whole.charge || whole.charge != block {
 		t.Errorf("charges of entries of %d and %d bytes = %d and %d, want both %d, the largest block's charge at one byte per nanosecond", 2*block, block, big.charge, whole.charge, block)
+	}
+
+	r.add(1, Background, block, 2)
+	r.s.Done(whole, time.Duration(whole.charge))
+	r.s.Done(big, time.Duration(2*block))
+	r.add(2, Background, block, 2)
+	if e := r.serve(); e.Flow != 2 {
+		t.Errorf("flow of the first dispatch after flow 1's entry of %d bytes held %d ns = %d, want 2: the debt past the capped charge parks flow 1", 2*block, 2*block, e.Flow)
 	}
 }

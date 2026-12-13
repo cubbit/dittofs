@@ -1151,13 +1151,16 @@ func (fc *flowClass) head() *Entry { return fc.queue.next.v }
 // admits, is dispatched at the charge of one largest block, so no dispatch
 // exceeds a quantum, the largest block's estimate. The flow still pays for
 // the whole block: Done debits the worker-time the transfer really held, and
-// the debt left parks the flow for as many rounds as it owes, unless its
-// queue has emptied, which forgives it as for any transfer that overran its
-// estimate. The charge is worker-time, not memory: the transfer holds no
-// whole block in a worker, and FetchRaw fills copy staging with the whole
-// block, reserved from the staging budget at its real size. Charge the real
-// size at dispatch if flows moving such blocks are seen holding workers past
-// their share between corrections.
+// the debt left parks the flow for as many rounds as it owes. The debt is
+// forgiven only as any overrun's is: when the flow's queue has emptied, or
+// when the flow is kept aside as short at a Next's second jump and nothing
+// else dispatches (forgive). The charge is worker-time, not memory: the
+// transfer holds no whole block in a worker, and FetchRaw fills copy staging
+// with the whole block, reserved from the staging budget at its real size.
+// Relocation and a re-home put only blocks their assembler cuts at the
+// current target, so they never reach this cap. Charge the real size at
+// dispatch if flows moving such blocks are seen holding workers past their
+// share between corrections.
 func (s *Sched) charge(x *store, size int64) int64 {
 	size = min(max(size, 0), s.cfg.MaxBlock)
 
