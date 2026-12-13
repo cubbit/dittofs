@@ -30,25 +30,39 @@ import (
 // exportKeyKind is the provider's export key kind, which no package exports.
 const exportKeyKind = "export-key"
 
-// buckets is one in-memory remote store per remote store ID, each behind a
-// fault wrapper, made on first use.
+// buckets is one in-memory remote store per store and namespace, a keys
+// object's place, each behind a fault wrapper, made on first use and made
+// read-only while readOnly is set.
 type buckets struct {
-	mu sync.Mutex
-	m  map[[16]byte]*memory.Wrapper
+	mu       sync.Mutex
+	m        map[[32]byte]*memory.Wrapper
+	readOnly bool
 }
 
-func (b *buckets) of(store [16]byte) *memory.Wrapper {
+func (b *buckets) of(store [16]byte, ns entity.NamespaceID) *memory.Wrapper {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.m == nil {
-		b.m = map[[16]byte]*memory.Wrapper{}
+		b.m = map[[32]byte]*memory.Wrapper{}
 	}
-	w, ok := b.m[store]
+	key := [32]byte(append(store[:], ns[:]...))
+	w, ok := b.m[key]
 	if !ok {
 		w = memory.Wrap(memory.New(time.Now, remote.ChecksumNone))
-		b.m[store] = w
+		w.SetReadOnly(b.readOnly)
+		b.m[key] = w
 	}
 	return w
+}
+
+// setReadOnly makes every place, made or to be made, read-only or not.
+func (b *buckets) setReadOnly(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.readOnly = on
+	for _, w := range b.m {
+		w.SetReadOnly(on)
+	}
 }
 
 // keysServe is escrowServe with the node composing a remote store: Keys
@@ -63,7 +77,9 @@ func keysServe(t *testing.T, edit ...func(*api.Deps)) (*served, *content.Keys, *
 	}}, edit...)...)
 	b := &buckets{}
 	clock := sim.NewTestClock(time.Unix(0, 0))
-	k.KeysObjects = func(_ context.Context, store [16]byte) (keyprov.ControlStore, error) { return b.of(store), nil }
+	k.KeysObjects = func(_ context.Context, store [16]byte, ns entity.NamespaceID) (keyprov.ControlStore, error) {
+		return b.of(store, ns), nil
+	}
 	k.After = clock.After
 	return s, k, b, clock, regs
 }
@@ -101,7 +117,8 @@ func (r *registered) held() int {
 }
 
 // auditedOnly sends the audited writes, a route's, to audited, and every
-// other write, such as a create's dry run of its refusals, to the store.
+// other write to the store: a namespace create's dry run of its refusals is
+// the one write a create makes without an audit record.
 type auditedOnly struct {
 	metadata.ControlPlane
 	audited interface {
@@ -198,8 +215,8 @@ func freshProvider(t *testing.T, s *served, k *content.Keys, b *buckets, store s
 	}
 	p, err := keyprov.New(t.Context(), cfg, keyprov.Deps{
 		Records: s.db.KeyRecords(), Rand: rand.Reader, Store: idOf(t, store),
-		KeysObjects: func(context.Context, entity.NamespaceID) (keyprov.ControlStore, error) {
-			return b.of(idOf(t, store)), nil
+		KeysObjects: func(_ context.Context, ns entity.NamespaceID) (keyprov.ControlStore, error) {
+			return b.of(idOf(t, store), ns), nil
 		},
 	})
 	if err != nil {
@@ -366,12 +383,13 @@ func TestNamespaceCreateRetryKeepsItsKeys(t *testing.T) {
 }
 
 // A create whose commit fails leaves no namespace, and only the one set of
-// keys its step made, under an ID no namespace takes; afterwards Keys holds
-// no registration, so that ID's keys object resolves to nothing, while a
-// committed namespace's resolves from its record to its store's bucket.
+// keys its step made, under an ID no namespace takes, and Keys holds no
+// registration afterwards; a create after it commits with its keys object in
+// its place on the store. How a namespace with no record resolves is the
+// content wiring's test.
 func TestNamespaceCreateFailedCommitLeavesOnlyItsKeys(t *testing.T) {
 	fault := &failOnce{}
-	s, k, b, _, regs := keysServe(t, func(d *api.Deps) {
+	s, _, b, _, regs := keysServe(t, func(d *api.Deps) {
 		fault.ControlPlane = d.Store.(metadata.ControlPlane)
 		d.Store = auditedOnly{fault.ControlPlane, fault}
 	})
@@ -396,18 +414,14 @@ func TestNamespaceCreateFailedCommitLeavesOnlyItsKeys(t *testing.T) {
 	if n := regs.held(); n != 0 {
 		t.Errorf("%d registrations after the failed create, want 0", n)
 	}
-	if _, err := k.KeysObjectsOf(t.Context(), orphans[0]); !errors.Is(err, keys.ErrUnknownMaterial) {
-		t.Errorf("the failed create's keys object: %v, want ErrUnknownMaterial, no registration left", err)
-	}
 
 	r := createNS(s, t, st, `{"remote.prefix":"g/","encrypts":true}`)
 	if r.status != http.StatusCreated {
 		t.Fatalf("a create after the failed one: answered %d %s, want 201", r.status, r.body)
 	}
 	ns := entity.NamespaceID(idOf(t, strings.TrimPrefix(r.header.Get("Location"), "/api/v1/namespaces/")))
-	got, err := k.KeysObjectsOf(t.Context(), ns)
-	if err != nil || got != b.of(idOf(t, st)) {
-		t.Errorf("the committed namespace's keys object: %v, %v; want its store's bucket", got, err)
+	if obj, _, err := b.of(idOf(t, st), ns).GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
+		t.Errorf("the committed namespace's keys object in its place: %d bytes, %v; want it written", len(obj), err)
 	}
 }
 
@@ -416,13 +430,12 @@ func TestNamespaceCreateFailedCommitLeavesOnlyItsKeys(t *testing.T) {
 // no namespace; once the put is let through and the wait has passed, the
 // create commits, its keys object already in the bucket.
 func TestNamespaceCreateWaitsForItsKeysObject(t *testing.T) {
-	s, _, b, clock, regs := keysServe(t)
+	s, _, b, clock, _ := keysServe(t)
 	st, copy := encStore(t, s, `[{"name":"aes-gcm"}]`)
 	if r := verifyEscrow(t, s, st, copy); r.status != http.StatusOK {
 		t.Fatalf("verify-escrow: answered %d %s, want 200", r.status, r.body)
 	}
-	bucket := b.of(idOf(t, st))
-	bucket.SetReadOnly(true)
+	b.setReadOnly(true)
 	body := `{"spec":{"store":"` + st + `","settings":{"remote.prefix":"w/","encrypts":true}}}`
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -452,20 +465,20 @@ func TestNamespaceCreateWaitsForItsKeysObject(t *testing.T) {
 	if n := records(t, s); len(n) != 0 {
 		t.Fatalf("namespace records after the cancelled create: %v, want none", n)
 	}
-	if n := regs.held(); n != 0 {
-		t.Errorf("%d registrations after the cancelled create, want 0", n)
-	}
+	// That a cancelled CreateKeys holds no registration is the content
+	// wiring's test: regs records only successful calls.
 
 	armed = clock.Armed(time.Second)
 	held := s.async(t, http.MethodPost, "/api/v1/namespaces", body, "Idempotency-Key", "waits")
 	await(t, armed, "the retry of the second create's put")
-	bucket.SetReadOnly(false)
+	b.setReadOnly(false)
 	clock.Advance(time.Second)
 	r := within(t, held, "the create once its put passes")
 	if r.status != http.StatusCreated {
 		t.Fatalf("the create once the put passes: answered %d %s, want 201", r.status, r.body)
 	}
-	if obj, _, err := bucket.GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
+	ns := entity.NamespaceID(idOf(t, strings.TrimPrefix(r.header.Get("Location"), "/api/v1/namespaces/")))
+	if obj, _, err := b.of(idOf(t, st), ns).GetControl(t.Context(), remote.RoleKeys); err != nil || len(obj) == 0 {
 		t.Errorf("the bucket's keys object at the record's commit: %d bytes, %v; want it written", len(obj), err)
 	}
 }
@@ -475,7 +488,7 @@ func TestNamespaceCreateWaitsForItsKeysObject(t *testing.T) {
 // namespace on a key-file store with no escrow pass is created, and no key
 // record is made.
 func TestNamespaceCreateWithoutARemoteStoreMakesNoKeys(t *testing.T) {
-	s, _ := escrowServe(t, entity.RoleAdmin)
+	s, k := escrowServe(t, entity.RoleAdmin)
 	st, _ := encStore(t, s, `[{"name":"aes-gcm"}]`)
 	r := createNS(s, t, st, `{"remote.prefix":"e/","encrypts":true}`)
 	if r.status != http.StatusCreated {
@@ -484,6 +497,15 @@ func TestNamespaceCreateWithoutARemoteStoreMakesNoKeys(t *testing.T) {
 	ns := entity.NamespaceID(idOf(t, strings.TrimPrefix(r.header.Get("Location"), "/api/v1/namespaces/")))
 	if got := recordKinds(t, s, ns); len(got) != 0 {
 		t.Errorf("the namespace's key records %v, want none with no remote store composed", got)
+	}
+	// With no remote store composed the read loads no key records, so it
+	// answers whole even with none to load from.
+	k.Records = nil
+	if n, _ := readNS(t, s, ns.String()); n.Status.DataKey != nil {
+		t.Errorf("the namespace's read shows data key %+v, want none", n.Status.DataKey)
+	}
+	if strings.Contains(s.log.String(), "current data key cannot be read") {
+		t.Errorf("the read loaded key records with no remote store composed; log:\n%s", s.log.String())
 	}
 }
 
@@ -533,8 +555,14 @@ func TestNamespaceListSurvivesOneUnreadableKeySet(t *testing.T) {
 	if n, _ := readNS(t, s, bad); n.Status.DataKey != nil {
 		t.Errorf("the unreadable namespace's read shows data key %+v, want none", n.Status.DataKey)
 	}
-	if !strings.Contains(s.log.String(), bad) {
-		t.Errorf("no log line names the namespace %s whose key records failed", bad)
+	warned := false
+	for _, line := range strings.Split(s.log.String(), "\n") {
+		if strings.Contains(line, `"level":"WARN"`) && strings.Contains(line, "current data key cannot be read") && strings.Contains(line, bad) {
+			warned = true
+		}
+	}
+	if !warned {
+		t.Errorf("no Warn line says the current data key of namespace %s cannot be read; log:\n%s", bad, s.log.String())
 	}
 }
 

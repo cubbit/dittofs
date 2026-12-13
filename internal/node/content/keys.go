@@ -42,11 +42,11 @@ type Keys struct {
 	// file may hold.
 	StorageKeys []provider.StorageKey
 
-	// KeysObjects returns the remote store whose bucket holds the keys
-	// objects of store's namespaces. Nil while the node composes no remote
-	// store, which keeps the remote and transform composition behind its
-	// flag: a namespace's create then makes no keys (CreateKeys).
-	KeysObjects func(ctx context.Context, store [16]byte) (provider.ControlStore, error)
+	// KeysObjects returns where ns's keys object lives on store, the remote
+	// store under ns's prefix. Nil while the node composes no remote store,
+	// which keeps the remote and transform composition behind its flag: a
+	// namespace's create then makes no keys (CreateKeys).
+	KeysObjects func(ctx context.Context, store [16]byte, ns entity.NamespaceID) (provider.ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; nil, a timer of the real clock.
 	After func(d time.Duration) <-chan struct{}
@@ -281,9 +281,10 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // namespace's keys object holds the keys, the provider retrying a bucket that
 // refuses its put until ctx ends. An encrypting namespace on a key-file master
 // key with no committed escrow pass is keys.ErrNotEscrowed, naming the key,
-// before any key is made. It registers ns with store, so KeysObjectsOf answers
-// ns before its record names the store, and the caller calls Unregister once
-// its write has committed or failed; a call that fails holds no registration.
+// before any key is made. It registers ns with store, so a provider resolves
+// ns's keys object before its record names the store (objectsOn), and the
+// caller calls Unregister once its write has committed or failed; a call that
+// fails holds no registration.
 //
 // decision: with KeysObjects nil, the node composing no remote store, it runs
 // no check, makes no keys and returns nil, so a namespace's create is what it
@@ -316,7 +317,7 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.Namespa
 	if err != nil {
 		return err
 	}
-	p, err := provider.New(ctx, cfg, k.deps(store, k.KeysObjectsOf))
+	p, err := provider.New(ctx, cfg, k.deps(store, k.objectsOn(store)))
 	if err != nil {
 		return openFailed("", "", err)
 	}
@@ -326,35 +327,48 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, ns entity.Namespa
 
 // Unregister drops CreateKeys' registration of ns, once the create's write
 // has committed, its record then naming the store, or failed, its keys left
-// as orphans that KeysObjectsOf resolves to no store.
+// as orphans with no record.
 func (k *Keys) Unregister(ns entity.NamespaceID) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	delete(k.creating, ns)
 }
 
-// KeysObjectsOf is the remote store holding ns's keys object: its store's,
-// as CreateKeys registered it while ns's create runs, else as ns's record
-// names it. A namespace with neither is keys.ErrUnknownMaterial. A provider's
-// Deps.KeysObjects is wired to it.
-func (k *Keys) KeysObjectsOf(ctx context.Context, ns entity.NamespaceID) (provider.ControlStore, error) {
-	if k.KeysObjects == nil || k.Settings == nil {
-		return nil, fmt.Errorf("content: the node composes no remote store: %w", keys.ErrMaterialUnavailable)
-	}
-	k.mu.Lock()
-	store, ok := k.creating[ns]
-	k.mu.Unlock()
-	if !ok {
-		n, found, err := k.Settings.Namespace(ctx, ns)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("content: read namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
-		case !found:
-			return nil, fmt.Errorf("content: namespace %s has no record and no create in flight: %w", ns, keys.ErrUnknownMaterial)
+// objectsOn is the Deps.KeysObjects of a provider of store's configuration:
+// ns's keys object on the store a create in flight registered ns with, else
+// on the store ns's record names, else, for a namespace with no record, on
+// store itself, the store whose walk of the key records found ns.
+//
+// decision: a namespace with no record, a deleted one whose records await
+// their drain or an orphan of a create that failed after its keys, is
+// resolved to the store of the provider that reached it, so a master-key
+// rotation re-wraps its records as any other namespace's and they pin no
+// retired key file. The key records list such a namespace under every store,
+// so a provider of another configuration that owns its master key, two stores
+// sharing a key file, writes its keys object on its own store instead; a read
+// of that object then fails authentication and is repaired by the next write.
+// Record each key set's store with its records once stores share key files.
+func (k *Keys) objectsOn(store [16]byte) func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
+	return func(ctx context.Context, ns entity.NamespaceID) (provider.ControlStore, error) {
+		if k.KeysObjects == nil || k.Settings == nil {
+			return nil, fmt.Errorf("content: the node composes no remote store: %w", keys.ErrMaterialUnavailable)
 		}
-		store = n.Store
+		k.mu.Lock()
+		at, ok := k.creating[ns]
+		k.mu.Unlock()
+		if !ok {
+			n, found, err := k.Settings.Namespace(ctx, ns)
+			switch {
+			case err != nil:
+				return nil, fmt.Errorf("content: read namespace %s: %w: %w", ns, keys.ErrMaterialUnavailable, err)
+			case found:
+				at = n.Store
+			default:
+				at = store
+			}
+		}
+		return k.KeysObjects(ctx, at, ns)
 	}
-	return k.KeysObjects(ctx, store)
 }
 
 // CurrentDataKey is the ID and fingerprint of ns's current data key, read

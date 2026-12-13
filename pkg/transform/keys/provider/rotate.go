@@ -239,18 +239,6 @@ func (p *Provider) RotateMasterKey(ctx context.Context) error {
 			failed = append(failed, fmt.Errorf("provider: rotation stopped before namespace %s: %w", t.ns, err))
 			return errors.Join(failed...)
 		}
-		// decision: a namespace whose keys object resolves to no store, an
-		// orphan of a namespace create that made its keys and then failed, is
-		// skipped with a warning before any wrap: no record names its store,
-		// so its records could never be written, and failing on it would fail
-		// every rotation of the configuration. Its records stay under the old
-		// master key, which the retired file's removal then still refuses
-		// for, until a namespace's removal erases them. Withdraw it once
-		// orphaned records are swept.
-		if _, err := p.objects(ctx, t.ns); errors.Is(err, keys.ErrUnknownMaterial) {
-			p.log.WarnContext(ctx, "key records of a namespace with no store are left under their master key", "namespace", t.ns.String(), "err", err)
-			continue
-		}
 		if err := p.rewrap(ctx, t.ns, t.rows, primary, mk, encrypting); err != nil {
 			// Named, since a joined ctx or wrap-count error names no
 			// namespace; a ctx that ends inside it fails this namespace.

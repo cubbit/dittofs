@@ -132,8 +132,7 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // that ID (RFC 5 Appendix B.2), so a conflict retry of the write reuses the ID
 // and the keys. Before any key is made it runs the write's own refusals, the
 // whole create in a transaction that commits nothing, so a create the write
-// would refuse makes no keys. An encrypts that is not true or false is left to
-// the write, which refuses it, and makes no keys.
+// would refuse makes no keys.
 //
 // decision: the API never changes a component, yet this step writes the
 // namespace's key records in the provider's own transaction, outside the
@@ -144,23 +143,39 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // provider retrying until the request's context ends. Withdrawn once the
 // node's reconcile makes a namespace's keys from its committed record.
 //
-// ponytail: a request whose write still fails after the dry run, a conflict
-// that turns into a refusal or a commit that fails, or a client's retry that
-// finds no idempotency record, leaves the keys made here under an ID no
-// namespace takes, up to four small rows. They stay until a namespace's
-// removal erases its keys, which lands with the provider's removal: under a
-// key file each spent four wraps of the master key's count, a rotation skips
-// them and leaves them under the old master key, and the escrow gate counts
-// the configuration as encrypting once one holds a data key. Sweep the
-// records whose namespace has no record if a store shows them accumulating.
+// decision: the dry run is createNamespace itself, run a second time in a
+// transaction that commits nothing, so it costs a create's reads twice: every
+// namespace's prefix and its store's location, the settings table's walk.
+// It is kept whole rather than replaced by a hand-written subset of the
+// refusals, which would drift from the write's. Overturned when that second
+// pass shows in a profile of creates.
+//
+// ponytail: the dry run does not close every path to an orphan, keys made
+// here under an ID no namespace record takes. These still make one: two
+// requests sharing an Idempotency-Key that both miss the replay record and
+// both make keys, one of them then answered as the other's replay; a refusal
+// the route makes around the core and the dry run does not repeat, a stale
+// If-Match (412), a managed record or a hidden one; a create or a chain
+// change committed while this request is held open on a refusing bucket,
+// which makes the write refuse a prefix or an encrypts the dry run passed, a
+// window as long as the bucket's outage; a conflict that turns into a
+// refusal, a commit that fails, and a client's retry that finds no
+// idempotency record. An orphan costs only its stored records, up to four
+// small rows and, under a key file, the four wraps its creation counted; a
+// master-key rotation re-wraps it as any namespace, so it pins no retired key
+// file, and once one holds a data key the escrow gate counts the
+// configuration as encrypting. They stay until a namespace's removal erases
+// its keys, which lands with the provider's removal; sweep the records whose
+// namespace has no record if a store shows them accumulating.
 func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceStep, error) {
 	step := namespaceStep{id: entity.NewNamespaceID()}
 	spec := rq.Body.Spec
-	stated := string(spec.Settings[keyEncrypts])
-	st, err := entity.ParseShareID(spec.Store)
-	if rq.d.Keys == nil || err != nil || (stated != "true" && stated != "false") {
+	if rq.d.Keys == nil {
 		return step, nil
 	}
+	// The dry run refuses a store ID that does not parse and an encrypts that
+	// is not true or false before any key is made.
+	st, _ := entity.ParseShareID(spec.Store)
 	refusals := func() error {
 		err := rq.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 			_, _, err := createNamespace(ctx, tx, writeIn[namespaceDoc, namespaceStep]{Body: rq.Body, Step: step, d: rq.d})
@@ -171,7 +186,7 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 		}
 		return err
 	}
-	if err := rq.d.Keys.CreateKeys(ctx, st, step.id, stated == "true", refusals); err != nil {
+	if err := rq.d.Keys.CreateKeys(ctx, st, step.id, string(spec.Settings[keyEncrypts]) == "true", refusals); err != nil {
 		if errors.Is(err, keys.ErrNotEscrowed) {
 			// Its text names the master key by ID, never a byte of it.
 			return step, &componentError{field: storeMaterials, detail: err.Error(), err: err}
@@ -482,9 +497,13 @@ var namespace = watching[apiv1.Namespace]{
 	tag: func(n apiv1.Namespace) uint64 { return n.Generation },
 	// decision: the ETag and ?wait= follow the record's generation alone, so a
 	// rotation of the data key, which writes key records and not the
-	// namespace's record, wakes no waiter and leaves the ETag as it was.
-	// Overturned if a reader must wait on the data key: fold its ID into the
-	// tag then.
+	// namespace's record, wakes no waiter and leaves the ETag as it was; so
+	// does a data key dropped from the answer because its records cannot be
+	// read, so a conditional read answered 304 hides that it is gone. Every
+	// read of such a namespace logs its Warn again, so a list or a ?wait= loop
+	// repeats it once per answer. Overturned if a reader must wait on the
+	// data key, or the Warns flood a log: fold its ID into the tag, or log
+	// each namespace's failure once, then.
 	until: changes(func(first, now apiv1.Namespace) bool {
 		return first.Generation != now.Generation
 	}),

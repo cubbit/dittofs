@@ -331,27 +331,21 @@ tests can cite them. Where another epic does the rest, the row says so.
 - **D6, keys are created before the namespace record commits.** The escrow refusal must leave no
   namespace, and the provider writes key records in its own transaction, not the control plane's, so
   the create's pre-write step draws the namespace's ID and calls `CreateKeys`, and the transaction
-  then writes the record under that ID. Before `CreateKeys`, the pre-write step refuses an
-  `encrypts` that is missing or differs from the store's chain, read untracked (D5's check, which
-  the transaction repeats tracked), so a mismatch is `400` with no key record made, not
+  then writes the record under that ID. Before `CreateKeys`, the pre-write step runs the write's own
+  refusals, the whole create (`createNamespace`) in a transaction that commits nothing, so a create
+  the write would refuse (a setting the table refuses, a prefix another namespace holds, an
+  `encrypts` missing or different from the store's chain) is refused with no key record made, not
   `not_escrowed` or a set of records under an ID no namespace takes. `CreateKeys` returns only once
   the namespace's `keys` object put has succeeded (E8's R8, R9), so the record commits after the
   bucket holds its keys; since no record names the namespace's store yet, `Keys.CreateKeys`
   registers the drawn ID with the store it is called for, and `Deps.KeysObjects` answers that ID
   from it (§9, needs on the RFC 8 offload plan's epic 21); the create unregisters it once its
   transaction loop has ended, committed or failed, so the registrations held are those of the
-  creates in flight: a committed record names the store, and a failed create's ID then resolves to
-  no store. Before `CreateKeys` the step also runs the write's own refusals (the settings table and
-  the prefix check) in a transaction that commits nothing, so a create the write would refuse makes
-  no keys. The pre-write step runs once per request, so a conflict
-  retry of the transaction reuses the ID and the keys; a request whose transaction fails, or a
-  client's retry that finds no idempotency record, draws a new ID and leaves the first one's records
-  under an ID no namespace holds. `ponytail:` those records stay until a namespace's removal erases
-  its keys, which lands with `Provider.Remove` (RFC 9): each costs up to four small rows and four
-  wraps of the master key's count, `RotateMasterKey` skips it (its keys object resolves to no store,
-  `keys.ErrUnknownMaterial`) and leaves it under the old master key, so that key's retired file
-  stays, and the escrow gate counts the configuration as encrypting once one holds a data key;
-  sweep records whose namespace has no record if a store shows them accumulating. A `decision:`
+  creates in flight. A namespace with no record, a deleted one awaiting its drain or an orphan, is
+  answered on the store of the provider whose walk found it, so `RotateMasterKey` re-wraps it as
+  any namespace and it pins no retired key file. The pre-write step runs once per request, so a
+  conflict retry of the transaction reuses the ID and the keys; the paths that still leave an
+  orphan are listed at the step's `ponytail:` marker, which also says what one costs. A `decision:`
   marker at the step says it breaks the rule that the API never changes a component: it writes key
   records outside the control-plane transaction with no audit record, puts the keys object and
   registers the ID, because the escrow refusal must leave no namespace record, and it holds the
@@ -705,8 +699,8 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
     content wiring's `Deps.KeysObjects` answers a namespace with no record yet, and returns once the
     `keys` object put has succeeded (D6); `Keys.Unregister(ns entity.NamespaceID)`,
     which the create calls once its transaction loop ends, committed or failed (D6).
-  - `res_namespaces.go`: the create's pre-write step draws the ID, reads `encrypts` from the request,
-    refuses it missing or different from the store's chain (D5's check, untracked here), and only
+  - `res_namespaces.go`: the create's pre-write step draws the ID, runs the write's own refusals
+    (the whole create, D5's check among them) in a transaction that commits nothing, and only
     then calls `CreateKeys` before the transaction, which writes the record under that ID (D6); the
     read adds the current data key's ID and fingerprint to the namespace's status, absent for a
     namespace that does not encrypt (Appendix B.6's "the key ID itself is read through the management

@@ -116,8 +116,6 @@ type Deps struct {
 	Rand io.Reader
 	// KeysObjects returns the remote store holding ns's keys object, which
 	// every write of ns's key records puts before it commits.
-	// keys.ErrUnknownMaterial names a namespace with no store, whose records
-	// RotateMasterKey skips.
 	KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)
 	// After returns a channel closed once d has passed, the wait between two
 	// tries of a keys object's put; a timer of the real clock when nil.
