@@ -2210,8 +2210,8 @@ damaged.
 **Its header.** Version, `k`, `m`, the original length, and one CRC per fragment.
 
 **Bound.** `MaxEncodedLen(n) = n + m × ceil(n / k) + header`, where the header is
-a fixed size: version, `k`, `m`, an 8-byte original length and `k + m` CRCs, 35 B
-at `k = 4`, `m = 2`. Its overhead, `m × ceil(n / k) + header`, never decreases as `n`
+a fixed size: version, `k` and `m`, 1 byte each, an 8-byte original length and
+`k + m` 4-byte CRCs, 3 + 8 + 6 × 4 = 35 B at `k = 4`, `m = 2`. Its overhead, `m × ceil(n / k) + header`, never decreases as `n`
 grows, as [§3.1](#3.1%20Interfaces) requires: at `k = 4`, `m = 2` a 4,093-byte chunk and a
 4,096-byte one each add 2,048 B plus the header, and a 4,097-byte one 2,050 B. Had
 the padding been stored, the body would be `ceil(n / k) × (k + m) + header` and its
