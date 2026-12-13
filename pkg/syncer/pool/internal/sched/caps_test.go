@@ -237,6 +237,26 @@ func TestFlowCapBindsOnlyWhileSiblingWaits(t *testing.T) {
 	}
 }
 
+// Pool 8, cap 6, two stores with 20 blocks each, store 1's bound at 1. A
+// store held at its bound, below its cap, does not count as waiting, so
+// store 2 passes its cap beside it and the pool fills: 1 and 7. Counting the
+// bound-held store as waiting stops store 2 at its cap and idles a worker.
+func TestBoundHeldStoreLetsAnotherPassItsCap(t *testing.T) {
+	r := newRig(t, 8, 6)
+	r.store(1, 1)
+	r.store(2, 10)
+	r.add(1, Background, block, 20)
+	r.add(10, Background, block, 20)
+	r.s.setBound(1, 1)
+
+	for e := r.s.Next(); e != nil; e = r.s.Next() {
+	}
+
+	if h1, h2 := r.held(1), r.held(2); h1 != 1 || h2 != 7 {
+		t.Fatalf("store 1 at bound 1 holds %d, store 2 beside it holds %d; want 1 and 7", h1, h2)
+	}
+}
+
 // The per-store bound: set below the cap, it binds a lone store with nothing
 // else waiting, and the store rejoins at its own Done; at the cap it binds
 // nothing and the lone store holds 8 of 8. A bound read as a gate only while

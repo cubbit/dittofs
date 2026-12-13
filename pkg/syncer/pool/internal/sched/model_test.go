@@ -24,7 +24,9 @@ import (
 // since it copies sched's decisions. The check against the syncer's design
 // (RFC 3 §2.9, §2.10 and §6) is the invariant layer below the model:
 // checkDispatch, checkAdmission, checkPlace, turnStarted, and the ledger's
-// reset rule in check, each reading the model's plain counts and queues.
+// reset rule and the bounds on both quanta in check. Not all of it is
+// independent of the model's rings and wheels; the comment above waits says
+// which checks inherit them.
 //
 // What it takes from the RFC's text:
 //
@@ -1672,9 +1674,39 @@ func (r *run) doCloseFlow(f sched.FlowKey) {
 	r.open = dropFrom(r.open, f)
 	r.logf("CloseFlow(%d)", f)
 
-	got, want := r.s.CloseFlow(f), r.m.closeFlow(f)
+	got := r.s.CloseFlow(f)
+	reasons := refusals(got)
+	want := r.m.closeFlow(f)
+
 	if !slices.Equal(got, want) {
 		r.failf("CloseFlow(%d) refused %s, the model %s", f, r.names(got), r.names(want))
+
+		return
+	}
+
+	r.checkRefusals("CloseFlow", reasons, want)
+}
+
+// refusals copies each entry's reason as the scheduler wrote it, before the
+// model, sharing the entries, writes its own over it: checkRefusals compares
+// the scheduler's reasons, and checkAdmission reads the model's, written
+// after.
+func refusals(es []*sched.Entry) []sched.Reason {
+	out := make([]sched.Reason, len(es))
+	for i, e := range es {
+		out[i] = e.Refused
+	}
+
+	return out
+}
+
+// checkRefusals compares the scheduler's reasons, copied by refusals, with
+// the model's on the same entries.
+func (r *run) checkRefusals(call string, got []sched.Reason, es []*sched.Entry) {
+	for i, e := range es {
+		if got[i] != e.Refused {
+			r.failf("%s refused %s as %v, the model as %v", call, r.name(e), got[i], e.Refused)
+		}
 	}
 }
 
@@ -1719,6 +1751,7 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 
 	pre := r.admission(e)
 	gotV, gotErr := r.s.Add(e)
+	reasons := refusals(gotV)
 	wantV, wantErr := r.m.add(e)
 
 	if gotErr != wantErr || !slices.Equal(gotV, wantV) {
@@ -1726,6 +1759,8 @@ func (r *run) doAdd(f sched.FlowKey, c sched.Class, size int64) {
 
 		return
 	}
+
+	r.checkRefusals("Add", reasons, wantV)
 
 	r.checkAdmission(e, pre, wantV, wantErr)
 }
@@ -1937,9 +1972,19 @@ func className(c sched.Class) string {
 	return [...]string{"demand", "background", "speculation"}[c]
 }
 
-// The invariants, checked on the model's plain counts and queues rather than
-// on its rings and wheels, as RFC 3's §6 states them and the scheduler reads
-// them.
+// The invariants, as RFC 3's §6 states them and the scheduler reads them.
+// The class order, the in-flight, waiter and queue bounds, the admission
+// rules, the ledger's reset rule and the no-idle check after a nil Next read
+// the model's plain counts and queues, independent of its rings and wheels.
+// The rest inherit the model's parking: work waiting (waits) reads its flow
+// wheel, a flow's due round and its store's caught-up round, since a parked
+// flow is not work waiting, so the cap and fair-share checks trust the
+// model's parking; the head's wait bound counts turns over its rings; the
+// bounds on the model's and the scheduler's quanta read which stores are on
+// the model's ring; and checkPlace is the
+// model's check of itself. A parking fault the model shares with the
+// scheduler is caught, if at all, by the no-idle check, once nothing else
+// dispatches.
 
 // waits reports whether fc has work that can run in its class: a queued
 // entry, its flow not parked for a debt its store's rounds, caught up, have
@@ -2256,6 +2301,34 @@ func (r *run) check() {
 
 	if m.inflight > m.cfg.Pool || m.waiters > m.cfg.Waiters {
 		r.failf("S1/S20: %d in flight of %d, %d waiters of %d", m.inflight, m.cfg.Pool, m.waiters, m.cfg.Waiters)
+	}
+
+	// The quanta, the model's and the scheduler's, over the stores on the
+	// ring with work waiting: at least each one's estimate, and at most twice
+	// the largest of them. A store spliced back and not yet visited, or off
+	// the ring at its cap, is not counted.
+	for c, k := range m.cls {
+		var hi int64
+		var lo *mStore
+
+		for _, x := range m.stores {
+			if x.sc[c].where == onRing && m.storeWaits(x, sched.Class(c)) && x.est >= hi {
+				hi, lo = x.est, x
+			}
+		}
+
+		if lo == nil {
+			continue
+		}
+
+		for _, q := range []struct {
+			who string
+			q   int64
+		}{{"the model's", m.quantum(k)}, {"the scheduler's", r.s.Quantum(sched.Class(c))}} {
+			if q.q < hi || q.q > 2*max(1, hi) {
+				r.failf("%s %s quantum %d is outside [%d, %d], store %d's estimate and twice it", q.who, className(sched.Class(c)), q.q, hi, 2*max(1, hi), lo.key)
+			}
+		}
 	}
 
 	for _, fl := range m.flows {

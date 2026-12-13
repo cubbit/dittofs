@@ -579,10 +579,11 @@ already state with their two exceptions.
   - S17, accepted text: "No dispatch gives a store more workers of a half than its cap while another
     store has work waiting in the class being served, nor more than its throttle limit; …; and no
     store holding a worker gets another beyond its fair share while another store with work waiting
-    in that class holds none." This epic checks S17 with D3's one-round lag of *n* while stores
-    rejoining from the store wheel wait for their turns, as the user accepted on 2026-11-27 (R28);
-    RFC 3's text does not change for it. Without the class, a store with only speculation waiting caps a store
-    whose demand it cannot overtake, and workers idle (pool 8, cap 6: 2 idle). Without "holding a
+    in that class holds none. A store held at its throttle limit, below its cap, does not count as
+    waiting, so another store may pass its cap beside it." This epic checks S17 with D3's
+    one-round lag of *n* while stores rejoining from the store wheel wait for their turns, as the
+    user accepted on 2026-11-27 (R28); RFC 3's text does not change for it. Without the class, a
+    store with only speculation waiting caps a store whose demand it cannot overtake, and workers idle (pool 8, cap 6: 2 idle). Without "holding a
     worker", a pool of 1 with two stores waiting breaks it on every dispatch. Checked at dispatch,
     since a lone store above its cap when another arrives is not preempted (§2.9: "the cap binds
     from then on"). The same edit makes §2.9's cap paragraph ("the per-store cap applies only while
@@ -597,7 +598,9 @@ already state with their two exceptions.
     cap binds from then on" stays, read as binding each later dispatch. §8.4's fairness bullet ("no
     flow or store above its cap (B3)") becomes "no dispatch takes a flow or store past its cap while
     another has work waiting (B3)"; that §8.4 edit was added after the acceptance and follows from
-    the accepted cap text. Otherwise RFC 3 contradicts itself.
+    the accepted cap text. R26's exception, a store held at its throttle limit not counting as
+    waiting, is stated in S17, §2.9's cap bullet, §2.10's cap row and §8.4's fairness bullet.
+    Otherwise RFC 3 contradicts itself.
   - O(1) dispatch, the user's decision of 2026-11-26: §2.9's "Each dispatch costs O(1)" gains
     "except when every flow of a class is in debt past the 63-round cap of the scheduler's debt
     wheel, when one `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds", and §8.4's B2 bullet
@@ -1081,8 +1084,13 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   wheel wait for their turns, the jumps and the forgiveness at a `Next`'s second jump, a sitting-out
   store's slot estimate (`wheelEst`), and the cap on the credit a turn cut short by a cap keeps,
   one quantum of its own store; D7's and D8's victims; `SetRate`'s moves between buckets. The
-  invariant layer, the RFC check, reads the model's plain counts and queues, never its rings or
-  wheels, and a few fields the model records for it at its turn ends, releases and placings (the
+  invariant layer, the RFC check, reads the model's plain counts and queues for the class order,
+  the bounds, admission, the ledger's reset rule and the no-idle check after a nil `Next`; the cap
+  and fair-share checks read work waiting through the model's flow wheel, due and caught-up round,
+  and so inherit its parking, the wait bound counts turns over its rings, and the bounds on the
+  model's and the scheduler's quanta over the stores on the model's ring with work waiting (at
+  least each one's estimate, R19, and at most twice the largest, R23) read its ring; and a few
+  fields the model records for it at its turn ends, releases and placings (the
   quantum a flow may carry credit of, `lastQ` and `endQ`, and `stale`, set when a flow's head is
   removed, or when its store's estimate changes so that neither its own quantum nor `lastQ`
   covers its head, until its turn, a correction or its leaving the ring judges it again): RFC 3
