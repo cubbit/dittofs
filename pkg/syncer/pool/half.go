@@ -90,12 +90,10 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 // namespace may lower its block target with no migration, since moving every
 // block of a petabyte store is not practical, so blocks cut under the higher
 // target stay in the store, and a raw copy of one, a copying backup's or a
-// restore's, must still be put. Relocation and a re-home re-assemble live
-// chunks at the current target, so their blocks stay within this figure.
-// Sizing memory and charges at the format's largest target would cost about
-// twelve times the memory at the defaults, for blocks only a raw path moves;
-// such a block is admitted and dispatched at this figure's charge (see
-// sched's charge).
+// restore's, must still be put. Sizing memory and charges at the format's
+// largest target would cost about twelve times the memory at the defaults,
+// for blocks only a raw path moves; such a block is admitted and dispatched
+// at this figure's charge (see sched's charge).
 func LargestBlock(c Config) (int64, error) {
 	n, err := c.largestBlock()
 	if err != nil {

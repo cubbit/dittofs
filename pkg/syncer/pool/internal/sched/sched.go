@@ -1152,9 +1152,10 @@ func (fc *flowClass) head() *Entry { return fc.queue.next.v }
 // exceeds a quantum, the largest block's estimate. The flow still pays for
 // the whole block: Done debits the worker-time the transfer really held, and
 // the debt left parks the flow for as many rounds as it owes. The debt is
-// forgiven only as any overrun's is: when the flow's queue has emptied, or
-// when the flow is kept aside as short at a Next's second jump and nothing
-// else dispatches (forgive). The charge is worker-time, not memory: the
+// forgiven only as any overrun's is: when the flow's queue has emptied with
+// nothing running, when the flow is kept aside as short at a Next's second
+// jump and nothing else dispatches (forgive), or past the minDeficit floor,
+// a debt beyond 2^61 ns, about 73 years. The charge is worker-time, not memory: the
 // transfer holds no whole block in a worker, and FetchRaw fills copy staging
 // with the whole block, reserved from the staging budget at its real size.
 // Relocation and a re-home put only blocks their assembler cuts at the
