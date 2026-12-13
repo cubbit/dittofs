@@ -25,7 +25,9 @@ device).
 **Epic 19 estimate: 12 subtasks, 41 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `WithRefs`, `WithDevices`,
 `AcknowledgeLoss` and `ReopenOwingReconcile`, refusing by name, the proposed controls `HoldNextVisit`,
-`HoldReconcileAfterMarkCheck`, `HoldReconcileBeforeClose` and `ImportRef`, and the thirteen entries
+`HoldReconcileAfterMarkCheck`, `HoldReconcileBeforeClose`, `ImportRef` and `CrashStore` (the
+metadata store host's crash, which `TestRFC8A_DurableCommits` calls and this epic builds, T19.5),
+and the thirteen entries
 whose rows this epic turns green; epic 11's frozen `Stats` fields `LedgerMismatches` and
 `JournalStats.ReseedFilesRemaining`; epic 14's tenants and rebuilds (its T14.1, T14.2, T14.5), which
 the late attach runs; epic 15's block record `entity.Encoding` (its D6, T15.3), which the census
@@ -39,6 +41,11 @@ T19.5, T19.7 and T19.8 run over, and its epic 7b for `DropOlder` and `Reconciled
 T19.12.
 **Blocks:** the RFC 5 plan's epic 10, whose census listing reads T19.1's view; epic 20, whose
 `material_destroyed` evaluation reads the same census (T19.1); the integration epic, through S4.
+
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
 
@@ -414,7 +421,7 @@ pkg/engine/
   enginetest/             T19.2  WithRefs; T19.3 HoldNextVisit; T19.6 WithDevices(n); T19.8 AcknowledgeLoss; T19.10 ReopenOwingReconcile, ImportRef; T19.12 the two reconcile holds
   enginetest/journal.go   T19.3  MarkOffloaded; T19.10 DropOlder, Reconciled, each after its suite row
   conformance/            the rows' entries removed, each with the subtask that turns it green
-test/engine/known.yaml    T19.2  messages rewritten; T19.4 to T19.12 entries removed
+test/engine/offload-known.yaml  T19.2  messages rewritten; T19.4 to T19.12 entries removed
 .planning/rfc-8-offload-engine-plan.md  the two §6.1 rows of D5 and D9; the census row over relocation and import (D1)
 docs/internals/rfcs/rfc-8-engine.md     T19.8  §15.1's "§2.5 journal gone" row wording (D6)
 ```

@@ -1,0 +1,110 @@
+# The engine's offload rows that fail today, one entry per test, never a pattern, each naming
+# the epic expected to turn it green. Every row composes the carver, the chain and the syncer,
+# so each fails at the fixture's refusal of the carver, its first component, until those are
+# composed; the entry keys on the test's name, so the shared refusal describes only that test.
+# A test whose legs are subtests has an entry per subtest and none of its own: the grader
+# counts a parent failing only through known subtests as known.
+# A test that starts to pass fails the run: remove its entry in the change that turned it green.
+- test: TestRFC8A_PerBlockReporting
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.8 per-block reporting: of three block commits the second fails, and the journal marks exactly the first and third blocks'' extents. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_GuardAcrossARemoval
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.4 guard across a removal: an offer waits for a truncate stalled between its journal step and its transaction, and no ref lies past the size after both. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_GuardIsNotAFence
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.4 guard is not a fence: two engines each believing it is primary for one file, and the store refuses the stale primary''s offload and existence commits. Waits on the fixture composing the carver and the chain (epic 15), the syncer with the offload pass and a second primary (epic 16), and the store''s comparison of the fenced epoch, which a single node skips and the cluster stage brings, which turns it green.'
+  issue: '#6580'
+
+- test: TestRFC8A_MintedNamesAndIntents
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.6 minted names and intents: a retried put keeps its name and bytes, a new pass mints a new name, a removed intent fails the commit and the content is offered again, and a delayed delete touches no committed block. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_Widening
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.7 widening: a release of an offloaded neighbour succeeds mid-pass, the pass widened over it reads the neighbour''s frozen old bytes, and the new refs read correctly. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_StretchEnds
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.7 stretch ends: passes cut short report no byte past what they consumed, restart at a content boundary, chunk as one pass over the file would, and the tail is offloaded within the age ceiling. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_TransferSurvivesARemoval/truncate
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a truncate: two passes in flight, one per file, each with its upload stalled, one removal recorded before its commit and one after; the commit drops the refs inside the removal and a straddler whole, and offers its outside part again. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_TransferSurvivesARemoval/deallocate
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a deallocate: two passes in flight, one per file, each with its upload stalled, one removal recorded before its commit and one after; the commit drops the refs inside the removal and a straddler whole, and offers its outside part again. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_TransferSurvivesARemoval/release
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a release: two passes in flight, one per file, each with its upload stalled, one release recorded before its commit and one after; both passes complete, and neither file keeps a ref or a mark. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_TransferSurvivesARemoval/clone
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 8.3 transfer survives a removal: the leg under a clone onto the file: two passes in flight, one per file, each with its upload stalled, one removal recorded before its commit and one after; the commit drops the refs inside the removal and a straddler whole, and offers its outside part again. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_OverwriteOfAnOffloadedExtentWaitsForExistence
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 5.1 overwrite waits for existence, the offload half: an overwrite inside an offloaded extent answers only after its overwrite record commits, and once the journal drops its record the range reads Lost, never the offloaded bytes. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8A_DurableCommits
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 5.1 durable commits: after a crash of the metadata store''s host right after an offload commit was reported and marked, every extent the journal marks is covered by a committed ref. The store host''s crash is a fixture control not built yet. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the restart''s re-offer and reseed (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_RestartReoffer
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 restart re-offer: a crash between put and commit offers the extents again under a new name and the restart abandons the first object''s intent and retires its record (single node), and a crash between commit and report re-offers every chunk, writes no ref, leaves its block born dead and the extents evictable. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the restart''s re-offer and reseed (epic 19), which turns it green.'
+  issue: '#6315'

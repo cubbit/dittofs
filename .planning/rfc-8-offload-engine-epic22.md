@@ -22,9 +22,9 @@ citation is `develop`'s text. The code lands on `develop`, and the paths below a
 S3 store, `codec.Store` over it and the syncer from a store configuration, and `syncertest`'s Group A
 suite runs against LocalStack behind a fault proxy. **S6**, journal offload half built: every row, the
 soak and every benchmark run over the real journal. **S4**, offload complete in the fixture (epics 13
-to 20), with **S5**'s two halves. **Epic 12**: the rows in `engine-conformance` and
-`test/engine/known.yaml`, and `enginetest`'s `WithCarver`, `WithChain` and `WithRefs` (no argument,
-E12's D1) and `(*Fixture).FaultRemote`, which epic 16 makes real; the syncer the fixture composes for
+to 20), with **S5**'s two halves. **Epic 12**: the rows in `engine-offload` and
+`test/engine/offload-known.yaml` (its D9), and `enginetest`'s `WithCarver`, `WithChain` and `WithRefs` (no argument,
+E12's D1) and `(*Fixture).Remote()`, faulted with `memory` rules (epic 12's D2 amendment), which epic 16 makes real; the syncer the fixture composes for
 every engine (epic 16's D9), with no option, since epic 21 deletes `WithSyncer` (its D11). **The RFC 4 plan's
 epic 3**: `pkg/remote/s3/s3fault` (the transport under the S3 client, its `Inject` rules, its record of
 the requests that reached it, `FreshBucket`), the `service:localstack` needs entry and
@@ -35,6 +35,13 @@ compares against.
 row for the soak (RFC 3 §8.1) closes on the first scheduled nightly run of T22.5's option. Later
 changes of the settled defaults, and the first real-service run, are read against the series this
 epic starts on the reference box.
+
+**Offload rows' suite and known file (epic 12's D9):** epic 12's rows run in the `engine-offload`
+suite under the `engine_offload` build tag, and their entries live in
+`test/engine/offload-known.yaml`, not `test/engine/known.yaml`, which keeps v1.0's entries. Where
+this document rewrites or removes the `known.yaml` entry of an epic 12 row, read
+`offload-known.yaml`, and where it runs an epic 12 row in `engine-conformance`, read
+`engine-offload`.
 
 ---
 
@@ -49,9 +56,9 @@ six benchmarks, the settling sub-benchmarks and three counted checks that run on
 
 **At the end of the epic:**
 
-- `test/engine/known.yaml` holds no entry naming an issue of epics 11 to 22 or #5757, and
-  `test/engine/soak-known.yaml` holds none; `engine-conformance` is green on every pull request
-  (T22.6);
+- `test/engine/offload-known.yaml` holds no entry but #6580's, `test/engine/known.yaml` none naming an issue
+  of epics 11 to 22 or #5757, and `test/engine/soak-known.yaml` none; `engine-offload` and
+  `engine-conformance` are green on every pull request (T22.6);
 - `engine-soak` replays its seeds with offload, eviction and remote reads composed, faults at every
   pipeline step and read step that calls a dependency, and partitions to the remote store and to the
   metadata store, on every pull request (T22.4);
@@ -113,7 +120,7 @@ RFC 8 §15 and §16 and RFC 13 Appendix B edits that record the results; `tests.
   reads, local space, restart and the reconcile, and health, drain and salvage. Each turns its rows
   green and removes their entries.
 - **E14**, epic 14, the work queue, whose D5 registers the offload and removal sources' limits as
-  constants these benchmarks measure; **E16**, epic 16, which makes `FaultRemote` real and builds the
+  constants these benchmarks measure; **E16**, epic 16, which makes `Remote()` and `RemoteOf` real and builds the
   gates' switch the §3.2 row reruns under; **E17**, epic 17, whose fill bound and read table size B4
   measures; **E18**, epic 18, which closes #5757.
 - **E21**, epic 21, the integration epic: the node composes offload.
@@ -162,7 +169,7 @@ Every obligation the sources place on this epic. Where the check is another epic
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | Every Group A row epic 12 catalogues passes over the real journal and the composed components, its entry removed: §3.2 no gate is safety, §6.8 per-block reporting, §4.1 verifier inputs (the offloaded loss), §6.4 guard across a removal, §8.3 transfer survives a removal, §2.5 restart re-offer, journal gone and attach after a device loss (the acknowledgement), metadata reconcile, `Bind` takes over the reconcile's handle, unsuitable journal at start, unread range at start, reseed gates offer and eviction, §6.6 minted names and intents, §6.7 widening and stretch ends, §9.1 clone keeps writes outside its extent (offload half) and no pre-clone fill (a demand read's leg), §6.4 guard is not a fence, §7.1 stale ref and the order, §7.2 streaming, verified, fill cannot fail a read and fill loses to a write, §7.7 re-resolution, §5.1 durable commits and overwrite waits for existence (offload half), §7.6 zero ref under an overwrite, §9.1 Lost source run carried and one source state, §2.5 clone resumed at a full limit (remote half), §10.2 retry later, §10.4 destroyed material | test row | RFC 8 §15.1; plan §1.4 | T22.6 |
+| R1 | Every Group A row epic 12 catalogues passes over the real journal and the composed components, its entry removed: §3.2 no gate is safety, §6.8 per-block reporting, §4.1 verifier inputs (the offloaded loss), §6.4 guard across a removal, §8.3 transfer survives a removal, §2.5 restart re-offer, journal gone and attach after a device loss (the acknowledgement), metadata reconcile, `Bind` takes over the reconcile's handle, unsuitable journal at start, unread range at start, reseed gates offer and eviction, §6.6 minted names and intents, §6.7 widening and stretch ends, §9.1 clone keeps writes outside its extent (offload half) and no pre-clone fill (a demand read's leg), §7.1 stale ref and the order, §7.2 streaming, verified, fill cannot fail a read and fill loses to a write, §7.7 re-resolution, §5.1 durable commits and overwrite waits for existence (offload half), §7.6 zero ref under an overwrite, §9.1 Lost source run carried and one source state, §2.5 clone resumed at a full limit (remote half), §10.2 retry later, §10.4 destroyed material | test row | RFC 8 §15.1; plan §1.4 | T22.6 |
 | R2 | Every Group B row epic 12 catalogues passes the same way: §11.1 health per direction, offload health and `stranded_export_failed`, §10 occupancy triggers eviction, §10.2 refusal loop, §10.3 repack reserve, §10.2.1 pacing law, §2.3 removal during a reconcile, §2.5 join, §8.1 removal wedge (the undecodable ref), §11.4 drain names its blocker, §1.1 no cross-share slowdown (cold reads), §6.1.1 a stuck run | test row | RFC 8 §15.2; plan §1.4 | T22.6 |
 | R3 | The two Group C rows pass: §2.5 reseed, and §2.4 settings in the form epic 12 writes it | test row | RFC 8 §15.3; plan §1.4 | T22.6 |
 | R4 | The other plans' rows pass: L9 (an open and a lock never stop eviction or reclamation) and V20's offload half | test row | RFC 14 §12; RFC 17 §6; plan §1.4 | T22.6 |
@@ -245,8 +252,10 @@ the emulator, by hand, which §1.2 records.
   the first part's epic 10, D4 (checked).
 - **D3, the `pr` soak's remote faults are rules on the fixture's own fault points, and an error
   is excused only where the fault log puts one.** The soak's store rules (`soakStoreRules`, already
-  on every store update) and journal rules stay; it gains `FaultRemote` rules (a put failed or cut, a
-  get failed or corrupted, a delete refused) and partitions, rules with `From` and `Count` and no
+  on every store update) and journal rules stay; it gains `memory` rules on `Remote()` (epic 12's D2 amendment): a put failed (`Fail`), lost
+  (`Lose`), held (`Hold`) or cut (`Cut`), a get failed, cut or corrupted (`Flip`); and a refused delete,
+  once RFC 4's in-memory fault wrapper can fault deletes (its `Rule.Op` covers put, get and health
+  today; the offload plan's §6 ledger) and partitions, rules with `From` and `Count` and no
   `Prob` over every op of the remote store or the store, so each fires on calls the seed fixes and the
   test asserts from the fault log that it fired. All of it goes through the seed's `sim.NewSchedule`,
   so a flag replays it, and none delays (the first part's rule: a delay waits on the test clock only
@@ -359,7 +368,7 @@ the emulator, by hand, which §1.2 records.
 
 ```text
 test/engine/
-  known.yaml                         T22.6          entries re-pointed (D2), then removed (R11)
+  offload-known.yaml                 T22.6          entries re-pointed (D2), then removed (R11)
   soak-known.yaml                    T22.4          none kept; a flaky seed is quarantined
 test/suites.yaml                     T22.1, T22.5   engine-bench: service:localstack, the endpoint guard,
                                                     the ran-every-benchmark check (D6); engine-soak: the
@@ -486,7 +495,7 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
 
 **Subtask T22.4 estimate: 3.5 man-days.**
 
-- **Track:** the team. **Depends on:** none. It needs S4, S6 and E16's `FaultRemote`.
+- **Track:** the team. **Depends on:** none. It needs S4, S6 and E16's `Remote()` with its `memory` rules (epic 12's D2 amendment).
 - **Covers:** R7, R8, R12 to R14, R17.
 - **Deliverables:**
   - `soak_test.go`: the fixture composed with `WithCarver`, `WithChain` and `WithRefs`, the syncer
@@ -574,10 +583,10 @@ docs/internals/testing.md            T22.1, T22.5   regenerated by dt docs
   middle epic kept beside a red real-journal row is dropped once the real row is green (rule 8).
 - **Acceptance criteria:**
   - no entry names a closed issue; #5757's and #5261's are untouched by slice 0;
-  - `test/engine/known.yaml` holds no entry naming an issue of epics 11 to 22 or #5757, and
-    `soak-known.yaml` none (R11);
-  - `dt run engine-conformance` passes under `-race` with no entry but #5261's, if the journal's
-    lost-tail fix has not landed;
+  - `test/engine/offload-known.yaml` holds no entry but #6580's, `test/engine/known.yaml` none naming an issue
+    of epics 11 to 22 or #5757, and `soak-known.yaml` none (R11);
+  - `dt run engine-offload` passes under `-race` with no entry but #6580's, and `dt run engine-conformance` with
+    no entry but #5261's, if the journal's lost-tail fix has not landed;
   - every row of R1 to R6 names its test in the table and runs over the real journal and the
     components the content wiring builds.
 - **Tests:** the rows, run as CI runs them; an entry whose message no longer matches turns the run red

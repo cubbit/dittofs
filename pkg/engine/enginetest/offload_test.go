@@ -1,0 +1,109 @@
+package enginetest
+
+import (
+	"context"
+	"slices"
+	"testing"
+
+	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+)
+
+// Offloaded reports exactly the extents whose bit the real journal set, and
+// Evict releases them: a file with no bit set reports none, one whose first
+// and third of three adjacent entries are marked reports two extents, and
+// with the second marked too reports one, and after Evict the journal holds
+// no offloaded extent of it.
+func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
+	f := New(t)
+	_, id := f.File("a")
+	// Three writes, so the index holds three entries, each its own record.
+	const writeSize, writes = 4096, 3
+	for off := int64(0); off < writes*writeSize; off += writeSize {
+		if _, err := f.E.Write(t.Context(), f.Share.ID, id, off, make([]byte, writeSize), engine.WriteOpts{Done: func() {}}); err != nil {
+			t.Fatalf("write at %d: %v", off, err)
+		}
+	}
+	if got := f.Offloaded(id); got != nil {
+		t.Fatalf("Offloaded before any mark = %v, want none", got)
+	}
+
+	in, err := f.inspector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := in.File(journal.NewFileID(id))
+	if err != nil || len(entries) != writes {
+		t.Fatalf("inspect the written file: %v, %d entries, want %d", err, len(entries), writes)
+	}
+	h, ok := f.Handle().(interface {
+		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
+	})
+	if !ok {
+		t.Fatalf("the share's handle %T cannot mark", f.Handle())
+	}
+	mark := func(e journal.IndexEntry) {
+		t.Helper()
+		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(id), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
+			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
+		}
+	}
+	// The first and third entries, each under its own version: the gap
+	// between them keeps two extents.
+	mark(entries[0])
+	mark(entries[2])
+	want := []entity.Extent{{Length: writeSize}, {Offset: 2 * writeSize, Length: writeSize}}
+	if got := f.Offloaded(id); !slices.Equal(got, want) {
+		t.Fatalf("Offloaded after marking the first and third entries = %v, want two extents %v", got, want)
+	}
+	// The second closes the gap: one extent.
+	mark(entries[1])
+	want = []entity.Extent{{Length: writes * writeSize}}
+	if got := f.Offloaded(id); !slices.Equal(got, want) {
+		t.Fatalf("Offloaded after marking all three entries = %v, want them as one extent %v", got, want)
+	}
+	// An overwrite of the second supersedes its offloaded entry: the new
+	// bytes are dirty, so only the first and third are reported.
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, writeSize, make([]byte, writeSize), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("overwrite the second entry: %v", err)
+	}
+	want = []entity.Extent{{Length: writeSize}, {Offset: 2 * writeSize, Length: writeSize}}
+	if got := f.Offloaded(id); !slices.Equal(got, want) {
+		t.Fatalf("Offloaded after overwriting the second entry = %v, want the first and third %v", got, want)
+	}
+
+	if err := f.Evict(id); err != nil {
+		t.Fatalf("Evict: %v", err)
+	}
+	if got := f.Offloaded(id); got != nil {
+		t.Errorf("Offloaded after Evict = %v, want none", got)
+	}
+}
+
+// BlockRecords reads the store's own keys: a name with an intent and no
+// block, once intended; no intent and a retired block, once abandoned; and
+// neither for another name.
+func TestBlockRecordsReadsTheIntentAndTheBlock(t *testing.T) {
+	f := New(t)
+	name, other := entity.BlockName{1}, entity.BlockName{2}
+	blocks := f.FS.Store.Blocks(f.Share.Namespace)
+	check := func(when string, n entity.BlockName, wantIntent, wantBlock bool) {
+		t.Helper()
+		if intent, block := f.BlockRecords(n); intent != wantIntent || block != wantBlock {
+			t.Errorf("%s: BlockRecords(%v) = intent %v, block %v; want %v, %v", when, n, intent, block, wantIntent, wantBlock)
+		}
+	}
+
+	check("before any record", name, false, false)
+	if err := f.FS.Store.Content().Intend(t.Context(), f.Share.Namespace, name, metadata.Intent{}); err != nil {
+		t.Fatalf("Intend: %v", err)
+	}
+	check("once intended", name, true, false)
+	check("once another name is intended", other, false, false)
+	if err := blocks.Abandon(t.Context(), []entity.BlockName{name}); err != nil {
+		t.Fatalf("Abandon: %v", err)
+	}
+	check("once abandoned", name, false, true)
+}

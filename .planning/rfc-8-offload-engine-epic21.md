@@ -118,7 +118,7 @@ suite run; the with-and-without-transforms rows; the system scenarios and the re
 ### 1.3 Names used here
 
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Share.Store` and `Stats`.
-- **E2**, epic 12, red rows and test foundations: the fixture and `test/engine/known.yaml`.
+- **E2**, epic 12, red rows and test foundations: the fixture and `test/engine/offload-known.yaml`.
 - **S4**, offload complete in the fixture: epics 13 to 20 done; this epic starts here.
 - **S5**, offload components built: the RFC 2 to RFC 5 plans' implementation epics; its second half
   is the RFC 4 plan's R4-S3.

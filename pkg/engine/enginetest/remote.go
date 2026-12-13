@@ -1,0 +1,46 @@
+package enginetest
+
+import (
+	"errors"
+
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+)
+
+// Remote is the remote store the fixture's share names, as the syncer option
+// composes it: RFC 4's in-memory store under its fault wrapper, so a row
+// injects a rule and an effect (Fail, Lose, Cut, Flip, Hold) on a put or a
+// get by name, deletes through the store's own Delete, and reads what it
+// holds through List and Get. It refuses by name until the fixture composes
+// the remote store.
+func (f *Fixture) Remote() *memory.Wrapper {
+	f.t.Helper()
+	f.t.Fatal(refuse("the remote store"))
+	return nil
+}
+
+// BlockRecords reports whether the store holds a put intent for block name in
+// the share's namespace, and whether it holds a block record for it, live or
+// retired, read from the store's keys.
+func (f *Fixture) BlockRecords(name entity.BlockName) (intent, block bool) {
+	f.t.Helper()
+
+	ns := f.Share.Namespace
+	has := func(r kv.Reader, kind byte) bool {
+		_, err := r.Get(keys.ID(keys.ID([]byte{kind}, ns[:]), name[:]))
+		if err != nil && !errors.Is(err, kv.ErrNotFound) {
+			f.t.Fatalf("fixture: read the records of block %v: %v", name, err)
+		}
+		return err == nil
+	}
+	if err := f.kv.View(f.t.Context(), func(r kv.Reader) error {
+		intent, block = has(r, keys.KindI), has(r, keys.KindB)
+		return nil
+	}); err != nil {
+		f.t.Fatalf("fixture: read the records of block %v: %v", name, err)
+	}
+
+	return intent, block
+}

@@ -27,6 +27,11 @@ step 3 (T14.4); epic 19, whose late attach and reseed build on the tenants a lat
 removal source's rebuild (T14.1, T14.5); epic 20, which reads the scheduler's figures for `work_queue_stalled`
 and the drain (T14.1).
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal
@@ -568,7 +573,8 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   - Pressure on sends each put-healthy shard's offload tenant `BackoffMax` =
     `OffloadRetryMaxPressure`, and off sends `OffloadRetryMax` back. That a lowered cap pulls in
     keys in backoff is epic 13's R15; the leg where a failing file re-runs within
-    `offload.retry_max_pressure` is epic 16's, over a real pass failing through `FaultRemote`.
+    `offload.retry_max_pressure` is epic 16's, over a real pass failing through a `Fail` rule on
+    `Remote()` (epic 12's D2 amendment).
 - **Tests:** through an `export_test.go` accessor of `pressure`: the repeated-on case counts one
   `pressure` event and one tick (catches a toggle per call, R20, R45); through the tenant hook (D7),
   `pressure(true)` delivers `BackoffMax` = `OffloadRetryMaxPressure` for each put-healthy shard's
@@ -832,7 +838,7 @@ also ship on its own beside any of them.
   (epic 18). This epic runs their queue halves (§1.2); those epics' documents take the rest.
 - **Hand-offs other documents must take.** Epic 16 takes the overwrite prune kind and RFC 8 §6.1's
   prune `ponytail:` (D9), which the offload plan placed here. Epic 16 also takes T14.4's leg where a
-  file failing through `FaultRemote` re-runs within `offload.retry_max_pressure` once pressure is on.
+  file failing through a `Fail` rule on `Remote()` re-runs within `offload.retry_max_pressure` once pressure is on.
 - **Estimate.** 23 man-days in 10 subtasks against the offload plan's 15 in 6: the first part's
   removal loop runs six kinds of item, five held in memory, the clones stateful and some retrying
   uncounted, and its tests (32 in the three removal files, and loop accessors used by 17 more files)
