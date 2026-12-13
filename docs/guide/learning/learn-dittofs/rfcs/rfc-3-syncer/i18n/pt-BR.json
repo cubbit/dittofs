@@ -353,10 +353,10 @@
     "items": [
       "Uma cópia de backup leva cada [[block|bloco]] byte a byte, no tamanho exato registrado, sem as chaves que o abririam. Ela confere os bytes com o checksum armazenado na origem, quando a origem informa um, e registra o número de versão que o bucket de backup deu à cópia.",
       "A maioria das outras chamadas num local de backup, como ler um pequeno objeto de progresso ou uma página de uma listagem, são chamadas pequenas. Elas são repetidas, sofrem throttling e são recusadas por um store não saudável como qualquer transferência.",
-      "O que as cópias e o [[gc|GC]] guardam entre ler um bloco e gravá-lo de novo não é uma transferência, então os workers não o limitam. Isso tem um orçamento fixo só seu, abaixo de 0,5 GiB com os valores padrão, e o que passar dele vai para um disco local reservado para isso, nunca para o dispositivo de um journal."
+      "O que as cópias e o [[gc|GC]] guardam entre ler um bloco e gravá-lo de novo não é uma transferência, então os workers não o limitam. Isso tem um orçamento fixo só seu, cerca de 0,51 GiB com os valores padrão, e o que passar dele vai para um disco local reservado para isso, nunca para o dispositivo de um journal."
     ],
     "footer": "Todas são transferências de [[background|segundo plano]] e ficam atrás de qualquer leitor. O syncer nunca apaga nada por conta própria. Um delete só chega a um store através dele quando quem chama o envia como uma dessas chamadas pequenas.",
-    "notes": "§1.3 transferências raw (FetchRaw, UploadRaw: bytes opacos de tamanho exato, o checksum armazenado na origem, a versão que o store registrou; RFC 26 §2.4.2), FetchVersion, Small (30 s por tentativa, corpos de no máximo 256 KiB), §2.2 (um orçamento de staging por processo, nos padrões 96 × cerca de 5 MiB, abaixo de 0,5 GiB; o excedente vai para backups.spill_path, limitado por backups.spill_max), §1.1 (um delete só dentro de uma chamada Small de quem chama)."
+    "notes": "§1.3 transferências raw (FetchRaw, UploadRaw: bytes opacos de tamanho exato, o checksum armazenado na origem, a versão que o store registrou; RFC 26 §2.4.2), FetchVersion, Small (30 s por tentativa, corpos de no máximo 256 KiB), §2.2 (um orçamento de staging por processo, nos padrões 96 blocos por fluxo mais 2 partes de export, 98 × cerca de 5,33 MiB, cerca de 0,51 GiB; o excedente vai para backups.spill_path, limitado por backups.spill_max), §1.1 (um delete só dentro de uma chamada Small de quem chama)."
   },
   "numbers": {
     "n1": "128 + 128",

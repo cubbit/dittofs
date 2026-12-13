@@ -422,7 +422,7 @@ pkg/syncer/                     RFC 3's contract
       Max                         int64 // the largest chunk Max of the namespaces served at start, floored at 1 MiB by the caller
       MaxDecodeLen                int64 // MaxDecodeLen(Max) over every registered transform
       HeaderCap                   int64 // the block format's header cap
-      BlockTarget                 int64 // the largest block target of the namespaces served at start
+      BlockTarget                 int64 // the largest current block target of the namespaces served at start
       Clock                       Clock
       Logger                      *slog.Logger
   }

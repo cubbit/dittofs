@@ -339,8 +339,8 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
   §9's.
 - **D11. The header bound is a function of the format version.** RFC 4 §3.2 bounds a header by a
   constant of its format version, and the content wiring needs it before any `codec.Store`
-  exists: for the largest encoded block that sizes the put side (RFC 3 §2.2) and the S3 client's
-  `MaxBlockSize` (RFC 4 §4.1), and for the bound it hands the engine, which sizes `Flow`'s
+  exists: for the largest encoded block that sizes the put side (RFC 3 §2.2) and the put limit, the same
+  bound at the format's largest block target, that sets the S3 client's `MaxBlockSize` (RFC 4 §4.1), and for the bound it hands the engine, which sizes `Flow`'s
   `Upload`'s `size` (RFC 3 §1.3) and whose own walk refuses `pkg/remote/codec`.
 
   ```go

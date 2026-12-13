@@ -84,8 +84,9 @@ their deletion and the alert expression; the configuration guide's remote store 
 
 - **RFC 8 offload plan epic 21:** how a change of each key reaches the client or the codec (the
   sections' per-store apply in `newReaches`), unsealing the credential, the holding of
-  one client per store configuration, the largest encoded block it passes as `MaxBlockSize`
-  (from `pool.LargestBlock`, the figure the syncer's pools use, RFC 3 epic 3's T3.5, with
+  one client per store configuration, the put limit it passes as `MaxBlockSize`
+  (from `pool.PutLimit`, the largest encoded block at the format's largest block target, never
+  `pool.LargestBlock`, the smaller figure the syncer's pools use; RFC 3 epic 3's T3.5, with
   `pool.Config.HeaderCap` from `codec.WriteHeaderLen`, never `MaxHeaderLen`), the
   namespace's `codec.Config.Version` read from its section, registering the collectors and the
   alert rule in the node, the label value each entity takes (§9 point 1), and the alert rules' form

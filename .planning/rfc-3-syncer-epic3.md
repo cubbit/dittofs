@@ -937,8 +937,11 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - `upload.go`: `Upload` in the background class, charged at `size`, running `attempt` once with
     a `remote.Meter` that counts moved bytes for D5, returning its error as it is (D1).
   - `stats.go`: D11's counters and `Stats`' walk.
-  - `LargestBlock`, exported and frozen; the node passes it to the store's `MaxBlockSize`, so
-    the syncer's charges and the store's put limit read one figure.
+  - `LargestBlock`, exported and frozen: the figure for the syncer's memory and charges, at the
+    largest current block target served. `PutLimit` beside it, the same arithmetic at the
+    format's largest block target (64 MiB), is what the node passes to the store's
+    `MaxBlockSize`: a namespace may lower its target with no migration, so blocks cut under the
+    higher one stay in the store and must still be put (RFC 3 §2.2).
   - `pkg/remote/codec/codec.go`: `WriteHeaderLen`, the write cap `Config.HeaderCap` takes, with
     its format test pinning 42,025 bytes and its line in the codec's surface pin.
   - `export_test.go`: the half for tests, and the bubble's clock over the standard library's time

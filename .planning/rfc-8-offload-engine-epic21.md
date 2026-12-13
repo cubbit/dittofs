@@ -490,7 +490,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     loaded at `New` (a `ponytail:` naming the RFC 4 plan's epic 8), and `S3Opener(rt
     http.RoundTripper)`, building the client config with the limit it is passed, the credential
     unsealed through the RFC 4 plan's epic 7's parse, and opening each namespace's store through the
-    checked `Open` on the held client, passing `MaxBlockSize` and handing the `Claim` on. A changed
+    checked `Open` on the held client, passing `MaxBlockSize` from `pool.PutLimit` (the put limit at the format's largest block
+    target, never `pool.LargestBlock`, RFC 3 §2.2) and handing the `Claim` on. A changed
     store configuration closes the old store after its bindings are replaced through `Bind` (R2).
   - The RFC 23 plan's `ponytail:` on the in-memory store withdrawn; `internal/node`'s arch test gains
     a planted fixture refusing `pkg/remote/memory` in production code.

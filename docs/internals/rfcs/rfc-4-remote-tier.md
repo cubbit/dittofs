@@ -739,7 +739,9 @@ capability check ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%2
 `Open(ctx, *Client, prefix, remote.Mode) (remote.Store, Claim, error)`, which
 returns the namespace claim it read ([Appendix C.4](#C.4%20The%20capability%20check)) for its caller to
 judge. `ClientConfig` carries `Region`, the signing region, and `MaxBlockSize`,
-the largest encoded block a put may carry; sized as RFC 3 §2.2 sizes the pools ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). `Put` refuses a larger block
+the largest block a put may carry: the syncer's put limit, the largest encoded block at the
+format's largest block target, never the smaller figure that sizes the pools ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), so a block
+cut before its namespace's target was lowered is still put. `Put` refuses a larger block
 locally with `ErrInvalid`, before sending a byte: that is the client's refusal,
 distinct from [§4.8](#4.8%20Errors%20are%20a%20closed%20set)'s `ErrDenied` of cause `size`, which is the service's. On a mutable store, `Delete` and
 `DeleteVersions` do what [§4.5](#4.5%20Delete%20is%20batched%20and%20idempotent) says; on an immutable one they return
@@ -1185,8 +1187,8 @@ list the replies its service uses for a reached quota or a full store, and map
 each to `ErrDenied` of cause `quota`.
 
 **A size refusal of a block put is a denial of its own cause.** No block put
-is larger than the largest encoded block ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), about 5.33 MiB at the defaults
-and below any admitted service's single-put limit, so a reply refusing one for
+is larger than the put limit ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), about 65.33 MiB at the defaults, the largest
+encoded block at the format's largest block target, and below any admitted service's single-put limit, so a reply refusing one for
 its size — an entity-too-large status from the service or from a proxy in front
 of it — is a policy that will refuse every block of that size, not a malformed
 request. A profile **MUST** map such a reply to a block put (`Put`,
@@ -1736,10 +1738,10 @@ and backup ID, through `PutObject`, `GetObject`, `ObjectRetention`,
   ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)); a get returns the whole object;
 - **a versioned object is bounded.** `PutObject` **MUST** refuse with
   `ErrInvalid`, sending no request, a body larger than the **object bound**,
-  the largest encoded block ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), which the store is given at construction
+  the put limit ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), which the store is given at construction
   as it is for its integrity check ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens)), and which lies below every admitted
   service's single-put limit. An export of any size is therefore stored as parts
-  cut at that size and listed by a small head object ([RFC 26 §3.1](rfc-26-catalog-backups.md#3.1%20Layout)), never as
+  cut at the largest encoded block, within that bound, and listed by a small head object ([RFC 26 §3.1](rfc-26-catalog-backups.md#3.1%20Layout)), never as
   one object a large namespace's export would outgrow, and a part moves as a raw
   transfer charged like a block ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)). Every other versioned object is
   read and written through the syncer's `Small`, so its body is at most the

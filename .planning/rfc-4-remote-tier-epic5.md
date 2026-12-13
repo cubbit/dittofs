@@ -252,7 +252,7 @@ row's work is shared, the other part's owner is named.
 
   type ClientConfig struct {
   	// ... E4's fields ...
-  	MaxBlockSize int64 // the largest encoded block the store will be put (RFC 3 §2.2); at least 1
+  	MaxBlockSize int64 // the largest block the store will be put, the put limit (RFC 3 §2.2); at least 1
   }
 
   // Claim is the namespace claim the open read (RFC 4 §4.11, RFC 27 §2.1).
@@ -274,7 +274,8 @@ row's work is shared, the other part's owner is named.
 
   `MaxBlockSize` sits on the client configuration because the block target is the remote store
   configuration's (RFC 13 Appendix B) and `s3` may not import the codec: the node's content wiring
-  computes it from E6's bound for the configured block target, and RFC 8 offload plan epic 21
+  computes it from E6's bound at the format's largest block target, `pool.PutLimit`, not at the
+  configured one, so a block cut before the target was lowered is still put (RFC 3 §2.2); RFC 8 offload plan epic 21
   passes it. `NewClient` refuses a value below 1 with `ErrInvalid`. The claim is a second result of
   `Open`, since only the check reads it and §4.11 says it is handed to the opener; `Claim` lives in
   `s3`, not in the root contract, while only the node reads it. The architect pass proposed the

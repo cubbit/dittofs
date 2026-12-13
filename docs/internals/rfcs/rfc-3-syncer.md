@@ -648,7 +648,7 @@ more than a block's, so the quantum, S18 and the time ceilings of [§2.4](#2.4%2
 for it unchanged. A head grows with its export and can pass the small-body cap,
 so it rides a raw transfer too ([RFC 26 §2.1](rfc-26-catalog-backups.md#2.1%20A%20backup%20is%20an%20export%20of%20one%20snapshot%27s%20metadata)), and one that would pass the
 largest encoded block is cut into head parts like the export's
-([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer stays within a block's size. `FetchRaw` takes an
+([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer of an export stays within a block's size; a raw copy of a block cut under a target since lowered stays within the put limit ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). `FetchRaw` takes an
 exact size, so a head's size is recorded where its version is: the backup
 record keeps the export head's size beside its head version
 ([RFC 26 §2.2](rfc-26-catalog-backups.md#2.2%20A%20backup%20holds%20its%20snapshot)), and a read of a head never guesses it from a listing. A raw transfer
@@ -878,6 +878,27 @@ lengths, as long as no registered transform adds more to a short chunk than to
 one of `Max`. The whole process's bound is
 the uploader's number plus the fetcher's.
 
+**The store's put limit is a second figure, at the format's largest block target.**
+A namespace may lower its block target with no migration ([RFC 2 §5.2](rfc-2-carver.md#5.2%20Packing%20rules), [§5.6](rfc-2-carver.md#5.6%20Assembly%20is%20sequential%2C%20and%20may%20change%20without%20migration)), and at
+the scale a store reaches, petabytes, moving every block to re-cut it is not
+practical, so blocks cut under the higher target stay in the store, and a raw
+copy, a relocation or a re-home of one **MUST** still be put. The block target
+the largest encoded block reads is therefore the largest current target of the
+namespaces served, and it sizes memory and charges only. The **put limit** is
+the same arithmetic at the format's largest block target, 64 MiB: the header cap
+plus 64 MiB plus `Max` plus `N` times the per-chunk overhead, about 65.33 MiB at
+the defaults (68,499,497 B), never below the largest encoded block. The node sets
+the store's hard put limit, RFC 4's `MaxBlockSize` ([RFC 4 §4.1](rfc-4-remote-tier.md#4.1%20Interface)), from the put
+limit, never from the largest encoded block, so a store never refuses a block the
+format allowed when it was cut. Such a block is admitted by either half and
+charged at dispatch as one largest encoded block, which keeps every dispatch
+within one quantum; its flow still pays for the worker-time it really held, the
+correction when it ends ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)). A charge is worker-time, not
+memory: a streaming transfer holds no whole block, and a raw transfer's staging
+is reserved at its real size. Sizing memory and charges at the
+put limit instead would hold about twelve times the memory at the defaults for
+blocks only a raw path moves.
+
 Relocation reads its sources and then uploads a target, and what it holds
 between the two is not a transfer's: it is GC's **relocation staging**
 ([RFC 9 §4.2](rfc-9-gc.md#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move)). A copying backup's **copy staging**, filled by `FetchRaw` and
@@ -892,8 +913,14 @@ bytes: in memory, the per-flow cap in the fetcher's pool ([§2.10](#2.10%20Two%2
 largest encoded block, plus two export parts, each at most that block
 ([§1.3](#1.3%20Interface)) — at the defaults, a largest encoded block of about 5.33 MiB
 (5,584,937 B: a 4 MiB target, a 1 MiB `Max`, 293 B of encryption overhead per
-chunk over 1,024 chunks and a 42,025 B header cap), 98 × that, about 0.51 GiB for the whole
-process, however many copies and relocations run. Above it staging spills to
+chunk over 1,024 chunks and a 42,025 B header cap), 98 × that (a per-flow cap of 96
+blocks plus the two export parts), about 0.51 GiB (547,323,826 B) for the whole
+process, however many copies and relocations run. That figure is the accepted
+staging budget at the defaults: the multiplier is the fetcher's per-flow cap, and
+lowering it below that would stall a copy that the fetch pool could otherwise
+feed. A reservation is the transfer's real `size`, so a block cut under a target
+since lowered, larger than the largest encoded block and within the put limit,
+reserves its own size from the same budget. Above it staging spills to
 local disk under `backups.spill_path`, a bootstrap fact beside the journal
 devices that start checks against them ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so a slow destination
 never fills the device writers need; the spill is cleared at every start.
@@ -1740,8 +1767,9 @@ reported stored.
 Where a backend's client splits a put into parts beneath the syncer, being stored
 is the completion of the whole and **MUST NOT** be inferred from the parts.
 
-The uploader **MUST NOT** use multipart uploads. A block is at most the largest encoded block,
-about 5.33 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and the pool already fills the link across blocks, so multipart would
+The uploader **MUST NOT** use multipart uploads. A block the uploader assembles is at most the largest encoded block,
+about 5.33 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and one cut under a target since lowered at most
+the put limit, about 65.33 MiB ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), both far below any service's single-put limit, and the pool already fills the link across blocks, so multipart would
 only add a capability every backend must advertise and abandoned parts that are
 billed and invisible to a listing. Revisit if a measurement shows one put of a
 maximum-size block cannot saturate the uplink even with the pool full.

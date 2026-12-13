@@ -727,7 +727,7 @@ against the S3 store; RFC 4 §7.4's emulator row for these; RFC
 
 **Expected content:**
 - `NewClient(ClientConfig, Deps)` and `Open(ctx, *Client, prefix, remote.Mode) (remote.Store,
-  Claim, error)` (RFC 4 §4.1), `ClientConfig` carrying `Region` and `MaxBlockSize`, the largest encoded block a put may carry; sized as RFC 3 §2.2 sizes the pools,
+  Claim, error)` (RFC 4 §4.1), `ClientConfig` carrying `Region` and `MaxBlockSize`, the largest block a put may carry: RFC 3 §2.2's put limit (`pool.PutLimit`, at the format's largest block target), not the smaller figure that sizes the pools,
   a larger block refused by `Put` locally with `ErrInvalid` (never `ErrDenied` of cause `size`,
   which is the service's refusal), signing
   for `us-east-1` by default (Appendix C.3): retries off, checksum and payload-signing modes pinned,
