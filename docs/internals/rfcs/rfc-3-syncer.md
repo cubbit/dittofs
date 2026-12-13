@@ -1088,10 +1088,10 @@ aggregate at the floor, one may move at a quarter of the mean, floor ÷ 4*n*, an
 fail no test. Its time is then bounded only by **size × 4 × *n* ÷ floor**, with
 *n* at most the pool, or the store's cap while another store has work waiting.
 At the defaults a lone store may have the whole pool in flight, *n* = 128: about
-12.1 hours for the largest encoded block (5,584,937 × 4 × 128 ÷ 65,536 ≈ 43,633 s)
+12.1 hours for the largest encoded block (5,584,937 × 4 × 128 ÷ 65,536 ≈ 43,632 s)
 and about 149 hours for the put limit (68,499,497 × 4 × 128 ÷ 65,536 ≈ 535,152 s),
 the ceiling. While another store has work waiting its cap, *n* = 96, gives about
-9.1 hours (5,584,937 × 4 × 96 ÷ 65,536 ≈ 32,725 s) and about 111 hours
+9.1 hours (5,584,937 × 4 × 96 ÷ 65,536 ≈ 32,724 s) and about 111 hours
 (68,499,497 × 4 × 96 ÷ 65,536 ≈ 401,364 s). Beyond
 the time its caller allows, the `ctx` the caller passes ends it
 ([§1.3](#1.3%20Interface); the engine's, [RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); the syncer adds no
@@ -1546,9 +1546,8 @@ at most the put limit (68,499,497 B ÷ 64 KiB/s), alone on its store while offlo
 runs on another: the ceiling whenever raw copies of blocks cut under a higher
 target run beside offload.
 Sharing its store, a transfer is bounded only by size × 4 × the transfers in
-flight on the store ÷ the floor ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)): at the defaults up to about 12.1 hours
-for an offload block and 149 hours for the put limit with the whole pool of 128
-in flight, and past the wait
+flight on the store ÷ the floor, hours at the defaults ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) gives the
+figures), and past the wait
 its caller allows its `ctx` ends it. That ceiling is
 far above what a working link produces, and the engine bounds the wait further
 with the `ctx` it passes ([RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); `queue_wait_seconds` shows where in
