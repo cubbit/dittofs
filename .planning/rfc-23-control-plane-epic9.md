@@ -221,6 +221,9 @@ context, so role-gated keys (`identity.ntlm`) judge it as they judge an admin, a
 for its own write to be applied (`awaitApplied`), which at start nothing reconciles yet.
 `(*Server).Provision(ctx, file, actor)` is the one method the node calls besides `New`, `Start`,
 `Stop` and `Close`; `decision:` at it, withdrawn if a second caller outside the node appears.
+As built, a provisioned secret's seal runs inside the apply's one audited `Write`, once per
+declaring name, a retry reusing it, since the store has no read-only view to seal before it
+from (`decision:` at `sealProvisioned`).
 
 **D3. The file's shape is the RFCs' own.** YAML, as the bootstrap is, read strictly (an unknown key
 refused, as RFC 13 §6 refuses one). The four top-level keys RFC 13 §2.4 names; settings as nested
@@ -317,7 +320,10 @@ node A's. With one node, the rule is tested by an item naming a node ID other th
 **D15. The same revision and hash is no change.** An apply finding the recorded revision and hash
 writes nothing but the applying node's node-scoped items that differ, and succeeds. This is what
 lets the runner's step rerun after a crash between the apply's commit and the operation's (RFC 23
-§4.6's idempotent step), and a second node apply an identical file.
+§4.6's idempotent step), and a second node apply an identical file. As built, the same revision
+and hash runs the whole plan and writes whatever differs, which a managed record's refusal of API
+writes keeps to node-scoped items, records unmarked since and changed secrets (`decision:` at
+`provision`).
 
 ## 5. Target tree
 
@@ -478,7 +484,7 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 - **Covers:** R4 (the seal), R9, R10 (nothing half-applied), R11 (the create-only case), R15,
   R16, R17, R18, R21, R23, R24, R25.
 - **Deliverables:** `provision_apply.go`: `(*Server).Provision(ctx, file, actor) (Report, error)`
-  (D2). Inside one `Write` (D5) it reads the source record and refuses another source's record
+  (D2), built unexported as `provision` until T9.8 calls it (`decision:` at it). Inside one `Write` (D5) it reads the source record and refuses another source's record
   (R23), a lower revision (R24) and the same revision with another hash (R25), and treats the same
   revision and hash as no change (D15); builds T9.5's plan; creates or replaces each item that
   differs, marking it with the source, revision and hash; seals each secret whose value changed
