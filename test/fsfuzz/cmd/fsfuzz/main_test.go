@@ -232,7 +232,7 @@ func TestFixtureDefaultsPerProtocol(t *testing.T) {
 // The coverage table lists every domain value, including the ones a run
 // never drew.
 func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
-	c := newCoverage("smb")
+	c := newCoverage("smb", 2)
 	c.record(nil, &fuzz.Result{})
 	c.record(map[string]string{"cache": "strict"}, &fuzz.Result{})
 	dir := t.TempDir()
@@ -252,5 +252,9 @@ func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
 	}
 	if !bytes.Contains(b, []byte("2 rounds")) {
 		t.Fatalf("round count missing:\n%s", s)
+	}
+	// Generator 2 cannot draw the dialect, so its row is not reported as a gap.
+	if bytes.Contains(b, []byte("vers")) {
+		t.Fatalf("a gen 2 run listed the dialect it cannot draw:\n%s", s)
 	}
 }

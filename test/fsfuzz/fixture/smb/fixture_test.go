@@ -32,6 +32,47 @@ func TestMountOptions(t *testing.T) {
 	}
 }
 
+// A drawn dialect replaces the fixed vers token on either authentication
+// path, so the mount carries exactly one dialect and it is the one drawn.
+func TestMountOptionsDrawVers(t *testing.T) {
+	for _, auth := range []string{"ntlm", "krb5"} {
+		for _, vers := range []string{"2.1", "3.0", "3.02", "3.1.1"} {
+			c := Config{Auth: auth, Profile: "sd"}
+			o := c.mountOpts(445, map[string]string{"vers": vers})
+			if !strings.Contains(","+o+",", ",vers="+vers+",") {
+				t.Errorf("%s: missing vers=%s in %s", auth, vers, o)
+			}
+			if n := strings.Count(o, "vers="); n != 1 {
+				t.Errorf("%s: %d vers tokens in %s, want 1", auth, n, o)
+			}
+		}
+	}
+}
+
+// The reference serves the lowest dialect RFC 22 has the node serve, so the
+// three older dialects the generator draws are not refused by the fixture.
+func TestRefMinProtocolIsSMB2_10(t *testing.T) {
+	b, err := os.ReadFile("ref.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last active setting wins, so a later override cannot hide behind an
+	// earlier line that happens to match.
+	const key = "server min protocol ="
+	got := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key); ok {
+			got = strings.TrimSpace(v)
+		}
+	}
+	if got != "SMB2_10" {
+		t.Errorf("ref.sh server min protocol = %q, want SMB2_10", got)
+	}
+}
+
 func TestRedactPasswords(t *testing.T) {
 	for _, s := range []string{
 		"mount -o password=" + adminPass,

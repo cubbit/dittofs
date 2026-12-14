@@ -39,7 +39,9 @@ first (`fixture up --proto smb --dut ref`), then at that commit
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
 reports not run instead. A timed-out run stops before `fixture down`, so on a host you keep, run
-`/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one.
+`/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
+before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
+that change added: run `fixture down` and `fixture up` again, since `fixture up` rebuilds it.
 
 `fixture up --dut dfs` is the DittoFS side. It writes `env.json` with the reason dt reports
 the rounds not run, until the node serves SMB.
@@ -54,7 +56,8 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 2, the default, also draws the client's mount options from the round's seed and
+Generator 3, the default, also draws the client's mount options from the round's seed — for
+SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) — and
 prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
 the end of a run the coverage of every option value is written to

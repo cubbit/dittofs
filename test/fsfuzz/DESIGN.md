@@ -93,7 +93,7 @@ fixture adds carol and the domain Administrator.
        │ [profiles] on ext4  │     │ [profiles]            │
        │ acl_xattr           │     │                       │
        └──────────┬──────────┘     └──────────┬────────────┘
-                  │ SMB 3.1.1                 │ SMB 3.1.1
+                  │ SMB 2.1–3.1.1             │ SMB 2.1–3.1.1
        ┌──────────┴───────────────────────────┴────────────┐
        │ client host: two cifs mounts, multiuser,          │
        │ /mnt/ref (Samba)          /mnt/dut (DittoFS)       │
@@ -256,7 +256,7 @@ only:
     idmap config * : range = 3000-7999
     idmap config DITTOFS : backend = rid
     idmap config DITTOFS : range = 10000-999999
-    server min protocol = SMB3_11
+    server min protocol = SMB2_10
     kernel oplocks = no
     ea support = yes
     store dos attributes = yes
@@ -284,6 +284,9 @@ Rules:
   the round directory that held it: a later round's `d0` that reuses the inode gets `F0` back
   for a create of `f0`, and the control diverges on a listing no DittoFS run should see. With
   the cache off Samba still resolves a name case-insensitively, by scanning the directory.
+- `server min protocol = SMB2_10` is the lowest dialect RFC 22 has the node serve, so a round
+  can draw `vers=2.1`, `3.0` or `3.02` as well as the default `3.1.1`; a client offering 2.0.2
+  or SMB1 is refused, as by RFC 22's dialect set.
 - Any setting added later is a change to the reference and **MUST** say in a comment beside it
   which divergence it was added for.
 
@@ -316,7 +319,7 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 
 | Option | Why |
 |---|---|
-| `vers=3.1.1` | the dialect both servers are tested at |
+| `vers=3.1.1` | the default dialect; from generator 3 a round may draw `2.1`, `3.0` or `3.02` instead |
 | `multiuser` | each worker's uid picks its own SMB session (§4.2) |
 | `sec=ntlmssp` or `sec=krb5` | the run's authentication (§3.5) |
 | `noperm` | the client does no permission check of its own: every `EACCES` comes from the server |
@@ -333,10 +336,11 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 with Administrator's credentials, so the mount's own session — the one the passthrough ioctl
 uses (§7.2) — is admin's.
 
-**Generator version 2 draws deviations from this set.** A round may change up to three of
-the options above whose only effect is on the client's transport or caching — `cache`,
-`actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB; `ac`, `lookupcache`,
-`sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's header prints
+**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect.** A
+round may change up to three of the options above whose only effect is on the client's
+transport, caching or negotiated dialect — `cache`, `actimeo`, `nolease`, `nohandlecache`,
+`rsize`, `wsize`, `seal` for SMB, with `vers` from version 3; `ac`, `lookupcache`, `sync`,
+`rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's header prints
 them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
 divergence is the server's and not the client's; a combination the reference refuses is not
 run, and the DUT refusing what the reference accepted is a divergence signed `mount:refused`
@@ -353,10 +357,12 @@ result; it changes *when* the client asks the server. Both shares use the same c
 caching epoch still compares the servers, but a step whose answer can be served from the
 cache exercises less of the server than the same step under `cache=none`/`noac`. The plan's
 header names the options of every such round, and the coverage table of §12.3 counts them,
-so it is visible which rounds were revalidation-heavy and which were not. Not drawable:
+so it is visible which rounds were revalidation-heavy and which were not. The SMB dialect is
+drawn from generator 3 among 2.1, 3.0 and 3.02; 3.1.1 stays the default. `seal` needs SMB3,
+so it is not drawn with 2.1: when a set drew `seal` before `vers=2.1`, the re-check drops
+`seal`, so the set can hold fewer than three deviations. 2.0.2 is not drawn because the
+reference and RFC 22 both refuse it. Not drawable:
 
-- SMB `vers`: the reference runs `server min protocol = SMB3_11`, so every older dialect is
-  refused; the SMB cells are all 3.1.1. Drawing dialects waits for a fixture that serves them.
 - SMB `nobrl`, NFS `nolock` and `local_lock`: a mount that locks locally compares two local
   lock managers, not the servers (§7.5).
 - SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
@@ -512,7 +518,7 @@ A plan is a pure function of two values:
 The random source is PCG (`math/rand/v2`'s `PCG`) seeded with `(N, 0x534D4246555A5A31)`; the
 second word is a fixed constant and never changes. There is no other seed for the plan: test 1
 is test 1 for everyone, and `fsfuzz run --from N --count M` runs tests N to N+M−1. The mount
-options of version 2 come from a second stream, below. The generator
+options of version 2 and later come from a second stream, below. The generator
 **MUST** read only `Uint64` from the source and derive every draw with its own helpers
 (uniform below `n` by rejection, weighted choice, subset), because the convenience methods of
 `rand.Rand` are not promised to return the same values across Go releases, while PCG's output
@@ -527,8 +533,8 @@ one plan forever, and a report always states both numbers.
 > frozen version 1 keeps its own drawing code. Version 2 does not copy it: `genV2` calls
 > `genV1` and adds the mount option draw. A hash test pins the mounted sets and their names,
 > values, weights and `Needs`; the fixed base each fixture renders over is pinned by the
-> fixture's own mount-string tests. Upgrade to versioned tables (operations, weights, domains) under one
-> shared drawing code when a third version would make the copies a maintenance cost.
+> fixture's own mount-string tests. Version 3 extends the shared option table behind `Since`
+> instead of copying it, so the tables stay shared as versions grow.
 
 **Version 2** draws the steps and tree through version 1's code unchanged and adds the
 client mount options (§3.4). The options come from their own PCG stream, seeded with
@@ -536,6 +542,14 @@ client mount options (§3.4). The options come from their own PCG stream, seeded
 epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it: a
 remount costs about as much as a round, and an epoch of 10 keeps the nightly budget while
 still changing options from night to night.
+
+**Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
+dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
+table, so version 2 filters it out and its pinned hash stays unchanged. A later option group
+that must skip a released version extends that field rather than copying the table, which is
+why there are no per-version copies to maintain. A new entry only moves the hash of the
+generators at or above its `Since`; changing an existing entry's weight or value moves every
+generator that draws it, and both pins catch that.
 
 ### 5.2 Shape
 
@@ -1313,7 +1327,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 2] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 3] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs

@@ -343,6 +343,9 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		if !pr.HasMountValue(k, v) {
 			return nil, fmt.Errorf("mount-option %s=%s is not in the %s domain", k, v, p.Proto)
 		}
+		if o := pr.MountOption(k); o.Since > p.Gen {
+			return nil, fmt.Errorf("mount-option %s needs generator %d, plan is generator %d", k, o.Since, p.Gen)
+		}
 	}
 	if !pr.ValidMountOptions(p.MountOptions) {
 		return nil, fmt.Errorf("mount-options %s do not satisfy the %s rules", FormatMountOptions(p.MountOptions), p.Proto)
