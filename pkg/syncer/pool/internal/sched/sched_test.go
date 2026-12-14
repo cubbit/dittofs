@@ -1973,3 +1973,33 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 			now, held[1], held[2], d, bound)
 	}
 }
+
+// A flow put back on its ring after its cap, in the round it was already
+// credited in, takes no second quantum there. Pool 2 and a cap of one: flow
+// 1's one-byte entry takes it to its cap beside flow 2, whose block then
+// runs; flow 1's end puts it back behind flow 2, whose turn ends unable to
+// cover its next block, so flow 1's next turn falls in the same round. It
+// carries the one quantum that round gave less two one-byte charges, not two
+// quanta.
+func TestUncappedFlowTakesNoSecondQuantumInARound(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1, 2)
+	r.add(1, Background, 1, 4)
+	r.add(2, Background, block, 4)
+
+	first := r.next()
+	if b := r.next(); first.Flow != 1 || b.Flow != 2 {
+		t.Fatalf("first dispatches = flows %d and %d, want flow 1 then flow 2", first.Flow, b.Flow)
+	}
+
+	round := r.sc(1, Background).round
+	r.s.Done(first, time.Duration(first.charge))
+
+	if e := r.next(); e.Flow != 1 || r.sc(1, Background).round != round {
+		t.Fatalf("after flow 1's end: Next = flow %d at flow round %d, want flow 1 in round %d", e.Flow, r.sc(1, Background).round, round)
+	}
+
+	if got, want := r.fc(1, Background).deficit, q-2; got != want {
+		t.Errorf("flow 1's deficit after its second turn in one round = %d, want %d, the round's one quantum less two charges", got, want)
+	}
+}
