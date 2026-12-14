@@ -125,6 +125,13 @@ func (r *txnRecord) take() (engine, mixed int) {
 // under it has a sub-kind byte after.
 const fileRecordLen = 1 + 2*keys.IDLen
 
+// journalKeyLen is the length of J‖journal, a journal record's key prefix;
+// the sub-kind byte follows it.
+const journalKeyLen = 1 + keys.IDLen
+
+// syncMarkStreamLen is the width of the stream in a sync mark key.
+const syncMarkStreamLen = 4
+
 // existenceKey reports whether key is an overwrite record, which only an
 // existence commit of an overwrite writes.
 func existenceKey(key []byte) bool {
@@ -138,9 +145,11 @@ func sizeKey(key []byte) bool {
 }
 
 // syncMarkKey reports whether key is a journal's sync mark,
-// J‖journal‖sm‖stream, which the group commit writes on an fsync's path.
+// J‖journal‖sm‖stream, which the group commit writes on an fsync's path. Only
+// the whole key counts: writeMarks sets no shorter one (a prefix of it is no
+// mark).
 func syncMarkKey(key []byte) bool {
-	return len(key) > 1+keys.IDLen && key[0] == keys.KindJ && key[1+keys.IDLen] == keys.JSm
+	return len(key) == journalKeyLen+1+syncMarkStreamLen && key[0] == keys.KindJ && key[journalKeyLen] == keys.JSm
 }
 
 // appendBurstError checks the transactions committed while the 64 fsyncs of an
@@ -153,7 +162,10 @@ func syncMarkKey(key []byte) bool {
 //
 // decision: marks transactions are the journal reporting its sync marks, the
 // node's real behaviour, and are outside the bound. The others run on no
-// fsync's path, so they are counted apart, not as marks.
+// fsync's path, so they are counted apart, not as marks: syncAndCommit returns
+// before committing an empty batch (pkg/engine/groupcommit.go:953), and the
+// usage fold is the only other writer in this composition. A third writer in
+// the composition, or an fsync that waits on one of the others, reopens it.
 func appendBurstError(txns []txnKeys) (marks, others int, err error) {
 	sizes := 0
 

@@ -59,7 +59,7 @@ func benchB5Append(b *testing.B) {
 
 	var fsyncs []time.Duration
 
-	most, mostMarks, mostOthers := 0, 0, 0
+	most, mostMarks, mostOthers, mostBoth := 0, 0, 0, 0
 
 	b.ResetTimer()
 
@@ -116,6 +116,7 @@ func benchB5Append(b *testing.B) {
 			)
 			mostMarks = max(mostMarks, marks)
 			mostOthers = max(mostOthers, others)
+			mostBoth = max(mostBoth, marks+others)
 
 			most = max(most, updates)
 		}
@@ -125,7 +126,11 @@ func benchB5Append(b *testing.B) {
 	b.ReportMetric(0, "ns/op") // waits and polling are in the wall time: keep benchstat off it
 	b.ReportMetric(microseconds(percentile(fsyncs, 99)), "fsync-p99-µs")
 	b.ReportMetric(float64(most), "txn/burst")
+	// marks-txn/burst counts sync mark transactions only: an older baseline
+	// of that name counted every non-size transaction, so it is comparable
+	// with marks-and-other-txn/burst, not with this one.
 	b.ReportMetric(float64(mostMarks), "marks-txn/burst")
+	b.ReportMetric(float64(mostBoth), "marks-and-other-txn/burst")
 	b.ReportMetric(float64(mostOthers), "other-txn/burst")
 }
 

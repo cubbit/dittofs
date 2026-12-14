@@ -67,10 +67,12 @@ func TestKeyClassifiers(t *testing.T) {
 		{"share version floor", shareKeyOf(keys.SVf), false, false, false},
 		{"share sync mark sub-kind", shareKeyOf(keys.JSm), false, false, false},
 		{"sync mark", syncMarkKeyOf(), false, false, true},
-		{"sync marks prefix", syncMarkKeyOf()[:2+keys.IDLen], false, false, true},
+		{"sync marks prefix, no stream", syncMarkKeyOf()[:journalKeyLen+1], false, false, false},
+		{"sync mark, stream one byte short", syncMarkKeyOf()[:journalKeyLen+syncMarkStreamLen], false, false, false},
+		{"sync mark, one byte long", append(syncMarkKeyOf(), 0), false, false, false},
 		{"open generation", openGenKeyOf(), false, false, false},
 		{"journal kind alone", []byte{keys.KindJ}, false, false, false},
-		{"journal id alone", syncMarkKeyOf()[:1+keys.IDLen], false, false, false},
+		{"journal id alone", syncMarkKeyOf()[:journalKeyLen], false, false, false},
 		{"format record", keys.Format, false, false, false},
 		{"empty", nil, false, false, false},
 		{"file kind alone", []byte{keys.KindF}, false, false, false},
@@ -176,8 +178,10 @@ func TestTakeAndTakeTxnsShareOneReset(t *testing.T) {
 // over a record around a real badger, and classifies what the store itself
 // writes: a create writes a file record and an append's existence commit
 // does too, and only an overwrite's existence commit writes an overwrite
-// record. A drift of the store's key layout from existenceKey and sizeKey
-// fails here, which TestKeyClassifiers' own key builders cannot show.
+// record. A marks write writes only sync mark keys, which also pins
+// syncMarkKey against the store. A drift of the store's key layout from
+// existenceKey, sizeKey and syncMarkKey fails here, which TestKeyClassifiers'
+// own key builders cannot show.
 func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 	rec := &txnRecord{}
 	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
@@ -254,7 +258,7 @@ func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 		t.Fatalf("write the marks: %v", err)
 	}
 
-	if got := countOf(rec.takeTxns()); got != (txnCounts{marks: 1}) {
+	if got := rec.takeTxns(); !slices.Equal(got, []txnKeys{{marks: true, other: true}}) {
 		t.Fatalf("marks: %+v, want one marks transaction and nothing else", got)
 	}
 }
