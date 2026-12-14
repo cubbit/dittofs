@@ -36,6 +36,36 @@
         "current": {}
       },
       {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+          "refId": "node"
+        },
+        "definition": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+        "regex": "/node=\"(?<text>[^\"]*)\".*pid=\"(?<value>[^\"]*)\"/",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "description": "The DittoFS nodes of the chosen instances, as run / cell / pid, where the host's metrics agent labels each node (a test host runs many). All draws every node, and is the one choice where nothing labels them, as in the local stack."
+      },
+      {
         "name": "host",
         "label": "Host",
         "type": "query",
@@ -62,8 +92,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
-        "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
+        "definition": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\"}, journal)",
+        "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\"}, journal)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -81,8 +111,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
-        "query": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
+        "definition": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share!=\"\"}, share)",
+        "query": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share!=\"\"}, share)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
@@ -552,10 +582,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((label_join(label_replace(label_replace(label_replace(((dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} * 0 - 1)) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,journal) group_left(limit_raw) count_values by (instance,journal) (\"limit_raw\", dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((label_join(label_replace(label_replace(label_replace(((dittofs_journal_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} * 0 - 1)) * on(instance,pid,journal) group_left(now) count_values by (instance,cell,pid,journal) (\"now\", round(dittofs_journal_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,pid,journal) group_left(limit) count_values by (instance,cell,pid,journal) (\"limit\", round(dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,pid,journal) group_left(limit_raw) count_values by (instance,cell,pid,journal) (\"limit_raw\", dittofs_journal_max_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}}  {{amount}}",
           "range": false,
           "refId": "A"
         }
@@ -631,10 +661,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((label_join((dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"}, 1)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((label_join((dittofs_journal_extent_count{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}) * on(instance,pid,journal) group_left(now) count_values by (instance,cell,pid,journal) (\"now\", round(dittofs_journal_extent_count{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, 1)) * on(instance,pid,journal) group_left(limit) count_values by (instance,cell,pid,journal) (\"limit\", round(dittofs_journal_extent_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}}  {{amount}}",
           "range": false,
           "refId": "A"
         }
@@ -710,10 +740,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((label_join((dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"}, 1)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((label_join((dittofs_journal_open_descriptors{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}) * on(instance,pid,journal) group_left(now) count_values by (instance,cell,pid,journal) (\"now\", round(dittofs_journal_open_descriptors{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, 1)) * on(instance,pid,journal) group_left(limit) count_values by (instance,cell,pid,journal) (\"limit\", round(dittofs_journal_descriptor_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}}  {{amount}}",
           "range": false,
           "refId": "A"
         }
@@ -776,10 +806,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_versions_left{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_versions_left{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}}",
           "range": false,
           "refId": "A"
         }
@@ -874,7 +904,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sort_desc(label_join(label_join(label_replace((label_replace((label_join(label_replace(label_replace(label_replace(((((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) and on(instance,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0)) or ((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1) and on(instance,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} == 0))) * on(instance,journal,share) group_left(now) count_values by (instance,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit) count_values by (instance,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit_raw) count_values by (instance,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"})) or (label_replace(label_replace((((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,journal,share) dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 2) * on(instance,journal,share) group_left(now) count_values by (instance,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)), \"limit\", \"no sample\", \"journal\", \"(.+)\"), \"limit_raw\", \"no sample\", \"journal\", \"(.+)\")) or (label_replace((((dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,journal,share) dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 3) * on(instance,journal,share) group_left(limit) count_values by (instance,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit_raw) count_values by (instance,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}), \"now\", \"no sample\", \"journal\", \"(.+)\")), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"share_journal\", \" / \", \"instance\", \"journal\", \"share\"), \"row\", \"  \", \"share_journal\", \"amount\"))",
+          "expr": "sort_desc(label_join(label_join(label_replace((label_replace((label_join(label_replace(label_replace(label_replace(((((dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) and on(instance,pid,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0)) or ((dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1) and on(instance,pid,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} == 0))) * on(instance,pid,journal,share) group_left(now) count_values by (instance,cell,pid,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,pid,journal,share) group_left(limit) count_values by (instance,cell,pid,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,pid,journal,share) group_left(limit_raw) count_values by (instance,cell,pid,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"})) or (label_replace(label_replace((((dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,pid,journal,share) dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 2) * on(instance,pid,journal,share) group_left(now) count_values by (instance,cell,pid,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)), \"limit\", \"no sample\", \"journal\", \"(.+)\"), \"limit_raw\", \"no sample\", \"journal\", \"(.+)\")) or (label_replace((((dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,pid,journal,share) dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 3) * on(instance,pid,journal,share) group_left(limit) count_values by (instance,cell,pid,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,pid,journal,share) group_left(limit_raw) count_values by (instance,cell,pid,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}), \"now\", \"no sample\", \"journal\", \"(.+)\")), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"share_journal\", \" / \", \"instance\", \"journal\", \"share\"), \"row\", \"  \", \"share_journal\", \"amount\"))",
           "format": "time_series",
           "instant": true,
           "legendFormat": "{{row}}",
@@ -930,7 +960,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_spares_target{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Spares target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares_target{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Reconcile target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_target{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Headroom target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1026,10 +1056,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_reserved_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} reserved",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} reserved",
           "range": true,
           "refId": "A"
         },
@@ -1039,10 +1069,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_held_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_held_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} held",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} held",
           "range": true,
           "refId": "B"
         },
@@ -1052,10 +1082,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_dirty_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} dirty",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} dirty",
           "range": true,
           "refId": "C"
         },
@@ -1065,10 +1095,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_unreclaimed_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} unreclaimed",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} unreclaimed",
           "range": true,
           "refId": "D"
         },
@@ -1078,10 +1108,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_unreclaimed_ended_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_unreclaimed_ended_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} unreclaimed ended",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} unreclaimed ended",
           "range": true,
           "refId": "E"
         },
@@ -1091,10 +1121,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_repack_reserve_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_repack_reserve_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} repack reserve",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} repack reserve",
           "range": true,
           "refId": "F"
         },
@@ -1104,10 +1134,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_headroom_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_headroom_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
-          "legendFormat": "{{instance}} {{journal}} headroom",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} headroom",
           "range": true,
           "refId": "G"
         }
@@ -1185,8 +1215,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "process_open_fds{instance=~\"$instance\"} / process_max_fds{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} fds",
+          "expr": "process_open_fds{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"} / process_max_fds{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} fds",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1251,8 +1281,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "process_resident_memory_bytes{instance=~\"$instance\"} / scalar(node_memory_MemTotal_bytes{instance=\"$host\"})",
-          "legendFormat": "{{instance}} rss / host RAM",
+          "expr": "process_resident_memory_bytes{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"} / scalar(node_memory_MemTotal_bytes{instance=\"$host\"})",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} rss / host RAM",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1309,7 +1339,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} p99",
           "interval": "5s",
           "refId": "A",
@@ -1321,7 +1351,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_entries_bucket{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} max (bucket)",
           "interval": "5s",
           "refId": "B",
@@ -1333,8 +1363,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_txn_entries_limit{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} limit",
+          "expr": "dittofs_metadata_txn_entries_limit{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} limit",
           "interval": "5s",
           "refId": "C",
           "range": true
@@ -1391,7 +1421,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} p99",
           "interval": "5s",
           "refId": "A",
@@ -1403,7 +1433,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\"}[$__rate_interval])))",
+          "expr": "histogram_quantile(1, sum by (le) (rate(dittofs_metadata_txn_bytes_bucket{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} max (bucket)",
           "interval": "5s",
           "refId": "B",
@@ -1415,8 +1445,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_txn_bytes_limit{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} limit",
+          "expr": "dittofs_metadata_txn_bytes_limit{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} limit",
           "interval": "5s",
           "refId": "C",
           "range": true
@@ -1473,8 +1503,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_badger_lsm_bytes{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} lsm",
+          "expr": "dittofs_metadata_badger_lsm_bytes{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} lsm",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1485,7 +1515,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"} - node_filesystem_avail_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
           "legendFormat": "{{instance}} filesystem used",
           "interval": "5s",
           "refId": "B",
@@ -1497,7 +1527,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
+          "expr": "node_filesystem_size_bytes{instance=\"$host\",mountpoint=~\"$mountpoint\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"}",
           "legendFormat": "{{instance}} filesystem size",
           "interval": "5s",
           "refId": "C",
@@ -1572,8 +1602,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_bytes{instance=~\"$instance\"} > 0",
-          "legendFormat": "{{instance}} L{{level}} bytes",
+          "expr": "dittofs_metadata_badger_level_bytes{instance=~\"$instance\",pid=~\"$node\"} > 0",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} L{{level}} bytes",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1584,8 +1614,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=~\"$instance\"} and on(level) dittofs_metadata_badger_level_bytes{instance=~\"$instance\"} > 0",
-          "legendFormat": "{{instance}} L{{level}} target",
+          "expr": "dittofs_metadata_badger_level_bytes_limit{instance=~\"$instance\",pid=~\"$node\"} and on(instance,pid,level) dittofs_metadata_badger_level_bytes{instance=~\"$instance\",pid=~\"$node\"} > 0",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} L{{level}} target",
           "interval": "5s",
           "refId": "B",
           "range": true
@@ -1596,8 +1626,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_metadata_badger_level_tables{instance=~\"$instance\",level=\"0\"}",
-          "legendFormat": "{{instance}} L0 tables",
+          "expr": "dittofs_metadata_badger_level_tables{instance=~\"$instance\",pid=~\"$node\",level=\"0\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} L0 tables",
           "interval": "5s",
           "refId": "C",
           "range": true
@@ -1686,8 +1716,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{pool}}",
+          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\",pid=~\"$node\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{pool}}",
           "range": false,
           "interval": "5s",
           "refId": "A"
@@ -1769,8 +1799,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} {{pool}}",
+          "expr": "100 * dittofs_memory_pool_reserved_bytes{instance=~\"$instance\",pid=~\"$node\"} / dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{pool}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1852,8 +1882,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * sum by (instance) (dittofs_adapter_hold_pool_bytes{instance=~\"$instance\"}) / on (instance) sum by (instance) (dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\",pool=\"hold\"})",
-          "legendFormat": "{{instance}} hold pool",
+          "expr": "100 * sum by (instance,cell,pid) (dittofs_adapter_hold_pool_bytes{instance=~\"$instance\",pid=~\"$node\"}) / on (instance,pid) sum by (instance,cell,pid) (dittofs_memory_pool_ceiling_bytes{instance=~\"$instance\",pid=~\"$node\",pool=\"hold\"})",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} hold pool",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1956,8 +1986,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (instance, journal, source) (dittofs_engine_queue_entries{instance=~\"$instance\",journal=~\"$journal\"}) / on (instance, journal, source) dittofs_engine_queue_entries_limit{instance=~\"$instance\",journal=~\"$journal\"}",
-          "legendFormat": "{{instance}} {{journal}} {{source}}",
+          "expr": "sum by (instance, cell, pid, journal, source) (dittofs_engine_queue_entries{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}) / on (instance, pid, journal, source) dittofs_engine_queue_entries_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} {{source}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -2016,10 +2046,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((label_replace(label_replace(dittofs_journal_drop_ranges{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((label_replace(label_replace(dittofs_journal_drop_ranges{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}, \"metric\", \"Removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}} {{metric}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}} {{metric}}",
           "range": false,
           "refId": "A"
         }
@@ -2211,7 +2241,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace((label_replace((label_replace(label_replace(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_held_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"row\", \" / \", \"instance\", \"journal\", \"share\")",
+          "expr": "label_join(label_replace((label_replace((label_replace(label_replace(dittofs_journal_share_used_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_held_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"row\", \" / \", \"instance\", \"journal\", \"share\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -2330,10 +2360,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}} next",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}} next",
           "range": false,
           "refId": "A"
         },
@@ -2343,10 +2373,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_version_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}} limit",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}} limit",
           "range": false,
           "refId": "B"
         },
@@ -2356,10 +2386,10 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"} > 0), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} / dittofs_journal_version_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} and dittofs_journal_version_limit{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"} > 0), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} / {{journal}} next/limit",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} / {{journal}} next/limit",
           "range": false,
           "refId": "C"
         }

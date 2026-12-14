@@ -35,6 +35,36 @@
         "allValue": ".*"
       },
       {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+          "refId": "node"
+        },
+        "definition": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+        "regex": "/node=\"(?<text>[^\"]*)\".*pid=\"(?<value>[^\"]*)\"/",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "description": "The DittoFS nodes of the chosen instances, as run / cell / pid, where the host's metrics agent labels each node (a test host runs many). All draws every node, and is the one choice where nothing labels them, as in the local stack."
+      },
+      {
         "name": "result",
         "label": "Removal result",
         "type": "query",
@@ -42,8 +72,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\"}, result)",
-        "query": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\"}, result)",
+        "definition": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\",pid=~\"$node\"}, result)",
+        "query": "label_values(dittofs_engine_removal_runs_total{instance=~\"$instance\",pid=~\"$node\"}, result)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -130,7 +160,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (class) (rate(dittofs_engine_reads_total{instance=~\"$instance\",class=~\"journal|hole\"}[$__rate_interval]))",
+          "expr": "sum by (class) (rate(dittofs_engine_reads_total{instance=~\"$instance\",pid=~\"$node\",class=~\"journal|hole\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{class}}",
           "interval": "5s",
           "refId": "A",
@@ -191,8 +221,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_read_seconds_sum{instance=~\"$instance\"}[$__rate_interval]) / rate(dittofs_engine_read_seconds_count{instance=~\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{instance}} mean read",
+          "expr": "rate(dittofs_engine_read_seconds_sum{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]) / rate(dittofs_engine_read_seconds_count{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} mean read",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -252,8 +282,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval])",
-          "legendFormat": "{{instance}} file_state",
+          "expr": "rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",pid=~\"$node\",area=\"file_state\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} file_state",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -313,8 +343,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_lock_wait_seconds_sum{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval]) / rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",area=\"file_state\"}[$__rate_interval])",
-          "legendFormat": "{{instance}} mean wait",
+          "expr": "rate(dittofs_engine_lock_wait_seconds_sum{instance=~\"$instance\",pid=~\"$node\",area=\"file_state\"}[$__rate_interval]) / rate(dittofs_engine_lock_wait_seconds_count{instance=~\"$instance\",pid=~\"$node\",area=\"file_state\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} mean wait",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -374,8 +404,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_stability_points_total{instance=~\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{instance}} stability points",
+          "expr": "rate(dittofs_engine_stability_points_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} stability points",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -435,8 +465,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_engine_group_commit_splits_total{instance=~\"$instance\"}[$__rate_interval])",
-          "legendFormat": "{{instance}} splits",
+          "expr": "rate(dittofs_engine_group_commit_splits_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} splits",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -496,7 +526,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (result) (rate(dittofs_engine_removal_runs_total{instance=~\"$instance\",result=~\"$result\"}[$__rate_interval]))",
+          "expr": "sum by (result) (rate(dittofs_engine_removal_runs_total{instance=~\"$instance\",pid=~\"$node\",result=~\"$result\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{result}}",
           "interval": "5s",
           "refId": "A",
@@ -572,8 +602,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (instance) (increase(dittofs_health_export_partial_total{component=\"engine\",instance=~\"$instance\"}[$__range])) or (dittofs_build_info{instance=~\"$instance\"} * 0)",
-          "legendFormat": "{{instance}} omitted",
+          "expr": "sum by (instance,cell,pid) (increase(dittofs_health_export_partial_total{component=\"engine\",instance=~\"$instance\",pid=~\"$node\"}[$__range])) or (dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} omitted",
           "interval": "5s",
           "refId": "A",
           "instant": true,
@@ -652,7 +682,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(increase(dittofs_engine_write_refusals_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(increase(dittofs_engine_write_refusals_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} refusals",
           "interval": "5s",
           "refId": "A",
@@ -731,7 +761,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (reason) (increase(dittofs_engine_self_fences_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum by (reason) (increase(dittofs_engine_self_fences_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{reason}}",
           "interval": "5s",
           "refId": "A",
@@ -825,7 +855,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (result) (increase(dittofs_engine_removal_runs_total{instance=~\"$instance\",result=~\"error|conflict\"}[$__rate_interval]))",
+          "expr": "sum by (result) (increase(dittofs_engine_removal_runs_total{instance=~\"$instance\",pid=~\"$node\",result=~\"error|conflict\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{result}}",
           "interval": "5s",
           "refId": "A",
@@ -904,7 +934,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (class) (increase(dittofs_engine_reads_total{instance=~\"$instance\",class=~\"lost|corrupt|unavailable\"}[$__rate_interval]))",
+          "expr": "sum by (class) (increase(dittofs_engine_reads_total{instance=~\"$instance\",pid=~\"$node\",class=~\"lost|corrupt|unavailable\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{class}}",
           "interval": "5s",
           "refId": "A",
@@ -972,8 +1002,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_engine_removals_pending{instance=~\"$instance\",share!=\"\"}",
-          "legendFormat": "{{instance}} {{share}}",
+          "expr": "dittofs_engine_removals_pending{instance=~\"$instance\",pid=~\"$node\",share!=\"\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{share}}",
           "interval": "5s",
           "refId": "A",
           "range": true
@@ -1027,8 +1057,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_engine_removals_oldest_seconds{instance=~\"$instance\",share!=\"\"}",
-          "legendFormat": "{{instance}} {{share}}",
+          "expr": "dittofs_engine_removals_oldest_seconds{instance=~\"$instance\",pid=~\"$node\",share!=\"\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{share}}",
           "interval": "5s",
           "refId": "A",
           "range": true

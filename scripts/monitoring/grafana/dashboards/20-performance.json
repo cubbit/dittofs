@@ -17,32 +17,6 @@
   "templating": {
     "list": [
       {
-        "name": "instance",
-        "label": "Instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "definition": "label_values(dittofs_build_info, instance)",
-        "query": "label_values(dittofs_build_info, instance)",
-        "refresh": 2,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*",
-        "sort": 1,
-        "options": [],
-        "current": {
-          "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        }
-      },
-      {
         "name": "host",
         "label": "Host",
         "type": "query",
@@ -69,10 +43,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
+          "query": "label_values(node_network_info{instance=\"$host\",device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
           "refId": "StandardVariableQuery"
         },
-        "definition": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
+        "definition": "label_values(node_network_info{instance=\"$host\",device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -95,10 +69,10 @@
           "uid": "prometheus"
         },
         "query": {
-          "query": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+          "query": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
           "refId": "StandardVariableQuery"
         },
-        "definition": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+        "definition": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -177,7 +151,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval])))",
+          "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"}[$__rate_interval])))",
           "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
@@ -235,7 +209,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * avg by (mode) (rate(node_cpu_seconds_total{instance=\"$instance\",mode!=\"idle\"}[$__rate_interval]))",
+          "expr": "100 * avg by (mode) (rate(node_cpu_seconds_total{instance=\"$host\",mode!=\"idle\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{mode}}",
           "interval": "5s",
           "range": true,
@@ -293,7 +267,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"iowait\"}[$__rate_interval]))",
+          "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"$host\",mode=\"iowait\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
@@ -377,7 +351,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_read_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_read_bytes_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} read",
           "interval": "5s",
           "range": true,
@@ -389,7 +363,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_written_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_written_bytes_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} write",
           "interval": "5s",
           "range": true,
@@ -501,7 +475,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_reads_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} read ops",
           "interval": "5s",
           "range": true,
@@ -513,7 +487,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_writes_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} write ops",
           "interval": "5s",
           "range": true,
@@ -571,7 +545,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_read_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
+          "expr": "rate(node_disk_read_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
           "legendFormat": "{{instance}} {{device}} read await",
           "interval": "5s",
           "range": true,
@@ -583,7 +557,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_write_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
+          "expr": "rate(node_disk_write_time_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
           "legendFormat": "{{instance}} {{device}} write await",
           "interval": "5s",
           "range": true,
@@ -641,7 +615,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_SwapTotal_bytes{instance=\"$host\"}",
           "legendFormat": "{{instance}} total",
           "interval": "5s",
           "range": true,
@@ -653,7 +627,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_SwapFree_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_SwapFree_bytes{instance=\"$host\"}",
           "legendFormat": "{{instance}} free",
           "interval": "5s",
           "range": true,
@@ -665,7 +639,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"} - node_memory_SwapFree_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_SwapTotal_bytes{instance=\"$host\"} - node_memory_SwapFree_bytes{instance=\"$host\"}",
           "legendFormat": "{{instance}} used",
           "interval": "5s",
           "range": true,
@@ -723,7 +697,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpin_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
+          "expr": "rate(node_vmstat_pswpin_total{instance=\"$host\"}[$__rate_interval]) * 4096",
           "legendFormat": "{{instance}} swap in",
           "interval": "5s",
           "range": true,
@@ -735,7 +709,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpout_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
+          "expr": "rate(node_vmstat_pswpout_total{instance=\"$host\"}[$__rate_interval]) * 4096",
           "legendFormat": "{{instance}} swap out",
           "interval": "5s",
           "range": true,
@@ -807,7 +781,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_receive_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
+          "expr": "rate(node_network_receive_bytes_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval]) * 8",
           "legendFormat": "{{instance}} {{device}} rx",
           "interval": "5s",
           "range": true,
@@ -819,7 +793,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_transmit_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
+          "expr": "rate(node_network_transmit_bytes_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval]) * 8",
           "legendFormat": "{{instance}} {{device}} tx",
           "interval": "5s",
           "range": true,
@@ -891,7 +865,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_receive_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_receive_packets_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} rx packets",
           "interval": "5s",
           "range": true,
@@ -903,7 +877,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_transmit_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_transmit_packets_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} tx packets",
           "interval": "5s",
           "range": true,
@@ -962,7 +936,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_cpu_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "100 * rate(node_pressure_cpu_waiting_seconds_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} cpu waiting",
           "interval": "5s",
           "range": true,
@@ -974,7 +948,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_memory_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "100 * rate(node_pressure_memory_waiting_seconds_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} memory waiting",
           "interval": "5s",
           "range": true,
@@ -986,7 +960,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_memory_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "100 * rate(node_pressure_memory_stalled_seconds_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} memory stalled",
           "interval": "5s",
           "range": true,
@@ -998,7 +972,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_io_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "100 * rate(node_pressure_io_waiting_seconds_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} io waiting",
           "interval": "5s",
           "range": true,
@@ -1010,7 +984,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "100 * rate(node_pressure_io_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "100 * rate(node_pressure_io_stalled_seconds_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} io stalled",
           "interval": "5s",
           "range": true,
@@ -1068,7 +1042,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pgmajfault_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(node_vmstat_pgmajfault_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} major faults/s",
           "interval": "5s",
           "range": true,
@@ -1126,7 +1100,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_Dirty_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_Dirty_bytes{instance=\"$host\"}",
           "legendFormat": "{{instance}} dirty",
           "interval": "5s",
           "range": true,
@@ -1138,7 +1112,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "node_memory_Writeback_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_Writeback_bytes{instance=\"$host\"}",
           "legendFormat": "{{instance}} writeback",
           "interval": "5s",
           "range": true,
@@ -1223,7 +1197,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_receive_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_receive_errs_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} rx errors",
           "interval": "5s",
           "range": true,
@@ -1235,7 +1209,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_transmit_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_transmit_errs_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} tx errors",
           "interval": "5s",
           "range": true,
@@ -1247,7 +1221,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_receive_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_receive_drop_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} rx drops",
           "interval": "5s",
           "range": true,
@@ -1259,7 +1233,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_network_transmit_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
+          "expr": "rate(node_network_transmit_drop_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{device}} tx drops",
           "interval": "5s",
           "range": true,
@@ -1317,7 +1291,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_Tcp_RetransSegs_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(node_netstat_Tcp_RetransSegs_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} retransmits/s",
           "interval": "5s",
           "range": true,
@@ -1329,7 +1303,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenDrops_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(node_netstat_TcpExt_ListenDrops_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} listen drops/s",
           "interval": "5s",
           "range": true,
@@ -1341,7 +1315,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenOverflows_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(node_netstat_TcpExt_ListenOverflows_total{instance=\"$host\"}[$__rate_interval])",
           "legendFormat": "{{instance}} listen overflows/s",
           "interval": "5s",
           "range": true,
