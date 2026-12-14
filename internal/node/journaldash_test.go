@@ -98,7 +98,15 @@ func dashboardSeries(d grafanaDashboard) []string {
 	}
 	var out []string
 	for _, q := range queries {
-		out = append(out, journalSeriesName.FindAllString(q, -1)...)
+		for _, loc := range journalSeriesName.FindAllStringIndex(q, -1) {
+			// A name followed by '.' or '*' is a regex fragment in a label
+			// matcher, such as a variable's __name__=~"dittofs_journal_share_.*",
+			// not a series reference.
+			if loc[1] < len(q) && (q[loc[1]] == '.' || q[loc[1]] == '*') {
+				continue
+			}
+			out = append(out, q[loc[0]:loc[1]])
+		}
 	}
 	return out
 }
@@ -281,6 +289,16 @@ func TestSeriesDeclared(t *testing.T) {
 		if got := seriesDeclared(name); got != want {
 			t.Errorf("seriesDeclared(%q) = %v, want %v", name, got, want)
 		}
+	}
+}
+
+func TestDashboardSeriesSkipsRegexFragments(t *testing.T) {
+	t.Parallel()
+	d := grafanaDashboard{Panels: []grafanaPanel{{Targets: []grafanaTarget{
+		{Expr: `label_values({__name__=~"dittofs_journal_share_.*",share!=""}, share)`},
+	}}}}
+	if got := dashboardSeries(d); len(got) != 0 {
+		t.Errorf("dashboardSeries = %v, want no series from a __name__ regex", got)
 	}
 }
 
