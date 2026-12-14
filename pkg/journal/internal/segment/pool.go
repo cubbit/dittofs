@@ -1272,6 +1272,9 @@ func (p *Pool) Counters() PoolCounters {
 	}
 }
 
+// Targets returns the spare targets the pool keeps each class at.
+func (p *Pool) Targets() Targets { return p.t }
+
 // SparesReady reports whether the pool has reached every target at least once
 // since it started, or stopped short of them for good: a make a full device or
 // the journal's maximum refused, or a journal that is read-only, which makes

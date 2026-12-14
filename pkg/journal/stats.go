@@ -104,6 +104,7 @@ func statsFrom(c datapath.Stats) Stats {
 		HeldBytes: c.HeldBytes, DirtyBytes: c.DirtyBytes, OldestDirty: c.OldestDirty,
 		Files: c.Files, ExtentCount: c.ExtentCount, DropRanges: c.DropRanges,
 		Segments: c.Segments, Sealed: c.Sealed, Spares: c.Spares, SparesReady: c.SparesReady, SparesError: c.SparesError, HeadroomSparesShort: c.HeadroomSparesShort, UnreclaimedBytes: c.UnreclaimedBytes,
+		SparesTarget: c.SparesTarget, HeadroomSparesTarget: c.HeadroomSparesTarget, ReconcileSparesTarget: c.ReconcileSparesTarget,
 		HeadroomBytes: c.HeadroomBytes, RepackReserveBytes: c.RepackReserveBytes, ReconcileSpares: c.ReconcileSpares,
 		UnreclaimedEndedBytes: c.UnreclaimedEndedBytes,
 		PinnedSegments:        c.PinnedSegments, OpenDescriptors: c.OpenDescriptors, DescriptorLimit: c.DescriptorLimit,
@@ -196,6 +197,10 @@ type Stats struct {
 	// counted here. Kind: gauge.
 	Spares int
 
+	// SparesTarget is the number of content spare segments the pool is
+	// configured to keep ready. Kind: gauge.
+	SparesTarget int
+
 	// SparesReady reports whether the pool has reached every target at least
 	// once since the journal opened, or stopped short of them for good: a make
 	// a full device or the journal's maximum refused, or a journal that is
@@ -219,6 +224,10 @@ type Stats struct {
 	// on a full device it stays above zero until a retirement frees the
 	// space. Kind: gauge.
 	HeadroomSparesShort int
+
+	// HeadroomSparesTarget is the number of headroom spare segments the pool
+	// is configured to keep ready. Kind: gauge.
+	HeadroomSparesTarget int
 
 	// UnreclaimedBytes is the storage in segments not yet unlinked that backs
 	// no held or retained extent and no live record: what repack can recover.
@@ -265,6 +274,10 @@ type Stats struct {
 	// it out or amends it in.
 	// Kind: gauge.
 	ReconcileSpares int
+
+	// ReconcileSparesTarget is the number of reconcile spare segments the
+	// pool is configured to keep ready. Kind: gauge.
+	ReconcileSparesTarget int
 
 	// PinnedSegments is the number of segments held by running offers. Kind:
 	// gauge.

@@ -280,6 +280,7 @@ var statsUnserved = map[string]string{
 	"RepackReserveBytes":         "the test core's pool targets no repack reserve",
 	"HeadroomSparesShort":        "zero once the pool has settled, which every scenario waits for; the pool's own test drives the nonzero reading, so the Core.Stats mapping of it is unchecked",
 	"ReconcileSpares":            "no core fixture opens over a counted range, so no reconcile record draws the class; the pool's own tests drive the ready count and the core's mapping reads the pool's counter it is wired to",
+	"ReconcileSparesTarget":      "the test core's pool targets no reconcile spare; the open's buildTargets sets one, and TestStatsServesThePoolsTargets covers the mapping",
 	"ReservedBytes":              "a reservation is open only inside a write, which only the beforeWrote seam stands inside; TestRFC1D_StatsReservedCoversARecordNotYetCounted drives it, outside these scenarios",
 
 	"Counters.DescriptorOverrunsRead":      "the segment cache's overrun tests drive it, not these core scenarios",
@@ -460,5 +461,18 @@ func awaitSealsBehind(t *testing.T, c *Core) {
 		if err := st.SyncAt(segment.Location{Segment: r.ID}); err != nil && !errors.Is(err, segment.ErrSegmentEnded) {
 			t.Fatalf("waiting out the seal of segment %d: %v", r.ID, err)
 		}
+	}
+}
+
+// TestStatsServesThePoolsTargets checks the core reports the targets its pool
+// was built with, not the settings' defaults.
+func TestStatsServesThePoolsTargets(t *testing.T) {
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		o.targets = segment.Targets{Content: 3, Headroom: 4, Reserve: 5, Reconcile: 6}
+	})
+	st := c.Stats()
+	if st.SparesTarget != 3 || st.HeadroomSparesTarget != 4 || st.ReconcileSparesTarget != 6 {
+		t.Errorf("Stats targets = content %d, headroom %d, reconcile %d, want 3, 4, 6",
+			st.SparesTarget, st.HeadroomSparesTarget, st.ReconcileSparesTarget)
 	}
 }
