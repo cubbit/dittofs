@@ -1027,7 +1027,7 @@ func (s *Sched) park(fc *flowClass, need int64) {
 	// a round its cap must drop.
 	fc.recSum, fc.owe = sc.qsum, fc.paid != sc.round+1
 	if fc.owe {
-		need = max(need-s.cls[sc.c].quantum(), 1)
+		need = max(need-max(s.cls[sc.c].quantum(), q), 1) // in the quantum rounds counts in
 	}
 
 	s.wheelFlow(fc, sc.round+rounds(need, q))

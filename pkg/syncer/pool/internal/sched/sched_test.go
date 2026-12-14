@@ -2221,3 +2221,143 @@ func TestReleasedAtItsCapTakesNoSecondQuantumInARound(t *testing.T) {
 			f1.deficit, want, credited, e.charge)
 	}
 }
+
+// Pool 4, cap 3, flows 1 (A), 2 (B) and 3 (D) on one store. A dispatches
+// x[0] in round 0, then 2 demand entries take it to its cap, so gate caps its
+// background class (credited in round 0, paid = 1). B turns round 1 with A
+// at its cap the whole round. D joins behind B and its only entry empties it
+// at its turn: the cursor stops past the ring's last flow, round 1, with B
+// still on the ring. Then x[0] ends with an overrun: uncapFlow -> place ->
+// parkIfShort parks A. By the decision at release, A is never credited for a
+// round it sits at its cap, so at x[1]'s dispatch its deficit is what it
+// parked at plus the quanta its rounds gave less the charge, no owed round.
+func TestPlacedPastTheRoundsEndIsNotOwedIt(t *testing.T) {
+	r := newRig(t, 4, 3)
+	r.store(1, 1, 2, 3)
+	a, sc := r.fc(1, Background), r.sc(1, Background)
+
+	x := r.add(1, Background, block, 3) // the third keeps its queue, and credit, after x[1]
+	r.add(2, Background, block, 100)
+
+	if e := r.next(); e != x[0] {
+		t.Fatalf("first Next = flow %d, want A's x[0]", e.Flow)
+	}
+
+	demand := r.add(1, Demand, 1, 2)
+	for range demand {
+		if e := r.next(); e.Class != Demand {
+			t.Fatalf("Next with A's demand queued = class %d, want demand", e.Class)
+		}
+	}
+	if a.where != atCap {
+		t.Fatalf("A after its demand: where %d, want at its cap", a.where)
+	}
+
+	// B's round-0 block, then round 1 begins at B's next turn.
+	b := r.next()
+	if b.Flow != 2 {
+		t.Fatalf("Next with A at its cap = flow %d, want B", b.Flow)
+	}
+	r.s.Done(b, time.Duration(b.charge))
+	b = r.next()
+	if b.Flow != 2 || sc.round != 1 {
+		t.Fatalf("Next = flow %d in round %d, want B in round 1", b.Flow, sc.round)
+	}
+	r.s.Done(b, time.Duration(b.charge))
+
+	// D joins behind B and empties at its turn in round 1.
+	d := r.add(3, Background, block, 1)[0]
+	if e := r.next(); e != d {
+		t.Fatalf("Next after D joined = flow %d, want D's only entry", e.Flow)
+	}
+	if sc.cur != &sc.ring || sc.ring.empty() || sc.round != 1 || a.where != atCap {
+		t.Fatalf("setup: cursor past the ring's last flow %v, ring empty %v, round %d, A where %d; want true, false, 1, at its cap",
+			sc.cur == &sc.ring, sc.ring.empty(), sc.round, a.where)
+	}
+
+	r.over(x[0], 2)
+	if a.where != inWheel {
+		t.Fatalf("A after x[0]'s overrun: where %d, want parked", a.where)
+	}
+	parked, sum := a.deficit, sc.qsum
+
+	r.s.Done(d, time.Duration(d.charge))
+	for range 1000 {
+		e := r.next()
+		if e == x[1] {
+			gave := int64(sc.qsum - sum)
+			if want := parked + gave - e.charge; a.deficit != want {
+				t.Errorf("A's deficit after its release dispatched x[1] = %d, want %d: %d when parked, %d its rounds gave, %d the charge; no round owed for round 1, spent at its cap (released in round %d)",
+					a.deficit, want, parked, gave, e.charge, sc.round)
+			}
+
+			return
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("A never dispatched x[1]")
+}
+
+// Pool 4, cap 3. Slow store S (rate/8, own quantum 8q) alone on the ring:
+// flows S1, S2, S3 take its 4 workers, S2's block in round 0, S1's second in
+// round 1. Fast store F (rate, quantum q) joins. S2's block ends with an
+// overrun: the Done leaves S at its cap beside F, so S leaves the class ring
+// and the class quantum drops to q, and correct parks S2, which has not had
+// its round-1 turn: it is owed its release round.
+func TestOwedParkIsShortenedInItsOwnQuantum(t *testing.T) {
+	r := newRig(t, 4, 3)
+	r.s.AddStore(1, rate/8)
+	for _, f := range []FlowKey{1, 2, 3} {
+		r.s.AddFlow(1, f)
+	}
+	s1 := r.add(1, Background, block, 4)
+	s2 := r.add(2, Background, block, 4)
+	s3 := r.add(3, Background, block, 4)
+	sc, f2 := r.sc(1, Background), r.fc(2, Background)
+	own := ownQuantum(sc.st)
+
+	got := []*Entry{r.next(), r.next(), r.next(), r.next()}
+	if got[0] != s1[0] || got[1] != s2[0] || got[2] != s3[0] || got[3] != s1[1] || sc.round != 1 {
+		t.Fatalf("setup dispatches = flows %d %d %d %d in round %d, want 1 2 3 1 ending in round 1",
+			got[0].Flow, got[1].Flow, got[2].Flow, got[3].Flow, sc.round)
+	}
+
+	r.s.AddStore(2, rate)
+	r.s.AddFlow(2, 4)
+	r.add(4, Background, block, 400)
+
+	// S2's overrun leaves its debt and head needing 12q, 1.5 of S's quanta.
+	over := time.Duration(12*q - r.s.charge(sc.st, block) + f2.deficit)
+	r.s.Done(s2[0], time.Duration(s2[0].charge)+over)
+	if sc.where != atCap || f2.where != inWheel {
+		t.Fatalf("after S2's overrun: S where %d, S2 where %d; want S at its cap, S2 parked", sc.where, f2.where)
+	}
+	ch := r.s.charge(sc.st, block)
+	need := ch - f2.deficit
+	parkLen := f2.due - sc.round
+	if want := rounds(need, own) - 1; parkLen != want {
+		t.Errorf("S2, owed its release round, parked %d rounds, want %d: its need of %d is %d rounds of its own %d, less the owed one",
+			parkLen, want, need, want+1, own)
+	}
+	parked, sum := f2.deficit, sc.qsum
+
+	for _, e := range []*Entry{got[0], got[2], got[3]} {
+		r.s.Done(e, time.Duration(e.charge))
+	}
+	for range 2000 {
+		e := r.next()
+		if e == s2[1] {
+			gave, relQ := int64(sc.qsum-sum), r.s.cls[Background].quantum()
+			if want := parked + gave + relQ - e.charge; f2.deficit != want {
+				t.Errorf("S2's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, the release round's %d, %d the charge; %d dropped by the cap",
+					f2.deficit, want, parked, gave, relQ, e.charge, want-f2.deficit)
+			}
+
+			return
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("S2 never dispatched its second block")
+}

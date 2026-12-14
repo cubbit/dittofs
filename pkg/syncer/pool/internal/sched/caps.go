@@ -216,9 +216,17 @@ func (s *Sched) uncapFlow(fl *flow) {
 
 // place takes fc off its store's capped list and onto its ring, or parks it
 // in debt.
+//
+// A flow put back with the cursor past its ring's last flow has its first
+// turn in the next round, on its ring or after parking: as at runnable, this
+// round owes it nothing, and a round it sat at its cap never does.
 func (s *Sched) place(fc *flowClass) {
 	fc.n.unlink(&s.ops)
 	fc.where = off
+
+	if sc := fc.sc; !sc.ring.empty() && sc.cur == &sc.ring {
+		fc.paid = sc.round + 1
+	}
 
 	if !s.parkIfShort(fc) {
 		fc.where = onRing
