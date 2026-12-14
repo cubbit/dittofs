@@ -42,11 +42,7 @@ func (o *OS) DeviceSize() (int64, error) {
 		return 0, &os.PathError{Op: "statfs", Path: o.dir, Err: err}
 	}
 
-	return deviceSize(&st), nil
-}
-
-func deviceSize(st *unix.Statfs_t) int64 {
-	return statfs.Total(st)
+	return statfs.Total(&st), nil
 }
 
 func (f *file) WriteAt(p []byte, off int64) (int, error) {

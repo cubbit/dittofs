@@ -15,9 +15,5 @@ func freeSpace(dir string) (int64, error) {
 	if err := unix.Statfs(dir, &st); err != nil {
 		return 0, err
 	}
-	return freeBytes(&st), nil
-}
-
-func freeBytes(st *unix.Statfs_t) int64 {
-	return statfs.Available(st)
+	return statfs.Available(&st), nil
 }
