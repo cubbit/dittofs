@@ -215,7 +215,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R1 | The engine's store access outside block metadata's views and `Refs` is `Lifecycle` alone, its seven calls (and, from epic 19, `ShareJournals` and `Reinitialised`): `JournalID` for this node's device, `Tags` (D2), `VersionLimits`, `RaiseVersionLimits`, `RaiseAtStart` and `RaiseAtAttach` (D4), and `SyncMarks`, which reads the journal's sync marks and raises its open generation in one transaction (RFC 16 §3); the engine never calls `RecordJournal` (D3) | invariant | §2.1, RFC 16 §3 | T6.1 |
+| R1 | The engine's store access outside block metadata's views and `Refs` is `Lifecycle` alone, its seven calls (and, from epic 19, `ShareJournals`, `Reinitialised` and `ClearReinitialised`): `JournalID` for this node's device, `Tags` (D2), `VersionLimits`, `RaiseVersionLimits`, `RaiseAtStart` and `RaiseAtAttach` (D4), and `SyncMarks`, which reads the journal's sync marks and raises its open generation in one transaction (RFC 16 §3); the engine never calls `RecordJournal` (D3) | invariant | §2.1, RFC 16 §3 | T6.1 |
 | R2 | `JournalID` answers the identity the store records for a device; `J‖journal` is written when the journal is created, before anything in it is acknowledged | invariant | §2.5 step 1, RFC 16 §4.2, RFC 1 §3 | T6.1 |
 | R3 | Every write of `S‖id‖vl` (at start, at an attach, at every raise) is a tracked max-write: it writes the larger of the value it reads and its own, never blindly, and never lowers the limit | invariant | §2.7, RFC 16 §4.2 | T6.1, T6.2, T6.3, T6.7 |
 | R4 | The limits are raised in as many transactions as `K` takes, never one over every share | bound | §2.7, E40 | T6.1, T6.7 |
@@ -441,10 +441,8 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
   §2.2 says "A lost device therefore loses the node's place in every shard that journal
   held". So the operator's step, out of scope here (§1.2) and the fixture's re-init in its
   place, rewrites the primary journal identity of every shard whose primary names the old identity and that has no replica, in
-  `RecordJournal`'s transaction, as a compare-and-swap on each shard record; until then
-  the device's shares are refused by name. A `ponytail:` marker at `RecordJournal` names
-  the ceiling, more shards on one device than `K` in that one transaction, as D8's did for
-  the start transaction until #3633. A `decision:` marker at the match says so, withdrawn if RFC 8 §2.1
+  `RecordJournal`'s transactions of at most `K` keys each (RFC 16 §3.2), as a compare-and-swap on each
+  shard record; until then those shares stay refused. A `decision:` marker at the match says so, withdrawn if RFC 8 §2.1
   or §12.1 settles another source (§9 point 14). RFC 8 §2.3, §2.5 and §5.1 and RFC 16 §3.2 now state
   the source, the shard's primary read through `Lifecycle`, and the rewrite, for shards with no replica;
   T6.1 and T6.3 shipped the single-device ceiling (`errDevices`) instead, and the offload plan's epic 19 D5
@@ -526,8 +524,8 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
   to `entity.Shard` and its codec (D10); `RecordJournal(ctx, id, node, device)` on the
   opened store, writing `J‖journal` and `JD‖node‖device`, deleting the `J‖journal` the
   overwritten key named and the older index key of a journal recorded again (D3), and
-  rewriting, in the same transaction, the primary journal identity of every shard whose primary names
-  the deleted one and that has no replica (D10), with its `ponytail:`; the engine's `Lifecycle` declaring the seven
+  rewriting, in transactions of at most `K` keys each, the primary journal identity of every shard whose primary names
+  the deleted one and that has no replica (D10); the engine's `Lifecycle` declaring the seven
   calls. The in-memory `kv.KV`'s own record (`Counts`) gains a count of Updates and the most
   keys one Update wrote, its first consumer here. In E2's fixture, the real view replaces
   `unbuiltLifecycle`, a fault answer refusing every call until this epic replaces it, and the
@@ -673,7 +671,7 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
   "attach after a device loss", adapted: the device destroyed and re-initialised, and
   before `RecordJournal` the share is refused by name (catches a re-initialised journal
   opened before the operator's step, R16, R17); then `RecordJournal` as the operator's step
-  would, rewriting the primary journal identity of the device's shards in its transaction
+  would, rewriting the primary journal identity of the device's shards in its transactions
   (D10), the share attached to it: its first version is above its old limit, and a share
   whose removal reads offloaded is not attached.
 

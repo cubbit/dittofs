@@ -738,7 +738,7 @@ type NodeLease struct {
 type Shard struct {
 	ID           ShardID
 	Share        ShareID
-	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused. Its journal identity is also rewritten by RecordJournal when that journal's device is re-initialised (§3.2)
+	Primary      Replica // node, journal identity and join incarnation (RFC 10 §2.2); JoinPoint and Learner unused. Its journal identity is also rewritten by RecordJournal, for a shard with no replica, when that journal's device is re-initialised (§3.2), and is zero until a placement names one (§2.3)
 	PrimaryEpoch uint64  // node epoch Primary was named under; a node whose lease lapsed is primary of nothing (RFC 11 §3.1)
 	Epoch        uint64  // ownership epoch: fences (RFC 10 §2.1)
 	Incarnation  uint64  // shard incarnation: raised each time a node or journal begins serving the shard as primary; feeds the write verifier (RFC 11 §3.1)
@@ -1489,6 +1489,7 @@ type Lifecycle interface {
 	RaiseAtAttach(ctx context.Context, shard ShardID) (uint64, error)                 // raises the incarnation and keeps GraceInstance; returns the incarnation written
 	ShareJournals(ctx context.Context, share ShareID) ([]JournalID, error)            // the distinct primary journal identities one share's shards name, for Bind
 	Reinitialised(ctx context.Context, j JournalID) (bool, error)                     // whether J‖journal‖reinit stands for this journal: a start past an acknowledged loss (RFC 8 §5.1)
+	ClearReinitialised(ctx context.Context, j JournalID) error                         // deletes J‖journal‖reinit, at the engine's clean Close (RFC 8 §5.1)
 }
 
 // OpenGen is a journal's open generation, J‖journal‖og (§4.2). The group commit
@@ -1705,7 +1706,7 @@ else answers size or times, and `Existence` offers no read of them.
 `Tags` answers every share record of the installation, attached or not, with how
 far its removal has gone, so start can forget the tag of a share whose removal
 reads forgotten, leave unattached one at offloaded or later, and strand only a tag
-no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). Its `Journals` names the primary journal identities the share's shards name, `ShareJournals` answers the same for the one share `Bind` attaches, and `Reinitialised` says whether a journal's re-initialisation marker stands ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding), [§5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It is keyed by `ShareID`, because a
+no share record names ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), steps 1 and 5). Its `Journals` names the primary journal identities the share's shards name, `ShareJournals` answers the same for the one share `Bind` attaches, `Reinitialised` says whether a journal's re-initialisation marker stands, and `ClearReinitialised` deletes it ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding), [§5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It is keyed by `ShareID`, because a
 resumed removal's `Drop` names only the share. The two raises differ only in the
 grace instance ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)): `RaiseAtStart` sets `GraceInstance` to the new
 incarnation, since a restart lost the shard's open state, and `RaiseAtAttach`
@@ -1812,19 +1813,23 @@ the sketch shows, and in no view: the engine never calls it. The initialisation
 step calls it after the journal's `Init` and before anything in the journal is
 acknowledged, and a recovery import calls it for each journal it adopts, before
 it publishes any share
-([RFC 26 §2.3](rfc-26-catalog-backups.md#2.3%20Restore)). In one transaction it writes `J‖journal` with the node and
+([RFC 26 §2.3](rfc-26-catalog-backups.md#2.3%20Restore)). In one transaction (its last, when it also rewrites shards as below) it writes `J‖journal` with the node and
 device, and `JD‖node‖device` with the journal identity, which `Lifecycle`'s
 `JournalID` reads (§4.2). **Proposal:** the operator's step that re-initialises a
 device calls it too, overwriting the device's index key and deleting the
 `J‖journal` of the identity it named, so no record is left of a journal that no
-longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). When it replaces a device's recorded identity it also rewrites, in the same transaction and
-by compare-and-swap on each, the primary journal identity of every shard record whose primary names the replaced identity and that has no replica (found by a scan of `SH‖`, since no key indexes shards by journal), and writes the
+longer exists. That step is the explicit initialisation step, rerun for that one directory once an operator has acknowledged the loss ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap), [RFC 28 §3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). When it replaces a device's recorded identity it also rewrites, by compare-and-swap on each, the primary journal
+identity of every shard record whose primary names the replaced identity and that has no replica (found by a scan of
+`SH‖`, since no key indexes shards by journal), in transactions of at most `K` keys each ([RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed)). The
+transaction that writes the new identity comes last and also writes the
 empty marker `J‖journal‖reinit` under the new journal, which a start reads to know it is past
-an acknowledged loss ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). It raises neither the shard's epoch nor its
-incarnation: the start or attach that next serves the shard raises the incarnation ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). A shard with
-replicas is left as it is: its place is the replication extension's ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)). A device
-holding more shards than `K` fails that one transaction (proposal: batch it under the
-acknowledgement once a device holds that many). **Proposal:** the index key
+an acknowledged loss ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). A rewrite cut off between two leaves the rest naming the replaced
+identity, which the next run of the step rewrites, and the acknowledgement stands until the last
+transaction commits ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1). It raises neither the shard's epoch nor its
+incarnation ([RFC 10 §2.1](rfc-10-journal-replication.md#2.1%20Terms)): the start or attach that next serves the shard raises the incarnation ([RFC 11 §3.1](rfc-11-ownership.md#3.1%20The%20primary%20is%20fenced%20by%20an%20epoch)). Whether
+it also resets the primary's `JoinIncarnation`, since the install record is lost with the device
+([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)), is open. A shard with
+replicas is left as it is: its place is the replication extension's ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)). **Proposal:** the index key
 and the node in it. A device is a directory a node's bootstrap names
 ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so two nodes sharing one store can name the same one, and a
 lookup by device alone is then ambiguous; on a single node the node is always the
@@ -2197,7 +2202,7 @@ the bytes §4.2.1 assigns. The layout encodes the boundary
 | | `SH‖shard‖rm` | the share removal's progress on this shard: step 3, offloaded, forgotten, step 4 with its cursor, or done ([§2.3.2](#2.3.2%20Removing%20a%20share)); absent before the shard's step 3 starts |
 | | `SH‖shard‖hw` | (cluster) each replica's acknowledged committed-point mark, persisted by the primary on a period; never lowered, raises no epoch ([RFC 10 §7.2](rfc-10-journal-replication.md#7.2%20Removal)) |
 | | `J‖journal‖og` | the journal's open generation, a counter every open raises in the transaction that reads its sync marks (`Lifecycle.SyncMarks`, §3); a marks write (`Existence.Commit`'s `MarksWrite`, [RFC 6 §10.1](rfc-6-block-metadata.md#10.1%20Interface)) commits only while it still equals the value the open whose marks it carries wrote ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). Deleted with `J‖journal` |
-| | `J‖journal‖reinit` | an empty marker `RecordJournal` writes under a journal that replaced a lost device's identity (§3.2): a start that finds it is past an acknowledged loss and starts each file's loss sequence at 1 ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), read by `Lifecycle.Reinitialised` (§3). A clean close does not delete it; it goes once no persistent open made before the re-initialisation remains (proposal: who checks that is not specified yet). Deleted with `J‖journal` |
+| | `J‖journal‖reinit` | an empty marker `RecordJournal` writes under a journal that replaced a lost device's identity (§3.2): a start that finds it is past an acknowledged loss and starts each file's loss sequence at 1 ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)), read by `Lifecycle.Reinitialised` and deleted by `Lifecycle.ClearReinitialised` at the engine's clean `Close` (§3). A crash before that leaves it, and the miss a clean `Close` leaves is the `decision:` of RFC 8 §5.1. Deleted with `J‖journal` |
 | | `J‖journal‖sm‖stream` | a sync mark, one per append stream of the journal: a `SyncMark` ([RFC 1 §3](rfc-1-journal.md#3.%20Interface)), keyed by its `Stream`, never by its position in the write, and never deleted by a marks write. Written by the group commit, through `Existence.Commit` ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), and by a start's replay of a removal, through `Existence.Remove`, before any group commit runs; the group commit replaces it unconditionally while the journal's open generation `J‖journal‖og` still equals the value the open whose marks it carries wrote (§6.3), so the first group commit after an open writes the mark that open recovered, lower where the device lost a tail. Deleted with `J‖journal`, or by `Lifecycle.SyncMarks` (§3) when its key does not decode, and read by `Lifecycle.SyncMarks` for the journal's `Open` ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) |
 | | `J‖journal` | a journal, keyed by journal identity: the node and device it lives on, written by `RecordJournal` (§3.2) when the journal is created and before anything in it is acknowledged, so a start that finds no journal or another one there refuses its shares ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)); and, from the replication extension on, its generation, raised at every open, lease acquisition and lease renewal, and by a primary that finds itself rolled back ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)) |
 | | `JD‖node‖device` | the journal identity on a node's device: the index `Lifecycle`'s `JournalID` reads to open that device's journal ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1), written with `J‖journal` by `RecordJournal` (§3.2) and overwritten when the device is re-initialised (proposal, §3.2) |
