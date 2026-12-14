@@ -55,6 +55,13 @@ type lane struct {
 	// reading more granted than is, failing closed.
 	room atomic.Int64
 
+	// covered is the lane's open covered grants: the writes a
+	// spare-holding take can displace and must protect. Guarded by mu.
+	covered map[*Grant]struct{}
+	// spareHolders counts the lane's open grants that hold spares: while
+	// one is open, a covered take protects itself. Guarded by mu.
+	spareHolders int
+
 	// versions is the version credit the lane holds, counted in
 	// heldVersions; drawn is what the lane's takes drew of it since the last
 	// fold, still counted there. Both move only under mu; versions is an
@@ -277,8 +284,12 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	ln.mu.Unlock()
 	c.reserved.Add(bytes)
 	c.reservedTagged.Add(r.Tag, bytes)
-	return &Grant{
+	g := &Grant{
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds,
-	}, indexCheck{}, nil
+		roomPart: roomPart, version: v, heldEntries: adds, covered: true,
+	}
+	if c.registerCovered(g, ln) {
+		c.selfProtect(g)
+	}
+	return g, indexCheck{}, nil
 }
