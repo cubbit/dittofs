@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -15,7 +16,7 @@ import (
 )
 
 func newScore() *cobra.Command {
-	var format, results, mdFile string
+	var format, results, mdFile, link string
 	var ci bool
 	var previous, planned []string
 	cmd := &cobra.Command{
@@ -30,6 +31,10 @@ func newScore() *cobra.Command {
 				return fmt.Errorf("--format %q is not one of %s", format, strings.Join(history.ScoreFormats, ", "))
 			case ci && cmd.Flags().Changed("previous"):
 				return errors.New("give --ci or --previous, not both")
+			case link != "" && format != "slack" && format != "slack-thread":
+				return errors.New("--link is only for --format slack or slack-thread")
+			case link != "" && !validLink(link):
+				return fmt.Errorf("--link %q is not an http(s) URL without <, >, | or whitespace", link)
 			}
 			root, err := repoRoot()
 			if err != nil {
@@ -73,6 +78,7 @@ func newScore() *cobra.Command {
 				}
 			}
 			rep := history.ScorePlanned(current, prev, planned)
+			rep.Link = link
 			if mdFile != "" {
 				f, err := os.Create(mdFile)
 				if err != nil {
@@ -89,9 +95,10 @@ func newScore() *cobra.Command {
 			return rep.Write(cmd.OutOrStdout(), format)
 		},
 	}
-	cmd.Flags().StringVar(&format, "format", "text", "text, md, slack or json")
+	cmd.Flags().StringVar(&format, "format", "text", "one of "+strings.Join(history.ScoreFormats, ", "))
 	cmd.Flags().StringVar(&results, "results", "", "where the runs are, relative to the checkout's root (default test/harness/results)")
 	cmd.Flags().StringVar(&mdFile, "md", "", "also write the report as Markdown to this file, as the job summary needs it")
+	cmd.Flags().StringVar(&link, "link", "", "a URL the slack formats end with, to the full report (CI passes the run summary's URL)")
 	cmd.Flags().BoolVar(&ci, "ci", false, "compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN")
 	cmd.Flags().StringSliceVar(&previous, "previous", nil, "compare with these runs, as RUN names or paths")
 	cmd.Flags().StringSliceVar(&planned, "planned", nil, "the conformance cells the run planned; one no run wrote is listed as not run")
@@ -103,6 +110,19 @@ func newScore() *cobra.Command {
 // scoreBaselineRuns is how many scheduled runs --ci looks back through for
 // the newest one with a readable conformance result.
 const scoreBaselineRuns = 5
+
+// maxLinkBytes keeps a link well inside Slack's markup budget.
+const maxLinkBytes = 2000
+
+// validLink is an http(s) URL the Slack markup can carry: no <, >, | or
+// whitespace can break out of it.
+func validLink(s string) bool {
+	if len(s) > maxLinkBytes || strings.ContainsAny(s, "<>| \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
 
 // readRuns reads each run named, by its directory name in results or its path.
 // A run that can't be read is skipped with a warning, as the baseline is: one

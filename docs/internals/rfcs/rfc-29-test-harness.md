@@ -1089,8 +1089,8 @@ dt report [RUN] [--format text|md|json]        show a run; CI appends --format m
 dt report [RUN...] --failures                  only the new failures; --post CELL,... posts them, given a tier
    [--post CELL,...]                           run's planned cells and its runs
 dt report RUN --commit-status NAME             set the commit status NAME on the run's commit, from its exit status
-dt score [RUN...] [--format text|md|slack|json]  the share of conformance tests that passed, by protocol, suite and cell, and its trend;
-   [--md FILE]                                 also write the report as Markdown, as the job summary needs it
+dt score [RUN...] [--format text|md|slack|slack-thread|json]  the share of conformance tests that passed, by protocol, suite and cell, and its trend;
+   [--md FILE] [--link URL]                    also write the report as Markdown, as the job summary needs it; the Slack formats end with URL
    [--ci | --previous RUN...] [--planned CELL,...]  --ci compares with a recent scheduled run; --planned lists the cells the run planned
 dt history [SUITE[/TEST]] [--ci] [--last N]    pass, fail, skip and flaky counts over past runs, with durations
 dt history diff [A B] [--last N]               the cells and tests that took longer or shorter between two runs of tests.yml
@@ -1633,8 +1633,13 @@ another set of cells, the run being scored is still going, and a night that wrot
 result is skipped. A missing token or no readable previous
 conformance cell leaves the trend out and never fails the score; a partly readable previous run
 shows the cells it read and warns on stderr. The nightly `score` job
-in `tests.yml` posts the headline, the breakdown and the trend to the CI channel, through the
-incoming webhook in `SLACK_P0_WEBHOOK`; a missing webhook posts nothing and fails nothing.
+in `tests.yml` posts a thread to the CI channel through a bot token (`chat:write`) in
+`SLACK_BOT_TOKEN`, to the channel in `SLACK_CHANNEL_ID`: the recap title alone in the channel,
+`:x:`-marked when a headline dropped without a change in its cells, and the report as its one
+reply: the headline, the cells that changed and a count of the rest, every cell not run, and a
+link to the run's full Markdown report, which is never cut. A missing token or channel
+posts nothing and fails nothing; a reply Slack refuses turns the title into a note that the report
+did not post.
 
 **In CI**, a step after `dt run` that runs even when it failed or was stopped (`if: always()`)
 appends `dt report --format md` to the job summary. It is the summary's only writer: `dt run --ci`
@@ -1887,11 +1892,13 @@ One workflow, `tests.yml`, runs every registered suite:
     and a nightly run's never overwrite each other's. Non-blocking cells don't post: they never
     fail the gate, so they never make develop red.
   - `score` runs after `gate` on the schedule only, and not for a cancelled run: `dt score --ci
-    --format slack --md FILE --planned CELL,...` over the runs every job `gate` waits for uploaded
-    and the cells `plan` gave, and posts the Slack text to `#dittofs-ci` through the incoming webhook
-    in `SLACK_P0_WEBHOOK` (§4.6). The compute step holds the API token; the post step holds only the
-    webhook. A planned cell with no run is listed as not run. It has `continue-on-error`, so a
-    missing webhook or an unreadable run posts nothing and doesn't turn the run red.
+    --format slack-thread --link RUN_URL --md FILE --planned CELL,...` over the runs every job
+    `gate` waits for uploaded and the cells `plan` gave, and
+    `.github/scripts/slack-thread.sh` posts its recap title and report as a thread to `#dittofs-ci`
+    through the bot token in `SLACK_BOT_TOKEN` and the channel in `SLACK_CHANNEL_ID` (§4.6). The
+    compute step holds the API token; the post step holds only the bot token and the channel ID. A
+    planned cell with no run is listed as not run. It has `continue-on-error`, so a missing token or
+    channel, or an unreadable run, posts nothing and doesn't turn the run red.
 - **Moving in:** while the suites move into `tests.yml` (§8 step 3), `plan` keeps only the cells
   of the suites that have moved, pynfs first. A suite joins by being added to that filter, less
   the options that move later, with any step its cells need that `run` doesn't give yet, such as

@@ -1543,7 +1543,8 @@ Flags:
 
 ```text
       --ci[=true|false]    compare with the newest recent scheduled run of tests.yml on develop that has a readable conformance result, through the GitHub API with the token in GITHUB_TOKEN
-      --format string      text, md, slack or json (default "text")
+      --format string      one of text, md, slack, slack-thread, json (default "text")
+      --link string        a URL the slack formats end with, to the full report (CI passes the run summary's URL)
       --md string          also write the report as Markdown to this file, as the job summary needs it
       --planned strings    the conformance cells the run planned; one no run wrote is listed as not run
       --previous strings   compare with these runs, as RUN names or paths
