@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -599,8 +600,17 @@ func holdOffFamily(t *testing.T, holdNetwork, holdAddr, probeNetwork, probeAddr 
 // family after the probe is let go and a fresh one tried - the server's family
 // free again after the refusal means the bind met the hold, while a busy one
 // means the port was taken and the refusal says nothing about the bind.
+//
+// Only Linux refuses the widened bind: on BSD and macOS a socket of one family
+// does not meet a bind widened across families, so a server that widened there
+// starts and the caller's assertions would pass having checked nothing. The
+// guard is skipped there rather than reported green.
 func startWildcardAlone(t *testing.T, deps adapter.Deps, wildcard netip.Addr, p core.Protocol, holdNetwork, holdAddr string) (*core.Server, uint16) {
 	t.Helper()
+
+	if runtime.GOOS != "linux" {
+		t.Skipf("only Linux refuses a bind widened next to a %s hold, so the guard is unchecked on %s", holdAddr, runtime.GOOS)
+	}
 
 	network, family := "tcp6", "IPv6"
 	if wildcard.Is4() {
