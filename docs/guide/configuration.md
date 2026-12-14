@@ -520,7 +520,7 @@ These settings exist today at the `installation` scope:
 | `audit` | `retention` (default 400 days, at least 90) | `admin` |
 | `identity` | `id_range`, `ntlm`, `netbios_name`, `keytab`, `directory_stale_grace`, `nfs4_domain` | `operator`; `ntlm` and `keytab` `admin` only |
 | `identity.directory` | the directory record; see [Identity](identity.md) | `admin` |
-| `open_state` | `lease`: the NFSv4 client lease, and the grace after a restart (default `90s`, whole seconds from `10s` to `1h`); a change takes effect when the node restarts, as clients read the lease only when they mount | `operator` |
+| `open_state` | `lease`: the NFSv4 client lease, and the grace after a restart (default `90s`, whole seconds from `10s` to `1h`); a change takes effect when the node restarts, as clients read the lease only when they mount; `proposals_per_source`: the most NFSv4 clients one address may leave unconfirmed before another `EXCHANGE_ID` or `SETCLIENTID` from it is answered `NFS4ERR_DELAY` (default `16`, from `1` to `4096`), taken when the node restarts | `operator` |
 
 The NFS and SMB adapters' settings (`adapters.nfs.*`, `adapters.smb.*`) are taken
 too, through `dfsctl adapter set`, though the adapters answer no file operation on

@@ -28,11 +28,12 @@ const (
 	// own opaque limit.
 	maxName = 1024
 
-	// ponytail: a node holds at most maxPending proposals, and maxPerSource
-	// from one source; past either a proposal is answered ErrDelay. Raise
-	// them if mounts are refused below them.
-	maxPending   = 4096
-	maxPerSource = 16
+	// ponytail: a node holds at most maxPending proposals, and from one
+	// source the table's ProposalsPerSource, DefaultProposalsPerSource until
+	// the node's open_state.proposals_per_source says otherwise; past either
+	// a proposal is answered ErrDelay. Raise them if mounts are refused below
+	// them.
+	maxPending = 4096
 
 	// ponytail: a node holds at most maxNoticePerSource records of clients
 	// whose Recovery is notice from one source, as such a record has no
@@ -40,6 +41,17 @@ const (
 	// one is answered ErrDelay. Raise it if hosts sharing one address are
 	// refused below it.
 	maxNoticePerSource = 64
+)
+
+// The bounds of the proposals one source may hold pending at a node.
+const (
+	// DefaultProposalsPerSource is the cap a table holds a source to until
+	// SetProposalsPerSource sets another.
+	DefaultProposalsPerSource = 16
+
+	// MaxProposalsPerSource is the node's own cap: a source capped above it
+	// would be refused at it anyway, so a value above it is refused.
+	MaxProposalsPerSource = maxPending
 )
 
 // Caller is the client a call acts for, as the adapter proved it, and the
@@ -1427,7 +1439,7 @@ func (t *Table) lapsed(c entity.ClientID) bool {
 func (t *Table) capped(key nameKey, src netip.Prefix) bool {
 	old, replaces := t.pending[key]
 	return !replaces && len(t.pending) >= maxPending ||
-		(!replaces || old.source != src) && t.sources[src] >= maxPerSource
+		(!replaces || old.source != src) && t.sources[src] >= t.ProposalsPerSource()
 }
 
 // noticeFrom is how many records of clients whose Recovery is notice this

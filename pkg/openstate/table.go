@@ -24,6 +24,11 @@ type Table struct {
 	// until then.
 	period atomic.Int64
 
+	// perSource is the most proposals one source may hold pending, as
+	// SetProposalsPerSource last set it: DefaultProposalsPerSource until
+	// then.
+	perSource atomic.Int64
+
 	// files is split 256 ways by a FileID's first byte, which is random, so
 	// steps on different files rarely share a stripe's mutex. A stripe's mutex
 	// is held only to find, add or free an entry, never while a step runs.
@@ -249,6 +254,7 @@ func New(d Deps) (*Table, error) {
 		t.files[i].entries = map[entity.FileID]*entry{}
 	}
 	t.period.Store(int64(DefaultLease))
+	t.perSource.Store(DefaultProposalsPerSource)
 	return t, nil
 }
 
@@ -275,6 +281,30 @@ func (t *Table) SetLease(d time.Duration) error {
 		return err
 	}
 	t.period.Store(int64(d))
+	return nil
+}
+
+// CheckProposalsPerSource refuses a per-source proposal cap below 1, which
+// would refuse every mount, or above MaxProposalsPerSource, the node's own.
+func CheckProposalsPerSource(n int) error {
+	if n < 1 || n > MaxProposalsPerSource {
+		return fmt.Errorf("proposals per source must be from 1 to %d, got %d", MaxProposalsPerSource, n)
+	}
+	return nil
+}
+
+// ProposalsPerSource is the most proposals one source may hold pending
+// here: one more is answered ErrDelay (DelayResources).
+func (t *Table) ProposalsPerSource() int { return int(t.perSource.Load()) }
+
+// SetProposalsPerSource sets the per-source proposal cap to n, refused as
+// CheckProposalsPerSource refuses it. The node calls it once, before Start,
+// from its restart-class open_state.proposals_per_source.
+func (t *Table) SetProposalsPerSource(n int) error {
+	if err := CheckProposalsPerSource(n); err != nil {
+		return err
+	}
+	t.perSource.Store(int64(n))
 	return nil
 }
 

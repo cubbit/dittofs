@@ -188,40 +188,56 @@ func (n *Node) applyConnLimit(snap *settings.Snapshot, wk settingsRead) ([]refus
 // openStateSection is the open_state section of the settings table: the
 // client lease open state arms, NFSv4's lease_time, from which grace, the
 // grant fence, a delegation's recall deadline and a poll waiter's
-// reservation are derived (RFC 14 section 4.1). It is the installation's
+// reservation are derived (RFC 14 section 4.1), and the most proposals one
+// source may hold pending (RFC 14 section 2.9). It is the installation's
 // one value, as every node must grant the same lease a client is told.
 //
 // decision: the lease is a restart setting, read once as the node starts
-// (applyLease), as knfsd refuses a lease change while nfsd runs. A Linux
+// (applyOpenState), as knfsd refuses a lease change while nfsd runs. A Linux
 // client reads lease_time only when it mounts or sets its lease up again
 // and renews every two thirds of it, so a lease shortened live would expire
 // idle clients mounted before the change, with their opens and locks. A
 // restart gives every client a new reading through grace. Overturned if
 // clients are shown to read lease_time again while mounted, or a live
 // lengthening is wanted, which is safe.
+//
+// decision: the per-source proposal cap is a restart setting too, though
+// nothing breaks if it changes under a running table: it is read at the one
+// place the lease is, so the section needs no apply in each pass. A cap
+// lowered below what a source holds refuses only its next proposals.
+// Overturned if an operator must raise it on a node that cannot restart.
 type openStateSection struct {
-	Lease time.Duration `json:"lease" class:"restart"`
+	Lease              time.Duration `json:"lease" class:"restart"`
+	ProposalsPerSource int           `json:"proposals_per_source" class:"restart"`
 }
 
-// Validate refuses a lease outside open state's bounds, naming the key.
+// Validate refuses a lease or a per-source cap outside open state's bounds,
+// naming the key.
 func (s openStateSection) Validate() error {
 	if err := openstate.CheckLease(s.Lease); err != nil {
 		return fmt.Errorf("settings: %s.lease: %w", openStateKey, err)
 	}
+	if err := openstate.CheckProposalsPerSource(s.ProposalsPerSource); err != nil {
+		return fmt.Errorf("settings: %s.proposals_per_source: %w", openStateKey, err)
+	}
 	return nil
 }
 
-// applyLease sets open state's lease to the open_state section of snap, the
-// walk the node's start published, before open state starts; a change
-// written later waits, pending, for the next start. A refused row is the
-// settings walk's to report, and leaves the default.
-func (n *Node) applyLease(snap *settings.Snapshot) {
+// applyOpenState sets open state's lease and per-source proposal cap to the
+// open_state section of snap, the walk the node's start published, before
+// open state starts; a change written later waits, pending, for the next
+// start. A refused row is the settings walk's to report, and leaves the
+// defaults.
+func (n *Node) applyOpenState(snap *settings.Snapshot) {
 	v, err := settings.Get[openStateSection](snap, openStateKey, n.cfg.Bootstrap.Node.ID)
 	if err != nil {
 		return
 	}
 	if err := n.open.SetLease(v.Lease); err != nil {
 		n.cfg.Logger.Error("node: open state refused a lease its section passed", "lease", v.Lease, "error", err)
+	}
+	if err := n.open.SetProposalsPerSource(v.ProposalsPerSource); err != nil {
+		n.cfg.Logger.Error("node: open state refused a per-source proposal cap its section passed", "proposals_per_source", v.ProposalsPerSource, "error", err)
 	}
 }
 
@@ -398,7 +414,7 @@ func newTable(node entity.NodeID, keys *content.Keys) settings.Table {
 		settings.Of(connectionLimitKey, settings.At(entity.ScopeNode),
 			connLimitSection{Limit: connectionLimit}, settings.SelfKey()),
 		settings.Of(openStateKey, settings.At(entity.ScopeInstallation),
-			openStateSection{Lease: openstate.DefaultLease}),
+			openStateSection{Lease: openstate.DefaultLease, ProposalsPerSource: openstate.DefaultProposalsPerSource}),
 		settings.Of(journalLimitKey, settings.At(entity.ScopeShare),
 			journalLimitSection{}, settings.SelfKey()),
 	}, content.Sections(keys)...)
@@ -458,9 +474,9 @@ func rebuilt() reach {
 // connection_limit is read at use by each pass, which sets the node's
 // connection count from it (applyConnLimit).
 //
-// open_state needs no way: its one key is restart-class, read once as the
-// node starts (applyLease), before open state starts, so a restart's grace
-// already runs the lease set.
+// open_state needs no way: its keys are restart-class, read once as the
+// node starts (applyOpenState), before open state starts, so a restart's
+// grace already runs the lease set.
 //
 // journal_limit is read at use by each pass, which binds again each running
 // share whose limit changed (applyJournalLimits), and by each Bind of a
