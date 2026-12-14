@@ -35,6 +35,30 @@ func TestReadlinkIsUnchanging(t *testing.T) {
 	}
 }
 
+// A write through a symlink marks the target as written, and a direct write
+// to the target marks the link, so a cached mtime is excused on either name.
+func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	link := Step{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}}
+	if d, _ := c.compare(link, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	c.slotPath["alice.h0"] = "d0/f1"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "alice.h0"}}, true)
+	if !c.wasWritten("d0/f0") {
+		t.Fatal("write through the link did not mark the target")
+	}
+	if !c.wasWritten("d0/f1") {
+		t.Fatal("write through the link did not mark the link")
+	}
+	c2 := newComparer("smb", "sd", testResolver())
+	c2.symlink["d0/f1"] = "d0/f0"
+	c2.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
+	if !c2.wasWritten("d0/f1") {
+		t.Fatal("write to the target did not mark its link")
+	}
+}
+
 func TestCompareReadlink(t *testing.T) {
 	c := newComparer("smb", "sd", testResolver())
 	s := Step{Op: "readlink", Args: map[string]string{"path": "f1"}}

@@ -842,8 +842,15 @@ besides the errno, which every operation compares.
 **`open(path, flags, mode) -> slot`** — `openat(AT_FDCWD, …)`. Under `sfu=yes` the worker
 opens with `O_NONBLOCK`, then `fstat`s and clears it on anything that is not a FIFO: an SFU
 FIFO is a SYSTEM file, and a blocking open of one has no peer in a plan. `readdir` opens with
-`O_DIRECTORY|O_NONBLOCK` for the same reason, so a FIFO named as a directory fails `ENOTDIR`
-instead of waiting.
+`O_RDONLY|O_NONBLOCK` for the same reason, so a FIFO named as a directory fails `ENOTDIR` at
+`getdents` instead of waiting, while the server's permission check still runs.
+
+`sfu` changes more than `mknod`. The client treats **any empty SYSTEM file as a FIFO**, so a
+`setdosattr` that sets `SYSTEM` on an empty file, or a truncate to zero, changes its type; an
+`O_WRONLY` open of it then fails `ENXIO` under the bounded open. A SYSTEM file of 8 bytes or
+more makes the client open and read it on every lookup. Those effects are symmetric on the
+two sides, but they change what an `sfu` epoch's other steps exercise, and the plan header
+names the option so the coverage table shows which epochs they were.
 
 | Flag | Drawn as | What the client sends |
 |---|---|---|

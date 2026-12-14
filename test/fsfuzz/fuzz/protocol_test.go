@@ -123,10 +123,21 @@ func TestResolveRefusesGatedOpWithoutOption(t *testing.T) {
 	}
 }
 
+// A node type outside the domain is also refused at resolve.
+func TestResolveRefusesMknodTypeOutsideDomain(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"sfu": "yes"})
+	s := Step{Op: "mknod", Args: map[string]string{"path": "f0", "mode": "0644", "type": "sock"}}
+	if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+		t.Fatal("type=sock resolved, want it refused")
+	}
+}
+
 // A link target cannot escape the round directory, at parse or at resolve.
 func TestParseRefusesEscapingLinkTarget(t *testing.T) {
 	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes\n"
 	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"mfsymlinks": "yes"})
 	for _, target := range []string{"../x", "/etc/passwd", "d0/../../x"} {
 		step := "01 alice symlink f0 target=" + target + "\n"
 		if _, err := ParsePlan(strings.NewReader(head + step)); err == nil {

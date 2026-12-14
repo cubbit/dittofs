@@ -437,9 +437,10 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		}
 		return nil, nil
 	case "readdir":
-		// Bounded and directory-only: a FIFO a plan made must fail with
-		// ENOTDIR rather than wait for a peer.
-		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		// Bounded: a FIFO a plan made must fail at getdents with ENOTDIR
+		// rather than wait for a peer. O_DIRECTORY is not used because it
+		// would answer before the server's permission check.
+		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return nil, err
 		}

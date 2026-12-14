@@ -158,8 +158,8 @@ var LinkTargets = []WeightedChoice[string]{
 }
 
 // NodeTypes (DESIGN.md §6.10): the special files a plan may make. Only a
-// FIFO: the client refuses sockets and, without CAP_MKNOD, character and
-// block devices.
+// FIFO: socket support in the client has varied by kernel, and character and
+// block devices need CAP_MKNOD.
 var NodeTypes = []string{"fifo"}
 
 // DataPatterns (DESIGN.md §6.6).

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	pathpkg "path"
 	"slices"
 	"strings"
 
@@ -39,6 +40,7 @@ type comparer struct {
 	dirty     map[string]bool            // path written since its last attribute look
 	written   map[string]bool            // path whose data a step wrote this round
 	links     map[string]map[string]bool // path -> other names of the same object
+	symlink   map[string]string          // link path -> the path its target names
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
@@ -53,6 +55,7 @@ func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]str
 		dirty:     map[string]bool{},
 		written:   map[string]bool{},
 		links:     map[string]map[string]bool{},
+		symlink:   map[string]string{},
 	}
 	if len(opts) > 0 {
 		if pr, err := ProtocolFor(proto); err == nil {
@@ -105,6 +108,14 @@ func (c *comparer) wasWritten(path string) bool {
 	}
 	for q := range c.links[c.linkKey(path)] {
 		if c.written[q] {
+			return true
+		}
+	}
+	if t, ok := c.symlink[path]; ok && c.written[t] {
+		return true
+	}
+	for l, t := range c.symlink {
+		if t == path && c.written[l] {
 			return true
 		}
 	}
@@ -189,6 +200,17 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			for q := range c.links[c.linkKey(p)] {
 				c.dirty[q], c.written[q] = true, true
 				c.markAliases(q)
+			}
+			// A write through a symlink is a write to its target, and a
+			// direct write to a target is seen through its link.
+			if t, ok := c.symlink[p]; ok {
+				c.dirty[t], c.written[t] = true, true
+				c.markAliases(t)
+			}
+			for l, t := range c.symlink {
+				if t == p {
+					c.dirty[l], c.written[l] = true, true
+				}
 			}
 		}
 	}
@@ -563,6 +585,8 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		c.forget(path)
 	case "link":
 		c.addLink(s.Args["path"], s.Args["path2"])
+	case "symlink":
+		c.symlink[s.Args["path"]] = joinRel(pathpkg.Dir(s.Args["path"]), s.Args["target"])
 	case "rename":
 		c.move(path, s.Args["path2"])
 	case "utimensat":
