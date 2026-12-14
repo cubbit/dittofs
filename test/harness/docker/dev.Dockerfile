@@ -72,13 +72,18 @@ COPY --from=pjdfstest /opt/pjdfstest /opt/pjdfstest
 
 # pynfs at the flake.lock revision, with pynfs-4.0/4.1 wrappers like the flake's, in its
 # bin as in the flake's output. That bin is on PATH for the scripts that run pynfs by name.
-# CSESS24 is patched as the flake patches it: its sequence IDs are packed as the unsigned
-# sequenceid4 they are, not as a signed int that overflows at 2^31.
+# CSESS24 and LOCK18, 19, 21 and 22 are patched as the flake patches them: CSESS24's sequence
+# IDs are packed as the unsigned sequenceid4 they are, not as a signed int that overflows at
+# 2^31, and the lock tests name their open and lock owners in bytes, which xdrlib can pack.
 ARG PYNFS_REV=cd4701827a8261fedbfb4c6e39029fb9671321a6
 RUN git clone https://github.com/kofemann/pynfs.git /opt/pynfs && cd /opt/pynfs && git checkout "$PYNFS_REV" \
     && sed -i 's/test_equal(sess1.seqid, csa_sequence, "int")/test_equal(sess1.seqid, csa_sequence, "sequenceid4")/' \
         nfs4.1/server41tests/st_create_session.py \
     && grep -q 'csa_sequence, "sequenceid4")' nfs4.1/server41tests/st_create_session.py \
+    && sed -i -e 's/open_confirm("owner/open_confirm(b"owner/g' -e 's/lock_file("owner/lock_file(b"owner/g' \
+        -e 's/lockowner="lock/lockowner=b"lock/g' -e 's/\["owner%i" % i/[b"owner%i" % i/' \
+        nfs4.0/servertests/st_lock.py \
+    && ! grep -qE '(open_confirm|lock_file)\("owner|lockowner="lock|\["owner%i"' nfs4.0/servertests/st_lock.py \
     && python3 setup.py build >/tmp/pynfs-build.log 2>&1 \
     && test -f nfs4.1/xdrdef/nfs4_const.py && test -f nfs4.1/xdrdef/nfs4_pack.py \
     && mkdir bin && for v in 4.0 4.1; do \

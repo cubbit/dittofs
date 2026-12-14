@@ -19,7 +19,7 @@ it runs on macOS as happily as on Linux.
 | | |
 |---|---|
 | Suite | pynfs (`github:kofemann/pynfs`, pinned in `flake.lock`) |
-| Versions | NFSv4.0 (689 tests), NFSv4.1 (269 tests) |
+| Versions | NFSv4.0 (689 tests), NFSv4.1 (266 tests) |
 | Known failures and expected skips | [`known.yaml`](known.yaml) |
 | Comparison | `dt run pynfs --knfsd`: the same suite against Linux knfsd |
 | CI | [`.github/workflows/tests.yml`](../../../.github/workflows/tests.yml), through `dt` |
@@ -35,16 +35,20 @@ test/harness/bin/dt run pynfs/badger/0        # the nfs4.0 tree on badger
 test/harness/bin/dt run pynfs/badger/1        # the nfs4.1 tree at minor version 1
 test/harness/bin/dt run pynfs/badger          # both minor versions
 test/harness/bin/dtc run pynfs/badger         # in the Linux dev container
-test/harness/bin/dt run pynfs/badger/0 LOCK1  # only the tests named
 test/harness/bin/dt run pynfs --minor-2       # the nfs4.1 tree at minor version 2
 test/harness/bin/dt run pynfs --kerberos      # the nfs4.0 tree over krb5 (Linux, docker)
 test/harness/bin/dt run pynfs --reboot        # the reboot tests, restarting the node
 ```
 
-A run that names no tests selects `all`, and the flags `all` leaves out whose
-tests RFC 21 §13 expects to fail: `delegations` and `writedelegations` at minor
-0, less `REBT8`, which needs the server restarted, and `courteous` at minors 1
-and 2. Tests a run names are passed to pynfs as they are.
+A cell selects `all` and the flags of the groups `all` leaves out. Some are
+groups whose tests RFC 21 §13 expects to fail: `delegations` and
+`writedelegations` at minor 0, less `REBT8`, which needs the server restarted,
+and `courteous` and `exchange_id` (`EID50`, `SP4_SSV`) at minors 1 and 2. The
+others are groups the node serves: `fairlocks` (the blocking locks, `LOCK18`,
+`LOCK19`, `LOCK21`, `LOCK22`) at minor 0, and `destroy_session` (`DSESS900*`)
+and `callback` (`CALLBACK1`) at minors 1 and 2. dt passes test names to pynfs
+only when it retries a cell's failed tests; to run chosen tests, run pynfs
+itself with their codes ([Test codes](#test-codes)).
 
 The `minor-2` option runs the `nfs4.1` tree at minor version 2, where its
 NFSv4.2 tests, `XATT*` and `ALLOC*`, run. The `kerberos` option runs the
