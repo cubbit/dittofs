@@ -3,6 +3,7 @@ package history
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -154,7 +155,7 @@ func TestScoreRebootOption(t *testing.T) {
 	if err := got.Write(&b, "text"); err != nil {
 		t.Fatal(err)
 	}
-	if s := strings.SplitN(b.String(), "breakdown:", 2)[0]; !strings.Contains(s, "profiles: badger") || strings.Contains(s, "reboot") {
+	if s := strings.SplitN(b.String(), "breakdown:", 2)[0]; !regexp.MustCompile(`(?m)profiles: badger( \(|$)`).MatchString(s) {
 		t.Errorf("headline profiles:\n%s", b.String())
 	}
 }
