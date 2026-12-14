@@ -601,31 +601,6 @@ func TestExistenceCommitRecordsSyncMarks(t *testing.T) {
 	}
 }
 
-// A Newest marks write never lands an older mark over a newer one, so a
-// removal's marks written beside a group commit's cannot regress a stream.
-// A plain write still replaces unconditionally.
-func TestANewerMarksWriteKeepsTheNewerMark(t *testing.T) {
-	f := newContentFix(t, nil)
-	j := [16]byte{7}
-	newer := entity.SyncMark{Stream: 2, Segment: 20, Through: 200, Offset: 190, Sequence: 9}
-	older := entity.SyncMark{Stream: 2, Segment: 20, Through: 100, Offset: 90, Sequence: 7}
-	put := func(m entity.SyncMark, newest bool) {
-		t.Helper()
-		if _, err := f.s.Existence().Commit(context.Background(), nil, &MarksWrite{Journal: j, Marks: []entity.SyncMark{m}, Newest: newest}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	put(newer, true)
-	put(older, true)
-	if got, want := f.marksOf(j), byStream(newer); !maps.Equal(got, want) {
-		t.Fatalf("marks after an older Newest write: %v, want the newer %v", got, want)
-	}
-	put(older, false)
-	if got, want := f.marksOf(j), byStream(older); !maps.Equal(got, want) {
-		t.Fatalf("marks after a plain write: %v, want the replaced %v", got, want)
-	}
-}
-
 // A mark is keyed by the stream it names, not its place in the set: two
 // writes whose stream lists differ each land under their own streams, a
 // stream the second leaves out keeps its earlier mark (RFC 16 §4.2: a marks
@@ -652,6 +627,14 @@ func TestSyncMarksAreKeyedByStream(t *testing.T) {
 	put(b, c)
 	if got, want := f.marksOf(j), byStream(a, b, c); !maps.Equal(got, want) {
 		t.Errorf("the same streams in another order: %v, want %v", got, want)
+	}
+	// A later mark in one segment is the one synced further, whatever the
+	// sequence numbers of the records it names: the store replaces
+	// unconditionally, as the group commit writes in read order.
+	later := entity.SyncMark{Stream: 5, Segment: 50, Through: 250, Offset: 240, Sequence: 5}
+	put(later)
+	if got, want := f.marksOf(j), byStream(a, later, c); !maps.Equal(got, want) {
+		t.Errorf("a later mark with a lower sequence: %v, want %v", got, want)
 	}
 }
 

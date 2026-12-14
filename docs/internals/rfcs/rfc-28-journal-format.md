@@ -745,10 +745,10 @@ A catalog describes records, not held extents; recovery applies precedence
 ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) to decide what is held. Reading a catalog verifies the layout, not each
 payload, so corruption is caught at the first read rather than at open ([§2.3](#2.3%20Records),
 [§3.3](#3.3%20Torn%20and%20corrupt%20records)). A read **MUST** check the record header it finds against the catalog entry
-that sent it there; a mismatch is corruption. Recovery makes that check at
-open for every entry it reads: a mismatch means the footer is what is wrong,
-so the segment is demoted to a scan, which indexes the record from its own
-header and serves it, and no loss is recorded.
+that sent it there; a mismatch is corruption of the catalog. Recovery makes
+that check at open for every entry it reads: the footer is what is wrong, so
+the segment is demoted to a scan, which indexes the record from its own header
+and serves it, and no loss is recorded.
 
 ### 2.5 Catalog layout
 

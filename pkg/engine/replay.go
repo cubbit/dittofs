@@ -534,7 +534,6 @@ func (r *replayer) marksWrite(marks []entity.SyncMark) *entity.MarksWrite {
 		Journal: r.o.journal.open.journal,
 		Gen:     r.o.journal.open.gen,
 		Marks:   marks,
-		Newest:  true,
 	}
 }
 

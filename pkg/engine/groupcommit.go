@@ -82,6 +82,7 @@ type marks struct {
 	ask       bool              // a stability point waits for marks read after the last read, or a failed write is retried
 	backoff   time.Duration     // a marks write that failed: its last backoff
 	notBefore time.Time         // and the next one's earliest time
+	failed    bool              // a marks write failed and no store call has succeeded since
 	stopped   bool              // another open replaced this one: no marks are recorded again
 }
 
@@ -981,6 +982,10 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 		g.recorded(mw, read)
 	case mw != nil:
 		g.marksFailed(mw, err)
+	case err == nil:
+		g.mu.Lock()
+		g.marks.failed = false
+		g.mu.Unlock()
 	}
 	end(nil)
 	return failed, alone, nil
@@ -999,7 +1004,7 @@ func (g *groupCommit) readMarks() (*entity.MarksWrite, uint64) {
 	g.marks.reads++
 	m := g.marks
 	g.mu.Unlock()
-	return &entity.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks(), Newest: true}, m.reads
+	return &entity.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks()}, m.reads
 }
 
 // recorded notes mw's marks, of the read-th read, as recorded, then hands
@@ -1008,6 +1013,7 @@ func (g *groupCommit) recorded(mw *entity.MarksWrite, read uint64) {
 	g.mu.Lock()
 	g.marks.recorded, g.marks.readAt = mw.Marks, read
 	g.marks.backoff, g.marks.notBefore = 0, time.Time{}
+	g.marks.failed = false
 	g.mu.Unlock()
 	g.j.MarksRecorded(mw.Marks)
 }
@@ -1034,6 +1040,7 @@ func (g *groupCommit) marksFailed(mw *entity.MarksWrite, err error) {
 		return
 	}
 	g.marks.ask = true
+	g.marks.failed = true
 	g.marks.backoff = nextBackoff(g.marks.backoff)
 	g.marks.notBefore = g.e.d.Clock.Now().Add(g.marks.backoff)
 }
@@ -1066,31 +1073,35 @@ func (g *groupCommit) commitMarks(ctx context.Context) {
 	g.mu.Unlock()
 }
 
-// currentMarks is the journal's marks as a write of this open, for a removal
-// that commits them with itself. Newest keeps this write from replacing a
-// newer mark a concurrent group commit already wrote.
-func (g *groupCommit) currentMarks() *entity.MarksWrite {
-	return &entity.MarksWrite{
-		Journal: g.marks.journal,
-		Gen:     g.marks.gen,
-		Marks:   g.j.SyncMarks(),
-		Newest:  true,
-	}
-}
-
 // broadcastLocked wakes every waiter on returned; the caller holds g.mu.
 func (g *groupCommit) broadcastLocked() {
 	close(g.returned)
 	g.returned = make(chan struct{})
 }
 
+var (
+	// errMarksNotRecorded ends a removal's wait for marks whose write failed:
+	// its own store call would fail the same way, so it retries rather than
+	// waits out a backoff.
+	errMarksNotRecorded = errors.New("engine: sync marks not recorded")
+	// errMarksStopped ends that wait when another open replaced this one: the
+	// removal commits without marks, as every existence commit of a replaced
+	// process does.
+	errMarksStopped = errors.New("engine: sync marks stopped")
+)
+
 // awaitMarks returns once a committed transaction recorded marks read after
-// the read-th read, asking the group commit for them, or at ctx's end.
-func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
+// the read-th read, asking the group commit for them, or at ctx's end. With
+// failFast, a failed marks write ends the wait at once and a stopped one
+// answers errMarksStopped, so a removal never commits ahead of its mark and
+// never waits on a store that cannot write it.
+func (g *groupCommit) awaitMarks(ctx context.Context, read uint64, failFast bool) error {
 	for {
 		g.mu.Lock()
 		done, closed, lost, returned := g.marks.readAt > read, g.closed, g.halted, g.returned
-		if !done && !closed && !lost {
+		failed := failFast && g.marks.failed
+		stopped := failFast && g.marks.stopped
+		if !done && !closed && !lost && !failed && !stopped {
 			g.marks.ask = true
 		}
 		g.mu.Unlock()
@@ -1101,6 +1112,10 @@ func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
 			return errClosed
 		case lost:
 			return errLost
+		case stopped:
+			return errMarksStopped
+		case failed:
+			return errMarksNotRecorded
 		}
 		g.poke()
 		select {

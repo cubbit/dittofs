@@ -590,16 +590,21 @@ func (e *Engine) phase1(ctx context.Context, r *removal, op entity.RemoveOp) err
 // and keeps the guard.
 func (e *Engine) tryPhase1(ctx context.Context, r *removal, op entity.RemoveOp) error {
 	e.holdBelow(r)
-	if _, err := e.syncMarks(ctx, r.b, fileID(r.f)); err != nil {
+	marks, err := e.syncMarks(ctx, r.b, fileID(r.f))
+	if err != nil {
 		e.unhold(r)
 		return err
 	}
 	// A removal's record is header-only: nothing on disk names its file or
 	// extent once its header rots, so the open would read it as a torn tail
 	// and what it removed would come back. The mark is the only proof the
-	// record was synced, so it commits with the removal.
+	// record was synced, so it is recorded before the removal commits.
+	if err := e.marksWait(ctx, r.b, r.b.share.ID, r.f, 0, 0, marks, true, true); err != nil && !errors.Is(err, errMarksStopped) {
+		e.unhold(r)
+		return err
+	}
 	held := e.held(r)
-	if err := e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, held, r.b.gc.currentMarks()); err != nil {
+	if err := e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, held, nil); err != nil {
 		e.unhold(r)
 		return err
 	}

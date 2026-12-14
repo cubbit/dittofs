@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -73,7 +74,7 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 			}
 		}
 	}
-	if err := e.marksWait(ctx, b, s, f, off, n, marks, over); err != nil {
+	if err := e.marksWait(ctx, b, s, f, off, n, marks, over, false); err != nil {
 		return vfserr.Verifier{}, 0, err
 	}
 	return e.verifier(b), e.LossSeq(s, f), nil
@@ -125,9 +126,9 @@ func (e *Engine) overwrites(ctx context.Context, b *binding, s entity.ShareID, f
 // nothing else. It asks the group commit for marks read after the sync; when
 // those still cover none, the record's segment ended meanwhile and its copy
 // lies in another, so it syncs f again for the copy's mark.
-func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f entity.FileID, off, n int64, marks []entity.SyncMark, over bool) error {
+func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f entity.FileID, off, n int64, marks []entity.SyncMark, over, failFast bool) error {
 	g := b.gc
-	checked := over
+	checked, probed := over, false
 	for {
 		g.mu.Lock()
 		read, ok := g.marks.reads, covered(marks, g.marks.recorded)
@@ -149,7 +150,27 @@ func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f 
 			}
 			checked = true
 		}
-		if err := g.awaitMarks(ctx, read); err != nil {
+		if failFast && !probed {
+			g.mu.Lock()
+			failed := g.marks.failed
+			g.mu.Unlock()
+			if failed {
+				probed = true
+				// A marks write failed, but the store may have healed since:
+				// an empty transaction is the probe, and a healthy store lets
+				// the group commit's own retry record the marks.
+				if _, err := e.d.Existence.Commit(ctx, nil, nil); err != nil {
+					return errMarksNotRecorded
+				}
+				g.mu.Lock()
+				g.marks.failed = false
+				g.marks.backoff, g.marks.notBefore = 0, time.Time{}
+				g.marks.ask = true
+				g.mu.Unlock()
+				g.poke()
+			}
+		}
+		if err := g.awaitMarks(ctx, read, failFast); err != nil {
 			return e.waitErr(b, f, err)
 		}
 		g.mu.Lock()

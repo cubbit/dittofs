@@ -40,6 +40,9 @@ type File struct {
 	// destination's start. RemovedThrough zero means no such removal, and
 	// RemovedFrom then means nothing. Set by the removal's phase 1 and read
 	// only by the acknowledgement of a journal range that never reads.
+	//
+	// ponytail: no reader yet — the acknowledgement sweep that reads these is
+	// not built. Add the reader with the engine's metadata reconcile.
 	RemovedThrough JournalVersion
 	RemovedFrom    int64
 	// MaxSpan is the length of the longest hole the file has ever had, and

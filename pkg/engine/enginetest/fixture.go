@@ -562,7 +562,6 @@ func (f *Fixture) FailUpdatesSetting(match func(key []byte) bool) {
 // does. The next Crash clears it.
 func (f *Fixture) FailUpdatesAfter(n int) {
 	f.t.Helper()
-
 	f.kv.left.Store(int64(n))
 }
 

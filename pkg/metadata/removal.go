@@ -319,7 +319,7 @@ var errSplit = errors.New("metadata: pending existence exceeds one transaction")
 // journal range that never reads (RFC 28 §3.3): the newest removal's version
 // and the lowest offset any removal of the file started at. A truncate-down,
 // a deallocate below the size and a clone's destination extent call it; a
-// grow and a deallocate past the end do not.
+// truncate up and a deallocate past the end do not.
 func noteRemoval(f *entity.File, off int64, v entity.JournalVersion) {
 	if f.RemovedThrough.IsZero() || off < f.RemovedFrom {
 		f.RemovedFrom = off
