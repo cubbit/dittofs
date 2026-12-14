@@ -467,8 +467,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   relocation or a truncate meanwhile leaves the get an absent block; `HoldNextRelease() (entered
   <-chan struct{}, release func())` on a clone's `CloneHold.Release`, open state's `CloneClose`;
   `ClosedReports() []Closed`, every close open state's table reported to its Sink, an orphan's
-  included, where "open state reports the source an orphan" is read, real from the start: the
-  fixture's `Sink` is the table's whenever no service is composed; `HoldBetweenBatches()
+  included, where "open state reports the source an orphan" is read, real from the start under
+  the opt-in `WithCloseReports()`, which makes the table's Sink the fixture's recording `Sink`;
+  without it the Sink records nothing, so the first part's rows run as before; `HoldBetweenBatches()
   (entered <-chan struct{}, release func())`, in `fixture.go` beside `HoldBatches`, the removal loop
   held at the traced span of a clone's second phase-2 batch, a fixture-only control; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at
   int64)`, the block and position of the chunk covering `off`, from its chunk record, where a row
@@ -730,8 +731,8 @@ A suggestion only: one pull request per subtask works as well.
 - **The one-source-state row clones 16 MiB, not the RFC row's 1 GiB (user decision, 2026-12-14).**
   The fixture's journal holds 64 MiB, so 1 GiB cannot be held dirty or copied. The departure is
   accepted on three conditions, all met by `TestRFC8A_OneSourceState/batches`: at least four
-  batches. `NewWithSmallBatches` at 14 entries, a limit that leaves K at nine (`keyBudget` sets five
-  fixed records aside), gives one item per kind per batch, as any K below 54 does
+  batches. `NewWithSmallBatches` at 14 entries, a limit that leaves K at nine once `keyBudget` sets
+  its five fixed records aside, gives one item per kind per batch, as any K below 54 does
   (`resumeBatch` reserves four keys and splits the rest over five kinds of ten keys). So the batch
   count follows the carved chunks, not K: only [0, 15 MiB) is carved before the clone, and the row
   asserts at least four carved chunks, at the fixture's 256 KiB Target that epic 15 composes, so a

@@ -24,12 +24,12 @@ import (
 // A file evicted after its offload is read from the remote store alone.
 
 // smallBatchEntries is the store transaction's entry limit the clone rows
-// force, a limit that leaves K at nine: less the five fixed records the key
-// budget sets aside, above the seven one item needs. A
-// phase-2 batch then takes one item of each kind, as it does for any K below
-// 54, since a batch reserves four keys and splits the rest over five kinds of
-// ten keys each; so the batches a clone takes follow its carved chunks, at
-// least one each, which the rows assert before they clone.
+// force, a limit that leaves K at nine once the key budget sets aside its five
+// fixed records, above the seven one item needs. A phase-2 batch then takes
+// one item of each kind, as it does for any K below 54, since a batch
+// reserves four keys and splits the rest over five kinds of ten keys each.
+// So the batches a clone takes follow its carved chunks, at least one each,
+// which the rows assert before they clone.
 const smallBatchEntries = 14
 
 // carvedAtLeast fails the row unless the first n bytes of file id carve into
@@ -143,16 +143,17 @@ func orphaned(f *enginetest.Fixture, id entity.FileID) bool {
 
 // unlinkThroughOpens unlinks name from the share's root with the file's
 // durable opens taken from open state's table, as the service does, so the
-// table knows the file has no entry and can report it an orphan.
+// table knows the file has no entry and can report it an orphan. Both calls
+// run under the backstop, since a row calls it while a clone is held.
 func unlinkThroughOpens(t *testing.T, f *enginetest.Fixture, name string, id entity.FileID) {
 	t.Helper()
 	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
-	recs, commit, err := f.Opens.Opens().Durable(t.Context(), key)
+	recs, commit, err := f.Opens.Opens().Durable(bounded(t), key)
 	if err != nil {
 		t.Fatalf("the durable opens of %s: %v", name, err)
 	}
-	_, err = f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name), recs...)
-	commit(err == nil)
+	orphan, err := f.FS.Store.Namespace().Unlink(bounded(t), f.FS.Admin, f.FS.Root, []byte(name), recs...)
+	commit(err == nil && !orphan.File.IsZero())
 	if err != nil {
 		t.Fatalf("unlink %s: %v", name, err)
 	}
@@ -304,26 +305,23 @@ func TestRFC8A_Reresolution(t *testing.T) {
 	got := make([]byte, mebi)
 	read := goRead(t, f, a, 0, got)
 	// Each relocation lands between one resolution and its get, so the read
-	// re-resolves twice, each answer naming a new location.
-	for i := range 2 {
+	// re-resolves twice, each answer naming a new location; the third
+	// resolution finds the chunk where the second relocation left it.
+	for i := range 3 {
 		select {
 		case <-entered:
 		case err := <-read:
-			t.Fatalf("the read answered %v after relocation %d, want it re-resolved", err, i)
+			t.Fatalf("the read answered %v before relocation %d, want it re-resolved", err, i+1)
 		case <-time.After(backstop):
 			t.Fatalf("resolution %d of the read, before its get: never happened within %v", i+1, backstop)
+		}
+		if i == 2 {
+			break
 		}
 		if err := f.Relocate(bounded(t), a, 0); err != nil {
 			t.Fatalf("relocate the read's chunk: %v", err)
 		}
 		next()
-	}
-	select {
-	case <-entered:
-	case err := <-read:
-		t.Fatalf("the read answered %v after relocation 2, want it re-resolved", err)
-	case <-time.After(backstop):
-		t.Fatalf("the read's third resolution, after two relocations: never happened within %v", backstop)
 	}
 	release()
 	if err := recv(t, read, "the read across two relocations"); err != nil || !bytes.Equal(got, p) {
@@ -391,9 +389,10 @@ func TestRFC8A_ZeroRefUnderAnOverwrite(t *testing.T) {
 
 // A clone of a source of at least two carved chunks onto a cold F while F
 // is written outside the cloned extent, at a stall before its phase 1, one
-// between its phases and one between two of its phase-2 batches: every acknowledged write outside the extent reads back
-// from the journal, and again after F is offloaded and evicted. F is cold
-// before the clone, so it holds refs outside the extent, which a clone that
+// between its phases and one between two of its phase-2 batches: every
+// acknowledged write outside the extent reads back from the journal, and
+// again after F is offloaded and evicted. F is cold before the clone, so it
+// holds refs outside the extent, which a clone that
 // drops refs by file rather than by extent loses.
 func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	f := enginetest.NewWithSmallBatches(t, smallBatchEntries, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
@@ -503,8 +502,9 @@ func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 // §9.1 one source state, with K forced small. The legs are subtests, each
 // over a fixture of its own.
 func TestRFC8A_OneSourceState(t *testing.T) {
-	newF := func(t *testing.T) *enginetest.Fixture {
-		return enginetest.NewWithSmallBatches(t, smallBatchEntries, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
+	newF := func(t *testing.T, opts ...enginetest.Option) *enginetest.Fixture {
+		opts = append(opts, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
+		return enginetest.NewWithSmallBatches(t, smallBatchEntries, opts...)
 	}
 
 	// Source writes between batch 1 and batch 2 answer ErrDelay, the far one
@@ -597,16 +597,12 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err != nil || retry == nil {
 			t.Fatalf("the release of the cloning source = %v, %v; want it answered pending", retry, err)
 		}
-		silent := func(when string) {
-			t.Helper()
-			select {
-			case got := <-retry:
-				t.Fatalf("the pending release yielded %v %s, want nothing", got, when)
-			default:
-			}
-		}
 		// Best effort: a release that answered late would slip past it.
-		silent("just before the clone's batches were released")
+		select {
+		case got := <-retry:
+			t.Fatalf("the pending release yielded %v just before the clone's batches were released, want nothing", got)
+		default:
+		}
 		f.ReleaseBatches()
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
@@ -635,7 +631,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// the source an orphan, and the release run then releases it, with
 	// no restart.
 	t.Run("stalled-release", func(t *testing.T) {
-		f := newF(t)
+		f := newF(t, enginetest.WithCloseReports())
 		s := pattern(4*mebi, 74)
 		src := cold(t, f, "src", s)
 		_, dst := f.File("dst")
@@ -684,6 +680,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if orphaned(f, src) {
 			t.Error("open state reported the source an orphan while the clone's Release of it is stalled, want its hold still open")
 		}
+		// Best effort: this sees only what had answered by the time it looks.
 		select {
 		case err := <-run:
 			t.Fatalf("the release run answered %v while the clone's Release of the source is stalled, want it to wait for the Release", err)

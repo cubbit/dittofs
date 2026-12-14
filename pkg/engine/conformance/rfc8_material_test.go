@@ -37,9 +37,6 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 
 		f.DestroyDataKey(f.Share.Namespace)
 		eventually(t, "the destroy notice's Unmark of the held file", func() bool { return len(f.Offloaded(held)) == 0 })
-		if got := f.Offloaded(held); len(got) != 0 {
-			t.Fatalf("after the destroy notice's Unmark the journal still marks %v of the held file, want none", got)
-		}
 		gets, stop := refuseGets(t, f.Remote())
 		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
 			t.Error("after the destroy the held file reads other than its bytes: they left the journal")
@@ -116,18 +113,20 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	})
 
 	// A destroy between an attempt's Commit and its Mark leaves the extents
-	// unmarked: the notice's Unmark is held throughout, whenever it comes, so
-	// only Mark's own check of the material keeps the bits off.
+	// unmarked: the notice reaches its hold, so it has recorded the material
+	// destroyed, before the Mark runs, and its Unmark stays held until after
+	// the check, so only Mark's own check of the material keeps the bits off.
 	t.Run("commit-to-mark", func(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
 		offWrite(t, f, id, 0, pattern(mebi, 94))
 		ageOut(f)
-		_, releaseUnmark := f.HoldNextUnmark()
+		unmark, releaseUnmark := f.HoldNextUnmark()
 		entered, release := f.HoldBetweenCommitAndMark()
 		passed := goPass(t, f)
 		recv(t, entered, "the attempt between its commit and its mark")
 		f.DestroyDataKey(f.Share.Namespace)
+		recv(t, unmark, "the destroy notice reaching its hold")
 		release()
 		recv(t, passed, "the pass") // its answer is the destroy's, of no matter here
 		if got := f.Offloaded(id); len(got) != 0 {

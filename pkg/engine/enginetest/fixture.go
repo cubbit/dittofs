@@ -170,7 +170,8 @@ type Fixture struct {
 	startGate atomic.Pointer[gate]
 	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
 	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened
-	sink      atomic.Pointer[Sink]              // the open-state table's Sink while no service is composed
+	sink      atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes    bool                              // WithCloseReports: the table's Sink records its closes
 	handedIn  atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
@@ -1296,10 +1297,13 @@ func (f *Fixture) start() {
 		t.Fatalf("fixture: engine: %v", err)
 	}
 
-	// A fresh Sink per start, so ClosedReports holds the running engine's.
-	recorder := &Sink{}
-	f.sink.Store(recorder)
-	var sink openstate.Sink = recorder
+	var sink openstate.Sink = quietSink{}
+	if f.closes {
+		// A fresh Sink per start, so ClosedReports holds the running engine's.
+		recorder := &Sink{}
+		f.sink.Store(recorder)
+		sink = recorder
+	}
 	order := openstate.Order(noOrder)
 	if f.compose != nil {
 		f.svc = f.compose(f, e)

@@ -110,10 +110,16 @@ func TestBlockRecordsReadsTheIntentAndTheBlock(t *testing.T) {
 }
 
 // ClosedReports is what the running engine's open-state table reported to
-// the fixture's Sink: a report reaches it, and a restart, whose table has a
-// Sink of its own, starts with none.
+// the fixture's Sink under WithCloseReports: a report reaches it, and a
+// restart, whose table has a Sink of its own, starts with none.
+//
+// ponytail: the report is delivered to the Sink directly, not raised by the
+// table, so the table's wiring to it is checked only by the rows that read
+// it. Raise a real orphan once the fixture can hold a clone after its hold
+// on the source is taken (HoldBetweenBatches), or open and close through a
+// client of the table.
 func TestClosedReportsAreTheRunningTablesSink(t *testing.T) {
-	f := New(t)
+	f := New(t, WithCloseReports())
 	_, id := f.File("a")
 	f.sink.Load().Closed(id, openstate.CloseResult{Orphan: true})
 	if got, want := f.ClosedReports(), []Closed{{File: id, Result: openstate.CloseResult{Orphan: true}}}; !slices.Equal(got, want) {

@@ -67,9 +67,9 @@ func (f *Fixture) HoldBetweenPinAndCommit() (entered <-chan struct{}, release fu
 // HoldBetweenCommitAndMark holds the next offload attempt after its commit
 // transaction and before its Mark, until release is called; entered is
 // closed once the attempt reaches the hold. The hold holds no lock a destroy
-// notice takes, so a destroy made while it holds records the material
-// destroyed before the Mark runs. It refuses by name until the fixture
-// composes the offload pass.
+// notice takes, so a destroy made while it holds can reach HoldNextUnmark's
+// hold, the material recorded destroyed, before the Mark runs. It refuses by
+// name until the fixture composes the offload pass.
 func (f *Fixture) HoldBetweenCommitAndMark() (entered <-chan struct{}, release func()) {
 	f.t.Helper()
 	f.t.Fatal(refuse("the hold between an attempt's commit and its mark"))
@@ -78,10 +78,11 @@ func (f *Fixture) HoldBetweenCommitAndMark() (entered <-chan struct{}, release f
 
 // HoldNextUnmark holds the destroy notice's next Unmark of the extents the
 // destroyed material covered, until release is called; entered is closed once
-// the notice reaches the hold. The hold sits after the notice has recorded the
-// material destroyed and before it takes the lock its Unmark shares with
-// Mark's check of "reported destroyed" (RFC 8 §10.4), so a Mark meanwhile sees
-// the material destroyed and leaves its extents unmarked on its own. The hold
+// the notice reaches the hold. The notice records the material reported
+// destroyed before it waits for anything, in-flight attempts included, and
+// the hold sits after that and before the notice takes the lock its Unmark
+// shares with Mark's check (RFC 8 §10.4): once entered is closed, a Mark
+// sees the material destroyed and leaves its extents unmarked on its own. The hold
 // also ends when the engine's context does, so a Crash under it stops the old
 // engine at once; a crash while it holds leaves the bits set for the
 // restart's reseed. It refuses by name until the fixture can hold the

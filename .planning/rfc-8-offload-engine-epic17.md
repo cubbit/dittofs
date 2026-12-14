@@ -870,9 +870,9 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   added; `HoldAfterResolution() (entered <-chan struct{}, next, release func())`, a per-instance
   hook between each resolution of a read and its get, re-resolutions included;
   `HoldNextRelease() (entered <-chan struct{}, release func())` on a clone's `CloneHold.Release`,
-  read in the rows through epic 12's `ClosedReports`, built already: the fixture's own `Sink`
-  is the open-state table's whenever no service is composed, and the offload rows never compose
-  one; `HoldBetweenBatches() (entered <-chan struct{}, release
+  read in the rows through epic 12's `ClosedReports`, built already: under `WithCloseReports()`
+  the fixture's own recording `Sink` is the open-state table's, and the offload rows never compose
+  a service; `HoldBetweenBatches() (entered <-chan struct{}, release
   func())`, the removal loop held between a clone's first and second phase-2 batches, fixture-only
   at the traced `removal_batch` span as `HoldBatches` is, with no engine work; `ChunkAt(id
   entity.FileID, off int64) (block remote.Name, at int64)`, read from the chunk record; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
