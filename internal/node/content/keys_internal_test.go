@@ -20,7 +20,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
-	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
 )
@@ -514,57 +513,74 @@ func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 
 // A CreateKeys on a key-file store with no passphrase is refused naming its
 // variable, as invalid material no retry repairs, never as unavailable
-// material; a key-service store needs no passphrase, so its failure names
-// none.
+// material; a key-service store needs no passphrase, so it goes on to open
+// its provider, whose failure names none.
 func TestCreateKeysRefusesAnUnsetPassphrase(t *testing.T) {
 	k, store, _ := keysOver(t)
 	k.KeysObjects = (&placed{}).at
 	k.Passphrase = ""
 	none := func() error { return nil }
 	err := k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, none)
-	if !errors.Is(err, errNoPassphrase) || !errors.Is(err, settings.ErrInvalid) || errors.Is(err, keys.ErrMaterialUnavailable) {
-		t.Errorf("CreateKeys on a key-file store with no passphrase: %v, want errNoPassphrase, settings.ErrInvalid and not ErrMaterialUnavailable", err)
+	if !errors.Is(err, errNoPassphrase) || errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys on a key-file store with no passphrase: %v, want errNoPassphrase and not ErrMaterialUnavailable", err)
 	}
 
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "client.pem")
 	kmip := [16]byte(uuid.New())
 	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: kmip}, Key: keyMaterials,
-		Value: []byte(`{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca"}}`)}
+		Value: []byte(`{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"` + cert + `","server_ca":"` + filepath.Join(dir, "ca.pem") + `"}}`)}
 	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
 		t.Fatal(err)
 	}
 	err = k.CreateKeys(t.Context(), kmip, "p/", entity.NewNamespaceID(), false, none)
-	if err == nil || errors.Is(err, errNoPassphrase) || strings.Contains(err.Error(), "DITTOFS_ENCRYPTION_PASSPHRASE") {
-		t.Errorf("CreateKeys on a key-service store with no passphrase: %v, want a failure naming no passphrase", err)
+	if !errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "open the store's key files") || strings.Contains(err.Error(), "DITTOFS_ENCRYPTION_PASSPHRASE") {
+		t.Errorf("CreateKeys on a key-service store with no passphrase: %v, want the provider's open failing, naming no passphrase", err)
 	}
 }
 
-// A CreateKeys waiting for the slot another check holds gives up with its
-// caller's context, and makes no keys.
-func TestCreateKeysGivesUpWaitingForTheSlotWhenItsContextEnds(t *testing.T) {
-	k, store, _ := keysOver(t)
-	places := &placed{}
-	k.KeysObjects = places.at
+// An escrow check on a node with no passphrase is refused naming it before
+// any key file is read, even one that cannot be read.
+func TestVerifyEscrowRefusesAnUnsetPassphraseFirst(t *testing.T) {
+	k, store, raw := keysOver(t)
+	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: store}, Key: keyMaterials,
+		Value: []byte(`{"key_file":"` + filepath.Join(t.TempDir(), "gone.key") + `"}`)}
+	cur, _, err := k.Settings.Setting(t.Context(), row.Scope, keyMaterials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, cur.Generation); err != nil {
+		t.Fatal(err)
+	}
+	k.Passphrase = ""
+	if _, _, _, err := k.VerifyEscrow(t.Context(), store, raw); !errors.Is(err, errNoPassphrase) {
+		t.Errorf("VerifyEscrow with no passphrase and an unreadable key file: %v, want errNoPassphrase", err)
+	}
+}
 
-	// Another check holds the slot for the whole test.
-	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
-	k.slot <- struct{}{}
-
+// A wait for the slot another check holds gives up with its caller's
+// context.
+func TestTakeGivesUpWaitingForTheSlotWhenItsContextEnds(t *testing.T) {
+	k := &Keys{}
+	release, err := k.take(t.Context())
+	if err != nil {
+		t.Fatalf("take a free slot: %v", err)
+	}
+	defer release()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		done <- k.CreateKeys(ctx, store, "p/", entity.NewNamespaceID(), false, func() error { return nil })
+		_, err := k.take(ctx)
+		done <- err
 	}()
 	cancel()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
-			t.Errorf("CreateKeys waiting for a held slot, its context cancelled: %v, want context.Canceled", err)
+			t.Errorf("take of a held slot, its context cancelled: %v, want context.Canceled", err)
 		}
 	case <-time.After(10 * time.Second): // backstop: a waiter that ignores its context never returns
-		t.Fatal("CreateKeys waiting for a held slot did not return once its context was cancelled")
-	}
-	if b := places.object(t, store, "p/"); b != nil || k.registrations() != 0 {
-		t.Errorf("after giving up: keys object of %d bytes and %d registrations, want none and 0", len(b), k.registrations())
+		t.Fatal("take of a held slot did not return once its context was cancelled")
 	}
 }
 

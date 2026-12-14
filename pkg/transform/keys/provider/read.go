@@ -708,7 +708,11 @@ func encryptingKind(kind string) bool {
 // decision: the latch, Provider.encrypting, is per process, sticky and never
 // persisted: a namespace's first data key committed by another provider after
 // this one's walk is learned here only once its records are loaded. It holds
-// while one provider serves one configuration.
+// while one provider serves one configuration. The node's namespace creates
+// each build a provider of their own and release their slot before the keys
+// object's put, so the gap opens within one node too: a create opened while
+// another's first data key is still in its put does not see it. It matters
+// only if remote.materials moves to an unescrowed key meanwhile.
 func (p *Provider) noteEncrypting(rows []Row) {
 	if p.encryptsRows(rows) {
 		p.encrypting.Store(true)

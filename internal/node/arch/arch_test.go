@@ -1339,46 +1339,59 @@ var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).Provision"}
 // check, checked none, so it is counted and not recorded.
 var signInCounts = []string{"reserve", "unreserve"}
 
-// dryRuns are the API's functions, each by its file and name, that may call
-// Write for a dry run: a namespace create runs its own refusals so, before
-// its keys are made.
+// dryRuns are the API's functions, each by its package, file and name, that
+// may call Write for a dry run: a namespace create runs its own refusals so,
+// before its keys are made.
 //
 // decision: a dry run's Write is exempt from both the adapter and the audit
-// record only while every return of its transaction's function is errDryRun
-// or cmp.Or(..., errDryRun) (endsInDryRun), so it commits nothing and has
-// nothing to audit. Withdrawn once the create's keys are made by the node's
-// reconcile, which leaves the create no step before its write.
-var dryRuns = []struct{ file, name string }{
-	{"res_namespaces.go", "prepareNamespace"},
+// record only while its transaction's function is a literal with unnamed
+// results whose every return is cmp.Or(..., errDryRun), both names resolved
+// to the standard library's cmp and to the API's package-level errDryRun
+// (endsInDryRun), so it commits nothing and has nothing to audit. Withdrawn
+// once the create's keys are made by the node's reconcile, which leaves the
+// create no step before its write.
+var dryRuns = []struct{ path, file, name string }{
+	{module + "internal/node/api", "res_namespaces.go", "prepareNamespace"},
 }
 
 // endsInDryRun reports whether fn, a Write's transaction function, is a
-// function literal each of whose returns, outside the literals nested in it,
-// is errDryRun or a cmp.Or call whose last argument is errDryRun.
-func endsInDryRun(fn ast.Expr) bool {
+// function literal with unnamed results each of whose returns, outside the
+// literals nested in it, is a call of the standard library's cmp.Or whose
+// last argument is the API's package-level errDryRun, as info resolves them.
+func endsInDryRun(info *types.Info, fn ast.Expr) bool {
 	lit, ok := fn.(*ast.FuncLit)
 	if !ok {
 		return false
 	}
-	isDryRun := func(e ast.Expr) bool {
-		id, ok := e.(*ast.Ident)
-		return ok && id.Name == "errDryRun"
+	// A named result can be reset by a deferred call after its return.
+	if r := lit.Type.Results; r != nil && slices.ContainsFunc(r.List, func(f *ast.Field) bool { return len(f.Names) > 0 }) {
+		return false
 	}
+	resolves := func(e ast.Expr, pkg, name string, kind func(types.Object) bool) bool {
+		if sel, ok := e.(*ast.SelectorExpr); ok {
+			e = sel.Sel
+		}
+		id, ok := e.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		o := info.Uses[id]
+		return o != nil && kind(o) && o.Name() == name && o.Pkg() != nil && o.Pkg().Path() == pkg && o.Parent() == o.Pkg().Scope()
+	}
+	isFunc := func(o types.Object) bool { _, ok := o.(*types.Func); return ok }
+	isVar := func(o types.Object) bool { _, ok := o.(*types.Var); return ok }
 	ends := true
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.FuncLit:
 			return false
 		case *ast.ReturnStmt:
-			if len(n.Results) != 1 {
-				ends = false
-				return false
+			var call *ast.CallExpr
+			if len(n.Results) == 1 {
+				call, _ = n.Results[0].(*ast.CallExpr)
 			}
-			r := n.Results[0]
-			if c, ok := r.(*ast.CallExpr); ok && types.ExprString(c.Fun) == "cmp.Or" && len(c.Args) > 0 {
-				r = c.Args[len(c.Args)-1]
-			}
-			if !isDryRun(r) {
+			if call == nil || len(call.Args) == 0 || !resolves(call.Fun, "cmp", "Or", isFunc) ||
+				!resolves(call.Args[len(call.Args)-1], module+"internal/node/api", "errDryRun", isVar) {
 				ends = false
 			}
 		}
@@ -1402,12 +1415,9 @@ func writeCalls(dir, path string) ([]string, error) {
 		return nil, err
 	}
 	isAuth := under(path, module+"internal/node/api/auth")
-	fset, _ := exportImporter()
 	calls := map[*ast.Ident]*ast.CallExpr{}
 	var funcs []*ast.FuncDecl
-	fileOf := map[*ast.FuncDecl]string{}
 	for _, f := range files {
-		file := filepath.Base(fset.Position(f.Pos()).Filename)
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
@@ -1416,23 +1426,29 @@ func writeCalls(dir, path string) ([]string, error) {
 				}
 			case *ast.FuncDecl:
 				funcs = append(funcs, n)
-				fileOf[n] = file
 			}
 			return true
 		})
 	}
 	// in names the function declaring the identifier at pos, by its
-	// receiver and name, and the file declaring it.
-	in := func(pos token.Pos) (string, string) {
+	// receiver and name.
+	in := func(pos token.Pos) string {
 		for _, fd := range funcs {
 			if fd.Pos() <= pos && pos < fd.End() {
 				if fd.Recv == nil {
-					return fd.Name.Name, fileOf[fd]
+					return fd.Name.Name
 				}
-				return "(" + types.ExprString(fd.Recv.List[0].Type) + ")." + fd.Name.Name, fileOf[fd]
+				return "(" + types.ExprString(fd.Recv.List[0].Type) + ")." + fd.Name.Name
 			}
 		}
-		return "package scope", ""
+		return "package scope"
+	}
+	// dryRun reports whether the call of Write at id, in the function named
+	// name, is one of dryRuns, its transaction ending in errDryRun.
+	dryRun := func(id *ast.Ident, name string, c *ast.CallExpr) bool {
+		fset, _ := exportImporter()
+		at := struct{ path, file, name string }{path, filepath.Base(fset.Position(id.Pos()).Filename), name}
+		return len(c.Args) == 3 && slices.Contains(dryRuns, at) && endsInDryRun(info, c.Args[2])
 	}
 	var bad []string
 	for id, o := range info.Uses {
@@ -1441,13 +1457,13 @@ func writeCalls(dir, path string) ([]string, error) {
 			fn.Signature().Params().At(1).Type().String() != module+"pkg/metadata/entity.WriteMeta" {
 			continue
 		}
-		name, file := in(id.Pos())
+		name := in(id.Pos())
 		c := calls[id]
 		switch {
 		case c == nil:
 			bad = append(bad, name+" takes Write as a value")
 			continue
-		case !isAuth && len(c.Args) == 3 && endsInDryRun(c.Args[2]) && slices.Contains(dryRuns, struct{ file, name string }{file, name}):
+		case !isAuth && dryRun(id, name, c):
 			continue
 		case !isAuth && !slices.Contains(writeAdapters, name):
 			bad = append(bad, name+" calls Write outside the write adapter")
@@ -1724,8 +1740,9 @@ func setsAudit(e ast.Expr) bool {
 // value; planted packages calling Write from a resource handler or from a
 // method named like the adapter, taking it as a method value, and calling it
 // from auth with no audit record, a nil one or a variable that may be nil
-// are caught, and so is the API's dry run whose transaction may return other
-// than errDryRun; auth's sign-in count, writing none, and a dry run ending
+// are caught, and so is a dry run whose transaction may return other than
+// errDryRun, through a plain return, a named result a deferred call resets or
+// a local errDryRun, or that is declared in another file or package; auth's sign-in count, writing none, and a dry run ending
 // in errDryRun are not.
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
@@ -1757,6 +1774,22 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 			"putShare calls Write outside the write adapter",
 		}},
 		{"testdata/arch/write-calls/dryrun", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-named", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-shadow", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-file", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-package", "internal/node/api/other", []string{
 			"prepareNamespace calls Write outside the write adapter",
 			"prepareNamespace calls Write with no audit record",
 		}},

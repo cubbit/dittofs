@@ -166,6 +166,9 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	if cfg.KeyFile == "" {
 		return nil, nil, nil, fmt.Errorf("%w: the store's master key is held by no key file, so it has no escrow to check", settings.ErrInvalid)
 	}
+	if err := k.noPassphrase(cfg); err != nil {
+		return nil, nil, nil, err
+	}
 	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
 		field := "key_file"
 		if i > 0 {
@@ -184,7 +187,7 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		held = append(held, uuid.UUID(id).String())
 	}
 
-	release, err := k.take(ctx, cfg)
+	release, err := k.take(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -238,13 +241,18 @@ func openFailed(field, path string, err error) error {
 // no retry gives the node one, so it is invalid material, never unavailable.
 var errNoPassphrase = fmt.Errorf("%w: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE", settings.ErrInvalid)
 
-// take refuses cfg's key file with errNoPassphrase while the node holds no
-// passphrase, then waits for the slot, giving up with ctx; the caller calls
-// release once its key files are open.
-func (k *Keys) take(ctx context.Context, cfg provider.Config) (release func(), err error) {
+// noPassphrase is errNoPassphrase for cfg's key file while the node holds no
+// passphrase, else nil.
+func (k *Keys) noPassphrase(cfg provider.Config) error {
 	if cfg.KeyFile != "" && k.Passphrase == "" {
-		return nil, errNoPassphrase
+		return errNoPassphrase
 	}
+	return nil
+}
+
+// take waits for the slot, giving up with ctx; the caller calls release once
+// its key files are open.
+func (k *Keys) take(ctx context.Context) (release func(), err error) {
 	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
 	select {
 	case k.slot <- struct{}{}:
@@ -325,10 +333,20 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // keys, and nothing gives it any later. Withdraw it once the flag that
 // composes the remote tier is on by default.
 //
+// Every settings.ErrInvalid it returns, but its check's, is about the
+// store's key materials: the API answers it so, naming remote.materials.
+//
 // ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
 // key file of the store and a walk of every namespace's key records, one
 // open at a time in the escrow checks' slot, released before the keys
-// object's put. Ask the store's running provider once the node holds one.
+// object's put. Two limits follow. A second create on this node opens its own
+// provider while an encrypting create is still in its put, and so does not
+// count that namespace as encrypting, the latch's gap (Provider.noteEncrypting)
+// now within one node; it matters only if remote.materials moves to an
+// unescrowed key meanwhile. And through a bucket outage each held create keeps
+// its own provider, the unwrapped master key and the records' walk, until its
+// request ends; take a second, larger semaphore around the put if outages with
+// many creates show. Ask the store's running provider once the node holds one.
 func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
 	if !k.MakesKeys() {
 		return nil
@@ -369,7 +387,10 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	if err != nil {
 		return err
 	}
-	release, err := k.take(ctx, cfg)
+	if err := k.noPassphrase(cfg); err != nil {
+		return err
+	}
+	release, err := k.take(ctx)
 	if err != nil {
 		return err
 	}
