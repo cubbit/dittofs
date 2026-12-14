@@ -233,6 +233,19 @@ func (l *removalLoop) joinRunning(ctx context.Context, s entity.ShareID) error {
 	}
 }
 
+// raiseStall logs removal_stalled for it and raises its condition, with
+// why as the detail's reason. The caller records the stall afterwards, so
+// a reader that sees it finds the condition in Stats.
+func (l *removalLoop) raiseStall(it *loopItem, why string) {
+	l.e.d.Logger.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
+	l.e.conds.raise(condKey{conditionRemovalStalled, it}, Condition{
+		Name:    conditionRemovalStalled,
+		Subject: Subject{Scope: ScopeShare, ID: it.b.share.ID.String()},
+		Cause:   errRemovalStalled,
+		Detail:  "file " + it.f.String() + ", kind " + it.kind.String() + ": " + why,
+	}, time.Time{})
+}
+
 // step runs it once, under a root span, and puts it back at the loop's end
 // unless it finished, raising removal_stalled after five failures in a row
 // and clearing it once it finishes or advances.
@@ -241,7 +254,6 @@ func (l *removalLoop) step(it *loopItem) {
 	a := it.run(ctx)
 	end(nil)
 	l.steps.Add(1)
-	log := l.e.d.Logger
 	backoff := loopBackoff
 	switch a {
 	case itemDone:
@@ -254,13 +266,7 @@ func (l *removalLoop) step(it *loopItem) {
 	case itemRetry:
 		it.fails++
 		if it.fails >= stallAfter && !it.stalled.Load() {
-			log.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
-			l.e.conds.raise(condKey{conditionRemovalStalled, it}, Condition{
-				Name:    conditionRemovalStalled,
-				Subject: Subject{Scope: ScopeShare, ID: it.b.share.ID.String()},
-				Cause:   errRemovalStalled,
-				Detail:  "file " + it.f.String() + ", kind " + it.kind.String() + ": retried at its backoff",
-			}, time.Time{})
+			l.raiseStall(it, "retried at its backoff")
 			it.stalled.Store(true) // after the raise: a reader that sees it finds the condition in Stats
 		}
 	}
@@ -516,19 +522,24 @@ func (l *removalLoop) stalledOn(f entity.FileID) bool {
 }
 
 // waiting raises removal_stalled for it, an item still waiting outside the
-// loop before it is posted, or clears it, logging each change.
-func (l *removalLoop) waiting(it *loopItem, stalled bool) {
-	// The line is logged under the same lock as the change it names: a reader
-	// of the loop's waits (RemovalStalled, stalledOn) must never see a stall
-	// the namesake line has not reported, or gone before its line was cleared.
+// loop before it is posted, or clears it, logging each change and moving
+// the condition with it, so a reader that sees the stall finds it in Stats
+// and one that sees it cleared finds none. why names the wait in the
+// condition's detail.
+func (l *removalLoop) waiting(it *loopItem, stalled bool, why string) {
+	// The line and the condition move under the same lock as the wait: a
+	// reader of the loop's waits (RemovalStalled, stalledOn) must never see
+	// a stall the namesake line has not reported, or gone before its line
+	// was cleared.
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	was := l.waits[it]
 	switch {
 	case stalled && !was:
-		l.e.d.Logger.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
+		l.raiseStall(it, why)
 	case !stalled && was:
 		l.e.d.Logger.Info("removal_stalled cleared", "file", it.f, "kind", it.kind)
+		l.e.conds.clear(condKey{conditionRemovalStalled, it})
 	}
 	if stalled {
 		if l.waits == nil {
