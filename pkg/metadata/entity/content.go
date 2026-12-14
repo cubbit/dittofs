@@ -72,6 +72,18 @@ type SyncMark struct {
 // newest record. A mark proves nothing in another segment.
 func (m SyncMark) Covers(r SyncMark) bool { return m.Segment == r.Segment && m.Through >= r.Offset }
 
+// Newer reports that m was read after o: the journal's sequence orders syncs,
+// and within one sequence the segment and its synced-through offset do.
+func (m SyncMark) Newer(o SyncMark) bool {
+	if m.Sequence != o.Sequence {
+		return m.Sequence > o.Sequence
+	}
+	if m.Segment != o.Segment {
+		return m.Segment > o.Segment
+	}
+	return m.Through > o.Through
+}
+
 func MaxVersion(a, b JournalVersion) JournalVersion {
 	if a.Less(b) {
 		return b
@@ -89,6 +101,13 @@ type NamespaceGen struct {
 // Extent is a run of bytes [Offset, Offset+Length).
 type Extent struct {
 	Offset, Length int64
+}
+
+// VersionRun is one run of Existence.Versions: the highest version metadata
+// records over it.
+type VersionRun struct {
+	Offset, Length int64
+	Version        JournalVersion
 }
 
 // EndOfFile is the end of an extent that runs to the end of the file: a

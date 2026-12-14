@@ -879,7 +879,7 @@ func (e *Engine) tryClonePhase1(ctx context.Context, c *cloneRun, r *removal) er
 	if err := e.holdAll(ctx, r); err != nil {
 		return err
 	}
-	if err := e.sync(ctx, c.db, fileID(c.dst)); err != nil {
+	if _, err := e.syncMarks(ctx, c.db, fileID(c.dst)); err != nil {
 		e.unhold(r)
 		return err
 	}
@@ -887,7 +887,16 @@ func (e *Engine) tryClonePhase1(ctx context.Context, c *cloneRun, r *removal) er
 		Copied: entity.JournalVersion(c.newest.Bytes()), Time: r.at, Suspend: c.suspend,
 		Spec: entity.CloneSpec{SrcShare: c.sb.share.ID, Src: c.src, SrcOff: c.spec.SrcOff, DstOff: c.spec.DstOff,
 			Len: c.spec.Len, AsOf: entity.JournalVersion(c.spec.AsOf.Bytes())}}
-	if err := e.d.Existence.Clone(ctx, op, e.held(r)); err != nil {
+	// The clone target is header-only: its mark is recorded before the clone
+	// commits, or a rot of the record reads as a torn tail and the destination
+	// content it removed comes back.
+	held := e.held(r)
+	mw := c.db.gc.currentMarks()
+	if _, err := e.d.Existence.Commit(ctx, nil, mw); err != nil {
+		e.unhold(r)
+		return err
+	}
+	if err := e.d.Existence.Clone(ctx, op, held); err != nil {
 		e.unhold(r)
 		return err
 	}

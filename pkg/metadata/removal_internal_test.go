@@ -30,7 +30,7 @@ func dealloc(v uint64, off, n int64) RemoveOp {
 
 func (f *cfix) remove(file entity.FileID, op RemoveOp) {
 	f.t.Helper()
-	if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, op, nil); err != nil {
+	if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, op, nil, nil); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -76,6 +76,9 @@ func TestTruncate(t *testing.T) {
 	if got := f.get(file); got.Size != 3*mib || got.Charged != 3*mib || got.Applied != entity.VersionOf(4) {
 		t.Errorf("size %d charged %d applied %d", got.Size, got.Charged, got.Applied.Counter())
 	}
+	if got := f.get(file); got.RemovedThrough != entity.VersionOf(4) || got.RemovedFrom != 3*mib {
+		t.Errorf("removedThrough %d removedFrom %d, want 4 and %d", got.RemovedThrough.Counter(), got.RemovedFrom, 3*mib)
+	}
 	f.exist(file, grow(5, 12*mib))
 	f.want(file, "truncate up over masked records", "carved[0,3) hole[3,12)")
 	// A lookup starting inside the masked hole, which sorts nearer than the
@@ -119,6 +122,10 @@ func TestTruncate(t *testing.T) {
 	if got := f.get(file); got.Size != 20*mib || got.Charged != charged {
 		t.Errorf("after it: size %d charged %d, want %d and %d", got.Size, got.Charged, 20*mib, charged)
 	}
+	// A grow is not a truncate-down: the removal's bounds stand.
+	if got := f.get(file); got.RemovedThrough != entity.VersionOf(4) || got.RemovedFrom != 3*mib {
+		t.Errorf("after a grow: removedThrough %d removedFrom %d, want 4 and %d", got.RemovedThrough.Counter(), got.RemovedFrom, 3*mib)
+	}
 	f.checkCounts()
 }
 
@@ -142,6 +149,9 @@ func TestDeallocate(t *testing.T) {
 	if got := f.get(file); got.Charged != 6*mib {
 		t.Errorf("charged %d", got.Charged)
 	}
+	if got := f.get(file); got.RemovedThrough != entity.VersionOf(2) || got.RemovedFrom != 2*mib {
+		t.Errorf("removedThrough %d removedFrom %d, want 2 and %d", got.RemovedThrough.Counter(), got.RemovedFrom, 2*mib)
+	}
 	f.exist(file, write(3, 3*mib, mib/2))
 	f.want(file, "a write after it", "carved[0,2) hole[2,3) uncarved[3,3.5) hole[3.5,4) carved[4,8)")
 
@@ -154,6 +164,17 @@ func TestDeallocate(t *testing.T) {
 		t.Errorf("C's refcount %d, want 2 after the split", rec.Refcount)
 	}
 	f.checkCounts()
+}
+
+// A deallocate past the end removes nothing, so it records no removal bounds.
+func TestADeallocatePastTheEndRecordsNoRemoval(t *testing.T) {
+	f := newContentFix(t, nil)
+	file := f.file(0)
+	f.exist(file, write(1, 0, 4*mib))
+	f.remove(file, dealloc(2, 8*mib, mib))
+	if got := f.get(file); !got.RemovedThrough.IsZero() || got.RemovedFrom != 0 {
+		t.Errorf("removedThrough %d removedFrom %d, want neither", got.RemovedThrough.Counter(), got.RemovedFrom)
+	}
 }
 
 // RFC 6 §6.2: a deallocate's phase 1 joins the holes touching its edges
@@ -739,7 +760,7 @@ func TestTruncateCommitsPendingExistenceInPhase1(t *testing.T) {
 			}
 			file := f.file(0)
 			cnt.TakeUpdates()
-			if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(5, 4*mib), pending); err != nil {
+			if err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(5, 4*mib), pending, nil); err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
 			if got := cnt.TakeUpdates().Updates; got != c.wantUpdates {
@@ -797,7 +818,7 @@ func TestATruncateBelowTheFloorPassesOnlyOverCommittedExistence(t *testing.T) {
 					t.Fatalf("the store never read %d bytes free", room)
 				}
 			}
-			err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(3, mib/2), pending)
+			err := f.s.Existence().Remove(context.Background(), f.share, file, 0, truncate(3, mib/2), pending, nil)
 			if c.refused {
 				if !errors.Is(err, syscall.ENOSPC) {
 					t.Fatalf("a truncate committing pending existence, %d bytes free between the freeing floor %d and the floor %d: %v, want ENOSPC", room, freeing, floor, err)

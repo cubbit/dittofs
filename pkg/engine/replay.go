@@ -469,7 +469,7 @@ func (r *replayer) commit(ctx context.Context) error {
 		ops[i].Over = over
 	}
 
-	if err := r.sync(ctx); err != nil {
+	if _, err := r.sync(ctx); err != nil {
 		return err
 	}
 
@@ -498,7 +498,9 @@ func (r *replayer) commit(ctx context.Context) error {
 	return nil
 }
 
-// sync makes the file's records durable before an existence commit.
+// sync makes the file's records durable before an existence commit and
+// answers the marks that prove it, for the removal that records them with its
+// own commit.
 //
 // decision: the replay calls the handle's Sync itself, not the engine's sync
 // that drains the journal's loss ring after it, which needs the journal's
@@ -511,12 +513,29 @@ func (r *replayer) commit(ctx context.Context) error {
 // the first Commit drains the ring past the last event the engine applied
 // (RFC 8 §5.1). Overturned if the journal stops yielding a synced loss through
 // Since, or if RFC 8 states what a replay does with the ring.
-func (r *replayer) sync(ctx context.Context) error {
-	if _, err := r.b.h.Sync(ctx, r.id); err != nil {
-		return fmt.Errorf("engine: start: sync file %v: %w", r.f, err)
+func (r *replayer) sync(ctx context.Context) ([]entity.SyncMark, error) {
+	marks, err := r.b.h.Sync(ctx, r.id)
+	if err != nil {
+		return nil, fmt.Errorf("engine: start: sync file %v: %w", r.f, err)
 	}
 
-	return nil
+	return marks, nil
+}
+
+// marksWrite is marks as the write of the open that read them, for the store
+// to record with a replay's commit: a removal's record is header-only, so a
+// mark is the only proof it was synced once its header rots.
+func (r *replayer) marksWrite(marks []entity.SyncMark) *entity.MarksWrite {
+	if r.o.journal == nil {
+		return nil
+	}
+
+	return &entity.MarksWrite{
+		Journal: r.o.journal.open.journal,
+		Gen:     r.o.journal.open.gen,
+		Marks:   marks,
+		Newest:  true,
+	}
 }
 
 // remove runs the first transaction of a removal the journal left a marker
@@ -537,7 +556,8 @@ func (r *replayer) remove(
 		return err
 	}
 
-	if err := r.sync(ctx); err != nil {
+	marks, err := r.sync(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -548,7 +568,7 @@ func (r *replayer) remove(
 		Time:    r.now,
 	}
 
-	err := r.e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, nil)
+	err = r.e.d.Existence.Remove(ctx, r.b.share.ID, r.f, 0, op, nil, r.marksWrite(marks))
 
 	// decision: a store answer that the file is gone is settled quietly, as a
 	// file found gone is (RFC 8 §2.5 step 3), but it is not expected here: the

@@ -462,7 +462,7 @@ func TestFoldForgetsAReleasedDirectory(t *testing.T) {
 	if _, err := ns.Unlink(ctx, id, root, []byte("gone")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.Existence().Remove(ctx, f.share, dir, 0, release(2), nil); err != nil {
+	if err := f.s.Existence().Remove(ctx, f.share, dir, 0, release(2), nil, nil); err != nil {
 		t.Fatalf("release gone: %v", err)
 	}
 	if !f.remembered(dir) {

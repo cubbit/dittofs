@@ -194,6 +194,7 @@ func clonePhase1(tx kv.Txn, op CloneOp, k int, hold entity.OpenID) (bool, error)
 	f.Charged += ext.Length
 	f.MaxSpan = max(f.MaxSpan, ext.Length)
 	f.Size = max(f.Size, ext.End())
+	noteRemoval(&f, ext.Offset, op.Version)
 	f.Applied = op.Version
 	if op.Suspend&entity.TimeModify == 0 {
 		f.Modify = later(f.Modify, op.Time)

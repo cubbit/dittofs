@@ -372,7 +372,7 @@ func TestRFC8A_StartSkipsAnUnreadFileTheStoreNoLongerHolds(t *testing.T) {
 		Time:    f.Clock.Now(),
 	}
 
-	if err := f.FS.Store.Existence().Remove(t.Context(), f.Share.ID, gone, 0, op, nil); err != nil {
+	if err := f.FS.Store.Existence().Remove(t.Context(), f.Share.ID, gone, 0, op, nil, nil); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 

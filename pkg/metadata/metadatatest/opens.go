@@ -12,7 +12,7 @@ import (
 )
 
 func (f *fs) release(file entity.FileID, v uint64) error {
-	return f.s.Existence().Remove(ctx, f.share.ID, file, 0, metadata.RemoveOp{Version: entity.VersionOf(v), Kind: entity.RemoveRelease}, nil)
+	return f.s.Existence().Remove(ctx, f.share.ID, file, 0, metadata.RemoveOp{Version: entity.VersionOf(v), Kind: entity.RemoveRelease}, nil, nil)
 }
 
 func (f *fs) newOpen(file entity.FileID) entity.OpenRecord {

@@ -37,7 +37,7 @@ func readOnlyOnStaged(u *unit, h *hookedHandle, f entity.FileID, cause error, un
 func removeCounter(n *atomic.Int32) func(*engine.Deps) {
 	return onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, f entity.FileID, epoch uint64, op metadata.RemoveOp, p []metadata.PendingOp) error {
 		n.Add(1)
-		return next.Remove(ctx, s, f, epoch, op, p)
+		return next.Remove(ctx, s, f, epoch, op, p, nil)
 	})
 }
 
@@ -307,7 +307,7 @@ func TestARetriedReleaseAReadOnlyJournalUndidFails(t *testing.T) {
 			u.j.ReadOnly(syscall.EIO, journal.NewFileID(f))
 			return metadata.ErrConflict
 		}
-		return next.Remove(ctx, s, id, epoch, op, p)
+		return next.Remove(ctx, s, id, epoch, op, p, nil)
 	}))
 	f = u.unlinked(t, enginetest.NewReservations(t))
 	ch, err := u.e.Delete(t.Context(), u.share.ID, f)

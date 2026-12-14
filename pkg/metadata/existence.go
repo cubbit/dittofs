@@ -31,6 +31,7 @@ type (
 	OpenGen          = entity.OpenGen
 	MarksWrite       = entity.MarksWrite
 	OpKind           = entity.OpKind
+	VersionRun       = entity.VersionRun
 )
 
 const (
@@ -164,7 +165,23 @@ func writeMarks(tx kv.Txn, m MarksWrite) (int, error) {
 		return 0, fmt.Errorf("%w: %d, the write's %d", ErrOpenGenMoved, og, m.Gen)
 	}
 	for _, mark := range m.Marks {
-		if err := tx.Set(syncMarkKey(m.Journal, mark.Stream), encodeSyncMark(mark)); err != nil {
+		key := syncMarkKey(m.Journal, mark.Stream)
+		if m.Newest {
+			b, ok, err := get(tx, key)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				stored, err := decodeSyncMark(b)
+				if err != nil {
+					return 0, err
+				}
+				if !mark.Newer(stored) {
+					continue
+				}
+			}
+		}
+		if err := tx.Set(key, encodeSyncMark(mark)); err != nil {
 			return 0, err
 		}
 	}

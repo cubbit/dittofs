@@ -23,7 +23,7 @@ func removalStalledWhile(on *atomic.Bool) removeFn {
 			<-ctx.Done()
 			return ctx.Err()
 		}
-		return next.Remove(ctx, s, file, epoch, op, pending)
+		return next.Remove(ctx, s, file, epoch, op, pending, nil)
 	}
 }
 

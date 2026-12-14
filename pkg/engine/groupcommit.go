@@ -999,7 +999,7 @@ func (g *groupCommit) readMarks() (*entity.MarksWrite, uint64) {
 	g.marks.reads++
 	m := g.marks
 	g.mu.Unlock()
-	return &entity.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks()}, m.reads
+	return &entity.MarksWrite{Journal: m.journal, Gen: m.gen, Marks: g.j.SyncMarks(), Newest: true}, m.reads
 }
 
 // recorded notes mw's marks, of the read-th read, as recorded, then hands
@@ -1064,6 +1064,18 @@ func (g *groupCommit) commitMarks(ctx context.Context) {
 	g.mu.Lock()
 	g.broadcastLocked()
 	g.mu.Unlock()
+}
+
+// currentMarks is the journal's marks as a write of this open, for a removal
+// that commits them with itself. Newest keeps this write from replacing a
+// newer mark a concurrent group commit already wrote.
+func (g *groupCommit) currentMarks() *entity.MarksWrite {
+	return &entity.MarksWrite{
+		Journal: g.marks.journal,
+		Gen:     g.marks.gen,
+		Marks:   g.j.SyncMarks(),
+		Newest:  true,
+	}
 }
 
 // broadcastLocked wakes every waiter on returned; the caller holds g.mu.

@@ -44,7 +44,7 @@ func TestClone(t *testing.T) {
 		}
 	}
 	f.unlinked(src)
-	if err := f.s.Existence().Remove(ctx, f.share, src, 0, release(9), nil); !errors.Is(err, ErrHeld) {
+	if err := f.s.Existence().Remove(ctx, f.share, src, 0, release(9), nil, nil); !errors.Is(err, ErrHeld) {
 		t.Errorf("released a clone's source: %v", err)
 	}
 
@@ -63,7 +63,10 @@ func TestClone(t *testing.T) {
 	if got := f.get(dst); got.Size != 14*mib || got.Charged != 10*mib {
 		t.Errorf("destination size %d charged %d", got.Size, got.Charged)
 	}
-	if err := f.s.Existence().Remove(ctx, f.share, src, 0, release(9), nil); err != nil {
+	if got := f.get(dst); got.RemovedThrough != entity.VersionOf(5) || got.RemovedFrom != 2*mib {
+		t.Errorf("removedThrough %d removedFrom %d, want 5 and %d", got.RemovedThrough.Counter(), got.RemovedFrom, 2*mib)
+	}
+	if err := f.s.Existence().Remove(ctx, f.share, src, 0, release(9), nil, nil); err != nil {
 		t.Errorf("the source is still held after the clone: %v", err)
 	}
 	f.checkCounts()
@@ -170,17 +173,17 @@ func TestCloneDestinationHeld(t *testing.T) {
 	f.clone(f.cloneOp(src, dst, 0, 0, 4*mib, 5))
 
 	ex := f.s.Existence()
-	if err := ex.Remove(ctx, f.share, dst, 0, dealloc(6, mib, mib), nil); !errors.Is(err, entity.ErrDelay) {
+	if err := ex.Remove(ctx, f.share, dst, 0, dealloc(6, mib, mib), nil, nil); !errors.Is(err, entity.ErrDelay) {
 		t.Errorf("punch during the clone: %v", err)
 	}
-	if err := ex.Remove(ctx, f.share, dst, 0, truncate(6, mib), nil); !errors.Is(err, entity.ErrDelay) {
+	if err := ex.Remove(ctx, f.share, dst, 0, truncate(6, mib), nil, nil); !errors.Is(err, entity.ErrDelay) {
 		t.Errorf("truncate during the clone: %v", err)
 	}
 	if err := ex.Clone(ctx, f.cloneOp(other, dst, 0, 0, mib, 6), nil); !errors.Is(err, entity.ErrDelay) {
 		t.Errorf("clone onto the destination during the clone: %v", err)
 	}
 	f.unlinked(dst)
-	if err := ex.Remove(ctx, f.share, dst, 0, release(6), nil); !errors.Is(err, ErrHeld) {
+	if err := ex.Remove(ctx, f.share, dst, 0, release(6), nil, nil); !errors.Is(err, ErrHeld) {
 		t.Errorf("release during the clone: %v", err)
 	}
 	if err := f.s.Content().PruneRemovals(ctx, f.share, dst, entity.VersionOf(99)); err != nil {

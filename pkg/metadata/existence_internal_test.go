@@ -601,6 +601,31 @@ func TestExistenceCommitRecordsSyncMarks(t *testing.T) {
 	}
 }
 
+// A Newest marks write never lands an older mark over a newer one, so a
+// removal's marks written beside a group commit's cannot regress a stream.
+// A plain write still replaces unconditionally.
+func TestANewerMarksWriteKeepsTheNewerMark(t *testing.T) {
+	f := newContentFix(t, nil)
+	j := [16]byte{7}
+	newer := entity.SyncMark{Stream: 2, Segment: 20, Through: 200, Offset: 190, Sequence: 9}
+	older := entity.SyncMark{Stream: 2, Segment: 20, Through: 100, Offset: 90, Sequence: 7}
+	put := func(m entity.SyncMark, newest bool) {
+		t.Helper()
+		if _, err := f.s.Existence().Commit(context.Background(), nil, &MarksWrite{Journal: j, Marks: []entity.SyncMark{m}, Newest: newest}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(newer, true)
+	put(older, true)
+	if got, want := f.marksOf(j), byStream(newer); !maps.Equal(got, want) {
+		t.Fatalf("marks after an older Newest write: %v, want the newer %v", got, want)
+	}
+	put(older, false)
+	if got, want := f.marksOf(j), byStream(older); !maps.Equal(got, want) {
+		t.Fatalf("marks after a plain write: %v, want the replaced %v", got, want)
+	}
+}
+
 // A mark is keyed by the stream it names, not its place in the set: two
 // writes whose stream lists differ each land under their own streams, a
 // stream the second leaves out keeps its earlier mark (RFC 16 §4.2: a marks

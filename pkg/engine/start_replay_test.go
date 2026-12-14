@@ -135,6 +135,7 @@ func (x *logExistence) Remove(
 	epoch uint64,
 	op metadata.RemoveOp,
 	pending []metadata.PendingOp,
+	marks *metadata.MarksWrite,
 ) error {
 	_ = x.j.add("remove " + fname(file))
 
@@ -147,7 +148,7 @@ func (x *logExistence) Remove(
 		return err
 	}
 
-	return x.Existence.Remove(ctx, share, file, epoch, op, pending)
+	return x.Existence.Remove(ctx, share, file, epoch, op, pending, marks)
 }
 
 func (x *logExistence) setCommitErr(err error) {
@@ -1489,7 +1490,7 @@ func TestStartSettlesARemovalTheStoreRefuses(t *testing.T) {
 	}
 
 	// The store's own refusal of a removal it cannot take, harvested from it.
-	refused := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, metadata.RemoveOp{}, nil)
+	refused := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, metadata.RemoveOp{}, nil, nil)
 	if !merrs.IsInvalidArgumentError(refused) {
 		t.Fatalf("the store answered %v to an invalid removal, want a refusal", refused)
 	}

@@ -62,10 +62,15 @@ type OpenGen uint64
 // one dropped at a restart among them, keeps its stored mark, the only proof
 // of its last segment's tail. It commits only while J‖journal‖og, read
 // tracked, still equals Gen; an og never raised reads as 0.
+//
+// Newest makes a mark replace the stored one only when it is newer, so
+// concurrent writers cannot land an older mark over a newer one. The engine
+// sets it: its removals write their marks beside the group commit's.
 type MarksWrite struct {
 	Journal [16]byte
 	Gen     OpenGen
 	Marks   []SyncMark
+	Newest  bool
 }
 
 var (

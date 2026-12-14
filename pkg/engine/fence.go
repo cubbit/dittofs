@@ -343,9 +343,9 @@ func (x fencedExistence) Commit(ctx context.Context, pending []entity.PendingExi
 	return m, err
 }
 
-func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp) error {
+func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp, marks *entity.MarksWrite) error {
 	x.f.begin()
-	err := x.Existence.Remove(ctx, share, file, epoch, op, pending)
+	err := x.Existence.Remove(ctx, share, file, epoch, op, pending, marks)
 	x.f.end(ctx, err, file)
 	return err
 }

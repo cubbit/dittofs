@@ -369,7 +369,7 @@ func (r *rig) truncateAt(t *testing.T, sh entity.ShareID, f entity.FileID, v ent
 		Time:    committed,
 	}
 
-	if err := r.fs.Store.Existence().Remove(t.Context(), sh, f, 0, op, nil); err != nil {
+	if err := r.fs.Store.Existence().Remove(t.Context(), sh, f, 0, op, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -712,7 +712,7 @@ func TestARemovalCrashedBetweenBatchesResumesAndReadsRemovedThroughout(t *testin
 		}
 		c := r.fs.Store.Content()
 
-		if err := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, op, nil); err != nil {
+		if err := r.fs.Store.Existence().Remove(t.Context(), r.one.ID, f, 0, op, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 

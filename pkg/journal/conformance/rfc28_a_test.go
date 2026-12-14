@@ -649,11 +649,10 @@ func sealedSegmentBytes(identity [16]byte, id journal.SegmentID, records []raw.R
 // TestRFC28A_FooterIsNotAuthoritative checks that a footer is only an
 // accelerator: with the whole footer overwritten, the segment is scanned and
 // the index is the one the footer gave; and with a footer that verifies but
-// describes its record wrongly, the open trusts the footer and the read
-// through its entry finds the header disagreeing and refuses the record as
-// corruption rather than serving what the entry says. The segment is not
-// required to be reported damaged: its record verifies, and only the
-// catalog entry describing it is wrong (RFC 1 section 3.7).
+// describes its record wrongly, the open checks the entry against the
+// record's own header, demotes the segment to a scan and indexes the record
+// from that header. The record verifies, so it is served and nothing is
+// reported lost or damaged: only the footer is wrong (RFC 1 section 3.7).
 func TestRFC28A_FooterIsNotAuthoritative(t *testing.T) {
 	f := journaltest.New(t)
 	s := sealedSetup(t, f)
@@ -698,17 +697,19 @@ func TestRFC28A_FooterIsNotAuthoritative(t *testing.T) {
 	g.Reopen()
 
 	r := g.J.Stats().Recovery
-	if r.CatalogSegments != before.Recovery.CatalogSegments+1 {
-		t.Fatalf("recovery read %d segments by catalog, want %d: the planted segment's footer verifies", r.CatalogSegments, before.Recovery.CatalogSegments+1)
+	if r.CatalogSegments != before.Recovery.CatalogSegments {
+		t.Fatalf("recovery read %d segments by catalog, want %d: the planted segment's entry contradicts its record, so it is demoted to a scan", r.CatalogSegments, before.Recovery.CatalogSegments)
 	}
 	if got := entryAt(t, g, x.id, extent.Off).Location; got.Segment != id {
-		t.Fatalf("the extent at %d is held from %+v, want the planted segment %d, whose catalog describes it", extent.Off, got, id)
+		t.Fatalf("the extent at %d is held from %+v, want the planted segment %d, whose own header names it", extent.Off, got, id)
 	}
 
-	wantExtentMissing(t, g.Share(0), x.id, extent)
-	ev := lastLoss(t, g, before)
-	if ev.File != x.id || ev.Extent != extent || ev.Reason != journal.LossCorrupt {
-		t.Fatalf("loss event %+v, want file %v, extent %+v, dropped as corrupt", ev, x.id, extent)
+	wantBytes(t, g.Share(0), x.id, extent.Off, p)
+	if got := len(g.J.Stats().Losses); got != len(before.Losses) {
+		t.Fatalf("%d loss events, want %d: a contradicted footer entry costs no record", got, len(before.Losses))
+	}
+	if got := g.J.Stats().DamagedSegments; got != before.DamagedSegments {
+		t.Fatalf("damaged segments = %d, want %d: the record verifies", got, before.DamagedSegments)
 	}
 
 	wantBytes(t, g.Share(0), x.id, 0, x.p)

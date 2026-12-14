@@ -31,7 +31,7 @@ func TestACrashedProcessChangesNothingInTheStore(t *testing.T) {
 	if failed, err := x.Commit(ctx, pending, nil); err != nil || len(failed) != 0 {
 		t.Errorf("Commit after the crash: %v, %v; want done, with nothing written", failed, err)
 	}
-	if err := x.Remove(ctx, share, file, 0, metadata.RemoveOp{}, nil); !errors.Is(err, errCrashed) {
+	if err := x.Remove(ctx, share, file, 0, metadata.RemoveOp{}, nil, nil); !errors.Is(err, errCrashed) {
 		t.Errorf("Remove after the crash: %v, want errCrashed", err)
 	}
 	if err := x.Clone(ctx, metadata.CloneOp{}, nil); !errors.Is(err, errCrashed) {

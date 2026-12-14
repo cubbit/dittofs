@@ -118,8 +118,12 @@ type Existence interface {
 	Overwrites(ctx context.Context, share entity.ShareID, file entity.FileID, runs []entity.Extent) (bool, error)
 	Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error)
 	Size(ctx context.Context, share entity.ShareID, file entity.FileID) (int64, error)
+	// Versions reports, over [off, off+n), each run with the highest metadata
+	// version over it, and the file's size and applied, for the metadata
+	// reconcile (RFC 8 §2.5).
+	Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) ([]entity.VersionRun, int64, entity.JournalVersion, error)
 	Allocation(ctx context.Context, share entity.ShareID, file entity.FileID, off, limit int64) (run entity.Extent, hole bool, err error)
-	Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp) error
+	Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp, marks *entity.MarksWrite) error
 	Clone(ctx context.Context, op entity.CloneOp, pending []entity.PendingOp) error
 	CloneFree(ctx context.Context, op entity.CloneOp) error
 }

@@ -189,7 +189,9 @@ func (ms masks) span(longest int64) int64 {
 // A truncate's or a deallocate's pending existence commits in phase 1's own
 // transaction, so the removal waits on one store sync, not two (RFC 8 §8.1
 // step 3). Existence that does not fit one batch's key budget commits in
-// transactions of its own first, as a release's always does.
+// transactions of its own first, as a release's always does. A non-nil marks
+// is written with the removal's phase 1, so a header-only removal record is
+// proven synced before the removal it makes durable commits.
 //
 // decision: phase 1's few keys ride over the budget the existence commit
 // fills, as Commit lets a single operation do: the budget bounds a batch, the
@@ -208,7 +210,7 @@ func (ms masks) span(longest int64) int64 {
 // which a truncate of a TRIM-fragmented file makes O(holes) reads though it
 // still writes O(1) keys. Carry the bytes holes cover on the File when that
 // read shows in the truncate profile.
-func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op RemoveOp, pending []PendingOp) error {
+func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op RemoveOp, pending []PendingOp, marks *MarksWrite) error {
 	if op.Kind != entity.RemoveTruncate && op.Kind != entity.RemoveDeallocate && op.Kind != entity.RemoveRelease {
 		return merrs.NewInvalidArgumentError("Remove takes a truncate, a deallocate or a release")
 	}
@@ -232,11 +234,19 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 	p := PendingExistence{Share: share, File: file, Epoch: epoch, Ops: pending}
 	if op.Kind != entity.RemoveRelease {
 		err := e.s.kv.Update(ctx, func(tx kv.Txn) error {
+			budget := e.s.k
+			if marks != nil {
+				n, err := writeMarks(tx, *marks)
+				if err != nil {
+					return err
+				}
+				budget -= n
+			}
 			used := 0
 			if len(pending) > 0 {
 				var n int
 				var err error
-				n, used, err = commitExistence(tx, p, 0, e.s.k, true)
+				n, used, err = commitExistence(tx, p, 0, budget, true)
 				if ff, ok := err.(fileFailure); ok {
 					return ff.err
 				}
@@ -255,8 +265,19 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 		if !errors.Is(err, errSplit) {
 			return err
 		}
-	}
-	if len(pending) > 0 {
+		// The split's first transaction aborted with the marks in it: the
+		// pending commit writes them, and the last transaction carries none.
+		if len(pending) > 0 {
+			failed, err := e.Commit(ctx, []PendingExistence{p}, marks)
+			if err != nil {
+				return err
+			}
+			if err := failed[file]; err != nil {
+				return err
+			}
+		}
+		marks = nil
+	} else if len(pending) > 0 {
 		failed, err := e.Commit(ctx, []PendingExistence{p}, nil)
 		if err != nil {
 			return err
@@ -278,6 +299,11 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 	// to the extent it removes.
 	return e.s.kv.Update(ctx, func(tx kv.Txn) error {
 		tx.Freeing()
+		if marks != nil {
+			if _, err := writeMarks(tx, *marks); err != nil {
+				return err
+			}
+		}
 		if op.Kind == entity.RemoveRelease {
 			return releasePhase1(tx, share, file, epoch, op)
 		}
@@ -288,6 +314,18 @@ func (e Existence) Remove(ctx context.Context, share entity.ShareID, file entity
 // errSplit aborts a phase 1 whose pending existence does not fit one
 // transaction, for Remove to commit it in transactions of its own first.
 var errSplit = errors.New("metadata: pending existence exceeds one transaction")
+
+// noteRemoval records what a removal took for the acknowledgement of a
+// journal range that never reads (RFC 28 §3.3): the newest removal's version
+// and the lowest offset any removal of the file started at. A truncate-down,
+// a deallocate below the size and a clone's destination extent call it; a
+// grow and a deallocate past the end do not.
+func noteRemoval(f *entity.File, off int64, v entity.JournalVersion) {
+	if f.RemovedThrough.IsZero() || off < f.RemovedFrom {
+		f.RemovedFrom = off
+	}
+	f.RemovedThrough = entity.MaxVersion(f.RemovedThrough, v)
+}
 
 func removePhase1(tx kv.Txn, share entity.ShareID, file entity.FileID, epoch uint64, op RemoveOp, k int) error {
 	if err := rewriteFences(tx, share, file, epoch); err != nil {
@@ -309,6 +347,7 @@ func removePhase1(tx kv.Txn, share entity.ShareID, file entity.FileID, epoch uin
 		return err
 	}
 	ext := op.Extent
+	wasSize := f.Size
 	if op.Kind == entity.RemoveTruncate {
 		if ext.Offset > f.Size {
 			// A truncate the writer took for a removal can land above the
@@ -340,9 +379,13 @@ func removePhase1(tx kv.Txn, share entity.ShareID, file entity.FileID, epoch uin
 	}
 	switch {
 	case op.Kind == entity.RemoveTruncate:
+		if ext.Offset < wasSize {
+			noteRemoval(&f, ext.Offset, op.Version)
+		}
 		f.Size = ext.Offset
 	case !live.IsEmpty():
 		ext = live
+		noteRemoval(&f, ext.Offset, op.Version)
 		h, back, err := mergedHole(tx, share, file, f, ms, ext, op.Version, 0, entity.ExtentOf(0, entity.EndOfFile))
 		if err != nil {
 			return err

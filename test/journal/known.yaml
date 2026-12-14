@@ -25,14 +25,6 @@
   message: 'the failed write''s zero slot was reported as damage or a torn tail'
 
 
-- test: TestRFC28A_FooterIsNotAuthoritative
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'decision: parked red on purpose, since the RFC 28 row and recovery disagree and neither changes until the RFC 28 owner rules. The row wants a read through a footer entry its record contradicts refused as corruption; recovery instead demotes the whole segment to a scan at open, so the record''s own verifying header wins, the extent is served and no segment is read by catalog. Overturned by the owner''s ruling on #5227: amend the row and this test, or make recovery confine the record as corrupt.'
-  issue: '#5227'
-  message: 'recovery read 0 segments by catalog, want 1'
-
 - test: TestRFC28Reconcile_V6NeverServed
   status: fail
   fix: planned

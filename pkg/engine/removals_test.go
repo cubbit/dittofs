@@ -279,7 +279,7 @@ func TestAFailedPruneIsCountedAndRetried(t *testing.T) {
 // operation it cannot apply.
 func refused(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 	op.Kind = 0 // a kind the store refuses as invalid
-	return next.Remove(ctx, s, file, epoch, op, pending)
+	return next.Remove(ctx, s, file, epoch, op, pending, nil)
 }
 
 // A phase 1 the store refuses as invalid ends at once: the call answers an
@@ -292,7 +292,7 @@ func TestARefusedPhase1EndsAndReleasesTheGuard(t *testing.T) {
 		if on.Load() {
 			return refused(ctx, next, s, file, epoch, op, pending)
 		}
-		return next.Remove(ctx, s, file, epoch, op, pending)
+		return next.Remove(ctx, s, file, epoch, op, pending, nil)
 	}))
 	f := u.create(t, "a")
 	u.write(t, f, 0, fill(16, 'a'))

@@ -745,7 +745,10 @@ A catalog describes records, not held extents; recovery applies precedence
 ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)) to decide what is held. Reading a catalog verifies the layout, not each
 payload, so corruption is caught at the first read rather than at open ([§2.3](#2.3%20Records),
 [§3.3](#3.3%20Torn%20and%20corrupt%20records)). A read **MUST** check the record header it finds against the catalog entry
-that sent it there; a mismatch is corruption.
+that sent it there; a mismatch is corruption. Recovery makes that check at
+open for every entry it reads: a mismatch means the footer is what is wrong,
+so the segment is demoted to a scan, which indexes the record from its own
+header and serves it, and no loss is recorded.
 
 ### 2.5 Catalog layout
 
@@ -2040,7 +2043,7 @@ A check here fails by **serving or destroying the wrong bytes without an error**
 | [§3.3](#A%20read%20that%20fails%20is%20not%20a%20record%20that%20does%20not%20verify) a dead unread record | Write A, write B over it, make A unread; assert the segment is not suspect, repack unlinks it without reading A, and no loss record is appended. Make a truncate record unread in another segment, superseded in place by a later write; assert that segment stays suspect and is not unlinked. |
 | [§3.3](#3.3%20Torn%20and%20corrupt%20records) corrupt, offloaded | After reseed, corrupt a record whose extent's offloaded bit is set; assert the read reports the extent `missing` and the event is reported as repairable. |
 | [§2.2](#2.2%20Segments) directory entry survives | Create a segment, write and `Sync`; crash at the seam dropping every directory change not synced; assert the segment and its record survive. |
-| [§2.4](#2.4%20The%20segment%20catalog) footer is not authoritative | Corrupt a sealed segment's footer; assert recovery scans that segment and reaches the same index. Then write a verifying footer whose entry disagrees with its record's header; assert the read through that entry is refused as corruption. |
+| [§2.4](#2.4%20The%20segment%20catalog) footer is not authoritative | Corrupt a sealed segment's footer; assert recovery scans that segment and reaches the same index. Then write a verifying footer whose entry disagrees with its record's header; assert the segment is demoted to a scan, the record is indexed from its own header and served, and no loss or damage is reported. |
 | [§3.2](#3.2%20Offload%20state%20after%20recovery) unmark clears | Offload and mark an extent; `Unmark` it with no later `Sync`; assert `Release` refuses it, and still does after a crash and reopen. Fail the unmark append after the bit clears, retry, and assert the retry writes the record. Call `MarkOffloaded` with extents that do not cover a marked extent; assert that extent's bit is unchanged. |
 | [§2.3](#2.3%20Records) write carries its mtime | Write A with modification time T1 and B with zero (suspended); crash before any existence commit and reopen. Assert replay yields T1 for A and leaves B's file `mtime` unchanged, and that flipping a byte of either time fails the payload checksum. |
 | [§3.1](#3.1%20Rebuilding) unproven tail verified at open | Write A and B and sync neither; reopen with the seam keeping them readable as a dead process's cache would, and make the device-level read of B fail to verify; then drop every write the seam never saw synced and reopen again. Assert A and B read back both times with their original sequence numbers, A was verified in place and not re-appended, and B was re-appended. Repeat with the journal at its maximum: assert the open succeeds. Repeat with A and B on a segment whose sync failed, the process dying before the failed window is resolved; no later segment names it as predecessor ([§2.2](#2.2%20Segments)), so assert the same. A recovery that trusts what verified at the first open loses them at the second. |
