@@ -394,7 +394,7 @@ component method no row names is unreachable from the engine. The journal's
 for a journal an unread range or `format` keeps from opening ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
 
 `Lifecycle` is declared in [RFC 16 §3](rfc-16-metadata-store.md#3.%20Interfaces%2C%20by%20consumer).
-Its ten methods are the engine's only store access outside block metadata's
+Its methods are the engine's only store access outside block metadata's
 views and `Refs`.
 
 **One clock and one fault interface, fixed here.** This section fixes the
