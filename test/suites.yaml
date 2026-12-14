@@ -607,6 +607,10 @@ suites:
     cmd:
       - sh: |
           test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
+          # The rows that pin a fact of LocalStack's run on it beside the service's, under the
+          # localstack-https need; dt passes a need's variables to go-json cells only, so this
+          # defaults the address as test/remote/bench.sh does.
+          export LOCALSTACK_HTTPS_ENDPOINT=${LOCALSTACK_HTTPS_ENDPOINT:-https://localhost.localstack.cloud:4566}
           out={out}; umask 077; tmp=$(mktemp) || exit 2
           trap 'rm -f "$tmp"' EXIT
           trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM

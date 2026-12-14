@@ -318,7 +318,8 @@ func (r *openRig) applied(t *testing.T, what string, err error) {
 
 // unsupported reports whether err is a service's answer that it does not
 // support a call or a value: 501 or 405, or the codes NotImplemented,
-// MethodNotAllowed and InvalidStorageClass.
+// MethodNotAllowed and InvalidStorageClass, or InvalidRequest on a
+// PutBucketLifecycleConfiguration alone.
 func unsupported(err error) bool {
 	if re, ok := errors.AsType[interface {
 		error
@@ -330,8 +331,19 @@ func unsupported(err error) bool {
 	}
 
 	apiErr, ok := errors.AsType[smithy.APIError](err)
+	if !ok {
+		return false
+	}
 
-	return ok && slices.Contains([]string{"NotImplemented", "MethodNotAllowed", "InvalidStorageClass"}, apiErr.ErrorCode())
+	// decision: Cubbit DS3 answers every lifecycle configuration with 400
+	// InvalidRequest, its refusal of the call; on any other call the code is
+	// a malformed request, which fails the row. Withdraw it if a service is
+	// found to answer a lifecycle rule it would hold with InvalidRequest.
+	if op, isOp := errors.AsType[*smithy.OperationError](err); isOp && op.OperationName == "PutBucketLifecycleConfiguration" && apiErr.ErrorCode() == "InvalidRequest" {
+		return true
+	}
+
+	return slices.Contains([]string{"NotImplemented", "MethodNotAllowed", "InvalidStorageClass"}, apiErr.ErrorCode())
 }
 
 // Only an answer that the service does not support the call or the value
@@ -343,6 +355,9 @@ func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
 		}}
 	}
 	coded := func(code string) error { return &smithy.GenericAPIError{Code: code} }
+	on := func(op, code string) error {
+		return &smithy.OperationError{ServiceID: "S3", OperationName: op, Err: coded(code)}
+	}
 
 	for _, tc := range []struct {
 		err  error
@@ -353,6 +368,9 @@ func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
 		{status(503), false}, {status(500), false}, {status(403), false},
 		{coded("SlowDown"), false}, {coded("AccessDenied"), false}, {coded("InternalError"), false},
 		{errors.New("a dial that failed"), false},
+		{on("PutBucketLifecycleConfiguration", "InvalidRequest"), true},
+		{on("PutBucketVersioning", "InvalidRequest"), false}, {on("PutObject", "InvalidRequest"), false},
+		{coded("InvalidRequest"), false},
 	} {
 		if got := unsupported(tc.err); got != tc.want {
 			t.Errorf("unsupported(%v) = %v, want %v", tc.err, got, tc.want)

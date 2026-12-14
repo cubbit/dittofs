@@ -200,7 +200,21 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	// the account's buckets and deletes leftovers of runs other than this
 	// one; the run that set the ledger deletes what it made. A killed run of
 	// one without a ledger is still swept by the next run without one.
-	if !sweeps.done[key] && t.Ledger == "" {
+	if !sweeps.done[key] && t.Ledger != "" {
+		sweeps.done[key] = true
+		// In the sweep's place, one request on the run's own bucket, so the
+		// first connection to the endpoint is made here, as the sweep's is:
+		// it leaves the resolver's descriptors open for the life of the
+		// process, which a descriptor check started after Service would
+		// otherwise take for a leak.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(tb.Context()), sweepTimeout)
+		_, err := t.Admin.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &t.Bucket})
+		cancel()
+		if err != nil {
+			tb.Fatalf("reaching the run's bucket on %s: %v", t, err)
+		}
+	}
+	if !sweeps.done[key] {
 		// Recorded whatever its outcome, so a leftover the sweep cannot
 		// delete is reported once, not retried, and failed, by every call.
 		sweeps.done[key] = true

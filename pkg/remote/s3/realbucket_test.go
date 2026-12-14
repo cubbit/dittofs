@@ -234,13 +234,14 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			ownKey, otherKey := r.healthKey(), neighbour+"control/health"
 			action := "s3:" + probeOp[d]
 
-			held := false
+			held, set := false, false
 			revoke := func() {
 				t.Helper()
 				_, err := r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
 					Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(r.tg.Bucket, r.ns, action)),
 				})
 				r.applied(t, "a bucket policy denying "+action+" on one prefix", err)
+				set = true
 
 				if !r.untilAccess(t, ownKey, d, true) {
 					if held {
@@ -263,6 +264,11 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			}
 
 			t.Cleanup(func() {
+				// A policy the service refused was never set, and a service
+				// with no policies, as Cubbit DS3, refuses the delete too.
+				if !set {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 				defer cancel()
 				_, err := r.tg.Admin.DeleteBucketPolicy(ctx, &s3.DeleteBucketPolicyInput{Bucket: &r.tg.Bucket})
