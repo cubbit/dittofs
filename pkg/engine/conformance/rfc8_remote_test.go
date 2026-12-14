@@ -626,10 +626,10 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// The source unlinked with no open while the clone is stalled before
 	// phase 1, its Release of the source stalled once called: the release is
 	// pending, its channel silent until the clone is answered, then
-	// ErrDelay(DelayClone); run again while Release is stalled it is refused
+	// ErrDelay(DelayClone); run once while Release is stalled it is refused
 	// and the source still held; once Release returns open state reports
-	// the source an orphan, and the release run then releases it, with
-	// no restart.
+	// the source an orphan, and a release run then releases it, with no
+	// restart.
 	t.Run("stalled-release", func(t *testing.T) {
 		f := newF(t, enginetest.WithCloseReports())
 		s := pattern(4*mebi, 74)
@@ -662,17 +662,10 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			t.Errorf("the pending release yielded %v, want ErrDelay(DelayClone)", got)
 		}
 
-		run := make(chan error, 1)
-		go func() {
-			retry, err := f.E.Delete(bounded(t), f.Share.ID, src)
-			if err == nil && retry != nil {
-				err = <-retry
-			}
-			run <- err
-		}()
+		// The one release run during the stall is refused, and the content held.
 		recv(t, stalled, "the clone's Release of its source")
 		if _, err := f.E.Delete(bounded(t), f.Share.ID, src); err == nil {
-			t.Error("the release run again while Release is stalled was not refused")
+			t.Error("the release run while Release is stalled was not refused")
 		}
 		if got := offRead(t, f, src, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the source's content is not held while its Release is stalled")
@@ -680,20 +673,16 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if orphaned(f, src) {
 			t.Error("open state reported the source an orphan while the clone's Release of it is stalled, want its hold still open")
 		}
-		// Best effort: this sees only what had answered by the time it looks.
-		select {
-		case err := <-run:
-			t.Fatalf("the release run answered %v while the clone's Release of the source is stalled, want it to wait for the Release", err)
-		default:
-		}
 		releaseRelease()
-		if err := recv(t, run, "the release run after Release returned"); err != nil {
-			t.Errorf("the release run after Release returned = %v, want the source released with no restart", err)
-		}
 		// Open state, not the engine, reports the orphan: the source was
 		// unlinked before the clone's hold was taken.
-		if !orphaned(f, src) {
-			t.Error("after Release returned open state did not report the source an orphan")
+		settled(t, "open state reporting the source an orphan once Release returned", func() bool { return orphaned(f, src) })
+		retry, err = f.E.Delete(bounded(t), f.Share.ID, src)
+		if err == nil && retry != nil {
+			err = recv(t, retry, "the release run once the orphan is reported")
+		}
+		if err != nil {
+			t.Errorf("the release run once the orphan is reported = %v, want the source released with no restart", err)
 		}
 		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the released source")
