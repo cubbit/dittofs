@@ -926,6 +926,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		ShareFigures:   state.Set.ShareBytesAndRetired,
 		Room:           func(stream int) int64 { return c.streams.Stream(stream).Room() },
 		ReadySpares:    c.pool.ReadyContent,
+		MakingSpares:   c.pool.MakingContent,
 		Hold:           c.pool.Hold,
 		BelowHalf:      c.headroom.BelowHalf,
 		Tracer:         deps.Tracer,

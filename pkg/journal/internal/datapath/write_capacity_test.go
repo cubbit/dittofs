@@ -22,6 +22,83 @@ import (
 // these tests: making a spare fails with it while it is scheduled.
 var errMakeSpares = errors.New("spare making gated by the test")
 
+// TestAWriteAtTheMaximumWithASpareInFlightIsRefusedSpare holds the spare
+// maker's create, so the only missing content spare is in flight with its cap
+// already reserved against the maximum. A write that needs that segment is
+// answered retry-later (the spare pool), not "nothing left to free" (the
+// journal's maximum): the maximum is not exceeded once the spare lands.
+func TestAWriteAtTheMaximumWithASpareInFlightIsRefusedSpare(t *testing.T) {
+	// Three target spares and the opening spare leave the fifth cap free, so
+	// the make the drain starts can reserve it and stand in flight at the
+	// maximum; the default target would fill all five caps before the test.
+	c, seam := newTestCore(t, capacityCoreOption(5*testSegmentCap), func(o *coreOptions) { o.contentSpares = 3 })
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+
+	held := seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+	for c.pool.ReadyContent() > 0 {
+		if _, err := c.pool.Take(segment.Content); err != nil {
+			t.Fatalf("Take of a ready content spare: %v", err)
+		}
+	}
+	select {
+	case <-held.Reached():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pool's spare make never reached the held create")
+	}
+	if got := c.pool.MakingContent(); got != 1 {
+		t.Fatalf("MakingContent = %d, want 1: the held make is in flight", got)
+	}
+	if got := c.set.Counters().UsedBytes; got != 5*testSegmentCap {
+		t.Fatalf("UsedBytes = %d, want %d: the in-flight spare's cap is reserved", got, 5*testSegmentCap)
+	}
+
+	// A fresh file has no room, so the write needs one segment. The maximum
+	// is full only because of the spare in flight, which will cover it.
+	ns := refused(t, func() error {
+		_, err := c.WriteAt(ctx, s, f, 0, []byte("x"), 1)
+		return err
+	}(), core.LimitSpare)
+	if ns.Missing < 1 || ns.Unit != core.UnitSegments {
+		t.Fatalf("the spare refusal = %d %s, want segments missing", ns.Missing, ns.Unit)
+	}
+
+	// Once the make lands, the same write is admitted.
+	held.Release()
+	waitIn(t, 5*time.Second, "the held spare to land", func() bool { return c.pool.ReadyContent() == 1 })
+	if _, err := c.WriteAt(ctx, s, f, 0, []byte("x"), 1); err != nil {
+		t.Fatalf("the write after the spare landed: %v", err)
+	}
+}
+
+// TestAWriteAtTheMaximumWithNoSpareInFlightIsRefusedJournal is the control:
+// with no make in flight, a write that needs a segment at the maximum is
+// refused naming the journal, the limit only reclamation clears.
+func TestAWriteAtTheMaximumWithNoSpareInFlightIsRefusedJournal(t *testing.T) {
+	c, seam := newTestCore(t, capacityCoreOption(5*testSegmentCap))
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	ctx := context.Background()
+
+	// Take every ready spare with no make able to replace it: the gate fails
+	// any make the drain's kick starts, so the pool stands idle with nothing
+	// in flight and the write's need is a real one.
+	if err := seam.Schedule(kit.Failing(kit.OpAllocate, "*", 0, errMakeSpares)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	for c.pool.ReadyContent() > 0 {
+		if _, err := c.pool.Take(segment.Content); err != nil {
+			t.Fatalf("Take of a ready content spare: %v", err)
+		}
+	}
+	waitPoolIdle(t, c)
+	_ = refused(t, func() error {
+		_, err := c.WriteAt(ctx, s, f, 0, []byte("x"), 1)
+		return err
+	}(), core.LimitJournal)
+}
+
 // A write's WriteAt goes through one admission, capacity.Take, before it
 // draws a version or writes a byte. These tests drive the limits over the
 // real directory through the seam — the share's limit, the journal's

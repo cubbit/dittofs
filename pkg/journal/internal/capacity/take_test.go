@@ -200,11 +200,12 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 			return r.streams.Stream(stream).Room()
 		},
-		ReadySpares: r.pool.ReadyContent,
-		Hold:        r.hold,
-		BelowHalf:   func() bool { return false },
-		MaxBytes:    o.maxBytes,
-		SegmentCap:  testCap,
+		ReadySpares:  r.pool.ReadyContent,
+		MakingSpares: r.pool.MakingContent,
+		Hold:         r.hold,
+		BelowHalf:    func() bool { return false },
+		MaxBytes:     o.maxBytes,
+		SegmentCap:   testCap,
 	}
 	if o.cfg != nil {
 		o.cfg(&c)
