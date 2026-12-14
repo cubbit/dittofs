@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -264,5 +266,88 @@ func TestWithJournalMaxTakesAPage(t *testing.T) {
 	_, id := f.File("a")
 	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, make([]byte, 4096), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Errorf("a page under WithJournalMax: %v", err)
+	}
+}
+
+// JournalOpenTimes records the clock's time at each open: one at New, and one
+// more, at the advanced time, after a restart.
+func TestJournalOpenTimesRecordsEachOpen(t *testing.T) {
+	f := New(t)
+	first := f.JournalOpenTimes()
+	if len(first) != 1 {
+		t.Fatalf("JournalOpenTimes after New = %v, want one open", first)
+	}
+	f.Clock.Advance(time.Minute)
+	f.Restart()
+	got := f.JournalOpenTimes()
+	if len(got) != 2 || got[1].Sub(got[0]) < time.Minute {
+		t.Errorf("JournalOpenTimes after a minute and a restart = %v, want a second open a minute after the first", got)
+	}
+}
+
+// WithEngineSettings is applied in place of Settings: a clone longer than its
+// clone_max_len is refused, which Settings' 1 GiB would take.
+func TestWithEngineSettingsIsApplied(t *testing.T) {
+	const maxLen = 4096
+	s := Settings
+	s.CloneMaxLen = maxLen
+	f := New(t, WithEngineSettings(s))
+	_, src := f.File("src")
+	_, dst := f.File("dst")
+	if _, err := f.E.Write(t.Context(), f.Share.ID, src, 0, make([]byte, 2*maxLen), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("write the source: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	if err := f.E.Clone(ctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: maxLen + 1}); !errors.Is(err, vfserr.ErrInvalid) {
+		t.Errorf("a clone past the applied clone_max_len %d = %v, want ErrInvalid", maxLen, err)
+	}
+}
+
+// HoldOpenAndLock's lock is exclusive: a shared lock of its range by anyone
+// else conflicts.
+func TestHoldOpenAndLockTakesAnExclusiveLock(t *testing.T) {
+	f := New(t)
+	_, id := f.File("held")
+	const n = 4096
+	f.HoldOpenAndLock(id, n)
+	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
+	// A zero client holds nothing, so every lock over the range is another's.
+	conflict, err := f.Opens.Locks().TestLock(t.Context(), openstate.Caller{}, key, openstate.LockOwner{}, openstate.ByteRange{Length: n}, false)
+	if err != nil {
+		t.Fatalf("TestLock: %v", err)
+	}
+	if conflict == nil {
+		t.Error("a shared lock of the held range meets no conflict, want the held lock exclusive")
+	}
+}
+
+// A failed start's engine stays open until the next stop, which closes it:
+// before the stop it answers a write with the delay of a share not bound,
+// after it with the closed engine's refusal.
+func TestStopClosesAFailedStartsEngine(t *testing.T) {
+	f := New(t)
+	limit := append(keys.ID([]byte{keys.KindS}, f.Share.ID[:]), keys.SVl)
+	if err := f.RestartAnsweringStart(func() {
+		f.FailUpdatesSetting(func(key []byte) bool { return bytes.Equal(key, limit) })
+	}); err == nil {
+		t.Fatal("the restart with the version-limit write failing started")
+	}
+	failed := f.failed
+	if failed == nil {
+		t.Fatal("no failed engine is kept after the failed start")
+	}
+	_, id := f.File("a")
+	write := func() error {
+		_, err := failed.Write(t.Context(), f.Share.ID, id, 0, []byte("x"), engine.WriteOpts{Done: func() {}})
+		return err
+	}
+	if err := write(); errors.Is(err, vfserr.ErrUnavailable) {
+		t.Fatalf("the failed engine before the next stop answers %v, want it still open", err)
+	}
+	f.FailUpdatesSetting(nil)
+	f.Restart()
+	if err := write(); !errors.Is(err, vfserr.ErrUnavailable) {
+		t.Errorf("the failed engine after the next stop answers %v, want it closed", err)
 	}
 }

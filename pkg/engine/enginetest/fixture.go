@@ -1273,8 +1273,10 @@ func (f *Fixture) start() {
 	}
 }
 
-// startOrErr is start, answering Start's error rather than failing the test;
-// on that error no engine is left running.
+// startOrErr is start, answering Start's error rather than failing the test.
+// On that error f.E is nil, and the engine whose Start failed stays open, in
+// f.failed, until the next stop closes it, so a row can see what it left
+// behind.
 func (f *Fixture) startOrErr() error {
 	t := f.t
 	t.Helper()

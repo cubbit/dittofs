@@ -49,8 +49,10 @@ func (f *Fixture) AcknowledgeRange(dir, segment string, off, n int64) error {
 
 // RestartAnsweringStart is RestartAfter, except that it answers the new
 // process's Start error rather than failing the test on it, so a row can
-// assert a Start that must fail. After an error no engine runs; a later
-// Restart starts one.
+// assert a Start that must fail. After an error f.E is nil, and the engine
+// whose Start failed stays open until the next stop closes it, so a row can
+// see what it left behind, such as a retry it armed; a later Restart starts
+// a new one.
 func (f *Fixture) RestartAnsweringStart(change func()) error {
 	f.t.Helper()
 	f.stop(true)
