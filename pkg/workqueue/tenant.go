@@ -1,0 +1,69 @@
+package workqueue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+)
+
+// errAdding is SetTenant's answer while the same tenant's Rebuild still runs.
+var errAdding = errors.New("workqueue: SetTenant: the tenant's Rebuild is running")
+
+// source is one registration.
+type source struct {
+	src     Source
+	limits  Limits
+	tenants map[TenantID]*tenant
+	staging map[TenantID]*tenant // added, their Rebuild still running
+}
+
+// SetTenant adds t to src, running src's Rebuild for it, or changes its
+// settings.
+//
+// Rebuild runs without the lock, so posts to other tenants never wait on it.
+// The tenant's own posts meanwhile are staged as entries are held, merging
+// repeated keys, and take effect when Rebuild returns nil. A Rebuild error
+// leaves the tenant absent, its staged entries dropped, so a second call
+// rebuilds it.
+func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c Tenant) error {
+	s.mu.Lock()
+
+	so := s.source(src)
+
+	switch {
+	case so == nil:
+		s.mu.Unlock()
+
+		return fmt.Errorf("workqueue: SetTenant: no source %d", src)
+	case so.tenants[t] != nil:
+		so.tenants[t].conf = c
+		s.mu.Unlock()
+
+		return nil
+	case so.staging[t] != nil:
+		s.mu.Unlock()
+
+		return errAdding
+	}
+
+	staged := newTenant(c)
+	so.staging[t] = staged
+	s.mu.Unlock()
+
+	err := so.src.Rebuild(ctx, t, func(it Item) { s.Post(src, it) })
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	delete(so.staging, t)
+
+	if err != nil {
+		return err
+	}
+
+	so.tenants[t] = staged
+
+	s.wakeUp()
+
+	return nil
+}

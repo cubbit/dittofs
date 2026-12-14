@@ -10,14 +10,16 @@
 // reservations and cancellation apply to: a shard for the engine, a namespace
 // for GC.
 //
-// Only the surface exists yet: the calls that dispatch answer that they
-// cannot, and nothing runs.
+// Dispatch runs, but backoff, the concurrency bounds, the reservations,
+// cancellation by tenant and the watchdog turns are not built yet: every
+// outcome acts as Done, and nothing turns or idles the loop.
 package workqueue
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -94,10 +96,10 @@ type Tenant struct {
 
 // Stats is one tenant's figures within its source.
 type Stats struct {
-	Pending, Backoff, Running, Overdue int
-	OldestPending                      time.Duration
-	Dropped, Expired                   uint64
-	LastDone                           time.Time
+	Pending, Backoff, Running, Runs, Overdue int
+	OldestPending                            time.Duration
+	Dropped, Expired                         uint64
+	LastDone                                 time.Time
 }
 
 // TenantID names a tenant: a namespace as it is, or a shard big-endian in the
@@ -126,27 +128,55 @@ type Loop interface {
 // Scheduler is one instance of the work scheduler: one per journal for the
 // engine's sources, one per process for GC's.
 type Scheduler struct {
-	sources int
+	clk Clock
+
+	mu      sync.Mutex
+	sources []*source
+	seq     uint64 // posts so far: orders entries of one due time
+	started bool
+	stopped bool
+	onPass  func() func() // the tests' dispatch-pass hook; nil in production
+
+	wake   chan struct{} // one slot: a post or a done since the last pass
+	quit   chan struct{} // closed by Stop
+	exited chan struct{} // closed when the dispatcher returns
+
+	ctx    context.Context // every Run's; Stop cancels it
+	cancel context.CancelFunc
+	runs   sync.WaitGroup
 }
 
 // New returns a scheduler reading clk, the subset of the node's clock it
 // needs, and reporting its turns on loop. It panics on a nil clk or loop, as
-// Register does on a nil Source.
+// Register does on a nil Source. It starts the instance's dispatcher, which
+// dispatches nothing before Start; Stop ends it.
 //
-// decision: until dispatch lands New keeps neither argument and nothing turns
-// or idles loop, so a watchdog loop handed to this stub fails liveness after
-// RFC 25 §3.5's bound. No node may build a scheduler before dispatch exists;
-// withdraw this once Start reports on loop.
+// decision: dispatch runs, but New keeps no loop and nothing turns or idles
+// it, so a watchdog loop handed to this scheduler fails liveness after RFC 25
+// §3.5's bound. No node may build a scheduler before the loop is turned;
+// withdraw this once the dispatcher reports on loop.
 func New(clk Clock, loop Loop) *Scheduler {
 	if clk == nil || loop == nil {
 		panic("workqueue: New: nil Clock or Loop")
 	}
 
-	return &Scheduler{}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Scheduler{
+		clk:    clk,
+		wake:   make(chan struct{}, 1),
+		quit:   make(chan struct{}),
+		exited: make(chan struct{}),
+		ctx:    ctx,
+		cancel: cancel,
+	}
+
+	go s.dispatch()
+
+	return s
 }
 
 // Register adds src with its limits, which are fixed for the source's life, and
-// returns its ID. It is called before Start.
+// returns its ID. It is called before Start, and panics after it.
 //
 // decision: Register panics on limits it cannot honour rather than returning an
 // error, because every caller passes constants of its own code, so a bad value
@@ -161,10 +191,21 @@ func (s *Scheduler) Register(src Source, l Limits) SourceID {
 		panic(err)
 	}
 
-	id := SourceID(s.sources)
-	s.sources++
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	return id
+	if s.started {
+		panic("workqueue: Register after Start")
+	}
+
+	s.sources = append(s.sources, &source{
+		src:     src,
+		limits:  l,
+		tenants: map[TenantID]*tenant{},
+		staging: map[TenantID]*tenant{},
+	})
+
+	return SourceID(len(s.sources) - 1)
 }
 
 // check names the first field of l the scheduler cannot honour.
@@ -194,19 +235,54 @@ func (l Limits) check() error {
 	return nil
 }
 
-// Start begins dispatch.
-func (s *Scheduler) Start() {}
-
-// SetTenant adds t to src, running src's Rebuild for it, or changes its
-// settings.
-func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c Tenant) error {
-	return errors.ErrUnsupported
-}
-
 // Post adds or merges it. It never blocks. False means refused, or dropped and
 // counted: the source re-derives dropped work from its durable records.
 func (s *Scheduler) Post(src SourceID, it Item) bool {
-	return false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	so := s.source(src)
+	if s.stopped || so == nil {
+		return false
+	}
+
+	t, live := so.tenants[it.Key.Tenant], true
+	if t == nil {
+		t, live = so.staging[it.Key.Tenant], false
+	}
+
+	if t == nil {
+		return false
+	}
+
+	s.seq++
+	t.post(it, s.due(it.NotBefore), s.seq)
+
+	if live {
+		s.wakeUp()
+	}
+
+	return true
+}
+
+// source returns src's registration, or nil for an ID Register never gave.
+func (s *Scheduler) source(src SourceID) *source {
+	if src < 0 || int(src) >= len(s.sources) {
+		return nil
+	}
+
+	return s.sources[src]
+}
+
+// due converts a NotBefore, once, to the clock's Elapsed, so a step of the wall
+// clock moves no entry. A zero or past NotBefore is due now.
+func (s *Scheduler) due(notBefore time.Time) time.Duration {
+	now := s.clk.Elapsed()
+	if notBefore.IsZero() {
+		return now
+	}
+
+	return now + max(0, notBefore.Sub(s.clk.Now()))
 }
 
 // CancelTenant drops t's entries in src and cancels its Runs; it refuses t's
@@ -219,12 +295,33 @@ func (s *Scheduler) WaitTenant(ctx context.Context, src SourceID, t TenantID) er
 	return errors.ErrUnsupported
 }
 
-// Stats returns src's figures per tenant.
+// Stats returns src's figures per tenant, nil for an unknown src. A tenant
+// whose Rebuild still runs is not yet in it.
 func (s *Scheduler) Stats(src SourceID) map[TenantID]Stats {
-	return nil
-}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-// Stop refuses dispatch, cancels every Run and joins them.
-func (s *Scheduler) Stop(ctx context.Context) error {
-	return errors.ErrUnsupported
+	so := s.source(src)
+	if so == nil {
+		return nil
+	}
+
+	now := s.clk.Elapsed()
+	out := make(map[TenantID]Stats, len(so.tenants))
+
+	for id, t := range so.tenants {
+		st := Stats{
+			Pending:  len(t.due),
+			Running:  len(t.entries) - len(t.due),
+			Runs:     t.runs,
+			LastDone: t.lastDone,
+		}
+		if len(t.due) > 0 && t.due[0].due <= now {
+			st.OldestPending = now - t.due[0].due
+		}
+
+		out[id] = st
+	}
+
+	return out
 }

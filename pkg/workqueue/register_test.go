@@ -8,27 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/health/monitor"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
 )
-
-// noWork is a source with nothing to do.
-//
-// decision: noWork is not a stub of a collaborator. Register never calls a
-// Source, so no test reads an answer from it; it is the null implementation
-// the rules allow, there only so Register has a value to take. Replace it with
-// a verified in-memory Source once tests drive dispatch.
-type noWork struct{}
-
-func (noWork) Rebuild(
-	context.Context,
-	workqueue.TenantID,
-	func(workqueue.Item),
-) error {
-	return nil
-}
-func (noWork) Run(context.Context, []workqueue.Item, func(int, workqueue.Result)) {}
 
 func validLimits() workqueue.Limits {
 	return workqueue.Limits{Batch: 1, Concurrency: 1, Weight: 1, Total: 1, RunTimeout: time.Second}
@@ -53,7 +37,7 @@ func TestRegisterRefusesLimitsItCannotHonour(t *testing.T) {
 		l := validLimits()
 		c.bad(&l)
 
-		got := panicOf(func() { newScheduler(t).Register(noWork{}, l) })
+		got := panicOf(func() { newScheduler(t).Register(newWorkload(), l) })
 		if !strings.Contains(got, "Limits."+c.field+" ") {
 			t.Errorf("Register(%+v) panic = %q, want one naming Limits.%s", l, got, c.field)
 		}
@@ -70,7 +54,7 @@ func TestRegisterNumbersSourcesInOrder(t *testing.T) {
 	for want, l := range []workqueue.Limits{validLimits(), timed} {
 		var id workqueue.SourceID
 
-		if got := panicOf(func() { id = s.Register(noWork{}, l) }); got != "" {
+		if got := panicOf(func() { id = s.Register(newWorkload(), l) }); got != "" {
 			t.Fatalf("Register(%+v) panicked: %s", l, got)
 		}
 
@@ -89,7 +73,26 @@ func newScheduler(t *testing.T) *workqueue.Scheduler {
 	loop := monitor.NewWatchdog(clk).Loop("workqueue")
 	t.Cleanup(loop.Close)
 
-	return workqueue.New(clk, loop)
+	s := workqueue.New(clk, loop)
+
+	t.Cleanup(func() { stopWithin(t, s, context.Background()) })
+
+	return s
+}
+
+// Register after Start panics naming it: dispatch has begun without the source.
+func TestRegisterAfterStartPanics(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	s := newScheduler(t)
+	s.Start()
+
+	if got := panicOf(func() { s.Register(newWorkload(), validLimits()) }); !strings.Contains(
+		got,
+		"Register after Start",
+	) {
+		t.Errorf("Register after Start: panic = %q, want one naming Register after Start", got)
+	}
 }
 
 // New refuses a nil Clock or Loop, which the first dispatch would dereference.
