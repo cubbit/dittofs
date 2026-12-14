@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"iter"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,21 +181,27 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	one := func(caller int) error { return call(caller, !through) }
 	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, l.perCall, l.perByte))
 
-	// One raw call timed alone: at least the link's time, so the link waits
-	// on the wall clock, and the measured time one block takes on this link,
-	// which link-% is read against. Then one call per worker, so the pool's
-	// buffers are warm before the timer.
-	start := time.Now()
-	if err := call(0, true); err != nil {
-		b.Fatalf("timed raw %s: %v", halfNames[half], err)
-	}
-	took := time.Since(start)
-	if want := l.transfer(); took < want {
-		b.Fatalf("one %s over link %s took %v, want at least the link's %v: not the wall clock", halfNames[half], l.name, took, want)
-	}
+	// Warm-up: one call per worker, so the pool's buffers are warm before the
+	// timer. Then one warm raw call per worker, one after another, timed
+	// alone: each at least the link's time, so the link waits on the wall
+	// clock, and their median is the time one block takes on this link,
+	// which link-% is read against.
 	if err := workload(l.workers, l.workers, one); err != nil {
 		b.Fatalf("warm-up: %v", err)
 	}
+	tooks := make([]time.Duration, l.workers)
+	for c := range tooks {
+		start := time.Now()
+		if err := call(c, true); err != nil {
+			b.Fatalf("timed raw %s of caller %d: %v", halfNames[half], c, err)
+		}
+		tooks[c] = time.Since(start)
+		if want := l.transfer(); tooks[c] < want {
+			b.Fatalf("one %s over link %s took %v, want at least the link's %v: not the wall clock", halfNames[half], l.name, tooks[c], want)
+		}
+	}
+	slices.Sort(tooks)
+	took := tooks[len(tooks)/2]
 
 	slowTail := storeStats(b, e.s, e.id, half).Retries.SlowTail
 	b.SetBytes(benchBlocks * benchBlock)
@@ -214,11 +221,12 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		peak = 0
 	}
 	// link-% is the throughput as a share of every worker moving blocks back
-	// to back at the time one raw call took alone on this link, measured
-	// above rather than taken from the link's figures: the link waits after
-	// each body read, so timer overshoot makes a block slower than
-	// perCall + bytes × perByte. Near 100 the pool keeps the store as busy as
-	// the link allows; one sample, so it moves with that call's noise.
+	// to back at the median time of one warm raw call alone on this link, one
+	// per worker, measured above rather than taken from the link's figures:
+	// the link waits after each body read, so timer overshoot makes a block
+	// slower than perCall + bytes × perByte. Near 100 the pool keeps the store
+	// as busy as the link allows. It is not clamped: above 100, calls in
+	// parallel ran faster than one alone.
 	moved := float64(b.N) * benchBlocks * benchBlock
 	ceiling := float64(l.workers) * benchBlock / took.Seconds()
 	b.ReportMetric(100*moved/b.Elapsed().Seconds()/ceiling, "link-%")
