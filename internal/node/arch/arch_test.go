@@ -1803,7 +1803,7 @@ func apiExports(dir, path string) ([]string, error) {
 // The api package exports New, Deps and Server, Server's Start and Stop,
 // OpenAPI, the document cmd/genopenapi writes, and the provisioning apply the
 // node runs at start: Server's Provision, the ProvisionReport it answers and
-// its ProvisionedItem, and ProvisionRefusal, which reads the reason and the
+// its ProvisionedItem with its CreateOnlyField, and ProvisionRefusal, which reads the reason and the
 // item its refusal names for the node's series and condition; and its auth
 // package Caller, CallerFrom, the With its authentication step calls, the local socket's
 // mark, WithLocal and Local, the role table's Right, its rights and Allowed,
@@ -1827,7 +1827,7 @@ func apiExports(dir, path string) ([]string, error) {
 // a planted extra method is caught.
 func TestAPIExports(t *testing.T) {
 	t.Parallel()
-	want := []string{"Deps", "New", "OpenAPI", "ProvisionRefusal", "ProvisionReport", "ProvisionedItem", "Server", "Server.Close", "Server.Provision", "Server.Start", "Server.Stop"}
+	want := []string{"CreateOnlyField", "Deps", "New", "OpenAPI", "ProvisionRefusal", "ProvisionReport", "ProvisionedItem", "Server", "Server.Close", "Server.Provision", "Server.Start", "Server.Stop"}
 	for _, tc := range []struct {
 		dir, path string
 		want      []string

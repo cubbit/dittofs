@@ -115,8 +115,12 @@ func (p *provisioning) record(rep api.ProvisionReport, err error, now time.Time,
 	p.cond = nil
 	var left []string
 	for _, it := range rep.Items {
-		if len(it.CreateOnly) != 0 {
-			left = append(left, it.Name+" ("+strings.Join(it.CreateOnly, ", ")+")")
+		var fields []string
+		for _, c := range it.CreateOnly {
+			fields = append(fields, fmt.Sprintf("%s: the file's %q, the record's %q", c.Field, c.File, c.Record))
+		}
+		if len(fields) != 0 {
+			left = append(left, it.Name+" ("+strings.Join(fields, ", ")+")")
 		}
 	}
 	if len(left) != 0 {

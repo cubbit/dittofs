@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -305,8 +306,8 @@ func TestProvisionReportsACreateOnlyField(t *testing.T) {
 	second := revised(strings.Replace(planFile, "    path: /photos\n", "    path: /pix\n    case_sensitivity: insensitive\n", 1), 2)
 	rep := p.apply(t, second)
 	for _, it := range rep {
-		if it.Kind == entity.ResourceShare && it.Name == "photos" && (it.Action != "replace" || len(it.CreateOnly) != 1 || it.CreateOnly[0] != "spec.case_sensitivity") {
-			t.Errorf("share photos: action %s, create-only %v; want replace reporting spec.case_sensitivity", it.Action, it.CreateOnly)
+		if it.Kind == entity.ResourceShare && it.Name == "photos" && (it.Action != "replace" || !slices.Equal(it.CreateOnly, []api.CreateOnlyField{{Field: "spec.case_sensitivity", File: "insensitive", Record: "sensitive"}})) {
+			t.Errorf("share photos: action %s, create-only %v; want replace reporting spec.case_sensitivity, the file's insensitive and the record's sensitive", it.Action, it.CreateOnly)
 		}
 	}
 	sh, _, err := p.store.ShareNamed(t.Context(), "photos")

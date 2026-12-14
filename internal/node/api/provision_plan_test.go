@@ -211,8 +211,8 @@ func TestPlanReplacesAndReportsCreateOnly(t *testing.T) {
 		}
 	}
 	for _, it := range items {
-		if it.Name == "docs" && it.Kind == entity.ResourceShare && !slices.Equal(it.CreateOnly, []string{"spec.case_sensitivity"}) {
-			t.Errorf("share docs' create-only fields: %v, want [spec.case_sensitivity]", it.CreateOnly)
+		if it.Name == "docs" && it.Kind == entity.ResourceShare && !slices.Equal(it.CreateOnly, []api.CreateOnlyField{{Field: "spec.case_sensitivity", File: "insensitive", Record: "sensitive"}}) {
+			t.Errorf("share docs' create-only fields: %v, want spec.case_sensitivity, the file's insensitive and the record's sensitive", it.CreateOnly)
 		}
 	}
 	sh, _, err := p.store.ShareNamed(t.Context(), "photos")

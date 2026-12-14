@@ -41,7 +41,7 @@ type ProvisionReport struct {
 // what the apply did to it (create, replace, unchanged or
 // create-only-differs; for a record the file no longer declares, released,
 // pruned or prune-refused), its record's reference, the fields set at the
-// record's creation that the file states otherwise, a refused prune's
+// record's creation that the file states otherwise with both values, a refused prune's
 // refusal, a *planRefusal: a case the caller reports rather than refuses,
 // and the ID of the operation a prune started, empty for none.
 type ProvisionedItem struct {
@@ -49,9 +49,16 @@ type ProvisionedItem struct {
 	Name       string
 	Action     string
 	Ref        []byte
-	CreateOnly []string
+	CreateOnly []CreateOnlyField
 	Refusal    error
 	Operation  string
+}
+
+// CreateOnlyField is a field set when its record was created whose value in
+// the file differs from the record's: its name, the file's value and the
+// record's, which the record keeps.
+type CreateOnlyField struct {
+	Field, File, Record string
 }
 
 // opener opens a secret's current version, as its holder reads it: what an

@@ -26,12 +26,12 @@ func TestProvisioningRecordsEachApply(t *testing.T) {
 	at := time.Unix(1000, 0)
 
 	left := api.ProvisionReport{Source: "site", Revision: 2, Hash: [32]byte{1},
-		Items: []api.ProvisionedItem{{Name: "shares.photos", CreateOnly: []string{"namespace"}}, {Name: "users.alice"}}}
+		Items: []api.ProvisionedItem{{Name: "shares.photos", CreateOnly: []api.CreateOnlyField{{Field: "spec.namespace", File: "ns2", Record: "ns1"}}}, {Name: "users.alice"}}}
 	p.record(left, nil, at, node)
 	conds := p.conditions(nil)
 	if len(conds) != 1 || conds[0].Name != conditionProvisioningRefused || conds[0].Subject != node ||
-		!strings.Contains(conds[0].Detail, "shares.photos (namespace)") || strings.Contains(conds[0].Detail, "users.alice") {
-		t.Errorf("conditions after an apply leaving a create-only field: %+v, want provisioning_refused naming shares.photos (namespace) alone", conds)
+		!strings.Contains(conds[0].Detail, `shares.photos (spec.namespace: the file's "ns2", the record's "ns1")`) || strings.Contains(conds[0].Detail, "users.alice") {
+		t.Errorf("conditions after an apply leaving a create-only field: %+v, want provisioning_refused naming shares.photos' spec.namespace with both values, alone", conds)
 	}
 	if got, want := p.lastApplied(), (entity.ProvisionSource{Name: "site", Revision: 2, Hash: [32]byte{1}}); got != want {
 		t.Errorf("last applied after the reported apply: %+v, want %+v", got, want)
