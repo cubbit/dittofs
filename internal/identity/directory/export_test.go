@@ -12,6 +12,10 @@ func DialTLSWithin(ctx context.Context, rec Record, d time.Duration) (Conn, erro
 	return dialTLS(ctx, rec, d)
 }
 
+// SetCeiling makes d the ceiling of each later call on c, a Conn DialTLS
+// returned.
+func SetCeiling(c Conn, d time.Duration) { c.(*ldapConn).ceiling = d }
+
 // Attrs is the attribute list of rec's "who holds this" question.
 func Attrs(rec Record) []string { return rec.attrs() }
 

@@ -285,11 +285,15 @@ func TestCallsEndAtTheCeiling(t *testing.T) {
 	t.Run("bind once connected", func(t *testing.T) {
 		ca := newCert(t, nil)
 		addr, _, _ := serve(t, newCert(t, ca, "localhost"))
-		c, err := directory.DialTLSWithin(context.Background(), directory.Record{Address: addr, TrustRoots: ca.pem}, ceiling)
+		// The setup dial runs under the package's ceiling, not the short one:
+		// only the bind is under test, and a handshake on a loaded host can
+		// outlast the short ceiling.
+		c, err := directory.DialTLS(context.Background(), directory.Record{Address: addr, TrustRoots: ca.pem})
 		if err != nil {
 			t.Fatalf("DialTLS: %v", err)
 		}
 		defer func() { _ = c.Close() }()
+		directory.SetCeiling(c, ceiling)
 		endsAtCeiling(t, func() error {
 			return c.Bind(context.Background(), "CN=someone,DC=example,DC=com", []byte("password"))
 		})
