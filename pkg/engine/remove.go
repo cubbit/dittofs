@@ -186,6 +186,9 @@ func (e *Engine) release(r *removal, settle bool) {
 // decision: a grow needs no phase 1, since it masks nothing: it is one more
 // pending operation, the store's OpGrow, committed like a write. Revisit if
 // a grow ever has to drop records.
+//
+// While the self-fence holds a grow answers ErrDelay with DelayCommit, or a
+// read-only journal's refusal ahead of it, as Write does.
 func (e *Engine) Truncate(ctx context.Context, s entity.ShareID, f entity.FileID, size int64) error {
 	if size < 0 {
 		return vfserr.ErrInvalid
@@ -449,6 +452,13 @@ func (e *Engine) stage(ctx context.Context, r *removal, j func(*fileEntry) (jour
 		return false, err
 	}
 	g := grow != nil && grow(fe)
+	if g {
+		// A grow is one more change for the store to commit, so a fenced
+		// node refuses it as it refuses a write, before the journal holds it.
+		if err := e.fenceGate(r.b); err != nil {
+			return false, err
+		}
+	}
 
 	v, err := j(fe)
 	if err != nil {

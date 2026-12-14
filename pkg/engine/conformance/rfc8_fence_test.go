@@ -46,12 +46,13 @@ func wait(t *testing.T, what string, ch <-chan struct{}) {
 }
 
 // §15.2, self-fence threshold: the store stalled 10 s, writes are
-// acknowledged; 31 s, writes and stability points answer ErrDelay, reads are
-// served and a condition names the store; once a write commits, writes resume
-// under the same verifier.
+// acknowledged; 31 s, writes, truncates up and stability points answer
+// ErrDelay, reads are served and a condition names the store; once a write
+// commits, writes resume under the same verifier.
 func TestRFC8B_SelfFenceThreshold(t *testing.T) {
 	f := enginetest.New(t)
 	_, id := f.File("a")
+	_, other := f.File("b") // a's group commit is the one held, and a grow waits behind it
 	v := write(t, f, id, 0, []byte("x"))
 	in := f.HoldNextWrite(40*time.Second, nil)
 	f.Clock.Advance(enginetest.Settings.ExistenceAge) // the write's existence falls due
@@ -67,6 +68,9 @@ func TestRFC8B_SelfFenceThreshold(t *testing.T) {
 	}
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, id, 0, 0); !isFenced(err) {
 		t.Errorf("a stability point 31s into the stall: %v, want ErrDelay(DelayCommit)", err)
+	}
+	if err := f.E.Truncate(t.Context(), f.Share.ID, other, 10); !isFenced(err) {
+		t.Errorf("a truncate up 31s into the stall: %v, want ErrDelay(DelayCommit)", err)
 	}
 	if got := read(t, f, id, 0, 1); string(got) != "x" {
 		t.Errorf("a read while fenced: %q, want the byte written", got)
