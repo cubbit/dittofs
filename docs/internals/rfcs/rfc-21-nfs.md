@@ -675,7 +675,10 @@ the call travels primary → that node → the client's connection.
   `CREATE_SESSION4_FLAG_CONN_BACK_CHAN`) or `BIND_CONN_TO_SESSION` redirects every later callback,
   through the service's `Connect`, made again from the new node, which runs
   RFC 14's `Rebind` ([RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)) and writes the new node into
-  the record's `Reach.Callback`, and clears `Reach.Down`, before the reply.
+  the record's `Reach.Callback`, and clears `Reach.Down`, before the reply. A
+  `Connect` that binds no back channel, such as a `CREATE_SESSION` without
+  `CREATE_SESSION4_FLAG_CONN_BACK_CHAN` that registers a known client's
+  callbacks, runs no `Rebind` and leaves `Reach.Down` as it is.
 - Until it does, a callback has nowhere to go and fails. The primary treats that
   as the client not answering, and the recall is revoked at its deadline
   ([RFC 14 §5.3](rfc-14-open-state.md#5.3%20A%20recall%20MUST%20end%20within%20a%20bounded%20time)).
@@ -827,11 +830,11 @@ the wire:
     `Connect` creates no record: it writes only when the record does not
     already name this node with its back channel up (RFC 14's `Rebind`, §3.4),
     and a client whose lease lapsed is expired as its timer would and answered
-    stale. It clears a lost back channel's mark even when the replay binds no
-    back channel, as the `Connect` of a known client's build with no back
-    channel does: a known gap with RFC 8881 §18.46.3, where
-    `SEQ4_STATUS_CB_PATH_DOWN` stays set until a back channel is available on
-    some session, which a service change must close. A `Connect` that fails is
+    stale. It clears a lost back channel's mark only when the replay binds a
+    back channel (`ClientInfo.BackChannel`, [RFC 17 §3.2](rfc-17-vfs.md#3.2%20Callbacks)),
+    as the `Connect` of a known client's build does: RFC 8881 §18.46.3 keeps
+    `SEQ4_STATUS_CB_PATH_DOWN` set until a back channel is available on some
+    session, and one with no back channel makes none available. A `Connect` that fails is
     answered its error, not the stored reply, and one that finds the client
     gone is answered stale and ends the client's sessions on the node. A replay whose session this
     node does not hold (a restart, another node) or that is another client's

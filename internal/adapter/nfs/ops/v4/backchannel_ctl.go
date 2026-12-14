@@ -88,6 +88,8 @@ func (h *Handlers) register(ctx context.Context, call vfs.Call, sess *protocol.S
 		Protect:  rec.Protect,
 		Recovery: rec.Recovery,
 		HeldID:   sess.Client,
+		// Every caller has bound a connection to the back channel.
+		BackChannel: true,
 	}
 
 	_, gen, err := h.VFS.Connect(ctx, call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, sess.Back.Minor))

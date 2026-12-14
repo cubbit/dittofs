@@ -540,49 +540,60 @@ func TestCreateSessionReplayWithoutBackChannel(t *testing.T) {
 	}
 }
 
-// A replay of a session with no back channel clears the client's lost back
-// channel mark: the service's Rebind writes the record's Reach, as the Connect
-// of a build does, though RFC 8881 section 18.46.3 keeps the mark until a back
-// channel is available. This pins the known gap the replay's decision marker
-// names, and it changes when the service's Connect leaves the mark.
-func TestCreateSessionReplayWithNoBackChannelClearsALostMark(t *testing.T) {
-	rn := adaptertest.NewRunner(t)
-	n := newNode(t, rn, 7)
-	cl, a, _, _ := n.failedBuild(t, rn, "c1", plainAsk)
+// A replay registers the client's callbacks with a Connect either way, but
+// only one that binds a back channel clears the client's lost back channel
+// mark: RFC 8881 section 18.46.3 keeps SEQ4_STATUS_CB_PATH_DOWN set until a
+// back channel is available, and a replay of a session with no back channel
+// makes none available (RFC 17 section 3.2; RFC 21 section 3.4).
+func TestCreateSessionReplayClearsALostMarkOnlyWithABackChannel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mk    func(vfs.ClientID, uint32) ask
+		clear bool
+	}{
+		{"no back channel", plainAsk, false},
+		{"back channel", backAsk, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn := adaptertest.NewRunner(t)
+			n := newNode(t, rn, 7)
+			cl, a, _, _ := n.failedBuild(t, rn, "c1", tc.mk)
 
-	lost := func() bool {
-		rec, err := rn.Mem.Record(t.Context(), plain(rn), cl)
-		if err != nil {
-			t.Fatal(err)
-		}
+			lost := func() bool {
+				rec, err := rn.Mem.Record(t.Context(), plain(rn), cl)
+				if err != nil {
+					t.Fatal(err)
+				}
 
-		return rec.Reach.Down
-	}
+				return rec.Reach.Down
+			}
 
-	r, _, _ := onNewConn(plain(rn))
-	wantCreated(t, n.createOn(t, r, a, connectOnly))
+			r, _, _ := onNewConn(plain(rn))
+			wantCreated(t, n.createOn(t, r, a, connectOnly))
 
-	if err := rn.Rec.ChannelDown(t.Context(), plain(rn), cl); err != nil {
-		t.Fatal(err)
-	}
+			if err := rn.Rec.ChannelDown(t.Context(), plain(rn), cl); err != nil {
+				t.Fatal(err)
+			}
 
-	if !lost() {
-		t.Fatal("ChannelDown did not mark the back channel lost")
-	}
+			if !lost() {
+				t.Fatal("ChannelDown did not mark the back channel lost")
+			}
 
-	r, _, _ = onNewConn(plain(rn))
-	wantCreated(t, n.createOn(t, r, a, connectOnly))
+			r, _, _ = onNewConn(plain(rn))
+			wantCreated(t, n.createOn(t, r, a, connectOnly))
 
-	if lost() {
-		t.Error("the replay left the lost mark set, want it cleared by the Connect")
+			if got := lost(); got == tc.clear {
+				t.Errorf("the replay left the lost mark %v, want %v", got, !tc.clear)
+			}
+		})
 	}
 }
 
 // rewritten returns the record's adapter bytes, the one-slot replay. Equal
 // bytes before and after prove the adapter wrote no new replay; they do not
-// see the record's Reach, which the service's Connect writes when the record
-// does not already name this node with its back channel up; the test of a
-// lost mark reads that write.
+// see the record's Reach, which the service's Connect writes when it binds a
+// back channel the record does not already show up on this node; the test of
+// a lost mark reads that write.
 func rewritten(t *testing.T, rn *adaptertest.Runner, cl vfs.ClientID) []byte {
 	t.Helper()
 

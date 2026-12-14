@@ -410,6 +410,67 @@ func TestBackchannelCtlWithNoBackConnKeepsThePathDown(t *testing.T) {
 	}
 }
 
+// A CREATE_SESSION of a client whose path is down that binds no back channel
+// still registers the client's callbacks with one Connect, as a known
+// client's CREATE_SESSION must, but leaves the path down: a SEQUENCE past
+// the renewal interval still carries SEQ4_STATUS_CB_PATH_DOWN, an OPEN is
+// offered no delegation, and only a back bind clears the path (RFC 8881
+// sections 18.36.3 and 18.46.3; RFC 17 section 3.2; RFC 21 section 3.4).
+func TestCreateSessionWithNoBackChannelKeepsThePathDown(t *testing.T) {
+	n := newDownNode(t)
+
+	a := client(t, n.addr)
+	sess := n.session(t, a, nil)
+
+	f := client(t, n.addr)
+	bindOK(t, f, sess, bindFore)
+
+	p := &peer{sess: sess, seq: 2, recv: n.recv}
+	p.sequence(t, f)
+
+	_ = a.Close()
+
+	pathDown(t, f, p)
+
+	from := len(n.rec.Calls())
+
+	n.foreSession(t, f, sess)
+
+	connects := 0
+
+	for _, m := range n.rec.Calls()[from:] {
+		if m.Op == vfs.OpConnect {
+			connects++
+		}
+	}
+
+	if connects != 1 {
+		t.Errorf("CREATE_SESSION with no back channel made %d Connects (calls %+v), want 1",
+			connects, n.rec.Calls()[from:])
+	}
+
+	n.pastRenewal(t)
+
+	if got := p.sequence(t, f); got&cbPathDownClient == 0 {
+		t.Errorf("SEQUENCE after CREATE_SESSION with no back channel answered flags %#x, "+
+			"want the path still down", got)
+	}
+
+	cl := n.v4(f, p)
+	if typ, _, _ := n.offered(cl, "fore"); typ != delegateNone {
+		t.Errorf("an OPEN for read after CREATE_SESSION with no back channel was offered type %d, "+
+			"want OPEN_DELEGATE_NONE", typ)
+	}
+
+	p.seq = cl.seq
+
+	bindOK(t, client(t, n.addr), sess, bindBack)
+
+	if got := p.sequence(t, f); got&cbPathDownClient != 0 {
+		t.Errorf("SEQUENCE after the back bind answered flags %#x, want no path down", got)
+	}
+}
+
 // A back bind on a new connection after the path went down clears it: the next
 // SEQUENCE carries no SEQ4_STATUS_CB_PATH_DOWN, a recall goes on the new
 // connection, and an OPEN is offered a delegation again, whose recall on

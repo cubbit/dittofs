@@ -10,7 +10,7 @@ import (
 
 func clients(t *testing.T, newFile func(t *testing.T) File) {
 	// A client whose back channel is lost is offered no grant, since a
-	// recall it cannot be sent ends in a revocation; the Connect that
+	// recall it cannot be sent ends in a revocation; only a Connect that
 	// re-registers the channel clears that, and grants are offered again.
 	t.Run("LostBackChannel", func(t *testing.T) {
 		f := newFile(t)
@@ -37,7 +37,31 @@ func clients(t *testing.T, newFile func(t *testing.T) File) {
 
 		info.HeldID = id
 
+		// A Connect that binds no back channel registers the callbacks and
+		// leaves the mark: the renewal still reports the channel down, and
+		// no grant is offered.
 		got, _, err := f.Connect(ctx, c, info, &vfstest.Callbacks{})
+		if err != nil || got != id {
+			t.Fatalf("the Connect with no back channel answered %v, %v; want %v", got, err, id)
+		}
+
+		if rec, err := f.Record(ctx, c, id); err != nil || !rec.Reach.Down {
+			t.Fatalf("the record after a Connect with no back channel: Reach %+v, %v; want Down set",
+				rec.Reach, err)
+		}
+
+		if st, err := f.Renew(ctx, c, id); err != nil || !st.ChannelDown {
+			t.Fatalf("the renewal after a Connect with no back channel: %+v, %v; want ChannelDown",
+				st, err)
+		}
+
+		if g := openFor(t, f, c, id); g != nil {
+			t.Fatalf("an open after a Connect with no back channel was offered grant %+v, want none", *g)
+		}
+
+		info.BackChannel = true
+
+		got, _, err = f.Connect(ctx, c, info, &vfstest.Callbacks{})
 		if err != nil || got != id {
 			t.Fatalf("the Connect re-registering the channel answered %v, %v; want %v",
 				got, err, id)

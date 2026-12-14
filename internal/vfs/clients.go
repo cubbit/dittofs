@@ -154,8 +154,10 @@ func (fs *Filesystem) Connect(ctx context.Context, c vfs.Call, info vfs.ClientIn
 	if err != nil {
 		return 0, 0, openErr(err)
 	}
-	// An NFSv4.1 client re-registers its back channel, before the reply.
-	if info.Recovery == vfs.RecoverStatus {
+	// An NFSv4.1 client that binds a back channel re-registers it, before
+	// the reply. A Connect that binds none leaves a lost channel's mark set,
+	// so the client is still told its path is down and offered no grant.
+	if info.Recovery == vfs.RecoverStatus && info.BackChannel {
 		rebind := openstate.Caller{Client: id, Principal: who.Principal}
 		if err := fs.clients.Rebind(ctx, rebind, entity.NodeID{}); err != nil {
 			return 0, 0, openErr(err)

@@ -71,8 +71,9 @@ type Clients interface {
 	// HeldID is zero.
 	//
 	// The Connect of a client whose Recovery is status, an NFSv4.1 one's,
-	// also re-registers its back channel at this node, which clears a lost
-	// channel's mark (ChannelDown).
+	// that sets info.BackChannel also re-registers its back channel at this
+	// node, which clears a lost channel's mark (ChannelDown). One that binds
+	// no back channel leaves the mark set.
 	Connect(ctx context.Context, c Call, info ClientInfo, cb Callbacks) (ClientID, uint64, error)
 	// AddSession records this node's session, listing the node in the
 	// record's sessions with its entry's Gen raised, and writes next as the

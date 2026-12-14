@@ -1867,9 +1867,9 @@ func TestOnlyAStatusClientsConnectClearsAChannelDown(t *testing.T) {
 	down(t, c, id, "an NFSv4.0 Connect")
 }
 
-// An NFSv4.1 Connect whose rebind the store refuses answers the failure, not
-// a success with the lost channel's mark still set; once the store recovers,
-// the next Connect clears it.
+// An NFSv4.1 Connect binding a back channel whose rebind the store refuses
+// answers the failure, not a success with the lost channel's mark still set;
+// once the store recovers, the next Connect clears it.
 func TestAConnectWhoseRebindFailsAnswersTheFailure(t *testing.T) {
 	db := &failKV{}
 	s := startShares(t, newFixtureOver(t, Deps{}, metadatatest.NewFS(t,
@@ -1884,7 +1884,7 @@ func TestAConnectWhoseRebindFailsAnswersTheFailure(t *testing.T) {
 	}
 	c, _ := s.connected(t, s.as(t, 1000, inLab), info)
 	s.must(t, s.ChannelDown(ctx, c, c.Client))
-	info.HeldID = c.Client
+	info.HeldID, info.BackChannel = c.Client, true
 
 	boom := errors.New("disk gone")
 
