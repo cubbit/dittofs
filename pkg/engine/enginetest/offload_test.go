@@ -1,6 +1,7 @@
 package enginetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/openstate"
 )
 
@@ -181,15 +183,16 @@ func TestCrashAfterRunsTheChangeWithTheProcessStopped(t *testing.T) {
 	}
 }
 
-// RestartAnsweringStart answers a Start that fails, here on its store
-// transaction, as its error rather than failing the test, and a later Restart
-// serves again.
+// RestartAnsweringStart answers a Start that fails, here on the engine's
+// start transaction, the write of the share's version limit, as its error
+// rather than failing the test, and a later Restart serves again.
 func TestRestartAnsweringStartAnswersStartsError(t *testing.T) {
 	f := New(t)
 	ran := false
 	err := f.RestartAnsweringStart(func() {
 		ran = true
-		f.FailUpdatesSetting(func([]byte) bool { return true })
+		limit := append(keys.ID([]byte{keys.KindS}, f.Share.ID[:]), keys.SVl)
+		f.FailUpdatesSetting(func(key []byte) bool { return bytes.Equal(key, limit) })
 	})
 	if !ran {
 		t.Fatal("the change did not run")
@@ -209,8 +212,8 @@ func TestRestartAnsweringStartAnswersStartsError(t *testing.T) {
 }
 
 // EvictOn releases through the handle of the tag it is given: a file of the
-// second share is evicted through the second share's handle, and the first
-// share's tag has no handle that holds it.
+// second share, marked offloaded on the second share's handle, is released
+// by EvictOn on that tag, and a tag no handle was opened on is refused.
 func TestEvictOnReleasesThroughTheTagsHandle(t *testing.T) {
 	f := New(t)
 	if err := f.E.Bind(t.Context(), f.Second); err != nil {
@@ -220,10 +223,35 @@ func TestEvictOnReleasesThroughTheTagsHandle(t *testing.T) {
 	if _, err := f.E.Write(t.Context(), f.Second.ID, file.ID, 0, make([]byte, 4096), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Fatalf("write to the second share: %v", err)
 	}
-	if err := f.EvictOn(f.Second.Tag, file.ID); err != nil {
-		t.Errorf("EvictOn the second share's tag: %v", err)
+	in, err := f.inspector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := in.File(journal.NewFileID(file.ID))
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("inspect the written file: %v, %d entries", err, len(entries))
+	}
+	h, ok := f.HandleOf(f.Second.Tag).(interface {
+		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
+	})
+	if !ok {
+		t.Fatal("the second share's handle cannot mark")
+	}
+	for _, e := range entries {
+		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(file.ID), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
+			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
+		}
+	}
+	if len(f.Offloaded(file.ID)) == 0 {
+		t.Fatal("the marked file reports no offloaded extent")
 	}
 	if err := f.EvictOn(journal.ShareTag(1<<30), file.ID); err == nil {
 		t.Error("EvictOn a tag no handle was opened on succeeded, want its error")
+	}
+	if err := f.EvictOn(f.Second.Tag, file.ID); err != nil {
+		t.Fatalf("EvictOn the second share's tag: %v", err)
+	}
+	if got := f.Offloaded(file.ID); len(got) != 0 {
+		t.Errorf("Offloaded after EvictOn = %v, want the extents released", got)
 	}
 }

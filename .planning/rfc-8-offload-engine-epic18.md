@@ -1006,6 +1006,10 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - **§2.5 clone resumed at a full limit, the remote half** (R27),
     `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, its restart handing `Start` both shares
     through the fixture's `CrashAll`, made real here: green, as above;
+  - **§2.5 attach after a device loss, the rm-row leg**, `TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_offloaded`:
+    epic 12's `CrashAllAfter(change)`, `CrashAll` with a change made while no process runs, made real
+    with `CrashAll`; the leg then fails on an engine that attaches the share, and its entry's message
+    is rewritten to the lost-journal acknowledgement's refusal, for epic 19;
   - **V20, the offload half** (R27), `TestV20OffloadHalf`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
     `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`

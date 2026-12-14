@@ -528,10 +528,14 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `(entered <-chan struct{}, release func())`), T19.12; `ImportRef(share entity.ShareID, id
   entity.FileID, version uint64)`, T19.10; `DeviceOf(share entity.ShareID) string` (the second
   device's directory), T19.6; `DropRefs(id entity.FileID)` (a file's refs deleted behind the journal,
-  for the reseed legs), T19.2. Every hold is armed before the reopen or restart whose walk would
+  for the reseed legs), T19.2; `CrashAllAfter(change func())`, `CrashAll` with a change made while
+  no process runs, for R32's rm-row leg, a subtest with its own entry, epic 18 with `CrashAll`. Every hold is armed before the reopen or restart whose walk would
   pass its point, one hold per file at a time. Real from the start: `RestartAnsweringStart(change
   func()) error`, a restart that answers Start's error, for the failed-start leg of R35, with
-  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`;
+  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`; `WithJournalMax(n)`, the
+  journal's `MaxBytes`, which the rows that fill the journal (R33's eviction leg, R37, R51, R55)
+  run with, owned here as the journal's own setting; `WithEngineSettings(s)`, the engine settings a
+  row runs with in place of `Settings` (R36's unique 60 s wait, R51's background repack off);
   `ShareOpens(tag) int64`, the journal `Share` opens of a tag by every process, read through the
   fixture's open callback, which R34's one handle and handle opened after the close are asserted on;
   `CrashAfter(change func())`, a crash with a change made while no process runs, and `Unstall()`,
@@ -562,9 +566,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
     once" has no fixture record of closes, only of opens (`ShareOpens`); R36's condition is checked
     to name the segment, not the range, as `journal_range_unreadable`'s detail has no fixed form yet,
     and the acknowledged leg acknowledges the whole segment, which `FailReads` makes unreadable,
-    rather than a range read from the condition, which carries no structured range; R32's
-    rm-row check holds on any engine while the fixture's restart hands `Start` only the first
-    share, until `CrashAll` (epic 18) hands it every bound share.
+    rather than a range read from the condition, which carries no structured range.
 - **Tests:** the eight rows, red. Doubles: the fixture's fault `kv.KV` and the journal's crash
   seam, kind 3.
 - **Rules:** rule 8, every leg runs over the real journal on a real directory.

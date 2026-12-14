@@ -1,9 +1,9 @@
 //go:build engine_offload
 
-// Under engine_offload, package conformance holds the engine's offload rows
-// (RFC 8 §15): every one that fails is a known failure, listed in
-// test/engine/offload-known.yaml until the epic its entry names turns it green.
 package conformance
+
+// Under engine_offload this package holds the engine's offload rows (RFC 8
+// §15); each that fails is a known failure in test/engine/offload-known.yaml.
 
 import (
 	"testing"

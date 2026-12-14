@@ -53,9 +53,18 @@ func (f *Fixture) AcknowledgeRange(dir, segment string, off, n int64) error {
 // Restart starts one.
 func (f *Fixture) RestartAnsweringStart(change func()) error {
 	f.t.Helper()
-	f.stop(true)
-	change()
-	return f.startOrErr()
+	if f.compose != nil {
+		f.t.Fatal("fixture: RestartAnsweringStart under WithCompose: a composed service's start is not undone on Start's error")
+	}
+	return f.restartOrErr(change)
+}
+
+// CrashAllAfter is CrashAll with change run while no process runs, between
+// the old engine's stop and the new one's start, as CrashAfter is to Crash.
+// It refuses by name until the fixture's restart binds every share.
+func (f *Fixture) CrashAllAfter(change func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the restart of every bound share after a change"))
 }
 
 // ReopenOwingReconcile stops the process and starts a new one over a journal
@@ -72,7 +81,8 @@ func (f *Fixture) ReopenOwingReconcile() {
 // once the visit reaches the hold. A row arms it before the restart whose
 // walk would visit the file. One hold per file at a time: a second armed on
 // the same file before the first is released is undefined, so a row releases
-// the first before it arms the next. It refuses by name until a file's visit
+// the first before it arms the next. release may be called more than once;
+// only the first call releases. It refuses by name until a file's visit
 // can be held.
 func (f *Fixture) HoldNextVisit(id entity.FileID) (entered <-chan struct{}, release func()) {
 	f.t.Helper()

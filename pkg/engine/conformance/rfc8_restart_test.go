@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -46,8 +47,6 @@ const (
 	// notYet is how long a row waits to see that a held call has not
 	// answered, or that a state has not come about.
 	notYet = 100 * time.Millisecond
-	// evictionOp names the operations-visit-first leg the engine's eviction drives.
-	evictionOp = "eviction on occupancy"
 )
 
 // §4.1 verifier inputs, the offloaded loss: an extent already offloaded and
@@ -179,21 +178,45 @@ func TestRFC8A_JournalGoneAcknowledged(t *testing.T) {
 // attach to the new journal, whose counter starts at 0, raises the counter
 // above the share's version limit S‖id‖vl as well as its floor, so no version
 // the lost journal reported is issued again, writes the limit as a tracked
-// max-write, changes the incarnation and the verifier, and does not attach a
-// share whose rm row reads offloaded; a write after it reads back.
+// max-write and changes the incarnation and the verifier, and a write after
+// it reads back; a share whose rm row reads offloaded is not attached.
 func TestRFC8A_AttachAfterDeviceLossAcknowledged(t *testing.T) {
+	t.Run("the attach", func(t *testing.T) { attachAfterDeviceLoss(t) })
+	t.Run("a share whose rm row reads offloaded", func(t *testing.T) {
+		f := enginetest.New(t)
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
+			t.Fatalf("write to the second share: %v", err)
+		}
+		// Start is handed both shares, so the attach after the loss has the
+		// second to consider, its rm row reading offloaded.
+		f.CrashAllAfter(func() {
+			if err := os.RemoveAll(f.Dir); err != nil {
+				t.Fatalf("destroy the device: %v", err)
+			}
+			removeOffloaded(t, f, f.Second)
+		})
+		if err := f.AcknowledgeLoss(f.Dir); err != nil {
+			t.Fatalf("acknowledge the lost device: %v", err)
+		}
+		settled(t, "the first share attaches to the new journal", func() bool {
+			f.Clock.Advance(retryEvery)
+			return serves(f, f.Share.ID)
+		})
+		if serves(f, f.Second.ID) {
+			t.Error("the attach after the loss attached a share whose rm row reads offloaded")
+		}
+	})
+}
+
+// attachAfterDeviceLoss is the attach leg of the row above.
+func attachAfterDeviceLoss(t *testing.T) {
 	f := enginetest.New(t)
 	ctx := bounded(t)
 	h, file := f.File("f")
 	share := []entity.ShareID{f.Share.ID}
-	// The second share on the same device, so the attach after the loss has
-	// it to consider once its rm row reads offloaded.
-	if err := f.E.Bind(ctx, f.Second); err != nil {
-		t.Fatalf("Bind the second share: %v", err)
-	}
-	if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
-		t.Fatalf("write to the second share: %v", err)
-	}
 
 	// farAbove unstable writes with the store stalled, so none commits and the
 	// journal reports versions far past what the store recorded.
@@ -235,7 +258,6 @@ func TestRFC8A_AttachAfterDeviceLossAcknowledged(t *testing.T) {
 	if err := f.AcknowledgeLoss(f.Dir); err != nil {
 		t.Fatalf("acknowledge the lost device: %v", err)
 	}
-	removeOffloaded(t, f, f.Second) // before the retried attach, which must leave it unattached
 	settled(t, "the share attaches to the new journal", func() bool {
 		f.Clock.Advance(retryEvery)
 		return serves(f, f.Share.ID)
@@ -274,12 +296,6 @@ func TestRFC8A_AttachAfterDeviceLossAcknowledged(t *testing.T) {
 	}
 	if c := f.Committed(h); c.Size < int64(len(p)) {
 		t.Errorf("the file's committed size after the attach is %d, want at least %d", c.Size, len(p))
-	}
-	// decision: the fixture's restart hands Start only the first share, so
-	// this holds on any engine until the restart hands every bound share
-	// (CrashAll, epic 18); then it checks that the attach skips the second.
-	if _, ok := f.E.Stats().Shares[f.Second.ID]; ok {
-		t.Error("the retried attach attached a share whose rm row reads offloaded")
 	}
 }
 
@@ -386,54 +402,52 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 	})
 
 	t.Run("operations visit first", func(t *testing.T) {
-		f := refsFixture(t)
+		f := refsFixture(t, enginetest.WithJournalMax(rowJournalMax))
+		journalMax(t, f)
 		ctx := bounded(t)
 		const n = mebi
 		_, filler := f.File("eviction filler")
+		full := make(chan struct{})
+		signalFull := sync.OnceFunc(func() { close(full) })
 		ops := []struct {
-			name string
-			do   func(ctx context.Context, id, other entity.FileID) error
+			name   string
+			evicts bool // the engine's eviction on occupancy: it fills the journal, so it runs last
+			do     func(ctx context.Context, id, other entity.FileID) error
 		}{
-			{"read", func(ctx context.Context, id, _ entity.FileID) error {
+			{"read", false, func(ctx context.Context, id, _ entity.FileID) error {
 				_, err := f.E.Read(ctx, f.Share.ID, id, 0, make([]byte, pageSize))
 				return err
 			}},
-			{"write", func(ctx context.Context, id, _ entity.FileID) error {
+			{"write", false, func(ctx context.Context, id, _ entity.FileID) error {
 				return boundedWrite(t, f, f.Share.ID, id, 0, []byte("w"))
 			}},
-			{"truncate", func(ctx context.Context, id, _ entity.FileID) error {
+			{"truncate", false, func(ctx context.Context, id, _ entity.FileID) error {
 				return f.E.Truncate(ctx, f.Share.ID, id, pageSize)
 			}},
-			{"deallocate", func(ctx context.Context, id, _ entity.FileID) error {
+			{"deallocate", false, func(ctx context.Context, id, _ entity.FileID) error {
 				return f.E.Deallocate(ctx, f.Share.ID, id, 0, pageSize)
 			}},
-			{"delete", func(ctx context.Context, id, _ entity.FileID) error {
+			{"delete", false, func(ctx context.Context, id, _ entity.FileID) error {
 				_, err := f.E.Delete(ctx, f.Share.ID, id)
 				return err
 			}},
-			{"clone into", func(ctx context.Context, id, other entity.FileID) error {
+			{"clone into", false, func(ctx context.Context, id, other entity.FileID) error {
 				return f.E.Clone(ctx, f.Share.ID, other, f.Share.ID, id, vfserr.Extent{Len: pageSize})
 			}},
-			{"offload offer", func(ctx context.Context, _, _ entity.FileID) error {
+			{"offload offer", false, func(ctx context.Context, _, _ entity.FileID) error {
 				return f.RunPass(ctx, f.Share.ID)
 			}},
-			// The engine's own eviction, on occupancy: the journal is filled
-			// until it evicts the file, which it may do only after the visit.
-			{evictionOp, func(ctx context.Context, id, _ entity.FileID) error {
-				for off := int64(0); len(f.Offloaded(id)) > 0; off += fileSize {
-					if err := ctx.Err(); err != nil {
-						return err
-					}
-					_ = boundedWrite(t, f, f.Share.ID, filler, off, pattern(fileSize, 140)) // a refusal is the input: eviction relieves it
-				}
-				return nil
-			}},
-			{"copy source", func(ctx context.Context, id, other entity.FileID) error {
+			{"copy source", false, func(ctx context.Context, id, other entity.FileID) error {
 				_, _, err := f.E.Copy(ctx, f.Share.ID, id, f.Share.ID, other, []vfserr.Extent{{Len: pageSize}})
 				return err
 			}},
-			{"clone source", func(ctx context.Context, id, other entity.FileID) error {
+			{"clone source", false, func(ctx context.Context, id, other entity.FileID) error {
 				return f.E.Clone(ctx, f.Share.ID, id, f.Share.ID, other, vfserr.Extent{Len: pageSize})
+			}},
+			// The journal is filled until the engine evicts the file, which it
+			// may do only once the file's visit has ended.
+			{"eviction on occupancy", true, func(ctx context.Context, id, _ entity.FileID) error {
+				return evictByFilling(ctx, t, f, filler, func() bool { return len(f.Offloaded(id)) == 0 }, signalFull)
 			}},
 		}
 		files := make([]entity.FileID, len(ops))
@@ -465,10 +479,14 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- op.do(ctx, files[i], others[i]) }()
 			recv(t, entered[i], op.name+"'s visit of its file")
-			notAnswered(t, done, op.name+" before its file's visit ended")
-			if op.name == evictionOp && len(f.Offloaded(files[i])) == 0 {
-				t.Error("the engine evicted the file's extents before its visit ended")
+			if op.evicts {
+				// Full with the held file left: only its visit keeps it from eviction.
+				recv(t, full, "the journal full with the held file's extents left")
+				if len(f.Offloaded(files[i])) == 0 {
+					t.Error("the engine evicted the file's extents before its visit ended")
+				}
 			}
+			notAnswered(t, done, op.name+" before its file's visit ended")
 			if c := f.Committed(handles[i]); c.Size != n {
 				t.Errorf("%s: the file's metadata while its visit runs reads size %d, want %d", op.name, c.Size, n)
 			}
@@ -620,10 +638,11 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 		f.RefuseFirstServeSecond()
 		settled(t, "every attached share is visited", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
 		// The reseed visits the file after any start, so the check is that the
-		// reconcile is owed while the visit runs.
-		entered, release := f.HoldNextVisit(id)
+		// reconcile is owed while the visit runs. Armed with no process running.
+		var entered <-chan struct{}
+		var release func()
+		f.CrashAfter(func() { entered, release = f.HoldNextVisit(id) })
 		defer release()
-		f.Crash()
 		recv(t, entered, "the visit of the reconcile owed again after the crash")
 		if !raised(f, "journal_unreconciled") {
 			t.Error("journal_unreconciled is not raised while the reconcile owed again visits")
@@ -642,9 +661,10 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 		// The write's failed sync turns the journal read-only: its answer is the row's input.
 		_ = boundedWrite(t, f, f.Share.ID, other, 0, []byte("turns the journal read-only"))
 		release() // one hold per file: the first is released before the next is armed
-		again, releaseAgain := f.HoldNextVisit(held)
+		var again <-chan struct{}
+		var releaseAgain func()
+		f.CrashAfter(func() { again, releaseAgain = f.HoldNextVisit(held) })
 		defer releaseAgain()
-		f.Crash()
 		recv(t, again, "the visit of the file after the crash")
 		// Every start's reseed visits held files; only an owed reconcile raises this.
 		if !raised(f, "journal_unreconciled") {
@@ -719,6 +739,8 @@ func TestRFC8A_BindTakesOverTheReconcilesHandle(t *testing.T) {
 			enteredA, releaseA = f.HoldNextVisit(a)
 			enteredB, releaseB = f.HoldNextVisit(b)
 		})
+		defer releaseA() // release is idempotent: the row releases both again below
+		defer releaseB()
 		ctx := bounded(t)
 		unvisited := other
 		select {
@@ -964,9 +986,11 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		_, a := f.File("a")
 		offWrite(t, f, a, 0, []byte("first device"))
 		var dir map[string]int64
+		// Only the engine's start transaction writes the share's version
+		// limit, so the injected refusal is the engine's, not open state's.
 		err := f.RestartAnsweringStart(func() {
 			f.RefuseOpens(true)
-			f.FailUpdatesSetting(func([]byte) bool { return true })
+			f.FailUpdatesSetting(limitKeyOf(f.Share.ID))
 			dir = dirFiles(t, f.Dir)
 		})
 		if !errors.Is(err, enginetest.ErrMatchedUpdate) {
@@ -1052,8 +1076,11 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 // served, and the first's shares unattached with journal_range_unreadable
 // naming the segment and range, retried at 60 s.
 func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
+	// No other wait of the engine is 60 s, so a 60 s After is the range's retry.
+	off60 := enginetest.Settings
+	off60.ExistenceAge, off60.OffloadRetryMax, off60.RemovalRescan = 2*rangeRetryEvery, 2*rangeRetryEvery, 2*rangeRetryEvery
 	unread := func(t *testing.T) (*enginetest.Fixture, entity.FileID, []byte, string, <-chan struct{}) {
-		f := enginetest.New(t, enginetest.WithDevices(2))
+		f := enginetest.New(t, enginetest.WithDevices(2), enginetest.WithEngineSettings(off60))
 		_, a := f.File("a")
 		p := pattern(pageSize, 220)
 		offWrite(t, f, a, 0, p)
@@ -1084,7 +1111,10 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 		// interval never arms this wait.
 		recv(t, retry, "the open's 60 s retry armed")
 		f.HealReads() // readable now, so only the interval keeps the share unattached
+		pending := f.Clock.Pending()
 		f.Clock.Advance(rangeRetryEvery - time.Second)
+		// The waits the advance fired re-arm before anything they woke is seen.
+		settled(t, "the waits the advance fired re-arm", func() bool { return f.Clock.Pending() >= pending })
 		if serves(f, f.Share.ID) {
 			t.Error("the share attached before the 60 s retry fired")
 		}
@@ -1370,7 +1400,7 @@ func journalRaised(f *enginetest.Fixture, name string) bool {
 
 // countGets counts the remote store's gets from now on, failing none: it
 // records each and passes it to the real store, since the gets reaching the
-// remote is the requirement (CLAUDE.md's pass-through record).
+// remote is the requirement.
 func countGets(t *testing.T, r *memory.Wrapper) *atomic.Int64 {
 	t.Helper()
 	var n atomic.Int64

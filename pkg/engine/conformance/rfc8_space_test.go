@@ -4,6 +4,7 @@ package conformance
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math"
 	"slices"
@@ -32,6 +33,14 @@ const (
 	// paceStep is how far the test clock moves each time a paced write is
 	// found still waiting.
 	paceStep = 100 * time.Millisecond
+	// rowJournalMax is the journal maximum the rows that fill the journal run
+	// with, so it fills and its engine evicts and repacks on occupancy.
+	rowJournalMax = 64 * mebi
+	// recordSlack bounds the journal bytes a page's record takes beyond the
+	// page; a record's header is far below a page.
+	recordSlack = pageSize
+	// noRepackThreshold is a repack threshold no row's unreclaimed bytes reach.
+	noRepackThreshold = 0.99
 	// samples is the operations each latency measurement times.
 	samples = 200
 )
@@ -120,7 +129,12 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 // proceeds and frees space for a third share's writes. A repack that
 // reserves against its share's limit is refused.
 func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
-	f := offloadFixture(t)
+	// No repack is due in the background, so the one the third share's write
+	// needs is the only repack the row can see.
+	quiet := enginetest.Settings
+	quiet.RepackThreshold = noRepackThreshold
+	f := enginetest.New(t, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer(),
+		enginetest.WithJournalMax(rowJournalMax), enginetest.WithEngineSettings(quiet))
 	ctx := bounded(t)
 	max := journalMax(t, f)
 
@@ -148,21 +162,24 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 			t.Fatalf("Evict %v: %v", id, err)
 		}
 	}
-	// The journal's free bytes filled, exactly, with dirty bytes the remote
-	// cannot take, so only a repack of the released segments makes room for
-	// the third share; the fill itself needs no repack.
+	// The journal's free bytes filled with dirty bytes the remote cannot take,
+	// a page at a time while a page and its record still fit, so only a
+	// repack of the released segments makes room for the third share.
 	remoteDown(t, f.Remote())
 	repacked := journalOf(t, f).Counters.RepackedBytes
-	st := journalOf(t, f)
 	_, filler := f.File("filler")
 	page := pattern(pageSize, 335)
-	for off := int64(0); off+pageSize <= st.MaxBytes-st.UsedBytes; off += pageSize {
+	free := func() int64 { st := journalOf(t, f); return st.MaxBytes - st.UsedBytes }
+	for off := int64(0); free() >= pageSize+recordSlack; off += pageSize {
 		if err := boundedWrite(t, f, f.Share.ID, filler, off, page); err != nil {
-			t.Fatalf("filling the journal's free bytes, at %d of %d: %v", off, st.MaxBytes-st.UsedBytes, err)
+			t.Fatalf("filling the journal's free bytes, at %d with %d free: %v", off, free(), err)
 		}
 	}
 	if got := journalOf(t, f).Counters.RepackedBytes; got != repacked {
 		t.Fatalf("the journal repacked %d bytes while its free bytes were filled, want none", got-repacked)
+	}
+	if left := free(); left+recordSlack >= fileSize {
+		t.Fatalf("the filled journal has %d bytes free, want under %d less its slack: the third share's write must need the repack", left, fileSize)
 	}
 
 	third, root := addThird(t, f)
@@ -343,6 +360,25 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 		t.Errorf("file_state lock waits under the other share's writes and cold reads: %d contended takes, want at most the baseline's %d", loadWaits.Count, baseWaits.Count)
 	}
 	t.Logf("p99 write latency %v loaded, %v baseline; p99 read latency %v loaded, %v baseline", p99Of(loadW), p99Of(baseW), p99Of(loadR), p99Of(baseR))
+}
+
+// evictByFilling writes filler a file's worth at a time until evicted holds,
+// calling full at the first write the journal refuses, the point at which
+// only eviction can make room; it answers ctx's end if evicted never holds.
+func evictByFilling(ctx context.Context, t *testing.T, f *enginetest.Fixture, filler entity.FileID, evicted func() bool, full func()) error {
+	t.Helper()
+	p := pattern(fileSize, 140)
+	for off := int64(0); !evicted(); {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := boundedWrite(t, f, f.Share.ID, filler, off, p); err != nil {
+			full()
+			continue
+		}
+		off += fileSize
+	}
+	return nil
 }
 
 // journalOf is the journal's own snapshot of the fixture's device.

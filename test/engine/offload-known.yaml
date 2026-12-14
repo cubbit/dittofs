@@ -397,12 +397,20 @@
   reason: 'RFC 8 section 2.5 journal gone, the acknowledgement: once the lost journal is acknowledged both shares serve, journal_lost clears and the unoffloaded extent reads Lost, never zeros; an acknowledgement consumed by a reattached journal''s open leaves a later loss raising journal_lost. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
   issue: '#6315'
 
-- test: TestRFC8A_AttachAfterDeviceLossAcknowledged
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/the_attach
   message: 'fixture: the lost-journal acknowledgement is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement: the attach to the new journal raises its counter above the share''s version limit and its floor, writes the limit as a tracked max-write, changes the incarnation and the verifier, and attaches no share whose rm row reads offloaded. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the attach leg: the attach to the new journal raises its counter above the share''s version limit and its floor, writes the limit as a tracked max-write, and changes the incarnation and the verifier. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_offloaded
+  message: 'fixture: the restart of every bound share after a change is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s restart of every bound share after a change, which epic 18 builds with CrashAll, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/pieces_below_their_version
