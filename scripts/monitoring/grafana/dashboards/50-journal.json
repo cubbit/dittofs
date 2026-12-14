@@ -59,7 +59,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_written_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_written_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} written",
@@ -72,7 +72,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_filled_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_filled_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} filled",
@@ -85,7 +85,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_offered_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_offered_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} offered",
@@ -98,7 +98,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_marked_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_marked_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} marked",
@@ -111,7 +111,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_released_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_released_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} released",
@@ -167,7 +167,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_syncs_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_syncs_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} syncs",
@@ -223,7 +223,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "expr": "label_replace((histogram_quantile(0.50, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} p50",
@@ -236,7 +236,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.95, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "expr": "label_replace((histogram_quantile(0.95, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} p95",
@@ -249,7 +249,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))",
+          "expr": "label_replace((histogram_quantile(0.99, sum by (le, journal) (rate(dittofs_journal_sync_duration_seconds_bucket{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])))), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} p99",
@@ -318,7 +318,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_freed_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_freed_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} freed",
@@ -331,7 +331,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_repacked_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_repacked_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} repacked",
@@ -344,7 +344,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_segment_reopens_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_segment_reopens_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} segment reopens",
@@ -400,7 +400,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} segments",
@@ -413,7 +413,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} sealed",
@@ -426,7 +426,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} pinned",
@@ -439,7 +439,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} spares",
@@ -452,7 +452,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} reconcile spares",
@@ -465,7 +465,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} headroom short",
@@ -489,25 +489,81 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byRegexp",
-              "options": ".* catalog segments"
+              "id": "byName",
+              "options": "Instance / journal"
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "short"
+                "id": "custom.width",
+                "value": 240
               }
             ]
           },
           {
             "matcher": {
-              "id": "byRegexp",
-              "options": ".* scanned segments"
+              "id": "byName",
+              "options": "Recovery duration"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "s"
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Catalog segments"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Scanned segments"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 160
               }
             ]
           }
@@ -521,15 +577,8 @@
       },
       "id": 7,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
+        "cellHeight": "md",
+        "showHeader": true
       },
       "targets": [
         {
@@ -538,42 +587,59 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_recovery_duration_seconds{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_recovery_duration_seconds{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"recovery duration\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_recovery_catalog_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"catalog segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_recovery_scanned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"scanned segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} {{journal}} recovery duration",
+          "legendFormat": "",
           "range": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_recovery_catalog_segments{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} catalog segments",
-          "range": false,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_recovery_scanned_segments{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} scanned segments",
-          "range": false,
-          "refId": "C"
         }
       ],
       "title": "Recovery",
-      "type": "stat"
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "row",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "share": true,
+              "stream": true,
+              "journal": true
+            },
+            "renameByName": {
+              "recovery duration": "Recovery duration",
+              "catalog segments": "Catalog segments",
+              "scanned segments": "Scanned segments",
+              "row\\metric": "Instance / journal"
+            }
+          }
+        }
+      ],
+      "type": "table"
     },
     {
       "datasource": {
@@ -585,7 +651,72 @@
         "defaults": {
           "unit": "short"
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Instance / stream / journal"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 280
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Through"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Offset"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sequence"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              }
+            ]
+          }
+        ]
       },
       "gridPos": {
         "h": 6,
@@ -605,7 +736,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace(label_replace(dittofs_journal_sync_mark_through{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"stream\", \"journal\")",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_sync_mark_through{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"through\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_offset{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"offset\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sync_mark_sequence{instance=~\"$instance\",journal=~\"$journal\",stream=~\"$stream\"}, \"metric\", \"sequence\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"stream\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -642,14 +773,17 @@
               "__name__": true,
               "instance": true,
               "job": true,
-              "journal": true,
               "service_instance_id": true,
               "service_name": true,
               "share": true,
-              "row": false
+              "journal": true,
+              "stream": true
             },
             "renameByName": {
-              "row\\metric": "Stream / journal"
+              "through": "Through",
+              "offset": "Offset",
+              "sequence": "Sequence",
+              "row\\metric": "Instance / stream / journal"
             }
           }
         }
@@ -674,46 +808,319 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Read-only and failed-sync flags, damaged/rejected segments, tag conflicts and the loss generation. Any alert state needs investigation.",
+      "description": "Read-only and failed-sync flags, damaged/rejected segments, tag conflicts and the loss generation, one row per instance/journal. Any alert state needs investigation.",
       "fieldConfig": {
         "defaults": {
-          "mappings": [
-            {
-              "options": {
-                "0": {
-                  "color": "green",
-                  "text": "OK"
-                },
-                "1": {
-                  "color": "red",
-                  "text": "ALERT"
-                }
-              },
-              "type": "value"
-            }
-          ],
-          "unit": "short",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          }
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "short"
         },
         "overrides": [
           {
             "matcher": {
-              "id": "byRegexp",
-              "options": ".* loss generation"
+              "id": "byName",
+              "options": "Instance / journal"
             },
             "properties": [
+              {
+                "id": "custom.width",
+                "value": 240
+              },
+              {
+                "id": "custom.align",
+                "value": "left"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Read only"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "green",
+                        "text": "OK"
+                      },
+                      "1": {
+                        "color": "red",
+                        "text": "ALERT"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last sync error"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "green",
+                        "text": "OK"
+                      },
+                      "1": {
+                        "color": "red",
+                        "text": "ALERT"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Damaged segments"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Rejected segments"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Tag conflicts"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "text": "0"
+                      },
+                      "1": {
+                        "text": "1"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 1
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Loss generation"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "custom.align",
+                "value": "center"
+              },
               {
                 "id": "mappings",
                 "value": [
@@ -741,100 +1148,27 @@
                     }
                   ]
                 }
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* damaged segments"
-            },
-            "properties": [
+              },
               {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "0": {
-                        "text": "0"
-                      },
-                      "1": {
-                        "text": "1"
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* rejected segments"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "0": {
-                        "text": "0"
-                      },
-                      "1": {
-                        "text": "1"
-                      }
-                    }
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "matcher": {
-              "id": "byRegexp",
-              "options": ".* tag conflicts"
-            },
-            "properties": [
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "type": "value",
-                    "options": {
-                      "0": {
-                        "text": "0"
-                      },
-                      "1": {
-                        "text": "1"
-                      }
-                    }
-                  }
-                ]
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
               }
             ]
           }
         ]
       },
       "gridPos": {
-        "h": 5,
+        "h": 7,
         "w": 24,
         "x": 0,
         "y": 24
       },
       "id": 10,
       "options": {
-        "colorMode": "value",
-        "graphMode": "none",
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
+        "cellHeight": "md",
+        "showHeader": true
       },
       "targets": [
         {
@@ -843,81 +1177,62 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_read_only{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_read_only{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"read only\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_last_sync_error{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"last sync error\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_damaged_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"damaged segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_rejected_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"rejected segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_tag_conflicts{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"tag conflicts\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_loss_generation{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"loss generation\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
           "format": "time_series",
           "instant": true,
-          "legendFormat": "{{instance}} {{journal}} read only",
+          "legendFormat": "",
           "range": false,
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_last_sync_error{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} last sync error",
-          "range": false,
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_damaged_segments{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} damaged segments",
-          "range": false,
-          "refId": "C"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_rejected_segments{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} rejected segments",
-          "range": false,
-          "refId": "D"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_tag_conflicts{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} tag conflicts",
-          "range": false,
-          "refId": "E"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "dittofs_journal_loss_generation{instance=~\"$instance\",journal=~\"$journal\"}",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "{{instance}} {{journal}} loss generation",
-          "range": false,
-          "refId": "F"
         }
       ],
       "title": "State flags",
-      "type": "stat"
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "row",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "share": true,
+              "stream": true,
+              "journal": true
+            },
+            "renameByName": {
+              "read only": "Read only",
+              "last sync error": "Last sync error",
+              "damaged segments": "Damaged segments",
+              "rejected segments": "Rejected segments",
+              "tag conflicts": "Tag conflicts",
+              "loss generation": "Loss generation",
+              "row\\metric": "Instance / journal"
+            }
+          }
+        }
+      ],
+      "type": "table"
     },
     {
       "datasource": {
@@ -943,7 +1258,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 31
       },
       "id": 11,
       "options": {
@@ -964,7 +1279,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_reservation_refused_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_reservation_refused_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} reservation refused",
@@ -977,7 +1292,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_spare_refusals_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_spare_refusals_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} spare refusals",
@@ -990,7 +1305,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_index_refusals_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_index_refusals_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} index refusals",
@@ -1003,7 +1318,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_fill_refused_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_fill_refused_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} fill refused",
@@ -1016,7 +1331,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_headroom_draws_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_headroom_draws_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} headroom draws",
@@ -1064,7 +1379,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 31
       },
       "id": 12,
       "options": {
@@ -1085,7 +1400,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_sync_failures_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_sync_failures_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} sync failures",
@@ -1098,7 +1413,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_sync_reappended_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_sync_reappended_bytes_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} re-appended bytes",
@@ -1133,7 +1448,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 37
+        "y": 39
       },
       "id": 13,
       "options": {
@@ -1154,7 +1469,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum by (outcome) (rate(dittofs_journal_corrupt_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval]))",
+          "expr": "label_replace((sum by (outcome) (rate(dittofs_journal_corrupt_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval]))), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{outcome}}",
@@ -1189,7 +1504,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 37
+        "y": 39
       },
       "id": 14,
       "options": {
@@ -1210,7 +1525,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_torn_tails_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_torn_tails_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} torn tails",
@@ -1223,7 +1538,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_scan_resyncs_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_scan_resyncs_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} scan resyncs",
@@ -1236,7 +1551,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_stale_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_stale_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} stale extents",
@@ -1249,7 +1564,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_superseded_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_superseded_extents_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} superseded extents",
@@ -1262,7 +1577,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(dittofs_journal_double_retires_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])",
+          "expr": "label_replace((rate(dittofs_journal_double_retires_total{instance=~\"$instance\",journal=~\"$journal\"}[$__rate_interval])), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} double retires",
@@ -1297,7 +1612,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 45
+        "y": 47
       },
       "id": 15,
       "options": {
@@ -1326,7 +1641,7 @@
           "refId": "A"
         }
       ],
-      "title": "Export omissions",
+      "title": "Scrapes omitting journal metrics",
       "type": "timeseries"
     }
   ],
@@ -1378,7 +1693,7 @@
         "options": [],
         "query": "label_values(dittofs_journal_max_bytes{instance=~\"$instance\"}, journal)",
         "refresh": 1,
-        "regex": "",
+        "regex": "/^(?<value>(?<text>.{8}).*)$/",
         "sort": 1,
         "type": "query",
         "allValue": ".*"
@@ -1424,15 +1739,15 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "definition": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
         "includeAll": true,
         "label": "Share",
         "multi": true,
         "name": "share",
         "options": [],
-        "query": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "query": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
         "refresh": 1,
-        "regex": "",
+        "regex": "/^(?<value>(?<text>.{8}).*)$/",
         "sort": 1,
         "type": "query",
         "allValue": ".*"
