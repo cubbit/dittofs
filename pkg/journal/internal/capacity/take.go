@@ -95,10 +95,13 @@ type Config struct {
 	// the ready ones less those owed to open holds.
 	ReadySpares func() int
 
-	// MakingSpares reports the content spares being made: their caps are
-	// already in Footprint, but no take can reach them yet. A write whose
-	// uncovered need they would cover is refused naming the spare pool
-	// (retry-later), not the journal's maximum.
+	// MakingSpares reports the content spares being made, counted from before
+	// the maker reserves their cap until the spare lands or fails: no take can
+	// reach them yet, and a snapshot can see one whose cap is not in Footprint
+	// yet. A write whose uncovered need they would cover is refused naming the
+	// spare pool (retry-later), not the journal's maximum. A make seen before
+	// its cap is reserved makes that answer transient; the next attempt
+	// re-reads both.
 	MakingSpares func() int
 
 	// Hold reserves n content spares from the pool for the grant, returned
@@ -476,14 +479,19 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// section, as snapshots: the pool's ReadySpares and MakingSpares and the
 	// set's Footprint each take a lock of this same capacity domain, and no
 	// two locks of one domain are held at once (RFC 1 §8.3) — the section
-	// would nest c.mu over them. A snapshot is safe to decide on because the
-	// reservation of uncovered segments below and the hold's own
-	// all-or-nothing refusal are what keep it honest: a snapshot that
-	// overstates the ready spares or understates the footprint admits an
-	// uncovered need whose hold the pool then refuses whole, and both
-	// directions fail closed. The deadlocked alternative — holding c.mu
-	// across the pool's or the set's own lock — is what the ordering
-	// forbids.
+	// would nest c.mu over them. Footprint is read before MakingSpares
+	// because the pool counts a make from before it reserves its cap: a make
+	// that starts between the two reads is in the making snapshot but not the
+	// footprint, so it can only turn the answer into the spare pool's
+	// retry-later; the reverse order read the cap without the make and
+	// refused the journal's maximum while the make was in flight. A snapshot
+	// is safe to decide on because the reservation of uncovered segments
+	// below and the hold's own all-or-nothing refusal are what keep it
+	// honest: a snapshot that overstates the ready spares or understates the
+	// footprint admits an uncovered need whose hold the pool then refuses
+	// whole, and both directions fail closed. The deadlocked alternative —
+	// holding c.mu across the pool's or the set's own lock — is what the
+	// ordering forbids.
 	//
 	// The headroom's gate reads the set's footprint without a lock, and a
 	// read in the middle of a recycle errs high, never low, so the gate fails
@@ -503,8 +511,8 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		return g, err
 	}
 	readySnap := c.cfg.ReadySpares()
-	makingSnap := c.cfg.MakingSpares()
 	footSnap := c.cfg.Footprint()
+	makingSnap := c.cfg.MakingSpares()
 	// The share's settled figure is seeded once per tag, read from the set
 	// before the section — the set's lock is of this same domain, so the
 	// seed never runs under mu — and every move after the seed is this
@@ -910,11 +918,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			k := int64(c.pendingSeats + uncovered)
 			headroom := c.cfg.MaxBytes - footSnap - c.reservedAsk
 			if k > headroom/c.cfg.SegmentCap {
-				// A make in flight is already in the footprint: its cap was
-				// reserved before it allocates. Once it lands it covers this
-				// write's need, so the maximum is not exceeded and the
-				// refusal is the spare pool's (retry-later), not the
-				// journal's. A make that fails is seen by the next attempt.
+				// A make in flight is counted from before it reserves its cap,
+				// so a snapshot can see one whose cap is not in the footprint
+				// yet. Once it lands it covers this write's need, so the
+				// maximum is not exceeded and the refusal is the spare pool's
+				// (retry-later), not the journal's. A make that fails, or has
+				// not reserved yet, is seen by the next attempt.
 				if k-int64(makingSnap) <= headroom/c.cfg.SegmentCap {
 					ln.mu.Unlock()
 					c.mu.Unlock()

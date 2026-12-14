@@ -1112,9 +1112,10 @@ func (p *Pool) ReadyContent() int {
 	return max(len(p.ready[Content])-int(p.held.Load()), 0)
 }
 
-// MakingContent returns the content spares being made: the makes whose cap
-// is already reserved against the maximum and whose segment is not ready
-// yet. It takes the pool's lock briefly and makes no I/O.
+// MakingContent returns the content spares being made, counted from before
+// the maker reserves their cap against the maximum until the spare lands or
+// fails: a snapshot can see a make whose cap is not reserved yet. It takes
+// the pool's lock briefly and makes no I/O.
 func (p *Pool) MakingContent() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()

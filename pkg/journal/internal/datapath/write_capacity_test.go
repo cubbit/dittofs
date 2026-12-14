@@ -76,23 +76,23 @@ func TestAWriteAtTheMaximumWithASpareInFlightIsRefusedSpare(t *testing.T) {
 // with no make in flight, a write that needs a segment at the maximum is
 // refused naming the journal, the limit only reclamation clears.
 func TestAWriteAtTheMaximumWithNoSpareInFlightIsRefusedJournal(t *testing.T) {
-	c, seam := newTestCore(t, capacityCoreOption(5*testSegmentCap))
+	c, _ := newTestCore(t, capacityCoreOption(4*testSegmentCap))
 	s := mustShare(t, c, 1)
 	f := testFile(1)
 	ctx := context.Background()
 
-	// Take every ready spare with no make able to replace it: the gate fails
-	// any make the drain's kick starts, so the pool stands idle with nothing
-	// in flight and the write's need is a real one.
-	if err := seam.Schedule(kit.Failing(kit.OpAllocate, "*", 0, errMakeSpares)); err != nil {
-		t.Fatalf("Schedule: %v", err)
-	}
+	// Take every ready spare: at four caps the maximum refuses every refill
+	// before a make can start, so the pool stands idle with nothing in flight
+	// and the write's need is a real one.
 	for c.pool.ReadyContent() > 0 {
 		if _, err := c.pool.Take(segment.Content); err != nil {
 			t.Fatalf("Take of a ready content spare: %v", err)
 		}
 	}
 	waitPoolIdle(t, c)
+	if got := c.pool.MakingContent(); got != 0 {
+		t.Fatalf("MakingContent = %d, want 0: the maximum refuses every refill", got)
+	}
 	_ = refused(t, func() error {
 		_, err := c.WriteAt(ctx, s, f, 0, []byte("x"), 1)
 		return err
