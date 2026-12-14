@@ -252,7 +252,7 @@ type SetupStep struct {
 // object's creation does not move an earlier one's directory time. Object k
 // is written as step TreeStepBase+k, so its bytes differ from every plan
 // step's and every other object's under the same pattern.
-func (t Tree) SetupSteps() []SetupStep {
+func (t Tree) SetupSteps(proto string) []SetupStep {
 	var steps []SetupStep
 	add := func(k int, op, out string, kv ...string) {
 		s := Step{User: "admin", Op: op, Args: map[string]string{}, Out: out}
@@ -277,7 +277,9 @@ func (t Tree) SetupSteps() []SetupStep {
 	}
 	for k := len(t) - 1; k >= 0; k-- {
 		add(k, "utimensat", "", "path", t[k].Path, "atime", treeMtime(k), "mtime", treeMtime(k))
-		add(k, "setbtime", "", "path", t[k].Path, "t", treeBtime(k))
+		if proto != "nfs" { // setbtime writes a cifs xattr
+			add(k, "setbtime", "", "path", t[k].Path, "t", treeBtime(k))
+		}
 	}
 	return steps
 }

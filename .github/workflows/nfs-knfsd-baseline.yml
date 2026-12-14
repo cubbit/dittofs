@@ -1,14 +1,16 @@
 # nfstest knfsd baseline
 #
-# Runs nfstest's dio and delegation modules, and cache on NFSv3, against the
-# Linux kernel NFS server on the same runner image the nightly nfstest cells use, and uploads
-# test/nfs-mount/nfstest/baseline-knfsd.md. That file is committed by hand from
-# the artifact: it is the evidence the nfstest known-failure tables cite when a
-# row is about the kernel client rather than DittoFS.
+# Runs nfstest against the Linux kernel's NFS server as the nightly's nfstest cells run it
+# against DittoFS: the same six mount-option sets, one job each, the same modules and flags
+# (test/nfs-mount/nfstest/tests.txt), the flake's nfstest package, and the same runner label,
+# so the same kernel client. It uploads each set's results and
+# test/nfs-mount/nfstest/baseline-knfsd.md. That file is committed by hand from the artifact:
+# with the run's URL, it is the evidence a known-failure entry cites when a failure is the
+# kernel client's rather than DittoFS's.
 #
 # Not a CI gate: it measures a third-party server, so its verdict says nothing
-# about any given commit, and its results don't change from night to night. It
-# runs on demand only, when a known-failure row needs fresh evidence.
+# about any given commit. It runs on demand only, when a known-failure entry needs fresh
+# evidence, or the runner image's kernel has moved since the last run.
 
 name: nfstest knfsd baseline
 
@@ -16,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       variants:
-        description: 'Option sets to run, comma-separated (blank runs all)'
+        description: 'Option sets to run, comma-separated (blank runs all six)'
         type: string
         default: ''
 
@@ -28,41 +30,105 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  baseline:
-    name: nfstest against knfsd
+  plan:
+    name: Option sets
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    outputs:
+      sets: ${{ steps.sets.outputs.sets }}
+    steps:
+      - name: List the option sets
+        id: sets
+        env:
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          sets=$(jq -cn --arg v "$VARIANTS" '$v | split(",") | map(select(. != ""))
+            | if . == [] then ["default", "v3", "v4.0", "v4.1", "v4.1-noac", "v4.1-smallio"] else . end')
+          echo "sets=$sets" >> "$GITHUB_OUTPUT"
+
+  baseline:
+    name: nfstest against knfsd (${{ matrix.set }})
+    needs: plan
+    # The nightly's nfstest cells run on ubuntu-latest (their place is ubuntu).
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        set: ${{ fromJSON(needs.plan.outputs.sets) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install kernel NFS server and suite dependencies
+      - name: Install the kernel NFS server and the clients' tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y nfs-kernel-server nfs-common rpcbind openssh-server iproute2 tcpdump
+          sudo apt-get install -y nfs-kernel-server nfs-common rpcbind openssh-server iproute2 tcpdump netcat-openbsd
           sudo modprobe nfsd || echo "WARNING: could not load nfsd"
 
-      - name: Cache the upstream suites
-        uses: actions/cache@v6
-        with:
-          path: test/nfs-mount/.cache
-          key: nfs-mount-suites-${{ hashFiles('test/nfs-mount/fetch.sh') }}
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      # Reads the shared cache only: a dispatch is not trusted to write it.
+      - name: Setup Nix cache
+        uses: ./.github/actions/nix-cache
+
+      - name: Build nfstest
+        id: nfstest
+        run: echo "path=$(nix build .#nfstest --no-link --print-out-paths)" >> "$GITHUB_OUTPUT"
 
       - name: Run nfstest against knfsd
         env:
-          VARIANTS: ${{ inputs.variants }}
+          SET: ${{ matrix.set }}
+          NFSTEST: ${{ steps.nfstest.outputs.path }}
         run: |
-          sudo ./test/nfs-mount/nfstest/baseline-knfsd.sh ${VARIANTS:+--variants "$VARIANTS"}
-          cat test/nfs-mount/nfstest/baseline-knfsd.md >>"$GITHUB_STEP_SUMMARY"
+          uname -r
+          sudo --preserve-env=ImageOS,ImageVersion ./test/nfs-mount/nfstest/baseline-knfsd.sh \
+            --nfstest "$NFSTEST" --variants "$SET"
+          cat test/nfs-mount/nfstest/baseline-knfsd.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload baseline
+      - name: Upload the results
         if: always()
-        # A lost diagnostics zip must not invert the verdict of the run step.
-        continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nfstest-knfsd-${{ matrix.set }}
+          path: test/nfs-mount/nfstest/results/
+          retention-days: 90
+
+  report:
+    name: Report
+    needs: baseline
+    if: always() && needs.baseline.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: nfstest-knfsd-*
+          path: ${{ runner.temp }}/sets
+
+      # Each job's results directory holds its own option set and a meta file; the report reads
+      # one directory, so the sets are gathered into one, under the first job's meta, with the
+      # kernels every job ran on.
+      - name: Write the report
+        run: |
+          merged="$RUNNER_TEMP/merged"
+          mkdir -p "$merged"
+          for meta in "$RUNNER_TEMP"/sets/*/baseline-knfsd-*/meta; do
+            dir=$(dirname "$meta")
+            [ -f "$merged/meta" ] || cp "$meta" "$merged/meta"
+            find "$dir" -mindepth 1 -maxdepth 1 -type d -exec cp -a {} "$merged/" \;
+          done
+          kernels=$(sed -n 's/^kernel=//p' "$RUNNER_TEMP"/sets/*/baseline-knfsd-*/meta | sort -u | paste -sd, -)
+          sed -i "s/^kernel=.*/kernel=$kernels/" "$merged/meta"
+          ./test/nfs-mount/nfstest/baseline-knfsd.sh --report-only "$merged"
+          cat test/nfs-mount/nfstest/baseline-knfsd.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nfstest-knfsd-baseline
-          path: |
-            test/nfs-mount/nfstest/baseline-knfsd.md
-            test/nfs-mount/nfstest/results/
-          retention-days: 30
+          path: test/nfs-mount/nfstest/baseline-knfsd.md
+          retention-days: 90

@@ -5,9 +5,8 @@
 # (default https://slack.com/api).
 #
 # The scenarios keep their own threads (report.sh). Any other notifier posts each result as a reply
-# in its thread of the day (slack_day). A result that changes its state, a new failure or flag or
-# the recovery from them, shows in the channel too (slack's BROADCAST); one that repeats the state
-# stays in the thread.
+# in its thread of the day (slack_day). A reply stays in its thread: only a thread's first message
+# shows in the channel.
 # decision: this file sits beside report.sh, in the directory both the scenario runs and the tree
 # night.sh extracts already hold, so neither has to take in another one.
 
@@ -16,10 +15,10 @@ slack_on() {
     test -s "$SLACK_DIR/slack-token" && test -s "$SLACK_DIR/slack-channel"
 }
 
-# slack TEXT [THREAD] [BROADCAST]: posts TEXT and prints the new message's ts. The first line is the
-# message, the rest a colored attachment: red failing, yellow slow, green passing. With THREAD it is
-# a reply there; BROADCAST=yes shows the reply in the channel too. Does nothing without a token and
-# a channel. The token goes to curl on stdin, never on the command line.
+# slack TEXT [THREAD]: posts TEXT and prints the new message's ts. The first line is the message,
+# the rest a colored attachment: red failing, yellow slow, green passing. With THREAD it is a reply
+# there, which never also shows in the channel. Does nothing without a token and a channel. The
+# token goes to curl on stdin, never on the command line.
 slack() {
     slack_on || return 0
     local TEXT COLOR TITLE DETAILS BODY
@@ -33,7 +32,6 @@ slack() {
     # A one-line text is its title alone: it gets no attachment, which would repeat it.
     case "$TEXT" in *\\n*) DETAILS="${TEXT#*\\n}" ;; *) DETAILS="" ;; esac
     BODY="{\"channel\":\"$(cat "$SLACK_DIR/slack-channel")\",\"text\":\"$TITLE\"${DETAILS:+,\"attachments\":[{\"color\":\"$COLOR\",\"text\":\"$DETAILS\",\"mrkdwn_in\":[\"text\"]\}]}${2:+,\"thread_ts\":\"$2\"}"
-    test "${3:-no}" = no || BODY="$BODY,\"reply_broadcast\":true"
     printf 'header = "Authorization: Bearer %s"\n' "$(cat "$SLACK_DIR/slack-token")" |
         curl -sf -K - -H 'Content-Type: application/json; charset=utf-8' -d "$BODY}" "${SLACK_API:-https://slack.com/api}/chat.postMessage" |
         grep -oE '"ts": *"[0-9]+\.[0-9]+"' | head -1 | grep -oE '[0-9]+\.[0-9]+' || true
@@ -51,7 +49,7 @@ slack_day() {
     read -r day ts 2>/dev/null <"$1" || true
     if test "$day" != "$today"; then
         ts="$(slack ":calendar: *$2, $today*
-Each result of the day is a reply in this thread; a change also shows in the channel.")"
+Each result of the day is a reply in this thread.")"
         test -z "$ts" || echo "$today $ts" >"$1"
     fi
     echo "$ts"

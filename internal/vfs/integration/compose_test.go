@@ -1,5 +1,3 @@
-//go:build engine_conformance
-
 // Package integration runs the filesystem service over the engine: the
 // filesystem built over the engine fixture's real journal, metadata store,
 // open-state table and test clock, with faults injected below them.

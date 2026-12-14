@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 )
@@ -102,7 +103,10 @@ type seamFile struct {
 	closed bool
 }
 
-var _ storage.File = (*seamFile)(nil)
+var (
+	_ storage.File         = (*seamFile)(nil)
+	_ storage.VectorWriter = (*seamFile)(nil)
+)
 
 // enter is Seam.enter for a call on the file. A call on a closed file fails
 // with ErrClosed before it is held or the fault is consulted, and again after
@@ -229,6 +233,26 @@ func (sf *seamFile) readDurable(p []byte, off int64) (int, error) {
 
 	return n, nil
 }
+
+// WritevAt is WriteAt of the buffers' concatenation: the seam records,
+// tears, drops and fails it as that one write, the single write the kernel
+// makes of a vectored one, so a journal over the seam takes its vectored path
+// under every fault a WriteAt takes. The concatenation is joined in a pooled
+// buffer, which WriteAt keeps no slice of (it records copies), so a counted
+// allocation measured over the seam is the journal's own.
+func (sf *seamFile) WritevAt(bufs [][]byte, off int64) (int, error) {
+	joined := joinedBufs.Get().(*[]byte)
+	for _, b := range bufs {
+		*joined = append(*joined, b...)
+	}
+	n, err := sf.WriteAt(*joined, off)
+	*joined = (*joined)[:0]
+	joinedBufs.Put(joined)
+	return n, err
+}
+
+// joinedBufs holds the buffers WritevAt joins a vectored write's buffers in.
+var joinedBufs = sync.Pool{New: func() any { return new([]byte) }}
 
 func (sf *seamFile) WriteAt(p []byte, off int64) (int, error) {
 	defer sf.seam.call()()

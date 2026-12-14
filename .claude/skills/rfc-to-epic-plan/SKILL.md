@@ -289,9 +289,9 @@ principles", since neither document holds a copy.
   from memory. A subagent, which cannot ask, writes the recommended option in place, marks
   it "pending the user's answer" in the open points, and returns the questions in its
   report. A pending mark is an open point as Step 3 allows, never a bare TBD: the pull
-  request opens as a draft, without auto-merge (an exception to `pr-opening`'s "always
-  enable auto-merge"), with the question under "Decision needed". It leaves draft, with
-  auto-merge on, once the answer is folded in and the mark goes.
+  request opens as a draft, with the question under "Decision needed". It leaves draft
+  once the answer is folded in and the mark goes, and is armed as `pr-opening` says: once
+  its head is approved with no open thread.
 - **Show the surface before it is settled.** The report lists the target tree (a plan's §4.1
   directory layout, an epic document's §5) and, for an epic document, the exported
   signatures in its Deliverables, for the user to approve before any code is written.

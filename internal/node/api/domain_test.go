@@ -633,6 +633,63 @@ func TestOfflineJoinDomain(t *testing.T) {
 	}
 }
 
+// While a provisioning file declares identity.netbios_name, a join naming
+// another account is refused 409 managed naming the source before anything
+// is written: no operation, no machine password version, the online join's
+// credential released and the name and its mark as they were, the refusal
+// audited. A join of the declared name, given with its $ and in lower case,
+// is admitted.
+func TestJoinRefusedOverAManagedNetBIOSName(t *testing.T) {
+	const user = "Administrator@AD.EXAMPLE"
+	m := markOf("/etc/dittofs/provision.yaml")
+	for _, tc := range []struct{ mode, other, same string }{
+		{"online", onlineJoin(`,"account":"OTHER"`, user, "adm1n"), onlineJoin(`,"account":"dittofs$"`, user, "adm1n")},
+		{"offline", offlineJoin("OTHER$", "C0mputer-pw"), offlineJoin("dittofs$", "C0mputer-pw")},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			d := serveDomain(t, true)
+			d.mark(t, func(tx entity.ControlPlaneTx) error {
+				_, err := tx.PutSetting(entity.Setting{Scope: installation, Key: "identity.netbios_name", Value: []byte(`"DITTOFS"`), Managed: m}, 0)
+				return err
+			})
+			name := func() entity.Setting {
+				s, _, err := d.store.Setting(t.Context(), installation, "identity.netbios_name")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			before := name()
+			r := d.do(t, http.MethodPost, joinPath, tc.other)
+			if r.status != http.StatusConflict {
+				t.Fatalf("a join of another account: answered %d %s, want 409 managed naming %s", r.status, r.body, m.Source)
+			}
+			if p := r.problem(t); p.Code != apiv1.CodeManaged || !slices.Equal(p.Names, []string{m.Source}) {
+				t.Errorf("a join of another account: problem code %q names %v, want %q naming %s", p.Code, p.Names, apiv1.CodeManaged, m.Source)
+			}
+			if after := name(); !bytes.Equal(after.Value, before.Value) || after.Managed != m || after.Generation != before.Generation {
+				t.Errorf("identity.netbios_name after the refusal: %s %+v generation %d, want %s %+v generation %d",
+					after.Value, after.Managed, after.Generation, before.Value, m, before.Generation)
+			}
+			if ops := d.operations(t); len(ops) != 0 {
+				t.Errorf("operations after the refusal: %+v, want none", ops)
+			}
+			if in := d.installationRecord(t); in.MachinePassword != (entity.SecretRef{}) {
+				t.Errorf("machine password named after the refusal: %v, want none", in.MachinePassword)
+			}
+			if h := d.joins.taken(); slices.ContainsFunc(h, func(h held) bool { return !h.released }) {
+				t.Errorf("holds after the refusal %+v, want every one released", h)
+			}
+			if got, want := outcomes(d.audits(t)), []string{"refused: managed"}; !slices.Equal(got, want) {
+				t.Errorf("audit records after the refusal %v, want %v", got, want)
+			}
+			if r := d.do(t, http.MethodPost, joinPath, tc.same); r.status != http.StatusAccepted {
+				t.Errorf("a join of the declared name: answered %d %s, want 202", r.status, r.body)
+			}
+		})
+	}
+}
+
 // A leave the request itself rules out is refused 400 naming the field,
 // before anything is held or written: an Idempotency-Key, an online leave
 // missing the administrator's name or password, an offline leave carrying a

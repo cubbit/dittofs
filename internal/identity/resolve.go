@@ -615,7 +615,9 @@ func forwarded(id identity.Identity) error {
 
 // live is p's user or machine record, refusing one disabled or deleted,
 // counted under reason when it names one; any other principal passes, with
-// the zero record.
+// the zero record. Under reasonDisabled p is the caller's own mapped
+// principal, and the refusal is a *ReleaseOnly naming it; the Anonymous a
+// squash acts as is refused plainly.
 func live(ctx context.Context, pr metadata.Principals, p entity.Principal, reason string) (entity.User, error) {
 	if p.Kind != entity.PrincipalUser && p.Kind != entity.PrincipalMachine {
 		return entity.User{}, nil
@@ -626,6 +628,9 @@ func live(ctx context.Context, pr metadata.Principals, p entity.Principal, reaso
 	}
 	if err != nil || u.Disabled {
 		refused := fmt.Errorf("%w: the principal is disabled or deleted", vfserr.ErrAccess)
+		if reason == reasonDisabled {
+			refused = &identity.ReleaseOnly{Mapped: p, Err: refused}
+		}
 		if reason == "" {
 			return u, refused
 		}

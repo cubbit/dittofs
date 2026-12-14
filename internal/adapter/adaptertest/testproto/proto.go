@@ -730,12 +730,12 @@ func (p *Protocol) read(ctx context.Context, r *core.Request, req *readReq) (*re
 		return nil, err
 	}
 	data := make([]byte, req.count)
-	n, eof, err := p.d.VFS.Read(ctx, r.Call, vfs.Anonymous(s.fh), req.off, data)
+	rd, err := p.d.VFS.Read(ctx, r.Call, vfs.Anonymous(s.fh), req.off, data)
 	if err != nil {
 		return nil, err
 	}
 
-	return &readRep{eof: eof, data: data[:n]}, nil
+	return &readRep{eof: rd.EOF, data: data[:rd.N]}, nil
 }
 
 // encodeRead appends the eof byte, 1 where the file ends at the data, then

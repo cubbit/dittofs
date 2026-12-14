@@ -594,3 +594,34 @@ func TestClientChangesAndSetsPasswords(t *testing.T) {
 		t.Errorf("a sign-in with the password SetPassword set: %v", err)
 	}
 }
+
+// :set-password of a user a provisioning file declares is accepted, since a
+// password is no field a file declares, and keeps the user's mark, while a
+// write of the user's spec is refused 409 managed naming the source.
+func TestSetPasswordOfAManagedUser(t *testing.T) {
+	s := newAuthNode(t)
+	admin := s.tokens(t, "admin", adminPassword).Access
+	p := s.h.Account(t, "pat", "pat's password", entity.RoleNone)
+	mark := entity.Managed{Source: "site", Name: "pat", Revision: 7}
+	cp := s.h.Store().ControlPlane()
+	if err := cp.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		u, _, err := tx.User(p)
+		if err != nil {
+			return err
+		}
+		u.Managed = mark
+		_, err = tx.PutUser(u, u.Generation, entity.Alloc{})
+		return err
+	}); err != nil {
+		t.Fatalf("mark pat: %v", err)
+	}
+	wantStatus(t, "a PATCH of the managed user", s.send(t, http.MethodPatch, userPath(p), admin, map[string]any{"spec": map[string]any{"disabled": true}}, "If-Match", s.etag(t, admin, p)),
+		http.StatusConflict, apiv1.CodeManaged)
+	if r := s.setPassword(t, admin, p, "set by the admin"); r.status != http.StatusOK {
+		t.Fatalf(":set-password of the managed user: answered %d %s, want 200", r.status, r.body)
+	}
+	if u, _, err := cp.User(t.Context(), p); err != nil || u.Managed != mark {
+		t.Errorf("pat after :set-password: mark %+v (%v), want %+v", u.Managed, err, mark)
+	}
+	s.tokens(t, "pat", "set by the admin")
+}

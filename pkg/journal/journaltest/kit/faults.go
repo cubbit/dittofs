@@ -1,6 +1,17 @@
 package kit
 
-import "github.com/cubbit/dittofs/pkg/sim"
+import (
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/sim"
+)
+
+// FaultDelay waits out a simulated slow design's latency.
+//
+// decision: FaultDelay is only for a fault's own latency, never for a test's
+// wait on an event; the check cannot see a non-test file, so the rule lives
+// here. Overturned if a caller uses it to wait for the code under test.
+func FaultDelay(d time.Duration) { <-time.After(d) }
 
 // Rule selects some of the seam's calls and what the seam does with them: the
 // calls of an op on a file whose name matches a key pattern, as sim.Match
@@ -127,4 +138,15 @@ func (s *Seam) Schedule(rules ...Rule) error {
 	s.SetFault(fault)
 
 	return nil
+}
+
+// LosingFrom is Dropping for the writes whose call site matches caller.
+func LosingFrom(caller, key string, count int) Rule {
+	return Rule{
+		Op:     OpWrite,
+		Key:    key,
+		Caller: caller,
+		Count:  count,
+		Action: sim.FaultAction{TearAfter: sim.Lose},
+	}
 }

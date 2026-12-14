@@ -210,6 +210,9 @@ const (
 	WaitPoll     = state.WaitPoll
 	WaitCallback = state.WaitCallback
 
+	// DefaultLease is the client lease a node arms until it is set.
+	DefaultLease = state.DefaultLease
+
 	RevokedLeaseExpired = state.RevokedLeaseExpired
 	RevokedByAdmin      = state.RevokedByAdmin
 	RevokedGrant        = state.RevokedGrant
@@ -549,6 +552,15 @@ type CreateArgs struct {
 	Unchecked bool
 	Umask     uint32
 	ACL       *ACLSet
+}
+
+// ReadResult is what Read answers: N, the bytes read, whether they reach the
+// file's end, and the file's attributes as the read judged them, under the
+// admission hold that read its bytes, so its size is the size at the read.
+type ReadResult struct {
+	N    int
+	EOF  bool
+	File File
 }
 
 // WriteResult is what Write answers.

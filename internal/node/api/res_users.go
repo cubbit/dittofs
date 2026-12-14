@@ -117,7 +117,7 @@ func roleWrite(ctx context.Context, before, after entity.APIRole) error {
 }
 
 func userOf(u entity.User) apiv1.User {
-	return apiv1.User{ID: idString(u.Principal.ID), Generation: u.Generation, Spec: userSpecOf(u)}
+	return apiv1.User{ID: idString(u.Principal.ID), Generation: u.Generation, Spec: userSpecOf(u), Managed: managedOf(u.Managed)}
 }
 
 // userAt is the user principal a path's ID names.
@@ -137,7 +137,13 @@ var users = writing[userDoc]{kind: entity.ResourceUser, raises: true, read: func
 		return false, errNotFound
 	}
 	return hiddenFrom(ctx, u), err
-}}
+}, managed: userMark}
+
+// userMark is a user's provisioning mark.
+func userMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	u, _, err := tx.User(userAt(id))
+	return u.Managed, err
+}
 
 // createUser is POST /users: a user of the spec's name and role, its uid
 // the one the spec names or, when it names none, one allocated from
@@ -150,21 +156,21 @@ var users = writing[userDoc]{kind: entity.ResourceUser, raises: true, read: func
 // uid another principal holds is refused by the store, and a uid of 0 here.
 // Its Kerberos name is stored linked as the pre-write step asked the
 // directory. A role is given by an admin only.
-func createUser(ctx context.Context, rq request[userDoc], link krbLink, tx entity.ControlPlaneTx) (apiv1.User, [16]byte, error) {
-	sp := rq.Body.Spec
+func createUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, krbLink]) (apiv1.User, [16]byte, error) {
+	sp := in.Body.Spec
 	role, err := specRole(sp.Role)
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := roleWrite(ctx, entity.RoleNone, role); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	ids, err := withNumber(nil, entity.SchemeUID, sp.UID, "spec.uid")
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
-	if ids, err = withKerberos(tx, rq.start, ids, sp.Kerberos, link); err != nil {
-		return apiv1.User{}, rq.ID, err
+	if ids, err = withKerberos(tx, in.start, ids, sp.Kerberos, in.Step); err != nil {
+		return apiv1.User{}, in.ID, err
 	}
 	u := entity.User{Principal: entity.NewUser(), Name: sp.Name, Email: sp.Email, Disabled: sp.Disabled, IDs: ids, Role: role}
 	if err := newName(sp.Name); err != nil {
@@ -200,46 +206,53 @@ func createUser(ctx context.Context, rq request[userDoc], link krbLink, tx entit
 // user's sessions and tokens survive it and its next call is checked against
 // the new role. A Kerberos name it keeps keeps its link; a new one is stored
 // linked as the pre-write step asked the directory.
-func putUser(ctx context.Context, rq request[userDoc], link krbLink, tx entity.ControlPlaneTx) (apiv1.User, [16]byte, error) {
-	sp := rq.Body.Spec
-	u, _, err := tx.User(userAt(rq.ID))
+func putUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, krbLink]) (apiv1.User, [16]byte, error) {
+	sp := in.Body.Spec
+	u, _, err := tx.User(userAt(in.ID))
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	was := u
 	role, err := specRole(sp.Role)
 	if err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := roleWrite(ctx, u.Role, role); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := named(u.Name, sp.Name); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if err := emailFor(u, sp.Email); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	if u.IDs, err = withNumber(u.IDs, entity.SchemeUID, sp.UID, "spec.uid"); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
-	if u.IDs, err = withKerberos(tx, rq.start, u.IDs, sp.Kerberos, link); err != nil {
-		return apiv1.User{}, rq.ID, err
+	if u.IDs, err = withKerberos(tx, in.start, u.IDs, sp.Kerberos, in.Step); err != nil {
+		return apiv1.User{}, in.ID, err
 	}
 	if err := kerberosNeedsUID(was.IDs, u.IDs); err != nil {
-		return apiv1.User{}, rq.ID, err
+		return apiv1.User{}, in.ID, err
 	}
 	u.Name, u.Email, u.Disabled, u.Role = sp.Name, sp.Email, sp.Disabled, role
-	if u.Generation, err = tx.PutUser(u, rq.Expect, entity.Alloc{}); err != nil {
-		return apiv1.User{}, rq.ID, nameField("spec.name", err)
+	if u.Generation, err = tx.PutUser(u, in.Expect, entity.Alloc{}); err != nil {
+		return apiv1.User{}, in.ID, nameField("spec.name", err)
 	}
-	return userOf(u), rq.ID, checkLastAdmin(tx, was, u)
+	return userOf(u), in.ID, checkLastAdmin(tx, was, u)
 }
 
 // deleteUser is DELETE /users/{id}: DeleteUser's mark under the generation
 // If-Match names, from which the user is found by no name or ID and
 // admitted nowhere; the operation the row starts drops the rest. Deleting
 // the last enabled admin is refused.
+//
+// decision: the delete is accepted when a record a provisioning file
+// declares names this one, such as a declared grant naming a user the API
+// created: the provisioning file's specification lets a file name a
+// record it does not declare, and the next reload is refused unresolved,
+// naming the missing record, so the loss shows. Refusing the delete would
+// amend that specification; withdraw this if it is.
 func deleteUser(_ context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 	u, _, err := tx.User(userAt(rq.ID))
 	if err != nil {
@@ -482,7 +495,7 @@ func withKerberos(tx entity.ControlPlaneTx, start func(apiv1.OpKind, entity.Reso
 // document read stands for the password by the record's generation, which
 // the set moves, so its audit change is password: set and holds nothing of
 // the password.
-var passwords = writing[apiv1.SetPassword]{kind: entity.ResourceUser, raises: true, hidden: users.hidden,
+var passwords = writing[apiv1.SetPassword]{kind: entity.ResourceUser, raises: true, hidden: users.hidden, managed: userMark,
 	secret: func(path string) bool { return path == "password" },
 	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.SetPassword, uint64, bool, error) {
 		u, ok, err := tx.User(userAt(id))

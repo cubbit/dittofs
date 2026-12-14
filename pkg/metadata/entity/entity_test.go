@@ -71,6 +71,56 @@ func TestRootPrincipal(t *testing.T) {
 	}
 }
 
+// A bare number's ID is fixed, holds its number back, and is shared with no
+// other principal: not the other kind's of the same number, not a
+// well-known's, not a minted one's. Zero is no bare number.
+func TestNumericIDs(t *testing.T) {
+	wellKnown := []Principal{Owner, OwnerGroup, Everyone, OwnerRights, CreatorOwner, CreatorGroup, AuthenticatedUsers,
+		Administrators, System, Network, BuiltinUsers, AnonymousPrincipal, RootPrincipal}
+	for _, n := range []uint32{1, 12, 13, 1000, 65533, 65534, NoID - 1} {
+		u, g := NumericUser(n), NumericGroup(n)
+		if u.ID == g.ID {
+			t.Errorf("NumericUser(%d) and NumericGroup(%d) share the ID %x", n, n, u.ID)
+		}
+		for _, p := range []Principal{u, g} {
+			if got, ok := p.Numeric(); !ok || got != n {
+				t.Errorf("%v.Numeric() = %d, %v; want %d", p, got, ok, n)
+			}
+			if !FixedID(p.ID) || p.WellKnown() {
+				t.Errorf("%v: fixed %v, well-known %v; want fixed and not well-known", p, FixedID(p.ID), p.WellKnown())
+			}
+			for _, w := range wellKnown {
+				if p.ID == w.ID {
+					t.Errorf("%v shares its ID with the well-known %v", p, w)
+				}
+			}
+		}
+	}
+	// The form is stored in file records, so its bytes are fixed.
+	if want := (PrincipalID{11: 0x01, 15: 0x07}); NumericUser(7).ID != want {
+		t.Errorf("NumericUser(7).ID = %x, want %x", NumericUser(7).ID, want)
+	}
+	if want := (PrincipalID{11: 0x02, 14: 0x01, 15: 0x00}); NumericGroup(256).ID != want {
+		t.Errorf("NumericGroup(256).ID = %x, want %x", NumericGroup(256).ID, want)
+	}
+	for _, w := range wellKnown {
+		if !FixedID(w.ID) {
+			t.Errorf("the well-known %v's ID is not fixed", w)
+		}
+	}
+	for range 1000 {
+		if id := NewPrincipalID(); FixedID(id) {
+			t.Fatalf("a minted ID %x is fixed", id)
+		}
+	}
+	for _, p := range []Principal{{Kind: PrincipalUser}, {Kind: PrincipalGroup}, NumericUser(0), NumericGroup(0), NumericUser(NoID), NumericGroup(NoID),
+		{Kind: PrincipalGroup, ID: NumericUser(7).ID}, {Kind: PrincipalSpecial, ID: NumericUser(7).ID}} {
+		if n, ok := p.Numeric(); ok {
+			t.Errorf("%v.Numeric() = %d, true; want no bare number", p, n)
+		}
+	}
+}
+
 func TestEnumText(t *testing.T) {
 	for v := ShareEnabled; v <= ShareRetired; v++ {
 		b, err := v.MarshalText()

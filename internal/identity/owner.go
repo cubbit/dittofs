@@ -115,8 +115,8 @@ func (s *Server) spellOwner(p entity.Principal, scheme identity.Scheme, name str
 
 // findOwner finds the principal an owner string names: a user in owner, a
 // group in owner_group. A name maps by name when its domain is the applied
-// one, ASCII letters folded; a number through the uid or gid index; anything
-// else is ErrUnknownPrincipal.
+// one, ASCII letters folded; a number as a uid or gid does, to its own
+// principal when no record holds it; anything else is ErrUnknownPrincipal.
 //
 // ponytail: a name is found in the store only, so a chown to a directory user
 // never seen before is ErrUnknownPrincipal. Ask the directory under
@@ -283,12 +283,24 @@ func (s *Server) spellWhoWellKnown(p entity.Principal, scheme identity.Scheme) (
 
 // findWho finds the principal a who names: a well-formed S-…@domain by its
 // SID when the domain is the applied one, ASCII letters folded; any other as
-// the owner scheme finds it. A user is found only in who, a group only in
+// the owner scheme finds it, but a number no record holds, which is
+// ErrUnknownPrincipal. A user is found only in who, a group only in
 // who_group, and a well-known principal in either.
 func (s *Server) findWho(ctx context.Context, sp identity.Spelling) (entity.Principal, error) {
 	d, domain, ok := whoSID(sp.Text)
 	if !ok {
-		return s.findOwner(ctx, identity.Spelling{Scheme: whoOwner(sp.Scheme), Text: sp.Text})
+		p, err := s.findOwner(ctx, identity.Spelling{Scheme: whoOwner(sp.Scheme), Text: sp.Text})
+		// decision: a who naming a number no record holds is
+		// ErrUnknownPrincipal, so an entry a client sets names only a record
+		// (RFC 19 §2.8): a deny naming the number would match nobody, since
+		// no caller acts as it. The ceiling: a create by a bare number under
+		// an inheritable CREATOR OWNER or CREATOR GROUP entry stores an entry
+		// naming the number, which reads back as its decimal and cannot be
+		// set back. Accept a number here once a caller can act as one.
+		if _, numeric := p.Numeric(); numeric && err == nil {
+			return entity.Principal{}, vfserr.ErrUnknownPrincipal
+		}
+		return p, err
 	}
 	st := s.state.Load()
 	if st == nil {

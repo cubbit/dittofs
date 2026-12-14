@@ -23,6 +23,7 @@ type faultFile struct{ err error }
 func (f faultFile) ReadAt([]byte, int64) (int, error)       { return 0, f.err }
 func (f faultFile) ReadAtDirect([]byte, int64) (int, error) { return 0, f.err }
 func (f faultFile) WriteAt([]byte, int64) (int, error)      { return 0, f.err }
+func (f faultFile) WritevAt([][]byte, int64) (int, error)   { return 0, f.err }
 func (f faultFile) Allocate(int64, int64) error             { return f.err }
 func (f faultFile) Sync() error                             { return f.err }
 func (f faultFile) Truncate(int64) error                    { return f.err }
@@ -33,8 +34,9 @@ func (f faultFile) Name() string                            { return "f" }
 // The wrapper must stay a storage.FS, and the faults must stay full FS and
 // File implementations, so a method added to the seam breaks this build.
 var (
-	_ storage.FS   = faultFS{}
-	_ storage.File = faultFile{}
+	_ storage.FS           = faultFS{}
+	_ storage.File         = faultFile{}
+	_ storage.VectorWriter = faultFile{}
 )
 
 // observedCalls names every error-returning method of storage.FS and
@@ -55,6 +57,14 @@ var observedCalls = []struct {
 	{name: "File.ReadAt", file: func(f storage.File) error { _, err := f.ReadAt(make([]byte, 1), 0); return err }},
 	{name: "File.ReadAtDirect", file: func(f storage.File) error { _, err := f.ReadAtDirect(make([]byte, 1), 0); return err }},
 	{name: "File.WriteAt", file: func(f storage.File) error { _, err := f.WriteAt([]byte{1}, 0); return err }},
+	{name: "File.WritevAt", file: func(f storage.File) error {
+		vw, ok := f.(storage.VectorWriter)
+		if !ok {
+			return errors.New("the wrapper hides the file's vectored write")
+		}
+		_, err := vw.WritevAt([][]byte{{1}}, 0)
+		return err
+	}},
 	{name: "File.Allocate", file: func(f storage.File) error { return f.Allocate(0, 1) }},
 	{name: "File.Sync", file: func(f storage.File) error { return f.Sync() }},
 	{name: "File.Truncate", file: func(f storage.File) error { return f.Truncate(0) }},
@@ -182,5 +192,28 @@ func TestObserveHintNeverEntersReadOnly(t *testing.T) {
 	}
 	if got := plain.(storage.ReadAheader).ReadAhead(0, 1); got != nil {
 		t.Fatalf("ReadAhead over a file that takes no hint = %v, want nil", got)
+	}
+}
+
+// hiddenVectorFS hands out its files with their vectored write hidden: a
+// storage.File holding faultFile offers only the File methods.
+type hiddenVectorFS struct{ faultFS }
+
+func (f hiddenVectorFS) Open(string) (storage.File, error) {
+	return struct{ storage.File }{faultFile(f.faultFS)}, nil
+}
+
+// TestObserveOffersNoVectoredWriteItsFileLacks checks that the wrapper takes
+// a vectored write only when the file it wraps does: one over a file without
+// it would have to copy the buffers into one, which its caller does better
+// from its own pool.
+func TestObserveOffersNoVectoredWriteItsFileLacks(t *testing.T) {
+	r := newRigUnstarted(t, 1)
+	f, err := r.d.Observe(hiddenVectorFS{}).Open("a")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, ok := f.(storage.VectorWriter); ok {
+		t.Errorf("the wrapper over a file with no vectored write offers one, %T", f)
 	}
 }

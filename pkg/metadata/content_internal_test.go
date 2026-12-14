@@ -44,8 +44,15 @@ type cfix struct {
 }
 
 func newContentFix(t testing.TB, wrap func(kv.KV) kv.KV) *cfix {
+	return newContentFixWith(t, badgerkv.Options{}, wrap)
+}
+
+// newContentFixWith is newContentFix over a store opened with opts, its
+// clock the fixture's.
+func newContentFixWith(t testing.TB, opts badgerkv.Options, wrap func(kv.KV) kv.KV) *cfix {
 	clk := &clock{t: time.Unix(1_800_000_000, 0)}
-	db, err := badgerkv.Open(badgerkv.Options{Clock: clk.now})
+	opts.Clock = clk.now
+	db, err := badgerkv.Open(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

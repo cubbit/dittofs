@@ -17,13 +17,20 @@
       flake = false;
     };
     # Connectathon and NetApp's nfstest: what a kernel client sees through an
-    # untuned mount. git.linux-nfs.org serves them over git:// only.
+    # untuned mount, from git.linux-nfs.org over https (its cgit path).
+    # cgit serves only git's dumb http protocol, which cannot fetch shallow,
+    # and Nix fetches a locked git input shallow when the lock records its
+    # revCount. So their flake.lock entries carry no revCount: drop it again
+    # after `nix flake update` writes one back. Upstream Nix fetches a locked
+    # git input shallow even then, so only Determinate Nix fetches these; any
+    # Nix substitutes them by narHash from the CI binary cache, which holds
+    # their sources (.github/actions/nix-cache, docs/internals/testing.md).
     cthon04-src = {
-      url = "git+git://git.linux-nfs.org/projects/steved/cthon04.git";
+      url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git";
       flake = false;
     };
     nfstest-src = {
-      url = "git+git://git.linux-nfs.org/projects/mora/nfstest.git";
+      url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git";
       flake = false;
     };
   };
@@ -155,12 +162,22 @@
             # ConversionError instead of comparing. Pack them as the
             # sequenceid4 they are; equal values still encode to equal bytes
             # and unequal ones still fail the test.
+            #
+            # The nfs4.0 client sends each RPC record in 2048-byte fragments,
+            # one write each, with Nagle's algorithm on: a record past 2 KiB
+            # holds its next fragment until the server ACKs the first, which
+            # the server's TCP delays 40 ms. WRT15 sends 8192 records of
+            # growing size and spent ~260 s of its 271 s in those stalls.
+            # Set TCP_NODELAY before each fragment so they go out at once.
             postPatch = ''
               substituteInPlace nfs4.0/lib/rpc/rpcsec/sec_auth_gss.py \
                 --replace-fail "import gss_type" "from . import gss_type"
               substituteInPlace nfs4.1/server41tests/st_create_session.py \
                 --replace-fail 'test_equal(sess1.seqid, csa_sequence, "int")' \
                                'test_equal(sess1.seqid, csa_sequence, "sequenceid4")'
+              substituteInPlace nfs4.0/lib/rpc/rpc.py \
+                --replace-fail "        self.sendall(mark + chunk)" \
+                               "        self.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.sendall(mark + chunk)"
             '';
 
             nativeBuildInputs = [
@@ -438,7 +455,7 @@
 
               # Auto-updated by .github/workflows/nix-update-hash.yml on go.mod/go.sum changes.
               # Manual: go run scripts/update-nix-hash.go
-              vendorHash = "sha256-bGK2T/GSXUQQQ1yW+C9QCkrZ6nUBdJJJkCkEozVszE4=";
+              vendorHash = "sha256-VrFgUqVDrue1ahWxPP37aq21S5sMvz6FEscNWhbjCug=";
 
               ldflags = [
                 "-s"

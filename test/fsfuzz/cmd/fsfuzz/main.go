@@ -22,6 +22,7 @@ import (
 	"strings"
 	"syscall"
 
+	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
 	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
 	harnessfixture "github.com/cubbit/dittofs/test/harness/fixture"
@@ -56,7 +57,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fsfuzz fixture up|down [--proto smb] [--dut dfs|ref] | plan --round N [--proto smb] | run (--from N --count M | --plan FILE)")
+	fmt.Fprintln(os.Stderr, "usage: fsfuzz fixture up|down [--proto smb|nfs] [--dut dfs|ref] | plan --round N [--proto smb|nfs] | run (--from N --count M | --plan FILE)")
 	os.Exit(2)
 }
 
@@ -72,7 +73,7 @@ func planCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("plan", flag.ExitOnError)
 	round := fs.Uint64("round", 1, "round number")
 	gen := fs.Int("gen", fuzz.LatestGen, "generator version")
-	proto := fs.String("proto", "smb", "file protocol: smb until the NFS reference lands")
+	proto := fs.String("proto", "smb", "file protocol: smb or nfs")
 	_ = fs.Parse(args)
 	p, err := fuzz.Generate(*proto, *gen, *round)
 	if err != nil {
@@ -97,26 +98,44 @@ func repoRoot() string {
 type fixtureFlags struct {
 	state, auth, profile string
 	proto, dut, vers     string
+	server, port, export string
 }
 
 func fixtureConfig(fs *flag.FlagSet, args []string) (smbfixture.Config, fixtureFlags) {
 	var f fixtureFlags
-	fs.StringVar(&f.state, "state", "/var/tmp/fsfuzz", "fixture state directory")
+	fs.StringVar(&f.state, "state", "", "fixture state directory")
 	fs.StringVar(&f.auth, "auth", "ntlm", "ntlm or krb5")
 	fs.StringVar(&f.profile, "profile", "sd", "sd or posix")
-	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb until the NFS reference lands")
+	fs.StringVar(&f.proto, "proto", "smb", "file protocol: smb or nfs")
 	fs.StringVar(&f.dut, "dut", "dfs", "dfs, or ref for the reference against itself")
 	fs.StringVar(&f.vers, "vers", "", "the NFS version, for an NFS fixture")
+	fs.StringVar(&f.server, "dut-server", "", "NFS: the DittoFS server dt started")
+	fs.StringVar(&f.port, "dut-port", "", "NFS: its port")
+	fs.StringVar(&f.export, "dut-export", "", "NFS: its export path")
 	_ = fs.Parse(args)
+	if f.state == "" {
+		f.state = "/var/tmp/fsfuzz"
+		if f.proto == "nfs" {
+			// The NFS mount root is group-only for its own workers; a shared
+			// state would lock the SMB fixture out of its mounts.
+			f.state += "-nfs"
+		}
+	}
 	return smbfixture.Config{State: f.state, Repo: repoRoot(), Auth: f.auth, Profile: f.profile, Dut: f.dut, Log: os.Stderr}, f
 }
 
-// openBackend returns the fixture for proto. A protocol whose own fixture is
-// not written yet names why instead of bringing up the wrong one.
-func openBackend(proto string, c *smbfixture.Config) (fuzz.Backend, error) {
+func nfsConfig(f fixtureFlags) nfsfixture.Config {
+	return nfsfixture.Config{State: f.state, Dut: f.dut, Vers: f.vers,
+		Server: f.server, Port: f.port, Export: f.export, Log: os.Stderr}
+}
+
+// openBackend returns the fixture for proto.
+func openBackend(proto string, c *smbfixture.Config, n *nfsfixture.Config) (fuzz.Backend, error) {
 	switch proto {
 	case "smb":
 		return smbfixture.New(c), nil
+	case "nfs":
+		return nfsfixture.New(n), nil
 	}
 	return nil, fmt.Errorf("no fixture for protocol %q", proto)
 }
@@ -130,6 +149,7 @@ func fixtureCmd(args []string) error {
 	if f.dut != "dfs" && f.dut != "ref" {
 		return fmt.Errorf("--dut %q: want dfs or ref", f.dut)
 	}
+	n := nfsConfig(f)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	switch args[0] {
@@ -147,14 +167,18 @@ func fixtureCmd(args []string) error {
 			}
 			why := harnessfixture.Unserved(fx)
 			if why != "" {
-				if err := smbfixture.WriteNotRun(f.state, f.proto, f.dut, why); err != nil {
+				write := smbfixture.WriteNotRun
+				if f.proto == "nfs" {
+					write = nfsfixture.WriteNotRun
+				}
+				if err := write(f.state, f.proto, f.dut, why); err != nil {
 					return err
 				}
 				fmt.Printf("NOT RUN: %s\n", why)
 				return nil
 			}
 		}
-		b, err := openBackend(f.proto, &c)
+		b, err := openBackend(f.proto, &c, &n)
 		if err != nil {
 			return err
 		}
@@ -165,11 +189,25 @@ func fixtureCmd(args []string) error {
 		fmt.Printf("fixture up: ref %s, dut %s\n", env.RefRoot, env.DutRoot)
 		return nil
 	case "down":
-		b, err := openBackend(f.proto, &c)
+		b, err := openBackend(f.proto, &c, &n)
 		if err != nil {
 			return err
 		}
-		return b.Down(ctx)
+		if err := b.Down(ctx); err != nil {
+			return err
+		}
+		// A bare `fixture down` defaults to smb; say so when the other
+		// protocol's fixture is still up, rather than exiting 0 silently.
+		if f.state == "/var/tmp/fsfuzz" || f.state == "/var/tmp/fsfuzz-nfs" {
+			other, otherProto := "/var/tmp/fsfuzz-nfs", "nfs"
+			if f.proto == "nfs" {
+				other, otherProto = "/var/tmp/fsfuzz", "smb"
+			}
+			if _, err := os.Stat(filepath.Join(other, "env.json")); err == nil {
+				fmt.Fprintf(os.Stderr, "fsfuzz: an %s fixture is still up in %s; run `fsfuzz fixture down --proto %s`\n", otherProto, other, otherProto)
+			}
+		}
+		return nil
 	}
 	usage()
 	return nil
@@ -183,12 +221,13 @@ func runCmd(args []string) (int, error) {
 	planFile := fs.String("plan", "", "run this plan file instead of generated rounds")
 	minimize := fs.Bool("minimise", true, "minimise stable failures")
 	reports := fs.String("reports", "fsfuzz-reports", "where failure reports go")
-	knownFile := fs.String("known", "", "known divergences (default test/fsfuzz/known-<proto>.yaml)")
+	knownFile := fs.String("known", "", "known divergences (default test/fsfuzz/known-<proto>.yaml, except for a ref control)")
 	stopFirst := fs.Bool("stop", false, "stop at the first new divergence")
 	noProbe := fs.Bool("no-probe", false, "skip the fixture probes")
 	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
 	c, f := fixtureConfig(fs, args)
-	b, err := openBackend(f.proto, &c)
+	n := nfsConfig(f)
+	b, err := openBackend(f.proto, &c, &n)
 	if err != nil {
 		return 2, err
 	}
@@ -203,14 +242,30 @@ func runCmd(args []string) (int, error) {
 		return 2, fmt.Errorf("fixture is %s/%s, run asks for %s/%s", env.Proto, env.Dut, f.proto, f.dut)
 	}
 	c.Auth, c.Profile = env.Auth, env.Profile
+	c.Dut = env.Dut
+	n.Dut = env.Dut
+	// Only fill what the fixture recorded: an env.json written before
+	// generator 2 has none of these, and the run flags still name them.
+	if env.Vers != "" {
+		n.Vers = env.Vers
+	}
+	if env.Server != "" {
+		n.Server = env.Server
+	}
+	if env.Port != "" {
+		n.Port = env.Port
+	}
+	if env.Export != "" {
+		n.Export = env.Export
+	}
 	if env.NotRun != "" {
 		fmt.Printf("NOT RUN: %s\n", env.NotRun)
 		return exitNotRun, nil
 	}
-	if *knownFile == "" {
-		*knownFile = filepath.Join(c.Repo, "test/fsfuzz/known-"+env.Proto+".yaml")
-	}
-	known, err := fuzz.LoadKnown(*knownFile)
+	// A reference-vs-reference control compares Samba with itself, so DittoFS's
+	// accepted divergences must not mask a control failure. Load the protocol's
+	// known list only for a DittoFS side, or when the caller names one.
+	known, err := loadKnown(env.Dut, env.Proto, *knownFile, c.Repo)
 	if err != nil {
 		return 2, err
 	}
@@ -220,6 +275,17 @@ func runCmd(args []string) (int, error) {
 	}
 	defer r.Close()
 	r.SetKnown(known)
+	// The fixture may still carry the option set a previous run left mounted;
+	// the probes and the first round assume the fixed one.
+	if err := r.EnsureMount(nil); err != nil {
+		fmt.Printf("NOT RUN: %v\n", err)
+		return exitNotRun, nil
+	}
+	defer func() {
+		if r.MountedOptions() != nil {
+			_ = r.EnsureMount(nil)
+		}
+	}()
 	if !*noProbe {
 		if err := r.Probe(); err != nil {
 			fmt.Printf("NOT RUN: %v\n", err)
@@ -240,9 +306,6 @@ func runCmd(args []string) (int, error) {
 		if p.Proto != env.Proto {
 			return 2, fmt.Errorf("plan is for protocol %s, fixture is %s", p.Proto, env.Proto)
 		}
-		if len(p.MountOptions) > 0 {
-			return 2, fmt.Errorf("plan draws mount options, which the fixture does not apply yet")
-		}
 		plans = append(plans, p)
 	} else {
 		for n := *from; n < *from+*count; n++ {
@@ -259,6 +322,7 @@ func runCmd(args []string) (int, error) {
 	commit, _ := exec.Command("git", "-C", c.Repo, "describe", "--always", "--abbrev=9", "--dirty", "--exclude=*").Output()
 	var passed, knownN, failed, notRun int
 	var cases []junitCase
+	cov := newCoverage(env.Proto, coverageGen(*gen, *planFile, plans))
 	for _, p := range plans {
 		res := r.Run(p)
 		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
@@ -278,20 +342,17 @@ func runCmd(args []string) (int, error) {
 			failed++
 			fmt.Printf("round %d: DIVERGES at step %s: %s\n", p.Round, res.Diverge.Step, res.Signature())
 			tc.Failure = &junitMessage{Message: fmt.Sprintf("%s at step %s", res.Signature(), res.Diverge.Step)}
-			rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: env.Profile, Auth: env.Auth,
-				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)), Original: res}
-			stable, sigs := fuzz.Stability(r, res)
-			rp.Stable, rp.Sigs = stable, sigs
-			if stable && *minimize {
-				rp.Minimized = fuzz.Minimize(r, res, os.Stderr)
-			}
-			dir, err := rp.Write(*reports)
+			var err error
+			tc, err = handleDivergence(r, res, p, tc, cases, *junitFile, *reports, *minimize, failureMeta{
+				Profile: env.Profile, Auth: env.Auth,
+				Kernel: strings.TrimSpace(string(kernel)), Commit: strings.TrimSpace(string(commit)),
+				MountOptions: p.MountOptions,
+			})
 			if err != nil {
 				return 2, err
 			}
-			fmt.Printf("  report: %s\n", dir)
-			tc.Failure.Message += "; report " + dir
 		}
+		cov.record(p.MountOptions, res)
 		// Rewritten after every round, so a run stopped part way still
 		// reports the rounds it finished.
 		cases = append(cases, tc)
@@ -305,7 +366,183 @@ func runCmd(args []string) (int, error) {
 		}
 	}
 	fmt.Printf("\n%d passed, %d known, %d diverged, %d not run\n", passed, knownN, failed, notRun)
+	if err := cov.write(*reports); err != nil {
+		// The table is diagnostic: not writing it must not change the run's
+		// exit status, which reports the rounds themselves.
+		fmt.Fprintf(os.Stderr, "mount-option coverage: %v\n", err)
+	}
 	return exitCode(failed, notRun), nil
+}
+
+// failureMeta is the report header a divergence needs beyond the result itself.
+type failureMeta struct {
+	Profile, Auth, Kernel, Commit string
+	MountOptions                  map[string]string
+}
+
+// handleDivergence persists a failing round and rewrites its report around the
+// stability replays and minimisation. The JUnit case and the original plan are
+// on disk before the first replay, so a timeout cannot hide the round or lose
+// what replays it.
+func handleDivergence(x fuzz.Executor, res *fuzz.Result, p *fuzz.Plan, tc junitCase, cases []junitCase, junitFile, reports string, minimize bool, meta failureMeta) (junitCase, error) {
+	if junitFile != "" {
+		early := append(append([]junitCase(nil), cases...), tc)
+		if err := writeJUnit(junitFile, early); err != nil {
+			return tc, err
+		}
+	}
+	rp := &fuzz.Report{Round: p.Round, Gen: p.Gen, Profile: meta.Profile, Auth: meta.Auth,
+		Kernel: meta.Kernel, Commit: meta.Commit, MountOptions: meta.MountOptions, Original: res}
+	dir, err := rp.Write(reports)
+	if err != nil {
+		return tc, err
+	}
+	fmt.Printf("  report: %s\n", dir)
+	tc.Failure.Message += "; report " + dir
+	if junitFile != "" {
+		early := append(append([]junitCase(nil), cases...), tc)
+		if err := writeJUnit(junitFile, early); err != nil {
+			return tc, err
+		}
+	}
+	// A refused mount diverges before any step runs: replaying and shrinking
+	// it would repeat the same expensive mount for nothing.
+	stable, sigs := true, []string{res.Signature()}
+	if res.Signature() != "mount:refused" {
+		stable, sigs = fuzz.Stability(x, res)
+	}
+	rp.Stable, rp.Sigs = stable, sigs
+	if _, err := rp.Write(reports); err != nil {
+		return tc, err
+	}
+	if stable && minimize {
+		rp.Minimized = fuzz.Minimize(x, res, os.Stderr)
+		if _, err := rp.Write(reports); err != nil {
+			return tc, err
+		}
+	}
+	return tc, nil
+}
+
+// loadKnown reads the accepted divergences for a run. A reference control
+// compares a server with itself, so it starts with no known list: DittoFS's
+// accepted differences must not hide a control failure. An explicit --known
+// still applies to either side.
+func loadKnown(dut, proto, explicit, repo string) (*fuzz.Known, error) {
+	if dut == "ref" && explicit == "" {
+		return nil, nil
+	}
+	path := explicit
+	if path == "" {
+		path = filepath.Join(repo, "test/fsfuzz/known-"+proto+".yaml")
+	}
+	return fuzz.LoadKnown(path)
+}
+
+// covCell is one mount value's round counts.
+type covCell struct{ rounds, passed, known, diverged, notRun int }
+
+// coverage counts, per domain value the run's generator can draw, the rounds
+// that mounted with it, so a run says what it explored and what it never
+// drew. A round counts for every option's effective value, defaults included.
+type coverage struct {
+	proto  string
+	opts   []fuzz.MountOption
+	cells  map[string]map[string]*covCell
+	rounds int
+}
+
+// coverageGen is the generator whose domain the coverage table reports: a
+// plan file was drawn by its own generator, not by the --gen flag.
+func coverageGen(flagGen int, planFile string, plans []*fuzz.Plan) int {
+	if planFile != "" && len(plans) > 0 {
+		return plans[0].Gen
+	}
+	return flagGen
+}
+
+func newCoverage(proto string, gen int) *coverage {
+	c := &coverage{proto: proto, cells: map[string]map[string]*covCell{}}
+	pr, err := fuzz.ProtocolFor(proto)
+	if err != nil {
+		return c
+	}
+	for _, o := range pr.MountOptions {
+		// An option introduced after the run's generator cannot be drawn, so
+		// listing it as never drawn would report a gap that does not exist.
+		if o.Since > gen {
+			continue
+		}
+		c.opts = append(c.opts, o)
+		c.cells[o.Name] = map[string]*covCell{}
+		for _, v := range o.Values {
+			c.cells[o.Name][v.V] = &covCell{}
+		}
+	}
+	return c
+}
+
+func (c *coverage) record(drawn map[string]string, res *fuzz.Result) {
+	if c.opts == nil {
+		return
+	}
+	pr, err := fuzz.ProtocolFor(c.proto)
+	if err != nil {
+		return
+	}
+	eff := pr.Effective(drawn)
+	c.rounds++
+	for _, o := range c.opts {
+		cell := c.cells[o.Name][eff[o.Name]]
+		if cell == nil {
+			cell = &covCell{}
+			c.cells[o.Name][eff[o.Name]] = cell
+		}
+		cell.rounds++
+		switch {
+		case res.Err != nil:
+			cell.notRun++
+		case res.Diverge != nil:
+			cell.diverged++
+		case len(res.Known) > 0:
+			cell.known++
+		default:
+			cell.passed++
+		}
+	}
+}
+
+// write saves the coverage table and prints its path.
+func (c *coverage) write(dir string) error {
+	if c.opts == nil || c.rounds == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# mount-option coverage, %s, %d rounds\n", c.proto, c.rounds)
+	fmt.Fprintf(&b, "%-14s %-10s %7s %7s %6s %8s %7s\n", "option", "value", "rounds", "passed", "known", "diverged", "notrun")
+	for _, o := range c.opts {
+		for _, v := range o.Values {
+			cell := c.cells[o.Name][v.V]
+			mark := ""
+			switch {
+			case cell.rounds == 0:
+				mark = " (never drawn)"
+			case cell.notRun == cell.rounds:
+				mark = " (all not run)"
+			}
+			fmt.Fprintf(&b, "%-14s %-10s %7d %7d %6d %8d %7d%s\n",
+				o.Name, v.V, cell.rounds, cell.passed, cell.known, cell.diverged, cell.notRun, mark)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, "mount-options.txt")
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("mount-option coverage: %s\n", path)
+	return nil
 }
 
 // dutMismatch reports a DUT the caller asked for that the fixture is not.

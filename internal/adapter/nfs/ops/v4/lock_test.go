@@ -214,7 +214,7 @@ func leaseRunOut(t *testing.T, rn *adaptertest.Runner) {
 	}
 	rn.Mem.FailClientDeletes(t)
 	armed := clock.Armed(memory.SweepEvery)
-	clock.Advance(leaseSeconds*time.Second + time.Second)
+	clock.Advance(vfs.DefaultLease + time.Second)
 	select {
 	case <-armed:
 	case <-time.After(time.Minute):

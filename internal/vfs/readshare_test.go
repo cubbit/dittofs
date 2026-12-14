@@ -40,7 +40,8 @@ func (r *readHold) let() { r.once.Do(func() { close(r.gate) }) }
 // readContent is the bytes a read of h from 0 answers, read by c.
 func readContent(t *testing.T, s *attrs, c vfs.Call, h vfs.Handle) (string, error) {
 	buf := make([]byte, len(readShareData))
-	n, _, err := s.Read(t.Context(), c, vfs.Anonymous(h), 0, buf)
+	rd, err := s.Read(t.Context(), c, vfs.Anonymous(h), 0, buf)
+	n := rd.N
 	return string(buf[:n]), err
 }
 

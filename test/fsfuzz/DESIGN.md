@@ -38,21 +38,21 @@ after which earlier operation, while which lock is held by whom.
   users, modes and trustees from fixed sets.
 - **Minimised:** a failing round is replayed, then shrunk one step at a time to the smallest
   plan that still diverges the same way, and that plan is what is reported.
-- **Registered with `dt`** as suite `fs-fuzz`; which tiers run it, and how many rounds, is
-  decided later.
+- **Registered with `dt`** as suite `fs-fuzz`: nightly on a random block of rounds, with its
+  SMB reference control; the DittoFS base cell stays off the schedule until the node serves SMB.
 
 ### Protocols and references
 
 The tool is not SMB-specific. A plan is a list of syscalls on a mounted path, so a
 **protocol** table says what one protocol can express: the operations its plans may draw,
-the roots they start from, how its results compare, and the client mount options a later
-change may draw. A step outside a protocol's table is refused when a plan is parsed and
+the roots they start from, how its results compare, and the client mount options the
+generator draws. A step outside a protocol's table is refused when a plan is parsed and
 again when it is resolved, so an SMB-only operation (an ACE edit, a DOS attribute) can never
 enter an NFS plan.
 
 Each protocol has its own **fixture** behind one `fuzz.Backend` seam: SMB brings up an AD-DC,
-a Samba member and two cifs mounts. An NFS backend will export a loop-mounted filesystem
-through knfsd, reusing the client-network-namespace recipe the NFS suites already have. The
+a Samba member and two cifs mounts. An NFS backend exports a local filesystem
+through knfsd, mounted over NFSv3 today (v4 is a follow-up). The
 reference and DittoFS sides always mount with the same options, and a reference run
 (`--dut ref`) compares a server against a second reference server, which is the fixture's and
 comparer's control.
@@ -93,7 +93,7 @@ fixture adds carol and the domain Administrator.
        │ [profiles] on ext4  │     │ [profiles]            │
        │ acl_xattr           │     │                       │
        └──────────┬──────────┘     └──────────┬────────────┘
-                  │ SMB 3.1.1                 │ SMB 3.1.1
+                  │ SMB 2.1–3.1.1             │ SMB 2.1–3.1.1
        ┌──────────┴───────────────────────────┴────────────┐
        │ client host: two cifs mounts, multiuser,          │
        │ /mnt/ref (Samba)          /mnt/dut (DittoFS)       │
@@ -192,8 +192,8 @@ differently from Samba — and reduce each one to a plan short enough to read.
 - **Not a correctness oracle.** Samba is a reference, not the specification. Where Samba is
   wrong or DittoFS deliberately differs, the divergence is listed as known (§12.2), with its
   reason, and does not fail the suite.
-- **Not NFS.** The same machinery could drive an NFS mount against knfsd; that is a later
-  RFC, and nothing here may assume it will not happen (§7 is protocol-neutral where it can be).
+- **NFSv3, not v4.** NFS runs against knfsd over v3; v4.0/v4.1 is a follow-up, and §7 stays
+  protocol-neutral where it can be.
 - **Not performance.** No timing is compared.
 
 ## 2. Requirements
@@ -256,11 +256,12 @@ only:
     idmap config * : range = 3000-7999
     idmap config DITTOFS : backend = rid
     idmap config DITTOFS : range = 10000-999999
-    server min protocol = SMB3_11
+    server min protocol = SMB2_10
     kernel oplocks = no
     ea support = yes
     store dos attributes = yes
     map acl inherit = yes
+    stat cache = no
 
 [profiles]
     path = /srv/fuzz
@@ -278,6 +279,14 @@ Rules:
   answer the ACL would have given.
 - `store dos attributes = yes` keeps every DOS attribute in an extended attribute instead of
   deriving some from the Unix mode, so all of §7.4's attributes can be set and read back.
+- `stat cache = no` turns off Samba's case-insensitive real-name cache. Its entries are keyed
+  by the parent directory's file id and the upper-cased name, so one cached for `F0` survives
+  the round directory that held it: a later round's `d0` that reuses the inode gets `F0` back
+  for a create of `f0`, and the control diverges on a listing no DittoFS run should see. With
+  the cache off Samba still resolves a name case-insensitively, by scanning the directory.
+- `server min protocol = SMB2_10` is the lowest dialect RFC 22 has the node serve, so a round
+  can draw `vers=2.1`, `3.0` or `3.02` as well as the default `3.1.1`; a client offering 2.0.2
+  or SMB1 is refused, as by RFC 22's dialect set.
 - Any setting added later is a change to the reference and **MUST** say in a comment beside it
   which divergence it was added for.
 
@@ -310,13 +319,13 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 
 | Option | Why |
 |---|---|
-| `vers=3.1.1` | the dialect both servers are tested at |
+| `vers=3.1.1` | the default dialect; from generator 3 a round may draw `2.1`, `3.0` or `3.02` instead |
 | `multiuser` | each worker's uid picks its own SMB session (§4.2) |
 | `sec=ntlmssp` or `sec=krb5` | the run's authentication (§3.5) |
 | `noperm` | the client does no permission check of its own: every `EACCES` comes from the server |
-| `cache=none` | no page cache: every read and write reaches the server |
+| `cache=none` | no page cache: every read and write reaches the server (a round that drew another `cache` says so in its header) |
 | `actimeo=0` | no attribute cache: every `stat` reaches the server |
-| `nolease`, `nohandlecache` | no leases or cached handles, so one user's open never changes what the next step sees through client-side caching |
+| `nolease`, `nohandlecache` | no leases or cached handles, so one user's open never changes what the next step sees through client-side caching (unless the round drew them off) |
 | `rsize=1048576`, `wsize=1048576` | the client splits I/O into the same requests for both servers, whatever each advertises; 1 MiB is DittoFS's advertised maximum |
 | `serverino` | inode numbers from the server, so hard links are visible (compared as relations, §9.4) |
 | `nosharesock` | each mount its own connection, so one server's reconnect never stalls the other |
@@ -326,6 +335,41 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 `nobrl` is **not** set: byte-range locks must reach the server (§7.5). Root mounts both shares
 with Administrator's credentials, so the mount's own session — the one the passthrough ioctl
 uses (§7.2) — is admin's.
+
+**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect.** A
+round may change up to three of the options above whose only effect is on the client's
+transport, caching or negotiated dialect — `cache`, `actimeo`, `nolease`, `nohandlecache`,
+`rsize`, `wsize`, `seal` for SMB, with `vers` from version 3; `ac`, `lookupcache`, `sync`,
+`rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's header prints
+them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
+divergence is the server's and not the client's; a combination the reference refuses is not
+run, and the DUT refusing what the reference accepted is a divergence signed `mount:refused`
+(SMB only: its fixture can tell a live DUT from a dead one; the NFS fixture cannot, so an
+NFS DUT mount failure stays not run). A `mount:refused` known entry must name the option set
+with `where` (§12.2). A run remounts only
+when the set changes, and consecutive rounds share a set for `MountEpoch` rounds (§5.1), so
+the nightly pays a remount per epoch rather than per round.
+
+Options that would make the **client decide a step's result** — locks, permission checks —
+are not drawable, with a `decision:` each in `fuzz/protocol.go`. A drawn **caching** option
+(`cache`, `actimeo`, `ac`, `nolease`, `nohandlecache`, `lookupcache`, `cto`) does not decide a
+result; it changes *when* the client asks the server. Both shares use the same client, so a
+caching epoch still compares the servers, but a step whose answer can be served from the
+cache exercises less of the server than the same step under `cache=none`/`noac`. The plan's
+header names the options of every such round, and the coverage table of §12.3 counts them,
+so it is visible which rounds were revalidation-heavy and which were not. The SMB dialect is
+drawn from generator 3 among 2.1, 3.0 and 3.02; 3.1.1 stays the default. `seal` needs SMB3,
+so it is not drawn with 2.1: when a set drew `seal` before `vers=2.1`, the re-check drops
+`seal`, so the set can hold fewer than three deviations. 2.0.2 is not drawn because the
+reference and RFC 22 both refuse it. Not drawable:
+
+- SMB `nobrl`, NFS `nolock` and `local_lock`: a mount that locks locally compares two local
+  lock managers, not the servers (§7.5).
+- SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
+  every `EACCES` coming from the server.
+- `sec`, `cifsacl`, `serverino`, `nosharesock`, `soft`: fixed by the fixture, the profile, or
+  the inode and hung-server rules (§9.4, §9.5). NFS `vers` stays the suite's matrix axis
+  (only v3 is served) and NFS `sec` waits for Kerberos.
 
 **Two profiles**, chosen per run:
 
@@ -422,7 +466,9 @@ A process, not a thread, because:
 In the `sd` profile the workers' uids are local and fixed — admin 20000, alice 20001,
 bob 20002, carol 20003 — because the kernel client uses the uid only to pick the session. In
 the `posix` profile they are the uids winbind maps the domain users to, so the client's
-translation of ownership agrees with the worker's identity.
+translation of ownership agrees with the worker's identity. Every worker uid and gid is in
+`1..0xFFFFFFFE`: 0 is root, and both ends of the range are refused before a worker starts.
+The NFS fixture is the exception: its admin runs as uid 0 on purpose (`no_root_squash`).
 
 At start, each worker adds its own NTLM credential to its user keyring (`add_key` of type
 `logon`, description `cifs:a:<server address>`, payload `<DOMAIN\user>:<password>`, once per
@@ -470,8 +516,9 @@ A plan is a pure function of two values:
 - the **generator version** `gen`, an integer constant in the code.
 
 The random source is PCG (`math/rand/v2`'s `PCG`) seeded with `(N, 0x534D4246555A5A31)`; the
-second word is a fixed constant and never changes. There is no other seed: test 1 is test 1
-for everyone, and `fsfuzz run --from N --count M` runs tests N to N+M−1. The generator
+second word is a fixed constant and never changes. There is no other seed for the plan: test 1
+is test 1 for everyone, and `fsfuzz run --from N --count M` runs tests N to N+M−1. The mount
+options of version 2 and later come from a second stream, below. The generator
 **MUST** read only `Uint64` from the source and derive every draw with its own helpers
 (uniform below `n` by rejection, weighted choice, subset), because the convenience methods of
 `rand.Rand` are not promised to return the same values across Go releases, while PCG's output
@@ -483,10 +530,26 @@ cast (§3.1) — is made in a new version, never in a released one. The old vers
 code and runnable with `--gen`; the default is the newest. So "test 4242 of version 1" names
 one plan forever, and a report always states both numbers.
 
-> ponytail: freezing keeps one copy of the generator per version, and the copies differ in
-> little. Upgrade to versioned tables (operations, weights, domains) under one shared drawing
-> code when a third version would make the copies a maintenance cost; until then a copy is
-> the cheapest way to be sure a released version cannot drift.
+> frozen version 1 keeps its own drawing code. Version 2 does not copy it: `genV2` calls
+> `genV1` and adds the mount option draw. A hash test pins the mounted sets and their names,
+> values, weights and `Needs`; the fixed base each fixture renders over is pinned by the
+> fixture's own mount-string tests. Version 3 extends the shared option table behind `Since`
+> instead of copying it, so the tables stay shared as versions grow.
+
+**Version 2** draws the steps and tree through version 1's code unchanged and adds the
+client mount options (§3.4). The options come from their own PCG stream, seeded with
+`(N / MountEpoch, mountSalt)`, so drawing them never moves a step and every round in one
+epoch mounts with the same set. `MountEpoch` is part of version 2 and is frozen with it: a
+remount costs about as much as a round, and an epoch of 10 keeps the nightly budget while
+still changing options from night to night.
+
+**Version 3** draws the steps and tree through version 1's code unchanged and adds the SMB
+dialect to the shared mount-option table (§3.4). The new option carries `Since: 3` in the shared
+table, so version 2 filters it out and its pinned hash stays unchanged. A later option group
+that must skip a released version extends that field rather than copying the table, which is
+why there are no per-version copies to maintain. A new entry only moves the hash of the
+generators at or above its `Since`; changing an existing entry's weight or value moves every
+generator that draws it, and both pins catch that.
 
 ### 5.2 Shape
 
@@ -506,7 +569,8 @@ one plan forever, and a report always states both numbers.
 A plan is a text file, one step per line, so a human can read, edit and replay it:
 
 ```
-# fsfuzz plan gen=1 round=4242 profile=sd root=open
+# fsfuzz plan gen=2 round=4242 root=open mount-options=cache=strict,rsize=4096
+# tree dir d0
 <nn> <user> <op> <positional args...> [key=value ...] [-> <slot>]
 ```
 
@@ -652,7 +716,7 @@ Values are drawn from named **points**. The generic points:
 | `0`, `1`, `2` | 0, 1, 2 | |
 | `4096` | 4 KiB | one page and the reference's ext4 block |
 | `2^13`, `2^14`, `2^15` | 8 KiB, 16 KiB, 32 KiB | |
-| `2^20`, `2^21` | 1 MiB, 2 MiB | `2^20` is also the mount's `rsize`/`wsize` (§3.4), so the largest single SMB request |
+| `2^20`, `2^21` | 1 MiB, 2 MiB | `2^20` is the fixed mount's `rsize`/`wsize` (§3.4), so the largest single SMB request unless the round drew a smaller I/O size |
 
 DittoFS's own size boundaries:
 
@@ -875,7 +939,9 @@ answers an unlock that matches no lock it recorded. Every user and slot of a pla
 mount per side, so **a lock-against-lock conflict, and an unlock of a range nothing locked, are
 settled by the same client logic on both sides** and test neither server. What reaches the
 servers is I/O through another open over a locked range: with `cache=none`, reads and writes
-go to the server without a lock check on the client. Lock against lock on the server needs a
+go to the server without a lock check on the client. A round that drew a caching option may
+instead serve them from the client on both sides: still a fair comparison, but it exercises
+the cache path, not the server's mandatory lock. Lock against lock on the server needs a
 second client per side (§13), as share modes and oplocks do.
 
 The operations use open-file-description locks (`F_OFD_*`), whose owner is the descriptor,
@@ -911,7 +977,8 @@ What plans reach, through these operations and §5.4's overlap bias:
 
 The blocking forms (`F_OFD_SETLKW`, `flock` without `LOCK_NB`) are never drawn: in a
 sequential plan they wait forever. Oplocks, leases and share modes cannot be reached this way
-— the mount turns leases off (§3.4) and the client always asks for every share access — and
+— the fixed mount turns leases off (§3.4), though a caching round may draw them back on, and
+the client always asks for every share access — and
 are left to a wire driver (§13).
 
 ### 7.6 Security descriptors
@@ -934,7 +1001,8 @@ change one entry, and write the whole list back, including the entries the serve
 inherited. The three edit operations do that, each on its own side from what its own server
 returned: `index` is the position (`last` the last entry, `end` one past it), and a position
 past the list, or a DACL that is null or absent for a removal or a change, is refused by the
-worker with `ENOENT`, alike on both sides when the two lists agree. Adding to a null DACL
+worker with `ENOENT`; an edited list whose ACL would exceed its 16-bit size field is refused
+with `E2BIG`. Both are alike on both sides when the two lists agree. Adding to a null DACL
 creates a list with that one entry. What was read is compared even when the write then fails.
 
 The client has no owner-only set, so owner and group always travel together.
@@ -1123,7 +1191,7 @@ server's local accounts compare by role, not by machine.
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
 | uid, gid, permission bits | `posix` profile only, exact |
-| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path, each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move |
+| mtime, btime | the first look at a time compares the two values, which may be up to 1 s apart (each step runs on one server and then the other); every later look is **relative**: per path, each side remembers the last value it observed, and the comparison is "unchanged", "advanced" or "went back". A time the plan sets — `utimensat`, `setbtime`, the tree's setup — becomes the remembered value on both sides, so "unchanged" after it means both kept exactly what was set, truncated to 100 ns. A rename carries what is remembered of the source, and of every name below it, to the target: a later look at a moved object compares against what it was before the move. When the round mounts with attribute caching (SMB `actimeo` above 0, or `nolease=no`/`nohandlecache=no`; NFS `ac`), a later look at a path **the round wrote** and did not write since the previous look may see "advanced" on one side and "unchanged" on the other, depending on when the client flushed: that relation is a note, not a divergence. A path never written, a write since the previous look, and a "went back" all stay strict. A FILETIME whose top bit is set is not a valid time (MS-DTYP 2.3.3, MS-FSCC 2.4.7): it is compared exactly as a raw value, never with either the first-look slack or the relative rule, and a difference is signed `<op>:ftbtime:invalid:<side>`, where the side is `ref`, `dut` or `both` when the two invalid values differ |
 | atime | not compared (the reference's mount options decide when it moves) |
 | ctime | not compared: Samba reports a file's ChangeTime as its modification time, DittoFS as the time of its last change, metadata included, as Windows does, so every ACL, attribute or rename step would diverge on semantics alone |
 | blocks, `SEEK_DATA`, `SEEK_HOLE` | **allocation-dependent**: compared exactly; when they differ, the comparator checks each side's answer against the logical content both sides agree on (a reported hole must read as zeros, a reported data offset must not be past the size). If both are admissible, the difference is recorded as a note, not a divergence. `SEEK_DATA` answered `ENXIO` on one side and an offset on the other is the same difference: the client turns a sparse file's empty allocated range into `ENXIO`, so a server that reports written zeros as a hole answers `ENXIO` where the other answers an offset. `SEEK_HOLE`'s `ENXIO` is not: it means an offset at or past the size, which both sides agree on |
@@ -1174,6 +1242,11 @@ step that times out on both sides is agreement, like any equal errno, and the ro
     reset** to the fixture's.
   - If anything is left on DittoFS after that, the share is removed and created again at
     once.
+  - On NFS the roots are `open` (0777), `sticky` (01777), `shared` (02770, alice and group
+    fuzzers) and `private` (0700, alice), set by `chmod` and `chown` as admin; there is no
+    security descriptor. Tree objects do not get a creation time (that is a cifs xattr). The
+    reference, and a reference DUT, are removed out of band; a DittoFS DUT is removed over the
+    NFS mount as admin.
 - **Every 100 rounds** the DittoFS share is removed and created again regardless, so state that
   survives deletion (a leaked handle, a lock nobody can see, a stale entry) cannot accumulate
   across a long run.
@@ -1211,6 +1284,11 @@ At 12 steps that is at most 78 replays. Going from the last step down keeps the 
 removal would orphan (an `open` whose slot later steps use) alive longest, so fewer replays
 are wasted.
 
+Minimisation stops starting new replays after five minutes (`fuzz.MinimiseBudget`), so a
+divergence whose replays are slow cannot consume the whole cell; a replay already running
+finishes. When the cap expires, the report keeps the best plan found and says `minimisation
+incomplete`; `original.plan` is always there.
+
 Each candidate must reproduce the **same signature**, not merely some divergence: removing the
 `open` of step 2 typically turns the failure into `pread:errno:EBADF/…` or into a different
 real bug, and a minimiser that accepted that would converge on the easiest divergence to hit,
@@ -1236,9 +1314,9 @@ under the same rule.
 - the original plan file and the minimised one, both runnable with `fsfuzz run --plan`;
 - for the minimised plan, both sides' trace: every step's request, errno and output;
 - the summary line: the round number, the generator version, the commit, the profile, the
-  authentication and the client's kernel version
-  (`round 4242, gen 1, commit 1a2b3c4, profile sd, auth ntlm, kernel 6.8.0`), then the
-  signature;
+  authentication, the client's kernel version and, when the round drew any, its mount options
+  (`round 4242, gen 2, commit 1a2b3c4, profile sd, auth ntlm, kernel 6.8.0,
+  mount-options=cache=strict,rsize=4096`), then the signature;
 - the leads of §11.2;
 - for a crash or hang, the DittoFS log tail (§9.5).
 
@@ -1248,10 +1326,11 @@ under the same rule.
 
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 1] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 3] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
-fsfuzz fixture down
+fsfuzz fixture down --proto smb|nfs
 ```
 
 `run` reads the authentication and profile back from the fixture, runs §3.6's probes, then
@@ -1263,13 +1342,20 @@ a new divergence wins over rounds not run, so a run that found one fails.
 
 ### 12.2 Known divergences and the corpus
 
-- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature, each with a
-  `reason` and either an `issue` (a number or a URL) or, when DittoFS differs by design, a
-  `spec` citing the rule it follows (`spec: RFC 22 §12.2`). `run` refuses a file with an
-  entry that has neither, an issue that is neither a number nor a URL, a field it does not
-  know, or a signature listed twice.
-  An entry excuses that signature only, wherever it occurs, per RFC 29's grading rule that a
-  known-failure entry names one check, not a class of outcomes.
+- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature and mount
+  option scope, each with a `reason` and either an `issue` (a number or a URL) or, when
+  DittoFS differs by design, a `spec` citing the rule it follows (`spec: RFC 22 §12.2`).
+  `run` refuses a file with an entry that has neither, an issue that is neither a number nor
+  a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
+  value outside the protocol's mount domain.
+  An entry excuses that signature only under the mount options it names, and only for a
+  signature it names exactly, per RFC 29's grading rule that a known-failure entry
+  names one check, not a class of outcomes. `where` is a map of option to value, as RFC 29
+  scopes a known entry to a cell: every listed key must equal the round's effective value
+  (defaults included); an entry without `where` applies to every set. This keeps a
+  difference that only a drawn option explains from muting the signature everywhere. A known
+  `mount:refused` entry explains why an epoch could not run, but the round is still reported
+  not run (RFC 29 R10), never as a pass.
 - So that a signature names one situation, not every difference in a field, an output field
   that could otherwise differ in many unrelated ways carries a class after it:
 
@@ -1281,8 +1367,9 @@ a new divergence wins over rounds not run, so a run that found one fails.
   | DOS attributes | the bits that differ | `getdosattr:attrs:ARCHIVE` |
 
   Errnos (`<op>:errno:<ref>/<dut>`) and times (`<op>:mtime:<ref>/<dut>` as §9.4 relates
-  them) are already narrow. The class costs the minimiser nothing it should keep: a shrink
-  that changes it reproduces another situation, which §11.2 records as a lead.
+  them) are already narrow; an invalid FILETIME is signed `<op>:ftbtime:invalid:<side>` (§9.4).
+  The class costs the minimiser nothing it should keep: a shrink that changes it reproduces
+  another situation, which §11.2 records as a lead.
 - `test/fsfuzz/corpus/*.plan` holds minimised plans. A plan enters the corpus when the bug it
   found is fixed, in the same change as the fix, and is replayed by every run from then on. A
   corpus plan that diverges is a regression, never a known divergence.
@@ -1301,8 +1388,22 @@ part way still reports the rounds it finished. One test per corpus plan
 (RFC 29's R10), so a fixture that dies at round 40 of 300 is not green: `run` exits 75, which
 `dt` grades as not run (RFC 29 §4.6), and so does a failed probe (§3.6).
 
-Which tiers run the suite, how many rounds each runs and from which round, is decided once the
-suite exists and its cost per round is measured.
+The suite runs nightly on a random block of rounds: the start is drawn from `/dev/urandom` and
+logged with the range and commit, so a failure replays with
+`fsfuzz run --gen <report's gen> --from <round> --count 1` or from the round's minimised plan
+when minimisation completed; `original.plan` is written before it, and the report records both
+its generator version and its commit. The block's size is the measured round cost fitted into
+the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
+run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
+base cell stays not run, and off the workflow's schedule, until the node serves SMB.
+
+At the end of a `run`, a mount-option coverage table is written to
+`{reports}/mount-options.txt` and its path is printed: for every option and value the run's
+generator can draw, the rounds whose effective set had it and how they ended, so a nightly
+says what it explored and marks a value it never drew. Rounds are drawn in `MountEpoch`
+groups, so a run aligned to an epoch boundary puts every round of a set under one value; a
+run that starts mid-epoch counts only the rounds it ran.
+
 
 ### 12.4 Opening an issue for a divergence
 
@@ -1393,14 +1494,17 @@ Each step ships on its own and is useful alone.
 6. **The rest of §7.** Truncate, fallocate, lseek, copy, clone, rename, link, xattrs, times;
    the `posix` profile with `chmod` and `chown`.
 7. **Minimisation.** Replay, step removal, parameter shrinking, reports.
-8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. Tiers come after.
+8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. The SMB
+   control runs nightly on a random block of rounds; the DittoFS base cell waits for the node.
 
 Generator version 1 is released at the end of step 6, once every operation it draws exists;
 until then the generator is unreleased and may change freely.
 
 ## 16. Open questions
 
-1. **The cost of a round** with the larger boundaries of §6.4, measured before deciding the
-   rounds per run (§12.3).
-2. **Which combinations of profile and authentication** a scheduled run covers, once tiers are
-   decided (§12.3); every one of the four is runnable by hand.
+1. ~~**The cost of a round**~~ Settled: two hosted samples measured 1.13 s and 0.73 s a round;
+   the nightly block is 900 rounds, sized from the slower one within the 30-minute test limit
+   (§12.3).
+2. **Which combinations of profile and authentication** a scheduled run covers. The nightly
+   control runs the defaults, `--auth ntlm --profile sd`; every one of the four is runnable by
+   hand, and a scheduled krb5 or posix combination is still open (§12.3).

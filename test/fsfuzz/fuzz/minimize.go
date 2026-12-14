@@ -6,7 +6,13 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
+
+// MinimiseBudget bounds a minimisation, so a slow divergence cannot consume the
+// cell's timeout. The best plan found when it expires is still reported. It is
+// a variable so a test can shorten it.
+var MinimiseBudget = 5 * time.Minute
 
 // Executor runs a plan once.
 type Executor interface {
@@ -39,10 +45,11 @@ func Stability(x Executor, first *Result) (bool, []string) {
 
 // Minimized is the result of shrinking a plan.
 type Minimized struct {
-	Plan   *Plan
-	Result *Result  // the last run of the minimised plan
-	Leads  []string // other signatures met on the way
-	Runs   int
+	Plan       *Plan
+	Result     *Result  // the last run of the minimised plan
+	Leads      []string // other signatures met on the way
+	Runs       int
+	Incomplete bool // MinimiseBudget expired before a pass removed nothing
 }
 
 // Minimize shrinks a stable failing plan (DESIGN.md §11.2, §11.3): it removes
@@ -52,8 +59,13 @@ type Minimized struct {
 func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 	sig := failing.Signature()
 	m := &Minimized{Plan: failing.Plan.Clone(), Result: failing}
+	deadline := time.Now().Add(MinimiseBudget)
 	leads := map[string]bool{}
 	try := func(cand *Plan) bool {
+		if time.Now().After(deadline) {
+			m.Incomplete = true
+			return false
+		}
 		m.Runs++
 		res := x.Run(cand)
 		got := res.Signature()
@@ -67,10 +79,10 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		}
 		return false
 	}
-	for changed := true; changed; {
+	for changed := true; changed && !m.Incomplete; {
 		changed = false
 		for i := len(m.Plan.Steps) - 1; i >= 0; i-- {
-			if len(m.Plan.Steps) == 1 {
+			if m.Incomplete || len(m.Plan.Steps) == 1 {
 				break
 			}
 			cand := m.Plan.Clone()
@@ -84,6 +96,9 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 	// The tree shrinks the same way: each object goes, with what is below it,
 	// deepest first; then the wide directory empties and contents shorten.
 	for i := len(m.Plan.Tree) - 1; i >= 0; i-- {
+		if m.Incomplete {
+			break
+		}
 		if i >= len(m.Plan.Tree) {
 			continue
 		}
@@ -95,6 +110,9 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		}
 	}
 	for i := range m.Plan.Tree {
+		if m.Incomplete {
+			break
+		}
 		if m.Plan.Tree[i].Fill > 0 {
 			cand := m.Plan.Clone()
 			cand.Tree[i].Fill = 0
@@ -115,6 +133,9 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 		}
 	}
 	for i := range m.Plan.Steps {
+		if m.Incomplete {
+			break
+		}
 		for _, k := range sortedKeys(m.Plan.Steps[i].Args) {
 			for _, simpler := range simplerValues(m.Plan.Steps[i].Op, k, m.Plan.Steps[i].Args[k]) {
 				cand := m.Plan.Clone()
@@ -126,12 +147,46 @@ func Minimize(x Executor, failing *Result, log io.Writer) *Minimized {
 			}
 		}
 	}
+	// Mount options shrink towards the fixed set: each drawn deviation goes,
+	// one at a time, when the round diverges the same way without it. A
+	// candidate that breaks a Needs rule is not a set the generator could
+	// draw, so it is not tried.
+	for changed := true; changed; {
+		changed = false
+		for _, cand := range mountOptionShrinks(m.Plan) {
+			if try(cand) {
+				_, _ = fmt.Fprintf(log, "  minimise: mount options %s\n", FormatMountOptions(m.Plan.MountOptions))
+				changed = true
+				break // rebuild the candidates from the plan that just shrank
+			}
+		}
+		if len(m.Plan.MountOptions) == 0 {
+			m.Plan.MountOptions = nil
+		}
+	}
 	if m.Plan.Root != "open" {
 		cand := m.Plan.Clone()
 		cand.Root = "open"
 		try(cand)
 	}
 	return m
+}
+
+// mountOptionShrinks returns the plans with one drawn option removed, in a
+// fixed order, skipping a removal that breaks a Needs rule. A candidate is a
+// set the generator could have drawn; the caller decides which one still
+// diverges. The order makes the reported minimal set the same on every replay.
+func mountOptionShrinks(p *Plan) []*Plan {
+	pr, _ := ProtocolFor(p.Proto)
+	var out []*Plan
+	for _, k := range sortedKeys(p.MountOptions) {
+		cand := p.Clone()
+		delete(cand.MountOptions, k)
+		if pr == nil || pr.ValidMountOptions(cand.MountOptions) {
+			out = append(out, cand)
+		}
+	}
+	return out
 }
 
 func sortedKeys(m map[string]string) []string {

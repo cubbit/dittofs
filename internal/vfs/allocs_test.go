@@ -90,8 +90,8 @@ func TestAllocsOfThePayloadPath(t *testing.T) {
 	}
 	read := func(svc vfs.Service, buf []byte) func() {
 		return func() {
-			if n, _, err := svc.Read(ctx, alice, ref, 0, buf); err != nil || n != len(buf) {
-				t.Fatalf("Read of %d bytes: %d read, %v", len(buf), n, err)
+			if rd, err := svc.Read(ctx, alice, ref, 0, buf); err != nil || rd.N != len(buf) {
+				t.Fatalf("Read of %d bytes: %d read, %v", len(buf), rd.N, err)
 			}
 		}
 	}

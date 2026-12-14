@@ -120,13 +120,13 @@ const (
 	OpAdvance
 	// OpDropOlder drops the held content of the step's extent strictly
 	// below the version Pick scales the highest version issued to, as the
-	// engine's metadata reconcile does: durable, markerless, never yielded
-	// by Since (RFC 1 section 3.3).
+	// engine's metadata reconcile does: markerless, never yielded by Since
+	// (RFC 1 section 3.3).
 	OpDropOlder
 	// OpReconciled runs the journal's own Reconciled. This alphabet counts
 	// no range — its crashes lose unsynced writes only, so no mark or seal
-	// proves a lost byte — so the journal owes nothing and the call must
-	// answer nil, changing nothing.
+	// proves a lost byte — so the journal owes nothing and the call answers
+	// nil, changing nothing, unless the journal is read-only.
 	OpReconciled
 
 	opEnd

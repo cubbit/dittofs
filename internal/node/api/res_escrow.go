@@ -36,7 +36,7 @@ func escrowedIn(tx entity.ControlPlaneTx, id [16]byte) (apiv1.EscrowPasses, erro
 // request carries reaches no record: the route is keyless, so its body is
 // cleared on every path out.
 var escrows = writing[apiv1.VerifyEscrow]{
-	kind: entity.ResourceRemoteStore, raises: true,
+	kind: entity.ResourceRemoteStore, raises: true, managed: storeMark,
 	read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (apiv1.VerifyEscrow, uint64, bool, error) {
 		s, ok, err := tx.Setting(storeScope(id), storeEndpoint)
 		return apiv1.VerifyEscrow{}, s.Generation, ok, err

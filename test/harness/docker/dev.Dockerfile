@@ -28,7 +28,7 @@ ARG CTHON04_REV=86a4501a6e1e415844dc632894a85a5253cc1505
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential libtirpc-dev pkg-config git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone git://git.linux-nfs.org/projects/steved/cthon04.git /opt/cthon04/share/cthon04 \
+RUN git clone https://git.linux-nfs.org/cgit/steved/cthon04.git /opt/cthon04/share/cthon04 \
     && cd /opt/cthon04/share/cthon04 && git checkout "$CTHON04_REV" && make \
     && mkdir /opt/cthon04/bin && ln -s /opt/cthon04/share/cthon04/runtests /opt/cthon04/share/cthon04/server /opt/cthon04/bin/
 
@@ -90,7 +90,7 @@ COPY --from=cthon04 /opt/cthon04 /opt/cthon04
 # nfstest at the flake.lock revision, with a wrapper per module in its bin, as
 # in the flake's output.
 ARG NFSTEST_REV=94089545caa18bbe4be1b055125d0721fe8dee80
-RUN git clone git://git.linux-nfs.org/projects/mora/nfstest.git /opt/nfstest/share/nfstest \
+RUN git clone https://git.linux-nfs.org/cgit/mora/nfstest.git /opt/nfstest/share/nfstest \
     && cd /opt/nfstest/share/nfstest && git checkout "$NFSTEST_REV" && mkdir /opt/nfstest/bin \
     && for t in /opt/nfstest/share/nfstest/test/nfstest_*; do \
         printf '#!/bin/sh\nPYTHONPATH=/opt/nfstest/share/nfstest exec python3 %s "$@"\n' "$t" > "/opt/nfstest/bin/${t##*/}"; \

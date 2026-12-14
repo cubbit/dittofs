@@ -1561,8 +1561,9 @@ func TestServeLeasesOnlyUnleasedNFSv4Clients(t *testing.T) {
 }
 
 // Another principal's collision with the name of an NFSv4 client holding
-// state, after a restart and before its shard is served, leases nothing: the
-// client's lease starts at its shard's grace, so it is not expired first.
+// state, after a restart and before its shard is served, is refused, as the
+// state there cannot be read yet, and leases nothing: the client's lease
+// starts at its shard's grace, so it is not expired first.
 func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 	for name, take := range map[string]func(f *fixture, c Client) error{
 		"Propose": func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err },
@@ -1580,7 +1581,9 @@ func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 			f.Stop()
 			g := unstarted(t, f.fs, f.clock)
 			g.start(t, nil)
-			_ = take(g, nfs("a", 2, entity.NewUser())) // refused: the name is a's
+			if err := take(g, nfs("a", 2, entity.NewUser())); !errors.Is(err, ErrClientInUse) {
+				t.Errorf("another principal's %s before the shard is served: %v, want ErrClientInUse", name, err)
+			}
 			g.clock.advance(leasePeriod + SweepEvery)
 			g.sweep(ctx)
 			if got := g.sink.endedOf(a.Client); len(got) != 0 {
@@ -1591,21 +1594,23 @@ func TestCollisionBeforeServeLeavesAStatefulClient(t *testing.T) {
 }
 
 // A silent NFSv4 client that held nothing, so no serve listed it, frees its
-// name to another principal after a restart as it does without one: the
-// collision arms its lease, and the name lapses a lease period later.
+// name to another principal after a restart as it does without one: a
+// proposal takes it at once, as the client holds no state, and a rebind's
+// collision arms its lease, so the name lapses a lease period later.
 func TestSilentClientsNameLapsesAfterARestart(t *testing.T) {
 	for _, restart := range []bool{false, true} {
 		for name, tc := range map[string]struct {
-			take func(f *fixture, c Client) error
-			free error // what the call answers once the name is free
+			take  func(f *fixture, c Client) error
+			first error // what the call answers at the name's first collision since a restart
+			free  error // what the call answers once the name is free
 		}{
-			"Propose": {func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err }, nil},
+			"Propose": {func(f *fixture, c Client) error { _, err := f.Propose(ctx, c, addr); return err }, nil, nil},
 			"Connect": {func(f *fixture, c Client) error {
 				c.HeldID = 1 // host-a's ID, the first one given
 				_, _, err := f.Connect(ctx, c, nil)
 
 				return err
-			}, ErrStaleClient},
+			}, ErrClientInUse, ErrStaleClient}, // a rebind takes no name
 		} {
 			t.Run(fmt.Sprintf("%s restart=%v", name, restart), func(t *testing.T) {
 				f := newFixture(t)
@@ -1618,8 +1623,8 @@ func TestSilentClientsNameLapsesAfterARestart(t *testing.T) {
 
 				err := tc.take(f, other)
 				if restart {
-					if !errors.Is(err, ErrClientInUse) {
-						t.Fatalf("another principal, at the name's first collision since the restart: %v, want ErrClientInUse", err)
+					if !errors.Is(err, tc.first) {
+						t.Fatalf("another principal, at the name's first collision since the restart: %v, want %v", err, tc.first)
 					}
 					f.pass(t, leasePeriod+SweepEvery)
 					err = tc.take(f, other)

@@ -55,8 +55,8 @@ func TestMutationsRecordsEachMutatingCallItPasses(t *testing.T) {
 		t.Fatalf("Write: %d bytes, %v; want 5", w.N, err)
 	}
 	buf := make([]byte, 8)
-	if n, _, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:n]) != "hello" {
-		t.Fatalf("Read: %q, %v; want %q", buf[:n], err, "hello")
+	if rd, err := s.Read(ctx, admin, vfs.Anonymous(h), 0, buf); err != nil || string(buf[:rd.N]) != "hello" {
+		t.Fatalf("Read: %q, %v; want %q", buf[:rd.N], err, "hello")
 	}
 	if _, err := s.SetAttr(ctx, admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: entity.Attrs{}.WithSize(2)}); err != nil {
 		t.Fatalf("SetAttr of size 2: %v", err)

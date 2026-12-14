@@ -160,6 +160,9 @@ func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func
 // export key too, or refuse while the key that made the planted version is
 // still current.
 func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.NamespaceID) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{})
 }
 
@@ -177,11 +180,19 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	if clr != nil {
 		op = "clear the keys object"
 	}
+	// A closed provider starts no write, nor one that waited out Close for
+	// the namespace's writer lock.
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
+	}
 	unlock, err := p.writers.lock(ctx, ns)
 	if err != nil {
 		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
 	}
 	defer unlock()
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: %s of namespace %s: %w", op, ns, err)
+	}
 
 	store, err := p.objects(ctx, ns)
 	if err != nil {
@@ -211,6 +222,10 @@ type heldKey struct{ id, record string }
 // unwrapped, so a pass restarted unwraps none again; wait is the delay before
 // the bucket's next try. clr makes the pass ClearAheadKeysObject's.
 func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store ControlStore, change func([]Row) ([]Row, error), clr *clearing, held map[heldKey][]byte, wait *backoff) error {
+	// A pass started again after Close loads and unwraps nothing.
+	if err := p.refuseClosed(); err != nil {
+		return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+	}
 	clearAhead := clr != nil
 	// A clear whose put landed but whose read-back failed starts again here:
 	// while the lock still holds its claim and the bucket its bytes, the
@@ -298,6 +313,11 @@ func (p *Provider) pass(ctx context.Context, ns entity.NamespaceID, store Contro
 	// repaired a bucket behind the lock leaves the bucket at its claim and
 	// goes on to the change's own round.
 	for {
+		// A round refuses before its claim once Close has run, so it puts no
+		// object the records will not commit.
+		if err := p.refuseClosed(); err != nil {
+			return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+		}
 		var claim, lockSeq, objSeq uint64
 		var repair, adopted bool
 		var body []byte

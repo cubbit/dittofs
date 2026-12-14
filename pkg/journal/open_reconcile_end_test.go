@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"slices"
 	"syscall"
 	"testing"
@@ -44,12 +45,17 @@ func reconnectShare(t *testing.T, j *Journal, tag core.ShareTag) *Handle {
 // per-range counts and the settling record that names no range with it.
 func (f *assembledJournal) reconciledRecords(t *testing.T) []format.Reconciled {
 	t.Helper()
+	defer f.seam.Hold(t, kit.OpRename, "*.seg").Release()
+	defer f.seam.Hold(t, kit.OpRemove, "*.seg").Release()
 	var out []format.Reconciled
 	for _, name := range f.segmentFileNames(t) {
 		if kind, _ := format.ClassifyName(name); kind != format.NameSegment {
 			continue
 		}
 		b, err := f.seam.Durable(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			t.Fatalf("read %s for reconciled records: %v", name, err)
 		}

@@ -420,8 +420,9 @@ per call ([RFC 4 §4.9](rfc-4-remote-tier.md#4.9%20No%20state%20across%20calls))
   is at most the largest encoded block ([§3.1](#3.1%20Layout)), so the scheduler's bounds
   hold for it as for a block. A head grows with the export and can exceed
   `Small`'s body cap, so it rides a raw transfer too; one larger than the
-  largest encoded block, the object bound everywhere at a location, is cut into
-  head parts ([§3.1](#3.1%20Layout)).
+  largest encoded block, the size every part is cut at, is cut into head parts
+  ([§3.1](#3.1%20Layout)). The store's object bound is the put limit ([RFC 3 §2.2](rfc-3-syncer.md#2.2%20The%20pool%20size%20is%20a%20memory%20bound)),
+  never below that size, so every part and head part fits it.
 - **Everything else** — state and progress puts and gets, listings, retention
   extensions, the store's `Recheck` — goes through `Small`
   ([RFC 3 §1.3](rfc-3-syncer.md#1.3%20Interface)): each call one request, or one read followed by one write,

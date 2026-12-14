@@ -14,6 +14,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/vfs/caps"
 )
 
 var addr = netip.MustParseAddr("192.0.2.1")
@@ -24,14 +25,23 @@ func nfs(name string, boot byte, owner entity.Principal) Client {
 	}, Proved: !owner.IsZero()}
 }
 
-// A name whose record is protected is refused to its own principal when that
-// caller does not prove the credential, whatever the boot: nothing is
-// proposed, and the record stays. The same caller proving it is answered.
+// holdOpen opens a file for client id, running as p, so the client holds
+// state.
+func (f *fixture) holdOpen(t *testing.T, id entity.ClientID, p entity.Principal) {
+	t.Helper()
+	f.mustOpen(t, Caller{Client: id, Principal: p, Caps: caps.NFSv4Caps}, in(1), OpenRequest{Access: rd})
+}
+
+// A name whose record is protected, and whose client holds state, is refused
+// to its own principal when that caller does not prove the credential,
+// whatever the boot: nothing is proposed, and the record stays. The same
+// caller proving it is answered.
 func TestProtectedNameRefusesUnprovedOwner(t *testing.T) {
 	f := newFixture(t)
 	alice := entity.NewUser()
 	c := nfs("a", 1, alice)
 	id := f.connect(t, c)
+	f.holdOpen(t, id, alice)
 
 	for _, boot := range []byte{1, 2} {
 		u := nfs("a", boot, alice)
@@ -70,7 +80,8 @@ func (f *fixture) connect(t *testing.T, c Client) entity.ClientID {
 
 // An unproved caller's proposal that lands after the owner connected the
 // protected record, as when both proposed before either connected, does not
-// replace it: the confirm is ErrClientInUse and the record stays.
+// replace it while its client holds state: the confirm is ErrClientInUse and
+// the record stays.
 func TestProtectedRecordRefusesLateUnprovedConfirm(t *testing.T) {
 	f := newFixture(t)
 	alice := entity.NewUser()
@@ -84,6 +95,7 @@ func TestProtectedRecordRefusesLateUnprovedConfirm(t *testing.T) {
 
 	m := nfs("a", 1, alice)
 	id := f.connect(t, m)
+	f.holdOpen(t, id, alice)
 
 	// the proposal of u was overwritten by m's; put it back as a write that
 	// raced m's Connect would have left it
@@ -128,7 +140,8 @@ func TestProtectedNameRefusesUnprovedDirectConnect(t *testing.T) {
 }
 
 // A proposal keeps what its caller proved: an unproved one made while the name
-// was free, confirmed after a protected record took the name, is refused.
+// was free, confirmed after a protected record holding state took the name,
+// is refused.
 func TestProposalKeepsWhatItsCallerProved(t *testing.T) {
 	f := newFixture(t)
 	alice := entity.NewUser()
@@ -145,6 +158,10 @@ func TestProposalKeepsWhatItsCallerProved(t *testing.T) {
 	if err := f.d.Clients.Create(ctx, m.ClientRecord); err != nil {
 		t.Fatalf("seed the protected record: %v", err)
 	}
+	if err := f.adopt(ctx, m.ID); err != nil {
+		t.Fatalf("adopt the protected record: %v", err)
+	}
+	f.holdOpen(t, m.ID, alice)
 
 	if _, _, err := f.Connect(ctx, u, &pu); !errors.Is(err, ErrClientInUse) {
 		t.Fatalf("confirm of an unproved proposal over a protected record: %v, want ErrClientInUse", err)
@@ -153,8 +170,9 @@ func TestProposalKeepsWhatItsCallerProved(t *testing.T) {
 
 // A client is found by (protocol, name): the same Boot keeps its ID, after a
 // restart too, with its Boot, Owner and Protect kept durably; a confirm
-// writes the proposal's Adapter; another principal is refused; a new Boot is
-// a reboot to a new ID, which ends the old one and releases its state.
+// writes the proposal's Adapter; another principal is refused while the
+// client holds state; a new Boot is a reboot to a new ID, which ends the old
+// one and releases its state.
 func TestClientFoundByName(t *testing.T) {
 	f := newFixture(t)
 	alice, bob := entity.NewUser(), entity.NewUser()
@@ -165,6 +183,7 @@ func TestClientFoundByName(t *testing.T) {
 	if again := f.connect(t, c); again != id {
 		t.Errorf("the same name, Boot and owner: ID %d, want %d", again, id)
 	}
+	f.holdOpen(t, id, alice)
 	if _, err := f.Propose(ctx, nfs("host-a", 1, bob), addr); !errors.Is(err, ErrClientInUse) {
 		t.Errorf("a proposal from another principal: %v, want ErrClientInUse", err)
 	}
@@ -205,6 +224,175 @@ func TestClientFoundByName(t *testing.T) {
 	}
 	if n := len(g.sink.endedOf(id)); n != 1 {
 		t.Errorf("the reboot raised ClientEnded for the old ID %d times, want once", n)
+	}
+}
+
+// A name whose client holds no state passes to a caller it refuses, as one
+// host's mounts under two security flavors send one name and one verifier:
+// the proposal is a new owner's, under a new ID, and its confirm ends the old
+// ID and writes the caller's record. A protected record holding none passes
+// to another principal, and to its own principal unproved, alike (RFC 8881
+// §2.4.3, §18.35.5 case 3; RFC 7530 §9.1.2).
+func TestANameHoldingNoStatePassesToItsCaller(t *testing.T) {
+	alice, bob := entity.NewUser(), entity.NewUser()
+	unproved := nfs("host-a", 1, alice)
+	unproved.Protect, unproved.Proved = false, false
+
+	for name, tc := range map[string]struct {
+		protect bool
+		take    Client
+	}{
+		"another principal, the same Boot":             {take: nfs("host-a", 1, bob)},
+		"another principal, a new Boot":                {take: nfs("host-a", 2, bob)},
+		"another principal, a protected record":        {protect: true, take: nfs("host-a", 1, bob)},
+		"a protected record's own principal, unproved": {protect: true, take: unproved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			c := nfs("host-a", 1, alice)
+			c.Protect = tc.protect
+			old := f.connect(t, c)
+
+			p, err := f.Propose(ctx, tc.take, addr)
+			if err != nil {
+				t.Fatalf("Propose: %v, want a proposal", err)
+			}
+			if p.Client == old {
+				t.Fatalf("the proposal names the old ID %d, want a new one", old)
+			}
+			id, _, err := f.Connect(ctx, tc.take, &p)
+			if err != nil || id != p.Client {
+				t.Fatalf("the confirm answered %d, %v; want %d", id, err, p.Client)
+			}
+			if _, err := f.Record(ctx, old); !errors.Is(err, ErrStaleClient) {
+				t.Errorf("the old ID's record after the confirm: %v, want ErrStaleClient", err)
+			}
+			if n := len(f.sink.endedOf(old)); n != 1 {
+				t.Errorf("the confirm raised ClientEnded for the old ID %d times, want once", n)
+			}
+			if got, found := f.byName(t, tc.take); !found || got.ID != id || got.Owner != tc.take.Owner {
+				t.Errorf("the name holds ID %d of %v (found %v), want ID %d of the caller", got.ID, got.Owner, found, id)
+			}
+		})
+	}
+}
+
+// While the client holding a name holds state and its lease runs, the name
+// stays its own: another principal's proposal is ErrClientInUse, and so is
+// the confirm of one made before the state was taken, and the record stays
+// with its state. A session and nothing else is state too, as an NFSv4.1
+// client holds one before it opens anything (RFC 8881 §2.4.2, §18.35.5
+// case 3).
+func TestANameHoldingStateStaysInUse(t *testing.T) {
+	for name, take := range map[string]func(t *testing.T, f *fixture, a Caller, file FileKey){
+		"a session": func(t *testing.T, f *fixture, a Caller, file FileKey) {
+			if _, err := f.AddSession(ctx, a.Client, nodeOf(s1), nil, nil); err != nil {
+				t.Fatalf("AddSession: %v", err)
+			}
+		},
+		"an open": func(t *testing.T, f *fixture, a Caller, file FileKey) {
+			f.mustOpen(t, a, file, OpenRequest{Access: rd})
+		},
+		"a lock": func(t *testing.T, f *fixture, a Caller, file FileKey) {
+			f.mustLock(t, a, file, LockReq{Owner: owner(a, "lo"), Ranges: []LockRange{x(0, 10)}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			alice := entity.NewUser()
+			a := f.caller(t, nfs("host-a", 1, alice))
+			other := nfs("host-a", 1, entity.NewUser())
+
+			p, err := f.Propose(ctx, other, addr)
+			if err != nil {
+				t.Fatalf("a proposal while the client holds nothing: %v, want one", err)
+			}
+			take(t, f, a, in(1))
+
+			if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
+				t.Errorf("a proposal while the client holds %s: %v, want ErrClientInUse", name, err)
+			}
+			if _, _, err := f.Connect(ctx, other, &p); !errors.Is(err, ErrClientInUse) {
+				t.Errorf("the confirm of a proposal made before %s was taken: %v, want ErrClientInUse", name, err)
+			}
+			rec, err := f.Record(ctx, a.Client)
+			if err != nil || rec.Owner != alice {
+				t.Errorf("the record after the refusals: %+v, %v; want alice's kept", rec.ClientRecord, err)
+			}
+			held := f.holdsAny(a.Client) || len(rec.Reach.Sessions) > 0
+			if ended := f.sink.endedOf(a.Client); !held || len(ended) != 0 {
+				t.Errorf("after the refusals the client holds state %v, ended %v; want its state kept", held, ended)
+			}
+			if got, found, same, err := f.ByName(ctx, other.Protocol, other.Name, other.Owner); err != nil || !found || same || !got.HoldsState {
+				t.Errorf("ByName for the other principal: HoldsState %v (found %v, same owner %v, %v), want true", got.HoldsState, found, same, err)
+			}
+		})
+	}
+}
+
+// A name whose NFSv4.1 client has ended its sessions and holds nothing else
+// passes to another principal, as one host's mount under one flavor follows
+// its unmount under another: refused while the session is listed, ByName
+// reporting HoldsState, and once the last Disconnect takes the node out of
+// Reach.Sessions the proposal is a new owner's and its confirm ends the old
+// ID (RFC 8881 §2.4.2, §2.4.3).
+func TestANameWhoseSessionsEndedPasses(t *testing.T) {
+	f := newFixture(t)
+	alice := entity.NewUser()
+	old := f.connect(t, nfs("host-a", 1, alice))
+	other := nfs("host-a", 1, entity.NewUser())
+	rec, err := f.AddSession(ctx, old, nodeOf(s1), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
+		t.Errorf("a proposal while the client holds a session: %v, want ErrClientInUse", err)
+	}
+	if got, _, _, err := f.ByName(ctx, other.Protocol, other.Name, other.Owner); err != nil || !got.HoldsState {
+		t.Errorf("ByName while the client holds a session: HoldsState %v, %v; want true", got.HoldsState, err)
+	}
+
+	if _, err := f.Disconnect(ctx, old, s1, SessionEnd{Last: true, Gen: rec.Reach.GenOf(nodeOf(s1))}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _, err := f.ByName(ctx, other.Protocol, other.Name, other.Owner); err != nil || got.HoldsState {
+		t.Errorf("ByName once the session ended: HoldsState %v, %v; want false", got.HoldsState, err)
+	}
+	p, err := f.Propose(ctx, other, addr)
+	if err != nil || p.Client == old {
+		t.Fatalf("a proposal once the session ended: ID %d, %v; want a new ID", p.Client, err)
+	}
+	if id, _, err := f.Connect(ctx, other, &p); err != nil || id != p.Client {
+		t.Fatalf("the confirm answered %d, %v; want %d", id, err, p.Client)
+	}
+	if _, err := f.Record(ctx, old); !errors.Is(err, ErrStaleClient) {
+		t.Errorf("the old ID's record after the confirm: %v, want ErrStaleClient", err)
+	}
+}
+
+// A client a grace waits on to reclaim keeps its name though the restart
+// took its state: another principal's proposal is ErrClientInUse until the
+// client completes its reclaim, and the name then passes.
+func TestANameOwingAReclaimStaysInUse(t *testing.T) {
+	f := newFixture(t)
+	a := f.caller(t, nfsAs("a", entity.RecoverStatus))
+	f.mustLock(t, a, in(5), LockReq{Owner: owner(a, "lo"), Ranges: []LockRange{x(0, 10)}})
+	g := f.restart(t)
+	g.renew(t, a)
+	other := nfs("a", 1, entity.NewUser())
+
+	if g.holdsAny(a.Client) {
+		t.Fatal("the client holds state after the restart, want its lock gone with it")
+	}
+	if _, err := g.Propose(ctx, other, addr); !errors.Is(err, ErrClientInUse) {
+		t.Errorf("a proposal while the client owes a reclaim: %v, want ErrClientInUse", err)
+	}
+	if err := g.Recovery().ReclaimComplete(ctx, a, []GraceRef{{Shard: 5, Instance: g.shards[5].instance}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Propose(ctx, other, addr); err != nil {
+		t.Errorf("a proposal once the client completed its reclaim: %v, want one", err)
 	}
 }
 

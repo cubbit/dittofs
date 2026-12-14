@@ -88,7 +88,7 @@ type StoreStats struct {
 	// was empty. Kind: counter.
 	RetryBudgetExhausted uint64
 
-	// ThrottleLimit is syncer_throttle_limit, the store's throttle limit in
+	// ThrottleLimit is syncer_throttle_window, the store's throttle limit in
 	// this direction. Kind: gauge.
 	ThrottleLimit int
 

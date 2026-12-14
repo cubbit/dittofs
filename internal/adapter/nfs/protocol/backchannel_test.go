@@ -648,6 +648,150 @@ func TestCarriedCallsOldestFirstWithinTheSlotCount(t *testing.T) {
 	}
 }
 
+// A four-slot channel's end carries three calls, then a one-slot channel's
+// end adds a fourth: the bound is the four slots that admitted the three, not
+// the one slot's count nor the three the list held, so no call is dropped.
+func TestCarryOfASmallChannelKeepsWhatTheClientCarried(t *testing.T) {
+	clk := &fakeClock{}
+	big := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 4, clk)
+	small := NewBackChannel(SessionID{6}, 1, 0x40000000, 0, nil, 1, clk)
+	bigConn, smallConn := &core.Conn{}, &core.Conn{}
+
+	if big.Bind(bigConn, new(Bound)) != nil || small.Bind(smallConn, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	for id := range byte(3) {
+		clk.advance(1 * time.Second)
+
+		if err := big.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
+			t.Fatalf("Send %d answered %v, want it sent", id+1, err)
+		}
+	}
+
+	clk.advance(1 * time.Second)
+
+	if err := small.Send(context.Background(), []cb.Argop{recallOf(4)}); err != nil {
+		t.Fatalf("Send 4 answered %v, want it sent", err)
+	}
+
+	big.Unbind(bigConn)
+	small.Unbind(smallConn)
+
+	lim := new(limiter)
+	s := new(Sessions)
+
+	s.carryLocked(0, lim, big)
+	s.carryLocked(0, lim, small)
+
+	var got []byte
+	for _, c := range lim.carried.calls {
+		got = append(got, c.op.Recall.Stateid.Other[0])
+	}
+
+	if want := []byte{1, 2, 3, 4}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v", got, want)
+	}
+}
+
+// A call past the bound still drops the oldest, within its deadline: the
+// bound is one channel's slots, not every call a client's sessions held.
+func TestCarryPastTheLargestChannelDropsTheOldest(t *testing.T) {
+	clk := &fakeClock{}
+	big := NewBackChannel(SessionID{5}, 1, 0x40000000, 0, nil, 2, clk)
+	small := NewBackChannel(SessionID{6}, 1, 0x40000000, 0, nil, 1, clk)
+	bigConn, smallConn := &core.Conn{}, &core.Conn{}
+
+	if big.Bind(bigConn, new(Bound)) != nil || small.Bind(smallConn, new(Bound)) != nil {
+		t.Fatal("Bind of the connection's state said no")
+	}
+
+	for id := range byte(2) {
+		clk.advance(1 * time.Second)
+
+		if err := big.Send(context.Background(), []cb.Argop{recallOf(id + 1)}); err != nil {
+			t.Fatalf("Send %d answered %v, want it sent", id+1, err)
+		}
+	}
+
+	clk.advance(1 * time.Second)
+
+	if err := small.Send(context.Background(), []cb.Argop{recallOf(3)}); err != nil {
+		t.Fatalf("Send 3 answered %v, want it sent", err)
+	}
+
+	big.Unbind(bigConn)
+	small.Unbind(smallConn)
+
+	lim := new(limiter)
+	s := new(Sessions)
+
+	s.carryLocked(0, lim, big)
+	s.carryLocked(0, lim, small)
+
+	var got []byte
+	for _, c := range lim.carried.calls {
+		got = append(got, c.op.Recall.Stateid.Other[0])
+	}
+
+	if want := []byte{2, 3}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v", got, want)
+	}
+}
+
+// The room that admitted the carried calls lasts only while the list holds
+// any: a four-slot channel's calls go, and two one-slot channels' calls then
+// meet a bound of one slot, not the four of a channel long gone.
+func TestCarriedRoomEndsWithTheCallsItAdmitted(t *testing.T) {
+	clk := &fakeClock{}
+	lim := new(limiter)
+	s := new(Sessions)
+
+	ends := []struct {
+		slots uint32
+		id    byte
+	}{{4, 1}, {1, 2}, {1, 3}}
+
+	for i, e := range ends {
+		bc := NewBackChannel(SessionID{byte(10 + i)}, 1, 0x40000000, 0, nil, e.slots, clk)
+		conn := &core.Conn{}
+
+		if bc.Bind(conn, new(Bound)) != nil {
+			t.Fatal("Bind of the connection's state said no")
+		}
+
+		clk.advance(1 * time.Second)
+
+		if err := bc.Send(context.Background(), []cb.Argop{recallOf(e.id)}); err != nil {
+			t.Fatalf("Send %d answered %v, want it sent", e.id, err)
+		}
+
+		bc.Unbind(conn)
+
+		if i == 0 {
+			s.carryLocked(0, lim, bc)
+
+			// The four-slot channel's call is spent, as a send would.
+			lim.carried.mu.Lock()
+			lim.carried.calls = nil
+			lim.carried.mu.Unlock()
+
+			continue
+		}
+
+		s.carryLocked(0, lim, bc)
+	}
+
+	var got []byte
+	for _, c := range lim.carried.calls {
+		got = append(got, c.op.Recall.Stateid.Other[0])
+	}
+
+	if want := []byte{3}; !bytes.Equal(got, want) {
+		t.Errorf("the client carries recalls %v, want %v", got, want)
+	}
+}
+
 // Two DESTROY_SESSIONs of one session, both past the lookup when the first
 // ends it, carry its held call once: the second finds the session gone under
 // the client's lock and carries nothing.

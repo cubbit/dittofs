@@ -19,6 +19,35 @@ func narrowProtocol(t *testing.T) {
 	t.Cleanup(func() { delete(Protocols, "narrow") })
 }
 
+// An NFS plan draws only what the Linux NFS client can express: no ACE edit,
+// DOS attribute or NFSv4.2-only operation, and one of the NFS roots.
+func TestNFSPlansDrawOnlyNFSOps(t *testing.T) {
+	for round := uint64(1); round <= 500; round++ {
+		p, err := Generate("nfs", 1, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := NFSRoots[p.Root]; !ok {
+			t.Fatalf("round %d: root %q is not an NFS root", round, p.Root)
+		}
+		for _, s := range p.Steps {
+			if !nfsProtocol.Can(s.Op) {
+				t.Fatalf("round %d: NFS plan draws %s", round, s.Op)
+			}
+			if smbOnlyOps[s.Op] {
+				t.Fatalf("round %d: NFS plan draws SMB-only %s", round, s.Op)
+			}
+		}
+	}
+}
+
+var smbOnlyOps = map[string]bool{
+	"getacl": true, "setacl": true, "setowner": true, "aceadd": true, "acedel": true,
+	"aceedit": true, "getdosattr": true, "setdosattr": true, "getbtime": true,
+	"setbtime": true, "setsparse": true, "fallocate": true, "ficlone_range": true,
+	"getxattr": true, "setxattr": true, "removexattr": true, "listxattr": true,
+}
+
 func TestParseRefusesOpOutsideProtocol(t *testing.T) {
 	narrowProtocol(t)
 	for op, step := range map[string]string{

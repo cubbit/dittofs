@@ -18,6 +18,9 @@ func (d *Durability) startProbe() {
 	if !d.probe.CompareAndSwap(probeIdle, probeRunning) {
 		return
 	}
+	if d.probeLaunchHook != nil {
+		d.probeLaunchHook()
+	}
 	go d.runProbe()
 }
 

@@ -91,6 +91,7 @@ type adapter struct {
 	replays     bool
 	raises      bool
 	roleByKind  bool
+	managed     bool // a write that reads its record's provisioning mark
 }
 
 // form is an adapter's kind of call, which decides the parameters and

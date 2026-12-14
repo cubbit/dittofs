@@ -9,6 +9,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
@@ -309,11 +311,59 @@ func TestSyncRefusesAClosedHandle(t *testing.T) {
 	}
 }
 
+// TestLatestRecordPrefersTheLaterPlace holds that a clean file's mark names
+// the registered record at the latest place, as the index's own newest is,
+// and that a registration with no placement is not a mark.
+func TestLatestRecordPrefersTheLaterPlace(t *testing.T) {
+	c, _ := newTestCore(t)
+	f := testFile(1)
+	older := reclaim.Rec{
+		Kind: format.KindTruncate, File: f, Seg: 2, Ext: core.Extent{Off: 0},
+		Pair: index.Numbers{Version: core.Version{Counter: 1}, Seq: 1}, Seq: 1,
+		Loc: segment.Location{Segment: 2, Off: 4096, Len: 1},
+	}
+	newer := reclaim.Rec{
+		Kind: format.KindTruncate, File: f, Seg: 1, Ext: core.Extent{Off: 0},
+		Pair: index.Numbers{Version: core.Version{Counter: 2}, Seq: 2}, Seq: 2,
+		Loc: segment.Location{Segment: 1, Off: 48, Len: 1},
+	}
+	unplaced := reclaim.Rec{
+		Kind: format.KindTruncate, File: f,
+		Pair: index.Numbers{Version: core.Version{Counter: 9}, Seq: 9}, Seq: 9,
+	}
+	c.Liveness().Register(older)
+	c.Liveness().Register(newer)
+	c.Liveness().Register(unplaced)
+
+	loc, seq, ok := c.latestRecord(f)
+	if !ok {
+		t.Fatal("latestRecord found no record to mark")
+	}
+	if seq != older.Seq || loc != older.Loc {
+		t.Fatalf("latestRecord = segment %d offset %d seq %d, want the later place at segment %d offset %d seq %d",
+			loc.Segment, loc.Off, seq, older.Loc.Segment, older.Loc.Off, older.Seq)
+	}
+}
+
+// TestLatestRecordSkipsAnUnplacedRegistration holds that a registration with
+// no placement is not a mark: the open registers some header-only records
+// before their slots are known.
+func TestLatestRecordSkipsAnUnplacedRegistration(t *testing.T) {
+	c, _ := newTestCore(t)
+	f := testFile(1)
+	c.Liveness().Register(reclaim.Rec{
+		Kind: format.KindTruncate, File: f,
+		Pair: index.Numbers{Version: core.Version{Counter: 9}, Seq: 9}, Seq: 9,
+	})
+	if _, _, ok := c.latestRecord(f); ok {
+		t.Fatal("latestRecord marked a registration with no placement")
+	}
+}
+
 // TestSyncOfACleanFileMarksItsNewestRecord checks the mark of a Sync naming a
-// file with nothing unsynced, which comes from the file's newest record the
-// index names: the later of two synced writes, and, once a truncation removed
-// every byte of that write and was synced in turn, the earlier one again,
-// which the index finds only by looking past the record it last named.
+// file with nothing unsynced: the newest record the journal holds for the
+// file, a content record while one is newest, and a removal record once a
+// truncate is.
 func TestSyncOfACleanFileMarksItsNewestRecord(t *testing.T) {
 	c, seam := newTestCore(t)
 	s := mustShare(t, c, 1)
@@ -321,9 +371,8 @@ func TestSyncOfACleanFileMarksItsNewestRecord(t *testing.T) {
 	mustWrite(t, c, s, f, 0, make([]byte, 4096))
 	mustWrite(t, c, s, f, 4096, make([]byte, 4096))
 	syncFiles(t, c, f)
-	cleanMark := func(when string, off int64) {
+	checkMark := func(when string, seg core.SegmentID, off int64, seq core.Seq) {
 		t.Helper()
-		want := pieceRecord(t, seam, f, off)
 		marks, err := c.Durability().Sync(context.Background(), f)
 		if err != nil {
 			t.Fatalf("Sync %s: %v", when, err)
@@ -332,15 +381,23 @@ func TestSyncOfACleanFileMarksItsNewestRecord(t *testing.T) {
 			t.Fatalf("Sync %s returned %d marks, want the one of the file's stream: %+v", when, len(marks), marks)
 		}
 		m := marks[0]
-		if m.Segment != uint64(want.Segment) || m.Offset != want.Header.Offset+want.Header.Size() || m.Sequence != uint64(want.Header.Seq) {
-			t.Fatalf("Sync %s marked segment %d offset %d seq %d, want the record of offset %d: segment %d, end %d, seq %d",
-				when, m.Segment, m.Offset, m.Sequence, off, want.Segment, want.Header.Offset+want.Header.Size(), want.Header.Seq)
+		if m.Segment != uint64(seg) || m.Offset != off || m.Sequence != uint64(seq) {
+			t.Fatalf("Sync %s marked segment %d offset %d seq %d, want the newest record: segment %d, end %d, seq %d",
+				when, m.Segment, m.Offset, m.Sequence, seg, off, seq)
 		}
 	}
-	cleanMark("after both writes synced", 4096)
+	content := pieceRecord(t, seam, f, 4096)
+	checkMark("after both writes synced", content.Segment, content.Header.Offset+content.Header.Size(), content.Header.Seq)
+
 	if _, err := c.Truncate(context.Background(), s, f, 4096); err != nil {
 		t.Fatalf("Truncate: %v", err)
 	}
 	syncFiles(t, c, f)
-	cleanMark("after the newest write was truncated away", 0)
+	recs := readRecords(t, seam)
+	i := slices.IndexFunc(recs, func(r onDisk) bool { return r.Header.Kind == format.KindTruncate && r.Header.File == f })
+	if i < 0 {
+		t.Fatal("the truncate's record is not on disk")
+	}
+	removal := recs[i]
+	checkMark("after the newest write was truncated away", removal.Segment, removal.Header.Offset+removal.Header.Size(), removal.Header.Seq)
 }

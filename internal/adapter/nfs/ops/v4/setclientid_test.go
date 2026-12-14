@@ -289,8 +289,8 @@ func TestSetClientIDNewVerifierKeepsTheOldRecord(t *testing.T) {
 }
 
 // A name another principal holds while its client holds state is
-// NFS4ERR_CLID_INUSE, whatever the verifier, and no proposal is held; one whose
-// client holds none is proposed under a new client ID (RFC 7530 section 9.1.2).
+// NFS4ERR_CLID_INUSE, whatever the verifier; one whose client holds none is
+// proposed under a new client ID (RFC 7530 section 9.1.2).
 func TestSetClientIDOtherPrincipal(t *testing.T) {
 	for name, v := range map[string][8]byte{"same verifier": verifier0, "new verifier": verifier2} {
 		t.Run(name, func(t *testing.T) {
@@ -314,14 +314,47 @@ func TestSetClientIDOtherPrincipal(t *testing.T) {
 	}
 }
 
-// A protected owner is another principal to a caller that does not prove the
-// machine credential, an AUTH_SYS one. It is answered NFS4ERR_CLID_INUSE for the
-// owner's own verifier and for a new one, no proposal held, and the record as it was.
+// A name another principal confirmed passes to the caller when that client
+// holds no state: SETCLIENTID answers a new client ID, and the caller's
+// SETCLIENTID_CONFIRM confirms it, ending the old client ID (RFC 7530
+// section 9.1.2).
+func TestSetClientIDOtherPrincipalTakesANameHoldingNoState(t *testing.T) {
+	rn := adaptertest.NewRunner(t)
+	n := newNode(t, rn, 7)
+	old := seed0(t, rn, plain(rn), "client-a", verifier0, "tcp", otherAddr, false)
+	other := alice(t, rn)
+
+	got := n.set(t, other, setArgs("client-a", verifier0, callbackNetID, callbackAddr, 99))
+	wantStatus(t, got, statusOK)
+
+	id := clientID(got)
+	if id == old {
+		t.Fatalf("the other principal was answered the old client ID %d, want a new one", id)
+	}
+
+	confirm := [8]byte(got[offClientID+8 : offClientID+16])
+	wantStatus(t, n.confirm(t, other, id, confirm, connects), statusOK)
+
+	if _, err := rn.Mem.Record(t.Context(), plain(rn), old); !errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}) {
+		t.Errorf("the old client's record after the confirm: %v, want StaleClient", err)
+	}
+
+	cur, found, same, err := rn.Mem.ClientByName(t.Context(), other, vfs.ProtocolNFSv4, []byte("client-a"))
+	if err != nil || !found || !same || cur.ID != id {
+		t.Errorf("the name holds client %d (found %v, the caller's %v, %v), want %d of the caller", cur.ID, found, same, err, id)
+	}
+}
+
+// A protected owner whose client holds state is another principal to a caller
+// that does not prove the machine credential, an AUTH_SYS one. It is answered
+// NFS4ERR_CLID_INUSE for the owner's own verifier and for a new one, no
+// proposal held, and the record as it was.
 func TestSetClientIDProtectedOwner(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	e := newExchange(t, rn, 7)
 	owner := protected(rn, vfs.ProtectionIntegrity)
 	id := seed0(t, rn, owner, "client-a", verifier0, "tcp", otherAddr, true)
+	holdState(t, rn, owner, id)
 
 	before, err := rn.Mem.Record(t.Context(), owner, id)
 	if err != nil {
@@ -365,11 +398,11 @@ func TestSetClientIDProtectedOwner(t *testing.T) {
 }
 
 // The body of NFS4ERR_CLID_INUSE is a clientaddr4 (RFC 7530 section 16.33.3),
-// compared with the bytes written by hand: the stored callback's netid and
-// address where the owner is unprotected and another principal asks, and none
-// where the owner is protected, whether the caller fails the machine proof or
-// passes it, so another client's callback address is never read, or where the
-// record holds no callback.
+// compared with the bytes written by hand, the owner's client holding an open:
+// the stored callback's netid and address where the owner is unprotected and
+// another principal asks, and none where the owner is protected, whether the
+// caller fails the machine proof or passes it, so another client's callback
+// address is never read, or where the record holds no callback.
 func TestSetClientIDInUseBody(t *testing.T) {
 	proved := func(rn *adaptertest.Runner) vfs.Call {
 		c := protected(rn, vfs.ProtectionIntegrity)
@@ -420,11 +453,8 @@ func TestSetClientIDInUseBody(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rn := adaptertest.NewRunner(t)
 			e := newExchange(t, rn, 7)
-			seeder := c.seedAs(t, rn)
-			id := seed0(t, rn, seeder, "client-a", verifier0, c.netid, otherAddr, c.protect)
-			if !c.protect {
-				holdState(t, rn, seeder, id) // a protected name is refused with no state
-			}
+			id := seed0(t, rn, c.seedAs(t, rn), "client-a", verifier0, c.netid, otherAddr, c.protect)
+			holdState(t, rn, rn.Mem.Admin(), id)
 
 			got := e.set(
 				t,

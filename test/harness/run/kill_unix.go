@@ -3,11 +3,14 @@
 package run
 
 import (
+	"context"
 	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/cubbit/dittofs/test/harness/needs"
 )
 
 // killTree makes cancelling the command kill everything it started: its own
@@ -34,7 +37,7 @@ func killLeftovers(cmd *exec.Cmd) {
 // a snapshot of the process table, leaving out dt's own.
 func groupsUnder(pid int) []int {
 	groups := []int{pid}
-	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=,pgid=").Output()
+	out, err := needs.Command(context.Background(), "ps", "-A", "-o", "pid=,ppid=,pgid=").Output()
 	if err != nil {
 		return groups
 	}

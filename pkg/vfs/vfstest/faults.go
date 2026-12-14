@@ -84,16 +84,17 @@ func (t *tear) Error() string { return "vfstest: a torn read" }
 
 // torn answers a Read whose fault fired err: a tear passes the call to inner
 // and cuts its answer, any other error is the answer.
-func (f *FaultService) torn(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte, err error) (int, bool, error) {
+func (f *FaultService) torn(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte, err error) (vfs.ReadResult, error) {
 	t, ok := err.(*tear)
 	if !ok {
-		return 0, false, err
+		return vfs.ReadResult{}, err
 	}
-	n, eof, err := f.inner.Read(ctx, c, ref, off, dst)
+	r, err := f.inner.Read(ctx, c, ref, off, dst)
 	if err != nil {
-		return n, eof, err
+		return r, err
 	}
-	return min(n, t.n), false, t.err
+	r.N, r.EOF = min(r.N, t.n), false
+	return r, t.err
 }
 
 // AnswerRenew makes the next call of Renew answer st, the status the lease's
@@ -322,6 +323,13 @@ func (f *FaultService) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (b
 		return false, err
 	}
 	return f.inner.Owns(ctx, c, cl)
+}
+
+func (f *FaultService) Lease(ctx context.Context) (time.Duration, error) {
+	if err := f.at(ctx, vfs.OpLease); err != nil {
+		return 0, err
+	}
+	return f.inner.Lease(ctx)
 }
 
 func (f *FaultService) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) error {
@@ -564,7 +572,7 @@ func (f *FaultService) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, 
 	return f.inner.Refuse(ctx, c, ref, o, q, cause)
 }
 
-func (f *FaultService) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
+func (f *FaultService) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
 	if err := f.at(ctx, vfs.OpRead); err != nil {
 		return f.torn(ctx, c, ref, off, dst, err)
 	}

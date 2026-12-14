@@ -13,7 +13,7 @@ import (
 // authentication change only their own options.
 func TestMountOptions(t *testing.T) {
 	c := Config{Auth: "ntlm", Profile: "sd"}
-	o := c.mountOpts(445)
+	o := c.mountOpts(445, nil)
 	for _, want := range []string{"vers=3.1.1", "multiuser", "sec=ntlmssp", "noperm", "cache=none", "actimeo=0",
 		"nolease", "nohandlecache", "rsize=1048576", "wsize=1048576", "serverino", "soft"} {
 		if !strings.Contains(","+o+",", ","+want+",") {
@@ -24,11 +24,52 @@ func TestMountOptions(t *testing.T) {
 		t.Errorf("unexpected option in %s", o)
 	}
 	c = Config{Auth: "krb5", Profile: "posix"}
-	o = c.mountOpts(12445)
+	o = c.mountOpts(12445, nil)
 	for _, want := range []string{"sec=krb5", "cifsacl", "port=12445"} {
 		if !strings.Contains(o, want) {
 			t.Errorf("missing %s in %s", want, o)
 		}
+	}
+}
+
+// A drawn dialect replaces the fixed vers token on either authentication
+// path, so the mount carries exactly one dialect and it is the one drawn.
+func TestMountOptionsDrawVers(t *testing.T) {
+	for _, auth := range []string{"ntlm", "krb5"} {
+		for _, vers := range []string{"2.1", "3.0", "3.02", "3.1.1"} {
+			c := Config{Auth: auth, Profile: "sd"}
+			o := c.mountOpts(445, map[string]string{"vers": vers})
+			if !strings.Contains(","+o+",", ",vers="+vers+",") {
+				t.Errorf("%s: missing vers=%s in %s", auth, vers, o)
+			}
+			if n := strings.Count(o, "vers="); n != 1 {
+				t.Errorf("%s: %d vers tokens in %s, want 1", auth, n, o)
+			}
+		}
+	}
+}
+
+// The reference serves the lowest dialect RFC 22 has the node serve, so the
+// three older dialects the generator draws are not refused by the fixture.
+func TestRefMinProtocolIsSMB2_10(t *testing.T) {
+	b, err := os.ReadFile("ref.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The last active setting wins, so a later override cannot hide behind an
+	// earlier line that happens to match.
+	const key = "server min protocol ="
+	got := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		if i := strings.IndexByte(line, '#'); i >= 0 {
+			line = line[:i]
+		}
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key); ok {
+			got = strings.TrimSpace(v)
+		}
+	}
+	if got != "SMB2_10" {
+		t.Errorf("ref.sh server min protocol = %q, want SMB2_10", got)
 	}
 }
 
@@ -130,5 +171,36 @@ func TestStateDirIsPrivate(t *testing.T) {
 	}
 	if err := stateDir(filepath.Join(open, "sticky"), true); err != nil {
 		t.Errorf("in a sticky parent: %v", err)
+	}
+}
+
+func TestStateDirRefusesForeignParent(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown the parent")
+	}
+	parent := t.TempDir()
+	if err := os.Chown(parent, 65534, 65534); err != nil {
+		t.Skipf("chown: %v", err)
+	}
+	defer func() { _ = os.Chown(parent, 0, 0) }()
+	err := stateDir(filepath.Join(parent, "state"), true)
+	if err == nil || !strings.Contains(err.Error(), "parent") {
+		t.Errorf("foreign parent: %v, want it refused for its parent", err)
+	}
+}
+
+// A drawn option replaces the fixed one on both shares' common string.
+func TestMountOptionsDrawOverFixedSet(t *testing.T) {
+	c := Config{Auth: "ntlm", Profile: "sd"}
+	o := c.mountOpts(445, map[string]string{"cache": "strict", "nolease": "no", "rsize": "4096"})
+	for _, want := range []string{"cache=strict", "rsize=4096"} {
+		if !strings.Contains(","+o+",", ","+want+",") {
+			t.Errorf("missing %s in %s", want, o)
+		}
+	}
+	for _, gone := range []string{"cache=none", "rsize=1048576", "nolease"} {
+		if strings.Contains(","+o+",", ","+gone+",") {
+			t.Errorf("%s survived in %s", gone, o)
+		}
 	}
 }

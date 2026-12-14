@@ -3,9 +3,11 @@ package openstate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -17,6 +19,10 @@ import (
 // state and freed with its last, so a file with none costs nothing.
 type Table struct {
 	d Deps
+
+	// period is the client lease, as SetLease last set it: DefaultLease
+	// until then.
+	period atomic.Int64
 
 	// files is split 256 ways by a FileID's first byte, which is random, so
 	// steps on different files rarely share a stripe's mutex. A stripe's mutex
@@ -242,7 +248,34 @@ func New(d Deps) (*Table, error) {
 	for i := range t.files {
 		t.files[i].entries = map[entity.FileID]*entry{}
 	}
+	t.period.Store(int64(DefaultLease))
 	return t, nil
+}
+
+// CheckLease refuses a lease outside [MinLease, MaxLease] or not a whole
+// number of seconds, which NFSv4's lease_time cannot report.
+func CheckLease(d time.Duration) error {
+	if d < MinLease || d > MaxLease || d%time.Second != 0 {
+		return fmt.Errorf("a client lease is whole seconds from %s to %s, got %s", MinLease, MaxLease, d)
+	}
+	return nil
+}
+
+// Lease is the client lease the table arms now, and every period derived
+// from it: grace, the grant fence, a delegation's recall deadline, a poll
+// waiter's reservation, a proposal's life and an ended session's memory.
+func (t *Table) Lease() time.Duration { return time.Duration(t.period.Load()) }
+
+// SetLease sets the client lease to d, refused as CheckLease refuses it.
+// The node calls it once, before Start, from its restart-class
+// open_state.lease: a client reads lease_time only at mount, so the lease
+// does not change under a running table.
+func (t *Table) SetLease(d time.Duration) error {
+	if err := CheckLease(d); err != nil {
+		return err
+	}
+	t.period.Store(int64(d))
+	return nil
 }
 
 // step runs fn under file f's step, creating the file's entry if it has none

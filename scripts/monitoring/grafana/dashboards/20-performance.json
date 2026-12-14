@@ -1,6 +1,6 @@
 {
   "uid": "dittofs-performance",
-  "title": "Performance",
+  "title": "20. Performance",
   "editable": false,
   "refresh": "5s",
   "time": {
@@ -13,12 +13,38 @@
     "performance"
   ],
   "schemaVersion": 41,
-  "version": 1,
+  "version": 4,
   "templating": {
     "list": [
       {
         "name": "instance",
-        "label": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_build_info, instance)",
+        "query": "label_values(dittofs_build_info, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "sort": 1,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "host",
+        "label": "Host",
         "type": "query",
         "datasource": {
           "type": "prometheus",
@@ -90,6 +116,19 @@
   },
   "panels": [
     {
+      "id": 1,
+      "type": "row",
+      "title": "Performance",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
       "type": "timeseries",
       "title": "CPU usage",
       "description": "Aggregate CPU utilisation across all cores (100% = every core busy).",
@@ -101,7 +140,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 0
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
@@ -112,7 +151,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -136,13 +178,13 @@
           },
           "editorMode": "code",
           "expr": "100 * (1 - avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval])))",
-          "legendFormat": "{{__auto}}",
+          "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
         }
       ],
-      "id": 1
+      "id": 2
     },
     {
       "type": "timeseries",
@@ -156,7 +198,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 0
+        "y": 1
       },
       "fieldConfig": {
         "defaults": {
@@ -167,7 +209,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -191,13 +236,13 @@
           },
           "editorMode": "code",
           "expr": "100 * avg by (mode) (rate(node_cpu_seconds_total{instance=\"$instance\",mode!=\"idle\"}[$__rate_interval]))",
-          "legendFormat": "{{mode}}",
+          "legendFormat": "{{instance}} {{mode}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
         }
       ],
-      "id": 2
+      "id": 3
     },
     {
       "type": "timeseries",
@@ -211,7 +256,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 8
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -222,7 +267,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -246,62 +294,7 @@
           },
           "editorMode": "code",
           "expr": "100 * avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"iowait\"}[$__rate_interval]))",
-          "legendFormat": "{{__auto}}",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "id": 3
-    },
-    {
-      "type": "timeseries",
-      "title": "Storage device util %",
-      "description": "Percentage of wall-clock time each disk spent servicing I/O (dm-*/md* device-mapper and raid devices excluded).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percent",
-          "custom": {
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            },
-            "fillOpacity": 10,
-            "lineWidth": 1
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "none"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "100 * rate(node_disk_io_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}}",
+          "legendFormat": "{{instance}} {{__auto}}",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -312,16 +305,16 @@
     {
       "type": "timeseries",
       "title": "Disk I/O",
-      "description": "Throughput read from and written to each disk (B/s) and the weighted I/O time that approximates average queue depth. dm-*/md* device-mapper and raid devices excluded.",
+      "description": "Throughput read from and written to each disk (B/s). Read is drawn above zero, write below. dm-*/md* device-mapper and raid devices are excluded. Queue depth has its own panel beside this one.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 16
+        "w": 12,
+        "x": 12,
+        "y": 9
       },
       "fieldConfig": {
         "defaults": {
@@ -332,7 +325,11 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "axisLabel": "above: read · below: write",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": [
@@ -345,6 +342,18 @@
               {
                 "id": "unit",
                 "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "write$"
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
               }
             ]
           }
@@ -369,7 +378,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_read_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read",
+          "legendFormat": "{{instance}} {{device}} read",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -381,25 +390,67 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_written_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write",
+          "legendFormat": "{{instance}} {{device}} write",
           "interval": "5s",
           "range": true,
           "refId": "B"
+        }
+      ],
+      "id": 5
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Queue depth",
+      "description": "Rate of node_disk_io_time_weighted_seconds_total per device: the weighted time the device was servicing I/O, in seconds per second, which approximates the average I/O queue depth. It is not a sample of /proc/diskstats' avgqu-sz. A sustained value above about 1 means the device is the bottleneck and requests are queueing on it.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 17
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
         },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
         {
+          "expr": "rate(node_disk_io_time_weighted_seconds_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{device}} queue depth",
+          "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_disk_io_time_weighted_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} queue depth",
-          "interval": "5s",
-          "range": true,
-          "refId": "C"
+          "format": "time_series",
+          "instant": false,
+          "range": true
         }
       ],
-      "id": 5
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      }
     },
     {
       "type": "timeseries",
@@ -412,8 +463,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 24
+        "x": 12,
+        "y": 17
       },
       "fieldConfig": {
         "defaults": {
@@ -424,7 +475,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -448,7 +502,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} read ops",
+          "legendFormat": "{{instance}} {{device}} read ops",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -460,13 +514,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
-          "legendFormat": "{{device}} write ops",
+          "legendFormat": "{{instance}} {{device}} write ops",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 16
+      "id": 7
     },
     {
       "type": "timeseries",
@@ -479,8 +533,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 24
+        "x": 0,
+        "y": 25
       },
       "fieldConfig": {
         "defaults": {
@@ -491,7 +545,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -515,7 +572,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_read_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_reads_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{device}} read await",
+          "legendFormat": "{{instance}} {{device}} read await",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -527,79 +584,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_disk_write_time_seconds_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) / (rate(node_disk_writes_completed_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval]) > 0)",
-          "legendFormat": "{{device}} write await",
+          "legendFormat": "{{instance}} {{device}} write await",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 17
-    },
-    {
-      "type": "gauge",
-      "title": "Used RAM",
-      "description": "Fraction of total RAM in use (total minus available). Yellow above 70%, red above 90%.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 0,
-        "y": 32
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "max": 1,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "showThresholdLabels": false,
-        "showThresholdMarkers": true,
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "(node_memory_MemTotal_bytes{instance=\"$instance\"} - node_memory_MemAvailable_bytes{instance=\"$instance\"}) / node_memory_MemTotal_bytes{instance=\"$instance\"}",
-          "legendFormat": "used",
-          "interval": "5s",
-          "range": true,
-          "refId": "A"
-        }
-      ],
-      "id": 6
+      "id": 8
     },
     {
       "type": "timeseries",
@@ -611,9 +602,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 9,
-        "x": 6,
-        "y": 32
+        "w": 12,
+        "x": 12,
+        "y": 25
       },
       "fieldConfig": {
         "defaults": {
@@ -624,7 +615,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -648,7 +642,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"}",
-          "legendFormat": "total",
+          "legendFormat": "{{instance}} total",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -660,7 +654,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "free",
+          "legendFormat": "{{instance}} free",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -672,27 +666,27 @@
           },
           "editorMode": "code",
           "expr": "node_memory_SwapTotal_bytes{instance=\"$instance\"} - node_memory_SwapFree_bytes{instance=\"$instance\"}",
-          "legendFormat": "used",
+          "legendFormat": "{{instance}} used",
           "interval": "5s",
           "range": true,
           "refId": "C"
         }
       ],
-      "id": 7
+      "id": 9
     },
     {
       "type": "timeseries",
       "title": "Swap in/out",
-      "description": "bytes/s of data moving in and out of swap; assumes 4 KiB pages (x16 needed on 64 KiB-page arm64 kernels).",
+      "description": "Bytes per second moving in and out of swap. It assumes 4 KiB pages (16 times the value on a 64 KiB-page arm64 kernel).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 9,
-        "x": 15,
-        "y": 32
+        "w": 12,
+        "x": 0,
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -703,7 +697,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -726,8 +723,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpin{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "swap in",
+          "expr": "rate(node_vmstat_pswpin_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
+          "legendFormat": "{{instance}} swap in",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -738,14 +735,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pswpout{instance=\"$instance\"}[$__rate_interval]) * 4096",
-          "legendFormat": "swap out",
+          "expr": "rate(node_vmstat_pswpout_total{instance=\"$instance\"}[$__rate_interval]) * 4096",
+          "legendFormat": "{{instance}} swap out",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 8
+      "id": 10
     },
     {
       "type": "timeseries",
@@ -758,8 +755,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
-        "y": 40
+        "x": 12,
+        "y": 33
       },
       "fieldConfig": {
         "defaults": {
@@ -770,10 +767,27 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "axisLabel": "above: receive · below: transmit",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "tx$"
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -794,7 +808,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{device}} rx",
+          "legendFormat": "{{instance}} {{device}} rx",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -806,13 +820,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
-          "legendFormat": "{{device}} tx",
+          "legendFormat": "{{instance}} {{device}} tx",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 9
+      "id": 11
     },
     {
       "type": "timeseries",
@@ -825,8 +839,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 40
+        "x": 0,
+        "y": 41
       },
       "fieldConfig": {
         "defaults": {
@@ -837,10 +851,27 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "axisLabel": "above: receive · below: transmit",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "tx "
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -861,7 +892,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx packets",
+          "legendFormat": "{{instance}} {{device}} rx packets",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -873,13 +904,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_packets_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx packets",
+          "legendFormat": "{{instance}} {{device}} tx packets",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 10
+      "id": 12
     },
     {
       "type": "timeseries",
@@ -891,9 +922,9 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 48
+        "w": 12,
+        "x": 12,
+        "y": 41
       },
       "fieldConfig": {
         "defaults": {
@@ -904,7 +935,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           },
           "min": 0
         },
@@ -929,7 +963,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_cpu_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "cpu waiting",
+          "legendFormat": "{{instance}} cpu waiting",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -941,7 +975,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_memory_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "memory waiting",
+          "legendFormat": "{{instance}} memory waiting",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -953,7 +987,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_memory_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "memory stalled",
+          "legendFormat": "{{instance}} memory stalled",
           "interval": "5s",
           "range": true,
           "refId": "C"
@@ -965,7 +999,7 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_io_waiting_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "io waiting",
+          "legendFormat": "{{instance}} io waiting",
           "interval": "5s",
           "range": true,
           "refId": "D"
@@ -977,13 +1011,13 @@
           },
           "editorMode": "code",
           "expr": "100 * rate(node_pressure_io_stalled_seconds_total{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "io stalled",
+          "legendFormat": "{{instance}} io stalled",
           "interval": "5s",
           "range": true,
           "refId": "E"
         }
       ],
-      "id": 11
+      "id": 13
     },
     {
       "type": "timeseries",
@@ -997,7 +1031,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 56
+        "y": 49
       },
       "fieldConfig": {
         "defaults": {
@@ -1008,7 +1042,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1031,14 +1068,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_vmstat_pgmajfault{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "major faults/s",
+          "expr": "rate(node_vmstat_pgmajfault_total{instance=\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} major faults/s",
           "interval": "5s",
           "range": true,
           "refId": "A"
         }
       ],
-      "id": 12
+      "id": 14
     },
     {
       "type": "timeseries",
@@ -1052,7 +1089,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 56
+        "y": 49
       },
       "fieldConfig": {
         "defaults": {
@@ -1063,7 +1100,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1087,7 +1127,7 @@
           },
           "editorMode": "code",
           "expr": "node_memory_Dirty_bytes{instance=\"$instance\"}",
-          "legendFormat": "dirty",
+          "legendFormat": "{{instance}} dirty",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1099,13 +1139,26 @@
           },
           "editorMode": "code",
           "expr": "node_memory_Writeback_bytes{instance=\"$instance\"}",
-          "legendFormat": "writeback",
+          "legendFormat": "{{instance}} writeback",
           "interval": "5s",
           "range": true,
           "refId": "B"
         }
       ],
-      "id": 13
+      "id": 15
+    },
+    {
+      "id": 16,
+      "type": "row",
+      "title": "Errors and refusals",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 57
+      },
+      "panels": []
     },
     {
       "type": "timeseries",
@@ -1119,7 +1172,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 64
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {
@@ -1130,10 +1183,27 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "axisLabel": "above: receive · below: transmit",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": " tx "
+            },
+            "properties": [
+              {
+                "id": "custom.transform",
+                "value": "negative-y"
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -1154,7 +1224,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx errors",
+          "legendFormat": "{{instance}} {{device}} rx errors",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1166,7 +1236,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_errs_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx errors",
+          "legendFormat": "{{instance}} {{device}} tx errors",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -1178,7 +1248,7 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_receive_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} rx drops",
+          "legendFormat": "{{instance}} {{device}} rx drops",
           "interval": "5s",
           "range": true,
           "refId": "C"
@@ -1190,13 +1260,13 @@
           },
           "editorMode": "code",
           "expr": "rate(node_network_transmit_drop_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval])",
-          "legendFormat": "{{device}} tx drops",
+          "legendFormat": "{{instance}} {{device}} tx drops",
           "interval": "5s",
           "range": true,
           "refId": "D"
         }
       ],
-      "id": 14
+      "id": 17
     },
     {
       "type": "timeseries",
@@ -1210,7 +1280,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 64
+        "y": 58
       },
       "fieldConfig": {
         "defaults": {
@@ -1221,7 +1291,10 @@
               "group": "A"
             },
             "fillOpacity": 10,
-            "lineWidth": 1
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
           }
         },
         "overrides": []
@@ -1244,8 +1317,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_Tcp_RetransSegs{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "retransmits/s",
+          "expr": "rate(node_netstat_Tcp_RetransSegs_total{instance=\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} retransmits/s",
           "interval": "5s",
           "range": true,
           "refId": "A"
@@ -1256,8 +1329,8 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenDrops{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "listen drops/s",
+          "expr": "rate(node_netstat_TcpExt_ListenDrops_total{instance=\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} listen drops/s",
           "interval": "5s",
           "range": true,
           "refId": "B"
@@ -1268,14 +1341,14 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "rate(node_netstat_TcpExt_ListenOverflows{instance=\"$instance\"}[$__rate_interval])",
-          "legendFormat": "listen overflows/s",
+          "expr": "rate(node_netstat_TcpExt_ListenOverflows_total{instance=\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} listen overflows/s",
           "interval": "5s",
           "range": true,
           "refId": "C"
         }
       ],
-      "id": 15
+      "id": 18
     }
   ]
 }

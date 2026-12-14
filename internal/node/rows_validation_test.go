@@ -141,6 +141,10 @@ var validationRows = []rowValue{
 		out: is(`"1h"`, "is under"), wrong: is(`1`, "must be a duration with a unit"),
 	},
 	{
+		section: "open_state", key: "open_state.lease",
+		out: is(`"5s"`, "a client lease is whole seconds from 10s to 1h0m0s, got 5s"), wrong: is(`1`, "must be a duration with a unit"),
+	},
+	{
 		section: "identity", key: "identity.id_range",
 		out:   is(`{"lo":200,"hi":100}`, "low end 200 above high end 100"),
 		wrong: is(`7`, "must be an object"),

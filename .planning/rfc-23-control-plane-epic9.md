@@ -297,7 +297,10 @@ the object it guards (`managedFields`), not in a side table (from memory).
 (D3), a field it leaves out taking its default, so every spec field of a managed record is a
 declared field and `Managed` needs no field list. A declared remote store has no record of its own,
 so the apply marks every setting at its scope, and the API refuses a write of any setting there,
-and the store's delete (R19).
+and the store's delete (R19). A namespace's settings are its spec too, so the API refuses a write of
+any setting at a managed namespace's scope, its own mark or not. A share's settings are not its
+spec: each setting there keeps its own mark. So the API refuses a write of any setting at a store or
+namespace scope a provisioning file declares.
 
 **D13. A secret is sealed again only when its value changed.** Each apply reads the reference's
 value, unseals the current version and seals a new one only when they differ, so an unchanged file
@@ -385,9 +388,9 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
   remote store, the marks of its settings, D12); `managed.go`: one check in the write path refusing
   a write that changes a spec field of a managed record (D12), and its delete, with `409` `managed`,
   `names` holding the source; system fields, create-only changes through allowed actions and
-  `:set-password` pass. `openapi.json`, its wire test and the client's resources follow. Consumed
-  by T9.3, whose cores carry the check, and T9.6, whose own writes pass it by naming the record's
-  source.
+  `:set-password` pass. `openapi.json`, its wire test and the client's resources follow. The check stays in the
+  write adapter, ahead of T9.3's cores, which carry none; T9.6's apply, the cores' other caller,
+  refuses another source's record by its own rule (R23).
 - **Acceptance criteria:**
   - a `PUT`, `PATCH` and `DELETE` of a managed share, user, group, grant, quota, namespace, remote
     store and setting each answer `409` `managed` naming the source, and commit nothing but the

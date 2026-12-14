@@ -22,11 +22,10 @@ import (
 // cost beside its 10^6-extent point lookups and the row that measures the pin
 // bounds R18 settles; J5, reclamation under load, release and repack while
 // J1's burst runs; J8, the eviction-heavy cage whose repack write
-// amplification is §7.1's gate; and J7, the reseed on real marks after a
-// reopen, RFC 28 §4.3's row, which epic 7b ran against the stub marks and this
-// epic re-runs now that MarkOffloaded answers. Each is manual-tier, recorded
-// but not gated, its figures read only beside the same device's raw twin and
-// the J1 row of the same shape, never against another host's.
+// amplification is §7.1's gate; and J7, RFC 28 §4.3's row, the reseed on
+// real marks after a reopen. Each is manual-tier, recorded but not gated, its
+// figures read only beside the same device's raw twin and the J1 row of the
+// same shape, never against another host's.
 
 // jbOfferShape is one J4 offer file: extents writes of a block at a stride,
 // which leaves every write its own index piece.
@@ -103,7 +102,7 @@ func jbOpenFull(b *testing.B, streams int, maxBytes int64) (dir string, j *journ
 				b.Fatalf("bench: the pool made %d of %d spares and reserve %d of %d bytes, footprint %d of %d",
 					st.Spares, streams+1, st.RepackReserveBytes, int64(journaltest.SegmentCap), st.UsedBytes, want)
 			}
-			time.Sleep(time.Millisecond)
+			<-time.After(time.Millisecond)
 		}
 	} else if wait := pool.WaitSpares(b.Context()); wait != nil {
 		b.Logf("bench: the capped pool's wait ended: %v", wait)
@@ -353,6 +352,8 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 		relErr, offErr error
 	)
 	written := j.Stats().Counters.WrittenBytes
+	poll := time.NewTicker(evictPollSleep)
+	defer poll.Stop()
 	for {
 		select {
 		case <-done:
@@ -367,7 +368,7 @@ func jbEvictor(j *journal.Journal, h *journal.Handle, id journal.FileID, done <-
 			if w := j.Stats().Counters.WrittenBytes; w-written >= evictLimit {
 				written = w
 			} else {
-				time.Sleep(evictPollSleep)
+				<-poll.C
 				continue
 			}
 		}
@@ -542,6 +543,9 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			}
 			if err := sink.h.Close(); err != nil {
 				b.Fatalf("bench: share close: %v", err)
+			}
+			if err := j.Close(); err != nil {
+				b.Fatalf("bench: close before the reopen: %v", err)
 			}
 			j, err := jbReopenReseed(b, dir)
 			if err != nil {

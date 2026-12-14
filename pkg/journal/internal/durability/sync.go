@@ -346,6 +346,12 @@ type Durability struct {
 	// value is immutable and replaced whole, so reads take no lock.
 	ro atomic.Pointer[roState]
 
+	// readOnlyCh is closed once, by the Enter that makes the journal
+	// read-only, so a caller parked on something only a writing journal can
+	// do wakes on the switch. It is never reopened: read-only is sticky until
+	// the journal is closed and opened again.
+	readOnlyCh chan struct{}
+
 	// afterAppend, afterPass, beforeWait, beforeSync, beforeFail and afterFail
 	// are test hooks, nil in production. beforeFail runs on the worker once per
 	// window, before its records are failed, and afterFail once they are
@@ -356,10 +362,13 @@ type Durability struct {
 	// something still pending. None is called with a lock held.
 	afterAppend func()
 	afterPass   func()
-	beforeWait  func([]work)
-	beforeFail  func(*window)
-	afterFail   func()
-	beforeSync  func()
+	// afterFiredPass is a test hook the worker runs at the end of a pass its
+	// timer fired, after afterPass. Nil in production.
+	afterFiredPass func()
+	beforeWait     func([]work)
+	beforeFail     func(*window)
+	afterFail      func()
+	beforeSync     func()
 
 	// afterCorruptDrop is a test hook, nil in production: Corrupt runs it
 	// under the file's domain on what the index dropped, before it reads the
@@ -551,6 +560,10 @@ type Durability struct {
 	// Stop, so no probe starts after Stop and Stop joins the one that did.
 	probe     atomic.Int32
 	probeDone chan struct{}
+	// probeLaunchHook is a test hook startProbe runs after it wins the
+	// one-probe CAS and before it starts the goroutine. It is set before any
+	// goroutine uses the layer and is nil in production.
+	probeLaunchHook func()
 
 	done chan struct{}
 	stop sync.Once
@@ -630,6 +643,7 @@ func New(cfg Config) (*Durability, error) {
 		made:             map[uint32]*stream{},
 		done:             make(chan struct{}),
 		change:           make(chan struct{}),
+		readOnlyCh:       make(chan struct{}),
 
 		check:     cfg.Check,
 		makeSpare: cfg.MakeSpare,

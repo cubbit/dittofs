@@ -4,6 +4,7 @@
 package entity
 
 import (
+	"encoding/binary"
 	"errors"
 	"strings"
 
@@ -162,6 +163,64 @@ func (p Principal) WellKnown() bool {
 // IsCreator reports CREATOR OWNER or CREATOR GROUP, which act only through
 // inheritance.
 func (p Principal) IsCreator() bool { return p == CreatorOwner || p == CreatorGroup }
+
+// A bare number's ID is laid out from its end: the number, then one byte of
+// kind, and zeros before them. FixedIDZeros, how many leading zero bytes mark
+// a fixed principal ID, follows from it: a well-known principal's (fifteen
+// zero bytes, then its number) and a bare number's are both fixed. A minted
+// ID is a random UUID with its version bits set in byte 6, so it never starts
+// with that many zeros. The store gives no record a fixed ID.
+const (
+	numericAt     = len(PrincipalID{}) - 4 // the number, a big-endian uint32, to the end of the ID
+	numericKindAt = numericAt - 1          // a bare number's kind, so a uid and a gid of one number are two IDs
+	FixedIDZeros  = numericKindAt
+)
+
+// NoID is (uid_t)-1, which chown(2) reads as "leave unchanged": no owner or
+// group is ever set to it, so it is no bare number.
+const NoID = 1<<32 - 1
+
+// FixedID reports whether id has the fixed form, the zero ID among them.
+func FixedID(id PrincipalID) bool {
+	return [FixedIDZeros]byte(id[:FixedIDZeros]) == [FixedIDZeros]byte{}
+}
+
+// NumericUser and NumericGroup are the principals a chown names by a uid or
+// gid no record holds: the number itself, in a fixed ID holding the kind and
+// the number. A well-known ID has a zero where the kind is, and the kind
+// tells a uid from the gid of the same number, so the three never share an
+// ID. No record backs one, so it is spelled from its ID alone.
+//
+// decision: a file owned by a number no record holds names that number, not
+// a record minted for it, so a chown writes no record, and no client can fill
+// the principal records by chowning. Nobody acts as the number: a claimed uid
+// no record holds acts as anonymous. A record that later takes the number,
+// made by an operator or allocated, is another principal, as one taking a
+// deleted principal's uid is: the file keeps the number, so two principals
+// show the same uid, and the record's user owns the file only once a chown
+// names it again, since files name principals, never uids. Bind such files
+// to the record when it is created once operators are shown to expect a new
+// user to own them at once.
+func NumericUser(uid uint32) Principal { return numeric(PrincipalUser, uid) }
+
+func NumericGroup(gid uint32) Principal { return numeric(PrincipalGroup, gid) }
+
+func numeric(k PrincipalKind, n uint32) Principal {
+	p := Principal{Kind: k}
+	p.ID[numericKindAt] = byte(k)
+	binary.BigEndian.PutUint32(p.ID[numericAt:], n)
+	return p
+}
+
+// Numeric reports the number a NumericUser or NumericGroup holds. Zero, which
+// is root's, and NoID are never bare numbers, so a zeroed ID fails closed.
+func (p Principal) Numeric() (uint32, bool) {
+	if (p.Kind != PrincipalUser && p.Kind != PrincipalGroup) || !FixedID(p.ID) || p.ID[numericKindAt] != byte(p.Kind) {
+		return 0, false
+	}
+	n := binary.BigEndian.Uint32(p.ID[numericAt:])
+	return n, n != 0 && n != NoID
+}
 
 func NewUser() Principal  { return Principal{PrincipalUser, NewPrincipalID()} }
 func NewGroup() Principal { return Principal{PrincipalGroup, NewPrincipalID()} }

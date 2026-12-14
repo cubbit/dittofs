@@ -5,3 +5,9 @@ package prof
 func descriptors() (map[int]string, bool) {
 	return listDescriptors("/dev/fd")
 }
+
+// listening returns false: macOS answers no getsockopt for SO_ACCEPTCONN, so
+// a listening socket cannot be told from another one here.
+func listening() (int, bool) {
+	return 0, false
+}

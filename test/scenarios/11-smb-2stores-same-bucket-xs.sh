@@ -39,4 +39,4 @@ fi
 test "$Y" = refused
 # The refusal must be the overlap, named by the setting, not some other failure
 if grep -q unknown_key /tmp/ny.err; then exit 1; fi
-grep -q '(field namespace\.prefix)' /tmp/ny.err
+grep -q '(field spec\.settings\.remote\.prefix)' /tmp/ny.err

@@ -133,33 +133,14 @@ func TestSetattrSendsADirectorysBefore(t *testing.T) {
 	}
 }
 
-// A uid or a gid no principal holds is NFS3ERR_INVAL and changes nothing,
-// the mode beside it included; uid 65534, which a file whose owner has no uid shows,
+// Uid 65534, which a file whose owner has no uid shows,
 // sets the owner to anonymous, which shows 65534 again, as cp -p's round trip
 // needs; a size past 2^63 - 1 is NFS3ERR_FBIG before any call, never a
 // negative size.
 func TestSetattrRefusals(t *testing.T) {
 	g := newRig(t)
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular, Attrs: vfs.Attrs{}.WithMode(0o644)})
-	start := g.file(t, h)
-	unknown := sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}
-	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: unknown}, adaptertest.Expect{NamesPrincipal: true})
-	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
-		t.Errorf("an unknown uid answered %x, want %x", got, want)
-	}
-	if f := g.file(t, h); f.Mode != 0o644 || f.Owner != g.admin.Identity.Evidence.Principal {
-		t.Errorf("an unknown uid's change left mode %o and owner %v, want 644 and the administrator", f.Mode, f.Owner)
-	}
-	unknownGroup := sattr3{Mode: &setUint32{Value: 0o600}, GID: &setUint32{Value: 4242}}
-	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: unknownGroup}, adaptertest.Expect{NamesPrincipal: true})
-	if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
-		t.Errorf("an unknown gid answered %x, want %x", got, want)
-	}
-	if f := g.file(t, h); f.Mode != 0o644 || f.Group != start.Group {
-		t.Errorf("an unknown gid's change left mode %o and group %v, want 644 and %v", f.Mode, f.Group, start.Group)
-	}
-
-	got = g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: 65534}}}, setattr)
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: 65534}}}, setattr)
 	if status := got[:4]; !bytes.Equal(status, words(0)) {
 		t.Fatalf("SETATTR of uid 65534 answered %x, want NFS3_OK", got)
 	}
@@ -181,8 +162,10 @@ func TestSetattrRefusals(t *testing.T) {
 	}
 }
 
-// A SetAttr the service refuses is answered its status, and a Find refused
-// other than "no principal holds it" fails the call before any change.
+// A SetAttr the service refuses is answered its status, and a refused Find
+// fails the call before any change, the mode beside the uid included: "no
+// principal holds it", which Find answers an unheld uid with a directory
+// configured, is NFS3ERR_INVAL, since NFSv3 has no BADOWNER.
 func TestSetattrFaults(t *testing.T) {
 	g := newRig(t)
 	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
@@ -194,16 +177,21 @@ func TestSetattrFaults(t *testing.T) {
 		e    adaptertest.Expect
 		want uint32
 	}{
-		{"SetAttr not permitted", vfs.OpSetAttr, vfs.ErrPerm, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 1},                                  // NFS3ERR_PERM
-		{"SetAttr read-only", vfs.OpSetAttr, vfs.ErrReadOnly, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 30},                                 // NFS3ERR_ROFS
-		{"SetAttr over quota", vfs.OpSetAttr, &vfs.QuotaError{Scope: vfs.QuotaUser}, sattr3{UID: &setUint32{Value: 100}}, setattr, 69},             // NFS3ERR_DQUOT
-		{"Find unavailable", vfs.OpFind, vfs.ErrUnavailable, sattr3{UID: &setUint32{Value: 100}}, adaptertest.Expect{NamesPrincipal: true}, 10006}, // NFS3ERR_SERVERFAULT
+		{"SetAttr not permitted", vfs.OpSetAttr, vfs.ErrPerm, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 1},                                                                      // NFS3ERR_PERM
+		{"SetAttr read-only", vfs.OpSetAttr, vfs.ErrReadOnly, sattr3{Mode: &setUint32{Value: 0o600}}, setattr, 30},                                                                     // NFS3ERR_ROFS
+		{"SetAttr over quota", vfs.OpSetAttr, &vfs.QuotaError{Scope: vfs.QuotaUser}, sattr3{UID: &setUint32{Value: 100}}, setattr, 69},                                                 // NFS3ERR_DQUOT
+		{"Find unavailable", vfs.OpFind, vfs.ErrUnavailable, sattr3{UID: &setUint32{Value: 100}}, adaptertest.Expect{NamesPrincipal: true}, 10006},                                     // NFS3ERR_SERVERFAULT
+		{"Find no principal", vfs.OpFind, vfs.ErrUnknownPrincipal, sattr3{Mode: &setUint32{Value: 0o600}, UID: &setUint32{Value: 4242}}, adaptertest.Expect{NamesPrincipal: true}, 22}, // NFS3ERR_INVAL
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			before := g.file(t, h)
 			g.rn.Faults.Fail(c.op, c.err)
 			got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: c.set}, c.e)
 			if want := append(words(c.want), wccOf(nil, nil)...); !bytes.Equal(got, want) {
 				t.Errorf("SETATTR answered %x, want %x", got, want)
+			}
+			if f := g.file(t, h); f.Mode != before.Mode || f.Owner != before.Owner {
+				t.Errorf("a refused SETATTR left mode %o and owner %v, want %o and %v", f.Mode, f.Owner, before.Mode, before.Owner)
 			}
 		})
 	}
@@ -279,5 +267,36 @@ func TestSetattrByNobodyOutsideNogroupClearsSetgid(t *testing.T) {
 				t.Errorf("mode after the owner's SETATTR of 02755 = %o, want %o", mode, c.want)
 			}
 		})
+	}
+}
+
+// A SETATTR naming a uid and a gid no record holds answers NFS3_OK, and the
+// reply's attributes carry the bare numbers.
+func TestSetattrToAnIDNoRecordHolds(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	const unheld = 4242 // a uid and gid no principal of the rig holds
+	before := g.file(t, h)
+	got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: sattr3{UID: &setUint32{Value: unheld}, GID: &setUint32{Value: unheld}}}, setattr)
+	want := append(words(0), wccOf(&before, fattrOf(g.file(t, h), 1, unheld, unheld))...)
+	if !bytes.Equal(got, want) {
+		t.Errorf("SETATTR to uid and gid %d answered\n%x\nwant\n%x", unheld, got, want)
+	}
+}
+
+// A SETATTR naming uid or gid 4294967295, (uid_t)-1, which chown(2) never
+// sets, is NFS3ERR_INVAL and changes nothing: no file is owned by it.
+func TestSetattrToNoIDIsInval(t *testing.T) {
+	g := newRig(t)
+	h := g.create(t, g.rn.Mem.Store.Root, "f", vfs.CreateArgs{Kind: vfs.CreateRegular})
+	before := g.file(t, h)
+	for _, set := range []sattr3{{UID: &setUint32{Value: math.MaxUint32}}, {GID: &setUint32{Value: math.MaxUint32}}} {
+		got := g.call(t, procSetattr, &setattr3Args{Object: nfsFH3{Data: h}, NewAttributes: set}, adaptertest.Expect{NamesPrincipal: true})
+		if want := append(words(22), wccOf(nil, nil)...); !bytes.Equal(got, want) { // NFS3ERR_INVAL
+			t.Errorf("SETATTR to %+v answered %x, want NFS3ERR_INVAL %x", set, got, want)
+		}
+		if f := g.file(t, h); f.Owner != before.Owner || f.Group != before.Group {
+			t.Errorf("SETATTR to (uid_t)-1 left owner %v, group %v; want %v, %v", f.Owner, f.Group, before.Owner, before.Group)
+		}
 	}
 }

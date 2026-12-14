@@ -76,6 +76,13 @@ func TestLoadRules(t *testing.T) {
 			"a: dir holds {test}, which has a value only in cmd and volumes: the rest is filled in before the first test\n" +
 				"a: env holds {test}, which has a value only in cmd and volumes: the rest is filled in before the first test\n" +
 				"a: fixture holds {test}, which has a value only in cmd and volumes: the rest is filled in before the first test"},
+		{"{restart} is a DittoFS fixture's, in cmd", ok + "suites:\n" +
+			"  a: { cmd: 'run {restart}', fixture: { server: knfsd, nfs: export } }\n" +
+			"  b: { cmd: 'run {restart}' }\n" +
+			"  c: { cmd: 'run {restart}', env: { R: '{restart}' }, fixture: { profile: memory } }\n",
+			"a: {restart} is used, but dt restarts only a DittoFS fixture's server\n" +
+				"b: {restart} is used, but dt restarts only a DittoFS fixture's server\n" +
+				"c: env holds {restart}, which dt answers only while a command holding it runs"},
 		{"a dfs fixture names its profile", ok + "suites:\n  a: { cmd: true, fixture: { server: dfs, nfs: export } }\n  b: { cmd: true, fixture: { nfs: export } }\n",
 			"a: fixture: a dfs fixture names its profile\nb: fixture: a dfs fixture names its profile"},
 		{"a knfsd fixture exports, with squash none and a lease at most", ok + "suites:\n" +

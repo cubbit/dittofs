@@ -6,7 +6,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
@@ -360,6 +359,10 @@ func TestRetireSegment(t *testing.T) {
 	}
 }
 
+// churnRounds is how many mutations each writer makes while the readers
+// check the invariant; the goroutines start together and end together.
+const churnRounds = 10000
+
 // TestSegmentBytesConcurrentFiles: eight goroutines, each owning its own file,
 // write and overwrite into a shared set of segments. The writers all hold the
 // same round schedule — every worker's round r writes into the same fresh
@@ -451,41 +454,36 @@ func TestSegmentBytesNeverDropsBelowWalkWhileAMutationRuns(t *testing.T) {
 		f.writeRetain(write(65536, 8, rec(seg2, 100), 2)) // retains the piece at rec(2,0)
 		return nil
 	})
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() { // writer: puts a piece over every held one, cut before add
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+	start := make(chan struct{})
+	var wg, writers sync.WaitGroup
+	writer := func(fn func()) {
+		writers.Add(1)
+		wg.Go(func() {
+			defer writers.Done()
+			fn()
+		})
+	}
+	writer(func() { // puts a piece over every held one, cut before add
+		<-start
+		for range churnRounds {
 			_, _ = fs.update(id, func(f *file) error {
 				f.held.put(Piece{Extent: ext(0, pieces*8), Record: rec(1, 4096), Version: ver(1)})
 				return nil
 			})
 		}
 	})
-	wg.Go(func() { // writer: marks and unmarks the same piece, splitting it twice
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+	writer(func() { // marks and unmarks the same piece, splitting it twice
+		<-start
+		for range churnRounds {
 			_, _ = fs.update(id, func(f *file) error {
 				f.held.markOffloaded(ext(0, 8), ver(1), ver(1))
 				return nil
 			})
 		}
 	})
-	wg.Go(func() { // writer: moves the retained piece to another record of seg 2 and back
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+	writer(func() { // moves the retained piece to another record of seg 2 and back
+		<-start
+		for range churnRounds {
 			_, _ = fs.update(id, func(f *file) error {
 				f.retained.repoint(ext(65536, 8), rec(seg2, 0), rec(seg2, 512), 0, 0)
 				f.retained.repoint(ext(65536, 8), rec(seg2, 512), rec(seg2, 0), 0, 0)
@@ -493,10 +491,16 @@ func TestSegmentBytesNeverDropsBelowWalkWhileAMutationRuns(t *testing.T) {
 			})
 		}
 	})
+	writersDone := make(chan struct{})
+	wg.Go(func() {
+		writers.Wait()
+		close(writersDone)
+	})
 	wg.Go(func() { // reader: live, against the bytes the mutations never displace
+		<-start
 		for {
 			select {
-			case <-stop:
+			case <-writersDone:
 				return
 			default:
 			}
@@ -513,8 +517,7 @@ func TestSegmentBytesNeverDropsBelowWalkWhileAMutationRuns(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(100 * time.Millisecond)
-	close(stop)
+	close(start)
 	wg.Wait()
 	// The churn is over; the counters must be exactly the walk again.
 	checkSegments(t, -1, &fs, 1, seg2)
@@ -535,15 +538,11 @@ func TestFailWindowNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 		f.writeRetain(write(0, 8, rec(2, 0), 2)) // supersedes all of A
 		return nil
 	})
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Go(func() { // writer: fails B's window, over and over
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+	start := make(chan struct{})
+	var wg, writers sync.WaitGroup
+	writers.Go(func() { // writer: fails B's window, over and over
+		<-start
+		for range churnRounds {
 			_, _ = fs.update(id, func(f *file) error {
 				f.failWindow([]WindowRecord{{Record: rec(2, 0), Version: ver(2)}}, nil)
 				f.writeRetain(write(0, 8, rec(2, 0), 2)) // re-supersede, as a retry does
@@ -551,10 +550,16 @@ func TestFailWindowNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 			})
 		}
 	})
+	writersDone := make(chan struct{})
+	wg.Go(func() {
+		writers.Wait()
+		close(writersDone)
+	})
 	wg.Go(func() { // reader: segment 1 must back its 8 bytes throughout
+		<-start
 		for {
 			select {
-			case <-stop:
+			case <-writersDone:
 				return
 			default:
 			}
@@ -564,8 +569,7 @@ func TestFailWindowNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(100 * time.Millisecond)
-	close(stop)
+	close(start)
 	wg.Wait()
 	checkSegments(t, -1, &fs, 1, 2)
 }
@@ -588,24 +592,26 @@ func TestFailWindowSettleNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 		f.truncate(0, ver(3))                   // B no longer held; A stays retained
 		return nil
 	})
-	stop := make(chan struct{})
+	start := make(chan struct{})
 	var low atomic.Int64
 	low.Store(8)
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
+	var wg, writers sync.WaitGroup
+	writers.Go(func() {
+		<-start
+		for range churnRounds {
 			_, _ = fs.update(id, func(f *file) error { f.failWindow([]WindowRecord{b}, nil); return nil })
 		}
 	})
+	writersDone := make(chan struct{})
 	wg.Go(func() {
+		writers.Wait()
+		close(writersDone)
+	})
+	wg.Go(func() {
+		<-start
 		for {
 			select {
-			case <-stop:
+			case <-writersDone:
 				return
 			default:
 			}
@@ -614,8 +620,7 @@ func TestFailWindowSettleNeverDipsASegmentItDoesNotWrite(t *testing.T) {
 			}
 		}
 	})
-	time.Sleep(300 * time.Millisecond)
-	close(stop)
+	close(start)
 	wg.Wait()
 	if l := low.Load(); l < 8 {
 		t.Fatalf("settle pass dipped segment 1 to live %d, below the 8 bytes it backs throughout", l)

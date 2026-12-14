@@ -77,6 +77,54 @@ type writing[B any] struct {
 	// reaches, such as the installation's, which its audit records and its
 	// handler's request name.
 	self func(context.Context, Deps) ([16]byte, error)
+	// managed reads the provisioning mark of the record the write reaches,
+	// so a spec write of a managed record is refused; every row writing a
+	// kind a provisioning file declares has one.
+	managed markReader
+}
+
+// writeIn is all a write core reads besides its context and its
+// transaction. A core reads its caller from ctx, as every role check in it
+// does; several cores judge no caller at all, so a caller other than a
+// route runs them as an admin, holding its own transaction with an admin in
+// ctx. A core commits nothing itself, by convention only: d holds the
+// store, and a core that wrote through it would commit outside the
+// transaction it is handed. Whatever that transaction holds commits with
+// it, or none of it does.
+//
+// A caller other than a route owes what the route does around the core: the
+// row's right gate, hidden's 404, the tag read in the transaction,
+// idempotency, the audit record, the wait for the write to be applied, and
+// start, set wherever its writes may start an operation.
+type writeIn[B, S any] struct {
+	ID     [16]byte // the record the write names; zero for a create
+	Sub    string   // the path's {sub} segment: a setting's key, a grant's principal
+	Body   B        // merged with the record already, for a PATCH
+	Expect uint64   // the record's tag as the write read it, zero for none
+	Step   S        // the pre-write step's result, made once before the transaction
+	d      Deps
+	// start writes, in the core's transaction, an operation of kind on
+	// target, for a write that starts one only sometimes, such as
+	// identity.ntlm turned off, or a Kerberos name taken from a machine,
+	// which call it unchecked: a caller whose writes may start one sets it.
+	start func(apiv1.OpKind, entity.ResourceRef) error
+}
+
+// routed is core as a write row's handler, fed the row's checked request and
+// its pre-write step's result.
+//
+// decision: the refusal of a write to a managed record stays the route's,
+// run by the write adapter in the write's own audited transaction just
+// before the core, through the row's mark reader, and no core carries it.
+// The cores' one other caller is the provisioning apply, which must write
+// the records of its own source and refuse another source's by its own
+// rule, so a check in the cores would need a pass for that source, a part of
+// the apply. Withdraw this if a core gains a caller that is neither, such as
+// an import: move the check into the cores then.
+func routed[B, S, R any](core func(context.Context, entity.ControlPlaneTx, writeIn[B, S]) (R, [16]byte, error)) func(context.Context, request[B], S, entity.ControlPlaneTx) (R, [16]byte, error) {
+	return func(ctx context.Context, rq request[B], step S, tx entity.ControlPlaneTx) (R, [16]byte, error) {
+		return core(ctx, tx, writeIn[B, S]{ID: rq.ID, Sub: rq.Sub, Body: rq.Body, Expect: rq.Expect, Step: step, d: rq.d, start: rq.start})
+	}
 }
 
 // sealingStep is a pre-write step's result that can say it sealed a secret:
@@ -111,9 +159,10 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // replay or 422; the headers its method requires are required, 428, or
 // refused when they contradict each other, 400; prepare runs; then, inside
 // the store's Write, the key is looked up again, the record's tag is
-// compared, read tracked, 412, and h runs. So a key recorded for another
-// request answers 422 before a missing If-Match answers 428, a replay or a
-// refused key never runs prepare, and two writes naming one tag cannot both
+// compared, read tracked, 412, a spec write of a managed record is refused
+// 409 managed, and h runs. So a key recorded for another request answers
+// 422 before a missing If-Match answers 428, a replay or a refused key
+// never runs prepare, and two writes naming one tag cannot both
 // commit. prepare, when not nil, runs once before Write, never on a conflict
 // retry, and its result is h's in; for a PATCH it sees the patch, decoded as
 // the body. A PATCH body is a merge patch of the document read returns, and
@@ -156,7 +205,7 @@ func (w writing[B]) secretMarker(d Deps, sub string) func(string) bool {
 // operation the row starts: its ID, its params and the release of what the
 // step holds under it.
 func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) (I, error), h func(context.Context, request[B], I, entity.ControlPlaneTx) (R, [16]byte, error)) adapter {
-	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, replays: true, raises: w.raises, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
+	return adapter{form: formWrite, body: reflect.TypeFor[B](), out: reflect.TypeFor[R](), changesSpec: w.changesSpec, replays: true, raises: w.raises, managed: w.managed != nil, run: func(ctx context.Context, s *Server, r *http.Request, rt *route, id [16]byte) (a answer, err error) {
 		if s.d.Store == nil {
 			return answer{}, &refusal{code: apiv1.CodeUnavailable, detail: "the node holds no control-plane store"}
 		}
@@ -305,6 +354,9 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 				return err
 			}
 			if err := cond.check(tag, ok); err != nil {
+				return err
+			}
+			if err := refuseManaged(rt, w.managed, tx, id, sub); err != nil {
 				return err
 			}
 			rq.Expect = tag

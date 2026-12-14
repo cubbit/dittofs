@@ -30,7 +30,7 @@ func quotaOf(q entity.Quota) apiv1.Quota {
 	if q.Principal.IsZero() {
 		id = q.Share
 	}
-	return apiv1.Quota{ID: idString(id), Generation: q.Version, Spec: quotaSpecOf(q)}
+	return apiv1.Quota{ID: idString(id), Generation: q.Version, Spec: quotaSpecOf(q), Managed: managedOf(q.Managed)}
 }
 
 // quotaTarget is the user or group sub names, read tracked in tx, the zero
@@ -58,6 +58,13 @@ var quotas = writing[quotaDoc]{kind: entity.ResourceQuota, read: func(tx entity.
 	}
 	q, ok, err := tx.Quota(entity.ShareID(id), p)
 	return quotaDoc{quotaSpecOf(q)}, q.Version, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, sub string) (entity.Managed, error) {
+	p, ok, err := quotaTarget(tx, sub)
+	if err != nil || !ok {
+		return entity.Managed{}, err
+	}
+	q, _, err := tx.Quota(entity.ShareID(id), p)
+	return q.Managed, err
 }}
 
 // maxGrace is the longest grace a quota's time.Duration holds, in seconds.
@@ -67,24 +74,24 @@ const maxGrace = math.MaxInt64 / int64(time.Second)
 // share's quota on the user or group sub names, or on the share itself, set
 // to the spec's limits under the version If-Match names; one whose limits
 // are all zero limits nothing and is deleted.
-func putQuota(_ context.Context, rq request[quotaDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Quota, [16]byte, error) {
-	sp := rq.Body.Spec
+func putQuota(_ context.Context, tx entity.ControlPlaneTx, in writeIn[quotaDoc, struct{}]) (apiv1.Quota, [16]byte, error) {
+	sp := in.Body.Spec
 	if sp.GraceSeconds < 0 || sp.GraceSeconds > maxGrace {
-		return apiv1.Quota{}, rq.ID, &fieldError{field: "spec.grace_seconds", detail: "a grace from 0 to the longest a duration holds"}
+		return apiv1.Quota{}, in.ID, &fieldError{field: "spec.grace_seconds", detail: "a grace from 0 to the longest a duration holds"}
 	}
-	p, ok, err := quotaTarget(tx, rq.Sub)
+	p, ok, err := quotaTarget(tx, in.Sub)
 	switch {
 	case err != nil:
-		return apiv1.Quota{}, rq.ID, err
+		return apiv1.Quota{}, in.ID, err
 	case !ok:
-		return apiv1.Quota{}, rq.ID, errNotFound
+		return apiv1.Quota{}, in.ID, errNotFound
 	}
-	q := entity.Quota{Share: entity.ShareID(rq.ID), Principal: p, Hard: limitFrom(sp.Hard), Soft: limitFrom(sp.Soft),
+	q := entity.Quota{Share: entity.ShareID(in.ID), Principal: p, Hard: limitFrom(sp.Hard), Soft: limitFrom(sp.Soft),
 		Grace: time.Duration(sp.GraceSeconds) * time.Second, Advisory: limitFrom(sp.Advisory)}
-	if q.Version, err = tx.SetQuota(q.Share, q, rq.Expect); err != nil {
-		return apiv1.Quota{}, rq.ID, err
+	if q.Version, err = tx.SetQuota(q.Share, q, in.Expect); err != nil {
+		return apiv1.Quota{}, in.ID, err
 	}
-	return quotaOf(q), rq.ID, nil
+	return quotaOf(q), in.ID, nil
 }
 
 // quota is GET /shares/{id}/quotas/{sub} and /shares/{id}/quota, its

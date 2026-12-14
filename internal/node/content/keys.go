@@ -186,6 +186,7 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		}
 		return nil, nil, nil, openFailed("", "", err)
 	}
+	defer p.Close()
 	e, err := p.VerifyEscrow(ctx, copy)
 	if err != nil {
 		return nil, nil, nil, err

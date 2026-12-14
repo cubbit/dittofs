@@ -84,6 +84,10 @@ func stateDir(dir string, create bool) error {
 			return fmt.Errorf("state directory %s: %s is not a directory", dir, d)
 		case d == dir && (!ok || int(st.Uid) != os.Geteuid()):
 			return fmt.Errorf("state directory %s belongs to another user", dir)
+		case d != dir && ok && int(st.Uid) != os.Geteuid() && int(st.Uid) != 0:
+			// The parent's owner can chmod or rename it, replacing the state
+			// directory after it was checked.
+			return fmt.Errorf("state directory %s: parent %s belongs to another user", dir, d)
 		case fi.Mode().Perm()&0o022 != 0 && (d == dir || fi.Mode()&fs.ModeSticky == 0):
 			return fmt.Errorf("state directory %s: others can write to %s", dir, d)
 		}
@@ -205,7 +209,7 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	}
 
 	c.logf("mounting both shares")
-	if err := c.mount(ctx); err != nil {
+	if err := c.mount(ctx, nil); err != nil {
 		return nil, err
 	}
 
@@ -304,7 +308,7 @@ func (c Config) populate(ctx context.Context) (map[string]string, string, error)
 	return accounts, domSID, nil
 }
 
-func (c Config) mountOpts(port int) string {
+func (c Config) mountOpts(port int, opts map[string]string) string {
 	o := []string{"vers=3.1.1", "multiuser", "sec=ntlmssp", "username=Administrator", "password=" + adminPass,
 		"domain=" + domain, "noperm", "cache=none", "actimeo=0", "nolease", "nohandlecache",
 		"rsize=1048576", "wsize=1048576", "serverino", "soft", "echo_interval=10", "nosharesock"}
@@ -317,6 +321,7 @@ func (c Config) mountOpts(port int) string {
 	if port != 445 {
 		o = append(o, "port="+strconv.Itoa(port))
 	}
+	o = fuzz.MountOptionsFor("smb", o, opts)
 	return strings.Join(o, ",")
 }
 
@@ -338,7 +343,7 @@ func umount(ctx context.Context, dir string) {
 	_, _ = run(ctx, "umount", "-l", dir)
 }
 
-func (c Config) mount(ctx context.Context) error {
+func (c Config) mount(ctx context.Context, opts map[string]string) error {
 	if c.Auth == "krb5" {
 		if err := c.hostKerberos(); err != nil {
 			return err
@@ -365,13 +370,17 @@ func (c Config) mount(ctx context.Context) error {
 		}
 		var err error
 		for i := 0; i < 10; i++ {
-			if _, err = run(ctx, "mount", "-t", "cifs", m.unc, m.dir, "-o", c.mountOpts(m.port)); err == nil {
+			if _, err = run(ctx, "mount", "-t", "cifs", m.unc, m.dir, "-o", c.mountOpts(m.port, opts)); err == nil {
 				break
 			}
 			time.Sleep(2 * time.Second)
 		}
 		if err != nil {
-			return err
+			side := fuzz.SideRef
+			if m.dir == c.dutMount() {
+				side = fuzz.SideDut
+			}
+			return &fuzz.MountError{Side: side, Err: err}
 		}
 	}
 	return nil
@@ -593,7 +602,7 @@ func (h Hooks) CleanDut(dir string) error {
 
 // ResetDut empties the second reference's share and mounts it again. That
 // server stands in for the DittoFS share while dt serves no SMB.
-func (h Hooks) ResetDut() error {
+func (h Hooks) ResetDut(opts map[string]string) error {
 	ctx := context.Background()
 	umount(ctx, h.C.dutMount())
 	if _, err := dexec(ctx, ref2Name, "sh", "-c", "rm -rf /srv/fuzz/* /srv/fuzz/.[!.]*"); err != nil {
@@ -603,12 +612,16 @@ func (h Hooks) ResetDut() error {
 		return err
 	}
 	_, dutUNC := h.C.uncs()
-	_, err := run(ctx, "mount", "-t", "cifs", dutUNC, h.C.dutMount(), "-o", h.C.mountOpts(445))
-	return err
+	if _, err := run(ctx, "mount", "-t", "cifs", dutUNC, h.C.dutMount(), "-o", h.C.mountOpts(445, opts)); err != nil {
+		return &fuzz.MountError{Side: fuzz.SideDut, Err: err}
+	}
+	return nil
 }
 
-// Remount mounts both shares again.
-func (h Hooks) Remount() error { return h.C.mount(context.Background()) }
+// Remount mounts both shares again with opts over the fixed set.
+func (h Hooks) Remount(opts map[string]string) error {
+	return h.C.mount(context.Background(), opts)
+}
 
 // DutAlive reports whether the Dut share's server is reachable. The second
 // reference lives in its own container.

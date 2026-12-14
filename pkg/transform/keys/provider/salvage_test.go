@@ -169,3 +169,22 @@ func TestSalvageWrapCountsAndWritesNoRecord(t *testing.T) {
 		t.Errorf("salvage wraps called Update for namespaces %v, want no key record written", view.nss)
 	}
 }
+
+// A salvage wrap that does not open to the key it sealed is refused before it
+// is returned: WrapSalvageKey answers ErrMaterialUnavailable with no key and
+// no wrap. A salvage key handed out under a wrap it never opened fails here.
+func TestASalvageWrapIsOpenedBeforeItIsReturned(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	p, _, _ := newProvider(t, rand.Reader)
+	p.setCustody(opensAnother{custody: p.custody, of: kindSalvageKey})
+
+	key, wrap, err := p.WrapSalvageKey(context.Background(), []byte("journal-1/tag-1"))
+	if !errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("WrapSalvageKey whose wrap opens to another key: error %v, want ErrMaterialUnavailable", err)
+	}
+	// The key's bytes are never printed: only whether one came back.
+	if key != nil || wrap != nil {
+		t.Errorf("WrapSalvageKey whose wrap opens to another key returned a key of %d bytes and a wrap of %d, want neither", len(key), len(wrap))
+	}
+}

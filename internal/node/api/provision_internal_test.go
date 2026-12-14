@@ -290,3 +290,29 @@ settings: {identity.directory.bind_credential: {env: DFS_BIND}, identity.ntlm: f
 		}
 	}
 }
+
+// The patch replacing builds, merged into the stored value as a store's
+// patch merges it, gives the file's value: an object member the file
+// dropped, at any depth, is removed, so a file applied twice finds the
+// setting unchanged. A patch that sent the file's value as it is keeps the
+// dropped members.
+func TestReplacingPatchGivesTheFilesValue(t *testing.T) {
+	for _, tc := range []struct{ old, want string }{
+		{`{"kmip":{"endpoint":"a","server_ca":"x"}}`, `{"key_file":"/k"}`},
+		{`{"kmip":{"endpoint":"a","server_ca":"x"}}`, `{"kmip":{"endpoint":"b"}}`},
+		{`4194304`, `8388608`},
+		{`{"a":1}`, `[1,2]`},
+	} {
+		patch, err := replacing([]byte(tc.old), []byte(tc.want))
+		if err != nil {
+			t.Fatalf("replacing(%s, %s): %v", tc.old, tc.want, err)
+		}
+		got, err := mergeValue(entity.Setting{Value: []byte(tc.old)}, patch)
+		if err != nil {
+			t.Fatalf("merge %s into %s: %v", patch, tc.old, err)
+		}
+		if !jsonEqual(got, []byte(tc.want)) {
+			t.Errorf("%s patched by %s: got %s, want %s", tc.old, patch, got, tc.want)
+		}
+	}
+}

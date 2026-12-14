@@ -145,6 +145,43 @@ func TestFenceCauseOfAStallAfterARecoveredFailure(t *testing.T) {
 	}
 }
 
+// A one-shot call is outstanding while it runs and never failing, so the
+// error it returns is not the cause of the fence: node_fenced names
+// errNoCommit when only a one-shot call stalls, and the retrying owner's error
+// when one is failing.
+func TestFenceCauseOfAOneShot(t *testing.T) {
+	errA, errB := errors.New("owner store error"), errors.New("one-shot store error")
+	t.Run("one-shot failure after a recovered owner", func(t *testing.T) {
+		f, clock := newClockFence()
+		owner := withRetryingOwner(context.Background())
+		f.begin()
+		f.end(owner, errA)
+		f.begin()
+		f.end(owner, nil)
+		f.begin()
+		f.end(context.Background(), errB)
+		clock.Advance(time.Minute)
+		f.begin()
+		clock.Advance(fenceAfter + time.Second)
+		c, ok := f.condition()
+		if !ok || c.Cause != errNoCommit {
+			t.Errorf("node_fenced %v naming %v, want errNoCommit", ok, c.Cause)
+		}
+	})
+	t.Run("failure while an owner is failing", func(t *testing.T) {
+		f, clock := newClockFence()
+		f.begin()
+		f.end(withRetryingOwner(context.Background()), errA)
+		f.begin()
+		f.end(context.Background(), errB)
+		clock.Advance(fenceAfter + time.Second)
+		c, ok := f.condition()
+		if !ok || c.Cause != errA {
+			t.Errorf("node_fenced %v naming %v, want the owner's errA", ok, c.Cause)
+		}
+	})
+}
+
 // probe is the store failing behind the fenced views: each write
 // transaction records the count the fence holds outstanding while it runs,
 // and fails with errStoreDown.

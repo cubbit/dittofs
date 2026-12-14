@@ -52,6 +52,9 @@ var ErrOtherKeys = errors.New("provider: namespace already holds keys of other k
 // fails, is given up or loses a race overcounts, and no wrap is in use
 // without its committed record.
 func (p *Provider) CreateKeys(ctx context.Context, ns entity.NamespaceID, encrypts bool) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	kinds := []string{keys.KindChunkIDKey, kindExportKey}
 	if encrypts {
 		kinds = append(kinds, keys.KindDataKey, keys.KindChunkingKey)

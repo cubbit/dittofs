@@ -6,4 +6,4 @@ CI grades nfstest with [`known.yaml`](known.yaml). This table is the knfsd basel
 
 | Test Name | Category | Reason | Issue |
 |-----------|----------|--------|-------|
-| cache/*: Directory listing should have * | suite | the client sees the second client's new subdirectory before the directory cache expires; knfsd fails 7 of 11 of these on the same kernel (`baseline-knfsd.md`, `6.17.0-1022-azure`) | - |
+| cache/*: Directory listing should have * | suite | the client sees the second client's new subdirectory before the directory cache expires; knfsd fails 7 of 11 of these on the same kernel (`baseline-knfsd.md`, `7.0.0-1020-azure`) | - |

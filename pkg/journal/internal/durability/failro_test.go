@@ -252,9 +252,9 @@ func TestEnteringReadOnlyFailsTheUnsyncedContentOfEveryStream(t *testing.T) {
 		v core.Version
 	}{{f0, v0}, {f1, v1}} {
 		if !slices.ContainsFunc(evs, func(ev core.LossEvent) bool {
-			return ev.File == want.f && ev.Version == want.v && ev.Reason == core.LossFailedWindow
+			return ev.File == want.f && ev.Version == want.v && ev.Reason == core.LossFailedWindow && ev.ReadOnly
 		}) {
-			t.Errorf("no failed-window event for %v at %v: %+v", want.f, want.v, evs)
+			t.Errorf("no read-only failed-window event for %v at %v: %+v", want.f, want.v, evs)
 		}
 	}
 	if got := writes() - before; got != 0 {

@@ -456,10 +456,12 @@ func TestDescriptorsContinuousReadersDoNotStarveClose(t *testing.T) {
 	const readers = 8
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
+	ready := make(chan struct{}, readers)
 	for i := 0; i < readers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			first := true
 			for {
 				select {
 				case <-stop:
@@ -477,11 +479,21 @@ func TestDescriptorsContinuousReadersDoNotStarveClose(t *testing.T) {
 				}
 				r.Release()
 				checkPattern(t, 1, buf)
+				if first {
+					ready <- struct{}{}
+					first = false
+				}
 			}
 		}()
 	}
 
-	time.Sleep(5 * time.Millisecond) // let the readers start
+	for i := 0; i < readers; i++ {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d readers started", i, readers)
+		}
+	}
 	done := make(chan error, 1)
 	go func() { done <- e.c.Close(1) }()
 	select {
@@ -852,6 +864,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 	// answer ErrSegmentGone; the rest keep reading until the drain is
 	// observed and the test stops them.
 	stopped := make(chan struct{})
+	ready := make(chan struct{}, readers)
 	var goneWg, restWg sync.WaitGroup
 	for i := 0; i < readers; i++ {
 		id := core.SegmentID(1 + i%8)
@@ -860,6 +873,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 			go func(id core.SegmentID) {
 				defer goneWg.Done()
 				buf := make([]byte, segSize)
+				first := true
 				for {
 					r, err := e.c.Acquire(id)
 					if errors.Is(err, segment.ErrSegmentGone) {
@@ -879,6 +893,10 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 						return
 					}
 					r.Release()
+					if first {
+						ready <- struct{}{}
+						first = false
+					}
 				}
 			}(id)
 			continue
@@ -887,6 +905,7 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 		go func(id core.SegmentID) {
 			defer restWg.Done()
 			buf := make([]byte, segSize)
+			first := true
 			for {
 				select {
 				case <-stopped:
@@ -912,6 +931,10 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 					return
 				}
 				r.Release()
+				if first {
+					ready <- struct{}{}
+					first = false
+				}
 			}
 		}(id)
 	}
@@ -919,7 +942,13 @@ func TestDescriptorsRaceSoak(t *testing.T) {
 	// Let the readers reach their segments, then close one under them. The
 	// drain must complete even with its own readers looping, and the rest
 	// must never see their acquires refused.
-	time.Sleep(2 * time.Millisecond)
+	for i := 0; i < readers; i++ {
+		select {
+		case <-ready:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d readers started", i, readers)
+		}
+	}
 	if err := e.c.Close(closed); err != nil {
 		t.Errorf("Close(%d) under the soak = %v, want nil", closed, err)
 	}
@@ -1158,6 +1187,13 @@ func TestDescriptorsASecondCloseWaitsForTheOpenDrain(t *testing.T) {
 		t.Fatal("the open never reached the hold")
 	}
 
+	arrived := make(chan struct{}, 2)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	first := make(chan error, 1)
 	go func() { first <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
@@ -1166,14 +1202,23 @@ func TestDescriptorsASecondCloseWaitsForTheOpenDrain(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Close never reached its drain wait")
+	}
 
 	second := make(chan error, 1)
 	go func() { second <- e.c.Close(1) }()
-	time.Sleep(100 * time.Millisecond) // let the second Close arrive
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second Close never reached its drain wait")
+	}
 	select {
 	case err := <-second:
 		t.Fatalf("the second Close returned %v while its segment's open was still in flight, want it to wait for the drain", err)
-	default:
+	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the second Close runs on its own goroutine, which no clock drives
 	}
 
 	h.Release()
@@ -2191,6 +2236,13 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 	}
 	drop := relRegister(t, r)
 
+	arrived := make(chan struct{}, 2)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	results := make(chan error, 2)
 	go func() { results <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
@@ -2199,8 +2251,17 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first Close never reached its drain wait")
+	}
 	go func() { results <- e.c.Close(1) }()
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second Close never reached its drain wait")
+	}
 
 	h := e.seam.HoldFirst(t, kit.OpClose, name(1))
 	drop()
@@ -2213,7 +2274,7 @@ func TestDescriptorsClosesOnOneDrainWaitOutTheFileClose(t *testing.T) {
 	select {
 	case err := <-results:
 		t.Fatalf("a Close returned %v while the file close was still in flight, want it to wait", err)
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(300 * time.Millisecond): // bounded wait is the assertion: the file close runs on its own goroutine, which no clock drives
 	}
 
 	h.Release()
@@ -2253,6 +2314,13 @@ func TestDescriptorsCloseAndShutdownOnOneReleaseWaitOutTheFileClose(t *testing.T
 	}
 	drop := relRegister(t, r)
 
+	arrived := make(chan struct{}, 1)
+	e.c.SetCloseWaitHook(func() {
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+	})
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- e.c.Close(1) }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.EntryGone(e.c, 1); {
@@ -2261,7 +2329,11 @@ func TestDescriptorsCloseAndShutdownOnOneReleaseWaitOutTheFileClose(t *testing.T
 		}
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close never reached its drain wait")
+	}
 	shutdownDone := make(chan error, 1)
 	go func() { shutdownDone <- e.c.Shutdown() }()
 	for deadline := time.Now().Add(10 * time.Second); !segment.WaitArmed(e.c); {

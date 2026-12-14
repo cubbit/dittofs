@@ -2,7 +2,12 @@
 
 package fuzz
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+)
 
 // Protocol is what one file protocol can express through the Linux client:
 // the operations its plans may draw, the roots they start from and how its
@@ -13,11 +18,45 @@ type Protocol struct {
 	Name  string
 	Ops   []WeightedChoice[string]
 	Roots []WeightedChoice[string]
-	// MountOptionDomain names the client mount options a round may draw
-	// from, and the values each can take, for the option fuzzing a later
-	// change adds. It is data only: the plan carries the options it drew,
-	// and a fixture mounts with them.
-	MountOptionDomain map[string][]string
+	// MountOptions names the client mount options a round may draw from, the
+	// values each can take and how each value changes the mount. It is data
+	// only: the plan carries the options it drew, and a fixture renders them
+	// over its fixed set with MergeMountOptions.
+	MountOptions []MountOption
+}
+
+// MountValue is one value a mount option can take.
+//
+// Drop names the mount tokens to remove from the fixture's fixed set before
+// Add is appended, so a drawn value replaces the fixed one instead of
+// repeating it. A bare flag is Add{"nobrl"} with Drop{"nobrl"}; turning a
+// default flag off is Drop{"nolease"} with no Add. V is the value the plan
+// writes; it need not be the mount token's own value (ac=no renders noac).
+type MountValue struct {
+	V    string
+	Drop []string
+	Add  []string
+	W    float64
+}
+
+// MountOption is one drawable client mount option.
+type MountOption struct {
+	Name    string // the plan's key
+	Default string // the value in the fixture's fixed set
+	// Since is the first generator version that may draw the option. Zero
+	// means the option predates the versioned tables, so every generator that
+	// draws options may carry it.
+	Since  int
+	Values []MountValue // every value a plan may carry, Default included
+	// Needs reports whether the option is meaningful with the options drawn
+	// so far, defaults filled in. nil means always.
+	Needs func(drawn map[string]string) bool
+}
+
+// MountEdit is one option's change to a mount's option list.
+type MountEdit struct {
+	Drop []string
+	Add  []string
 }
 
 // Can reports whether the protocol's plans may draw op.
@@ -30,21 +69,162 @@ func (p *Protocol) Can(op string) bool {
 	return false
 }
 
-var smbProtocol = Protocol{
-	Name:  "smb",
-	Ops:   opWeights,
-	Roots: roundRootWeights,
-	MountOptionDomain: map[string][]string{
-		"vers":  {"2.1", "3.0", "3.02", "3.1.1"},
-		"cache": {"strict", "loose", "none"},
-		"sec":   {"ntlmssp", "krb5", "krb5i"},
-	},
+// smbMountOptions are the cifs options a round may draw.
+//
+// decision: vers is drawn from generator 3 among the older dialects the
+// reference serves and RFC 22 has the node serve: 2.1, 3.0 and 3.02. 3.1.1
+// stays the default, and 2.0.2 is not drawn because the reference and RFC 22
+// both refuse it. decision: nobrl
+// is not drawable: it lets the client answer byte-range locks, and §7.5 needs
+// the server to answer them.
+// noperm is not drawable either: the fixed multiuser already implies it, so
+// drawing it off would change nothing. decision: multiuser and sec are not
+// drawable: the fixture's workers and authentication are fixed when it signs
+// in, and a krb5
+// ticket cannot be drawn onto an NTLM mount. decision: cifsacl follows the
+// profile, not the round. decision: serverino, nosharesock and soft stay
+// fixed because the inode relation (§9.4) and the hung-server error (§9.5)
+// depend on them.
+var smbMountOptions = []MountOption{
+	{Name: "cache", Default: "none", Values: []MountValue{
+		{V: "none", Drop: []string{"cache"}, Add: []string{"cache=none"}, W: 1},
+		{V: "strict", Drop: []string{"cache"}, Add: []string{"cache=strict"}, W: 1},
+		{V: "loose", Drop: []string{"cache"}, Add: []string{"cache=loose"}, W: 1},
+	}},
+	{Name: "actimeo", Default: "0", Values: []MountValue{
+		{V: "0", Drop: []string{"actimeo"}, Add: []string{"actimeo=0"}, W: 1},
+		{V: "600", Drop: []string{"actimeo"}, Add: []string{"actimeo=600"}, W: 1},
+	}},
+	{Name: "nolease", Default: "yes", Values: []MountValue{
+		{V: "yes", Drop: []string{"nolease"}, Add: []string{"nolease"}, W: 1},
+		{V: "no", Drop: []string{"nolease"}, W: 1},
+	}},
+	{Name: "nohandlecache", Default: "yes", Values: []MountValue{
+		{V: "yes", Drop: []string{"nohandlecache"}, Add: []string{"nohandlecache"}, W: 1},
+		{V: "no", Drop: []string{"nohandlecache"}, W: 1},
+	}},
+	{Name: "rsize", Default: "1048576", Values: []MountValue{
+		{V: "4096", Drop: []string{"rsize"}, Add: []string{"rsize=4096"}, W: 1},
+		{V: "65536", Drop: []string{"rsize"}, Add: []string{"rsize=65536"}, W: 1},
+		{V: "1048576", Drop: []string{"rsize"}, Add: []string{"rsize=1048576"}, W: 1},
+	}},
+	{Name: "wsize", Default: "1048576", Values: []MountValue{
+		{V: "4096", Drop: []string{"wsize"}, Add: []string{"wsize=4096"}, W: 1},
+		{V: "65536", Drop: []string{"wsize"}, Add: []string{"wsize=65536"}, W: 1},
+		{V: "1048576", Drop: []string{"wsize"}, Add: []string{"wsize=1048576"}, W: 1},
+	}},
+	{Name: "seal", Default: "no", Needs: func(drawn map[string]string) bool {
+		// SMB 2.1 has no encryption, so a sealed 2.1 mount is refused rather
+		// than compared.
+		return drawn["vers"] != "2.1"
+	}, Values: []MountValue{
+		{V: "no", Drop: []string{"seal"}, W: 1},
+		{V: "yes", Drop: []string{"seal"}, Add: []string{"seal"}, W: 1},
+	}},
+	{Name: "vers", Default: "3.1.1", Since: 3, Values: []MountValue{
+		{V: "2.1", Drop: []string{"vers"}, Add: []string{"vers=2.1"}, W: 1},
+		{V: "3.0", Drop: []string{"vers"}, Add: []string{"vers=3.0"}, W: 1},
+		{V: "3.02", Drop: []string{"vers"}, Add: []string{"vers=3.02"}, W: 1},
+		{V: "3.1.1", Drop: []string{"vers"}, Add: []string{"vers=3.1.1"}, W: 1},
+	}},
 }
 
-// Protocols are the file protocols a plan may target. SMB is the initial
-// one; an NFS table is its own, since a protocol expresses only what its
-// client and server can carry.
-var Protocols = map[string]*Protocol{"smb": &smbProtocol}
+var smbProtocol = Protocol{
+	Name:         "smb",
+	Ops:          opWeights,
+	Roots:        roundRootWeights,
+	MountOptions: smbMountOptions,
+}
+
+// nfsProtocol is what the Linux NFS client over NFSv3, v4.0 and v4.1 can
+// express. Operations that need NFSv4.2 (xattrs, ALLOCATE, clone) and the SMB
+// security-descriptor and DOS-attribute calls are left out, so a plan for NFS
+// never draws them.
+var nfsProtocol = Protocol{
+	Name: "nfs",
+	Ops: []WeightedChoice[string]{
+		{"open", 18}, {"close", 6},
+		{"pread", 20}, {"pwrite", 24}, {"write", 8}, {"ftruncate", 8}, {"truncate", 4},
+		{"lseek", 4}, {"fsync", 2}, {"fdatasync", 2}, {"copy_file_range", 3},
+		{"mkdir", 12}, {"rmdir", 4}, {"unlink", 8}, {"rename", 12}, {"link", 4}, {"readdir", 8},
+		{"stat", 16}, {"lstat", 4}, {"fstat", 8}, {"utimensat", 4}, {"statfs", 2},
+		{"chmod", 8}, {"chown", 4},
+		{"lock", 5}, {"unlock", 3}, {"testlock", 1}, {"flock", 1},
+	},
+	Roots: []WeightedChoice[string]{
+		{"open", 40}, {"sticky", 20}, {"shared", 20}, {"private", 20},
+	},
+	MountOptions: nfsMountOptions,
+}
+
+// nfsMountOptions are the client options a round may draw.
+//
+// decision: vers is the fixture's matrix axis and only v3 is served, so it is
+// not drawn. decision: sec stays sys until the fixture has Kerberos.
+// decision: nolock and local_lock are not drawable: both answer locks in the
+// client, which would compare two local lock managers rather than the servers
+// (RFC 29, the `nfs` mount mapping). decision: v4-only options wait for the
+// v4 fixture.
+var nfsMountOptions = []MountOption{
+	{Name: "ac", Default: "no", Values: []MountValue{
+		{V: "no", Drop: []string{"ac", "noac"}, Add: []string{"noac"}, W: 1},
+		{V: "yes", Drop: []string{"ac", "noac"}, Add: []string{"ac"}, W: 1},
+	}},
+	{Name: "lookupcache", Default: "none", Values: []MountValue{
+		{V: "none", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=none"}, W: 1},
+		{V: "positive", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=positive"}, W: 1},
+		{V: "all", Drop: []string{"lookupcache"}, Add: []string{"lookupcache=all"}, W: 1},
+	}},
+	{Name: "sync", Default: "yes", Needs: func(drawn map[string]string) bool {
+		// With noac, the client forces writes synchronous itself, so async
+		// would be overridden rather than exercised.
+		return drawn["ac"] == "yes"
+	}, Values: []MountValue{
+		{V: "yes", Drop: []string{"sync", "async"}, Add: []string{"sync"}, W: 1},
+		{V: "no", Drop: []string{"sync", "async"}, Add: []string{"async"}, W: 1},
+	}},
+	{Name: "rsize", Default: "1048576", Values: []MountValue{
+		{V: "4096", Drop: []string{"rsize"}, Add: []string{"rsize=4096"}, W: 1},
+		{V: "65536", Drop: []string{"rsize"}, Add: []string{"rsize=65536"}, W: 1},
+		{V: "1048576", Drop: []string{"rsize"}, Add: []string{"rsize=1048576"}, W: 1},
+	}},
+	{Name: "wsize", Default: "1048576", Values: []MountValue{
+		{V: "4096", Drop: []string{"wsize"}, Add: []string{"wsize=4096"}, W: 1},
+		{V: "65536", Drop: []string{"wsize"}, Add: []string{"wsize=65536"}, W: 1},
+		{V: "1048576", Drop: []string{"wsize"}, Add: []string{"wsize=1048576"}, W: 1},
+	}},
+	{Name: "timeo", Default: "100", Values: []MountValue{
+		{V: "100", Drop: []string{"timeo"}, Add: []string{"timeo=100"}, W: 1},
+		{V: "600", Drop: []string{"timeo"}, Add: []string{"timeo=600"}, W: 1},
+	}},
+	{Name: "nconnect", Default: "1", Values: []MountValue{
+		{V: "1", Drop: []string{"nconnect"}, W: 1},
+		{V: "4", Drop: []string{"nconnect"}, Add: []string{"nconnect=4"}, W: 1},
+	}},
+	{Name: "cto", Default: "yes", Values: []MountValue{
+		{V: "yes", Drop: []string{"cto", "nocto"}, W: 1},
+		{V: "no", Drop: []string{"cto", "nocto"}, Add: []string{"nocto"}, W: 1},
+	}},
+}
+
+// RootSpec is an NFS round root: a mode and the owner and group that hold
+// it. The numbers are the fixture's AUTH_SYS uids and gids.
+type RootSpec struct {
+	Mode uint32
+	UID  int
+	GID  int
+}
+
+// NFSRoots are the names nfsProtocol.Roots draws.
+var NFSRoots = map[string]RootSpec{
+	"open":    {0o777, 0, 0},
+	"sticky":  {0o1777, 0, 0},
+	"shared":  {0o2770, 20001, 21003}, // alice, group fuzzers
+	"private": {0o700, 20001, 20001},  // alice
+}
+
+// Protocols are the file protocols a plan may target.
+var Protocols = map[string]*Protocol{"smb": &smbProtocol, "nfs": &nfsProtocol}
 
 // ProtocolFor returns the protocol named name.
 func ProtocolFor(name string) (*Protocol, error) {
@@ -53,6 +233,150 @@ func ProtocolFor(name string) (*Protocol, error) {
 		return nil, fmt.Errorf("unknown protocol %q", name)
 	}
 	return p, nil
+}
+
+// MountOption returns the drawable option named name, or nil.
+func (p *Protocol) MountOption(name string) *MountOption {
+	for i := range p.MountOptions {
+		if p.MountOptions[i].Name == name {
+			return &p.MountOptions[i]
+		}
+	}
+	return nil
+}
+
+// mountValue returns the value name=v; v=="" means the option's default.
+func (p *Protocol) mountValue(name, v string) (MountValue, bool) {
+	o := p.MountOption(name)
+	if o == nil {
+		return MountValue{}, false
+	}
+	if v == "" {
+		v = o.Default
+	}
+	for _, mv := range o.Values {
+		if mv.V == v {
+			return mv, true
+		}
+	}
+	return MountValue{}, false
+}
+
+// HasMountValue reports whether v is a value option name may carry. An empty
+// value is not a value: the plan's header always writes key=value.
+func (p *Protocol) HasMountValue(name, v string) bool {
+	if v == "" {
+		return false
+	}
+	_, ok := p.mountValue(name, v)
+	return ok
+}
+
+// ValidMountOptions reports whether opts is a set the protocol could draw:
+// every value in its domain and every Needs rule satisfied with defaults
+// filled in. A minimised or hand-written plan is held to it too. It does not
+// know the generator: ParsePlan checks that an option does not predate the
+// plan's version.
+func (p *Protocol) ValidMountOptions(opts map[string]string) bool {
+	for k, v := range opts {
+		if !p.HasMountValue(k, v) {
+			return false
+		}
+	}
+	eff := p.Effective(opts)
+	for k, v := range opts {
+		o := p.MountOption(k)
+		// An explicit default is a no-op, so a rule that guards a change of
+		// value does not apply to it (sync=yes under noac, for example).
+		if o == nil || o.Needs == nil || v == o.Default {
+			continue
+		}
+		if !o.Needs(eff) {
+			return false
+		}
+	}
+	return true
+}
+
+// Effective fills every option's default and applies the drawn values, so a
+// comparer or a report sees the whole set a round mounted with.
+func (p *Protocol) Effective(opts map[string]string) map[string]string {
+	m := make(map[string]string, len(p.MountOptions))
+	for _, o := range p.MountOptions {
+		m[o.Name] = o.Default
+	}
+	for k, v := range opts {
+		if p.HasMountValue(k, v) {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// MountEdits renders the drawn options as changes to a fixture's fixed set.
+func (p *Protocol) MountEdits(opts map[string]string) []MountEdit {
+	if len(opts) == 0 {
+		return nil
+	}
+	edits := make([]MountEdit, 0, len(opts))
+	for _, k := range slices.Sorted(maps.Keys(opts)) {
+		mv, ok := p.mountValue(k, opts[k])
+		if !ok {
+			continue
+		}
+		edits = append(edits, MountEdit{Drop: mv.Drop, Add: mv.Add})
+	}
+	return edits
+}
+
+// MergeMountOptions applies edits to a fixture's fixed option list: a drop
+// removes the token with that key, then add appends its tokens. A drawn value
+// therefore replaces the fixed one rather than repeating it.
+func MergeMountOptions(base []string, edits []MountEdit) []string {
+	out := append([]string(nil), base...)
+	for _, e := range edits {
+		drop := make(map[string]bool, len(e.Drop))
+		for _, d := range e.Drop {
+			drop[d] = true
+		}
+		kept := out[:0]
+		for _, tok := range out {
+			key := tok
+			if i := strings.IndexByte(tok, '='); i >= 0 {
+				key = tok[:i]
+			}
+			if !drop[key] {
+				kept = append(kept, tok)
+			}
+		}
+		out = append(kept, e.Add...)
+	}
+	return out
+}
+
+// MountOptionsFor renders proto's drawn options over base, for a fixture.
+func MountOptionsFor(proto string, base []string, opts map[string]string) []string {
+	pr, err := ProtocolFor(proto)
+	if err != nil {
+		return base
+	}
+	return MergeMountOptions(base, pr.MountEdits(opts))
+}
+
+// CachesAttributes reports whether opts leave the client caching attributes,
+// which is what makes a later look time-dependent rather than a server fact.
+func (p *Protocol) CachesAttributes(opts map[string]string) bool {
+	e := p.Effective(opts)
+	if p.Name == "nfs" {
+		return e["ac"] == "yes"
+	}
+	// actimeo is the attribute timeout, but a lease or cached directory
+	// handle lets the client trust attributes before that timeout (cifs
+	// checks the lease first), so those count too. cache= alone leaves
+	// attribute validation to actimeo and does not by itself make a look
+	// stale.
+	return (e["actimeo"] != "" && e["actimeo"] != "0") ||
+		e["nolease"] == "no" || e["nohandlecache"] == "no"
 }
 
 // roundRootWeights are the roots a round directory may start from, by name.

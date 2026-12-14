@@ -43,11 +43,12 @@ type Service struct {
 	Content *contenttest.Memory // the share's content, bound
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 
-	keytab []byte
-	faults *kvtest.FaultKV // beneath the store, passing every call until a test fails some
-	fs     *ivfs.Filesystem
-	open   *openstate.Table
-	stop   func() // stops the filesystem, then open state
+	keytab  []byte
+	faults  *kvtest.FaultKV // beneath the store, passing every call until a test fails some
+	fs      *ivfs.Filesystem
+	open    *openstate.Table
+	reapply func(testing.TB) // applies the identity server the store's current principals
+	stop    func()           // stops the filesystem, then open state
 }
 
 // New is a serving filesystem over memory, with the null event sink, drained
@@ -121,7 +122,7 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, keytab) }, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a

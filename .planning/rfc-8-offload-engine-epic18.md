@@ -53,6 +53,11 @@ gate on eviction, and whose reseed reads `Content.Materials` and unmarks through
 (T18.4); epic 21, which wires `Deps.Destroyed` from each store configuration's key provider (T18.4,
 D9); epic 22, which burns the rows down over the real journal once S6 lands.
 
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
+
 ---
 
 ## 1. Goal
@@ -151,7 +156,7 @@ cited by number and title and not copied.
 | rule 3, observability follows RFC 25 | T18.3, T18.7, T18.8 | `EvictedBytes` (`engine_evicted_bytes_total`), `PacingSeconds` (`engine_pacing_seconds`, in RFC 25 §2.6's `request` buckets) and the first part's refusal counter and rate-limited `Warn`, none labelled by share per operation; the `engine.pace` child span, allocation-free unsampled; `journal_full` kept as the first part raises it |
 | rule 4, profiling | T18.3, T18.4, T18.7 | tests under the fixture's `prof.Watch`, which fails a loop, a round or a scan left running after `Close`; `admit` reads no `Stats()` per write (D3), and no allocation gate, since neither of the rule's two hot paths is touched |
 | rule 5, public interface and internals ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each rule asserted where its value is consumed: an eviction at the journal's held bytes and a later read, a cause at the refusal's answer to the writer, a pacing delay at the write's return on the test clock, a destroyed material at the offloaded bit `Release` reads and at the chunk record a covering lookup resolves |
-| rule 6, known failures shrink | T18.1, T18.3, T18.6, T18.7, T18.8, T18.9 | each row's entry leaves `test/engine/known.yaml` in the change that turns it green; a row still red over the real journal until S6 has its `message:` rewritten to the `ErrNotImplemented` it then meets; T18.1's real-journal legs land red in `test/journal/known.yaml` |
+| rule 6, known failures shrink | T18.1, T18.3, T18.6, T18.7, T18.8, T18.9 | each row's entry leaves `test/engine/offload-known.yaml` (epic 12's D9) in the change that turns it green; a row still red over the real journal until S6 has its `message:` rewritten to the `ErrNotImplemented` it then meets; T18.1's real-journal legs land red in `test/journal/known.yaml` |
 | rule 7, v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows | T18.4 | `Deps.Destroyed` answers `keys.DestroyedNotice`, the `pkg/transform/keys` contract epic 15 admits, keyed by the `pkg/syncer` root's `StoreID`, which epic 11 admits; `kvstore` imports nothing of `pkg/transform` (D11) |
 | rule 8, real dependencies for properties of those dependencies | T18.4, T18.5, T18.6 | the commit's conflict with a destroy and `Materials` run on `kvstore` over Badger, and FoundationDB where it runs, beside the in-memory `kv.KV`; rows over the real journal on a real directory |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T18.2, T18.3, T18.4, T18.5, T18.7, T18.8, T18.9 | RFC 8 §10.1's eviction `ponytail:` and D2's and D8's markers at `evict` (T18.2); the loop's fixed-tick `ponytail:` and D13's `decision:` (T18.3); D9's, D10's and D11's markers (T18.4); §10.4's undeclared-loss `decision:`, D15's and D17's (T18.5); §10.2.1's fixed-constants `decision:` and D3's, D4's and D5's markers (T18.7); §10's concurrent-refusal `ponytail:` and D6's `decision:` at the refusal path, the first part's repack-at-refusal `ponytail:` deleted (T18.8); §10.2's two-rows `decision:` kept at the table, D7's added and the first part's dirty-bytes `decision:` deleted (T18.9) |
@@ -512,7 +517,7 @@ pkg/metadata/kvstore/
   materials.go            T18.4  Content.Materials, MaterialSpan
   offload_test.go materials_test.go  T18.4, T18.5
 internal/vfs/integration/rows_test.go  T18.9  TestV20's offload half green
-test/engine/known.yaml    T18.3, T18.6, T18.7, T18.8, T18.9  entries removed or rewritten
+test/engine/offload-known.yaml  T18.3, T18.6, T18.7, T18.8, T18.9  entries removed or rewritten
 test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red until S6
 .planning/rfc-8-offload-engine-plan.md  this pull request: the retention pin's ledger row and the epic 18 outline (D13)
 ```
@@ -981,12 +986,12 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     next retry, not at the deadline.
 - **Tests:**
   - **§10.2 retry later, the store legs** (R27, R22, R25),
-    `TestRFC8A_RetryLaterAtTheStore`, over `FaultRemote`'s outage,
+    `TestRFC8A_RetryLaterAtTheStore`, over a `Fail` rule on `Remote()` for the outage (epic 12's D2 amendment),
     quota, `413` and `403` rules: green over the in-memory journal;
   - **§2.5 clone resumed at a full limit, the remote half** (R27),
     `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, its restart handing `Start` both shares
     through the fixture's `CrashAll`, made real here: green, as above;
-  - **V20, the offload half** (R27), `TestV20/the_offload_half`: green;
+  - **V20, the offload half** (R27), `TestV20OffloadHalf`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
     `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`:
     green, their entries removed, and the pull request closing #5757;
@@ -999,11 +1004,11 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     (the leg the first part's `settled` answered `ErrNoSpace`);
   - a writer retrying with the store's fault switched from outage to quota mid-way: the next retry
     answers `ErrNoSpace` (R25).
-  Doubles: `FaultRemote`, RFC 4's fault wrapper (kind 3).
+  Doubles: `Remote()`, RFC 4's in-memory store under its fault wrapper, with `memory` rules (kind 3; epic 12's D2 amendment).
 - **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheShareLimit`,
   `TestRFC8A_RetryLaterAtTheStore`, `TestRFC8A_CloneResumedAtAFullLimit`,
   `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
-  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20/the_offload_half` removed, or a row over
+  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20OffloadHalf` removed, or a row over
   the real journal rewritten until S6 if any still fails there; rule 9: the deleted and kept
   markers.
 

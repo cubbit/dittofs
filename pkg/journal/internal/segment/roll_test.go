@@ -1034,13 +1034,27 @@ func TestRollAFailedSealSyncEndsTheSuccessorBeforeSyncReturns(t *testing.T) {
 	if p2.N == 0 || p2.N >= int64(len(straddle)) {
 		t.Fatalf("the straddling AppendRoll placed %d bytes, want a piece", p2.N)
 	}
+	// A seal that finishes first ends the successor and the rest rolls onto
+	// a fresh segment, whose Sync answers nil: park it until the rest lands.
+	stop := e.seam.HoldFirst(t, kit.OpSync, streamSegName(p1.Loc.Segment))
 	rest := straddle[p2.N:]
 	h2, b2 := streamWriteHeader(streamFileID(2), 4096+p2.N, rest, 7, core.Version{Counter: 2})
 	p2r, err := e.s.AppendRoll(h2, b2, segment.Roll{})
 	if err != nil {
 		t.Fatalf("the AppendRoll of the rest: %v", err)
 	}
+
+	select {
+	case <-stop.Reached():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the seal never reached its first sync")
+	}
+
+	stop.Release()
 	succ := p2r.Loc.Segment
+	if succ == p1.Loc.Segment {
+		t.Fatalf("the rest stayed in segment %d, want the successor", succ)
+	}
 
 	if err := e.s.Sync(); !errors.Is(err, segment.ErrSegmentEnded) {
 		t.Fatalf("the Sync after the failed seal = %v, want ErrSegmentEnded", err)
@@ -1476,6 +1490,18 @@ func TestRollSixteenAppendersOverFourStreamsWithTheRefillUnderRace(t *testing.T)
 	close(errs)
 	for err := range errs {
 		t.Errorf("an appender's append: %v", err)
+	}
+
+	// A roll that drains its predecessor's seal installs the successor and
+	// returns before that seal writes the successor's header naming it: the
+	// header lands once the predecessor's seal is durable, behind the stream
+	// (RFC 1 §5.2), so a segment a roll has just published reads back with
+	// the spare's zeros at offset 0 until then. WaitSeals settles every seal
+	// the rolls left behind, and each writes its successor's header before it
+	// settles, so the predecessor chain and the states below are the settled
+	// ones.
+	if err := ss.WaitSeals(t.Context()); err != nil {
+		t.Fatalf("waiting out the rolls' behind seals: %v", err)
 	}
 
 	// Every record reads back, byte for byte.

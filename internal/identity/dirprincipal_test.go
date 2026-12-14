@@ -830,3 +830,19 @@ func TestDirectoryMintQueriesTakeASlot(t *testing.T) {
 		})
 	}
 }
+
+// With a directory configured, a uid or gid no record holds stays
+// ErrUnknownPrincipal, never the number's own principal, since the directory
+// may hold it for a user not yet minted.
+func TestFindUnheldNumberUnderADirectory(t *testing.T) {
+	e := newAD(t)
+	for _, sp := range []pid.Spelling{
+		{Scheme: pid.SchemeUID, Num: 4242},
+		{Scheme: pid.SchemeGID, Num: 4242},
+		{Scheme: pid.SchemeOwner, Text: "4242"},
+	} {
+		if p, err := e.s.Find(context.Background(), sp, pid.FindOpts{}); !errors.Is(err, vfserr.ErrUnknownPrincipal) {
+			t.Errorf("Find(%+v) under a directory = %v, %v; want ErrUnknownPrincipal", sp, p, err)
+		}
+	}
+}

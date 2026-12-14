@@ -102,8 +102,8 @@ var statAttrs = [2]uint32{
 // service makes. Overturned if Null comes to answer a read in full.
 type fullReads struct{ sessionNull }
 
-func (fullReads) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (int, bool, error) {
-	return len(dst), false, nil
+func (fullReads) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
+	return vfs.ReadResult{N: len(dst)}, nil
 }
 
 // adapterBudgets is adaptertest.Budgets with each of its pools at the node's

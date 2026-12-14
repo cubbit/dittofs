@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/nfs/protocol"
@@ -233,7 +234,10 @@ func (h *Handlers) ExchangeID(
 		return h.update(r, a, info, cur, found, sameOwner)
 	}
 
-	if found && !sameOwner {
+	// Another owner's name is refused only while its client holds state: one
+	// holding none is proposed to the caller as a new owner, and its confirm
+	// ends the old client ID (RFC 8881 sections 2.4.3 and 18.35.5, case 3).
+	if found && !sameOwner && cur.HoldsState {
 		return exchangeIDRes{}, &vfs.StateError{Kind: vfs.StateClientInUse}
 	}
 
@@ -250,7 +254,11 @@ func (h *Handlers) ExchangeID(
 
 	switch {
 	case errors.Is(err, &vfs.StateError{Kind: vfs.StateStaleClient}):
-		return h.propose(info, proposal, confirm, a)
+		lease, err := h.VFS.Lease(ctx)
+		if err != nil {
+			return exchangeIDRes{}, err
+		}
+		return h.propose(lease, info, proposal, confirm, a)
 	case err != nil:
 		return exchangeIDRes{}, err
 	}
@@ -290,9 +298,10 @@ func provesMachine(id vfs.Identity) bool {
 	return id.Proof >= vfs.ProofTicket && id.Protection >= vfs.ProtectionIntegrity
 }
 
-// propose holds a new owner's proposal and answers its client ID, with the
-// sequence ID the confirm's CREATE_SESSION must carry.
+// propose holds a new owner's proposal for lease and answers its client ID,
+// with the sequence ID the confirm's CREATE_SESSION must carry.
 func (h *Handlers) propose(
+	lease time.Duration,
 	info vfs.ClientInfo,
 	proposal vfs.Proposal,
 	confirm [8]byte,
@@ -303,6 +312,7 @@ func (h *Handlers) propose(
 		Minor:    minorOne,
 		Confirm:  confirm,
 		Info:     info,
+		Lease:    lease,
 	})
 	if err != nil {
 		return exchangeIDRes{}, err

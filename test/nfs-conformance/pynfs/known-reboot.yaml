@@ -1,0 +1,34 @@
+# pynfs's known failures and expected skips in the reboot option's cells, which select the
+# reboot flag and have dt restart the node through --serverhelper {restart}. The option's
+# names doesn't count as naming tests, so every test pynfs reports is graded, and pynfs reports
+# every test outside the reboot flag as skipped. The three patterns below name those, every
+# code but REBT*, so a reboot test that skips is still graded as unexpected.
+- test: '[!R]*'
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the run selects the reboot flag only'
+- test: 'R[!E]*'
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the run selects the reboot flag only'
+- test: 'RE[!B]*'
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: the run selects the reboot flag only'
+- test: REBT7
+  status: skip
+  fix: wontfix
+  category: env
+  reason: 'pynfs omits it: REBT7 carries no flags, so no selection runs it'
+  where: {minor: ["0"]}
+# RFC 21 §13 "Tests expected to fail".
+- test: REBT*
+  status: fail
+  fix: wontfix
+  category: feature
+  reason: 'After the restart, CREATE_SESSION under the client ID from before it is accepted, since the client record is durable (RFC 21 §3.2), where pynfs wants NFS4ERR_STALE_CLIENTID; the client learns to reclaim from SEQ4_STATUS_RESTART_RECLAIM_NEEDED instead (RFC 21 §5.4). Each test stops at that check, before its reclaims.'
+  where: {minor: ["1"]}
+  message: 'should return NFS4ERR_STALE_CLIENTID'

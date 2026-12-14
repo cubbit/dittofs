@@ -54,11 +54,20 @@ cat > /etc/samba/smb.conf <<EOF
     idmap config $DOMAIN : backend = rid
     idmap config $DOMAIN : range = 10000-999999
     winbind use default domain = no
-    server min protocol = SMB3_11
+    # The lowest dialect RFC 22 has the node serve, so a round can draw vers=2.1, 3.0
+    # or 3.02; 2.0.2 and SMB1 are refused, as RFC 22 §3.1 has the node do
+    # (DESIGN.md §3.2).
+    server min protocol = SMB2_10
     kernel oplocks = no
     ea support = yes
     store dos attributes = yes
     map acl inherit = yes
+    # Samba's case-insensitive real-name cache is keyed by the parent
+    # directory's file id and the upper-cased name, so an entry a round leaves
+    # behind survives the round directory's removal: when a later round's
+    # directory reuses the inode, a create of f0 answers F0, the old case. Off,
+    # Samba still resolves a name case-insensitively by scanning the directory.
+    stat cache = no
     log level = 1
     dedicated keytab file = /etc/krb5.keytab
     kerberos method = secrets and keytab

@@ -140,8 +140,8 @@ func NewBackChannel(
 // on c once the channel's mutex is released, under an XID w issues, so a
 // new call can queue on c ahead of them, on another slot. A silent channel
 // queues none: an answer to one would end its silence, so its held calls
-// wait for the session's end, which carries them, or for the sweep to drop
-// them at their deadline.
+// wait for the sweep, which carries them to the client's next live channel,
+// or for the session's end.
 //
 // decision: under SP4_NONE whoever knows a session's ID can bind a
 // connection to its back channel and so receive its recalls, since the

@@ -32,13 +32,6 @@
   reason: 'Stops at line 41, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, an unknown key is refused, so the misspelt "remote.compresion" is no longer the failure; the issue''s open part is that a used namespace''s bucket and prefix edits must be refused, at `test -e /tmp/e1.rc`, unless a key the settings table still lacks fails the `unknown_key` check at line 56 first. (#3048)'
   issue: '#3615'
   message: ': line 41: smbclient //127.0.0.1/used'
-- test: test/scenarios/11-smb-2stores-same-bucket-xs.sh
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'Stops at line 27, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1). Past it, a second namespace on the same bucket and prefix, on a store of its own, is accepted, at `test "$Y" = refused`. (#3036)'
-  issue: '#3615'
-  message: ': line 27: smbclient //127.0.0.1/x'
 - test: test/scenarios/12-smb-encryption-roundtrip-s.sh
   status: fail
   fix: planned

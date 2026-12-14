@@ -112,8 +112,6 @@ graphify-out/
 # there, some credential-bearing (test/smb-conformance/results). Tracked files
 # under test/posix/results/ stay tracked; new ones need git add -f.
 results/
-# Upstream NFS suites fetched by test/nfs-mount/fetch.sh
-test/nfs-mount/.cache/
 infra/infra
 bench.yaml
 

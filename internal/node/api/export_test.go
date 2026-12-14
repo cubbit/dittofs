@@ -16,6 +16,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -387,4 +388,64 @@ var tags = listing[entity.Netgroup, tag]{
 	item: func(g entity.Netgroup, p perPage) tag {
 		return tag{g.Name, g.Members, p.applied(entity.ResourceRef{Kind: entity.ResourceNetgroup, ID: []byte(g.Name)}, 0, nil)}
 	},
+}
+
+// declaredKinds are the kinds of record a provisioning file declares, and
+// an adapter, whose fields are installation settings a file may declare.
+var declaredKinds = []entity.ResourceKind{
+	entity.ResourceShare, entity.ResourceUser, entity.ResourceGroup, entity.ResourceGrant,
+	entity.ResourceQuota, entity.ResourceNamespace, entity.ResourceRemoteStore, entity.ResourceSetting,
+	entity.ResourceAdapter,
+}
+
+// DeclaredWrites is the op of each production row that writes a record its
+// path names, of a kind a provisioning file declares.
+func DeclaredWrites() []string {
+	var out []string
+	for _, rt := range routes {
+		if rt.serve.form == formWrite && slices.Contains(declaredKinds, rt.kind) && !rt.creates() {
+			out = append(out, rt.op())
+		}
+	}
+	return out
+}
+
+// PlanItem is one item of a provisioning file's plan: its kind, declaring
+// name and action, the reference of its record, and the fields set at the
+// record's creation that the file states otherwise.
+type PlanItem struct {
+	Kind       entity.ResourceKind
+	Name       string
+	Action     string
+	Ref        []byte
+	CreateOnly []string
+}
+
+// Plan decodes file and plans it inside tx, the secrets it names sealed as
+// seals holds them.
+func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string, seals map[string]entity.Secret) ([]PlanItem, error) {
+	var kinds secretKinds = settings.Table{}
+	if s.d.Settings != nil {
+		kinds = s.d.Settings
+	}
+	f, err := decodeProvisioning([]byte(file), kinds)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.planProvisioning(ctx, tx, f, seals)
+	var out []PlanItem
+	for _, it := range items {
+		out = append(out, PlanItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
+	}
+	return out, err
+}
+
+// PlanRefused is the reason and the item a plan's refusal names; ok false
+// for an error that is no plan's refusal.
+func PlanRefused(err error) (reason, item string, ok bool) {
+	var r *planRefusal
+	if !errors.As(err, &r) {
+		return "", "", false
+	}
+	return r.reason, r.item, true
 }

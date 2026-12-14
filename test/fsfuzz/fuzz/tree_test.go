@@ -96,7 +96,7 @@ func TestNestedDirectoryRenameIsReached(t *testing.T) {
 // names against what it saw under the old ones, so a time the rename moved
 // on one side only diverges; and what was below a removed name is forgotten.
 func TestComparerFollowsRename(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	ok := Reply{}
 	stat := func(p string, ref, dut float64) *Divergence {
 		s := Step{User: "bob", Op: "stat", Args: map[string]string{"path": p}}
@@ -127,7 +127,7 @@ func TestComparerFollowsRename(t *testing.T) {
 // A time the plan set is the base of the next look: both sides keeping it is
 // unchanged, one side ignoring it diverges.
 func TestComparerSeedsSetTimes(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	set := Step{User: "admin", Op: "utimensat", Args: map[string]string{"path": "f0", "atime": "OMIT", "mtime": "1500000000.123456700"}}
 	c.compare(set, Reply{}, Reply{})
 	st := Step{User: "bob", Op: "stat", Args: map[string]string{"path": "f0"}}
@@ -165,35 +165,26 @@ func TestOtherUserReadsWrittenACL(t *testing.T) {
 	}
 }
 
-type remountHooks struct{ remounts *int }
-
-func (remountHooks) CleanRef(string) error       { return nil }
-func (remountHooks) CleanDut(string) error       { return nil }
-func (remountHooks) ResetDut() error             { return nil }
-func (remountHooks) DutAlive() (bool, string)    { return true, "" }
-func (remountHooks) Ticket(string, string) error { return nil }
-func (h remountHooks) Remount() error            { *h.remounts++; return nil }
-
 // A mount that lost server inode numbers cannot fail the inode relation: the
-// round's inode divergence is not run, and both shares are mounted again.
+// round's inode divergence is not run. (The remount that follows is the
+// fixture's; with no hooks the classification is what is under test.)
 func TestServerinoLossIsNotRun(t *testing.T) {
 	const on = "//10.0.0.1/p /s/mnt/ref cifs rw,vers=3.1.1,serverino,soft 0 0\n" +
 		"//127.0.0.1/p /s/mnt/dut cifs rw,vers=3.1.1,serverino,soft 0 0\n"
 	const refOff = "//10.0.0.1/p /s/mnt/ref cifs rw,vers=3.1.1,noserverino,soft 0 0\n" +
 		"//127.0.0.1/p /s/mnt/dut cifs rw,vers=3.1.1,serverino,soft 0 0\n"
-	n := 0
-	r := &Runner{env: Env{RefRoot: "/s/mnt/ref", DutRoot: "/s/mnt/dut"}, hooks: remountHooks{&n}, log: io.Discard}
+	r := &Runner{env: Env{RefRoot: "/s/mnt/ref", DutRoot: "/s/mnt/dut"}, log: io.Discard}
 	inode := func() *Result { return &Result{Diverge: &Divergence{Sig: "stat:inode", Field: "inode"}} }
 
 	res := inode()
 	r.checkServerino(res, on)
-	if res.Diverge == nil || res.Err != nil || n != 0 {
-		t.Fatalf("both mounts on: diverge %v, err %v, %d remounts", res.Diverge, res.Err, n)
+	if res.Diverge == nil || res.Err != nil {
+		t.Fatalf("both mounts on: diverge %v, err %v", res.Diverge, res.Err)
 	}
 	res = inode()
 	r.checkServerino(res, refOff)
-	if res.Diverge != nil || res.Err == nil || n != 1 {
-		t.Fatalf("ref off: diverge %v, err %v, %d remounts; want not run and one remount", res.Diverge, res.Err, n)
+	if res.Diverge != nil || res.Err == nil {
+		t.Fatalf("ref off: diverge %v, err %v; want not run", res.Diverge, res.Err)
 	}
 	res = &Result{Diverge: &Divergence{Sig: "stat:size", Field: "size"}}
 	r.checkServerino(res, refOff)
@@ -251,7 +242,7 @@ func TestKnownDivergenceEndsRoundWhenTreesMaySplit(t *testing.T) {
 		if got != c.ends {
 			t.Errorf("%s: ends %v, want %v", c.sig, got, c.ends)
 		}
-		if isNew := res.Diverge != nil; isNew == known.Has(c.sig) {
+		if isNew := res.Diverge != nil; isNew == known.Match(c.sig, nil) {
 			t.Errorf("%s: recorded as new %v", c.sig, isNew)
 		}
 	}
@@ -279,7 +270,7 @@ func TestPlanPathsStayInTheRound(t *testing.T) {
 				refused = true
 			}
 		}
-		for _, ts := range p.Tree.SetupSteps() {
+		for _, ts := range p.Tree.SetupSteps("smb") {
 			if _, err := r.resolveTree(1, "r1-a1", SideRef, ts.N, ts.Step); err != nil {
 				refused = true
 			}
@@ -315,7 +306,7 @@ func TestInodeRelationFollowsAliasesAndRenames(t *testing.T) {
 		}
 	}
 
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	if d := stat(c, "d0/F0", 7, 9); d != nil {
 		t.Fatal(d)
 	}
@@ -324,7 +315,7 @@ func TestInodeRelationFollowsAliasesAndRenames(t *testing.T) {
 		t.Fatalf("unlinked under its other name, then reused: %+v", d)
 	}
 
-	c = newComparer("sd", testResolver())
+	c = newComparer("smb", "sd", testResolver())
 	if d := stat(c, "F0", 7, 9); d != nil {
 		t.Fatal(d)
 	}
@@ -334,12 +325,39 @@ func TestInodeRelationFollowsAliasesAndRenames(t *testing.T) {
 		t.Fatalf("moved under its other name, removed, then reused: %+v", d)
 	}
 
-	c = newComparer("sd", testResolver())
+	c = newComparer("smb", "sd", testResolver())
 	if d := stat(c, "f0", 7, 9); d != nil {
 		t.Fatal(d)
 	}
 	step(c, "rename", "f0", "f1")
 	if d := stat(c, "f1", 7, 10); d == nil || d.Sig != "stat:inode" {
 		t.Fatalf("a rename changed the id on DittoFS only: got %+v", d)
+	}
+}
+
+// The NFS tree has no creation-time step: setbtime writes a cifs xattr.
+func TestNFSSetupSkipsBtime(t *testing.T) {
+	tree := Tree{{Path: "f0", Len: "0", Data: "zero"}}
+	nfs := tree.SetupSteps("nfs")
+	if len(nfs) == 0 {
+		t.Fatal("NFS tree setup is empty")
+	}
+	times := false
+	for _, ts := range nfs {
+		if ts.Step.Op == "setbtime" {
+			t.Fatal("NFS tree setup drew setbtime")
+		}
+		times = times || ts.Step.Op == "utimensat"
+	}
+	if !times {
+		t.Fatal("NFS tree setup lost utimensat")
+	}
+	smb := tree.SetupSteps("smb")
+	found := false
+	for _, ts := range smb {
+		found = found || ts.Step.Op == "setbtime"
+	}
+	if !found {
+		t.Fatal("SMB tree setup lost setbtime")
 	}
 }

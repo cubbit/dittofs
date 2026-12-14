@@ -49,6 +49,11 @@ func (d *Durability) Enter(cause error) {
 			break
 		}
 	}
+	// Closed after the swap, so Admit already refuses by the time a waiter
+	// wakes; only the call that won the swap gets here, so once. It MUST stay
+	// after the swap: a caller reads Admit right after it wakes on this
+	// channel, and a nil there loses ErrJournalReadOnly.
+	close(d.readOnlyCh)
 	d.startProbe()
 	// Loaded after the swap, while Start stores the workers before it reads
 	// the state, so a worker started meanwhile is woken by one of the two.
@@ -58,6 +63,11 @@ func (d *Durability) Enter(cause error) {
 		}
 	}
 }
+
+// ReadOnlyCh returns a channel closed when the journal turns read-only, and
+// open until then. It stays closed, so a caller that looks after the switch
+// sees it as well as one already waiting.
+func (d *Durability) ReadOnlyCh() <-chan struct{} { return d.readOnlyCh }
 
 // raiseOnce raises the loss generation for the read-only entry, once however
 // many streams and passes fail records under it. A concurrent caller waits
@@ -151,9 +161,17 @@ type observedFS struct {
 	fs storage.FS
 }
 
+// wrap observes f's calls. A file that takes vectored writes is wrapped in
+// one that passes them through, so the wrapper never turns a vectored write
+// into a copy; one that does not is wrapped in one that offers none.
 func (o *observedFS) wrap(f storage.File, err error) (storage.File, error) {
 	if f != nil {
-		f = &observedFile{d: o.d, f: f}
+		of := &observedFile{d: o.d, f: f}
+		if vw, ok := f.(storage.VectorWriter); ok {
+			f = &observedVectorFile{observedFile: of, vw: vw}
+		} else {
+			f = of
+		}
 	}
 	return f, o.d.observe(err)
 }
@@ -187,6 +205,18 @@ func (o *observedFile) ReadAtDirect(p []byte, off int64) (int, error) {
 
 func (o *observedFile) WriteAt(p []byte, off int64) (int, error) {
 	n, err := o.f.WriteAt(p, off)
+	return n, o.d.observe(err)
+}
+
+// observedVectorFile is an observedFile over a file that takes vectored
+// writes.
+type observedVectorFile struct {
+	*observedFile
+	vw storage.VectorWriter
+}
+
+func (o *observedVectorFile) WritevAt(bufs [][]byte, off int64) (int, error) {
+	n, err := o.vw.WritevAt(bufs, off)
 	return n, o.d.observe(err)
 }
 

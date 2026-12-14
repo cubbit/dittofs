@@ -1,6 +1,7 @@
 package kit
 
 import (
+	"slices"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
@@ -53,6 +54,20 @@ func (n NullFS) SyncDir() error { return nil }
 type nullFile struct {
 	storage.File
 	nulled *atomic.Int64
+}
+
+// WritevAt drops a vectored record write as WriteAt drops one, counting its
+// bytes, without joining its buffers first.
+func (f nullFile) WritevAt(bufs [][]byte, off int64) (int, error) {
+	if off < format.SegmentHeaderSize {
+		return f.WriteAt(slices.Concat(bufs...), off)
+	}
+	n := 0
+	for _, b := range bufs {
+		n += len(b)
+	}
+	f.nulled.Add(int64(n))
+	return n, nil
 }
 
 func (f nullFile) WriteAt(p []byte, off int64) (int, error) {

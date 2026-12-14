@@ -239,7 +239,9 @@ so do not run it beside this stack.
 Prerequisites: Linux and a rootful container runtime, Docker or podman 4+ (see
 below); the script also needs `openssl`, `curl`, `flock`, `ip`, `sha256sum`
 and `runuser` (util-linux) — under `sudo` it also resolves your own
-`XDG_STATE_HOME` — and bash 4.4+ for the array handling.
+`XDG_STATE_HOME` — and bash 4.4+ for the array handling. On netavark and on
+Docker before 28.3.3 it also needs `iptables` and either root or passwordless
+`sudo -n`, for the loopback guard below.
 
 ```bash
 scripts/monitoring.sh start          # start; pulls images on first run (may take a few minutes)
@@ -270,6 +272,18 @@ gateway, so its port may equal any of theirs. If the host already runs a node
 exporter of its own on `9100`, ours cannot bind and `start` fails saying so:
 give ours another port.
 
+**Several nodes on one stack.** `MONITORING_NODE_METRICS_TARGETS` takes a
+comma-separated list of `name=host:port` entries (e.g.
+`host1=10.0.0.1:9090,host2=10.0.0.2:9090`) and renders one scrape target per
+entry into the collector's config, each labelled `instance: name`. The name is
+what every dashboard's `Instance` selector lists, and it defaults to the host
+part when you write a bare `host:port`. `MONITORING_NODE_EXPORTER_TARGETS`
+does the same for node-exporter targets. Empty, each is the one local target
+named after this host, so the default stack lists exactly one instance. Name
+each target after that node's host name: a node stamps its spans with
+`service.instance.id` = its host name, and `Journal Traces` filters on that
+value, so a name that is not the host name leaves traces out of the selector.
+
 **The runtime is detected**, in this order; `MONITORING_RUNTIME=docker|podman`
 overrides it:
 
@@ -295,7 +309,13 @@ password file; a plain root login keeps it in root's home.
 Being in the socket's group is exactly as privileged as being in the `docker`
 group — root-equivalent on the host — so prefer a dedicated group over a shared
 one. Neither is more than `sudo` gives: the three ways in reach the same
-rootful runtime.
+rootful runtime. The loopback guard is host firewall state rather than container
+state, so a non-root run on a runtime that needs it also needs passwordless
+`sudo -n` for `iptables`, or `MONITORING_LOOPBACK_GUARD=off` (see below).
+Passwordless `iptables` is root-equivalent, like docker-group membership; grant
+it only where that is acceptable. The guard record lives in the invoking user's
+state directory, so run `start` and `stop` as the same user (or with `sudo`) for
+a later stop to find and remove the guard.
 
 Only a rootful runtime on this very host shows node-exporter the host, so the
 script refuses, by name, everything else: rootless Docker and rootless podman
@@ -307,20 +327,40 @@ non-netavark network backend. The Docker path was never SELinux-adapted — the
 `/var/lib/containers` — same advice about the disk under test, and
 `MONITORING_DATA_DIR` applies equally.
 
-**One caveat of a published loopback port:** netavark (podman) publishes
+**The stack guards its published loopback ports.** netavark (podman) publishes
 `127.0.0.1:3000`, `4318` and `4317` with a plain DNAT rule and no
 loopback-guard, so the published ports are reachable from off-loopback by
 anything that can route to the host's `127.0.0.1` — other containers on the host
 can reach the Grafana login page this way (verified on netavark 1.4; a physical
 LAN peer additionally needs FORWARD to pass, which a podman-only host usually
 allows). Docker before 28.3.3 does not reliably filter it (28.0.0–28.3.2 can
-re-expose the ports after a firewalld reload); 28.3.3+ filters it. The Grafana
+re-expose the ports after a firewalld reload); 28.3.3+ filters it. The version
+check trusts that filter: a daemon started with
+`DOCKER_INSECURE_NO_IPTABLES_RAW=1` has none, so set
+`MONITORING_LOOPBACK_GUARD=on` there to install the script's guard anyway. The Grafana
 login still requires the password, but the OTLP receivers take none at all:
 anything that reaches them can push traces, metrics or logs. The script drops
 `NET_RAW`/`NET_ADMIN` from the lgtm container so `route_localnet` on `dfsmon0`
-cannot be turned into a bridge to the host's loopback services. If that is not
-enough on your host, add the raw-table rule for every published port, using the
-port values you configured:
+cannot be turned into a bridge to the host's loopback services.
+
+On a runtime that needs it, `start` installs a DROP rule in the `raw` table, in
+its own chain (`DITTOFS-MONITORING-PODMAN` or `-DOCKER`), for the configured
+Grafana and OTLP ports, and `stop` removes it. That needs root or passwordless
+`sudo -n` for `iptables`; a non-root run through the docker group or the podman
+socket must run with `sudo`, arrange `sudo -n iptables`, or set
+`MONITORING_LOOPBACK_GUARD=off`. When the guard is needed and the capability
+probe fails, a fresh `start` fails before creating anything; if installation
+fails later, it tears down what it created. An already-running `start` repairs
+the guard or exits non-zero with the stack still up. `status` reports whether
+the guard is installed; re-run `start` to repair it after a firewall reload or
+an iptables flush. The guard closes the `127.0.0.1` DNAT path only: a peer that
+routes to the `dfsmon0` subnet can still reach the containers directly, so
+firewall `dfsmon0` separately if that matters (`wait_for_node_target` prints the
+`ufw allow in on dfsmon0` hint when a blocked scrape is the cause). The script
+never deletes a rule it does not own.
+
+With `MONITORING_LOOPBACK_GUARD=off`, add the rule yourself for every published
+port, using the port values you configured:
 
 ```bash
 sudo iptables -t raw -I PREROUTING -d 127.0.0.1/32 ! -i lo -p tcp -m multiport --dports 3000,4318,4317 -j DROP
@@ -346,7 +386,8 @@ run a stack on the same host: both call their bridge `dfsmon0`, and the script
 refuses the second one. A podman stack keeps its password and rendered config
 under the `podman/` subdirectory of the state directory, so a Docker stack's
 `stop --purge` leaves it alone. Only rootful Docker and rootful podman are
-supported (Docker 28.3.3+ recommended for the loopback-port guard).
+supported (on Docker 28.3.3+ Docker's own loopback guard applies and the
+script adds none).
 
 Set `MONITORING_DATA_DIR` to put the stack's metric history on a disk you
 choose (bind-mounted) instead of the default named volume: by default it lives
@@ -411,29 +452,44 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Seven dashboards (`Node Overview`, `Performance`, `Journal`, `Journal Traces`,
-`VFS and NFS`, `Metadata Store` and `Engine`) are provisioned from
+Eight dashboards are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
-import. `Journal` (`journal.json`) follows the journal's limits, performance
-and errors; `Journal Traces` (`journal-traces.json`) shows the journal's
-virtual-root spans, their duration heatmap and quantiles, and a trace
-waterfall filtered to the journal. NFS and SMB mounts are deliberately left
-out of the node-exporter panels, by the flags our node exporter is started
-with rather than by the panels: a DittoFS mount under benchmark doesn't get
-FSSTAT'd on every scrape and can't hang a scrape on a stuck mount.
+import. Each title starts with its number and a dot, so the list sorts in
+reading order: `10. Node State`, `20. Performance`, `30. System Limits`,
+`40. Engine`, `50. Journal`, `60. Journal Traces`, `70. Metadata Store`,
+`80. VFS and NFS`.
 
-`VFS and NFS` (`vfs-nfs.json`) shows the filesystem service and the NFS
-adapter from the node's own `dittofs_*` series: memory pools and other limits,
+`30. System Limits` is the one place a value is charted against its bound:
+the host's RAM, filesystem, inodes and device utilisation; the journal's
+capacity, index entries, descriptors, share usage and spare levels; the
+store's file descriptors, transaction entries and bytes, and LSM size against
+the store filesystem; the engine's work queue entries against each source's
+reservation; and the request-path memory pools. Every dashboard has
+an `Instance` selector over the scraped DittoFS nodes (`dittofs_build_info`),
+multi-select with All, and names its instance (or, for node-exporter panels,
+its host) in every legend.
+
+`50. Journal` (`50-journal.json`) follows the journal's throughput, sync,
+reclaim and errors; `60. Journal Traces` (`60-journal-traces.json`) shows the
+journal's virtual-root spans, their duration heatmap and quantiles, and a
+trace waterfall filtered to the journal. NFS and SMB mounts are deliberately
+left out of the node-exporter panels, by the flags our node exporter is
+started with rather than by the panels: a DittoFS mount under benchmark
+doesn't get FSSTAT'd on every scrape and can't hang a scrape on a stuck
+mount.
+
+`80. VFS and NFS` (`80-vfs-nfs.json`) shows the filesystem service and the NFS
+adapter from the node's own `dittofs_*` series: requests in flight, caches,
 request rate, throughput, per-stage wire latency and per-operation service
 latency, then errors and refusals.
 
-`Metadata Store` (`metadata-store.json`) shows the metadata store's limits,
-performance and errors.
+`70. Metadata Store` (`70-metadata-store.json`) shows the metadata store's
+process series, its list of instances, and its performance and errors.
 
-`Engine` (`engine.json`) shows the engine's performance (reads, lock waits, stability
-points, removal runs) and its errors and refusals, with a link to the Journal dashboard
-for the limits the engine works under. It has no limit ratio of its own: the engine
-exports no used and limit pair yet.
+`40. Engine` (`40-engine.json`) shows the engine's performance (reads, lock
+waits, stability points, removal runs) and its errors and refusals. Its one
+limit ratio, the work queue's entries over each source's reservation, is
+charted on `30. System Limits`, with the journal's capacity it works under.
 
 node-exporter binds to the gateway of a dedicated bridge (`dfsmon0`), so
 it is not bound on any LAN interface — but that is a routing property, not a

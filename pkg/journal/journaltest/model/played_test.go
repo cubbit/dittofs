@@ -99,7 +99,9 @@ func loseUnsynced(j *Model, rng *rand.Rand, kind CrashKind) {
 		before := slices.Clone(recs) // adopt filters f.recs, and so recs, in place
 		durable := map[*record]bool{}
 		for _, r := range recs {
-			durable[r] = !r.uncertain // adopt makes the pieces it keeps durable
+			// Only a piece durable before the crash is exempt from the
+			// prefix rule; one the crash kept is durable after it.
+			durable[r] = !r.uncertain
 		}
 		candidate{items: f.items(), mask: rng.Uint32()}.adopt(f)
 		keepPrefixes(f, before, durable, kind)

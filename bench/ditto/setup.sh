@@ -87,6 +87,48 @@ EOF
     chmod 644 "$CRON"
 }
 
+# The stock fusermount3 profile allows FUSE mounts only in a few places, such as the home
+# directory, /mnt, /media and /tmp. rclone mounts through that setuid helper while s3fs and
+# JuiceFS call mount(2) themselves, so rclone alone is refused under /srv. This local override
+# allows the run's own fuse-* directories, and nothing wider; a marked block keeps an
+# operator's own local/fusermount3 content intact.
+# strip_fuse_block FILE: remove the harness's own lines by exact match, leaving any operator
+# content below an interrupted block in place.
+strip_fuse_block() {
+    local f=$1
+    awk '
+        $0 == "# dittofs-perf: fuse mounts" { next }
+        $0 == "# dittofs-perf: end" { next }
+        $0 == "mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw,noatime,dirsync,nodiratime,noexec,sync) -> /srv/perf/mnt/fuse-*/," { next }
+        $0 == "umount /srv/perf/mnt/fuse-*/," { next }
+        { print }
+    ' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+
+apparmor_fuse_mounts() {
+    local f=/etc/apparmor.d/local/fusermount3
+    test -e /etc/apparmor.d/fusermount3 || return 0
+    command -v apparmor_parser >/dev/null || return 0
+    command install -d -m 0755 "${f%/*}"
+    # An interrupted earlier append can leave the start marker without its end; drop the lines
+    # this function wrote so the block is written whole again, without touching anything else.
+    if grep -qx '# dittofs-perf: fuse mounts' "$f" 2>/dev/null &&
+        ! grep -qx '# dittofs-perf: end' "$f" 2>/dev/null; then
+        strip_fuse_block "$f"
+    fi
+    if ! grep -qx '# dittofs-perf: fuse mounts' "$f" 2>/dev/null; then
+        # Start the block on its own line whatever an existing file ends with.
+        test ! -s "$f" || test -z "$(tail -c1 "$f")" || echo >>"$f"
+        cat >>"$f" <<'EOF'
+# dittofs-perf: fuse mounts
+mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw,noatime,dirsync,nodiratime,noexec,sync) -> /srv/perf/mnt/fuse-*/,
+umount /srv/perf/mnt/fuse-*/,
+# dittofs-perf: end
+EOF
+    fi
+    apparmor_parser -r /etc/apparmor.d/fusermount3
+}
+
 # competitors: the software the competitor comparisons need, separately from a nightly-only
 # host's package set. The two release binaries are pinned by the caller: set JUICEFS_URL and
 # JUICEFS_SHA256, SEAWEEDFS_URL and SEAWEEDFS_SHA256, so the host fetches a version whose
@@ -107,6 +149,7 @@ competitors() {
     mkdir -p "$dir"
     install_pinned juicefs "${JUICEFS_URL:-}" "${JUICEFS_SHA256:-}" JUICEFS
     install_pinned weed "${SEAWEEDFS_URL:-}" "${SEAWEEDFS_SHA256:-}" SEAWEEDFS
+    apparmor_fuse_mounts
 }
 
 # install_pinned NAME URL SHA256: NAME installed from URL only when its checksum matches, both
@@ -145,12 +188,24 @@ install_pinned() {
 }
 
 remove() {
-    local b f m pid pattern
+    local b f m pid pattern work="${PERF_WORK:-/var/tmp/dittofs-perf}"
     if test -d "$LOCK"; then
         exec 9<"$LOCK"
         flock -n 9 || refuse "a run holds $LOCK; remove when it has ended"
     fi
     rm -f "$CRON"
+    # The host change competitors() made: drop the harness's AppArmor lines and reload the
+    # profile. Only those exact lines go, so operator content is never removed with them.
+    if test -e /etc/apparmor.d/local/fusermount3; then
+        if grep -qx '# dittofs-perf: fuse mounts' /etc/apparmor.d/local/fusermount3 ||
+            grep -qx '# dittofs-perf: end' /etc/apparmor.d/local/fusermount3; then
+            strip_fuse_block /etc/apparmor.d/local/fusermount3
+        fi
+        test -s /etc/apparmor.d/local/fusermount3 || rm -f /etc/apparmor.d/local/fusermount3
+        if command -v apparmor_parser >/dev/null; then
+            apparmor_parser -r /etc/apparmor.d/fusermount3 2>/dev/null || true
+        fi
+    fi
     # Stop what a killed run left before the unmounts: its daemons hold the data directory
     # busy, and an unmount there would fail under set -e before they are killed.
     for f in /var/tmp/dittofs-perf/*.pid; do
@@ -190,6 +245,17 @@ remove() {
     for b in juicefs weed; do
         test ! -f "/usr/local/lib/dittofs-perf/$b.sha256" || rm -f "/usr/local/bin/$b"
     done
+    # A run killed during Ganesha's v4.1 target may have left the client setting at N; put the
+    # saved value back while its record still exists, but only on the boot that saved it. A
+    # failed write keeps the record, so a later remove or a reboot still has the value.
+    if test -s "$work/nfsv4-dir-delegations" &&
+        test "$(cat "$work/nfsv4-dir-delegations-owned" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        if ! cat "$work/nfsv4-dir-delegations" 2>/dev/null \
+            >/sys/module/nfsv4/parameters/directory_delegations; then
+            echo "setup.sh: could not restore nfsv4 directory_delegations; saved value kept in $work" >&2
+        fi
+    fi
+    rm -f "$work/nfsv4-dir-delegations.tmp"
     rm -rf /srv/perf /var/tmp/dittofs-perf "$SECRETS" /usr/local/lib/dittofs-perf
     ! id "$PERF_USER" >/dev/null 2>&1 || userdel "$PERF_USER"
 }

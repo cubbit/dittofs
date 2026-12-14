@@ -7,3 +7,9 @@ package prof
 func descriptors() (map[int]string, bool) {
 	return nil, false
 }
+
+// listening returns false: this platform lists no descriptors through the
+// standard library.
+func listening() (int, bool) {
+	return 0, false
+}

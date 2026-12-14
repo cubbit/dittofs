@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
@@ -132,6 +133,9 @@ func (rec *Mutations) Owns(ctx context.Context, c vfs.Call, cl vfs.ClientID) (_ 
 	defer rec.start(Mutation{Op: vfs.OpOwns})(&err)
 	return rec.s.Owns(ctx, c, cl)
 }
+
+// Lease changes nothing, so it is passed through unrecorded.
+func (rec *Mutations) Lease(ctx context.Context) (time.Duration, error) { return rec.s.Lease(ctx) }
 
 func (rec *Mutations) ChannelDown(ctx context.Context, c vfs.Call, cl vfs.ClientID) (err error) {
 	defer rec.start(Mutation{Op: vfs.OpChannelDown, Client: cl})(&err)
@@ -288,7 +292,7 @@ func (rec *Mutations) Refuse(ctx context.Context, c vfs.Call, ref vfs.OpenRef, o
 	return rec.s.Refuse(ctx, c, ref, o, q, cause)
 }
 
-func (rec *Mutations) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ int, _ bool, err error) {
+func (rec *Mutations) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (_ vfs.ReadResult, err error) {
 	defer rec.start(Mutation{Op: vfs.OpRead})(&err)
 	return rec.s.Read(ctx, c, ref, off, dst)
 }

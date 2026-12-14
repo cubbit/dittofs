@@ -232,12 +232,17 @@ func TestOpenEndingASegmentEmptiesIt(t *testing.T) {
 	if err != nil || n != 32 || len(missing) != 0 {
 		t.Fatalf("reading the record the ended segment held: n %d, missing %+v, err %v, want its copy serving it whole", n, missing, err)
 	}
+	defer f.seam.Hold(t, kit.OpRename, "*.seg").Release()
+	defer f.seam.Hold(t, kit.OpRemove, "*.seg").Release()
 	for _, name := range f.segmentFileNames(t) {
 		kind, id := format.ClassifyName(name)
 		if kind != format.NameSegment {
 			continue
 		}
 		bs, derr := f.seam.Durable(name)
+		if errors.Is(derr, fs.ErrNotExist) {
+			continue
+		}
 		if derr != nil {
 			t.Fatalf("read %s: %v", name, derr)
 		}
@@ -1215,7 +1220,7 @@ func TestRetiringHoldsUntilTheOpenLossRecordLands(t *testing.T) {
 		if !slices.Contains(f.segmentFileNames(t), name) {
 			t.Fatalf("the corrupt-drop segment 949 was unlinked while its loss record's append was held: the retirement ran ahead of the open's loss record, want it held until the pass lands the mask")
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond) // bounded wait is the assertion: the retirement worker runs on its own goroutine, which no clock drives
 	}
 	hold.Release()
 	if err := <-opened; err != nil {

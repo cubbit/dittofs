@@ -8,10 +8,28 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
+	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
+	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
 
+// joinedFS hands out its files with their vectored write hidden, so a stream
+// over it writes each content record through one WriteAt of its buffers
+// joined in a pooled record buffer.
+type joinedFS struct{ storage.FS }
+
+func (f joinedFS) Create(name string) (storage.File, error) { return hideVectors(f.FS.Create(name)) }
+func (f joinedFS) Open(name string) (storage.File, error)   { return hideVectors(f.FS.Open(name)) }
+
+func hideVectors(f storage.File, err error) (storage.File, error) {
+	if f == nil {
+		return nil, err
+	}
+	return struct{ storage.File }{f}, err
+}
+
 // TestStreamAPooledBufferPutsNoStaleByteOnDisk checks that a content record
-// encoded into a recycled buffer reaches the disk with none of the earlier
+// joined into a recycled buffer, on a file with no vectored write, reaches
+// the disk with none of the earlier
 // record's bytes the buffer still holds: an earlier, larger record with a
 // 0xFF payload is read back off the segment and seeded into its class, a
 // smaller record is appended, and its bytes on the segment — its payload and
@@ -20,7 +38,11 @@ import (
 func TestStreamAPooledBufferPutsNoStaleByteOnDisk(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	e := streamOver(t, streamCap, func(streamEnv) {}).built(t)
+	seam, err := kit.NewSeam(t.TempDir())
+	if err != nil {
+		t.Fatalf("the seam could not be made: %v", err)
+	}
+	e := streamOverFS(t, streamCap, joinedFS{seam.FS()}, func(streamEnv) {}).built(t)
 	defer func() { _ = e.s.Close() }()
 
 	// 4096 bytes of payload fill an 8-byte grid exactly: 4200 bytes.

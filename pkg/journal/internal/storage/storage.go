@@ -87,3 +87,14 @@ type DeviceSizer interface {
 type ReadAheader interface {
 	ReadAhead(off, n int64) error
 }
+
+// VectorWriter is a File that writes several buffers at one offset in one
+// call, so a record's header and its caller's payload reach the file without
+// first being copied into one buffer. WritevAt's bytes land where WriteAt of
+// their concatenation would place them, with the same semantics: n is the
+// bytes written, and an error is returned whenever n is short of their sum.
+// A crash-simulating implementation records it as that one WriteAt. A File
+// that does not implement it is written through WriteAt of the concatenation.
+type VectorWriter interface {
+	WritevAt(bufs [][]byte, off int64) (n int, err error)
+}

@@ -97,6 +97,9 @@ func TestWhoFind(t *testing.T) {
 		{pid.SchemeWhoGroup, "alice@corp.example", w.aliceGroup, ""},
 		{pid.SchemeWho, "1500", w.alice, ""},
 		{pid.SchemeWhoGroup, "1500", w.aliceGroup, ""},
+		// A number no record holds names no ACL entry.
+		{pid.SchemeWho, "1600", entity.Principal{}, "owner"},
+		{pid.SchemeWhoGroup, "1600", entity.Principal{}, "owner"},
 		// Not canonical, so a name, which no user holds.
 		{pid.SchemeWho, "S-1-5-21-9-9-9-01500@corp.example", entity.Principal{}, "owner"},
 		{pid.SchemeWhoGroup, "S-1-5-21-9-9-9-1500@corp.example", entity.Principal{}, "sid"},

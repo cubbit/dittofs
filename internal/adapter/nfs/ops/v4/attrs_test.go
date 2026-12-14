@@ -193,6 +193,7 @@ func TestTheAttributeTable(t *testing.T) {
 		a := newFattr(maskOf(all...), v, fh, f, info)
 		a.Owner, a.OwnerGroup = []byte("alice@corp.example"), []byte("staff@corp.example")
 		a.QuotaAvailHard, a.QuotaAvailSoft, a.QuotaUsed = 700, 200, 300
+		a.LeaseTime = uint32(vfs.DefaultLease / time.Second) // the service's, which attrs reads
 		staff := nfsace4{Type: 0, Flag: 0x40, Mask: 0x00120081, Who: []byte("staff@corp.example")}
 		audit := nfsace4{Type: 2, Flag: 0x20, Mask: 0x2, Who: []byte("EVERYONE@")}
 		a.ACL = []nfsace4{staff, audit}

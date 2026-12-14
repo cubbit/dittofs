@@ -1,0 +1,14 @@
+# seed 2079508, shrunk from 200 steps: torn writes stop the stream, the
+# journal turns read-only, and an offload's sync waits on an offloaded
+# record the transition undid, so it answers the bare read-only refusal.
+write s=1 f=3 off=81 len=1 b=47 pick=195
+write s=1 f=1 off=22 len=3 b=142 pick=58
+write off=241 len=1 b=56 pick=164
+torn_write off=137 b=118 pick=213
+advance f=2 off=2 b=193 pick=36
+write off=170 len=35 b=211 pick=73
+write s=1 f=3 off=164 len=1 b=253 pick=186
+offload s=1 f=1 off=24 len=1 b=200 pick=68
+torn_write s=1 f=3 off=58 b=201 pick=184
+write s=1 f=3 off=174 len=1 b=233 pick=222
+offload s=1 f=1 off=141 len=1 b=27 pick=69

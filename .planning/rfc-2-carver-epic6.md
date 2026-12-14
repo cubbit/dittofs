@@ -207,7 +207,7 @@ this epic's.
   defaults (`offload.max_age`, the pass bound, the block target of 4 MiB, fixed for every candidate
   and never varied with `Target`, the user's decision of 2026-11-26, D7); a share journal limit *L*
   of `8 << 30`, `benchcompose`'s; and the candidate `Target` as the namespace's setting, which reaches the engine with
-  the share at `Bind` (the RFC 8 offload plan's epic 12, D7, whose `TestRFC8C_Settings/the_pool_half`
+  the share at `Bind` (the RFC 8 offload plan's epic 12, D7, whose `TestRFC8C_SettingsPoolHalf`
   epic 16 turns green by S3). `compose`'s `shareLimit` of 8 MiB is set inside its closure, so no
   option overrides it, and at 8 MiB a phase's writes are refused `ErrDelay` (the journal's share
   limit), pressure offers files mid-burst and phase 0 is released from the journal, so widening,

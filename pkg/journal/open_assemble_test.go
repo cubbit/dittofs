@@ -311,7 +311,7 @@ func staysThrough(t *testing.T, what string, span time.Duration, cond func() boo
 		if cond() {
 			t.Fatalf("%s came to hold within %s, want it not to", what, span)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) // bounded wait is the assertion: the worker runs on its own goroutine, which no clock drives
 	}
 }
 

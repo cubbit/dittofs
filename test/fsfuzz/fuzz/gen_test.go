@@ -88,11 +88,53 @@ func TestGeneratorV1IsFrozen(t *testing.T) {
 	}
 }
 
+// Test N of generator 2 is fixed too: its tables are frozen with it, so
+// reordering an option, or adding one without a Since above 2, is a silent
+// renumbering.
+func TestGeneratorV2IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "316f0187daf323259d7809efa4d149b92a680def4782379afce524c8ca96c9e4",
+		"nfs": "a75b60c2676072fd0e5e17a62b66d37bc71d770d94a7aeaa1b0357012bde2e26",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, _ := Generate(proto, 2, round)
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 2 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Test N of generator 3 is fixed too: its tables are frozen with it, so a
+// later change to a weight or a domain value is a generator 4.
+func TestGeneratorV3IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "a592049ffa1b015ae520e0165874faac9ff6df90f87bd7fd26880f7ed0872820",
+		"nfs": "62477c63f09950051bfdf655071e6a6aa6e78f69190a834a51ee41e800df3b30",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 3, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 3 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
 // A plan's drawn mount options are printed in its header and read back, so a
 // round that failed with them replays with the same client.
 func TestMountOptionsRoundTrip(t *testing.T) {
 	p := &Plan{Proto: "smb", Gen: 1, Round: 7, Root: "open",
-		MountOptions: map[string]string{"cache": "none", "vers": "3.1.1"}}
+		MountOptions: map[string]string{"cache": "none", "rsize": "4096"}}
 	q, err := ParsePlan(strings.NewReader(p.Format()))
 	if err != nil {
 		t.Fatal(err)

@@ -332,7 +332,7 @@ records, not entities: they stay behind the interfaces of §3.
 type (
 	FileID      [16]byte // RFC 0 §3: UUID, never reused, stable across rename and relink
 	ShareID     [16]byte
-	PrincipalID [16]byte // minted, never reissued, exactly as FileID is
+	PrincipalID [16]byte // minted, never reissued, exactly as FileID is; or fixed (below)
 )
 
 // Principal is a protocol-neutral identity: a user, a group, a machine or a
@@ -372,6 +372,21 @@ this table is only the encoding.
 | 0x0B | built-in users |
 | 0x0C | anonymous |
 | 0x0D | root |
+
+**A bare number has a fixed ID too.** A file a chown gives to a uid or gid no
+record holds is owned by that number
+([RFC 18 §4.3](rfc-18-identity.md#4.3%20uid%20and%20gid)), a principal of
+kind user or group whose ID is eleven zero bytes, the kind's byte (`0x01` user,
+`0x02` group), then the number, big-endian. The kind keeps a uid and the gid of the same number apart,
+and a well-known ID holds a zero where the kind is, so no two of these share an
+ID, and no minted ID starts with eleven zero bytes. That ID is derived from the
+number, the one exception to "minted, never reissued": no record holds one, and
+a record that later takes the number is minted its own.
+
+**No record holds a fixed ID**, one starting with eleven zero bytes: a
+`PutUser`, `PutGroup` or `Minter` write naming one is refused `ErrInvalid`, so
+no group holds a well-known principal's grants and no record is spelled as a
+bare number.
 
 uid and gid 0 are root's and 65534 anonymous's, held by rule and never as `PX`
 rows; a `PutUser`, `PutGroup` or `Minter` write naming either is refused
@@ -1612,6 +1627,9 @@ type ControlPlaneTx interface {
 	User(p Principal) (User, bool, error)                           // tracked read
 	Holder(id ProtocolID) (User, bool, error)                       // tracked read, over the spelling's row and the record: the user or machine holding id
 	Group(p Principal) (Group, bool, error)                         // tracked read: false for a group marked deleted, or a principal of another kind
+	UserNamed(name string) (User, bool, error)                      // tracked read, over the name's index row and the record: a provisioning apply resolves a declaring name inside its transaction (RFC 13 §2.4)
+	GroupNamed(name string) (Group, bool, error)                    // tracked read, as UserNamed
+	ShareNamed(name string) (Share, bool, error)                    // tracked read, as UserNamed, under the share-name fold
 	Grant(share ShareID, p Principal) (ShareGrant, bool, error)     // tracked read: the stored grant, whose Version a write replacing or deleting it expects
 	Member(m Membership) (bool, error)                              // tracked read: whether the membership is stored; it has no version, so it exists or does not
 	Netgroup(name string) (Netgroup, bool, error)                   // tracked read, by name

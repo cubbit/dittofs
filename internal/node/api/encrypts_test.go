@@ -102,8 +102,8 @@ func TestNamespaceStatesEncryptsAtCreation(t *testing.T) {
 		}
 	}
 
-	for _, tc := range []struct{ store, enc string }{{plain, "false"}, {enc, "true"}} {
-		ns := s.apiNamespace(t, tc.store, `{"remote.prefix":"p/","encrypts":`+tc.enc+`}`)
+	for _, tc := range []struct{ store, prefix, enc string }{{plain, "p/", "false"}, {enc, "e/", "true"}} {
+		ns := s.apiNamespace(t, tc.store, `{"remote.prefix":"`+tc.prefix+`","encrypts":`+tc.enc+`}`)
 		if row, _ := s.settingRow(t, namespaceAt(idOf(t, ns)), "encrypts"); row != tc.enc {
 			t.Errorf("the created namespace's encrypts %s, want %s", row, tc.enc)
 		}

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"encoding/xml"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -128,5 +130,151 @@ func TestJUnitRounds(t *testing.T) {
 		c[1].Code != "round-2" || c[1].Failure == nil || c[1].Failure.Message != "stat:size:dir at step 03" ||
 		c[2].Code != "round-3" || c[2].Skipped == nil || c[2].Skipped.Message != "not run: tree setup" {
 		t.Fatalf("read back as %+v from:\n%s", c, b)
+	}
+}
+
+// A reference control starts with no known list, so a DittoFS divergence cannot
+// hide a control failure; an explicit file still applies, and a DittoFS side
+// reads its protocol's list.
+func TestLoadKnown(t *testing.T) {
+	repo := t.TempDir()
+	known := filepath.Join(repo, "test", "fsfuzz", "known-smb.yaml")
+	if err := os.MkdirAll(filepath.Dir(known), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(known, []byte("divergences:\n  - signature: x\n    reason: accepted\n    issue: \"#1\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadKnown("ref", "smb", "", repo)
+	if err != nil || got != nil {
+		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
+	}
+	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Match("x", nil) {
+		t.Errorf("dfs default path = %v, %v; want the entry", got, err)
+	}
+	if got, err := loadKnown("ref", "smb", known, repo); err != nil || !got.Match("x", nil) {
+		t.Errorf("ref with an explicit file = %v, %v; want the entry", got, err)
+	}
+}
+
+// artifactExec checks, on every replay, that the failing round is already on disk.
+type artifactExec struct {
+	t       *testing.T
+	reports string
+	junit   string
+	round   uint64
+	res     *fuzz.Result
+	calls   int
+}
+
+func (e *artifactExec) Run(p *fuzz.Plan) *fuzz.Result {
+	e.calls++
+	dir := filepath.Join(e.reports, fmt.Sprintf("round-%d", e.round))
+	if _, err := os.Stat(filepath.Join(dir, "original.plan")); err != nil {
+		e.t.Errorf("replay %d: the report was not on disk: %v", e.calls, err)
+	}
+	if _, err := os.Stat(e.junit); err != nil {
+		e.t.Errorf("replay %d: the JUnit case was not on disk: %v", e.calls, err)
+	}
+	return e.res
+}
+
+// A failing round's JUnit case and original report exist before the first
+// stability replay, and the returned case names the report.
+func TestHandleDivergenceWritesBeforeReplay(t *testing.T) {
+	p, err := fuzz.Generate("smb", fuzz.LatestGen, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := &fuzz.Result{Plan: p, Diverge: &fuzz.Divergence{Step: "03", Sig: "open:errno:EACCES/OK"}}
+	reports, junit := t.TempDir(), filepath.Join(t.TempDir(), "junit.xml")
+	x := &artifactExec{t: t, reports: reports, junit: junit, round: p.Round, res: res}
+	tc := junitCase{Code: "round-42", Name: "round-42", Failure: &junitMessage{Message: "diverges"}}
+	got, err := handleDivergence(x, res, p, tc, nil, junit, reports, false, failureMeta{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.calls < 2 {
+		t.Errorf("stability replayed %d times, want at least 2", x.calls)
+	}
+	if !strings.Contains(got.Failure.Message, "report ") {
+		t.Errorf("junit message %q does not name the report", got.Failure.Message)
+	}
+	b, err := os.ReadFile(junit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(b); !strings.Contains(s, "round-42") || !strings.Contains(s, "<failure") {
+		t.Errorf("junit before the replay = %q, want the failing case", s)
+	}
+}
+
+func TestFixtureDefaultsPerProtocol(t *testing.T) {
+	for _, tc := range []struct{ proto, want string }{
+		{"", "/var/tmp/fsfuzz"},
+		{"smb", "/var/tmp/fsfuzz"},
+		{"nfs", "/var/tmp/fsfuzz-nfs"},
+	} {
+		args := []string{}
+		if tc.proto != "" {
+			args = append(args, "--proto", tc.proto)
+		}
+		c, f := fixtureConfig(flag.NewFlagSet("fixture", flag.ContinueOnError), args)
+		if c.State != tc.want {
+			t.Fatalf("proto %q: smb state %q, want %q", tc.proto, c.State, tc.want)
+		}
+		if got := nfsConfig(f).State; got != tc.want {
+			t.Fatalf("proto %q: nfs state %q, want %q", tc.proto, got, tc.want)
+		}
+	}
+}
+
+// The coverage table lists every domain value the run's generator can draw,
+// including the ones a run never drew.
+func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
+	c := newCoverage("smb", 2)
+	c.record(nil, &fuzz.Result{})
+	c.record(map[string]string{"cache": "strict"}, &fuzz.Result{})
+	dir := t.TempDir()
+	if err := c.write(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !bytes.Contains(b, []byte("cache")) || !bytes.Contains(b, []byte("strict")) {
+		t.Fatalf("drawn value missing:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("(never drawn)")) {
+		t.Fatalf("no never-drawn marker:\n%s", s)
+	}
+	if !bytes.Contains(b, []byte("2 rounds")) {
+		t.Fatalf("round count missing:\n%s", s)
+	}
+	// Generator 2 cannot draw the dialect, so its row is not reported as a gap.
+	if bytes.Contains(b, []byte("vers")) {
+		t.Fatalf("a gen 2 run listed the dialect it cannot draw:\n%s", s)
+	}
+}
+
+// A plan file was drawn by its own generator, so its coverage must not use
+// the --gen flag (which defaults to the newest).
+func TestCoverageUsesThePlanGenerator(t *testing.T) {
+	plan := &fuzz.Plan{Proto: "smb", Gen: 2}
+	for _, c := range []struct {
+		flagGen  int
+		planFile string
+		plans    []*fuzz.Plan
+		want     int
+	}{
+		{3, "plan", []*fuzz.Plan{plan}, 2},
+		{3, "", []*fuzz.Plan{plan}, 3},
+		{3, "plan", nil, 3},
+	} {
+		if got := coverageGen(c.flagGen, c.planFile, c.plans); got != c.want {
+			t.Errorf("coverageGen(%d, %q, %d plans) = %d, want %d", c.flagGen, c.planFile, len(c.plans), got, c.want)
+		}
 	}
 }

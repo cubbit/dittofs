@@ -49,7 +49,8 @@ func TestSessionStateWithoutSessionIsNotYoursSessioned(t *testing.T) {
 // A delegation is returned on its client's session after the account that
 // opened it is deleted: the return proves the client by its session and asks
 // nothing of the account, so the client can let go of it and of its client
-// ID. Its open is still refused, as resolution refuses every other call.
+// ID. The account is release-only: its open closes, and a new open, which
+// grants state, is still refused.
 func TestDelegationReturnedAfterItsAccountIsDeleted(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
@@ -64,8 +65,8 @@ func TestDelegationReturnedAfterItsAccountIsDeleted(t *testing.T) {
 		t.Fatal("no delegation offered")
 	}
 	s.must(t, s.cp.DeleteUser(ctx, carol.Principal, userGeneration(t, s.fs.Store, carol.Principal)))
-	if _, err := s.Close(ctx, on, r.Ref, vfs.Seqs{}); !errors.Is(err, vfs.ErrAccess) {
-		t.Errorf("a close by the deleted account: %v, want ErrAccess", err)
+	if _, err := s.Open(ctx, on, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}); !errors.Is(err, vfs.ErrAccess) {
+		t.Errorf("an open by the deleted account: %v, want ErrAccess", err)
 	}
 	if err := s.AckRecall(ctx, other, r.Grant.ID, openstate.GrantNone); !notYours(err) {
 		t.Errorf("the delegation returned by another client: %v, want NotYours", err)
@@ -75,5 +76,8 @@ func TestDelegationReturnedAfterItsAccountIsDeleted(t *testing.T) {
 	}
 	if err := s.AckRecall(ctx, on, r.Grant.ID, openstate.GrantNone); !errors.Is(err, vfs.ErrState) {
 		t.Errorf("the delegation returned twice: %v, want a StateError, the delegation gone", err)
+	}
+	if _, err := s.Close(ctx, on, r.Ref, vfs.Seqs{}); err != nil {
+		t.Errorf("a close by the deleted account: %v, want nil", err)
 	}
 }

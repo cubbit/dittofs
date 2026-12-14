@@ -170,11 +170,11 @@ func (c controlTx) SetQuota(share entity.ShareID, q entity.Quota, expect uint64)
 		return 0, c.tx.Delete(since)
 	}
 	if !ok || old.Soft != q.Soft {
-		d, err := usageIn(c.tx, q.Share)
+		u, err := targetUsageIn(c.tx, q.Share, t)
 		if err != nil {
 			return 0, err
 		}
-		if above(d.of(t), q.Soft) {
+		if above(u, q.Soft) {
 			err = c.tx.Set(since, encodeSince(c.tx.Now()))
 		} else {
 			err = c.tx.Delete(since)

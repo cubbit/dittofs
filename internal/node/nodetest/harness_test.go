@@ -2,6 +2,7 @@ package nodetest
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/cubbit/dittofs/internal/install"
@@ -9,6 +10,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // The harness's installation is a real one, in memory too: the journal the
@@ -121,5 +123,45 @@ func testStartCreatesNoAccount(t *testing.T, opts ...Option) {
 	})
 	for u, err := range h.Store().ControlPlane().Users(ctx, "") {
 		t.Errorf("user after the start: %v (%v), want none", u, err)
+	}
+}
+
+// The node exports Badger's series however the harness reaches the store,
+// through its wrappers too, and under Device Updates counts the write
+// transactions the node's start runs.
+func TestTheNodeExportsBadgerSeries(t *testing.T) {
+	const series = "dittofs_metadata_badger_lsm_bytes"
+	for _, c := range []struct {
+		name    string
+		opt     func(t *testing.T) Option
+		updates bool
+	}{
+		{name: "bare", opt: func(*testing.T) Option { return Watch() }},
+		{name: "Faults", opt: func(*testing.T) Option { return Faults() }},
+		{name: "Device", opt: func(t *testing.T) Option { return Device(t.TempDir(), SmallJournal()...) }, updates: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := New(t, c.opt(t))
+			if err := h.Node().Start(t.Context()); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() {
+				if err := h.Node().Stop(context.Background()); err != nil {
+					t.Errorf("Stop: %v", err)
+				}
+			})
+			mfs, err := h.Metrics().Registry().Gather()
+			if err != nil {
+				t.Fatalf("Gather: %v", err)
+			}
+			if !slices.ContainsFunc(mfs, func(mf *dto.MetricFamily) bool { return mf.GetName() == series }) {
+				t.Errorf("%s in the node's registry: missing, want it gathered", series)
+			}
+			if n := h.Updates(); c.updates && n == 0 {
+				t.Errorf("Updates after the start = 0, want the start's write transactions counted")
+			} else if !c.updates && n != 0 {
+				t.Errorf("Updates after the start = %d, want 0 without Device", n)
+			}
+		})
 	}
 }

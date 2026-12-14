@@ -15,7 +15,7 @@ type grantDoc struct {
 
 // grantOf is g on the wire, named by the principal's ID.
 func grantOf(g entity.ShareGrant) apiv1.Grant {
-	return apiv1.Grant{ID: idString(g.Principal.ID), Generation: g.Version, Spec: apiv1.GrantSpec{Access: g.Access.String()}}
+	return apiv1.Grant{ID: idString(g.Principal.ID), Generation: g.Version, Spec: apiv1.GrantSpec{Access: g.Access.String()}, Managed: managedOf(g.Managed)}
 }
 
 // grants is what the write adapter knows of a grant: its tag is its
@@ -28,6 +28,13 @@ var grants = writing[grantDoc]{kind: entity.ResourceGrant, read: func(tx entity.
 	}
 	g, ok, err := tx.Grant(entity.ShareID(id), entity.Principal{ID: p})
 	return grantDoc{grantOf(g).Spec}, g.Version, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, sub string) (entity.Managed, error) {
+	p, err := principalSub(sub)
+	if err != nil {
+		return entity.Managed{}, err
+	}
+	g, _, err := tx.Grant(entity.ShareID(id), entity.Principal{ID: p})
+	return g.Managed, err
 }}
 
 // putGrant is PUT /shares/{id}/grants/{sub}: the access the spec names for
@@ -35,29 +42,29 @@ var grants = writing[grantDoc]{kind: entity.ResourceGrant, read: func(tx entity.
 // is stored and refuses the principal. A machine principal is refused
 // invalid before anything is written: it holds no file access of its own,
 // and signs in to a share as the user it is linked to.
-func putGrant(_ context.Context, rq request[grantDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Grant, [16]byte, error) {
+func putGrant(_ context.Context, tx entity.ControlPlaneTx, in writeIn[grantDoc, struct{}]) (apiv1.Grant, [16]byte, error) {
 	var a entity.ShareAccess
-	if a.UnmarshalText([]byte(rq.Body.Spec.Access)) != nil {
-		return apiv1.Grant{}, rq.ID, &fieldError{field: "spec.access", detail: "not an access: none, read, read-write or admin"}
+	if a.UnmarshalText([]byte(in.Body.Spec.Access)) != nil {
+		return apiv1.Grant{}, in.ID, &fieldError{field: "spec.access", detail: "not an access: none, read, read-write or admin"}
 	}
-	pid, err := principalSub(rq.Sub)
+	pid, err := principalSub(in.Sub)
 	if err != nil {
-		return apiv1.Grant{}, rq.ID, err
+		return apiv1.Grant{}, in.ID, err
 	}
 	p, ok, err := principalIn(tx, pid)
 	switch {
 	case err != nil:
-		return apiv1.Grant{}, rq.ID, err
+		return apiv1.Grant{}, in.ID, err
 	case !ok:
-		return apiv1.Grant{}, rq.ID, errNotFound
+		return apiv1.Grant{}, in.ID, errNotFound
 	case p.Kind == entity.PrincipalMachine:
-		return apiv1.Grant{}, rq.ID, &fieldError{detail: "a machine principal holds no share grant"}
+		return apiv1.Grant{}, in.ID, &fieldError{detail: "a machine principal holds no share grant"}
 	}
-	g := entity.ShareGrant{Share: entity.ShareID(rq.ID), Principal: p, Access: a}
-	if g.Version, err = tx.SetGrant(g, rq.Expect); err != nil {
-		return apiv1.Grant{}, rq.ID, err
+	g := entity.ShareGrant{Share: entity.ShareID(in.ID), Principal: p, Access: a}
+	if g.Version, err = tx.SetGrant(g, in.Expect); err != nil {
+		return apiv1.Grant{}, in.ID, err
 	}
-	return grantOf(g), rq.ID, nil
+	return grantOf(g), in.ID, nil
 }
 
 // deleteGrant is DELETE /shares/{id}/grants/{sub}: the grant removed under

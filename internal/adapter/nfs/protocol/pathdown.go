@@ -131,22 +131,36 @@ func (s *Sessions) Destroy(ctx context.Context, id SessionID) (last bool) {
 // client's limiter, oldest first, then sends what lim carries. The caller
 // holds the client's back-channel lock.
 //
-// decision: the limiter carries at most as many calls as the ended channel
-// had slots, the bound on one channel's calls, dropping the oldest past it,
-// and keeps them past the session that held them, until each one's deadline
-// or the client's end. Overturned if a client is seen ending sessions faster
-// than its calls' deadline with more calls held than one channel's slots.
+// decision: the limiter carries at most as many calls as the largest slot
+// count of the channels that put calls on it while it held any, the bound on
+// one channel's calls, dropping the oldest past it, and keeps them past the
+// session that held them, until each one's deadline or the client's end. A
+// small channel's end so keeps the calls a larger one's admitted, but a
+// further call past that bound still drops the oldest, within its deadline,
+// and the service then revokes that recall's delegation despite a live back
+// channel. Overturned if a client is seen ending sessions faster than its
+// calls' deadline with more calls held than one channel's slots.
 func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel) {
 	held := ended.heldLocked()
 
 	lim.carried.mu.Lock()
+
+	if len(lim.carried.calls) == 0 {
+		lim.carried.room = 0
+	}
+
+	if len(held) > 0 {
+		lim.carried.room = max(lim.carried.room, len(ended.tab))
+	}
+
+	bound := lim.carried.room
 
 	lim.carried.calls = append(lim.carried.calls, held...)
 	slices.SortStableFunc(lim.carried.calls, func(x, y carriedCall) int {
 		return cmp.Compare(x.first, y.first)
 	})
 
-	if over := len(lim.carried.calls) - len(ended.tab); over > 0 {
+	if over := len(lim.carried.calls) - bound; over > 0 {
 		lim.carried.calls = slices.Delete(lim.carried.calls, 0, over)
 	}
 
@@ -160,20 +174,21 @@ func (s *Sessions) carryLocked(cl vfs.ClientID, lim *limiter, ended *BackChannel
 // their deadline are dropped as they come to be sent. The caller holds the
 // client's back-channel lock.
 //
-// decision: a carried call is sent by the session's end, where another back
-// channel of the client is live, by a slot of a live channel freeing, and
-// otherwise by the first sweep after a bind, never by the bind itself:
-// CREATE_SESSION binds its back channel before the client reads the reply
-// naming the session, so a call queued then names a session the client does
-// not know yet. That window is narrowed, not closed: a sweep that runs
-// between the CREATE_SESSION's bind and the client's read of its reply, while
-// its Connect runs, sends the call into it all the same. Nor is the sweep's
-// period a hard bound on the wait, since the sweep skips a client whose bind
-// holds its back-channel lock, so the wait can run to two periods, 10 s, or
-// more. That a client answers such a call NFS4ERR_BADSESSION and loses the
-// recall is taken from memory of the Linux server and client, not verified.
-// Overturned if a client is seen losing a recall so: the first SEQUENCE on
-// the new session would then send the carried calls instead.
+// decision: a carried call is sent by the session's end or the sweep that
+// finds a channel silent, where another back channel of the client is live,
+// by a slot of a live channel freeing, and otherwise by the first sweep after
+// a bind, never by the bind itself: CREATE_SESSION binds its back channel
+// before the client reads the reply naming the session, so a call queued then
+// names a session the client does not know yet. That window is narrowed, not
+// closed: a sweep that runs between the CREATE_SESSION's bind and the
+// client's read of its reply, while its Connect runs, sends the call into it
+// all the same. Nor is the sweep's period a hard bound on the wait, since the
+// sweep skips a client whose bind holds its back-channel lock, so the wait can
+// run to two periods, 10 s, or more. That a client answers such a call
+// NFS4ERR_BADSESSION and loses the recall is taken from memory of the Linux
+// server and client, not verified. Overturned if a client is seen losing a
+// recall so: the first SEQUENCE on the new session would then send the carried
+// calls instead.
 func (s *Sessions) sendCarriedLocked(cl vfs.ClientID, lim *limiter) {
 	lim.carried.mu.Lock()
 	n := len(lim.carried.calls)

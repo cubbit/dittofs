@@ -23,7 +23,7 @@ per direction).
 **Track:** A.
 **Epic 20 estimate: 8 subtasks, 24 man-days.**
 **Depends on:** sync point **S2**, red rows in CI (epic 12): the fixture's `SalvageTo`,
-`FaultRemote` and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
+`Remote()` (faulted with `memory` rules, epic 12's D2 amendment) and `BlockNextRun`, and the four rows this epic turns green; **epic 13**'s
 `workqueue.Stats` with `Stalled` (its D8, #5986) and T13.4's stall
 test; **epic 14**'s age tick, which walks each binding's `DirtyFiles`; **epic 15**'s `Failures`
 (its D11) and `offload.Stats` (its D14); **epic 16**'s pass outcomes per binding (`Done`, `Retry`,
@@ -37,6 +37,11 @@ integration epic, which adapts every condition this epic puts in `Stats` into th
 `health.Source`, loads `salvage.path` and the alert bound, and passes the content wiring's
 `Salvage` and `MaterialInUse`, built here, to the engine; epic 22, whose benchmarks stop their
 clocks at `WaitOffloaded`.
+
+**Offload rows' known file (epic 12's D9):** epic 12's rows run in the `engine-offload` suite under
+the `engine_offload` build tag, and their entries live in `test/engine/offload-known.yaml`, not
+`test/engine/known.yaml`, which keeps v1.0's entries. Where this document rewrites or removes the
+`known.yaml` entry of an epic 12 row, read `offload-known.yaml`.
 
 ---
 
@@ -105,7 +110,7 @@ RFC 8 §3.1's `health` and the conditions of §11.1 that need offload; §11.4's 
 ### 1.3 Names used here
 
 - **E2**, epic 12, red rows and test foundations: the fixture's controls and the rows listed in
-  `test/engine/known.yaml`.
+  `test/engine/offload-known.yaml`.
 - **S2**, red rows in CI: the end of epic 12.
 - **S4**, offload complete in the fixture: epics 13 to 20 done; the integration epic starts there.
 - **S5**, offload components built: the RFC 2 to RFC 5 plans' implementation epics; its parts this
@@ -637,7 +642,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
     `offloaded` unchanged not ending it, a run with ticks and no outcome, the dirty bytes gone
     (catches a run ended by an outcome that offloaded nothing, not started without outcomes, or
     kept with nothing dirty, R5, R7).
-  - `TestRFC8B_HealthPerDirection` green over the fixture's `FaultRemote` failing every put while
+  - `TestRFC8B_HealthPerDirection` green over a `Fail` rule on the fixture's `Remote()` failing every put while
     gets succeed: passes stop, a **Remote** read succeeds, and the share's conditions are one
     `offload_stalled` whose cause is the put error, none naming reads; the drift rule as a `Recheck`
     would raise it, the same with the drift's cause, then cleared (R3, R4, R11).

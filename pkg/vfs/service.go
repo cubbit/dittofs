@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"net/netip"
+	"time"
 	"unicode"
 )
 
@@ -33,14 +34,19 @@ type Service interface {
 // until Connect has answered one.
 type Clients interface {
 	// Propose is a two-step client's first call; it changes no state and is
-	// held by the node that answered it.
+	// held by the node that answered it. A name another principal holds, or
+	// a protected one the call does not prove the machine credential for, is
+	// StateError ClientInUse while the record's client holds state; one
+	// holding none is proposed as a new owner's, under a new client ID, whose
+	// confirm ends the old one (RFC 8881 §2.4.3, RFC 7530 §9.1.2).
 	Propose(ctx context.Context, c Call, info ClientInfo) (Proposal, error)
 	// Connect registers info, confirming info.Proposal where set, with cb as
 	// the client's one Callbacks, the latest Connect's replacing any earlier.
 	// Again on another node it moves them there; for an NFSv4 client, refused
 	// StateError ClientInUse for any principal but the client's own, and for
 	// its own when the record is protected and the call does not prove the
-	// machine credential. An SMB client is connected once per node, at its first authenticated session
+	// machine credential, a confirm only while the record's client holds
+	// state, as Propose. An SMB client is connected once per node, at its first authenticated session
 	// there, whatever its principal, and never by a null or guest one, and
 	// again at each new node epoch while the node holds a session of it:
 	// that lists the node in the record's sessions and answers the entry's
@@ -83,8 +89,10 @@ type Clients interface {
 	// when there is none, a name only a proposal holds counting as none.
 	// sameOwner is whether the call's mapped principal is the record's Owner,
 	// or the record has none; the record comes back either way, so the caller
-	// reads its verifier and Protect before it answers a principal. It makes
-	// no proposal and changes nothing.
+	// reads its verifier and Protect before it answers a principal. Where
+	// sameOwner is false or the record is protected, rec.HoldsState is
+	// whether its client holds state, which alone keeps the name from such a
+	// caller (Propose). It makes no proposal and changes nothing.
 	ClientByName(ctx context.Context, c Call, p Protocol, name []byte) (rec ClientRecord, found, sameOwner bool, err error)
 	// Owns is whether cl's record has Protect set and the call's mapped
 	// principal is its Owner: NFSv4.1's SP4_MACH_CRED check, which the
@@ -145,6 +153,10 @@ type Clients interface {
 	// the service holds those reports, and delivers them to cb once it is; a
 	// nil cb holds them again. The latest call's cb replaces any earlier.
 	NoticeCallbacks(ctx context.Context, cb Callbacks) error
+	// Lease is the client lease open state arms, fixed from the node's start:
+	// NFSv4's lease_time, and how long a proposal the adapter holds waits for
+	// its confirm. It reads a value and answers no error of its own.
+	Lease(ctx context.Context) (time.Duration, error)
 }
 
 // Names is the namespace. Every method also takes a pseudo-filesystem handle.
@@ -199,14 +211,15 @@ type Data interface {
 	// sequence is StateError BadSeqID. A Refuse its own admission refuses
 	// answers that refusal, which moves the owner in cause's place.
 	Refuse(ctx context.Context, c Call, ref OpenRef, o LockOwner, q Seqs, cause Refusal) error
-	// Read reads the file into dst from off and answers n, the bytes read,
-	// and whether they reach the file's end. It writes every byte of
-	// dst[:n], n <= len(dst), a hole's as zeros, so nothing dst held shows
-	// in them. It may answer n bytes and then the error for the run after
-	// them. Past n it promises nothing: a read that stops at a run it cannot
+	// Read reads the file into dst from off and answers a ReadResult: N, the
+	// bytes read, whether they reach the file's end, and the file's
+	// attributes as the read found them. It writes every byte of
+	// dst[:N], N <= len(dst), a hole's as zeros, so nothing dst held shows
+	// in them. It may answer N bytes and then the error for the run after
+	// them. Past N it promises nothing: a read that stops at a run it cannot
 	// read may have written the file's later bytes there, so a caller uses
-	// dst[:n] alone.
-	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (n int, eof bool, err error)
+	// dst[:N] alone.
+	Read(ctx context.Context, c Call, ref OpenRef, off int64, dst []byte) (ReadResult, error)
 	Write(ctx context.Context, c Call, ref OpenRef, off int64, src []byte, s Stability) (WriteResult, error)
 	Commit(ctx context.Context, c Call, ref OpenRef, off, length int64) (Verifier, error)
 	Deallocate(ctx context.Context, c Call, ref OpenRef, off, length int64) (WCC, error)
@@ -355,6 +368,8 @@ const (
 	OpSpell
 	OpFind
 
+	OpLease
+
 	opEnd
 )
 
@@ -376,6 +391,7 @@ var opNames = [...]string{
 	OpRoot: "Root", OpSecInfo: "SecInfo", OpListShares: "ListShares", OpStatFS: "StatFS", OpQuota: "Quota",
 	OpSnapshots: "Snapshots", OpMoveTarget: "MoveTarget",
 	OpSignIn: "SignIn", OpSpell: "Spell", OpFind: "Find",
+	OpLease: "Lease",
 }
 
 // String is the Service method op names.
@@ -434,7 +450,7 @@ func Mutates(op Op) bool {
 	switch op {
 	case OpPropose, OpTestState, OpLookup, OpReadDir, OpGetAttr, OpGetACL, OpXattrs, OpStreams,
 		OpAccess, OpRead, OpSeek, OpTestLock, OpRoot, OpSecInfo, OpListShares, OpStatFS, OpQuota,
-		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks:
+		OpSnapshots, OpMoveTarget, OpRecord, OpClientByName, OpOwns, OpSpell, OpNoticeCallbacks, OpLease:
 		return false
 	}
 	return true

@@ -9,10 +9,18 @@ also holds names nothing created yet.
 The protocol is separate from the tool. `--proto smb` runs domain users over cifs against a
 Samba reference; `--dut ref` compares that reference against a second reference server, which
 is the fixture's and comparer's control. The DittoFS SMB cell is reported not run until the
-node serves SMB. An NFS reference over knfsd is the next backend.
+node serves SMB. `--proto nfs` exports a local filesystem through knfsd and mounts it beside the reference (or DittoFS); NFSv3 and the reference control run today.
 
-Linux only, as root, with `docker` (or `podman`), `mount.cifs` and `keyutils`; `kinit` for
-`--auth krb5`.
+Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutils`, with
+`kinit` for `--auth krb5`. NFS needs the kernel NFS server (`nfs-kernel-server`/`exportfs`),
+`nfs-common` and `rpcbind`. The NFS fixture starts `rpc.statd` when the host has none and
+leaves it running, as a host service; it stops only the nfsd and mountd it started.
+It must see the host PID namespace: the nfsd kernel threads it records live in `/proc`.
+The mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later. A second
+`fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
+`fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
+An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount
+needs; bring the fixture up again after upgrading.
 
 ```sh
 go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not root
@@ -20,9 +28,20 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref   # DC + Samba member + two cifs mounts
 /var/tmp/fsfuzz-bin plan --proto smb --round 42        # print test 42 without running it
 /var/tmp/fsfuzz-bin run --proto smb --from 1 --count 200           # run tests 1..200
-/var/tmp/fsfuzz-bin run --plan fsfuzz-reports/round-42/minimized.plan
-/var/tmp/fsfuzz-bin fixture down --proto smb
+/var/tmp/fsfuzz-bin run --proto smb|nfs --plan fsfuzz-reports/round-42/minimized.plan
+/var/tmp/fsfuzz-bin fixture down --proto smb               # --proto nfs for an NFS fixture
 ```
+
+Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds. The log names the range and
+commit, and a failure names its round and the report directory. Replaying needs the fixture up
+first (`fixture up --proto smb --dut ref`), then at that commit
+`fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
+report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
+DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
+reports not run instead. A timed-out run stops before `fixture down`, so on a host you keep, run
+`/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
+before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
+that change added: run `fixture down` and `fixture up` again, since `fixture up` rebuilds it.
 
 `fixture up --dut dfs` is the DittoFS side. It writes `env.json` with the reason dt reports
 the rounds not run, until the node serves SMB.
@@ -33,8 +52,16 @@ where they can run it. `dt`'s `fs-fuzz` suite has `dt` build both into `{bin}` a
 fuzzer out to the same place.
 
 `fixture up` takes `--auth ntlm|krb5` and `--profile sd|posix`; `run` reads them back from
-the fixture's state (`/var/tmp/fsfuzz` unless `--state`). `run --junit FILE` also writes one
+the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nfs`,
+unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
+
+Generator 3, the default, also draws the client's mount options from the round's seed — for
+SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) — and
+prints them in the plan header (`mount-options=...`); both shares mount with the same set,
+and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
+the end of a run the coverage of every option value the run's generator can draw is written
+to `fsfuzz-reports/mount-options.txt`, and its path is printed.
 
 Test N is always the same plan for a generator version (`--gen`, default the newest). A
 diverging round is replayed three times; a stable one is minimised, and its report —

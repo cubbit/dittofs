@@ -342,7 +342,7 @@ func TestRunnerExemptsEachCallByItsRequest(t *testing.T) {
 		}, Expect{NamesPrincipal: true}, ""},
 		{"a Find in a READ", func(*testing.T) func(context.Context, *core.Request) error {
 			return func(ctx context.Context, _ *core.Request) error {
-				_, _, err := rn.Rec.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1))
+				_, err := rn.Rec.Read(ctx, admin, vfs.Anonymous(h), 0, make([]byte, 1))
 				_, _ = rn.Rec.Find(ctx, admin, vfs.Spelling{Scheme: vfs.SchemeSID, Text: "S-1-5-21-1-2-3-1000"})
 				return err
 			}

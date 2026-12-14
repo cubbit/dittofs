@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -528,11 +530,24 @@ func TestRetiredNamesDoNotShadowKeys(t *testing.T) {
 func TestFileAndEnvironmentOneReport(t *testing.T) {
 	t.Parallel()
 
-	path, got := loadRefused(
-		t,
-		"database:\n  type: sqlite\n",
-		[]string{"DITTOFS_METRICS_PORT=9091"},
-	)
+	// The directory is named 9091, the refused port, so the path alone holds
+	// the digits the scan below looks for.
+	dir := filepath.Join(t.TempDir(), "9091")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("database:\n  type: sqlite\n"), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	loaded, err := LoadWithSources(path, []string{"DITTOFS_METRICS_PORT=9091"})
+	if err == nil || loaded != nil {
+		t.Fatalf("LoadWithSources: got (%v, %v), want a refusal and no bootstrap", loaded, err)
+	}
+
+	got := err.Error()
 
 	want := wantReport(path,
 		"P: database.type: "+databaseKeyRule,
@@ -543,8 +558,12 @@ func TestFileAndEnvironmentOneReport(t *testing.T) {
 		t.Errorf("report:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 
+	// The path is the one part of the report the test does not write, and a
+	// temp directory's random digits can spell a value, so it is cut out.
+	rest := strings.ReplaceAll(got, path, "P")
+
 	for _, value := range []string{"sqlite", "9091"} {
-		if strings.Contains(got, value) {
+		if strings.Contains(rest, value) {
 			t.Errorf("report prints %q:\n%s", value, got)
 		}
 	}

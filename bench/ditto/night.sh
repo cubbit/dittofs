@@ -29,10 +29,10 @@
 #
 # score.py then compares the two targets of each comparison point by point and posts one
 # message, with the aggregate and both figures, through the scenarios' Slack library
-# (test/scenarios/lib/slack.sh), same bot, same channel, as a reply in the day's thread: a
-# night with a new flag or failure, or with any while no alert is open, shows in the channel
-# too, and so does the first night with no flag and no failure after it; any other night
-# stays in the thread. See post.
+# (test/scenarios/lib/slack.sh), same bot, same channel, as a reply in the day's thread, which
+# never also shows in the channel. A night with a new flag or failure, or with any while no
+# alert is open, opens an alert, and the first night with no flag and no failure after it
+# closes it, headed so. See post.
 #
 #   night.sh              as root, from cron at 18:45 (setup.sh writes the cron file)
 #   SMOKE=yes night.sh    one short point of each kind, a few minutes; never posts
@@ -141,6 +141,19 @@ export PORT_JFS_METRICS
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 drop_caches() { sync && echo 3 >/proc/sys/vm/drop_caches; }
+# clear_dir DIR: remove DIR, retrying briefly. An S3-backed FUSE mount answers an unlink before
+# the object and its dentry are gone, so an immediate rmdir can still see entries. The step has
+# already measured what it came to measure; a short bounded retry clears the directory without
+# changing a figure.
+clear_dir() {
+    local dir=$1 i
+    for i in $(seq 10); do
+        rm -rf "$dir" 2>/dev/null && return 0
+        sync
+        sleep 1
+    done
+    rm -rf "$dir"
+}
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # wait_port PORT SECONDS: waits until something listens on PORT.
 wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; return 1; }
@@ -253,7 +266,7 @@ loopback_only() {
         while read -r line; do
             test -n "$line" || continue
             case "$line" in
-            127.* | \[::1\]:*) ;;
+            127.* | \[::1\]:* | \[::ffff:127.*\]:*) ;;
             *) log "port $p listens on $line, wider than loopback: refusing to run the target"; return 1 ;;
             esac
         done <<<"$(echo "$out" | awk 'NF { print $5 }')"
@@ -394,6 +407,9 @@ setup_boot() {
     # same passphrase and umask 077 as the storage key init makes, before the first start
     # opens it. A night never reuses a data directory, so the key is as fresh as the node id.
     "$WORK/build/bin/benchkeygen" "$data/state/protocol.key"
+    # Every remote store names its material provider, whether or not it encrypts; the key
+    # file is generated under the same passphrase as the store's other keys.
+    "$WORK/build/bin/benchkeygen" "$data/state/materials.key"
     # A remote store's endpoint is https, so the stub serves a throwaway self-signed pair for
     # 127.0.0.1, which the store takes as its trust roots.
     openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
@@ -429,6 +445,7 @@ setup_boot() {
     if ! out="$(dfsctl store create --setting "remote.endpoint=https://127.0.0.1:$PORT_DEAD" \
         --setting remote.bucket=perf --setting remote.region=us-east-1 \
         --setting "remote.trust_roots=$(cat "$data/state/stub-cert.pem")" \
+        --setting "remote.materials={\"key_file\":\"$data/state/materials.key\"}" \
         --credential-file "$data/state/store-credential" -o json 2>"$data/state/store-create.err")"; then
         cat "$data/state/store-create.err" >&2
         exit 1
@@ -861,7 +878,7 @@ matrix() {
             done
         done
     done
-    rm -rf "$dir"
+    clear_dir "$dir"
     test "$failed" -eq 0
 }
 
@@ -919,7 +936,7 @@ files() {
             --rw=read --bs="$bs" --filesize="$set" --nrfiles=$((FILES / jobs)) --numjobs="$jobs" \
             --openfiles=1 --file_service_type=sequential --ioengine=psync \
             --group_reporting --output-format=json --output="$out/files-$set-read.json" || failed=$((failed + 1))
-        rm -rf "$dir"
+        clear_dir "$dir"
     done
     test "$failed" -eq 0
 }
@@ -943,7 +960,7 @@ tobytes() {
 # footprint once its files are deleted (space.tsv): DittoFS's journal releases deleted bytes by
 # its own schedule, which a df on the shared file system cannot separate.
 bigwrite() {
-    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1 i
     mkdir -p "$out"
     for point in $BIG_LIST; do
         # The point feeds arithmetic and a file name, so it is checked first: anything but
@@ -995,8 +1012,10 @@ bigwrite() {
             --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
         # The files go before the footprint is read, so space.tsv shows what the target still
         # holds of a point it was told to delete; the next restart, or the target's stop, frees
-        # the rest.
-        rm -f "$dir"/big.*
+        # the rest. Name them from fio's own numbering rather than a big.* glob: a glob needs a
+        # directory listing, and a server that cannot list then leaves the data behind while the
+        # delete reads as success.
+        for ((i = 0; i < t; i++)); do rm -f "$dir/big.$i"; done
         local du_dirs=("${DATA:?}/$target")
         case "$target" in
         *juicefs* | *rclone* | *s3fs*)
@@ -1017,19 +1036,18 @@ bigwrite() {
 # beside the nights, keeps. score.py's NIGHT/alert says new, same or clear; alert-open, beside the
 # nights, stays from a night with a new flag or failure, or with any while no alert is open, to the
 # next night with neither. known, which finish writes for a night that exits 3 with no flag,
-# replies in the day's thread without a broadcast and leaves alert-open as it stands.
+# leaves alert-open as it stands. Every night replies in the day's thread alone.
 post() {
-    local work text broadcast=no open="" ts
+    local work text open="" ts
     work="$(cd "$1/.." && pwd)"
     text="$(cat "$1/slack.txt")"
     case "$(cat "$1/alert" 2>/dev/null)" in
     new)
-        broadcast=yes open=yes
+        open=yes
         ;;
     same)
         # score.py marks a title only for a new flag, so an alert this opens gets its mark here.
         if test ! -e "$work/alert-open"; then
-            broadcast=yes
             case "$text" in :x:* | :warning:*) ;; *) text=":warning: $text" ;; esac
         fi
         open=yes
@@ -1037,7 +1055,7 @@ post() {
     known) ;;
     clear)
         if test -e "$work/alert-open"; then
-            broadcast=yes open=no
+            open=no
             text=":white_check_mark: *Nightly performance: nothing flagged or failing any more*
 $text"
         fi
@@ -1046,7 +1064,7 @@ $text"
     test -n "${SLACK_DIR:-}" || return 0
     # shellcheck source-path=SCRIPTDIR source=../../test/scenarios/lib/slack.sh
     . "$TREE/test/scenarios/lib/slack.sh"
-    ts="$(slack "$text" "$(slack_day "$work/slack-day" "Nightly performance")" "$broadcast")"
+    ts="$(slack "$text" "$(slack_day "$work/slack-day" "Nightly performance")")"
     # The alert state moves only with a post that went out, so the next night decides on what the
     # channel saw.
     test -n "$ts" || return 0
@@ -1272,8 +1290,8 @@ sys.exit(not (failures
     # (#7230). Its post is score.py's whole summary, the NFS comparison's areas, flags and
     # failures with it, under a warning line that names the refusal. The alert stays
     # score.py's when the night carries a flag, so an NFS regression opens or extends the
-    # alert as on any night; with no flag it is known, which broadcasts nothing and leaves
-    # the alert as it stands, since the refusal itself is no news while the entry stands.
+    # alert as on any night; with no flag it is known, which leaves the alert as it stands,
+    # since the refusal itself is no news while the entry stands.
     if test "$rc" -eq 3; then
         { echo ":warning: Nightly performance: DittoFS's SMB start refused at the known failure (#7230) — the node's SMB adapter negotiates no dialect the kernel client accepts until RFC 22 lands; the SMB comparison has no DittoFS figure tonight"
           cat "$NIGHT/slack.txt"; } >"$NIGHT/slack.known" && mv "$NIGHT/slack.known" "$NIGHT/slack.txt"

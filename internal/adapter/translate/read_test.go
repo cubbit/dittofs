@@ -57,7 +57,8 @@ func TestShortRead(t *testing.T) {
 		{"access after bytes", 4, vfs.ErrAccess, 0, vfs.ErrAccess},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			n, eof, err := ShortRead(c.n, true, c.err)
+			r, err := ShortRead(vfs.ReadResult{N: c.n, EOF: true}, c.err)
+			n, eof := r.N, r.EOF
 			if n != c.wantN || !errors.Is(err, c.wantErr) || (c.wantErr == nil) != (err == nil) {
 				t.Errorf("ShortRead(%d, %v) is %d, %v; want %d, %v", c.n, c.err, n, err, c.wantN, c.wantErr)
 			}

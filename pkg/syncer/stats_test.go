@@ -74,7 +74,7 @@ var allSeries = []series{
 	{`syncer_retries_total{reason="stalled"}`, counter, "Stores.Retries.Stalled"},
 	{`syncer_retries_total{reason="trickle"}`, counter, "Stores.Retries.Trickle"},
 	{"syncer_retry_budget_exhausted_total", counter, "Stores.RetryBudgetExhausted"},
-	{"syncer_throttle_limit", gauge, "Stores.ThrottleLimit"},
+	{"syncer_throttle_window", gauge, "Stores.ThrottleLimit"},
 	{"syncer_throttled_seconds_total", counter, "Stores.Throttled"},
 	{"syncer_store_throughput_bytes_per_second", gauge, "Stores.Throughput"},
 

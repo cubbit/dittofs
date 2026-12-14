@@ -33,6 +33,9 @@ import (
 // key is ErrMaterialUnavailable and writes no record; under a key file its
 // wrap is still counted.
 func (p *Provider) RotateDataKey(ctx context.Context, ns entity.NamespaceID) (keys.MaterialID, error) {
+	if err := p.refuseClosed(); err != nil {
+		return keys.MaterialID{}, err
+	}
 	rows, err := p.loadRecords(ctx, ns)
 	if err != nil {
 		return keys.MaterialID{}, err
@@ -146,6 +149,9 @@ var errStaleRewrap = errors.New("provider: a record to re-wrap has no wrap yet")
 // current stops it there too, since the gate no longer judges
 // the key under wrap; a run after it moves what that left behind.
 func (p *Provider) RotateMasterKey(ctx context.Context) error {
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	type nsRows struct {
 		ns   entity.NamespaceID
 		rows []Row
@@ -371,10 +377,15 @@ func (p *Provider) unowned(ns entity.NamespaceID, rows []Row) (int, []string) {
 }
 
 // rotationGate is the escrow gate a rotation reads before each wrap under
-// mk: shut, it refuses as wrapGate does, and once a Reconfigure has made
+// mk: once Close has run it refuses with ErrClosed; shut, it refuses as
+// wrapGate does, and once a Reconfigure has made
 // another key current it refuses with errRotationKeyChanged, since the gate
 // then judges that key and no longer mk.
 func (p *Provider) rotationGate(encrypting bool, mk *fileKey) error {
+	// A closed provider opens and wraps no more keys.
+	if err := p.refuseClosed(); err != nil {
+		return err
+	}
 	judged, err := p.wrapGate(encrypting)
 	if err != nil {
 		return err

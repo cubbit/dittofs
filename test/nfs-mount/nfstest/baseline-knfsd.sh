@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run nfstest's dio and delegation modules, and nfstest_cache on NFSv3, against
-# the Linux kernel NFS server, for comparison with the DittoFS runs.
+# Run nfstest's modules against the Linux kernel NFS server, as dt's nfstest
+# cells run them against DittoFS (tests.txt), for comparison with those cells.
 #
-# Most of what those modules assert is what the kernel *client* puts on the
-# wire or sees: which WRITEs it sends, whether it caches them, when it returns
+# Most of what dio, delegation and cache assert is what the kernel *client*
+# puts on the wire or sees: which WRITEs it sends, whether it caches them, when it returns
 # a delegation, when it notices another client's change. A failure against DittoFS is therefore one of two things, and
 # only a second server on the same kernel can tell them apart:
 #
@@ -13,10 +13,12 @@
 #                                   client, and the known-failure row says
 #                                   nothing about DittoFS
 #
-# The modules run through run.sh, unchanged, so the two runs differ only in the
-# server. Each option set is graded against the same tables the DittoFS cell
-# uses, and baseline-knfsd.md records, per option set, every assertion knfsd
-# fails and what knfsd does on each dio/delegation/cache row of those tables.
+# The modules run through run.sh with the flake's nfstest package, under the
+# option sets, modules and flags dt's nfstest cells use, so a knfsd run and a
+# DittoFS cell on the same runner image differ in the server. Each option set
+# is graded against the tables beside this script, and baseline-knfsd.md
+# records, per option set, every assertion knfsd fails and what knfsd does on
+# each dio/delegation/cache row of those tables.
 #
 # Linux only, and not containerised, for the reason baseline-knfsd.sh in
 # test/nfs-conformance/pynfs gives: knfsd's sockets belong to the kernel. On a
@@ -25,10 +27,13 @@
 # Not a gate: it measures a third-party server.
 #
 # Usage:
-#   sudo ./baseline-knfsd.sh [--variants v4.0,v4.1] [--export-dir DIR] [--keep]
-#                            [--compare DIR]...
+#   sudo ./baseline-knfsd.sh --nfstest DIR [--variants v4.0,v4.1] [--export-dir DIR]
+#                            [--keep] [--compare DIR]...
 #
 #   ./baseline-knfsd.sh --report-only RESULTS_DIR [--compare DIR]...
+#
+# --nfstest names the flake's nfstest package, which dt's cells run:
+# nix build .#nfstest --no-link --print-out-paths.
 #
 # --export-dir must not exist yet: the script creates it, makes it
 # world-writable and deletes it on exit. It is exported to this host's own
@@ -66,6 +71,7 @@ KEEP=false
 REPORT_ONLY=""
 VARIANTS_GIVEN=false
 COMPARE=()
+NFSTEST=""
 
 log() { echo "[BASELINE] $*"; }
 die() { echo "[BASELINE] $*" >&2; exit 1; }
@@ -73,11 +79,12 @@ die() { echo "[BASELINE] $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
     --variants) VARIANTS="${2:?--variants requires a value}"; VARIANTS_GIVEN=true; shift 2 ;;
+    --nfstest) NFSTEST="${2:?--nfstest requires a directory}"; shift 2 ;;
     --export-dir) EXPORT_DIR="${2:?--export-dir requires a value}"; shift 2 ;;
     --keep) KEEP=true; shift ;;
     --report-only) REPORT_ONLY="${2:?--report-only requires a results directory}"; shift 2 ;;
     --compare) COMPARE+=("${2:?--compare requires a results directory}"); shift 2 ;;
-    -h | --help) sed -n '2,50p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,55p' "$0"; exit 0 ;;
     *) die "unknown argument: $1" ;;
     esac
 done
@@ -121,6 +128,7 @@ run_knfsd() {
         die "Elsewhere, dispatch it: gh workflow run nfs-knfsd-baseline.yml"
     fi
     [[ $EUID -eq 0 ]] || die "must run as root (sudo): it exports a filesystem and mounts it"
+    [[ -x "$NFSTEST/bin/nfstest_posix" ]] || die "--nfstest must name the flake's nfstest package: nix build .#nfstest --no-link --print-out-paths"
     [[ ! -e "$EXPORT_DIR" ]] || die "$EXPORT_DIR already exists; pass an --export-dir that does not, since it is deleted on exit"
 
     if ! command -v exportfs >/dev/null 2>&1; then
@@ -172,30 +180,26 @@ run_knfsd() {
     exportfs -ra
     exportfs -v
 
+    # ImageOS and ImageVersion name a GitHub-hosted runner's image, which fixes
+    # its kernel; elsewhere they are unset.
     {
         echo "kernel=$(uname -r)"
-        echo "nfstest=$(git -C "$("$SCRIPT_DIR/../fetch.sh" nfstest)" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        echo "image=${ImageOS:-none} ${ImageVersion:-}"
+        echo "nfsd=$(cat /proc/fs/nfsd/versions 2>/dev/null)"
+        echo "nfstest=$NFSTEST"
         echo "run=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     } >"$RESULTS_ROOT/meta"
 
-    local v modules
+    local v
     for v in "${variants[@]}"; do
-        modules="dio"
-        # The same split run.sh makes by default: cache on NFSv3 only, where no
-        # delegation recall overrides the attribute-cache timing it checks.
-        if [[ "$(option_set_version "$v")" == 3 ]]; then
-            modules+=",cache"
-        else
-            modules+=",delegation"
-        fi
         mkdir -p "$RESULTS_ROOT/$v"
-        log "Running $modules under option set $v against knfsd..."
+        log "Running nfstest under option set $v against knfsd..."
         # An empty NFSTEST_MOUNTPORT leaves the v3 MOUNT port to rpcbind, where
         # knfsd's mountd registers. run.sh exits with the count of failures not on
         # the tables, which here is a finding, not an error.
-        NFS_PORT=2049 NFSTEST_EXPORT="$EXPORT_DIR" NFSTEST_MOUNTPORT="" \
+        NFS_PORT=2049 NFSTEST="$NFSTEST" NFSTEST_EXPORT="$EXPORT_DIR" NFSTEST_MOUNTPORT="" \
             DITTOFS_RESULTS_DIR="$RESULTS_ROOT/$v" DITTOFS_KNOWN_FAILURES="$(tables "$v")" \
-            "$SCRIPT_DIR/run.sh" --variant "$v" --modules "$modules" || true
+            "$SCRIPT_DIR/run.sh" --variant "$v" || true
     done
 }
 
@@ -298,18 +302,21 @@ compare_rows() {
 
 OUT="$SCRIPT_DIR/baseline-knfsd.md"
 {
-    echo "# nfstest against Linux knfsd — baseline"
+    echo "# nfstest against Linux knfsd: baseline"
     echo ""
     echo "Generated by \`baseline-knfsd.sh\`. Do not hand-edit."
     echo ""
     echo "nfstest's \`dio\`, \`delegation\` and \`cache\` modules mostly assert what"
-    echo "the kernel client sends or sees. This is the same run.sh run against the Linux kernel server on"
-    echo "the same kernel. A row whose every match knfsd fails too is about the client,"
+    echo "the kernel client sends or sees. This is the nfstest, option sets, modules and flags of dt's"
+    echo "nfstest cells, run against the Linux kernel server on the same runner image, so the same kernel"
+    echo "client. A row whose every match knfsd fails too is about the client,"
     echo "not DittoFS. A row knfsd *passes*, and an assertion DittoFS fails more often"
     echo "than knfsd in a compared DittoFS run, is DittoFS-specific. *Not reached* means"
     echo "knfsd produced no such assertion, so it is evidence neither way."
     echo ""
     echo "- Kernel: \`$(meta kernel)\`"
+    echo "- Runner image: \`$(meta image)\`"
+    echo "- knfsd versions: \`$(meta nfsd)\`"
     echo "- nfstest: \`$(meta nfstest)\`"
     echo "- Run: $(meta run)"
     for d in "${COMPARE[@]}"; do

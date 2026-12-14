@@ -89,12 +89,13 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | Suite | What it tests | Tier | Runs on |
 |---|---|---|---|
 | `lint-go` | `go mod verify`, `gofmt -s`, `go vet` with every build tag, spec citations, the pinned tests, golangci-lint (the "Go Checks" job) | pr | any machine |
-| `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the commit checks (the "Repo Checks" job) | pr | any machine |
+| `lint-repo` | `dt docs --check`, `dt doctor`, the harness's own tests, the journal's fixed-wait check (`test/journal-test-sleeps`), the commit checks (the "Repo Checks" job) | pr | any machine |
 | `shellcheck` | every tracked shell script, at `--severity=warning` (the "ShellCheck" job) | pr | any machine |
 | `lint-extra` | gosec G115 (integer-overflow conversion) on the default build, the rule `lint-go` leaves off, against the baselined non-test findings in `.golangci-nightly.yml` | nightly | Linux, or dtc |
 | `unit` | `go test -race` over every package; `-short` on pull requests | pr | any machine; `unit/windows` on Windows |
 | `journal-conformance` | the journal's conformance checks, behind their own tag: they fail until the journal they check is written, each a known failure | pr | any machine |
 | `engine-conformance` | the engine's conformance checks against the real journal, behind their own tag, red until the engine and journal calls they need land | pr | any machine |
+| `engine-offload` | the engine's offload rows over the real journal and an in-memory remote store, behind their own tag, red until the offload path they need lands | pr | any machine |
 | `engine-soak` | the crash-and-restart soak over the composed engine, a short fixed list of seeds | pr | any machine |
 | `engine-bench` | the engine's benchmarks, RFC 8 §15.4's B5, B7 and B9, on a real directory and an on-disk store | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
 | `vfs-bench` | RFC 17 §8's per-operation benchmarks of the filesystem service, each beside the store's or the engine's own call, and its recall benchmark, over the service as the node composes it, with admission's cached and uncached benchmark over its own fixture in the two options; `vfs-bench/smoke` runs each once per change, non-blocking, and `vfs-bench/nightly` on the dedicated host | manual | any machine, with `DITTOFS_BENCH_DIR` on the device under test |
@@ -109,6 +110,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
 | `fuzz` | the fuzz targets it lists, past their seeds, ten minutes each; a crasher lands in the cell's output, to commit as a seed | nightly | any machine |
+| `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
+| `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped | nightly | Linux, root, Docker, `smb-client` |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
 | `remote-service` | the remote tier's rows against one production S3 service, in disposable namespaces of a bucket the runner names, and a fresh bucket for each row that sets a bucket setting; it greps its output for the credentials, raw and URL-encoded, and a signature before printing it, and deletes a file the grep hits. To check the grep, run it once with `DITTOFS_TEST_S3_PLANT=dittofs-remote-service-canary-6b1f0c2e`, the string a passing row logs: every row passes and the cell fails on the grep alone, naming `remote-service.txt` | manual | Docker with LocalStack up, and the six `DITTOFS_TEST_S3_*` variables naming the service: `_SERVICE`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_BUCKET`. The credential must create and delete buckets, list them and read their location, set versioning, lifecycle, intelligent-tiering and default encryption on them, and list and delete object versions; the runner's bucket holds no object-lock retention, which would keep the swept versions |
 | `remote-bench` | RFC 4 §7.5's benchmarks of the remote tier, each beside its raw SDK call: the codec's encode and decode beside the plaintext hash, and its put with and without a measuring pass; the put at 1 to 16 workers; ranged gets of 4 KiB to 1 MiB with p50 and p99, and the whole-block get; the health probe; the listing of 100,000 blocks; and the steady-load row with its planted twin. One test per group (`codec`, `put`, `get`, `list`, `steady`), its figures in dt history; it fails on a count (a ranged get sending a second request, a listing holding a second page, the steady-load bound broken, its twin not breaking it), on an op that errs, since the client does not retry, and on a group any of whose benchmarks skipped, never on a throughput or latency figure. With the `DITTOFS_TEST_S3_*` variables it runs against that service and greps each group's output for the credentials before printing it | merge | Docker with LocalStack up |
@@ -168,6 +171,24 @@ client, `cifs-utils`, `smbclient`, `nfs4-acl-tools`, and a running `rpcbind` for
 nfstest from the repository's Nix flake (`nix build .#NAME`), so install Nix, or run those suites
 in dtc, whose image carries them.
 
+cthon04's and nfstest's sources come from git.linux-nfs.org, which speaks only git's dumb http.
+Determinate Nix fetches them from there; upstream Nix cannot ("dumb http transport does not
+support shallow capabilities"). Either Nix takes them instead from the binary cache CI publishes,
+which holds the sources as well as the built tools. Add these lines to `/etc/nix/nix.conf` and
+restart the Nix daemon (a trusted user can put them in `~/.config/nix/nix.conf` instead):
+
+```text
+extra-substituters = https://s3.cubbit.eu/dittofs-nix-cache
+extra-trusted-public-keys = dittofs-nix-cache-1:exJ0N2AQfobuiU2WsLi2KnIVurRIDV03bu1uACwIt0U=
+```
+
+The cache holds the sources at the revisions `flake.lock` pins once a push to `develop` has run
+any cell that uses Nix. Determinate Nix does not substitute a git input, so CI copies each pinned
+source in from the cache before a cell evaluates the flake; on a host running Determinate Nix,
+`nix copy --from https://s3.cubbit.eu/dittofs-nix-cache <path>` does the same, with the path
+`nix-store --print-fixed-path --recursive sha256 <narHash> source` gives for each git input's
+`narHash` in `flake.lock`.
+
 `cthon04` and `nfstest` run only on a Linux host: they mount from a client in its own network
 namespace, as an ordinary user with passwordless `sudo`, and dtc runs everything as root, so it
 refuses them. They also use `ip`, `iptables`, `tc`, `unshare`, `rpc.statd` and `sshd`.
@@ -213,7 +234,7 @@ test/harness/bin/dtc clean                        # remove the image and its cac
 
 - **Image:** `dittofs-dtc`, from `test/harness/docker/dev.Dockerfile`, built for the Docker host's
   own architecture on first use (about a minute), and rebuilt whenever the Dockerfile changes.
-  The first build clones two test suites over `git://`, so it needs TCP port 9418 out.
+  The first build clones two test suites over `https`.
 - **Mounts:** your checkout at the same path, so paths in output match; the Docker socket, so a
   suite can start containers beside it; and three volumes that keep the Go module, build and lint
   caches between runs.
@@ -795,6 +816,7 @@ Localstack. The table comes from the registry:
 | `journal-conformance` | none | none | none | `pr` | [`test/journal/known.yaml`](../../test/journal/known.yaml) |
 | `engine-conformance` | none | none | none | `pr` | [`test/engine/known.yaml`](../../test/engine/known.yaml) |
 | `engine-soak` | none | none | none | `pr` | [`test/engine/soak-known.yaml`](../../test/engine/soak-known.yaml) |
+| `engine-offload` | none | none | none | `pr` | [`test/engine/offload-known.yaml`](../../test/engine/offload-known.yaml) |
 | `vfs-stress` | none | none | none | `pr` | [`test/vfs/stress-known.yaml`](../../test/vfs/stress-known.yaml) |
 | `adapter-conformance` | none | none | none | `pr` | [`test/adapter/known.yaml`](../../test/adapter/known.yaml) |
 | `pjdfstest` | NFS | `badger`, `badger-s3` | nfs: `3`, `4`, `4.1` | `pr` | [`test/posix/known.yaml`](../../test/posix/known.yaml) |
@@ -802,11 +824,15 @@ Localstack. The table comes from the registry:
 | `pynfs/knfsd` | NFS | none | minor: `0`, `1` | `manual` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/minor-2` | NFS | `badger` | minor: `2` | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
 | `pynfs/kerberos` | NFS | `badger` | none | `pr` | [`test/nfs-conformance/pynfs/known.yaml`](../../test/nfs-conformance/pynfs/known.yaml) |
+| `pynfs/reboot` | NFS | `badger` | minor: `0`, `1` | `nightly` | [`test/nfs-conformance/pynfs/known-reboot.yaml`](../../test/nfs-conformance/pynfs/known-reboot.yaml) |
 | `wpts` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/known.yaml`](../../test/smb-conformance/known.yaml) |
 | `smbtorture` | SMB | `badger-s3` | none | `pr` | [`test/smb-conformance/smbtorture/known.yaml`](../../test/smb-conformance/smbtorture/known.yaml) |
 | `smbtorture/kerberos` | SMB | `badger-s3` | none | `merge` | [`test/smb-conformance/smbtorture/known-kerberos.yaml`](../../test/smb-conformance/smbtorture/known-kerberos.yaml) |
 | `cthon04` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `pr` | [`test/nfs-mount/cthon04/known.yaml`](../../test/nfs-mount/cthon04/known.yaml) |
 | `nfstest` | NFS | `badger`, `badger-s3` | mount-options: `default`, `v3`, `v4.0`, `v4.1`, `v4.1-noac`, `v4.1-smallio` | `nightly` | [`test/nfs-mount/nfstest/known.yaml`](../../test/nfs-mount/nfstest/known.yaml) |
+| `fs-fuzz` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
+| `fs-fuzz/samba` | none | none | none | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
+| `fs-fuzz/knfsd` | none | none | nfs: `3` | `nightly` | [`test/fsfuzz/known-skip.yaml`](../../test/fsfuzz/known-skip.yaml) |
 | `perf-night` | none | none | none | `nightly` | [`bench/ditto/known.yaml`](../../bench/ditto/known.yaml) |
 | `system` | none | none | none | `merge` | [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml) |
 
@@ -1431,6 +1457,14 @@ Flags:
       --results string          where the runs are, relative to the checkout's root (default test/harness/results)
 ```
 
+### `dt restart`
+
+Ask the dt listening on SOCKET, while a cell's command runs, to restart the cell's server for the verb reboot, and wait for its answer; any other verb is answered at once. The program a cell's {restart} names runs it
+
+```text
+dt restart SOCKET VERB [ARG...]
+```
+
 ### `dt run`
 
 Run suites and write their results and logs; exit 0 when all passed, 1 when one failed, 2 when one didn't run
@@ -1474,6 +1508,7 @@ Flags:
       --parallel int                              run up to N cells at once; cells that conflict, as two on one fixed port, still run one at a time (default 1)
       --place string                              run the cells of the tier that dt plan gives place P, as the dedicated host does; that place's host need is met
       --portmap[=true|false]                      run the suite's portmap option
+      --reboot[=true|false]                       run the suite's reboot option
       --remote-allocs[=true|false]                run the suite's remote-allocs option
       --restart[=true|false]                      run the suite's restart option
       --restart-drain[=true|false]                run the suite's restart-drain option

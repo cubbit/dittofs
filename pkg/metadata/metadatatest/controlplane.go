@@ -1057,6 +1057,70 @@ func testHolderInWrite(t *testing.T, kvo Opener) {
 	}
 }
 
+// UserNamed, GroupNamed and ShareNamed are read tracked in a write, over the
+// name's index row: a user, a group and a share created under the names
+// read, committing first, make the write run again and find each, by the
+// user's, the group's and the share's own ID though the user and the group
+// share a name.
+func testNamedInWrite(t *testing.T, kvo Opener) {
+	for _, b := range kvo.backends() {
+		t.Run(b.name, func(t *testing.T) {
+			s, h := heldStore(t, b)
+			cp := s.ControlPlane()
+			carol, staff, staffGroup, photos := user("carol"), user("staff"), group("staff"), share("photos", "/photos")
+			var u, su entity.User
+			var g entity.Group
+			var sh entity.Share
+			var uok, suok, gok, shok bool
+			outer, inner := race(h,
+				func() error {
+					return cp.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) (err error) {
+						if u, uok, err = tx.UserNamed("carol"); err != nil {
+							return err
+						}
+						if su, suok, err = tx.UserNamed("staff"); err != nil {
+							return err
+						}
+						if g, gok, err = tx.GroupNamed("staff"); err != nil {
+							return err
+						}
+						if sh, shok, err = tx.ShareNamed("PHOTOS"); err != nil {
+							return err
+						}
+						return errOf(tx.PutNetgroup(entity.Netgroup{Name: "lab"}, 0))
+					})
+				},
+				func() error {
+					for _, u := range []entity.User{carol, staff} {
+						if _, err := cp.PutUser(ctx, u, 0, entity.Alloc{}); err != nil {
+							return err
+						}
+					}
+					if _, err := cp.PutGroup(ctx, staffGroup, 0, entity.Alloc{}); err != nil {
+						return err
+					}
+					return errOf(CreateShare(ctx, cp, photos))
+				})
+			must(t, inner)
+			must(t, outer)
+			for _, c := range []struct {
+				what      string
+				ok        bool
+				got, want [16]byte
+			}{
+				{"UserNamed(carol)", uok, u.Principal.ID, carol.Principal.ID},
+				{"UserNamed(staff)", suok, su.Principal.ID, staff.Principal.ID},
+				{"GroupNamed(staff)", gok, g.Principal.ID, staffGroup.Principal.ID},
+				{"ShareNamed(PHOTOS)", shok, sh.ID, photos.ID},
+			} {
+				if !c.ok || c.got != c.want {
+					t.Errorf("%s read by the attempt that committed: %x found %v, want %x", c.what, c.got, c.ok, c.want)
+				}
+			}
+		})
+	}
+}
+
 // krbAs is the krb spelling name, linked for the binary form of the SID
 // linked spells, or for none when it is empty.
 func krbAs(name, linked string) entity.ProtocolID {

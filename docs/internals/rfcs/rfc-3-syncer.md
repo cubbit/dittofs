@@ -648,7 +648,10 @@ more than a block's, so the quantum, S18 and the time ceilings of [§2.4](#2.4%2
 for it unchanged. A head grows with its export and can pass the small-body cap,
 so it rides a raw transfer too ([RFC 26 §2.1](rfc-26-catalog-backups.md#2.1%20A%20backup%20is%20an%20export%20of%20one%20snapshot%27s%20metadata)), and one that would pass the
 largest encoded block is cut into head parts like the export's
-([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer stays within a block's size. `FetchRaw` takes an
+([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), so every raw transfer of an export stays within the largest encoded block,
+the size its writer cuts at. The store refuses only above the put limit
+([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), the object bound, which a raw copy of a block cut under a target since
+lowered also stays within. `FetchRaw` takes an
 exact size, so a head's size is recorded where its version is: the backup
 record keeps the export head's size beside its head version
 ([RFC 26 §2.2](rfc-26-catalog-backups.md#2.2%20A%20backup%20holds%20its%20snapshot)), and a read of a head never guesses it from a listing. A raw transfer
@@ -844,9 +847,11 @@ when the process starts
   `Attempt.MaxEncodedLen` too. Neither a chain changed to a cheaper one nor one
   changed to a costlier one moves the bound.
 - **The header cap is derived, not measured.** A block holds at most `N` chunks,
-  the format's chunk-count cap ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4), so its header cap is `N` times
-  one fixed-size index entry plus the fixed fields: a constant of the format
-  version. The codec
+  the format's chunk-count cap ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4), and a census of at most one entry per
+  transform stage ([RFC 5 §2.3](rfc-5-transforms.md#2.3%20The%20chain%20order%20is%20fixed)), so its header cap is the fixed fields plus
+  `N` fixed-size index entries plus one census entry per stage at its longest:
+  the largest header the codec writes, a constant of the format version
+  (42,025 B for version one). The codec
   **MUST** refuse a header that declares a longer length, or more entries, before
   allocating for it ([RFC 4 §3.2](rfc-4-remote-tier.md#3.2%20Layout)); a corrupt or hostile length field cannot
   make a worker allocate past its share.
@@ -866,9 +871,39 @@ Nothing on the path holds the whole block: not the store, whose put takes a
 stream ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)), and not a file on disk. A measuring pass encodes each
 chunk and discards it, so it adds CPU, not memory. Every size the syncer bounds,
 charges or budgets is an encoded size; the **largest encoded block** is the
-header cap plus the block target plus one chunk ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P2), each chunk at
-its encoded bound, `MaxDecodeLen(Max)` as above. The whole process's bound is
+header cap plus the encoded bound of every chunk a block can carry. A block
+carries at most `N` chunks, the format's count cap ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4), whose bytes
+sum to less than the block target plus one chunk (P2), and each chunk encodes
+to its length plus at most the overhead at `Max`, `MaxDecodeLen(Max)` − `Max`,
+so the figure is the header cap plus the block target plus `Max` plus `N` times
+that overhead. It holds for every block the format allows, whatever its chunks'
+lengths, as long as no registered transform adds more to a short chunk than to
+one of `Max`. The whole process's bound is
 the uploader's number plus the fetcher's.
+
+**The store's put limit is a second figure, at the format's largest block target.**
+A namespace may lower its block target with no migration ([RFC 2 §5.2](rfc-2-carver.md#5.2%20Packing%20rules), [§5.6](rfc-2-carver.md#5.6%20Assembly%20is%20sequential%2C%20and%20may%20change%20without%20migration)), and at
+the scale a store reaches, petabytes, moving every block to re-cut it is not
+practical, so blocks cut under the higher target stay in the store, and a raw
+copy of one, a copying backup's or a restore's through `UploadRaw`, **MUST** still be
+put. Relocation and a re-home never put such a block whole: each reads live
+chunks and puts new blocks its assembler cuts at the current target
+([RFC 9 §4.2](rfc-9-gc.md#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move), [RFC 27 §2.7](rfc-27-namespace-migration.md#2.7%20Moving%20one%20share%20out%20of%20a%20shared%20namespace)), so their blocks are within the largest encoded block. The block target
+the largest encoded block reads is therefore the largest current target of the
+namespaces served, and it sizes memory and charges only. The **put limit** is
+the same arithmetic at the format's largest block target, 64 MiB: the header cap
+plus 64 MiB plus `Max` plus `N` times the per-chunk overhead, about 65.33 MiB at
+the defaults (68,499,497 B), never below the largest encoded block. The node sets
+the store's hard put limit, RFC 4's `MaxBlockSize` ([RFC 4 §4.1](rfc-4-remote-tier.md#4.1%20Interface)), from the put
+limit, never from the largest encoded block, so a store never refuses a block the
+format allowed when it was cut. Such a block is admitted by either half and
+charged at dispatch as one largest encoded block, which keeps every dispatch
+within one quantum; its flow still pays for the worker-time it really held, the
+correction when it ends ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)). A charge is worker-time, not
+memory: a streaming transfer holds no whole block, and a raw transfer's staging
+is reserved at its real size. Sizing memory and charges at the
+put limit instead would hold about twelve times the memory at the defaults for
+blocks only a raw path moves.
 
 Relocation reads its sources and then uploads a target, and what it holds
 between the two is not a transfer's: it is GC's **relocation staging**
@@ -882,8 +917,25 @@ location, and GC's relocation draw on one **staging budget**, stated here once
 and cited by [RFC 9 §4.2](rfc-9-gc.md#4.2%20Read%20verified%2C%20mint%2C%20put%2C%20then%20move), [RFC 26 §2.4.6](rfc-26-catalog-backups.md#2.4.6%20Cost%20and%20pacing) and [RFC 13](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings). It is in
 bytes: in memory, the per-flow cap in the fetcher's pool ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) times the
 largest encoded block, plus two export parts, each at most that block
-([§1.3](#1.3%20Interface)) — at the defaults 96 × about 5 MiB, under 0.5 GiB for the whole
-process, however many copies and relocations run. Above it staging spills to
+([§1.3](#1.3%20Interface)) — at the defaults, a largest encoded block of about 5.33 MiB
+(5,584,937 B: a 4 MiB target, a 1 MiB `Max`, 293 B of encryption overhead per
+chunk over 1,024 chunks and a 42,025 B header cap), 98 × that (a per-flow cap of 96
+blocks plus the two export parts), about 0.51 GiB (547,323,826 B) for the whole
+process, however many copies and relocations run. That figure is the accepted
+staging budget at the defaults: the multiplier is the fetcher's per-flow cap, and
+lowering it below that would stall a copy that the fetch pool could otherwise
+feed. A reservation is the transfer's real `size`, so a block cut under a target
+since lowered, larger than the largest encoded block and within the put limit,
+reserves its own size from the same budget. The budget always exceeds the put
+limit, so one reservation always fits: the put limit is the largest encoded
+block plus the 64 MiB maximum target less the current one, at most 63 MiB more,
+and the budget holds 97 largest encoded blocks beyond the first, each above the
+1 MiB smallest target, so at least 97 MiB more (at the defaults 547,323,826 B
+against 68,499,497 B). It stays true while the multiplier times the smallest
+block target is at least the largest block target, 98 × 1 MiB against 64 MiB
+today: a change that lowers the multiplier below 64, raises the largest target
+or lowers the smallest **MUST** recheck it, or a reservation of the largest
+block could wait forever. Above it staging spills to
 local disk under `backups.spill_path`, a bootstrap fact beside the journal
 devices that start checks against them ([RFC 13 §2.2](rfc-13-configuration.md#2.2%20A%20host%20holds%20only%20its%20bootstrap)), so a slow destination
 never fills the device writers need; the spill is cleared at every start.
@@ -1025,8 +1077,25 @@ again after every backoff. Throttling says nothing about the store's health
 **Bounded time is enforced by throughput, not by a fixed deadline.** A fixed
 per-transfer timeout is too short for a maximum-size block on a slow link and far
 too long for a connection that has stopped moving. The floor is fixed
-([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link, and high enough that a
-maximum-size block cannot crawl for more than about five minutes.
+([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) at 64 KiB/s over 30 s: below any working link. Alone on its store at the floor, a block
+of the largest encoded block, 5,584,937 B at the defaults, takes
+5,584,937 ÷ 65,536 ≈ 85 s; the largest block a store accepts, the put limit
+([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), 68,499,497 B, which only a raw copy of a block cut under a target
+since lowered reaches, takes 68,499,497 ÷ 65,536 ≈ 1,045 s, about 17.4 minutes.
+The floor bounds the store's aggregate, not one transfer (below), so a transfer
+that shares its store is not held to it: with *n* transfers in flight and the
+aggregate at the floor, one may move at a quarter of the mean, floor ÷ 4*n*, and
+fail no test. Its time is then bounded only by **size × 4 × *n* ÷ floor**, with
+*n* at most the pool, or the store's cap while another store has work waiting.
+At the defaults a lone store may have the whole pool in flight, *n* = 128: about
+12.1 hours for the largest encoded block (5,584,937 × 4 × 128 ÷ 65,536 ≈ 43,632 s)
+and about 149 hours for the put limit (68,499,497 × 4 × 128 ÷ 65,536 ≈ 535,152 s),
+the ceiling. While another store has work waiting its cap, *n* = 96, gives about
+9.1 hours (5,584,937 × 4 × 96 ÷ 65,536 ≈ 32,724 s) and about 111 hours
+(68,499,497 × 4 × 96 ÷ 65,536 ≈ 401,364 s). Beyond
+the time its caller allows, the `ctx` the caller passes ends it
+([§1.3](#1.3%20Interface); the engine's, [RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); the syncer adds no
+per-transfer floor, which would fail transfers sharing a link that works.
 
 **The floor is judged on the store's aggregate, per direction.** Thirty-two
 workers sharing a 1 MiB/s uplink get 32 KiB/s each; judging each transfer alone
@@ -1400,25 +1469,32 @@ Each half runs its own scheduler over its own pool:
   between the worker-time it actually held and the estimate is subtracted from
   or returned to its flow's deficit. The size is the `size` an upload declares,
   the sum of a fetch's `want` ranges' lengths, and for a whole-block fetch the
-  largest encoded block ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). A flow whose queue empties has its deficit reset
-  to zero, after its running transfers' corrections. A flow sending large blocks
+  largest encoded block ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)). A flow whose queue empties drops any credit at
+  once, and has its debt reset to zero after its running transfers' corrections:
+  credit kept while a transfer ran would let a flow that refills before each one
+  ends gain a quantum a turn, and spend it as several transfers in one turn. A flow sending large blocks
   therefore gets no more worker-time than one sending small ones, and a flow
   whose transfers run slow pays for the workers they hold.
 - **The quantum is at least the estimate of the largest encoded block** on the
   slowest store with work waiting, so every flow with work waiting dispatches at
-  least once per round. Each dispatch costs O(1).
+  least once per round. Each dispatch costs O(1), except when every flow of a
+  class is in debt past the 63-round cap of the scheduler's debt wheel, when one
+  `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds.
 - **Two levels: stores, then flows.** The scheduler first picks a store, by the
   same round robin over stores with work waiting, then a flow on that store.
   Without the store level, eight shares on one slow store hold eight flows' caps
   between them — the whole pool — and the flows on a healthy store starve.
-- **No store, and no flow, holds more than a fixed cap of the pool's workers at once**,
-  stated as a fraction of the pool. Fair turns only
+- **No dispatch gives a store, or a flow, more than a fixed cap of the pool's workers
+  while another has work waiting in the class being served**, stated as a fraction of
+  the pool. Fair turns only
   decide who gets the *next* free worker: without the cap, a flow or a store that is
   slow but healthy can hold every worker for as long as its puts take, and no
   turn comes round. The cap is not a reservation, and it binds only where there
   is someone to leave room for: the per-store cap applies only while another
-  store has work waiting in this half, and the per-flow cap only while another
-  flow on the same store does. A store or flow that merely holds a worker, with
+  store has work waiting in the class being served, and the per-flow cap only while another
+  flow on the same store does. A store held at its throttle limit, below its
+  cap, does not count as waiting, so another store may pass its cap beside it.
+  A store or flow that merely holds a worker, with
   nothing queued, needs no room left for it: a cap that bound for it would idle
   a quarter of the pool beside one long transfer. A store merely configured,
   such as an idle backup's block folder, leaves no room it would not use. So an
@@ -1428,8 +1504,8 @@ Each half runs its own scheduler over its own pool:
   binds from then on. No worker sits idle waiting for a flow that has no work.
 - **A throttled store holds no more than its throttle limit** ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), which
   is never above its cap.
-- **No store gets a worker beyond its fair share while another store with work
-  waiting holds none.** A store's fair share is the pool divided by the number of
+- **No store holding a worker gets another beyond its fair share while another store with work
+  waiting in that class holds none.** A store's fair share is the pool divided by the number of
   stores holding or waiting for workers. The cap alone lets one slow store keep
   three quarters of the pool while a second store's reads wait for the last
   quarter to drain; this rule gives the starved store the next free worker.
@@ -1439,9 +1515,12 @@ Each half runs its own scheduler over its own pool:
   waiters. A call that finds its flow's queue full **MUST** be refused. **A
   call that finds the half at its waiter bound is refused only if its own flow
   holds at least its fair share of the bound** — the bound divided by the number
-  of flows holding waiters, this one included. Otherwise the youngest queued
-  transfer of the flow holding the most waiters, of the same class or a lower
-  one, is refused in its place (`displaced`), and the call takes its slot. A
+  of flows holding waiters, this one included. Otherwise a queued transfer of
+  the same class or a lower one is refused in its place (`displaced`), from
+  the flow holding the most waiters that holds one, the lowest class first and
+  the youngest within it, and the call takes its slot.
+  If no other flow at or above its share holds a queued transfer of the call's
+  class or a lower one, the call is refused. A
   shared bound with no share in it lets two busy flows fill it and refuse a
   third flow's first call. Above both rules, a demand that would be refused
   evicts the **youngest queued speculative** entry, of any flow, and takes its
@@ -1457,8 +1536,8 @@ Each half runs its own scheduler over its own pool:
 - **A waiting transfer leaves its queue when its `ctx` ends**, and a transfer to
   an unhealthy direction of a store never enters one ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)).
 
-A *round* is one visit to every flow with work waiting in the class being
-served. A transfer at the head of its flow's queue is therefore dispatched within
+A *round* gives one turn to each store with work waiting in the class, and each
+store's turn to one of its flows in turn. A transfer at the head of its flow's queue is therefore dispatched within
 one round of its class — at most one turn for each other flow with work waiting
 in it — unless its own flow is at its cap, its store at its cap or throttle limit,
 or a higher class has work waiting.
@@ -1467,8 +1546,16 @@ or a higher class has work waiting.
 work, so nothing outranks an upload. An upload with *k* transfers ahead of it in
 its flow's queue waits for at most about ⌈*k* ÷ the flow's cap⌉ + 1 of its
 flow's turns, and a worker frees no later than the longest transfer the
-throughput floor allows, a maximum-size block at the floor, about five minutes
-([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget. That ceiling is
+throughput floor allows ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), plus its retries within the budget. Alone on its
+store at the floor that is about 85 s for an offload block, at most the largest
+encoded block (5,584,937 B ÷ 64 KiB/s), and about 17.4 minutes for a raw copy,
+at most the put limit (68,499,497 B ÷ 64 KiB/s), alone on its store while offload
+runs on another: the ceiling whenever raw copies of blocks cut under a higher
+target run beside offload.
+Sharing its store, a transfer is bounded only by size × 4 × the transfers in
+flight on the store ÷ the floor, hours at the defaults ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) gives the
+figures), and past the wait
+its caller allows its `ctx` ends it. That ceiling is
 far above what a working link produces, and the engine bounds the wait further
 with the `ctx` it passes ([RFC 8 §6.3](rfc-8-engine.md#6.3%20The%20offload%20pipeline)); `queue_wait_seconds` shows where in
 between a deployment sits ([§2.12](#2.12%20What%20the%20syncer%20makes%20observable)). Background fetches, in the fetcher, can
@@ -1478,7 +1565,8 @@ reader is not.
 ![One DRR round with a 5 MiB quantum: a flow of 4 MiB blocks sends one and carries 1 MiB over, a flow of 1 MiB blocks sends five, a flow with one 5 MiB block sends it; below, the cap skipping a flow that already holds six of eight workers on a slow store](img/rfc3-drr-round.svg)
 
 *The figure counts in bytes, which is what worker-time reduces to among flows of
-one store whose transfers run at the store's usual rate.*
+one store whose transfers run at the store's usual rate, and rounds the largest
+block to 5 MiB; at the defaults it is about 5.33 MiB.*
 
 All flows have equal weight. Weighting one flow over another is DRR's
 per-flow quantum and needs no other change; it is left out until an operator
@@ -1520,13 +1608,13 @@ setting:
 | Value | Is | Because |
 | --- | --- | --- |
 | DRR quantum | the worker-time estimate of the largest encoded block on the slowest store with work waiting ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) needs it to be at least that, and nothing is gained above it |
-| per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the half, the per-flow cap only while another flow on the store has ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
+| per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
 | per-flow queue length | four times the pool, per class | a waiting transfer holds a reference, not bytes ([§3.2](#3.2%20It%20holds%20a%20reference%2C%20not%20a%20copy)), so the length bounds bookkeeping, not memory |
 | waiter bound | eight times the pool per half, queued transfers and joined callers together, shared by every flow, each flow entitled to an equal share of it ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | bounds bookkeeping whatever the number of flows; memory for detached callers has the detached-buffer cap |
 | class order | demand, then background, then speculation | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) |
-| header cap | fixed header fields plus one index entry per chunk, at the format's chunk-count cap | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
+| header cap | fixed header fields, one index entry per chunk at the format's chunk-count cap, and one census entry per transform stage at its longest: the largest header the codec writes | [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound); a constant of the block format version ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler), P4) |
 | probe interval | 5 s per direction, healthy or not, whatever the traffic | about one interval: two consecutive failed probes, the second at once, are unhealthy; two consecutive successes, the second at once, are healthy ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | re-admission backoff | the probe interval × 2^(*n*−1), at most 15 min, per store and direction; *n* starts at one, rises when the direction turns unhealthy within 60 s of its re-admission or with `ErrDenied`, and returns to one when a transfer in that direction succeeds | a direction that keeps failing is re-admitted ever more rarely, never latched; an unprobed direction turns healthy when it runs out ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
 | failure window | 30 s | a direction whose every transfer failed for this long, with its probe passing or with no probe, turns unhealthy, and recovers only on its own evidence ([§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)) |
@@ -1613,7 +1701,8 @@ that gauge's name with `_limit`, labelled `half` alone ([RFC 25 §2.2](rfc-25-ob
 per-store cap, three quarters of it rounded down, at least one and, with a pool of more than
 one, at most the pool less one; and the bound on bytes in flight, `syncer_workers` times the
 per-worker figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), which depends on `Max` and so cannot be derived from
-`syncer_workers`. The throttle limit is exported as `syncer_throttle_window`, so its cap is
+`syncer_workers`. `syncer_workers` and `syncer_detached_buffers` are also labelled `half` alone, since no
+store owns the pool or the detached-buffer cap. The throttle limit is exported as `syncer_throttle_window`, so its cap is
 `syncer_throttle_window_limit`. The syncer
 **MUST** make every metric below observable:
 
@@ -1725,8 +1814,9 @@ reported stored.
 Where a backend's client splits a put into parts beneath the syncer, being stored
 is the completion of the whole and **MUST NOT** be inferred from the parts.
 
-The uploader **MUST NOT** use multipart uploads. A block is its target plus one chunk,
-about 5 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and the pool already fills the link across blocks, so multipart would
+The uploader **MUST NOT** use multipart uploads. A block the uploader assembles is at most the largest encoded block,
+about 5.33 MiB by default ([RFC 2 §5](rfc-2-carver.md#5.%20The%20block%20assembler)), and one cut under a target since lowered at most
+the put limit, about 65.33 MiB ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)), both far below any service's single-put limit, and the pool already fills the link across blocks, so multipart would
 only add a capability every backend must advertise and abandoned parts that are
 billed and invisible to a listing. Revisit if a measurement shows one put of a
 maximum-size block cannot saturate the uplink even with the pool full.
@@ -1910,12 +2000,12 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S14 | A call in a direction in which its store is unhealthy fails without taking a worker or calling the backend; a put failure never refuses a get. |
 | S15 | An unhealthy direction is probed until it is healthy, where its registration probes it; it turns healthy only on two consecutive successes and never within its re-admission backoff; one made unhealthy by the failure window is cleared only by its own evidence. |
 | S16 | Log volume while a store is unhealthy does not grow with traffic. |
-| S17 | No store holds more workers of a half than its cap while another store has work waiting in the half, nor more than its throttle limit; no flow more than its cap while another flow on its store does; and no store gets a worker beyond its fair share while another store with work waiting holds none. |
-| S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting. |
+| S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
+| S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
-| S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full. |
+| S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
-| S22 | Turns are charged in worker-time: over a round, flows of one class with work waiting hold workers for times within one quantum of each other. |
+| S22 | Turns are charged in worker-time: over a round, stores of one class with work waiting, and the flows on one store, hold workers for times within one quantum of each other. |
 | S23 | No transfer holds a worker while moving under a quarter of its store's mean per-transfer rate for the floor's interval. |
 | S24 | A raw transfer moves exactly the recorded size of opaque bytes, never decodes them, and an upload returns the version the store recorded. |
 | S25 | A direction registered without a probe is never probed; while unhealthy it turns healthy once its re-admission backoff has run, so it never latches. |
@@ -1955,7 +2045,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) one spurious failure | Fail one probe and pass the next. Assert the store never turns unhealthy and no call is refused; fail two in a row and assert it turns unhealthy before the next interval. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) shared probe | Register 100 stores under one `ProbeKey`; assert one probe per interval, and that denying one store's prefix turns only that store unhealthy, through the failure window. Register two stores with the zero key; assert each is probed on its own. |
 | [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work) logging | Keep a store unhealthy under heavy load for several intervals; assert exactly one unhealthy line and one healthy line at info or above, and that a refused call's error names the store. |
-| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) no starvation | Saturate flow A with uploads to a store whose puts take seconds; issue one fetch on flow B; assert it starts within one round and flow A never holds more than its cap. |
+| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) no starvation | Saturate flow A with uploads to a store whose puts take seconds; issue one upload on flow B; assert it starts within one round and that, while flow B has work waiting, no dispatch takes flow A past its cap. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) fair by worker-time | Run two flows on one store, one uploading maximum-size blocks and one small blocks; assert bytes per flow stay within one quantum of each other. Then make one flow's transfers take four times as long per byte; assert worker-time per flow, not bytes, stays within one quantum. A scheduler charging bytes gives the slow flow four times the workers. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) waiter share | Fill the half's waiter bound from two flows; issue one call on a third flow with an empty queue; assert it is accepted and the youngest waiter of the flow holding the most is refused as `displaced`. A shared bound with no share refuses the third flow. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throttling lowers concurrency | Answer puts with `ErrThrottled` whenever more than 8 are in flight on a store with a cap of 96; assert the store's in-flight count falls to 8 or below within a few responses, stays near it, and climbs back toward the cap once throttling stops; that no transfer is reported failed and the store's put budget is still full. A design that only holds the flow returns to 96 after each backoff; one that charges throttled retries spends 96 of 128 tokens on the first burst. |
@@ -1973,8 +2063,8 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch) joining | Leave the loop as the first of three joined callers; assert the others complete. Fail the fetch; assert all callers see the error and the next demand starts a fresh fetch. Join a speculative fetch with a demand; assert it is promoted. Join after the needed chunk has passed; assert a new fetch. Stop reading as one caller; assert it is detached within the bound and the others continue. |
 | [§1.3](#1.3%20Interface) lifecycle | Call on a closed flow and after `Close`; assert both fail. Assert `Close` returns only when transfers have ended, and that `src` is never called after `Upload` returns. |
 | [§1.3](#1.3%20Interface) stream rules | Assert an error is yielded once and ends the stream, and that leaving the loop stops the store's read. |
-| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) store level | Run eight flows on a slow store and one on a healthy one; assert the healthy store's flow starts within one round and the slow store never holds more than its cap. Let the slow store hold its cap while the healthy store has work and holds no worker; assert the next free worker goes to the healthy store. |
-| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) lone flow | With one store configured and one flow open, saturate uploads; assert the flow holds the whole pool. Open a second, idle flow; assert the first still holds the whole pool. Give the second flow work; assert it starts on the next free worker and that from then on neither flow holds more than its cap. Repeat with a second store configured and idle; assert the busy store still holds the whole pool until the second store has work. Repeat with the second store holding one long transfer and nothing queued: the busy store holds every other worker, and when the second store queues work it gets the next free worker. A cap keyed on configured stores, or on stores merely holding a worker, leaves a quarter of the pool idle. |
+| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) store level | Run eight flows on a slow store and one on a healthy one; assert the healthy store's flow starts within one round and that, while the healthy store has work waiting, no dispatch takes the slow store past its cap. Let the slow store hold its cap while the healthy store has work and holds no worker; assert the next free worker goes to the healthy store. |
+| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) lone flow | With one store configured and one flow open, saturate uploads; assert the flow holds the whole pool. Open a second, idle flow; assert the first still holds the whole pool. Give the second flow work; assert it starts on the next free worker and that, while the other flow has work waiting, no dispatch takes either flow past its cap. Repeat with a second store configured and idle; assert the busy store still holds the whole pool until the second store has work. Repeat with the second store holding one long transfer and nothing queued: the busy store holds every other worker, and when the second store queues work it gets the next free worker. A cap keyed on configured stores, or on stores merely holding a worker, leaves a quarter of the pool idle. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) classes | Queue uploads, relocation fetches on a background flow and prefetches on many flows, then one demand on another flow; assert the demand is dispatched first, background before any speculation. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) eviction | Fill a flow's queue, and then the waiter bound, with speculation; issue a demand; assert it is accepted, the youngest speculative entry is refused with `evicted`, and with no speculation queued a demand is refused. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) waiter bound | Open a thousand flows and queue on all of them; assert waiters never exceed the bound. |
@@ -2018,7 +2108,7 @@ peak memory, and a result is recorded with the revision it measured.
 | --- | --- | --- | --- |
 | B1 | the syncer's own overhead | the same pool size, once through the syncer and once as raw calls on the in-memory store | throughput within a few percent of raw; no allocation per chunk once warm, buffers being reused |
 | B2 | scheduler cost | one transfer dispatched with 1, 10, 100 and 1,000 flows waiting | flat: DRR is O(1) per dispatch ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
-| B3 | fairness under load | one flow saturating uploads on a slow store; a second issuing fetches | the second flow's p99 wait within one round; the first never above its cap |
+| B3 | fairness under load | one flow saturating uploads on a slow store; a second issuing uploads | the second flow's p99 wait within one round; while the second flow has work waiting, no dispatch takes the first past its cap; a fetch's wait beside the upload load reported apart |
 | B4 | joined fetches | N readers on one cold chunk | one transfer, whatever N ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | B5 | the real link | the syncer over a local emulator of the remote service and over a real service, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers` | within a few percent of the raw calls; the gap is what the syncer costs on a real link |
 
@@ -2040,7 +2130,7 @@ section is the plan around it.
 | --- | --- | --- |
 | Conformance | every check in [§7](#7.%20Conformance), Groups A and B | the in-memory store and fault wrapper of [§1.4](#1.4%20It%20is%20testable%20on%20its%20own), virtual time, race detector |
 | Real backend | what the in-memory store cannot fail like ([§7.3](#7.3%20What%20must%20not%20stand%20in)) | nightly: the Group A checks and the lifecycle checks against a local emulator of the remote service, with a fault proxy between them |
-| Scheduler model | S13, S17, S18 and S20 over arrivals no hand-written case thinks of | random flows, classes, block sizes, joins and arrival times on the virtual clock, checked after every dispatch against a reference: the highest class first, deficit round robin within it, who runs next, that no flow or store exceeds its cap or fair share, and that waiters stay within the bound. A failing run is shrunk and kept |
+| Scheduler model | S13, S17, S18 and S20 over arrivals no hand-written case thinks of | random flows, classes, block sizes, joins and arrival times on the virtual clock, checked after every dispatch against a reference: the highest class first, deficit round robin within it, who runs next, that no dispatch takes a flow or store past its cap or fair share, and that waiters stay within the bound. A failing run is shrunk and kept |
 | Memory | S2 | held-pool heap checks ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)) |
 | Structure | the dependency set of [§1.4](#1.4%20It%20is%20testable%20on%20its%20own) | an import test |
 | Benchmark | [§7.4](#7.4%20Benchmarks), B1–B5 | real time; B1–B4 on the in-memory store with a simulated link, B5 on a real store; after merge, never gating ([§8.4](#8.4%20What%20CI%20checks%20instead%20of%20timing)) |
@@ -2123,9 +2213,11 @@ benchmark:
 
 - **allocations**: none per chunk once warm (B1);
 - **scheduler work per dispatch**: queue operations counted at 1, 10, 100 and
-  1,000 waiting flows **MUST** be the same (B2);
-- **fairness**: bytes dispatched per flow within one quantum, and no flow or
-  store above its cap (B3);
+  1,000 waiting flows **MUST** be the same, except in §2.9's one case, every flow
+  of the class in debt past the wheel's cap (B2);
+- **fairness**: bytes dispatched per flow within one quantum, and no dispatch
+  takes a flow or store past its cap while another has work waiting, a store
+  held at its throttle limit not counting as waiting (§2.9) (B3);
 - **single flight**: one `Get` for N readers of one cold chunk (B4);
 - **peak in flight** never above the pool size (S1);
 - **retries** on a store in a scripted all-failing run never above its budget, and never more than four attempts per transfer (S21);
@@ -2161,9 +2253,10 @@ import, fault-sweep and counted checks run in `unit`, and an allocation count th
 in an option of `unit` of its own, the syncer's allocation gate, on pull requests; §8.1's real-backend
 checks (the Group A checks and the lifecycle checks, over RFC 4's codec store on the real store against the local
 emulator behind a fault proxy) run in `integration`. The scheduler model's fuzz
-target joins the nightly fuzz suite every storage component shares. §7.4's benchmarks run in a manual
+target, FuzzSched, joins the nightly `fuzz` suite every storage component shares, and its seeds
+run in `unit`. §7.4's benchmarks run in a manual
 suite of the syncer's own, B5 against a real service only where credentials are; §8.1's soak runs in
-the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). None of these but `unit` and `integration` is registered yet.
+the engine's soak suite ([RFC 8 §15](rfc-8-engine.md#15.%20Conformance)). None of these but `unit`, `integration` and `fuzz` is registered yet.
 
 ## 9. Open questions
 

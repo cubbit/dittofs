@@ -71,8 +71,8 @@ func TestAnNFSv3RowOnTheHarness(t *testing.T) {
 			t.Errorf("the result is %x, want %x", got, want)
 		}
 		buf := make([]byte, 8)
-		if n, _, err := rn.Mem.Read(t.Context(), admin, vfs.Anonymous(fh), 8192, buf); err != nil || string(buf[:n]) != "hello" {
-			t.Errorf("the file holds %q at 8192, %v; want %q", buf[:n], err, "hello")
+		if rd, err := rn.Mem.Read(t.Context(), admin, vfs.Anonymous(fh), 8192, buf); err != nil || string(buf[:rd.N]) != "hello" {
+			t.Errorf("the file holds %q at 8192, %v; want %q", buf[:rd.N], err, "hello")
 		}
 	})
 

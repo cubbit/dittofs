@@ -348,7 +348,7 @@ class LoopbackRowParsing(unittest.TestCase):
         (["tcp LISTEN 0 4096 [::]:111 [::]:*"], True),
         (["tcp LISTEN 0 4096 *:2049 *:*"], True),
         (["tcp LISTEN 0 4096 192.168.4.22:2049 0.0.0.0:*"], True),
-        (["tcp LISTEN 0 4096 [::ffff:127.0.0.1]:2049 [::]:*"], True),
+        (["tcp LISTEN 0 4096 [::ffff:127.0.0.1]:2049 [::]:*"], False),
         (["udp UNCONN 0 0 127.0.0.1:2049 0.0.0.0:*"], False),
         (["udp UNCONN 0 0 0.0.0.0:33615 0.0.0.0:*"], True),
     ]

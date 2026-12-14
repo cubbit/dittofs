@@ -49,3 +49,30 @@ func TestLoadKnownEnforcesTheRule(t *testing.T) {
 		t.Errorf("the repository's list: %v", err)
 	}
 }
+
+// With a protocol, LoadKnown checks every where against the mount domain and
+// requires one for mount:refused, so neither can mute every set.
+func TestLoadKnownValidatesWhere(t *testing.T) {
+	dir := t.TempDir()
+	load := func(text string) error {
+		p := filepath.Join(dir, "known.yaml")
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadKnown(p, "smb")
+		return err
+	}
+	if err := load("divergences:\n- {signature: stat:size:file, reason: r, issue: \"#1\", where: {cache: strict}}\n"); err != nil {
+		t.Errorf("a valid where: %v", err)
+	}
+	for _, x := range []struct{ text, want string }{
+		{"divergences:\n- {signature: stat:size:file, reason: r, issue: \"#1\", where: {}}\n", "where is empty"},
+		{"divergences:\n- {signature: stat:size:file, reason: r, issue: \"#1\", where: {nope: strict}}\n", "not a smb mount value"},
+		{"divergences:\n- {signature: stat:size:file, reason: r, issue: \"#1\", where: {cache: nope}}\n", "not a smb mount value"},
+		{"divergences:\n- {signature: \"mount:refused\", reason: r, issue: \"#1\"}\n", "needs a where"},
+	} {
+		if err := load(x.text); err == nil || !strings.Contains(err.Error(), x.want) {
+			t.Errorf("%q: %v, want %q", x.text, err, x.want)
+		}
+	}
+}

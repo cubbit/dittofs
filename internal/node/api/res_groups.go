@@ -15,7 +15,7 @@ type groupDoc struct {
 
 func groupOf(g entity.Group) apiv1.Group {
 	return apiv1.Group{ID: idString(g.Principal.ID), Generation: g.Generation,
-		Spec: apiv1.GroupSpec{Name: g.Name, GID: numberOf(g.IDs, entity.SchemeGID)}}
+		Spec: apiv1.GroupSpec{Name: g.Name, GID: numberOf(g.IDs, entity.SchemeGID)}, Managed: managedOf(g.Managed)}
 }
 
 // groupAt is the group principal a path's ID names.
@@ -27,19 +27,22 @@ func groupAt(id [16]byte) entity.Principal {
 var groups = writing[groupDoc]{kind: entity.ResourceGroup, raises: true, read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (groupDoc, uint64, bool, error) {
 	g, ok, err := tx.Group(groupAt(id))
 	return groupDoc{groupOf(g).Spec}, g.Generation, ok, err
+}, managed: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	g, _, err := tx.Group(groupAt(id))
+	return g.Managed, err
 }}
 
 // createGroup is POST /groups: a group of the spec's name, its gid the one
 // the spec names or, when it names none, one allocated from
 // identity.id_range, and its SID allocated, in the create's transaction.
-func createGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Group, [16]byte, error) {
-	sp := rq.Body.Spec
+func createGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, struct{}]) (apiv1.Group, [16]byte, error) {
+	sp := in.Body.Spec
 	if err := newName(sp.Name); err != nil {
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	}
 	ids, err := withNumber(nil, entity.SchemeGID, sp.GID, "spec.gid")
 	if err != nil {
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	}
 	g := entity.Group{Principal: entity.NewGroup(), Name: sp.Name, IDs: ids}
 	a := entity.Alloc{GID: sp.GID == nil, RID: true}
@@ -58,30 +61,37 @@ func createGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.
 // putGroup is PUT and PATCH /groups/{id}: the group's name and gid as the
 // spec states them, under the generation If-Match names, its SID kept. A
 // group that does not exist is 404, as a user is.
-func putGroup(_ context.Context, rq request[groupDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Group, [16]byte, error) {
-	g, ok, err := tx.Group(groupAt(rq.ID))
+func putGroup(_ context.Context, tx entity.ControlPlaneTx, in writeIn[groupDoc, struct{}]) (apiv1.Group, [16]byte, error) {
+	g, ok, err := tx.Group(groupAt(in.ID))
 	switch {
 	case err != nil:
-		return apiv1.Group{}, rq.ID, err
+		return apiv1.Group{}, in.ID, err
 	case !ok:
-		return apiv1.Group{}, rq.ID, errNotFound
+		return apiv1.Group{}, in.ID, errNotFound
 	}
-	if err := named(g.Name, rq.Body.Spec.Name); err != nil {
-		return apiv1.Group{}, rq.ID, err
+	if err := named(g.Name, in.Body.Spec.Name); err != nil {
+		return apiv1.Group{}, in.ID, err
 	}
-	if g.IDs, err = withNumber(g.IDs, entity.SchemeGID, rq.Body.Spec.GID, "spec.gid"); err != nil {
-		return apiv1.Group{}, rq.ID, err
+	if g.IDs, err = withNumber(g.IDs, entity.SchemeGID, in.Body.Spec.GID, "spec.gid"); err != nil {
+		return apiv1.Group{}, in.ID, err
 	}
-	g.Name = rq.Body.Spec.Name
-	if g.Generation, err = tx.PutGroup(g, rq.Expect, entity.Alloc{}); err != nil {
-		return apiv1.Group{}, rq.ID, nameField("spec.name", err)
+	g.Name = in.Body.Spec.Name
+	if g.Generation, err = tx.PutGroup(g, in.Expect, entity.Alloc{}); err != nil {
+		return apiv1.Group{}, in.ID, nameField("spec.name", err)
 	}
-	return groupOf(g), rq.ID, nil
+	return groupOf(g), in.ID, nil
 }
 
 // deleteGroup is DELETE /groups/{id}: DeleteGroup's mark under the
 // generation If-Match names, from which its memberships grant nothing; the
 // operation the row starts drops the rest.
+//
+// decision: the delete is accepted when a record a provisioning file
+// declares names this one, such as a declared grant or quota naming a
+// group the API created: the provisioning file's specification lets a file name a
+// record it does not declare, and the next reload is refused unresolved,
+// naming the missing record, so the loss shows. Refusing the delete would
+// amend that specification; withdraw this if it is.
 func deleteGroup(_ context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 	return none{}, rq.ID, tx.DeleteGroup(groupAt(rq.ID), rq.Expect)
 }

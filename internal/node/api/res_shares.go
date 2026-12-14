@@ -57,7 +57,7 @@ func specOf(sh entity.Share) apiv1.ShareSpec {
 // shareOf is sh as a write answers it: with no applied, which no node can
 // have reached before the answer.
 func shareOf(sh entity.Share) apiv1.Share {
-	return apiv1.Share{ID: idString(sh.ID), Generation: sh.Generation, Spec: specOf(sh), Status: apiv1.ShareStatus{State: sh.State.String()}}
+	return apiv1.Share{ID: idString(sh.ID), Generation: sh.Generation, Spec: specOf(sh), Status: apiv1.ShareStatus{State: sh.State.String()}, Managed: managedOf(sh.Managed)}
 }
 
 // shareSpecs is what the write adapter knows of a share's spec: its tag is
@@ -67,7 +67,13 @@ func shareOf(sh entity.Share) apiv1.Share {
 var shareSpecs = writing[shareDoc]{kind: entity.ResourceShare, read: func(tx entity.ControlPlaneTx, id [16]byte, _ string) (shareDoc, uint64, bool, error) {
 	sh, ok, err := tx.Share(entity.ShareID(id))
 	return shareDoc{specOf(sh)}, sh.Generation, ok, err
-}}
+}, managed: shareMark}
+
+// shareMark is a share's provisioning mark.
+func shareMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, error) {
+	sh, _, err := tx.Share(entity.ShareID(id))
+	return sh.Managed, err
+}
 
 // shareTags is shareSpecs for a call that carries no body: quiesce, resume
 // and delete.
@@ -82,7 +88,7 @@ var newShares = writing[apiv1.NewShare]{kind: entity.ResourceShare, read: func(t
 	}
 	p, err := tx.ExportPolicy(sh.ID)
 	return apiv1.NewShare{Spec: specOf(sh), ExportPolicy: policyOf(p)}, sh.Generation, err == nil, err
-}}
+}, managed: shareMark}
 
 // createShare is POST /shares: in one transaction, the share in the one
 // existing namespace its spec names, enabled, bound to the case sensitivity
@@ -96,23 +102,23 @@ var newShares = writing[apiv1.NewShare]{kind: entity.ResourceShare, read: func(t
 // the network can write. Overturned if a provisioning workflow shows the
 // extra grant call to be the common error, and then by a named template as
 // the default, not an open one.
-func createShare(_ context.Context, rq request[apiv1.NewShare], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Share, [16]byte, error) {
-	ns, err := entity.ParseShareID(rq.Body.Spec.Namespace)
+func createShare(_ context.Context, tx entity.ControlPlaneTx, in writeIn[apiv1.NewShare, struct{}]) (apiv1.Share, [16]byte, error) {
+	ns, err := entity.ParseShareID(in.Body.Spec.Namespace)
 	if err != nil {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.namespace", detail: "not a namespace ID"}
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.namespace", detail: "not a namespace ID"}
 	}
-	fold, ok := foldOf(rq.Body.Spec.CaseSensitivity)
+	fold, ok := foldOf(in.Body.Spec.CaseSensitivity)
 	if !ok {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.case_sensitivity", detail: "sensitive or insensitive"}
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.case_sensitivity", detail: "sensitive or insensitive"}
 	}
 	id := entity.NewShareID()
-	p, err := policyFrom(id, rq.Body.ExportPolicy, "export_policy.")
+	p, err := policyFrom(id, in.Body.ExportPolicy, "export_policy.")
 	if err != nil {
 		return apiv1.Share{}, id, err
 	}
-	sh := entity.Share{ID: id, Name: rq.Body.Spec.Name, Path: rq.Body.Spec.Path, Root: entity.NewFileID(), Fold: fold,
+	sh := entity.Share{ID: id, Name: in.Body.Spec.Name, Path: in.Body.Spec.Path, Root: entity.NewFileID(), Fold: fold,
 		Namespaces: []entity.NamespaceGen{{Namespace: entity.NamespaceID(ns)}}}
-	if err := rootFrom(tx, rq.Body.Root, &sh); err != nil {
+	if err := rootFrom(tx, in.Body.Root, &sh); err != nil {
 		return apiv1.Share{}, id, err
 	}
 	if _, err := tx.PutShare(sh, 0); err != nil {
@@ -183,22 +189,22 @@ func rootFrom(tx entity.ControlPlaneTx, r *apiv1.ShareRoot, sh *entity.Share) er
 // naming another namespace is refused, since only a re-home moves a share's
 // content, and one naming another case sensitivity, bound at the share's
 // creation; a null case sensitivity is the create's default, sensitive.
-func patchShare(_ context.Context, rq request[shareDoc], _ struct{}, tx entity.ControlPlaneTx) (apiv1.Share, [16]byte, error) {
-	sh, _, err := tx.Share(entity.ShareID(rq.ID))
+func patchShare(_ context.Context, tx entity.ControlPlaneTx, in writeIn[shareDoc, struct{}]) (apiv1.Share, [16]byte, error) {
+	sh, _, err := tx.Share(entity.ShareID(in.ID))
 	if err != nil {
-		return apiv1.Share{}, rq.ID, err
+		return apiv1.Share{}, in.ID, err
 	}
-	sh.Name, sh.Path = rq.Body.Spec.Name, rq.Body.Spec.Path
-	if sh.Generation, err = tx.PutShare(sh, rq.Expect); err != nil {
-		return apiv1.Share{}, rq.ID, err
+	sh.Name, sh.Path = in.Body.Spec.Name, in.Body.Spec.Path
+	if sh.Generation, err = tx.PutShare(sh, in.Expect); err != nil {
+		return apiv1.Share{}, in.ID, err
 	}
-	if id, err := entity.ParseShareID(rq.Body.Spec.Namespace); err != nil || idString(id) != namespaceOf(sh) {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.namespace", detail: "a share's namespace changes only by :rehome"}
+	if id, err := entity.ParseShareID(in.Body.Spec.Namespace); err != nil || idString(id) != namespaceOf(sh) {
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.namespace", detail: "a share's namespace changes only by :rehome"}
 	}
-	if f, ok := foldOf(rq.Body.Spec.CaseSensitivity); !ok || f != sh.Fold {
-		return apiv1.Share{}, rq.ID, &fieldError{field: "spec.case_sensitivity", detail: "bound when the share is created"}
+	if f, ok := foldOf(in.Body.Spec.CaseSensitivity); !ok || f != sh.Fold {
+		return apiv1.Share{}, in.ID, &fieldError{field: "spec.case_sensitivity", detail: "bound when the share is created"}
 	}
-	return shareOf(sh), rq.ID, nil
+	return shareOf(sh), in.ID, nil
 }
 
 // setState is :quiesce or :resume: one SetShareState from from to to, whose
@@ -229,6 +235,13 @@ func setState(from, to entity.ShareState) func(context.Context, request[none], s
 // deleteShare is DELETE /shares/{id}?snapshots=: DeleteShare's mark under
 // the generation If-Match names, its disposition refuse when the request
 // names none.
+//
+// decision: the delete is accepted when a record a provisioning file
+// declares names this one, such as a declared grant or quota naming a share
+// the API created: the provisioning file's specification lets a file name a
+// record it does not declare, and the next reload is refused unresolved,
+// naming the missing record, so the loss shows. Refusing the delete would
+// amend that specification; withdraw this if it is.
 func deleteShare(_ context.Context, rq request[none], _ struct{}, tx entity.ControlPlaneTx) (none, [16]byte, error) {
 	var d entity.SnapshotDisposition
 	if v, ok := rq.Query["snapshots"]; ok {

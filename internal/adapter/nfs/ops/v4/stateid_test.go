@@ -371,7 +371,7 @@ func TestAStateidOfALostInstanceIsStale(t *testing.T) {
 	mem := rn.Mem.Restart(t)
 	faults := vfstest.Faults(mem)
 	rn = &adaptertest.Runner{Mem: mem, Faults: faults, Rec: vfstest.RecordMutations(faults)}
-	mem.Clock.Advance(leaseSeconds*time.Second + time.Second) // past the grace the restart began
+	mem.Clock.Advance(vfs.DefaultLease + time.Second) // past the grace the restart began
 	c := onSession(t, rn, "d", 1)
 	now := opened(t, rn, c, f).State.Instance
 	if now == lost.Instance {

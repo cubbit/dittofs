@@ -48,9 +48,9 @@ type limiter struct {
 	owed bool
 
 	// carried holds, under its own mutex, the calls held when a session of
-	// the client ended, oldest first, for its live back channels to send as
-	// new calls: the latest one at the session's end and at the sweep, any
-	// one as its slots free.
+	// the client ended or went silent, oldest first, for its live back
+	// channels to send as new calls: the latest one at the session's end and
+	// at the sweep, any one as its slots free.
 	carried carryList
 
 	rc sync.Mutex // one completion at a time, over its service call

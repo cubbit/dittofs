@@ -12,6 +12,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -197,6 +198,19 @@ func (l *ACL) size() int {
 	return n
 }
 
+// validate refuses an ACL whose 16-bit size field would wrap (MS-DTYP 2.4.5).
+// That bound also caps the entry count and every entry's size: the ACL is
+// 8 bytes plus the sum of its entries, and each entry is at least 4 bytes.
+func (l *ACL) validate() error {
+	n := l.size()
+	if n > math.MaxUint16 {
+		return fmt.Errorf("sd: ACL of %d bytes exceeds %d", n, math.MaxUint16)
+	}
+	return nil
+}
+
+// marshal writes an ACL that validate accepted; SD.Marshal validates before
+// allocating the buffer this writes into.
 func (l *ACL) marshal(b []byte) {
 	rev := l.Revision
 	if rev == 0 {
@@ -273,8 +287,9 @@ type SD struct {
 
 // Marshal returns the self-relative binary form. DACLPresent and SACLPresent
 // are set from the ACLs present, keeping a null DACL when the caller set
-// DACLPresent with no DACL.
-func (d *SD) Marshal() []byte {
+// DACLPresent with no DACL. An ACL or ACE too large for its 16-bit size field
+// is refused rather than truncated.
+func (d *SD) Marshal() ([]byte, error) {
 	ctl := d.Control | SelfRelative
 	if d.DACL != nil {
 		ctl |= DACLPresent
@@ -285,10 +300,16 @@ func (d *SD) Marshal() []byte {
 	n := 20
 	var offOwner, offGroup, offSACL, offDACL int
 	if d.SACL != nil {
+		if err := d.SACL.validate(); err != nil {
+			return nil, err
+		}
 		offSACL = n
 		n += d.SACL.size()
 	}
 	if d.DACL != nil {
+		if err := d.DACL.validate(); err != nil {
+			return nil, err
+		}
 		offDACL = n
 		n += d.DACL.size()
 	}
@@ -319,7 +340,7 @@ func (d *SD) Marshal() []byte {
 	if d.Group != nil {
 		d.Group.marshal(b[offGroup:])
 	}
-	return b
+	return b, nil
 }
 
 // Unmarshal parses a self-relative security descriptor.

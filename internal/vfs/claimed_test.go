@@ -78,7 +78,7 @@ func TestClaimedPrivilegeFollowsTheProof(t *testing.T) {
 		return err
 	}
 	read := func(call vfs.Call, h vfs.Handle) error {
-		_, _, err := c.Read(ctx, call, vfs.Anonymous(h), 0, make([]byte, 1))
+		_, err := c.Read(ctx, call, vfs.Anonymous(h), 0, make([]byte, 1))
 		return err
 	}
 	n := 0
@@ -129,7 +129,7 @@ func TestClaimedSquashOrderFollowsTheProof(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
-	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "60999"}, {Scheme: entity.SchemeSID, Value: "sid-60999"}}}
+	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "1000"}, {Scheme: entity.SchemeSID, Value: "sid-1000"}}}
 	s.must(t, errOf(s.cp.PutUser(ctx, nobody, 0, entity.Alloc{})))
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: entity.Everyone, Access: entity.AccessRead}, 0)))
 	dir, err := s.Create(ctx, proven(s.fs.Admin.Principal, inLab), s.fs.Root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)})
@@ -162,7 +162,7 @@ func TestClaimedSquashDropsTheReplacedPrincipal(t *testing.T) {
 		want   error
 	}{{entity.SquashAll, vfs.ErrAccess}, {entity.SquashNone, nil}} {
 		c.squash(t, row.squash)
-		_, _, err := c.Read(ctx, alice, vfs.Anonymous(c.bobFile), 0, make([]byte, 1))
+		_, err := c.Read(ctx, alice, vfs.Anonymous(c.bobFile), 0, make([]byte, 1))
 		if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
 			t.Errorf("a claim of alice's uid reading a file only alice may read, squash %v: %v, want %v", row.squash, err, row.want)
 		}

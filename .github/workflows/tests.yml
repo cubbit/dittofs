@@ -149,7 +149,10 @@ jobs:
           # nothing. Each comes off the list with its first green test;
           # delete the skip once the adapters run on vfs.Service.
           # unit/windows moves no file bytes but is skipped for its cost;
-          # journal-platforms.yml covers the journal on Windows. The select
+          # journal-platforms.yml covers the journal on Windows. fs-fuzz's base
+          # cell compares DittoFS over SMB, which the node does not serve yet,
+          # so it is skipped while the node serves no SMB; its samba control
+          # compares the reference against itself and runs. The select
           # after the skip keeps only the suites that have moved in (the
           # header), so a new suite runs only once it is named there.
           jq -c --arg suite "$SUITE" '[(.cells // [])[] | select($suite == "" or .suite == $suite)
@@ -157,16 +160,19 @@ jobs:
                   "clients", "fio-verify", "system")
                   or (.name | test("^(cthon04|nfstest)/badger-s3/"))
                   or IN(.name; "unit/windows", "e2e/cross-protocol",
+                    "fs-fuzz",
                     "pjdfstest/badger-s3/3", "pjdfstest/badger-s3/4", "pjdfstest/badger-s3/4.1",
                     "pynfs/badger-s3/0", "pynfs/badger-s3/1")) | not)
               | select(.job or .suite == "pynfs" or .suite == "pjdfstest" or .suite == "wpts" or .suite == "operator" or .suite == "e2e"
                 or .suite == "smbtorture" or (.suite == "system" and .place != "dedicated")
                 or .suite == "clients" or .suite == "cthon04" or .suite == "nfstest" or .suite == "fio-verify"
                 or .suite == "journal-conformance" or .suite == "journal-model" or .suite == "journal-soak"
-                or .suite == "engine-conformance" or .suite == "engine-soak"
+                or .suite == "engine-conformance" or .suite == "engine-soak" or .suite == "engine-offload"
                 or .suite == "vfs-stress"
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
+                or .suite == "fuzz-engine"
+                or .suite == "fs-fuzz"
                 or .suite == "lint-extra"
                 or .suite == "settings-scan-smoke"
                 or .suite == "remote-bench"
@@ -706,12 +712,12 @@ jobs:
         with:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
 
-      # decision: unit keeps a cache entry of its own. The shared one is saved
+      # decision: unit keeps a cache entry of its own. The plain one is saved
       # by whichever job misses first, usually CodeQL's Analyze (go), which
-      # builds without -race, so unit restored it, hit, never saved,
-      # and recompiled every race-instrumented package on every run. Drop the
-      # flavor when the job that saves the shared entry builds with -race
-      # too, or when the cache is saved after every run, not once per key.
+      # builds without -race and so holds none of unit's instrumented
+      # packages. Plain jobs keep the shared key and its exact hits; the race
+      # key names the commit, so each push saves a fresh entry instead of
+      # restoring the first forever.
       - name: Set up Go
         id: go
         uses: ./.github/actions/go-cache

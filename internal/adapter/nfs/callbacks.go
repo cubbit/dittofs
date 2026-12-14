@@ -24,8 +24,9 @@ import (
 // CANCEL is answered, or call the value itself.
 //
 // An NFSv4 client's recalls go on the back channel of its session bound
-// last, waiting for a slot within the caller's context (RFC 21 section
-// 3.4); Notify sends nothing, since NFS registers no watch. Revoked ends the
+// last that works, a silent one only when no other has a connection,
+// waiting for a slot within the caller's context (RFC 21 section 3.4); Notify
+// sends nothing, since NFS registers no watch. Revoked ends the
 // client's sessions when its lease expired, since the lease is what a
 // session lives under (RFC 21 section 3.3), and drops the replies kept under
 // its open owners, which a released client never quotes again (RFC 21
@@ -61,12 +62,14 @@ func newCallbacks(
 }
 
 // RecallGrant sends CB_RECALL of g, the delegation of the file h names, on
-// the back channel of the client's session bound last, whichever session s
-// names, since the client's latest bind wins (RFC 21 section 3.4). It
-// reports the recall sent once queued, after waiting for a slot within ctx;
-// not sent and no error when ctx ends first, the sink retrying; and the
-// back channel's error when none is live or it is silent, the channel's
-// loss left to the registry, which makes no service call for it here.
+// the back channel of the client's session bound last that works, whichever
+// session s names, a silent channel being chosen only when no other has a
+// connection, since the client's latest bind wins otherwise (RFC 21 section
+// 3.4). It reports the recall sent once queued, after waiting for a slot
+// within ctx; not sent and no error when ctx ends first, the sink retrying;
+// and the back channel's error when none is live or it is silent, the
+// channel's loss left to the registry, which makes no service call for it
+// here.
 func (c *callbacks) RecallGrant(
 	ctx context.Context,
 	s vfs.SessionRef,
@@ -178,11 +181,11 @@ func (c *callbacks) LockWaitOver(
 	return c.nlm.LockWaitOver(ctx, w, granted)
 }
 
-// RecallAny sends CB_RECALL_ANY on the back channel of the client's session
-// bound last, asking it to keep at most keep read and write delegations,
-// waiting for a slot within ctx as RecallGrant does, and answering the back
-// channel's error, a context that ended first included. An NFSv4.0 client,
-// which has no CB_RECALL_ANY, is sent nothing.
+// RecallAny sends CB_RECALL_ANY on the back channel RecallGrant picks, asking
+// it to keep at most keep read and write delegations, waiting for a slot
+// within ctx as RecallGrant does, and answering the back channel's error, a
+// context that ended first included. An NFSv4.0 client, which has no
+// CB_RECALL_ANY, is sent nothing.
 func (c *callbacks) RecallAny(ctx context.Context, keep int) error {
 	if c.minor == 0 {
 		return nil

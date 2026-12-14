@@ -60,6 +60,9 @@ func (d *Durability) run(st *stream) {
 		if d.afterPass != nil {
 			d.afterPass()
 		}
+		if fired && d.afterFiredPass != nil {
+			d.afterFiredPass()
+		}
 	}
 }
 

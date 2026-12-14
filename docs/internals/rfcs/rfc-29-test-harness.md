@@ -357,8 +357,8 @@ nfstest's `baseline-knfsd.sh` stays too, though it is an entry point, with `nfs-
 a dispatch-only evidence job outside the registry, which nfstest's known list cites. Its export goes
 to namespaced clients and its report compares each known-failure row, so it stays until a `knfsd`
 fixture has `clients` and `dt` has a per-row comparison. What it runs stays with it: nfstest's
-`run.sh` and grader, `grade.sh`, `common/known-failures.sh`, the helpers they source, `fetch.sh`
-for nfstest alone, and nfstest's Markdown tables, which it grades knfsd against. Which tables grade
+`run.sh` and grader, `grade.sh`, `common/known-failures.sh`, the helpers they source, and
+nfstest's Markdown tables, which it grades knfsd against. Which tables grade
 which option set moves from `suites.json` into it.
 
 ### Getting `dt`
@@ -777,7 +777,9 @@ each test. Each value is one argument, never split again, except `{packages}`, `
 `{test-args}`, which hold lists and become one argument per item. Inside `{ sh: "..." }`, each value is
 shell-quoted. An unknown placeholder is a registry error (exit 3), and so is `{test}` anywhere but
 `cmd` and `volumes`, or `{test-args}` anywhere but `cmd`: `env`, `dir`, the templates and the
-fixture are filled before the first test, when neither has a value.
+fixture are filled before the first test, when neither has a value. So is `{restart}` anywhere but
+`cmd`, since `dt` answers it only while a command holding it runs, or with a fixture whose server
+isn't DittoFS's.
 
 | Placeholder | Value |
 |---|---|
@@ -791,7 +793,7 @@ fixture are filled before the first test, when neither has a value.
 | `{tools}` | the pinned test tools (pjdfstest, pynfs, cthon04, nfstest) at the revisions `flake.lock` pins: built with `nix build .#NAME` on Linux runners and laptops with Nix, as CI does today, or the copies in the `dtc` image (§4.5). Only Linux cells use them. A suite gets the tools it names under `{tools}`, and only those are built and laid out; it names each by its path there, as pynfs does with `{tools}/pynfs/bin/pynfs-4.{minor}`. Each tool is one link, but for cthon04: `{tools}/pjdfstest` is pjdfstest's `share/pjdfstest` tree, its binary beside its `tests`, where pjdfstest's `misc.sh` looks for it, `{tools}/pynfs` is pynfs's tree, with its `bin`, `{tools}/cthon04` is a copy of cthon04's built tree that the user `dt` runs as can write, as the scripts' copy is, since its general tests `cp` their sources to the mount, keeping their modes, and Nix's store holds them read-only, and `{tools}/nfstest` holds a `bin` with a program per module, on Python 3.12, since nfstest's remote execution, which its lock and delegation modules set up first, breaks from 3.13 on |
 | `{out}` | the cell's results directory, as an absolute path: a tool may change directory, as pynfs's wrappers do. Before a command runs, `dt` makes the directories of each path below `{out}` that one of its arguments names, so a test named by its path, as `fio-verify`'s `bench/workloads/seq-write.fio`, can write `{out}/{test}.json`. A `{ sh: "..." }` command makes its own, since its values are quoted |
 | `{packages}` | the package list `packages` gives; with `dt run --changed`, of its patterns only the packages a change touched (§4.4) |
-| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{client2}` | from the fixture (§4.2) |
+| `{server}`, `{nfs-port}`, `{smb-port}`, `{mount}`, `{bucket}`, `{share}`, `{user}`, `{user2}`, `{password}`, `{realm}`, `{krb5-conf}`, `{krb5-ccache}`, `{client2}`, `{restart}` | from the fixture (§4.2) |
 
 For the pynfs cell `badger-s3/1`, for example:
 
@@ -966,6 +968,12 @@ The fixture gives the command these placeholders:
   port, or that both use the host's rpcbind (`rpcbind: host`, or a knfsd server), run one at a time
   (§4.4).
 - `{client2}`: the second client's address, with `clients: 2`.
+- `{restart}`: with a DittoFS server, a program a test tool runs to have `dt` restart the server, as
+  pynfs's reboot tests do through `--serverhelper`. Given `reboot` and the words after it, `dt`
+  stops the server cleanly, starts it again over the installation it left, and answers once it
+  serves again; any other verb is answered at once with nothing done. `dt` answers only while the
+  command holding it runs, through a socket in a short directory of the cell's own: a path under
+  `{out}` can pass the length a unix socket's path may have.
 - `{bucket}`: with an S3 profile, the request that lists the keys under the fixture's prefix in its
   bucket, an S3 ListObjectsV2 URL, so a test can see what the server put there, as `clients`'s
   `s3.sh` sees a block of a file it wrote reach S3.
@@ -1524,16 +1532,15 @@ scenario cron on the dedicated host, keep their messages, graded as `dt` grades 
 `lib/report.sh` asks `dt known grade` for each failure's grade, from where its `FAIL` line says it
 stopped (§4.7). A known failure is marked known and only replies in a thread, the run's or the
 scenario's own; a new one, a known one that is new now, at the same check too, and a scenario that
-passes again post as before. A run's summary counts the known failures apart, and stays in its
-thread when they are all its failures and no scenario passed again or turned slow. Where `dt`
+passes again post as before. A run's summary counts the known failures apart, in the run's
+thread. Where `dt`
 can't grade within its bound, `SCENARIO_DT_TIMEOUT` (120 s), as on a host without Go to build it,
 every failure posts as new, and why goes to the run's stderr. The dedicated host's nightly is a `dt`
 run too, and its `perf-night` cell posts the night's figure: its `env` gives `SLACK_DIR` the bot's
 directory (§4.10). Both post through one library, `test/scenarios/lib/slack.sh`, to the same
 channel. The scenarios keep their own threads; any other notifier posts each result as a reply in
 its thread of the day, whose parent comes with the day's first result (the date in Europe/Berlin).
-A result that changes the notifier's state, a new failure or flag or the recovery from them, shows
-in the channel too; one that repeats the state stays in the thread.
+A reply never also shows in the channel: only a thread's first message does.
 
 **Metrics.** `metrics` reads numbers, not results: `fio-json` takes bandwidth, IOPS and latency
 per job from fio's JSON, and fails a job whose `error` field is non-zero, a failed verify
@@ -2085,9 +2092,8 @@ a percentage.
   over SMB once SMB has file operations. It
   flags a
   point, an area or the night's figure that falls below its 7-day median by more than its noise
-  band, which a calibration week's repeats set. Slack gets each night in the day's thread (§4.6): a
-  night with a new flag or failure, or with any while no alert is open, shows in the channel too,
-  and so does the first night with neither after it. The
+  band, which a calibration week's repeats set. Slack gets each night in the day's thread (§4.6),
+  never also in the channel. The
   night ends five minutes before `dt`'s limit (`STOP_AFTER`), so one that overruns still cleans
   up and posts: `dt` kills at its limit with no cleanup. The
   cell fails when a step fails or times out, or the night can't be scored, and so reaches the

@@ -14,7 +14,7 @@ groups:              # `dt run GROUP` runs every suite in it
   conformance: [pjdfstest, pynfs, wpts, smbtorture]
   perf: [fio-verify, bench-smoke, perf-night, nfs-night]
   journal: [journal-conformance]
-  engine: [engine-conformance, engine-soak]
+  engine: [engine-conformance, engine-soak, engine-offload]
   vfs: [vfs-stress]
   adapters: [adapter-conformance]
   remote: [remote-service, remote-bench]
@@ -33,7 +33,7 @@ suites:
       - go vet ./...
       # Tagged tests compile in no other check, so one could stop compiling without anything
       # going red. None of these tags excludes another.
-      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath ./...
+      - go vet -tags=e2e,integration,ad_dc,kerberos,portmap_system,stress,journal_conformance,journal_plant_split,journal_plant_truncate,journal_plant_release,journal_plant_fuzz,journal_model,journal_soak,journal_bench,engine_conformance,engine_soak,engine_offload,engine_bench,vfs_load,adapter_conformance,wirediff,foundationdb,remote_service,nfs_hotpath ./...
       # The adapters run on every platform a node does, and their socket code differs by
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
@@ -61,7 +61,9 @@ suites:
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest
+      - scripts/arm-pr_test.sh                 # arm-pr.sh's verdict: approval, threads, blocking bodies
       - test/new-package-tests.sh {base}       # a new package carries a test of its own
+      - go run ./test/journal-test-sleeps pkg/journal   # no fixed sleep stands in for an event in the journal's tests
       # A docs: commit changes only documentation, and no commit credits an AI tool. Both run
       # on pushes too, since planning commits reach develop without a pull request. The PR title
       # workflow runs the first on a pull request's title, which the merge queue squashes under.
@@ -76,7 +78,7 @@ suites:
       # The tests that read the docs and the RFCs. A docs-only change plans no unit cell, on its
       # pull request or in the merge queue, so they run here, on every change. A test renamed in
       # its package drops out of this list without a word: rename it here too.
-      - go test -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestDocsCommandReferences|TestPagesNameNoDeletedPath|TestGuideDocumentsEveryKey|TestSettingKeysMatchAppendixB|TestRetiredKeysMatchAppendixC|TestNoTableRowForTypedRefusals|TestRepositoryNamesNoRefusedVariable|TestAppendixBMatchesTheTable|TestAppendixBRFC23Rows|TestAppendixBScopeForms|TestAppendixBDriftFails|TestKindRolesMatchRFC|TestSchemaPropertiesAreAppendixC)$ ./cmd/gendocs/ ./pkg/bootstrap/ ./internal/node/ ./pkg/secrets/ ./cmd/dfs/commands/config/
+      - go test -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestDocsCommandReferences|TestPagesNameNoDeletedPath|TestGuideDocumentsEveryKey|TestSettingKeysMatchAppendixB|TestRetiredKeysMatchAppendixC|TestNoTableRowForTypedRefusals|TestRepositoryNamesNoRefusedVariable|TestAppendixBMatchesTheTable|TestAppendixBSyncerSections|TestAppendixBMatchesTheRemoteSections|TestAppendixBRFC23Rows|TestAppendixBScopeForms|TestAppendixBDriftFails|TestKindRolesMatchRFC|TestSchemaPropertiesAreAppendixC)$ ./cmd/gendocs/ ./pkg/bootstrap/ ./internal/node/ ./pkg/secrets/ ./cmd/dfs/commands/config/
       - test/go-cache-push-only.sh             # only a push run saves to the Actions cache
       # Plans moved to .planning/; a change cut before the move would recreate the old folder.
       - { sh: 'f=$(git ls-files docs/internals/planning | grep -vxF docs/internals/planning/README.md); test -z "$f" || { echo "move to .planning/: $f"; exit 1; }; git ls-files --error-unmatch docs/internals/planning/README.md >/dev/null' }
@@ -211,8 +213,8 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
-      # The remote tier's allocation checks, the recorders' and the block codec's, which skip
-      # under -race.
+      # The remote tier's and the transforms' allocation checks, their recorders' and the block
+      # codec's, which skip under -race.
       remote-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
@@ -252,8 +254,27 @@ suites:
       - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
       - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
       - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
+      - { sh: 't=FuzzSched; p=./pkg/syncer/pool/internal/sched/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
-    timeout: { test: 105m, cell: 110m }
+    timeout: { test: 115m, cell: 120m }
+  # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
+  # cell, because it runs on tmpfs and is non-blocking: it currently finds a deterministic
+  # "acknowledged writes lost" divergence on develop (#7939), so it would turn the
+  # night red until the engine or the model is fixed. It still runs and keeps its
+  # crashers under {out}.
+  # decision: non-blocking until #7939 is fixed; until then it stops at the first
+  # crasher, so it spends about a minute of its ten on new inputs. Make it blocking
+  # once #7939 is fixed.
+  fuzz-engine:
+    tier: nightly
+    blocking: false
+    needs: [linux]
+    cmd:
+      # FuzzEngine's own advice: on tmpfs, where some inputs that take seconds on ext4 don't.
+      # Some hosts mount /dev/shm noexec: probe it, else use TMPDIR.
+      - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; go test -list "^$t$" $p | grep -qx $t && TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
+      - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
+    timeout: { test: 15m, cell: 20m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
@@ -304,9 +325,8 @@ suites:
   # J1 to J3, the journal's write path, scaling and point lookups; J4 the offload offer
   # and the index insertion beside it, with the pin-bound row; J5 reclamation under
   # load; J8 the eviction-heavy cage's repack write amplification; and J7, the reseed
-  # after a reopen, shared with RFC 28 §4.3, whose stub-marks twin
-  # BenchmarkJ7_ReseedPlantedBits lives on its own unmerged row, while the row here
-  # measures the reseed against real recorded marks. Interpretable only beside the raw figures of the same
+  # after a reopen, shared with RFC 28 §4.3, measured against real recorded marks.
+  # Interpretable only beside the raw figures of the same
   # device, so run by hand with DITTOFS_BENCH_DIR on it, gating nothing, as engine-bench:
   # JOURNAL_BENCH_COUNT=1 in the environment takes one count. The pattern takes the raw
   # twins (BenchmarkRaw*) with the J rows, since a J row is read only as a fraction of its
@@ -335,17 +355,24 @@ suites:
   # against the real journal and fail until the engine and the journal calls they need land.
   engine-conformance:
     format: go-json
-    cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/... ./internal/vfs/integration/...
+    cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
     known: test/engine/known.yaml
     tier: pr
-  # The crash-and-restart soak over the composed engine, a short fixed list of seeds. Its run
-  # over the real journal is red until the journal can sync and recover. No -race: the race
-  # detector changes the timing a soak explores. engine-conformance covers the engine's races, and
-  # unit runs the soak's fault log, which carries no tag, under -race.
+  # The crash-and-restart soak over the composed engine, a short fixed list of seeds, over the
+  # real journal. No -race: the race detector changes the timing a soak explores. unit runs the
+  # rest of the package, the soak's fault log included, under -race.
   engine-soak:
     format: go-json
-    cmd: go test -tags=engine_conformance,engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
+    cmd: go test -tags=engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
     known: test/engine/soak-known.yaml
+    tier: pr
+  # The engine's offload rows (RFC 8 §15), behind their own tag so they never join
+  # engine-conformance: each fails at the fixture's refusal of a component not composed yet,
+  # until the epic its known entry names turns it green.
+  engine-offload:
+    format: go-json
+    cmd: go test -race -tags=engine_offload -timeout=30m ./pkg/engine/conformance/...
+    known: test/engine/offload-known.yaml
     tier: pr
   # The filesystem service's stress scenarios (test/stress) at the small scale, each over a fresh
   # composition of the service as the node composes it, on a temporary directory with Badger on
@@ -375,7 +402,7 @@ suites:
   # The find runs after s=$? so the cell's exit stays go test's.
   engine-bench:
     cmd:
-      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_conformance,engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
+      - { sh: 'test -n "$DITTOFS_BENCH_DIR" || { echo "set DITTOFS_BENCH_DIR to a directory on the device under test" >&2; exit 2; }; n=10; test -z "$ENGINE_BENCH_COUNT" || n=$ENGINE_BENCH_COUNT; case $n in [!1-9]*|*[!0-9]*) echo "ENGINE_BENCH_COUNT must be a number of 1 or more, without a leading zero" >&2; exit 2;; esac; go test -count=$n -benchtime=1x -timeout=290m -artifacts -outputdir={out} -tags=engine_bench -run ^$ -bench . ./internal/vfs/integration/ > {out}/bench.txt; s=$?; find {out}/_artifacts -name b7-bursts.txt -exec cat {} + > {out}/b7-bursts.txt; cat {out}/bench.txt; exit $s' }
     tier: manual
     timeout: { test: 300m, cell: 310m }
   # The reconcile pass a live change waits on, at 10⁴ shares cold and under share churn, against
@@ -770,12 +797,14 @@ suites:
     # on. Drop badger once a badger-s3 cell runs.
     matrix: { profile: [badger, badger-s3], minor: ["0", "1"] }
     # uid 1 is pynfs's second client; ACL5 and ACL10 set an ACL naming uids 123 and 10000 to
-    # 10019, and an owner no user record holds is refused. The node's lease is 90 s, which it
-    # takes no setting for.
+    # 10019, and an owner no user record holds is refused. The lease is 30 s, as knfsd's below,
+    # rather than the node's 90 s default: nine minor-0 tests, and minor 1's courtesy and
+    # delegation tests, wait out one and a half or two leases, which at 90 s take most of a cell.
     fixture:
       profile: "{profile}"
       nfs: export
       squash: none
+      lease: 30s
       users: [1, 123,
               10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
               10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
@@ -816,10 +845,26 @@ suites:
           profile: "{profile}"
           nfs: export
           squash: none
+          lease: 30s
           users: [1, 123,
                   10000, 10001, 10002, 10003, 10004, 10005, 10006, 10007, 10008, 10009,
                   10010, 10011, 10012, 10013, 10014, 10015, 10016, 10017, 10018, 10019]
           kerberos: true
+      # The reboot tests (REBT*), against a restart of the single node (RFC 21 §13): the reboot
+      # flag, which all leaves out, REBT8 with it at minor 0. Each has dt restart the node
+      # through --serverhelper {restart}, then waits out the grace, one lease and 5 s, after
+      # each restart, and some restart twice, so the cell is long and runs nightly. The
+      # suite's fixture keeps its 30 s lease across a restart: the node reads it as it starts.
+      reboot:
+        cmd: >-
+          {tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor}
+          --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml
+          --serverhelper {restart} {names}
+        names: reboot
+        matrix: { profile: [badger], minor: ["0", "1"] }
+        known: test/nfs-conformance/pynfs/known-reboot.yaml
+        tier: nightly
+        timeout: { test: 45m }
   wpts:
     format: trx
     image: mcr.microsoft.com/windowsprotocoltestsuites:fileserver-v8
@@ -953,29 +998,68 @@ suites:
   # comparer's control.
   # dt builds {bin}/fsfuzz as the user, and root copies it to /var/tmp: the workers run
   # under the domain users' uids, which may not reach {bin} inside the user's results.
-  # `fixture down` runs after a failed command too, and removes the containers, network,
-  # mounts and state it left.
-  # decision: manual until a round's cost is measured.
+  # `fixture down` runs after a failed command too, but not after a timeout, which
+  # returns before the remaining commands. It removes the containers, network, mounts
+  # and state the fixture left.
+  # decision: nightly, as a random block of rounds. The start round is drawn from
+  # /dev/urandom and logged with the range, so a failure replays from its round;
+  # a round is its seed (DESIGN.md §5.1). Two hosted samples measured 1.13 s a
+  # round over 50 rounds and 0.73 s over 800; at the slower figure 900 rounds are
+  # about 17 min, plus 66 s for the fixture and 40 s to build, an ~19-min cell.
+  # FuzzEngine has its own non-blocking cell until its known divergence is fixed;
+  # then it adds about 12, keeping the pair near 30 runner-minutes. Re-size n when
+  # dt history's p90 for this cell nears the 30m test limit, or the per-round cost
+  # changes.
+  # decision: the samba control is non-blocking until it has a green streak. A
+  # ref-vs-ref divergence is a fixture or comparer bug, or Samba nondeterminism,
+  # not a DittoFS one: the 900-round runs of 2026-12-11 diverged on
+  # readdir:listing (#7999), at rounds 501959099 and 771280224. A command-list cell is not retried, so a flake has no
+  # flaky grade; it is triaged from its report. Make it blocking once it holds.
+  # decision: a random round's failure is triaged by hand from its report. The
+  # tracker keys by test name, and round-N is not drawn again, so a deterministic
+  # divergence shows on one night and opens no per-test issue (DESIGN.md §12.4).
   # decision: the base has no fixture, since an option cannot drop one it inherits.
-  # decision: 200 rounds unminimised while known-smb.yaml is untriaged; raise both once the
-  # known set is in.
+  # decision: the base stays unminimised while known-smb.yaml is untriaged, and
+  # stops at its first divergence: the cell is skipped in CI, and an untriaged
+  # known set could otherwise fill the block once it turns on.
   fs-fuzz:
-    tier: manual
+    tier: nightly
+    blocking: false
     format: junit
+    # No expected skips: a skipped round could not run, and R10 makes it not
+    # run, never a pass (the file has no rows; its presence sets the grade).
+    known: test/fsfuzz/known-skip.yaml
     cmd:
       - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
       - /var/tmp/fsfuzz-bin fixture up --proto smb --dut dfs
-      - /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+      - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut dfs --gen G --from N --count 1, or fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut dfs --from "$from" --count "$n" --minimise=false --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
       - /var/tmp/fsfuzz-bin fixture down
     needs: [linux, root, docker, smb-client]
-    timeout: { test: 60m, cell: 120m }
+    # The normal block is ~19m including the build; the test limit covers the
+    # block, and minimisation stops starting new replays after five minutes
+    # (fuzz.MinimiseBudget).
+    timeout: { test: 30m, cell: 35m }
     options:
       samba:
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
           - /var/tmp/fsfuzz-bin fixture up --proto smb --dut ref
-          - /var/tmp/fsfuzz-bin run --proto smb --dut ref --from 1 --count 200 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - { sh: 'n=900; r=$(od -An -N4 -tu4 /dev/urandom) || exit 1; from=$(( r % 1000000000 + 1 )); c=$(git describe --always --abbrev=9 --dirty --exclude=\* 2>/dev/null) || c=unknown; mkdir -p {out}/fs-fuzz || exit 1; echo "fs-fuzz: rounds $from..$((from + n - 1)) at $c; replay a failure from its report at that commit (gen and commit inside): fsfuzz run --proto smb --dut ref --gen G --from N --count 1, or its minimized.plan (complete or capped), otherwise fsfuzz run --plan <report>/original.plan" | tee {out}/fs-fuzz/rounds.txt; exec /var/tmp/fsfuzz-bin run --proto smb --dut ref --from "$from" --count "$n" --stop --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml' }
           - /var/tmp/fsfuzz-bin fixture down
+        blocking: false
+      knfsd:
+        # decision: 50 rounds while the NFS reference's cost per round is
+        # unmeasured; raise it when the nightly budget is measured.
+        # decision: v3 first. NFSv4 mounts hang at the kernel level on the
+        # reference host, and the DittoFS NFS cell waits on dt's fixture
+        # sign-in, so both are follow-ups; the reference control runs here.
+        matrix: { nfs: ["3"] }
+        cmd:
+          - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+          - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut ref
+          - /var/tmp/fsfuzz-bin run --proto nfs --dut ref --from 1 --count 50 --minimise=false --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - /var/tmp/fsfuzz-bin fixture down --proto nfs
+        needs: [linux, root, knfsd, nfs-client, rpcbind, "port:2049"]
         blocking: false
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the

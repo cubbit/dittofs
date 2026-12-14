@@ -59,6 +59,11 @@ func NewModelIndex() *ModelIndex {
 // file lands.
 func BucketOf(id core.FileID) int { return bucketOf(id) }
 
+// SetBeforeFileLock installs a hook commit runs after it drops the shard
+// lock and before it takes the file's lock, so a test can stage a waiter
+// on the file's lock.
+func (fs *files) SetBeforeFileLock(f func()) { fs.beforeFileLock = f }
+
 // place draws the record home for one record: the next free 4 KiB slot of the
 // segment the placements have reached, sixteen records to a segment, and the
 // numbers the journal would have drawn. Every record gets a home of its own,

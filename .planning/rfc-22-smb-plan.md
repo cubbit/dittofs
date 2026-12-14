@@ -194,8 +194,8 @@ need Windows in `clients/windows`, the platform clients' workloads in `clients`,
 `clients/macos`, fsfuzz's rounds in `fs-fuzz`, and the hour-long profile-container run in `system`.
 Every one of those suites is registered already. **Epic 2 registers no red suite**: `unit` keeps no
 `known.yaml`, so its tests land green with the epic that makes them pass. Every other suite named
-there stays off under `tests.yml`'s data-path skip until the cutover, except `fs-fuzz`, whose
-`manual` tier keeps it off until its cells are run by hand. `e2e` keeps no
+there stays off under `tests.yml`'s data-path skip until the cutover, including the `fs-fuzz`
+base cell; its samba control runs nightly on a random block of rounds. `e2e` keeps no
 `known.yaml` either, so its SMB rows land green in epic 16, once epic 15 has turned it on.
 `smbtorture`, `smbtorture/kerberos`, `wpts` and `system` keep one each, and epic 15 rewrites them for
 v2 once `dfs` serves SMB, each v2 failure an entry `status: fail`, `fix: planned`,
@@ -1725,7 +1725,7 @@ the row names it, of the open points (§9) of RFC 20's [epic 2](rfc-20-adapters-
 | the authenticator | not here: RFC 18's plan (#4058), its S2 and E5 to E7 (§6.2, point 1) |
 | the `/durable-handles` listing | not here: unowned, §6.5's deferral ledger (plan gap 13) |
 | `test/required-tests.json` pins for SMB's authorization gates | E16 |
-| SMB's suites skipped by the data-path skip (`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `fs-fuzz`) | E15 (turned on), E16 (green) |
+| SMB's suites skipped by the data-path skip (`smbtorture`, `smbtorture/kerberos`, `wpts`, `clients`, `fs-fuzz`'s base cell) | E15 (turned on), E16 (green) |
 | `ConnInfo.Session`: the `Conn` call that names the session a connection carries (RFC 20 §3.4) | E5, with the session registry (T5.2) |
 | a `FlowControl` conformance check in `adaptertest` that each protocol's `Flow` passes: under an ended context `Admit` takes a free place or returns at once (RFC 20's epic 5, its D8) | E3, with `Flow` (T3.6) |
 | RFC 20 §10.1's `adapter_translation_refused_total`, `adapter_record_decode_failures_total` and `adapter_record_replays_total` | with `translate` (E7, E8, E12) and the client record (T5.4) |

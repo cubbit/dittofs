@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/semconv/v1.37.0"
 )
 
 // With no DITTOFS_OTLP_ENDPOINT, the start's tracing wiring is off: no tracer
@@ -187,5 +189,26 @@ func TestStartRefusesABadOTLPEndpoint(t *testing.T) {
 	const want = "Error: building the tracing provider: DITTOFS_OTLP_ENDPOINT: not an http(s) URL"
 	if code == 0 || !strings.Contains(out, want) {
 		t.Fatalf("dfs start over localhost:4318 as the OTLP endpoint: exit %d, output:\n%s\nwant non-zero naming the tracing provider", code, out)
+	}
+}
+
+// The resource every span carries names the service and the host as its
+// instance, so a trace is selected by the same value the metrics scrape labels
+// the node's series with.
+func TestTracingResourceNamesTheHost(t *testing.T) {
+	res, err := tracingResource()
+	if err != nil {
+		t.Fatalf("tracingResource: %v", err)
+	}
+	set := res.Set()
+	if got, ok := set.Value(semconv.ServiceNameKey); !ok || got.AsString() != "dittofs" {
+		t.Errorf("service.name = %q (present %v), want %q", got.AsString(), ok, "dittofs")
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatalf("os.Hostname: %v", err)
+	}
+	if got, ok := set.Value(semconv.ServiceInstanceIDKey); !ok || got.AsString() != host {
+		t.Errorf("service.instance.id = %q (present %v), want the host name %q", got.AsString(), ok, host)
 	}
 }

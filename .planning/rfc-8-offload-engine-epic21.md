@@ -118,7 +118,7 @@ suite run; the with-and-without-transforms rows; the system scenarios and the re
 ### 1.3 Names used here
 
 - **E1**, epic 11, interfaces: `Settings`, `ShareSettings`, `Share.Store` and `Stats`.
-- **E2**, epic 12, red rows and test foundations: the fixture and `test/engine/known.yaml`.
+- **E2**, epic 12, red rows and test foundations: the fixture and `test/engine/offload-known.yaml`.
 - **S4**, offload complete in the fixture: epics 13 to 20 done; this epic starts here.
 - **S5**, offload components built: the RFC 2 to RFC 5 plans' implementation epics; its second half
   is the RFC 4 plan's R4-S3.
@@ -284,7 +284,7 @@ epic's code must honour them.
   `node.New` would otherwise inline, so the RFC 3 plan's epic 9 builds B5 from them. `Max` and the
   block target are each the largest over the namespaces the records list at start, floored at RFC
   2's defaults; `MaxDecodeLen` comes from the chain over every registered transform; `HeaderCap` from
-  `codec.MaxHeaderLen`; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
+  `codec.WriteHeaderLen`, the write cap, not `MaxHeaderLen`, the read cap; the two counts reach `pool.Config` through the RFC 3 plan's epic 8 section. A
   namespace opened later with a larger figure is left unopened: it joins the node's restart-pending
   set (RFC 23 §2.4, `node_restart_pending`), and the node raises `namespace_restart_needed`, degraded,
   ticket at once, naming the namespace, the figure and both values, cleared at the next start. RFC 25
@@ -437,10 +437,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     resolved. It withdraws the `decision:`s in `newTable` and `newReaches`. If the RFC 5 plan's
     T9.1 landed first, its apply has already replaced the reach and removed `unheld`: T21.1 then
     adds the client's keys to that apply.
-    The first put under a namespace's prefix ships with the namespace claim written and proven
-    at the store's open (RFC 27 §2.1), in the same release, or with a check in `createNamespace`
-    against the bucket's other prefixes: the `decision:` there accepts two namespaces on one
-    prefix only until then (#7121).
+    T21.1 owes no prefix overlap check: the API's namespace create refuses a prefix equal to,
+    or nested with, another namespace's on the same endpoint and bucket (`prefixFree`, RFC 23
+    §3.3), before any put.
   - `engine_settings.go`: the engine's section, every RFC 13 Appendix B key both parts of the engine
     read, node scope decoded into `engine.Settings` and passed through `Apply` by the node's `apply`
     (replacing `engineDefaults`), share scope decoded into `engine.ShareSettings` for each share's
@@ -451,6 +450,16 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     constant and its D8 `ponytail:`; `engine.Settings` gains `UploadWorkers`, additive to epic 11's
     frozen set (§9 point 2).
   - `docs/guide/configuration.md`: the engine's keys with their scope and class.
+  - The syncer's two counts registered only under the offload flag, off by default (user decision
+    2026-12-10: users run v1.0 only until the flag), withdrawing the `decision:` at `SyncerSections`
+    and `TestAppendixBSyncerSections`' check that `newTable` holds neither key.
+  - The guide work the RFC 3 plan's epic 8 deferred here (the RFC 3 plan's §6 row "Epic 8's guide
+    work"): a `docs/guide/configuration.md` section on `upload_workers` and `fetch_workers`, each
+    setting, its default, that it takes effect at the next start, and the memory per worker,
+    `Max + MaxDecodeLen(Max) + header cap` in both directions at the default and the ceiling `Max`
+    (epic 8's D9); the `docs/guide/faq.md` line of epic 8's R20 (do not change versioning, object
+    lock or lifecycle rules on a live bucket); and the test reading the guide's text for both keys,
+    the formula, each figure and the FAQ's three settings.
   Consumed by T21.2 (the remote sections), T21.4 (the two counts), T21.7 (the alert bound).
 - **Acceptance criteria:**
   - `TestAppendixBMatchesTheTable` passes with every section.
@@ -481,7 +490,8 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     loaded at `New` (a `ponytail:` naming the RFC 4 plan's epic 8), and `S3Opener(rt
     http.RoundTripper)`, building the client config with the limit it is passed, the credential
     unsealed through the RFC 4 plan's epic 7's parse, and opening each namespace's store through the
-    checked `Open` on the held client, passing `MaxBlockSize` and handing the `Claim` on. A changed
+    checked `Open` on the held client, passing `MaxBlockSize` from `pool.PutLimit` (the put limit at the format's largest block
+    target, never `pool.LargestBlock`, RFC 3 §2.2) and handing the `Claim` on. A changed
     store configuration closes the old store after its bindings are replaced through `Bind` (R2).
   - The RFC 23 plan's `ponytail:` on the in-memory store withdrawn; `internal/node`'s arch test gains
     a planted fixture refusing `pkg/remote/memory` in production code.

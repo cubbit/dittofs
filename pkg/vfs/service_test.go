@@ -15,7 +15,7 @@ var readOnly = map[vfs.Op]bool{
 	vfs.OpAccess: true, vfs.OpRead: true, vfs.OpSeek: true, vfs.OpTestLock: true,
 	vfs.OpRoot: true, vfs.OpSecInfo: true, vfs.OpListShares: true, vfs.OpStatFS: true,
 	vfs.OpQuota: true, vfs.OpSnapshots: true, vfs.OpMoveTarget: true, vfs.OpRecord: true, vfs.OpClientByName: true, vfs.OpOwns: true, vfs.OpSpell: true,
-	vfs.OpNoticeCallbacks: true,
+	vfs.OpNoticeCallbacks: true, vfs.OpLease: true,
 }
 
 func TestMutates(t *testing.T) {

@@ -46,7 +46,7 @@ func TestPRTier(t *testing.T) {
 		"lint-go", "lint-repo", "shellcheck",
 		"unit", "unit/windows", "unit/journal-index", "unit/journal-plant", "unit/journal-conformance-norace", "unit/adapter-allocs", "unit/nfs-pipeline-bench", "unit/carver-allocs", "unit/carver-rows", "unit/transform-allocs", "unit/remote-allocs", "unit/vfs-allocs", "unit/whole-tree",
 		"journal-conformance",
-		"engine-conformance", "engine-soak", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
+		"engine-conformance", "engine-soak", "engine-offload", "vfs-stress", "settings-scan-smoke", "reconcile-settings-smoke",
 		"adapter-conformance",
 		"integration", "integration/portmap", "integration/kerberos", "integration/mit-gss", "integration/kdc", "integration/s3-allocs",
 		"operator",
@@ -83,7 +83,7 @@ func TestPRTier(t *testing.T) {
 
 // Conformance runs the production profile, badger-s3, in every tier, its
 // options included, so each of its nightly cells needs Localstack. pjdfstest's
-// badger cells, pynfs's (its minor-2 and Kerberos options' among them),
+// badger cells, pynfs's (its minor-2, Kerberos and reboot options' among them),
 // cthon04's and nfstest's are the exceptions, and no other suite has one.
 func TestConformanceRunsBadgerS3(t *testing.T) {
 	cells, err := Plan("../../..", repo(t), "nightly", nil)
@@ -94,6 +94,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 	for _, c := range cells {
 		if strings.HasPrefix(c.Name, "pjdfstest/badger/") || strings.HasPrefix(c.Name, "pynfs/badger/") ||
 			c.Name == "pynfs/minor-2/badger/2" || c.Name == "pynfs/kerberos/badger" ||
+			strings.HasPrefix(c.Name, "pynfs/reboot/badger/") ||
 			strings.HasPrefix(c.Name, "cthon04/badger/") || strings.HasPrefix(c.Name, "nfstest/badger/") {
 			continue
 		}

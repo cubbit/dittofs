@@ -11,7 +11,25 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/cubbit/dittofs/test/fsfuzz/sd"
 )
+
+func mustMarshalSD(t *testing.T, d *sd.SD) []byte {
+	t.Helper()
+	b, err := d.Marshal()
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return b
+}
+
+func TestSetACLRefusesOversizedACL(t *testing.T) {
+	d := &sd.SD{DACL: &sd.ACL{ACEs: []sd.ACE{{Type: 0x05, Raw: make([]byte, 0xFFF4)}}}}
+	if err := setACL(filepath.Join(t.TempDir(), "f0"), "user.x", d); err != unix.E2BIG {
+		t.Fatalf("setACL error = %v, want E2BIG", err)
+	}
+}
 
 // A worker serves a sequence of requests against a local directory, and a
 // read returns the hash of exactly the bytes the pattern wrote.
@@ -70,7 +88,7 @@ func TestWorkerLocal(t *testing.T) {
 // A divergence's signature names the op and the two errnos; outputs name the
 // part that differs.
 func TestCompareSignatures(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	s := Step{User: "bob", Op: "open", Args: map[string]string{"path": "f0"}, Out: "bob.h0"}
 	d, _ := c.compare(s, Reply{Errno: int(unix.EACCES)}, Reply{})
 	if d == nil || d.Sig != "open:errno:EACCES/OK" {
@@ -80,7 +98,7 @@ func TestCompareSignatures(t *testing.T) {
 	a, _ := r.Parse("O:aliceG:DUD:(A;;FA;;;WD)")
 	b, _ := r.Parse("O:bobG:DUD:(A;;FA;;;WD)")
 	g := Step{User: "bob", Op: "getacl", Args: map[string]string{"path": "f0", "part": "ntsd"}}
-	d, _ = c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}})
+	d, _ = c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}})
 	if d == nil || d.Sig != "getacl:owner:alice/bob" {
 		t.Fatalf("got %+v", d)
 	}
@@ -96,7 +114,7 @@ func TestCompareSignatures(t *testing.T) {
 	} {
 		a, _ := r.Parse("O:aliceG:DU" + x.ref)
 		b, _ := r.Parse("O:aliceG:DU" + x.dut)
-		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: a.Marshal()}}, Reply{Out: &Output{Bytes: b.Marshal()}}); d == nil || d.Sig != x.sig {
+		if d, _ := c.compare(g, Reply{Out: &Output{Bytes: mustMarshalSD(t, a)}}, Reply{Out: &Output{Bytes: mustMarshalSD(t, b)}}); d == nil || d.Sig != x.sig {
 			t.Errorf("%s vs %s: got %+v, want %s", x.ref, x.dut, d, x.sig)
 		}
 	}
@@ -175,7 +193,7 @@ func TestTreeSetupLocal(t *testing.T) {
 		{Path: "f1", Len: "0", Data: "zero"},
 		{Path: WideDir, Dir: true, Fill: 250},
 	}
-	setup := tree.SetupSteps()
+	setup := tree.SetupSteps("smb")
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
 	for _, ts := range setup {
@@ -276,7 +294,7 @@ func TestApplyACEEdit(t *testing.T) {
 // A timeout on one side is signed by that side, whatever the other answered;
 // a crash is a divergence on one side or both; a timeout on both sides agrees.
 func TestTimeoutsAndCrashes(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	s := Step{User: "bob", Op: "pread", Args: map[string]string{"slot": "bob.h0"}}
 	for _, x := range []struct {
 		ref, dut int
@@ -302,7 +320,7 @@ func TestTimeoutsAndCrashes(t *testing.T) {
 // allocation difference, noted like two different offsets; SEEK_HOLE's ENXIO,
 // and SEEK_DATA's other errnos, still diverge.
 func TestSeekDataENXIOIsANote(t *testing.T) {
-	c := newComparer("sd", testResolver())
+	c := newComparer("smb", "sd", testResolver())
 	seek := func(whence string) Step {
 		return Step{User: "bob", Op: "lseek", Args: map[string]string{"slot": "bob.h0", "off": "0", "whence": whence}}
 	}
@@ -318,5 +336,35 @@ func TestSeekDataENXIOIsANote(t *testing.T) {
 	}
 	if d, _ := c.compare(seek("SEEK_DATA"), Reply{Errno: int(unix.EINVAL)}, at); d == nil || d.Sig != "lseek:errno:EINVAL/OK" {
 		t.Errorf("SEEK_DATA EINVAL/OK: got %+v", d)
+	}
+}
+
+// An expired budget stops before the first new replay and says it was incomplete.
+func TestMinimizeBudgetExpires(t *testing.T) {
+	old := MinimiseBudget
+	MinimiseBudget = 0
+	t.Cleanup(func() { MinimiseBudget = old })
+	p, _ := Generate("smb", 1, 7)
+	first := &Result{Plan: p, Diverge: &Divergence{Sig: "x"}}
+	m := Minimize(fakeExec(func(*Plan) string { return "x" }), first, &bytes.Buffer{})
+	if !m.Incomplete || m.Runs != 0 {
+		t.Errorf("expired budget: Incomplete=%v Runs=%d, want true, 0", m.Incomplete, m.Runs)
+	}
+}
+
+// The NFS protocol turns on owner and permission comparison without needing
+// the posix profile.
+func TestNFSComparerOwnerBits(t *testing.T) {
+	at := func(uid, gid, perm uint32) *Output {
+		return &Output{Stat: &StatOut{Type: "file", UID: uid, GID: gid, Perm: perm}}
+	}
+	c := newComparer("nfs", "", testResolver())
+	s := Step{Op: "stat", Args: map[string]string{"path": "f1"}}
+	if d, _ := c.compare(s, Reply{Out: at(20001, 21003, 0o644)}, Reply{Out: at(20002, 21003, 0o644)}); d == nil || d.Sig != "stat:owner:file" {
+		t.Fatalf("owners: got %+v", d)
+	}
+	c = newComparer("nfs", "", testResolver())
+	if d, _ := c.compare(s, Reply{Out: at(20001, 21003, 0o644)}, Reply{Out: at(20001, 21003, 0o600)}); d == nil || d.Sig != "stat:perm:file" {
+		t.Fatalf("perm: got %+v", d)
 	}
 }

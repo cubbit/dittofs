@@ -366,7 +366,8 @@ func (n *Node) register(ctx context.Context) error {
 
 // readRecords reads the counters and the shares, keeping those reconcile
 // binds, and the shares being removed, for the engine's start, then calls
-// apply, which hands identity its first State. The counters it read first
+// apply, which hands identity its first State, and sets open state's lease
+// from the walk apply published, before open state starts. The counters it read first
 // are those reconcile has acted on, so only Start's full first pass, not a
 // counter, makes reconcile record the refusals.
 //
@@ -391,6 +392,7 @@ func (n *Node) readRecords(ctx context.Context) error {
 	if _, err := n.apply(ctx, c, nil); err != nil {
 		return err
 	}
+	n.applyLease(n.rec.snapshot.Load())
 	n.rec.seen = c
 	return nil
 }

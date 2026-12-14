@@ -379,7 +379,7 @@ func TestACreateChargesItsProjectNamedOwnerAndPrimaryGroup(t *testing.T) {
 	staff := entity.Group{Principal: entity.NewGroup(), Name: "staff", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeGID, Value: "2000"}, {Scheme: entity.SchemeSID, Value: "sid-staff"}}}
 	s.must(t, errOf(s.cp.PutGroup(ctx, staff, 0, entity.Alloc{})))
 	carol := entity.User{Principal: entity.NewUser(), Name: "carol", Primary: staff.Principal,
-		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "61999"}, {Scheme: entity.SchemeSID, Value: "sid-61999"}}}
+		IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "1500"}, {Scheme: entity.SchemeSID, Value: "sid-1500"}}}
 	s.must(t, errOf(s.cp.PutUser(ctx, carol, 0, entity.Alloc{})))
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: carol.Principal, Access: entity.AccessReadWrite}, 0)))
 	theirs, _ := s.fs.Create(t, s.fs.Admin, s.fs.Root, "theirs", metadata.Dir(0o777))

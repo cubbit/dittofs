@@ -541,7 +541,7 @@ func TestAnOwnerPastItsBoundIsWrittenDecimal(t *testing.T) {
 // and usage of the principal holding the claimed uid, never its gid, on a
 // proven one its principal's, and never another's; what a soft limit leaves
 // is never more than what the hard one leaves, a soft limit of none
-// included; a uid no principal holds has none, nor has a principal Quota
+// included; a uid Find refuses has none, nor has a principal Quota
 // refuses as no user or group, and the reply is NFS4_OK without them, the
 // rest answered; a caller proving and claiming nothing has none either (RFC
 // 21 Appendix B).
@@ -588,7 +588,7 @@ func TestGetattrQuotaIsTheCallers(t *testing.T) {
 	}
 	rn.Faults.Fail(vfs.OpFind, vfs.ErrUnknownPrincipal)
 	if got, want := ask(sys), attrsResult([]int{4}, size); !bytes.Equal(got, want) {
-		t.Errorf("GETATTR claiming a uid no principal holds answered\n%x\nwant size alone\n%x", got, want)
+		t.Errorf("GETATTR claiming a uid Find refuses answered\n%x\nwant size alone\n%x", got, want)
 	}
 	rn.Faults.Fail(vfs.OpQuota, vfs.ErrInvalid)
 	if got, want := ask(sys), attrsResult([]int{4}, size); !bytes.Equal(got, want) {

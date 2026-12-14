@@ -296,8 +296,10 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
   length past the end and trailing bytes; it checks the MAC where the export key is given, which
   the writer always gives, so it trusts no sequence it cannot authenticate (D4). The object is at
   most 256 KiB (R6): a write that would exceed it is refused before any put, naming the namespace and the count, and
-  changes nothing. At about 150 bytes a record that is about 1,700 records, and since no record is
-  ever deleted, a namespace that rotates its data key daily reaches it in about four years; a
+  changes nothing. Measured with the key-file custody, a rotation adds about 195 bytes, so the
+  object refuses at about rotation 1,340, and since no record is ever deleted, a namespace that
+  rotates its data key daily reaches it in about three years and eight months, for
+  the key-file custody only (§9); a
   `decision:` marker at the check names that ceiling and §9 raises it with RFC 5's author. Prior
   art: RFC 5's plan's D8; RFC 4 §3.5's versioned block format (checked).
 
@@ -925,7 +927,10 @@ A suggestion only: one pull request per subtask works as well.
 
 - **The `keys` object's ceiling, for RFC 5's author (D3).** RFC 4 bounds a control object at 256
   KiB and RFC 5 keeps every key ID a namespace ever issued, so a namespace's object fills after
-  about 1,700 records, four years of daily data-key rotations. The writer refuses past it. Raising
+  about 1,340 data-key rotations at about 195 bytes each (measured with the key-file custody),
+  three years and eight months of daily rotations. That figure includes the key file's 16-byte
+  master key ID; under a key service the master key's ID and the wrap are the service's own, so a
+  long key name or a larger wrap reaches the bound sooner. The writer refuses past it. Raising
   it is either a larger bound in RFC 4's profile or a `keys` object split across several control
   objects, a format version 2; nothing needs either before a namespace has rotated about a
   thousand times.

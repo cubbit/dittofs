@@ -1,8 +1,9 @@
 # nfstest's known failures against the v2 node, per mount-option set.
-# An entry RFC 21 §13 lists in "Tests expected to fail" is wontfix and cites the section whose
-# decision fails it. Every other failure of a v2 run is planned, and names the open issue of the
-# RFC 21 epic whose area fails, or epic 16's, #6959, when that epic is closed or no epic owns the
-# area; the burn-down replaces it with a defect's own issue when it files one.
+# An entry RFC 21 §13 lists in "Tests expected to fail" is wontfix: one a decision of RFC 21
+# fails cites its section, and one that fails the same way against the Linux kernel's own server,
+# on the same kernel and mount options, cites that server's run (nfs-knfsd-baseline.yml), since
+# it is the client's behaviour. A failure of ours has no entry: it keeps its own issue and the
+# cell stays red until it is fixed.
 # RFC 21 §13 "Tests expected to fail", by name, each citing the section whose decision fails it.
 - test: delegation
   status: fail
@@ -10,3 +11,72 @@
   category: feature
   reason: 'No delegations to NFSv4.0 clients (RFC 21 §5.3).'
   where: {mount-options: [v4.0]}
+# RFC 21 §13 "Tests expected to fail", by name: the Linux client's, each failing the same way
+# against knfsd in https://github.com/cubbit/dittofs/actions/runs/48762135251 (runner image
+# ubuntu26 20261129.15.1, kernel 7.0.0-1020-azure, the nightly's).
+- test: 'cache/acdirmin_data: Directory listing should have not changed at t=0'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/acdirmin_data: Directory listing should have not changed just before acdirmin'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/acdirmax_data: Directory listing should have not changed at t=0'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/acdirmax_data: Directory listing should have not changed just before acdirmin'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/acdirmax_data: Directory listing should have not changed just before acdirmax'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/actimeo_data: Directory listing should have not changed at t=0'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'cache/actimeo_data: Directory listing should have not changed just before actimeo'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'The Linux client lists the directory again before its attribute cache times out, against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v3]}
+- test: 'dio/basic: WRITEs should be cached for buffered I/O'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'noac makes the Linux client''s writes synchronous (nfs(5)), so it caches none; it fails against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v4.1-noac]}
+- test: 'dio/aligned: WRITEs should be cached for buffered I/O'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'noac makes the Linux client''s writes synchronous (nfs(5)), so it caches none; it fails against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v4.1-noac]}
+- test: 'dio/nonaligned: WRITEs should be cached for buffered I/O'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'noac makes the Linux client''s writes synchronous (nfs(5)), so it caches none; it fails against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v4.1-noac]}
+- test: 'dio/diffalign: WRITEs should be cached for buffered I/O'
+  status: fail
+  fix: wontfix
+  category: proto
+  reason: 'noac makes the Linux client''s writes synchronous (nfs(5)), so it caches none; it fails against knfsd too on the same kernel and mount options (https://github.com/cubbit/dittofs/actions/runs/48762135251), so it is the client''s behaviour, not a server''s answer (RFC 21 §13).'
+  where: {mount-options: [v4.1-noac]}

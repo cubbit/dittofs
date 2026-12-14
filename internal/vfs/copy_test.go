@@ -5,13 +5,13 @@ import (
 	"errors"
 	"math"
 	"net/netip"
-	"strconv"
 	"sync/atomic"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 	"github.com/cubbit/dittofs/pkg/vfs/vfstest/memory"
 )
 
@@ -23,14 +23,15 @@ type copier struct {
 	alice, bob vfs.Call
 }
 
-var copyUIDs atomic.Uint32
+// copyUIDs counts the uids newCopier has handed out.
+var copyUIDs atomic.Uint64
 
 func newCopier(t *testing.T) *copier {
 	t.Helper()
 	s := memory.New(t)
 	user := func(name string) vfs.Call {
 		cp := s.Store.Store.ControlPlane()
-		uid := strconv.Itoa(int(61000 + copyUIDs.Add(1)))
+		uid := vfstest.UnclaimedUID(copyUIDs.Add(1))
 		u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: uid}, {Scheme: entity.SchemeSID, Value: "sid-" + uid}}}
 		if _, err := cp.PutUser(t.Context(), u, 0, entity.Alloc{}); err != nil {
 			t.Fatal(err)
@@ -75,7 +76,8 @@ func (s *copier) state(t *testing.T, h vfs.Handle) (string, uint32) {
 		t.Fatalf("GetAttr: %v", err)
 	}
 	buf := make([]byte, 64)
-	n, _, err := s.Read(t.Context(), s.Admin(), vfs.Anonymous(h), 0, buf)
+	rd, err := s.Read(t.Context(), s.Admin(), vfs.Anonymous(h), 0, buf)
+	n := rd.N
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}

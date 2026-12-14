@@ -71,9 +71,13 @@ const (
 	// The accepted reply's head: xid, msg_type, reply_stat, the verifier's
 	// flavour and length, accept_stat.
 	rpcReplyHead = 6 * xdrWord
+	// fattr3: type, mode, nlink, uid, gid, size, used, rdev, fsid, fileid
+	// and the three times, 21 words (RFC 1813 section 2.6).
+	fattr3Len = 21 * xdrWord
 	// READ3res's words before its data: status, post_op_attr's
-	// attributes_follow, count, eof, the data's length.
-	read3Head   = 5 * xdrWord
+	// attributes_follow and the fattr3 it is followed by, count, eof, the
+	// data's length.
+	read3Head   = 5*xdrWord + fattr3Len
 	rpReplyHead = rpcReplyHead + read3Head
 )
 
@@ -214,7 +218,9 @@ func BenchmarkReadPath(b *testing.B) {
 					if via == "engine" {
 						n, err = f.nc.e.Read(ctx, share, id, off, buf)
 					} else {
-						n, _, err = f.nc.fs.Read(ctx, call, ref, off, buf)
+						var rd vfs.ReadResult
+						rd, err = f.nc.fs.Read(ctx, call, ref, off, buf)
+						n = rd.N
 					}
 					if err != nil || n != rpRead {
 						b.Errorf("Read at %d: %d, %v", off, n, err)
@@ -252,8 +258,8 @@ func BenchmarkReadPath(b *testing.B) {
 			for b.Loop() {
 				off := offs[i%len(offs)]
 				i++
-				if n, _, err := f.nc.fs.Read(ctx, sys, ref, off, buf); err != nil || n != rpRead {
-					b.Fatalf("Read at %d: %d, %v", off, n, err)
+				if rd, err := f.nc.fs.Read(ctx, sys, ref, off, buf); err != nil || rd.N != rpRead {
+					b.Fatalf("Read at %d: %d, %v", off, rd.N, err)
 				}
 			}
 			check(b, offs[(i-1)%len(offs)], buf)
@@ -267,8 +273,8 @@ func BenchmarkReadPath(b *testing.B) {
 			for b.Loop() {
 				off := offs[i%len(offs)]
 				i++
-				if n, _, err := f.nc.fs.Read(ctx, call, ref, off, buf); err != nil || n != rpRead {
-					b.Fatalf("Read at %d: %d, %v", off, n, err)
+				if rd, err := f.nc.fs.Read(ctx, call, ref, off, buf); err != nil || rd.N != rpRead {
+					b.Fatalf("Read at %d: %d, %v", off, rd.N, err)
 				}
 			}
 			check(b, offs[(i-1)%len(offs)], buf)

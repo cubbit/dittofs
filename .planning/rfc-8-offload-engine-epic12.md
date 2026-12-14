@@ -41,13 +41,15 @@ entries (§6's catalogues name which).
 
 Epic 12 writes every conformance row this part of the engine must pass, red, over the first part's
 fixture, and gives that fixture the options a row asks for the components that do not exist yet.
-Each red row fails at one named check and is one entry of `test/engine/known.yaml`, so CI grades it
+Each red row fails at one named check and is one entry of `test/engine/offload-known.yaml` (D9), so CI grades it
 from the first pull request and the epic that turns it green removes the entry.
 
 **At the end of the epic:**
 
-- `engine-conformance` runs 49 new tests (48 rows, §10.4's split in two, D6) and a red subtest in
-  two existing tests, 51 entries in all, each graded known at its named check;
+- `engine-offload` runs 51 new top-level tests (48 rows, §10.4's split in two, D6, and the red
+  halves of `TestRFC8C_Settings` and `TestV20` as tests of their own, D5), each graded known at its
+  named check through one entry per test, or one per subtest of a test whose legs are subtests (D9),
+  and `engine-conformance` runs as it did;
 - `enginetest` takes `WithCarver`, `WithChain`, `WithSyncer` and `WithRefs`, each refusing by name
   while its component cannot be composed, in an order a table test pins, and the fixture controls
   the rows call, each refusing by name the same way until the epic that needs it builds it;
@@ -56,7 +58,7 @@ from the first pull request and the epic that turns it green removes the entry.
 ### 1.1 In scope
 
 The rows and the halves of rows listed in **Sources**, written whole as their RFC rows read, less
-the legs §1.2 names; their `known.yaml` entries; the fixture's component options and the refusing
+the legs §1.2 names; their `offload-known.yaml` entries (D9); the fixture's component options and the refusing
 controls the rows call; the §3.2 row's first form (D4).
 
 ### 1.2 Out of scope
@@ -86,8 +88,9 @@ controls the rows call; the §3.2 row's first form (D4).
   "Snapshot-hold ordering in the pipeline"); the pre-warm leg of "§9.1 no pre-clone fill" (unowned,
   row "`PreWarm` and the speculator's pre-warm"); the store's `Recheck` (RFC 9, row "Detecting
   bucket-setting drift"), for which "§11.1 health per direction" raises the store's drift as
-  `Recheck` would; "§2.5 restart re-offer"'s collection of the first object and intent once the
-  epoch is superseded (RFC 9, row "GC composed in the node").
+  `Recheck` would; "§2.5 restart re-offer"'s cluster leg, the first object kept unrecorded with
+  its intent until its epoch is superseded and then collected (the cluster stage, #6580; on a
+  single node the restart abandons the intent, RFC 6 §7.6, and the row checks that).
 
 ### 1.3 Names used here
 
@@ -115,7 +118,7 @@ cited by number and title and not copied.
 | rule 4, **Profiling** | all | every row runs under the fixture's `prof.Watch`; the component refusal fires before the journal opens, so a refused row leaks nothing |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each row asserts where a caller meets the value: a read's bytes or error, a write's answer, a condition in `Stats`, the store's covering lookup through `f.FS.Store` |
 | rule 6, **Known failures shrink** | all | each row lands with its entry; D3 says which check its message names |
-| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue` and the standard library (D2); no production import changes |
+| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue`, the remote tier's contract `pkg/remote` with RFC 4's in-memory store `pkg/remote/memory` (D2's amendment), `kv/keys` for reading a store key, and the standard library; no production import changes |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T12.2, T12.4 | durability and restart rows run over the real journal with its crash seam; the remote store a row asks for is RFC 4's in-memory store under its fault wrapper, which RFC 4's suite holds (R2) |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T12.1 | D1's `decision:` at the refusal; no RFC 8 marker belongs to a test |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every row is red when it lands and graded known on its message; the refusal order has its own table test (T12.1); the rows' own assertions first fail when their components land (§9) |
@@ -143,7 +146,7 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | --- | --- | --- | --- | --- |
 | R5 | Each red row is one entry naming the test exactly, never a pattern, with `status` `fail`, `fix` `planned`, `category` `feature`, never `intermittent`, a `reason`, and `issue` quoted, naming the epic issue of the epic that turns it green | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind"; `test/engine/known.yaml`'s header | T12.2 to T12.8 |
 | R6 | Each entry's `message` is the text of the check that fails, specific enough that no other failure contains it | MUST | RFC 29 §4.7; `CLAUDE.md` "By kind" | T12.1 to T12.8 |
-| R7 | A red half added to a test that passes is a subtest with its own entry only where the test's green half is itself in subtests, each graded on its own; a test that asserts in its own body gets a new test beside it, since a parent failing through known subtests is graded known whatever its body did | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
+| R7 | A red half of a test that passes is a new top-level test in an `engine_offload` file, with its own entry, never a subtest of the green test: a parent failing through known subtests is graded known whatever its body did, and the green test's file belongs to v1.0's suite (D9) | MUST | RFC 29 §4.6 (a parent failing only through known subtests is known) | T12.5, T12.8 |
 | R8 | #5757's four entries and the two #5261 entries stay as they are, not re-pointed | MUST | plan §1.4 | T12.5 |
 
 **Group A rows, the offload path**
@@ -154,12 +157,12 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | R10 | §6.4 guard across a removal: an offer waits for a truncate stalled between its journal step and its transaction, and no ref lies past `size` after both | test row | RFC 8 §15.1 | T12.2 |
 | R11 | §6.4 guard is not a fence: two engines each believing it is primary for one file, with separate guards; the store refuses the stale primary's commits on both paths | test row | RFC 8 §15.1 | T12.2 |
 | R12 | §6.6 minted names and intents: a retried put keeps its name and bytes, a new pass mints a new name, a removed intent fails the commit and the content is re-offered, a delayed delete touches no committed block | test row | RFC 8 §15.1 | T12.2 |
-| R13 | §6.7 widening: a release of an offloaded neighbour waits for the pass widened over it, and the new refs read correctly | test row | RFC 8 §15.1 | T12.2 |
+| R13 | §6.7 widening: a release of an offloaded neighbour succeeds mid-pass, the pass widened over it reads the neighbour's frozen old bytes (RFC 8 §6.7, RFC 1 §3.3), and the new refs read correctly | test row | RFC 8 §15.1 | T12.2 |
 | R14 | §6.7 stretch ends: passes cut by `limit` report no byte past `consumed`, restart at a content boundary, chunk as one pass over the file would, and the tail is offloaded within the age ceiling | test row | RFC 8 §15.1 | T12.2 |
 | R15 | §8.3 transfer survives a removal: a stalled upload completes after a truncate below its extent, the commit drops refs past the new size, drops a straddler whole and re-offers its outside part, and the extent reads past end of file; both commit orders; again with deallocate, release and a clone onto the file | test row | RFC 8 §15.1 | T12.2 |
 | R16 | §5.1 overwrite waits for existence, the offload half: an overwrite inside an offloaded extent answers only after an existence commit wrote its overwrite record, and once the journal's record is dropped the range fails as **Lost**, never the offloaded bytes | test row | RFC 8 §15.1 | T12.2 |
 | R17 | §5.1 durable commits: a crash of the metadata store's host after an offload commit is reported and marked leaves every marked extent covered by a committed ref | test row | RFC 8 §15.1 | T12.2 |
-| R18 | §2.5 restart re-offer: a crash between put and commit re-offers under a new name, the first object stays unrecorded with its intent, and reads are correct; a crash between commit and `report` re-offers every chunk, its commit writes no ref, its block is born dead and the extents become evictable | test row | RFC 8 §15.1 | T12.2 |
+| R18 | §2.5 restart re-offer: a crash between put and commit re-offers under a new name and reads are correct, and on a single node the restart abandons the first object's intent and writes its block record retired (RFC 6 §7.6); the cluster leg, where the first object stays unrecorded with its intent until its epoch is superseded, is the cluster stage's (#6580); a crash between commit and `report` re-offers every chunk, its commit writes no ref, its block is born dead and the extents become evictable | test row | RFC 8 §15.1 | T12.2 |
 
 **Group A rows, reads, clones and fills**
 
@@ -274,10 +277,12 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   `TestRFC8A_CloneResumedAtAFullLimit` and `TestRFC8A_RetryLaterAtTheShareLimit`: both assert in
   their own bodies, and the grader counts a parent failing through known subtests as known whatever
   its body did (`failedThroughSubtests`), so a red subtest would excuse any failure of the body
-  until epic 18, and #5757's message would pin nothing. The two extensions (`TestRFC8C_Settings`,
-  `TestV20`) gain one subtest each, named for the half it adds, with its own entry (R7): their other
-  legs are subtests, each still graded on its own. `TestV20`'s runs in
-  `TestV20` itself, not through `overBoth`, since the offload half has nothing to check over the
+  until epic 18, and #5757's message would pin nothing. The halves of the two extensions
+  (`TestRFC8C_Settings`, `TestV20`) are new tests beside them too, not subtests: their parents' files
+  carry `engine_conformance`, which a row of this epic never touches (D9, R7).
+  `TestRFC8C_SettingsPoolHalf` is a top-level test in `rfc8_halves_test.go`; `TestV20OffloadHalf` is
+  a top-level test in `internal/vfs/integration/offload_rows_test.go`, under `engine_offload`, run
+  on its own rather than through `overBoth`, since the offload half has nothing to check over the
   fake journal and would double its entries. Prior art: none found.
 - **D6, "§10.4 destroyed material" is two tests.** Its crash leg (a crash before `Unmark`, cleared
   by the reseed) turns green with the reseed, the rest with eviction, so the leg is its own test
@@ -298,6 +303,27 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
   read-ahead. Each refuses by name until then (D1), and each takes its final signature from
   the epic that builds it (D2). Prior art: none found.
 
+- **D9, the offload rows run in their own suite, `engine-offload`, never in `engine-conformance`.**
+  v1.0 is still in test, and v1.1's work must not change v1.0's tests: a row of this epic carries
+  the build tag `engine_offload` and never `engine_conformance`, runs in the `engine-offload` suite
+  of `test/suites.yaml` (`go test -race -tags=engine_offload ./pkg/engine/conformance/...`, format
+  go-json, tier pr), and its entry lives in `test/engine/offload-known.yaml`, never in
+  `test/engine/known.yaml`, which keeps v1.0's entries as they are. A row whose legs are subtests
+  has an entry per subtest and none of its own. A row file cannot see the `engine_conformance`
+  helpers, so it keeps its own copies of the four it needs. Wherever this plan's epics say
+  `known.yaml` of one of this epic's rows, they mean `offload-known.yaml`. Every row is a top-level
+  test in an `engine_offload` file, never a subtest of a test in an `engine_conformance` file, the
+  halves D5 adds beside first-part tests included. The change that lands `TestV20OffloadHalf`
+  (T12.8) adds `./internal/vfs/integration/...` to the `engine-offload` suite's `cmd`, since the
+  suite runs only `./pkg/engine/conformance/...` until then. The two suites fold into
+  one, the tag and the known file with them, once v1.0 has shipped and its suite may change again.
+  Prior art: `engine-soak`, its own tag and known file beside `engine-conformance`.
+- **D2's amendment (user decision, 2026-12-11).** The remote store a row faults is RFC 4's in-memory
+  store under its own fault wrapper, `memory.Wrapper`, reached through `Remote()`: no `sim.Fault`
+  adapter for it, and no recorder of its calls; a row reads puts and deletes from the store's own
+  state and deletes through its `Delete`. `CrashStore()` is the store host's crash R17 names, refusing
+  by name until built. Rows and controls may therefore import `pkg/remote` and `pkg/remote/memory`.
+
 ## 5. Target tree
 
 On `feat/storage-v2`.
@@ -306,7 +332,7 @@ On `feat/storage-v2`.
 pkg/engine/enginetest/
   components.go           T12.1  WithCarver, WithChain, WithSyncer, WithRefs; missing() and refuse(); D1's decision:
   components_test.go      T12.1  the refusal order's table
-  remote.go               T12.2  FaultRemote, the remote store's faults
+  remote.go               T12.2  Remote, the in-memory remote store under its fault wrapper; BlockRecords
   offload.go              T12.2  the pass and pause controls; T12.3 the read and fill controls
   restart.go              T12.4  WithDevices, the acknowledgements, a journal owing a reconcile
   material.go             T12.5  the material controls; WithoutGates
@@ -316,14 +342,14 @@ pkg/engine/conformance/
   rfc8_remote_test.go     T12.3  the read, clone and fill rows
   rfc8_restart_test.go    T12.4  the restart rows
   rfc8_material_test.go   T12.5  §10.4's two tests and the §3.2 row
-  rfc8_a_test.go, rfc8_cover_test.go  T12.5 the two remote-half tests, beside their #5757 parents
+  rfc8_halves_test.go     T12.5  the two remote-half tests; T12.8 TestRFC8C_SettingsPoolHalf
   rfc8_health_test.go     T12.6  the health, drain and scheduler rows, with the ref-record corruption they use
   rfc8_space_test.go      T12.7  the local-space and isolation rows
   rfc8_reseed_test.go     T12.8  §15.3's reseed row
-  rfc8_cover_test.go      T12.8  TestRFC8C_Settings's subtest
   rfc14_test.go           T12.8  L9
-internal/vfs/integration/rows_test.go  T12.8  TestV20's offload subtest
-test/engine/known.yaml    T12.2 to T12.8  one entry per red test or subtest
+internal/vfs/integration/offload_rows_test.go  T12.8  TestV20OffloadHalf, under engine_offload
+test/engine/offload-known.yaml  T12.2 to T12.8  one entry per red test or subtest (D9)
+test/suites.yaml        T12.8  ./internal/vfs/integration/... in engine-offload's cmd (D9)
 ```
 
 ## 6. Subtasks
@@ -382,12 +408,24 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 - **Track:** the team. **Depends on:** T12.1.
 - **Covers:** R2, R3, R5, R6, R9 to R18.
 - **Deliverables:** ten rows in `rfc8_offload_test.go` and their entries. Controls (D2, proposed;
-  made real by epic 16): `(*Fixture).FaultRemote(s sim.Fault)`, the remote store's counterpart of
-  `FaultStore`, whose rules hold, fail, corrupt or deny a put, get or delete by operation and name;
-  `RunPass(ctx context.Context, share entity.ShareID) error`; `PrimaryPair() *Fixture`, a second
-  engine over the same store with a guard of its own. Offload commits are faulted with
-  `FailUpdatesSetting` and `FailUpdatesAfter`, the store host's crash is `Crash`, and refs read
-  through `f.FS.Store`. The journal's bits are read through `Offloaded(id entity.FileID)
+  made real by epic 16): `(*Fixture).Remote() *memory.Wrapper`, RFC 4's in-memory store under its
+  fault wrapper, on which a row injects `memory.Rule`s with `Fail`, `Lose`, `Cut`, `Flip` or `Hold`,
+  deletes through the store's own `Delete` and reads what is stored through `List` and `Get` (D2's
+  amendment); `RunPass(ctx context.Context, share entity.ShareID) error` and `RunPassUpTo(ctx,
+  share, limit int64) error`, the offer cut at `limit`, both answering their refusal as an error,
+  never failing the test, so a row may run them in a goroutine, and both promising that the limit
+  bounds the offer's total across files (RFC 1 §3.3), that a pass skips a file a running pass
+  already holds (RFC 8 §6.1, one run per key), and that a pass leaves no re-run behind; `PrimaryPair() *Fixture`, a second
+  engine over the same metadata store and remote store, with a journal directory and a guard of its
+  own; `CrashStore()`, a power loss of the metadata store's host, the store keeping only what it made
+  durable, refusing with `fixture: the metadata store host's crash is not built` until epic 19 builds it
+  with T19.5 (D2's amendment). Offload commits are faulted with
+  `FailUpdatesSetting` and `FaultStore` on the store's described keys (`B‖*`, `F‖*‖rm‖*`, as
+  `keys.Describe` joins them), and refs read through `f.FS.Store`. Real from the start:
+  `BlockRecords(name entity.BlockName) (intent, block bool)`, whether the store holds a put intent
+  and a block record for a name, read from the store's keys; and `Evict(id entity.FileID) error`,
+  brought forward from T12.3 because two rows here release, the file's offloaded extents released
+  through the real journal's `Release`, its failures returned rather than failing the test. The journal's bits are read through `Offloaded(id entity.FileID)
   []entity.Extent`, the extents of file id the real journal's `Inspect` reports with the offloaded
   bit set, real from the start: `engine.Handle`, which `HandleOf` returns, declares no call that
   reads the bits, and a method only a test calls would fail `TestRFC8C_DeclaredInterfaces`.
@@ -396,7 +434,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   | --- | --- | --- | --- | --- |
   | §6.8 per-block reporting | `TestRFC8A_PerBlockReporting` | c, ch, s | carver | 16 |
   | §6.4 guard across a removal | `TestRFC8A_GuardAcrossARemoval` | c, ch, s | carver | 16 |
-  | §6.4 guard is not a fence | `TestRFC8A_GuardIsNotAFence` | c, ch, s; `PrimaryPair` | carver | 16 |
+  | §6.4 guard is not a fence | `TestRFC8A_GuardIsNotAFence` | c, ch, s; `PrimaryPair` | carver | cluster stage (#6580) |
   | §6.6 minted names and intents | `TestRFC8A_MintedNamesAndIntents` | c, ch, s | carver | 16 |
   | §6.7 widening | `TestRFC8A_Widening` | c, ch, s | carver | 16 |
   | §6.7 stretch ends | `TestRFC8A_StretchEnds` | c, ch, s | carver | 16 |
@@ -411,7 +449,8 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
     in-memory one under its fault wrapper.
 - **Tests:** the ten rows, red. Doubles: RFC 4's in-memory store, kind 2 (RFC 4's suite), under
   its fault wrapper, kind 3; the fixture's fault `kv.KV`, kind 3.
-- **Rules:** rule 8, `DurableCommits` and `RestartReoffer` crash the real journal through its seam.
+- **Rules:** rule 8, `RestartReoffer` crashes the real journal through its seam, and `DurableCommits`
+  the store's host through `CrashStore`, so R17 is written whole.
 
 ### T12.3 Group A rows of reads, clones and fills
 
@@ -423,11 +462,10 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   made real by epic 17): `FailNextFill(err error)` at the journal's `Fill`, `HoldBetweenReadSteps()
   (entered <-chan struct{}, release func())`, `HoldNextRelease() (entered <-chan struct{}, release
   func())` on a clone source's `Release`, `Relocate(id entity.FileID, chunk int)` (a chunk moved to
-  a new block and the old one swept; it stays refused until RFC 9 builds GC's relocation, epic 17's D2), `Evict(id entity.FileID)`, the file's offloaded extents
-  released through the real journal's `Release`. That call answers `ErrNotImplemented` until S6, so
-  a row that evicts stays red past epic 17 until S6; the engine's own eviction, `evict` and its
-  loop, is epic 18's, and no row here needs it. Fetches are held and chunks corrupted through
-  `FaultRemote`; `K` is forced small with `NewWithSmallBatches`.
+  a new block and the old one swept; it stays refused until RFC 9 builds GC's relocation, epic 17's D2); `Evict(id entity.FileID) error` landed
+  with T12.2 and is real: the journal's `Release` already works; the engine's own eviction, `evict`
+  and its loop, is epic 18's, and no row here needs it. Fetches are held and chunks corrupted with
+  `Hold` and `Flip` rules on `Remote()`; `K` is forced small with `NewWithSmallBatches`.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -505,7 +543,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   made real by epic 18: `DestroyDataKey(ns entity.NamespaceID)`, `DestroyMasterKey()`,
   `MarkRecordDestroyed(ns entity.NamespaceID)`, `DestroyCurrent(ns entity.NamespaceID)`,
   `HoldBetweenPinAndCommit()`, `HoldBetweenCommitAndMark()`. The quota, `413`, `403` and outage legs
-  are `FaultRemote` rules.
+  are `Fail` rules on `Remote()`.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -535,8 +573,8 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   engine's work queue is not built` until epic 14. Proposed, made real by epic 20: `SalvageTo(dir
   string)`, refusing with `fixture: the salvage export is not built`, and `LeaveTag(tag
   journal.ShareTag, n int64)`, n bytes left on the real journal under a tag no share record names,
-  for the next restart to strand. Drift is raised through a `FaultRemote`
-  rule, made real by epic 16. No control drops a dispatch wakeup: that leg of "§6.1.1 a stuck run"
+  for the next restart to strand. Drift is raised through a rule on
+  `Remote()`, made real by epic 16. No control drops a dispatch wakeup: that leg of "§6.1.1 a stuck run"
   is epic 13's single-instance test, which epic 14's T14.9 names in the row's place.
   In `rfc8_health_test.go`, used there only: an undecodable value written at a file's ref key
   through the fixture's `kv.KV` and restored, kind 3, as `TestRFC8B_RemovalWedge`'s `refsFault`
@@ -606,22 +644,26 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 
 - **Track:** the team. **Depends on:** T12.4.
 - **Covers:** R5 to R7, R55 to R58.
-- **Deliverables:** `TestRFC8C_Reseed` in `rfc8_reseed_test.go`; a subtest `the pool half` of
-  `TestRFC8C_Settings` (D7); `TestRFC14_L9` in `rfc14_test.go`, through the fixture's open-state
-  table, evicting through epic 18's loop on occupancy, as `TestRFC8B_OccupancyTriggersEviction`
-  does, never through T12.3's `Evict`, so it needs nothing of T12.3; a subtest `the offload half` of
-  `TestV20`, run in `TestV20` itself rather than through `overBoth`, with `compose` passing the
-  options to `enginetest.New`; their entries.
+- **Deliverables:** `TestRFC8C_Reseed` in `rfc8_reseed_test.go`; `TestRFC8C_SettingsPoolHalf`, a
+  top-level test in `rfc8_halves_test.go` beside `TestRFC8C_Settings` (D5, D7); `TestRFC14_L9` in
+  `rfc14_test.go`, through the fixture's open-state table, evicting through epic 18's loop on
+  occupancy, as `TestRFC8B_OccupancyTriggersEviction` does, never through T12.3's `Evict`, so it
+  needs nothing of T12.3; `TestV20OffloadHalf`, a top-level test in
+  `internal/vfs/integration/offload_rows_test.go` under `engine_offload`, run on its own rather than
+  through `overBoth`, passing the options to `enginetest.New`, with `./internal/vfs/integration/...`
+  added to the `engine-offload` suite's `cmd` (D9); their entries. Every file this subtask writes
+  carries `engine_offload`, and none of them is an `engine_conformance` file.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
   | §2.5 reseed | `TestRFC8C_Reseed` | c, ch, s, `WithRefs` | carver | 19 |
-  | §2.4 settings, pool half | `TestRFC8C_Settings/the_pool_half` | c, ch, s | carver | 16 |
+  | §2.4 settings, pool half | `TestRFC8C_SettingsPoolHalf` | c, ch, s | carver | 16 |
   | L9 | `TestRFC14_L9` | c, ch, s | carver | 18 |
-  | V20, offload half | `TestV20/the_offload_half` | c, ch, s | carver | 18 |
+  | V20, offload half | `TestV20OffloadHalf` | c, ch, s | carver | 18 |
 - **Acceptance criteria:**
   - Each row is written whole as R55 to R58 state it and graded known at its message;
-    `TestRFC8C_Settings` and `TestV20`'s other subtests stay green.
+    `TestRFC8C_Settings` and `TestV20` are unchanged and stay green, and `engine-conformance` runs
+    as it did.
 - **Tests:** the four, red.
 - **Rules:** none beyond §2.
 

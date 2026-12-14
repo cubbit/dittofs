@@ -614,6 +614,164 @@ func testUsageFollowsOwner(t *testing.T, kvo Opener) {
 	}
 }
 
+// A bare number's usage is its own: a uid and the gid of the same number,
+// 12 and 13 beside root and anonymous, whose IDs a bare number's form sits
+// next to, each total only its own files, before the fold and after it.
+func testUsageOfBareNumbers(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	u, g := entity.NumericUser, entity.NumericGroup
+	want := map[entity.Principal]entity.Usage{}
+	for i, c := range []struct {
+		owner, group entity.Principal
+		bytes        int64
+	}{
+		{u(1000), g(1000), 1 << 20},
+		{u(12), g(13), 2 << 20},
+		{entity.RootPrincipal, entity.AnonymousPrincipal, 4 << 20},
+		{u(13), g(12), 8 << 20},
+	} {
+		h, made := f.create(f.admin, f.root, fmt.Sprint("f", i), metadata.NewFile{Type: entity.Regular, Mode: 0o644,
+			Attrs: entity.Attrs{}.WithOwner(c.owner).WithGroup(c.group)})
+		_, id, err := h.Parse()
+		must(t, err)
+		failed, err := f.s.Existence().Commit(ctx, []metadata.PendingExistence{{Share: f.share.ID, File: id,
+			Ops: []metadata.PendingOp{{Version: entity.VersionOf(made.Version.Counter() + 1), Kind: metadata.OpWrite,
+				Extent: entity.Extent{Length: c.bytes}, Mtime: time.Now(), Ctime: time.Now()}}}}, nil)
+		must(t, err)
+		must(t, failed[id])
+		for _, p := range []entity.Principal{c.owner, c.group} {
+			want[p] = entity.Usage{Bytes: want[p].Bytes + c.bytes, Files: want[p].Files + 1}
+		}
+	}
+	c := f.s.Capacity()
+	for _, fold := range []bool{false, true} {
+		if fold {
+			_, err := c.FoldUsage(ctx, f.share.ID, 0)
+			must(t, err)
+		}
+		for p, w := range want {
+			got, err := c.PrincipalUsage(ctx, f.share.ID, p)
+			must(t, err)
+			if got != w {
+				t.Errorf("usage of %v (folded %v) = %+v, want %+v", p, fold, got, w)
+			}
+		}
+	}
+}
+
+// A per-principal total the fold brings back to zero is dropped, not kept:
+// a bare number a file was chowned to and back away from leaves no row its
+// usage read scans.
+func testZeroTotalsDropped(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	c := f.s.Capacity()
+	var hs []entity.Handle
+	for i := range 16 {
+		h, _ := f.create(f.admin, f.root, fmt.Sprint("f", i), regular(0o644))
+		f.wrote(h, 1<<10)
+		hs = append(hs, h)
+	}
+	n := entity.NumericUser(5000)
+	scanned := func() int {
+		t.Helper()
+		f.foldUsage()
+		f.c.Take()
+		_, err := c.PrincipalUsage(ctx, f.share.ID, n)
+		must(t, err)
+		return int(f.c.Take().Scanned)
+	}
+	file, err := f.s.Files().Get(ctx, f.admin, hs[0])
+	must(t, err)
+	for i, h := range hs {
+		must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithOwner(entity.NumericUser(uint32(5000+i))).WithGroup(entity.NumericGroup(uint32(5000+i))), nil, nil)))
+	}
+	if held := scanned(); held == 0 {
+		t.Fatalf("a usage read of %v, which owns a file, scanned no row: the case shows nothing", n)
+	}
+	for _, h := range hs {
+		must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, h, entity.Attrs{}.WithOwner(file.Owner).WithGroup(file.Group), nil, nil)))
+	}
+	if after := scanned(); after != 0 {
+		t.Errorf("a usage read of %v scanned %d rows once its usage folded back to zero, want 0", n, after)
+	}
+}
+
+// A usage read reads its own target's totals: the rows a share's, an
+// owner's, a group's and a project's usage read scan do not grow with how
+// many owners the share has, and each total stays right after chowns whose
+// deltas are not folded yet, and after they are.
+func testUsageReadsOnlyItsTarget(t *testing.T, kvo Opener) {
+	const size = 1 << 10
+	u, g := entity.NumericUser, entity.NumericGroup
+	reads := func(n int) [4]int {
+		f := newFS(t, kvo, entity.FoldIdentity)
+		c := f.s.Capacity()
+		tree, _ := f.create(f.admin, f.root, "tree", directory(0o777))
+		p, err := f.s.Files().SetProject(ctx, f.admin, tree)
+		must(t, err)
+		f.foldUsage()
+		share0, err := c.Usage(ctx, f.share.ID)
+		must(t, err)
+		project0, err := c.ProjectUsage(ctx, f.share.ID, p)
+		must(t, err)
+		var hs []entity.Handle
+		for i := range n {
+			h, _ := f.create(f.admin, tree, fmt.Sprint("f", i), metadata.NewFile{Type: entity.Regular, Mode: 0o644,
+				Attrs: entity.Attrs{}.WithOwner(u(uint32(5000 + i))).WithGroup(g(uint32(5000 + i)))})
+			f.wrote(h, size)
+			hs = append(hs, h)
+		}
+		one := entity.Usage{Bytes: size, Files: 1}
+		all := entity.Usage{Bytes: int64(n) * size, Files: int64(n)}
+		check := func(when string, want map[string]entity.Usage) {
+			t.Helper()
+			for name, read := range map[string]func() (entity.Usage, error){
+				"share":      func() (entity.Usage, error) { return c.Usage(ctx, f.share.ID) },
+				"project":    func() (entity.Usage, error) { return c.ProjectUsage(ctx, f.share.ID, p) },
+				"owner 5000": func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, u(5000)) },
+				"group 5000": func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, g(5000)) },
+				"owner 9000": func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, u(9000)) },
+				"group 9000": func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, g(9000)) },
+			} {
+				got, err := read()
+				must(t, err)
+				if got != want[name] {
+					t.Errorf("n=%d %s: %s usage %+v, want %+v", n, when, name, got, want[name])
+				}
+			}
+		}
+		plus := func(a, b entity.Usage) entity.Usage {
+			return entity.Usage{Bytes: a.Bytes + b.Bytes, Files: a.Files + b.Files}
+		}
+		check("unfolded", map[string]entity.Usage{"share": plus(share0, all), "project": plus(project0, all), "owner 5000": one, "group 5000": one})
+		f.foldUsage()
+		var rows [4]int
+		for i, read := range []func() (entity.Usage, error){
+			func() (entity.Usage, error) { return c.Usage(ctx, f.share.ID) },
+			func() (entity.Usage, error) { return c.ProjectUsage(ctx, f.share.ID, p) },
+			func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, u(5000)) },
+			func() (entity.Usage, error) { return c.PrincipalUsage(ctx, f.share.ID, g(5000)) },
+		} {
+			f.c.Take()
+			_, err := read()
+			must(t, err)
+			rows[i] = f.c.Take().Scanned
+		}
+		must(t, errOf(f.s.Files().SetAttrs(ctx, f.admin, hs[0], entity.Attrs{}.WithOwner(u(9000)).WithGroup(g(9000)), nil, nil)))
+		moved := map[string]entity.Usage{"share": plus(share0, all), "project": plus(project0, all), "owner 9000": one, "group 9000": one}
+		check("after a chown, unfolded", moved)
+		f.foldUsage()
+		check("after a chown, folded", moved)
+		return rows
+	}
+	few, many := reads(1), reads(64)
+	for i, name := range []string{"share", "project", "owner", "group"} {
+		if many[i] != few[i] {
+			t.Errorf("the %s usage read scanned %d rows with 64 owners, %d with one: want the same", name, many[i], few[i])
+		}
+	}
+}
+
 // RFC 16 §4.4: folding a directory's time deltas changes nothing a Get
 // returns, the version floor included, and leaves its Get no deltas to
 // scan.

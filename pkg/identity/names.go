@@ -13,7 +13,9 @@ import (
 type Identities interface {
 	// Spell returns p's spelling in scheme, or vfserr.ErrUnknownPrincipal.
 	Spell(ctx context.Context, p entity.Principal, scheme Scheme) (Spelling, error)
-	// Find returns the principal holding s, or vfserr.ErrUnknownPrincipal.
+	// Find returns the principal holding s, or vfserr.ErrUnknownPrincipal;
+	// with no directory configured, a uid or gid no record holds is its own
+	// principal, entity.NumericUser or entity.NumericGroup.
 	Find(ctx context.Context, s Spelling, o FindOpts) (entity.Principal, error)
 }
 
