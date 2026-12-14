@@ -1182,7 +1182,7 @@ are refused ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20
 > a metadata transaction only where its extent holds committed content that no
 > recorded sync mark covers yet, as a whole-file flush usually does, and then for
 > one group commit shared across the burst ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal), the marks wait). The
-> price is the lost-device case above: appends, hole fills and truncates up answered within the
+> price is the lost-device case above: appends, hole fills and truncates up synced within the
 > last group-commit age, on a device that is gone, read as a shorter file or a
 > hole rather than as **Lost**; the share's incarnation rises, so the write
 > verifier changes. Overturned by a deployment that cannot accept that window,

@@ -38,8 +38,7 @@ type soakOp struct {
 	// operations leave. The engine answers it once its journal record is
 	// durable, and its group commit commits it lazily (pkg/engine/remove.go,
 	// Truncate). The model still acknowledges it only at a later Commit, as an
-	// unstable write is, which is weaker than the engine's promise; a
-	// follow-up will change the model.
+	// unstable write is, which is weaker than the engine's promise.
 	grow bool
 	// acked is set once the client was told the op is durable: a stable
 	// write, a shrinking truncate or a deallocate answered success, or an
@@ -148,9 +147,8 @@ func (m *soakModel) file(name string, created time.Time) *fileModel {
 // decision: a growing truncate is not acknowledged when it answers, only by a
 // later Commit of the same process. This is weaker than the engine's promise:
 // the engine answers a grow once its journal record is durable, so a crash
-// keeps it, and only its existence commit is lazy (RFC 8 section 8). The model
-// is kept as it is for now. A follow-up issue will track making it
-// acknowledge a grow when it answers.
+// keeps it, and only its existence commit is lazy (RFC 8 section 8). Withdraw
+// this once the model acknowledges a grow when it answers.
 func (f *fileModel) add(op *soakOp, stable bool) *soakOp {
 	op.acked = op.done && (stable || op.kind == opDeallocate || op.kind == opTruncate && !op.grow)
 	f.ops = append(f.ops, op)
