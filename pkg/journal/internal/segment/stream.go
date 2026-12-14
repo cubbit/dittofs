@@ -1023,22 +1023,22 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			// rolls at least once whatever the record's own width.
 			rolled = true
 		}
-		if !roll {
-			if r.Bounded && !rolled && hasPayload {
-				// The grant's claim cuts the record short of the physical
-				// room: place at most the claim in the segment this call
-				// began on, and let the caller's next call roll the rest.
-				place := min(int64(len(body.Payload)), max(r.HeldRoom, 0))
-				if place < placed {
-					if place < 1 || r.Whole {
-						roll = true
-						rolled = true
-					} else {
-						h.Extent.Len = place
-						size, placed = h.Size(), place
-					}
+		if !roll && r.Bounded && !rolled && hasPayload {
+			// The grant's claim cuts the record short of the physical
+			// room: place at most the claim in the segment this call
+			// began on, and let the caller's next call roll the rest.
+			place := min(int64(len(body.Payload)), max(r.HeldRoom, 0))
+			if place < placed {
+				if place < 1 || r.Whole {
+					roll = true
+					rolled = true
+				} else {
+					h.Extent.Len = place
+					size, placed = h.Size(), place
 				}
 			}
+		}
+		if !roll {
 			// The seal's reserve bounds the room (R11): a record fits when
 			// what remains after it still holds the marker, a footer entry
 			// for every record in the segment — this one included — and
