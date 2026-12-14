@@ -132,13 +132,19 @@ func TestStartRefusesUnsupported(t *testing.T) {
 		{registry.Fixture{Profile: "badger-gcs"}, `the "badger-gcs" profile`},
 		{registry.Fixture{Profile: "memory", Client: "namespace"}, "only for a server that serves NFS"},
 	} {
+		want := tc.want
+		if tc.f.Client == "namespace" && runtime.GOOS != "linux" {
+			// Where dt sets up no namespaced client, that refusal comes first,
+			// whatever the server serves.
+			want = "namespaced clients only on Linux"
+		}
 		out := t.TempDir()
 		_, err := Start(t.Context(), tc.f, t.TempDir(), out, &strings.Builder{})
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%+v: Start returned %v, want a refusal naming %q", tc.f, err, tc.want)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: Start returned %v, want a refusal naming %q", tc.f, err, want)
 		}
-		if why := Unsupported(&tc.f, runtime.GOOS); !strings.Contains(why, tc.want) {
-			t.Errorf("%+v: Unsupported %q, want it naming %q, so dt run and dt list skip it", tc.f, why, tc.want)
+		if why := Unsupported(&tc.f, runtime.GOOS); !strings.Contains(why, want) {
+			t.Errorf("%+v: Unsupported %q, want it naming %q, so dt run and dt list skip it", tc.f, why, want)
 		}
 		if ents, _ := os.ReadDir(out); len(ents) != 0 {
 			t.Errorf("%+v: the refused start left %s in its output directory, want nothing", tc.f, ents[0].Name())
