@@ -1223,15 +1223,19 @@ host_state() {
     done
 }
 
+# finish: stops what runs, scores the night and posts it. Only a run that took the lock stops the
+# server or removes the build and the run's state: until it does, they are the lock holder's.
 finish() {
     local rc=$?
     set +e
     # decision: a status the known entry's "exited 3" would match, 3 or 30 to 39, leaves as 1: only
     # the refusal below exits 3.
     case "$rc" in 3 | 3?) rc=1 ;; esac
-    test -z "$STARTED" || stop "$STARTED"
-    test -z "$STATE" || host_state after
-    rm -rf "$WORK/build" "$RUN"
+    if test -n "$LOCKED"; then
+        test -z "$STARTED" || stop "$STARTED"
+        test -z "$STATE" || host_state after
+        rm -rf "$WORK/build" "$RUN"
+    fi
     if ! python3 "$HERE/score.py" "$NIGHT" "$REPO" >"$NIGHT/slack.txt"; then
         echo ":x: Nightly performance: scoring failed, see $NIGHT/night.log" >"$NIGHT/slack.txt"
         # A failure that repeats the last posted night's is not new: it replies in the open alert's
@@ -1303,7 +1307,7 @@ sys.exit(not (failures
     log "end ($rc): $(head -1 "$NIGHT/slack.txt")"
     exit "$rc"
 }
-STARTED="" STATE=""
+STARTED="" STATE="" LOCKED=""
 trap finish EXIT
 
 # Results and fetched trees older than 30 days go (the tree in use was touched as it started).
@@ -1316,6 +1320,7 @@ if ! flock -w "${LOCK_WAIT:-1800}" 9; then
     log "not run: $LOCK stayed locked"
     exit 75
 fi
+LOCKED=yes
 reclaim_competitors
 step build - - 900 || true
 host_state before
