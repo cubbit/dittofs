@@ -144,8 +144,8 @@ func (s *Sched) regate(x *store) {
 }
 
 // setBound sets st's per-store bound, from one to the cap, and moves the
-// store as its new bound puts it. Only tests call it until the throttle limit
-// sets the bound. It panics on a store not registered.
+// store as its new bound puts it: Throttle and Recover set it, and tests set
+// it directly. It panics on a store not registered.
 //
 // decision: a bound is at least one worker: at zero a store holding no
 // worker would be off the ring with no Done to bring it back.

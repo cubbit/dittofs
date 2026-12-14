@@ -85,14 +85,16 @@ type Entry struct {
 	fc     *flowClass
 	state  uint8
 	charge int64
+	kept   bool // requeued and queued: it keeps its admission (Requeue)
 }
 
-// The states of an entry: neither queued nor dispatched, queued, or holding
-// a worker.
+// The states of an entry: neither queued nor dispatched, queued, holding a
+// worker, or queued at its flow's head waiting out a throttled try's backoff.
 const (
 	idle uint8 = iota
 	waiting
 	granted
+	backoff
 )
 
 // Config is what New builds a scheduler from, all of it from pool's fixed
@@ -253,7 +255,9 @@ type flowClass struct {
 	n       node[*flowClass]
 	queue   node[*Entry] // sentinel
 	len     int
-	deficit int64 // nanoseconds, negative in debt
+	kept    int    // requeued entries queued, all ahead of every other entry
+	last    *Entry // the last released entry queued, nil when none: released entries lead the queue
+	deficit int64  // nanoseconds, negative in debt
 	running int
 	turn    bool // it holds the flow cursor mid-turn
 	where   uint8
@@ -472,9 +476,10 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 	return victims, nil
 }
 
-// Remove takes a queued entry out of its queue and reports true. For an
-// entry already dispatched, refused or removed it changes nothing and
-// reports false; a dispatched entry's caller then calls Done(e, 0).
+// Remove takes a queued entry, one in backoff included, out of its queue and
+// reports true. For an entry already dispatched, refused or removed it
+// changes nothing and reports false; a dispatched entry's caller then calls
+// Done(e, 0).
 //
 // decision: removing a flow's head re-judges nothing: a head with a larger
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,
@@ -485,7 +490,7 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // release drops what they gave past its debt and a quantum.
 // Revisit if a profile shows stores capped beside flows that then park.
 func (s *Sched) Remove(e *Entry) (queued bool) {
-	if e.state != waiting {
+	if e.state != waiting && e.state != backoff {
 		return false
 	}
 
@@ -494,6 +499,8 @@ func (s *Sched) Remove(e *Entry) (queued bool) {
 
 	if e.fc.len == 0 {
 		s.emptied(e.fc)
+	} else {
+		s.rehead(e.fc)
 	}
 
 	return true
@@ -694,8 +701,12 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 		s.inflight++
 		s.recount(sc)
 
-		if fc.len == 0 {
+		switch {
+		case fc.len == 0:
 			s.emptied(fc)
+			s.endVisit(k, sc)
+		case fc.head().state == backoff:
+			s.withdraw(fc)
 			s.endVisit(k, sc)
 		}
 
@@ -857,8 +868,10 @@ func (s *Sched) catchUp(sc *storeClass) {
 	sc.rec, sc.recSum = k.round, k.qsum
 }
 
-// runnable places a flow whose queue was empty and now holds one entry: on
-// its store's ring, or parked when a correction left it in debt.
+// runnable places a flow whose head can run and which is on no ring, wheel or
+// capped list, its queue just refilled or its hold just ended: on its store's
+// ring, or parked when a correction left it in debt. A refilled flow with
+// nothing running has a deficit of zero, which never parks.
 func (s *Sched) runnable(fc *flowClass) {
 	sc := fc.sc
 	s.settle(sc)
@@ -870,7 +883,7 @@ func (s *Sched) runnable(fc *flowClass) {
 		fc.paid = sc.round + 1
 	}
 
-	if fc.running > 0 && s.parkIfShort(fc) {
+	if s.parkIfShort(fc) {
 		return
 	}
 
@@ -1165,10 +1178,29 @@ func (s *Sched) parked(fc *flowClass) bool {
 // forgives its debt once its running entries are done, and takes its store
 // off the ring, or out of the store wheel, when nothing else of it waits.
 func (s *Sched) emptied(fc *flowClass) {
-	sc := fc.sc
-	s.settle(sc)
 	s.drop(fc)
 	fc.paid = 0
+	s.withdraw(fc)
+}
+
+// withdraw takes fc out of its store's ring, flow wheel or capped list, and
+// its store off the ring, or out of the store wheel, when nothing else of it
+// waits. A turn it held is cut as a cap cuts one, so a flow withdrawn
+// mid-turn, its next head held in backoff, keeps at most one own quantum of
+// credit for its next turn.
+//
+// decision: a parked flow withdrawn for a hold loses the quanta its store's
+// rounds gave it since it parked; it rejoins at its release with the deficit
+// it parked with, and parks again for the whole of its debt. That only
+// delays it. Credit it as release does if a profile shows held flows waiting
+// out debts they had paid.
+func (s *Sched) withdraw(fc *flowClass) {
+	sc := fc.sc
+	s.settle(sc)
+
+	if fc.turn {
+		s.cutTurn(fc)
+	}
 
 	switch {
 	case s.parked(fc):
@@ -1224,9 +1256,24 @@ func (s *Sched) enqueue(e *Entry) {
 // unqueue unlinks a queued entry from its flow's queue and the age list, and
 // stops counting it a waiter.
 func (s *Sched) unqueue(e *Entry) {
+	if e == e.fc.last {
+		// Released entries lead the queue, so the one before it is released
+		// too, or the sentinel.
+		if p := e.n.prev; p == &e.fc.queue {
+			e.fc.last = nil
+		} else {
+			e.fc.last = p.v
+		}
+	}
+
 	e.n.unlink(&s.ops)
 	e.fc.len--
 	s.wait(e.fc.f, -1)
+
+	if e.kept {
+		e.fc.kept--
+		e.kept = false
+	}
 
 	if e.sn.next != nil {
 		e.sn.unlink(&s.ops)

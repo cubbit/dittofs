@@ -89,9 +89,20 @@ import (
 //   - Displacement ties go to the first flow key after the last victim's,
 //     wrapping; a demand whose own queue is full evicts too.
 //
-//   - The per-store bound stays at the cap: nothing outside the package lowers
-//     it yet, so the model has no bound below the cap; it gains one with the
-//     work that sets the bound.
+//   - The throttle limit is the per-store bound: a throttling reply lowers it
+//     to half what the store holds, at least one and at most the bound
+//     already set, and a clean completion raises it by one up to the cap. At
+//     the cap it is inert; below it a store at its bound is off the ring at
+//     its cap whatever else waits, never sits in the store wheel, and does
+//     not count as waiting, so another store may pass its cap beside it.
+//
+//   - A requeued entry goes back to its flow's head in backoff and keeps its
+//     admission: it is a waiter, never displaced, evicted or refused, and
+//     its throttled try's worker-time is not corrected. A released one moves
+//     to the head. A flow whose head is in backoff is held: on no ring, wheel
+//     or capped list, a turn it held cut as a cap cuts one, and back through
+//     runnable once its head can run; a parked flow held loses the credit its
+//     rounds gave it.
 //
 //   - A turn a cap cuts short keeps its credit only up to one quantum of its
 //     own store, the quantum it parks in (the decision: at cutTurn).
@@ -176,6 +187,7 @@ const (
 	idle state = iota
 	waiting
 	granted
+	backoff
 )
 
 type mEntry struct {
@@ -183,6 +195,7 @@ type mEntry struct {
 	fc     *mFC
 	state  state
 	charge int64
+	kept   bool // requeued and queued
 }
 
 type mStore struct {
@@ -190,6 +203,7 @@ type mStore struct {
 	rate    int64
 	est     int64
 	held    int
+	bound   int
 	flows   int
 	removed bool
 	sc      [nClasses]*mSC
@@ -448,7 +462,7 @@ func roundsFor(need, q int64) uint64 {
 // The registry.
 
 func (m *model) addStore(k sched.StoreKey, rate int64) {
-	x := &mStore{key: k, rate: max(rate, 1)}
+	x := &mStore{key: k, rate: max(rate, 1), bound: m.cfg.Cap}
 	x.est = m.charge(x, m.cfg.MaxBlock)
 
 	for c := range x.sc {
@@ -656,7 +670,7 @@ func (m *model) victim(caller *mFlow, c sched.Class, holders int) *mEntry {
 
 func lowestOf(f *mFlow, c sched.Class) *mFC {
 	for k := nClasses - 1; k >= int(c); k-- {
-		if len(f.fc[k].queue) > 0 {
+		if slices.ContainsFunc(f.fc[k].queue, func(me *mEntry) bool { return !me.kept }) {
 			return f.fc[k]
 		}
 	}
@@ -688,14 +702,16 @@ func (m *model) unqueue(me *mEntry) {
 	me.fc.f.waiters--
 	m.waiters--
 
-	if me.e.Class == sched.Speculation {
+	if me.e.Class == sched.Speculation && !me.kept {
 		m.spec = dropFrom(m.spec, me)
 	}
+
+	me.kept = false
 }
 
 func (m *model) remove(e *sched.Entry) bool {
 	me, ok := m.entries[e]
-	if !ok || me.state != waiting {
+	if !ok || me.state != waiting && me.state != backoff {
 		return false
 	}
 
@@ -715,6 +731,8 @@ func (m *model) remove(e *sched.Entry) bool {
 
 	if len(me.fc.queue) == 0 {
 		m.emptied(me.fc)
+	} else {
+		m.rehead(me.fc)
 	}
 
 	return true
@@ -853,8 +871,12 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 		m.inflight++
 		m.recount(sc)
 
-		if len(fc.queue) == 0 {
+		switch {
+		case len(fc.queue) == 0:
 			m.emptied(fc)
+			m.endVisit(k, sc)
+		case fc.queue[0].state == backoff:
+			m.withdraw(fc)
 			m.endVisit(k, sc)
 		}
 
@@ -1039,7 +1061,7 @@ func (m *model) runnable(fc *mFC) {
 
 	// The check counts from the store's sum once it has caught up: rounds
 	// its store sat out before the refill are not owed the flow.
-	if fc.running == 0 || !m.parkIfShort(fc) {
+	if !m.parkIfShort(fc) {
 		fc.where = onRing
 		m.ringFlow(fc)
 	}
@@ -1076,12 +1098,25 @@ func (m *model) ringFlow(fc *mFC) {
 	case inWheel:
 		m.unwheelStore(sc)
 		m.catchUp(sc)
-		m.joinRing(sc)
+		m.joinStore(sc)
 	case off:
-		m.joinRing(sc)
+		m.joinStore(sc)
 	case atCap:
 		m.recount(sc)
 	}
+}
+
+// joinStore puts sc back on its class's ring, or off it at its cap while it
+// holds its bound.
+func (m *model) joinStore(sc *mSC) {
+	if m.atBound(sc.st) {
+		sc.where = atCap
+		m.recount(sc)
+
+		return
+	}
+
+	m.joinRing(sc)
 }
 
 func (m *model) joinRing(sc *mSC) {
@@ -1108,6 +1143,13 @@ func (m *model) leaveRing(sc *mSC) {
 }
 
 func (m *model) sitOut(sc *mSC) {
+	if m.atBound(sc.st) {
+		sc.where = atCap
+		m.recount(sc)
+
+		return
+	}
+
 	k := m.cls[sc.c]
 	for _, fc := range sc.wheel {
 		fc.slack, fc.exact = true, false
@@ -1254,10 +1296,20 @@ func (m *model) parked(fc *mFC) bool {
 }
 
 func (m *model) emptied(fc *mFC) {
-	sc := fc.sc
-	m.settle(sc)
 	m.reset(fc)
 	fc.paid = 0
+	m.withdraw(fc)
+}
+
+// withdraw takes fc off its store's ring, wheel or capped list, cutting a
+// turn it held.
+func (m *model) withdraw(fc *mFC) {
+	sc := fc.sc
+	m.settle(sc)
+
+	if fc.turn {
+		m.cutTurn(fc)
+	}
 
 	switch {
 	case m.parked(fc):
@@ -1330,6 +1382,110 @@ func (m *model) done(e *sched.Entry, held time.Duration) {
 	m.uncapFlow(fc.f)
 }
 
+// The throttle limit and the held flow.
+
+func (m *model) setBound(x *mStore, b int) {
+	x.bound = b
+	m.regate(x)
+}
+
+func (m *model) throttle(k sched.StoreKey) int {
+	x, ok := m.stores[k]
+	if !ok || x.removed {
+		return 0
+	}
+
+	m.setBound(x, min(x.bound, max(1, x.held/2)))
+
+	return x.bound
+}
+
+func (m *model) recover(k sched.StoreKey) int {
+	x, ok := m.stores[k]
+	if !ok || x.removed {
+		return 0
+	}
+
+	m.setBound(x, min(x.bound+1, m.cfg.Cap))
+
+	return x.bound
+}
+
+// requeue returns a throttled entry's worker, uncorrected, and puts it at its
+// flow's head behind the released entries, in backoff; on a closed flow or a removed
+// store it is refused as closed.
+func (m *model) requeue(e *sched.Entry) {
+	me, ok := m.entries[e]
+	if !ok || me.state != granted {
+		return
+	}
+
+	me.state = idle
+	fc := me.fc
+	sc := fc.sc
+	x := sc.st
+	m.inflight--
+	x.held--
+	sc.held--
+	fc.running--
+	fc.f.held--
+	m.recount(sc)
+
+	if x.removed {
+		if x.held == 0 {
+			delete(m.stores, x.key)
+		}
+
+		e.Refused = sched.Closed
+
+		return
+	}
+
+	m.regate(x)
+
+	if fc.f.closed {
+		e.Refused = sched.Closed
+
+		return
+	}
+
+	m.settle(sc)
+
+	at := 0
+	for at < len(fc.queue) && fc.queue[at].kept && fc.queue[at].state == waiting {
+		at++
+	}
+
+	fc.queue = slices.Insert(fc.queue, at, me)
+	fc.f.waiters++
+	m.waiters++
+	me.state, me.kept = backoff, true
+	m.rehead(fc)
+	m.uncapFlow(fc.f)
+}
+
+// releaseEntry moves an entry in backoff to its flow's head, dispatchable.
+func (m *model) releaseEntry(e *sched.Entry) {
+	me, ok := m.entries[e]
+	if !ok || me.state != backoff {
+		return
+	}
+
+	fc := me.fc
+	fc.queue = slices.Insert(dropFrom(fc.queue, me), 0, me)
+	me.state = waiting
+	m.rehead(fc)
+}
+
+func (m *model) rehead(fc *mFC) {
+	switch held := fc.queue[0].state == backoff; {
+	case held && fc.where != off:
+		m.withdraw(fc)
+	case !held && fc.where == off:
+		m.runnable(fc)
+	}
+}
+
 func (m *model) correct(me *mEntry, held time.Duration) {
 	fc := me.fc
 	held = max(held, 0)
@@ -1366,7 +1522,12 @@ func (m *model) gated(sc *mSC) bool {
 		others--
 	}
 
-	return sc.st.held >= m.cfg.Cap && others > 0
+	return m.atBound(sc.st) || sc.st.held >= m.cfg.Cap && others > 0
+}
+
+// atBound reports whether x holds its bound, lowered below the cap.
+func (m *model) atBound(x *mStore) bool {
+	return x.bound < m.cfg.Cap && x.held >= x.bound
 }
 
 func (m *model) capStore(sc *mSC) {
@@ -1382,7 +1543,7 @@ func (m *model) capStore(sc *mSC) {
 }
 
 func (m *model) list(sc *mSC) {
-	if want := !sc.ring.empty(); want != sc.inCapped {
+	if want := !m.atBound(sc.st) && !sc.ring.empty(); want != sc.inCapped {
 		if want {
 			k := m.cls[sc.c]
 			k.capped = append(k.capped, sc)
@@ -1426,10 +1587,18 @@ func (m *model) regate(x *mStore) {
 			if m.gated(sc) {
 				m.capStore(sc)
 			}
+		case inWheel:
+			if m.atBound(x) {
+				m.unwheelStore(sc)
+				m.catchUp(sc)
+				m.sitOut(sc)
+			}
 		case atCap:
 			switch {
 			case sc.ring.empty():
-				m.leaveRing(sc)
+				if !m.atBound(x) {
+					m.leaveRing(sc)
+				}
 			case !m.gated(sc):
 				if sc.inCapped {
 					m.uncapList(sc)
@@ -1783,7 +1952,7 @@ func (r *run) steps(n int, stop func() bool) error {
 }
 
 func (r *run) step() {
-	switch op := r.src.intn(100); {
+	switch op := r.src.intn(114); {
 	case op < 30:
 		r.add()
 	case op < 55:
@@ -1800,9 +1969,101 @@ func (r *run) step() {
 		r.addStore()
 	case op < 98:
 		r.setRate()
-	default:
+	case op < 100:
 		r.removeStore()
+	case op < 103:
+		r.throttle()
+	case op < 106:
+		r.recover()
+	case op < 110:
+		r.requeue()
+	default:
+		r.release()
 	}
+}
+
+// anyStore draws a store key ever registered, removed ones included, or 0
+// when none was.
+func (r *run) anyStore() sched.StoreKey {
+	if r.key == 0 {
+		return 0
+	}
+
+	return sched.StoreKey(1 + r.src.intn(int(r.key)))
+}
+
+func (r *run) throttle() {
+	if st := r.anyStore(); st != 0 {
+		r.doLimit(opThrottle, st)
+	}
+}
+
+func (r *run) recover() {
+	if st := r.anyStore(); st != 0 {
+		r.doLimit(opRecover, st)
+	}
+}
+
+// doLimit throttles or recovers st, as kind says, on both.
+func (r *run) doLimit(kind opKind, st sched.StoreKey) {
+	r.record(op{kind, int64(st), 0, 0})
+
+	var got, want int
+	if kind == opThrottle {
+		got, want = r.s.Throttle(st), r.m.throttle(st)
+	} else {
+		got, want = r.s.Recover(st), r.m.recover(st)
+	}
+
+	r.logf("%s(%d) = %d", opNames[kind][len("op"):], st, got)
+
+	if got != want {
+		r.failf("%s(%d) = %d, the model %d", opNames[kind][len("op"):], st, got, want)
+	}
+}
+
+// inState returns the run's entries the model has in state st.
+func (r *run) inState(st ...state) []*sched.Entry {
+	var out []*sched.Entry
+
+	for _, e := range r.ents {
+		if me := r.m.entries[e]; me != nil && slices.Contains(st, me.state) {
+			out = append(out, e)
+		}
+	}
+
+	return out
+}
+
+func (r *run) requeue() {
+	if es := r.inState(granted); len(es) > 0 {
+		r.doRequeue(es[r.src.intn(len(es))])
+	}
+}
+
+func (r *run) doRequeue(e *sched.Entry) {
+	r.record(op{opRequeue, int64(slices.Index(r.ents, e)), 0, 0})
+	r.logf("Requeue(%s)", r.name(e))
+	r.s.Requeue(e)
+	got := e.Refused
+	r.m.requeue(e)
+
+	if got != e.Refused {
+		r.failf("Requeue(%s) left it refused as %v, the model as %v", r.name(e), got, e.Refused)
+	}
+}
+
+func (r *run) release() {
+	if es := r.inState(backoff); len(es) > 0 {
+		r.doRelease(es[r.src.intn(len(es))])
+	}
+}
+
+func (r *run) doRelease(e *sched.Entry) {
+	r.record(op{opRelease, int64(slices.Index(r.ents, e)), 0, 0})
+	r.logf("Release(%s)", r.name(e))
+	r.s.Release(e)
+	r.m.releaseEntry(e)
 }
 
 func (r *run) openFlow() {
@@ -1943,11 +2204,12 @@ func (r *run) next() {
 	}
 
 	// No worker idles while work waits: a nil Next with a worker free
-	// leaves nothing queued in any class.
+	// leaves nothing queued in any class, but behind a head in backoff or on
+	// a store held at its throttle limit.
 	if r.m.inflight < r.m.cfg.Pool {
 		for _, fl := range r.m.flows {
 			for c, fc := range fl.fc {
-				if len(fc.queue) > 0 {
+				if r.m.queued(fc) {
 					r.failf("Next() = nil with %d of %d workers busy and flow %d's %s work queued", r.m.inflight, r.m.cfg.Pool, fl.key, className(sched.Class(c)))
 
 					return
@@ -1986,14 +2248,7 @@ func (r *run) doDone(me *mEntry, t int64) {
 }
 
 func (r *run) remove() {
-	var queued []*sched.Entry
-
-	for _, e := range r.ents {
-		if me := r.m.entries[e]; me != nil && me.state == waiting {
-			queued = append(queued, e)
-		}
-	}
-
+	queued := r.inState(waiting, backoff)
 	if len(queued) == 0 {
 		return
 	}
@@ -2029,6 +2284,10 @@ const (
 	opNext                      //
 	opDone                      // entry index, held
 	opRemove                    // entry index
+	opThrottle                  // store
+	opRecover                   // store
+	opRequeue                   // entry index
+	opRelease                   // entry index
 )
 
 var opNames = [...]string{
@@ -2041,6 +2300,10 @@ var opNames = [...]string{
 	opNext:        "opNext",
 	opDone:        "opDone",
 	opRemove:      "opRemove",
+	opThrottle:    "opThrottle",
+	opRecover:     "opRecover",
+	opRequeue:     "opRequeue",
+	opRelease:     "opRelease",
 }
 
 func (r *run) record(o op) { r.ops = append(r.ops, o) }
@@ -2081,13 +2344,31 @@ func replay(cfg sched.Config, ops []op) *run {
 
 			r.doDone(me, o.b)
 		case opRemove:
-			if me := r.entry(o.a); me == nil || me.state != waiting {
+			if me := r.entry(o.a); me == nil || me.state != waiting && me.state != backoff {
 				r.failf("replay op %d: entry %d not waiting", i, o.a)
 
 				break
 			}
 
 			r.doRemove(r.ents[o.a])
+		case opThrottle, opRecover:
+			r.doLimit(o.kind, sched.StoreKey(o.a))
+		case opRequeue:
+			if me := r.entry(o.a); me == nil || me.state != granted {
+				r.failf("replay op %d: entry %d not held", i, o.a)
+
+				break
+			}
+
+			r.doRequeue(r.ents[o.a])
+		case opRelease:
+			if me := r.entry(o.a); me == nil || me.state != backoff {
+				r.failf("replay op %d: entry %d not in backoff", i, o.a)
+
+				break
+			}
+
+			r.doRelease(r.ents[o.a])
 		default:
 			r.failf("replay op %d: unknown kind %d", i, o.kind)
 		}
@@ -2150,7 +2431,7 @@ func className(c sched.Class) string {
 // entry, its flow not parked for a debt its store's rounds, caught up, have
 // not yet reached. A parked flow is not work waiting.
 func (m *model) waits(fc *mFC) bool {
-	if len(fc.queue) == 0 || fc.f.closed {
+	if len(fc.queue) == 0 || fc.f.closed || fc.queue[0].state == backoff {
 		return false
 	}
 
@@ -2165,6 +2446,13 @@ func (m *model) waits(fc *mFC) bool {
 	}
 
 	return fc.due <= round
+}
+
+// queued reports whether fc has an entry queued that no hold or throttle
+// limit keeps from running: its head not in backoff, its store not held at
+// its throttle limit below the cap. Debt does not count, as waits' does.
+func (m *model) queued(fc *mFC) bool {
+	return len(fc.queue) > 0 && fc.queue[0].state != backoff && !m.atBound(fc.f.st)
 }
 
 // storeWaits reports whether x has work that can run in class c.
@@ -2275,6 +2563,7 @@ type dispatch struct {
 	flowHeld  map[sched.FlowKey]int
 	stores    map[sched.StoreKey][nClasses]bool // work that can run, per class
 	flows     map[sched.FlowKey][nClasses]bool
+	bound     map[sched.StoreKey]int // the throttle limit
 	// n is the fair share's divisor per class, and lag marks the stores
 	// spliced back from the store wheel and not yet visited: the scheduler
 	// counts neither them nor their work until their visit, within a round.
@@ -2290,6 +2579,7 @@ func (r *run) dispatchState() dispatch {
 		stores:    map[sched.StoreKey][nClasses]bool{},
 		flows:     map[sched.FlowKey][nClasses]bool{},
 		lag:       map[sched.StoreKey][nClasses]bool{},
+		bound:     map[sched.StoreKey]int{},
 	}
 
 	for _, fl := range m.flows {
@@ -2300,7 +2590,7 @@ func (r *run) dispatchState() dispatch {
 			w[c] = m.waits(fl.fc[c])
 
 			for h := c + 1; h < nClasses; h++ {
-				d.higher[h] = d.higher[h] || len(fl.fc[c].queue) > 0
+				d.higher[h] = d.higher[h] || m.queued(fl.fc[c])
 			}
 		}
 
@@ -2308,7 +2598,7 @@ func (r *run) dispatchState() dispatch {
 	}
 
 	for _, x := range m.stores {
-		d.storeHeld[x.key] = x.held
+		d.storeHeld[x.key], d.bound[x.key] = x.held, x.bound
 
 		var w, lag [nClasses]bool
 		for c := range nClasses {
@@ -2345,7 +2635,9 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 	var others, siblings, starved bool
 
 	for k, w := range d.stores {
-		if k != x.key && w[c] {
+		// A store held at its throttle limit, below its cap, does not count
+		// as waiting: its work cannot run.
+		if b := d.bound[k]; k != x.key && w[c] && (b == m.cfg.Cap || d.storeHeld[k] < b) {
 			others = true
 			// A store at its cap can take no worker, so it is not left one;
 			// nor is one spliced back and not yet visited, which the fair
@@ -2360,6 +2652,10 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 		if f != fl.key && w[c] && m.flows[f].st == x {
 			siblings = true
 		}
+	}
+
+	if b := d.bound[x.key]; b < m.cfg.Cap && d.storeHeld[x.key] >= b {
+		r.failf("S17: %s took store %d past its throttle limit %d (it held %d)", r.name(e), x.key, b, d.storeHeld[x.key])
 	}
 
 	if d.storeHeld[x.key] >= m.cfg.Cap && others {
@@ -2539,8 +2835,24 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 func (r *run) check() {
 	m := r.m
 
-	if m.inflight > m.cfg.Pool || m.waiters > m.cfg.Waiters {
-		r.failf("S1/S20: %d in flight of %d, %d waiters of %d", m.inflight, m.cfg.Pool, m.waiters, m.cfg.Waiters)
+	// Requeued entries are waiters past the bound, at most one per worker:
+	// every other waiter stays within the bound, and waiters and running
+	// transfers together within the bound plus the pool.
+	kept := 0
+	for _, me := range m.entries {
+		if me.kept {
+			kept++
+		}
+	}
+
+	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters || m.waiters+m.inflight > m.cfg.Waiters+m.cfg.Pool {
+		r.failf("S1/S20: %d in flight of %d, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, m.waiters, kept, m.cfg.Waiters)
+	}
+
+	for _, x := range m.stores {
+		if x.bound < 1 || x.bound > m.cfg.Cap {
+			r.failf("S17: store %d's throttle limit is %d, outside 1 to the cap %d", x.key, x.bound, m.cfg.Cap)
+		}
 	}
 
 	// The quanta over the stores on the model's ring, the set both derive
@@ -2575,8 +2887,8 @@ func (r *run) check() {
 
 	for _, fl := range m.flows {
 		for c, fc := range fl.fc {
-			if c != int(sched.Demand) && len(fc.queue) > m.cfg.QueueLen {
-				r.failf("S3: flow %d holds %d %s entries, over the queue length %d", fl.key, len(fc.queue), className(sched.Class(c)), m.cfg.QueueLen)
+			if n := len(fc.queue) - keptOf(fc); c != int(sched.Demand) && n > m.cfg.QueueLen {
+				r.failf("S3: flow %d holds %d %s entries not requeued, over the queue length %d", fl.key, n, className(sched.Class(c)), m.cfg.QueueLen)
 			}
 
 			if !fc.sc.ring.has(fc) || !m.cls[c].ring.has(fc.sc) || fc.turn || fc.deficit < 0 {
@@ -2598,6 +2910,17 @@ func (r *run) check() {
 			r.checkPlace(fc)
 		}
 	}
+}
+
+func keptOf(fc *mFC) int {
+	n := 0
+	for _, me := range fc.queue {
+		if me.kept {
+			n++
+		}
+	}
+
+	return n
 }
 
 // cover is the quantum a flow on its ring may be short of its head by: its
@@ -2625,10 +2948,21 @@ func (r *run) checkPlace(fc *mFC) {
 		}
 	}
 
+	// Requeued entries lead the queue, released ones first.
+	for i := 1; i < len(fc.queue); i++ {
+		if a, b := fc.queue[i-1], fc.queue[i]; !a.kept && b.kept || a.state == backoff && b.state != backoff && b.kept {
+			r.failf("model: flow %d's queue holds a requeued entry behind another entry it should precede", fc.f.key)
+		}
+	}
+
+	held := len(fc.queue) > 0 && fc.queue[0].state == backoff
+
 	switch {
 	case len(fc.queue) == 0 && in != 0:
 		r.failf("model: flow %d with nothing queued is on a ring, wheel or capped list", fc.f.key)
-	case len(fc.queue) > 0 && in != 1:
+	case held && (in != 0 || fc.where != off):
+		r.failf("model: flow %d, its head in backoff, is on a ring, wheel or capped list", fc.f.key)
+	case len(fc.queue) > 0 && !held && in != 1:
 		r.failf("model: flow %d with %d queued is on %d of its store's ring, wheel and capped list", fc.f.key, len(fc.queue), in)
 	case len(fc.queue) > 0 && fc.where == onRing && sc.ring.has(fc) && !fc.stale &&
 		satAdd(fc.deficit, r.cover(fc)) < r.m.charge(sc.st, fc.queue[0].e.Size):

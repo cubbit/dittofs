@@ -133,12 +133,13 @@ func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 }
 
 // lowest returns fl's queue of the lowest class at or below c that holds an
-// entry, or nil.
+// entry other than a requeued one, or nil. Requeued entries sit ahead of the
+// rest, so that queue's youngest entry is never requeued.
 func (fl *flow) lowest(c Class) *flowClass {
 	// Class is unsigned, so the decrement past Demand wraps to above every
 	// class and the k < classes guard ends the loop.
 	for k := Speculation; k >= c && k < classes; k-- {
-		if fc := &fl.fc[k]; fc.len > 0 {
+		if fc := &fl.fc[k]; fc.len > fc.kept {
 			return fc
 		}
 	}
