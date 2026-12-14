@@ -102,6 +102,7 @@ func TestTailAllowsTheLargerOfOneAndFivePercent(t *testing.T) {
 		{"no traffic", 0, 3, 1},
 		{"one dispatch on an idle store", 1, 3, 1},
 		{"19 dispatches, 5% rounds to none", 19, 3, 1},
+		{"30 dispatches, 5% rounds down", 30, 3, 1},
 		{"1,000 dispatches", 1000, 60, 50},
 	} {
 		tl := newTail(1)
