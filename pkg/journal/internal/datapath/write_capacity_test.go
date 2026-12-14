@@ -1887,11 +1887,8 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 	var armed, claimerSeen, thiefSeen atomic.Bool
 	claimerParked, thiefParked := make(chan struct{}), make(chan struct{})
 	claimGo, thiefGo := make(chan struct{}), make(chan struct{})
-	var releaseClaim, releaseThief sync.Once
-	letClaim := func() { releaseClaim.Do(func() { close(claimGo) }) }
-	letThief := func() { releaseThief.Do(func() { close(thiefGo) }) }
-	defer letClaim()
-	defer letThief()
+	letClaim := releaser(t, claimGo)
+	letThief := releaser(t, thiefGo)
 
 	c, seam := newTestCore(t, func(o *coreOptions) {
 		o.beforeAppend = func() {
@@ -1936,21 +1933,13 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 		_, err := c.WriteAt(ctx, s, claimer, 0, make([]byte, claimAsk), 1)
 		claimerErr <- err
 	}()
-	select {
-	case <-claimerParked:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the claimer never reached its append")
-	}
+	within(t, claimerParked, "the claimer reaching its append")
 	thiefErr := make(chan error, 1)
 	go func() {
 		_, err := c.WriteAt(ctx, s, thief, 0, make([]byte, thiefAsk), 1)
 		thiefErr <- err
 	}()
-	select {
-	case <-thiefParked:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the spare-holding writer never landed its first piece")
-	}
+	within(t, thiefParked, "the spare-holding writer landing its first piece")
 
 	// Every free ready spare is held aside, so the claimer's displaced
 	// piece answers on a spare its own admission secured or not at all.

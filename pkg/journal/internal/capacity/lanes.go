@@ -286,10 +286,8 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	c.reservedTagged.Add(r.Tag, bytes)
 	g := &Grant{
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds, covered: true,
+		roomPart: roomPart, version: v, heldEntries: adds,
 	}
-	if c.registerCovered(g, ln) {
-		c.selfProtect(g)
-	}
+	c.registerCovered(g, ln)
 	return g, indexCheck{}, nil
 }

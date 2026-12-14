@@ -2122,46 +2122,23 @@ func recalled(c *Capacity) *Capacity {
 	return c
 }
 
-// TestTake_ALaterSpareHoldingTakeProtectsTheCoveredGrant checks the covered
-// write's protection: a covered take carries an empty handle, and a later
-// partly covered take on the same lane transfers one borrowed spare into
-// it. The spare is the victim's to roll on, and returns with its grant.
-func TestTake_ALaterSpareHoldingTakeProtectsTheCoveredGrant(t *testing.T) {
-	o := std()
-	o.spares, o.room = 4, testCap/2
-	r := newRig(t, o)
-
-	covered := r.grant(t, req())
-	if covered.Hold() == nil {
-		t.Fatal("the covered grant carries no handle, want the pool's empty hold")
-	}
-	if covered.Hold().Left() != 0 {
-		t.Fatalf("the covered grant's handle holds %d, want 0", covered.Hold().Left())
-	}
-	q := req()
-	q.Payload = r.room() + 100
-	thief := r.grant(t, q)
-	if !covered.protected {
-		t.Fatal("the covered grant was not protected by the spare-holding take")
-	}
-	if covered.Hold().Left() != 1 {
-		t.Fatalf("the covered grant's handle holds %d, want the transferred 1", covered.Hold().Left())
-	}
-	covered.Release()
-	thief.Release()
-	if pc := r.pool.Counters(); pc.Held != 0 {
-		t.Fatalf("the pool holds %d after both grants released, want 0", pc.Held)
-	}
-}
-
-// TestTake_TwoCoveredGrantsAreBothProtected checks one spare-holding take
-// protects every covered claim open on its lane, not only the first.
-func TestTake_TwoCoveredGrantsAreBothProtected(t *testing.T) {
+// TestTake_SpareHoldingTakeProtectsTheCoveredGrants checks the covered
+// write's protection: a covered take carries an empty handle, and one
+// later partly covered take on the same lane transfers one borrowed spare
+// into every covered claim open on it, not only the first. The spares are
+// the victims' to roll on, and return with their grants.
+func TestTake_SpareHoldingTakeProtectsTheCoveredGrants(t *testing.T) {
 	o := std()
 	o.spares, o.room = 4, testCap/2
 	r := newRig(t, o)
 
 	first := r.grant(t, req())
+	if first.Hold() == nil {
+		t.Fatal("the covered grant carries no handle, want the pool's empty hold")
+	}
+	if first.Hold().Left() != 0 {
+		t.Fatalf("the covered grant's handle holds %d, want 0", first.Hold().Left())
+	}
 	second := r.grant(t, req())
 	q := req()
 	q.Payload = r.room() + 100
@@ -2216,14 +2193,7 @@ func TestTake_ACoveredGrantReleasedBeforeTheTopUpIsNotProtected(t *testing.T) {
 	r := newRig(t, o)
 
 	covered := r.grant(t, req())
-	entered, gate := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	r.holdSpy = func(int) {
-		once.Do(func() {
-			close(entered)
-			<-gate
-		})
-	}
+	entered, release := r.parkFirstHold()
 	q := req()
 	q.Payload = r.room() + 100
 	type result struct {
@@ -2241,7 +2211,7 @@ func TestTake_ACoveredGrantReleasedBeforeTheTopUpIsNotProtected(t *testing.T) {
 		t.Fatal("the thief never reached its hold")
 	}
 	covered.Release()
-	close(gate)
+	release()
 	res := <-done
 	if res.err != nil {
 		t.Fatalf("the thief's take: %v", res.err)
