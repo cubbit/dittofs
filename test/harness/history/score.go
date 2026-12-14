@@ -25,11 +25,14 @@ var protocols = []struct {
 }
 
 // suiteOptions are the option names a suite may put before its profile in a
-// cell's name. An option that runs another server or changes the security
-// environment is excluded from the score; pynfs/minor-2 stays because it runs
-// the same server and grades another protocol version.
+// cell's name: every option the registry gives a scored suite, or the option
+// is read as its cells' profile, and the profile as the version. An option
+// that runs another server or changes the security environment is excluded
+// from the score; pynfs/minor-2 and pynfs/reboot stay because they run the
+// same server, minor-2 grading another protocol version and reboot the same
+// versions across its restart.
 var suiteOptions = map[string][]string{
-	"pynfs":      {"knfsd", "minor-2", "kerberos"},
+	"pynfs":      {"knfsd", "minor-2", "kerberos", "reboot"},
 	"smbtorture": {"kerberos"},
 }
 

@@ -3,10 +3,12 @@ package history
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/cubbit/dittofs/test/harness/registry"
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
@@ -117,6 +119,66 @@ func TestScoreCounts(t *testing.T) {
 		return Line{}, false
 	}(); ok {
 		t.Error("a non-conformance suite scored")
+	}
+}
+
+// pynfs's reboot option runs the same server across a restart of it, so its
+// cells count under their minor version's line with their profile: the option
+// is neither a profile nor a version.
+func TestScoreRebootOption(t *testing.T) {
+	run := report.Run{Name: "r", Cells: []report.Cell{
+		{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
+			testResult("p.t", report.Passed, "", ""),
+		}},
+		{Name: "pynfs/reboot/badger/0", Result: report.Passed, Tests: []report.Test{
+			testResult("REBT1", report.Passed, "", ""),
+		}},
+		{Name: "pynfs/reboot/badger/1", Result: report.Failed, Tests: []report.Test{
+			testResult("REBT2", report.Failed, "", ""),
+		}},
+	}}
+	got := Score([]report.Run{run}, nil)
+	lines := map[string]Tally{}
+	for _, l := range got.Lines {
+		lines[l.Name] = l.Tests
+	}
+	if l := lines["pynfs/0"]; l != (Tally{Passed: 2}) {
+		t.Errorf("pynfs/0: %+v, want the suite's pass and the reboot option's", l)
+	}
+	if l := lines["pynfs/1"]; l != (Tally{Failed: 1}) {
+		t.Errorf("pynfs/1: %+v, want the reboot option's failure", l)
+	}
+	if _, ok := lines["pynfs/badger"]; ok {
+		t.Errorf("the profile read as a version: %+v", got.Lines)
+	}
+	var b bytes.Buffer
+	if err := got.Write(&b, "text"); err != nil {
+		t.Fatal(err)
+	}
+	if s := strings.SplitN(b.String(), "breakdown:", 2)[0]; !regexp.MustCompile(`(?m)profiles: badger( \(|$)`).MatchString(s) {
+		t.Errorf("headline profiles:\n%s", b.String())
+	}
+}
+
+// The score finds a cell's profile after its option, so it must know every
+// option the registry gives a scored suite: one it does not know is read as
+// the profile, and the profile as the version.
+func TestSuiteOptionsCoverTheRegistry(t *testing.T) {
+	r, err := registry.Load("../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range ConformanceSuites() {
+		s := r.Suite(name)
+		if s == nil {
+			t.Errorf("%s: scored, but not in the registry", name)
+			continue
+		}
+		for _, o := range s.Options {
+			if !slices.Contains(suiteOptions[name], o.Name) {
+				t.Errorf("%s/%s: an option of a scored suite that suiteOptions does not name", name, o.Name)
+			}
+		}
 	}
 }
 

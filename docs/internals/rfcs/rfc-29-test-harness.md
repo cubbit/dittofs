@@ -1608,7 +1608,7 @@ CTRF is at version 0.1.0, so `dt` writes one pinned version (§7).
 cell summaries. The conformance suites are NFS's `pjdfstest`, `pynfs`, `cthon04` and `nfstest`, and
 SMB's `wpts` and `smbtorture`. Their options that run another server or change the security
 environment are not scored: `pynfs/knfsd`, `pynfs/kerberos` and `smbtorture/kerberos`.
-`pynfs/minor-2` stays, because it runs the same server and grades the NFSv4.2 tests. The score is an
+`pynfs/minor-2` and `pynfs/reboot` stay, because they run the same server: minor-2 grades the NFSv4.2 tests, and reboot the reboot tests across a restart of it. The score is an
 overall headline, one per protocol, one per suite and version, then one per cell; a cell's name
 carries its suite, option, profile and version, and for `cthon04` and `nfstest` the version line is the mount-option set. A line is `passed / (passed + failed + other)`: a
 pass, a flaky pass and an unexpected pass pass; a new, known or quarantined failure fails, since
