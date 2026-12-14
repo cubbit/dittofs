@@ -2587,3 +2587,52 @@ func TestRollAWholeRecordLargerThanAnEmptySegmentIsRefused(t *testing.T) {
 		t.Fatalf("the refusal left %d spares, want 2: nothing may roll", c.Spares)
 	}
 }
+
+// TestAppendRollStopsAtTheHeldRoomBudget checks a grant's placement budget:
+// a record bounded to 100 payload bytes places exactly 100 in the segment
+// the stream already holds and does not roll; a budget of zero rolls the
+// record into a fresh segment; and a call that had to roll anyway places
+// its record whole in the new segment, the budget naming only the segment
+// the call began on.
+func TestAppendRollStopsAtTheHeldRoomBudget(t *testing.T) {
+	e := rollBuild(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "two content spares ready", e.pool,
+		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
+
+	h0, b0 := streamWriteHeader(streamFileID(1), 0, streamTestBody(1024, 0x10), 7, core.Version{Counter: 1})
+	if _, err := e.s.AppendRoll(h0, b0, segment.Roll{}); err != nil {
+		t.Fatalf("the first append: %v", err)
+	}
+
+	h1, b1 := streamWriteHeader(streamFileID(1), 1024, streamTestBody(1024, 0x20), 7, core.Version{Counter: 2})
+	p, err := e.s.AppendRoll(h1, b1, segment.Roll{Bounded: true, HeldRoom: 100})
+	if err != nil {
+		t.Fatalf("the bounded append: %v", err)
+	}
+	if p.N != 100 || p.Rolled {
+		t.Fatalf("the bounded append placed N=%d rolled=%v, want 100 and false", p.N, p.Rolled)
+	}
+
+	h2, b2 := streamWriteHeader(streamFileID(1), 1024+100, streamTestBody(1024-100, 0x30), 7, core.Version{Counter: 3})
+	p, err = e.s.AppendRoll(h2, b2, segment.Roll{Bounded: true, HeldRoom: 0})
+	if err != nil {
+		t.Fatalf("the zero-budget append: %v", err)
+	}
+	if !p.Rolled || p.N != 1024-100 {
+		t.Fatalf("the zero-budget append placed N=%d rolled=%v, want %d and true", p.N, p.Rolled, 1024-100)
+	}
+
+	// A stream holding no segment rolls for its own reason and then places
+	// the record whole: the budget names only the segment the call began on.
+	e2 := rollBuild(t, 4096, segment.Targets{Content: 4}, nil).withStream(t, 1)
+	awaitCounters(t, "two content spares ready for the fresh stream", e2.pool,
+		func(c segment.PoolCounters) bool { return c.Spares >= 2 })
+	h3, b3 := streamWriteHeader(streamFileID(2), 0, streamTestBody(1024, 0x40), 7, core.Version{Counter: 1})
+	p, err = e2.s.AppendRoll(h3, b3, segment.Roll{Bounded: true, HeldRoom: 0})
+	if err != nil {
+		t.Fatalf("the first append of a fresh stream: %v", err)
+	}
+	if !p.Rolled || p.N != 1024 {
+		t.Fatalf("the fresh stream's append placed N=%d rolled=%v, want 1024 and true", p.N, p.Rolled)
+	}
+}
