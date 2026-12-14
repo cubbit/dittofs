@@ -53,6 +53,14 @@ reason() {
 # accepted ANSWER: whether Slack said ok.
 accepted() { jq -e '.ok == true' <<<"$1" >/dev/null 2>&1; }
 
+# trim is a value without leading or trailing whitespace.
+trim() {
+	local v=$1
+	v="${v#"${v%%[![:space:]]*}"}"
+	v="${v%"${v##*[![:space:]]}"}"
+	printf '%s' "$v"
+}
+
 main() {
 	local file="${1:-}" title text link blocks answer ts payload plain
 	if [ -z "$file" ]; then
@@ -63,8 +71,9 @@ main() {
 		echo "::notice::SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set; not posting the conformance score"
 		return 0
 	fi
-	SLACK_CHANNEL_ID="${SLACK_CHANNEL_ID//[[:space:]]/}"
-	if ! [[ $SLACK_BOT_TOKEN =~ ^xox[a-z]-[A-Za-z0-9-]+$ ]]; then
+	SLACK_BOT_TOKEN=$(trim "$SLACK_BOT_TOKEN")
+	SLACK_CHANNEL_ID=$(trim "$SLACK_CHANNEL_ID")
+	if ! [[ $SLACK_BOT_TOKEN =~ ^xox[a-z](\.xox[a-z])?-[A-Za-z0-9.-]+$ ]]; then
 		echo "::warning::SLACK_BOT_TOKEN is not a bot token"
 		return 0
 	fi
@@ -82,8 +91,8 @@ main() {
 	fi
 	link=$(jq -r '.link // ""' "$file")
 	if [ -n "$link" ] && ! [[ $link =~ ^https?://[^[:space:]\<\>\|]+$ ]]; then
-		echo "::warning::$file has an unusable link"
-		return 0
+		echo "::warning::$file has an unusable link; posting without it"
+		link=""
 	fi
 	blocks=$(jq -c '.blocks // empty' "$file")
 

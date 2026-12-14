@@ -437,8 +437,8 @@ func TestScorePlannedDead(t *testing.T) {
 		testResult("p", report.Passed, "", ""),
 	}}}}
 	got := ScorePlanned(nil, []report.Run{prev}, []string{"pynfs/badger/0"})
-	if !slices.Contains(got.Gone, "pynfs/badger/0") || len(got.Lost) != 0 {
-		t.Errorf("gone %v, lost %v; want the planned cell gone", got.Gone, got.Lost)
+	if !slices.Contains(got.NotRun, "pynfs/badger/0") || len(got.Gone) != 0 || len(got.Lost) != 0 {
+		t.Errorf("not run %v, gone %v, lost %v; want the planned cell not run", got.NotRun, got.Gone, got.Lost)
 	}
 }
 

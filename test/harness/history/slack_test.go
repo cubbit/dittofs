@@ -277,13 +277,20 @@ func TestScoreSlackThreadOneTable(t *testing.T) {
 		t.Fatalf("changed night has %d tables, want 1", tables)
 	}
 	seen := map[string]bool{}
+	change := ""
 	for _, row := range rows {
 		if len(row) > 0 {
 			seen[row[0].Text] = true
+			if row[0].Text == "pjdfstest/badger/3" && len(row) > 3 {
+				change = row[3].Text
+			}
 		}
 	}
 	if !seen["pjdfstest/badger/3"] || !seen["pynfs/reboot/badger/0"] {
 		t.Errorf("changed cells missing from the one table: %+v", seen)
+	}
+	if !strings.Contains(change, "passed") {
+		t.Errorf("moved cell lacks its passed delta: %q", change)
 	}
 }
 
@@ -343,8 +350,8 @@ func TestScoreSlackPlannedGoneOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := b.String()
-	if strings.Contains(s, "pynfs/badger/0: not run") || !strings.Contains(s, "gone: pynfs/badger/0") {
-		t.Errorf("planned cell listed twice or not gone:\n%s", s)
+	if !strings.Contains(s, "pynfs/badger/0: not run") || strings.Contains(s, "gone: pynfs/badger/0") {
+		t.Errorf("planned cell not listed as not run only:\n%s", s)
 	}
 }
 
@@ -383,6 +390,10 @@ func TestFitSlackEdge(t *testing.T) {
 	link := "full report: <https://x|Actions run summary>"
 	if s := fitSlack(strings.Repeat("a", 300), link, 200); !strings.Contains(s, link) {
 		t.Errorf("cut drops the link: %q", s)
+	}
+	body := strings.Repeat("a", 10)
+	if s := fitSlack(body, "", len(body)+1); len(s) != len(body)+1 {
+		t.Errorf("exact boundary is %d bytes, want %d", len(s), len(body)+1)
 	}
 }
 

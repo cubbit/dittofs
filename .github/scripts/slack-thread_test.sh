@@ -222,8 +222,19 @@ same "a padded channel is trimmed" "$(count)" 2
 setup
 score "t" "x" "javascript:alert(1)" >"$WORK/badlink.json"
 call "$WORK/badlink.json" >/dev/null
-same "an unusable link posts nothing" "$(count)" 0
-contains "an unusable link warns" "$(cat "$WORK/out")" "has an unusable link"
+same "an unusable link still posts" "$(count)" 2
+contains "an unusable link warns" "$(cat "$WORK/out")" "posting without it"
+
+# a missing file and a rotating token are handled.
+setup
+st=$(call "")
+same "no file posts nothing" "$(count)" 0
+contains "no file warns" "$(cat "$WORK/out")" "usage:"
+setup
+SLACK_BOT_TOKEN='xoxe.xoxb-1-abc'
+export SLACK_BOT_TOKEN
+call "$WORK/score.json" >/dev/null
+same "a rotating token posts" "$(count)" 2
 
 if [ "$FAILURES" -ne 0 ]; then
 	echo "$FAILURES failed"

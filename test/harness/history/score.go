@@ -100,9 +100,10 @@ type Report struct {
 	Previous     string   `json:"previous,omitempty"`
 	CellsAdded   int      `json:"cells_added,omitempty"`
 	CellsRemoved int      `json:"cells_removed,omitempty"`
-	Added        []string `json:"added,omitempty"` // counted cells that weren't before
-	Gone         []string `json:"gone,omitempty"`  // counted cells that disappeared
-	Lost         []string `json:"lost,omitempty"`  // cells present but no longer counted
+	Added        []string `json:"added,omitempty"`   // counted cells that weren't before
+	Gone         []string `json:"gone,omitempty"`    // counted cells that disappeared
+	Lost         []string `json:"lost,omitempty"`    // cells present but no longer counted
+	NotRun       []string `json:"not_run,omitempty"` // planned cells no run wrote
 	Lines        []Line   `json:"lines"`
 	// Link is the URL of the full report the Slack formats end with. It is not
 	// part of the JSON score.
@@ -165,9 +166,12 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 		if counted[name] {
 			continue
 		}
-		if all[name] && !synthetic[name] {
+		switch {
+		case synthetic[name]:
+			r.NotRun = append(r.NotRun, name)
+		case all[name]:
 			r.Lost = append(r.Lost, name)
-		} else {
+		default:
 			r.Gone = append(r.Gone, name)
 		}
 	}
@@ -175,6 +179,7 @@ func ScorePlanned(current, previous []report.Run, planned []string) Report {
 	slices.Sort(r.Added)
 	slices.Sort(r.Gone)
 	slices.Sort(r.Lost)
+	slices.Sort(r.NotRun)
 	return r
 }
 
@@ -613,7 +618,7 @@ func (r Report) summaryLines() []Line {
 }
 
 func sameLine(a, b Line) bool {
-	if a.Tests.Percent() != b.Tests.Percent() {
+	if a.Tests.Percent() != b.Tests.Percent() || (a.Tests.Total() == 0) != (b.Tests.Total() == 0) {
 		return false
 	}
 	switch {
@@ -622,7 +627,8 @@ func sameLine(a, b Line) bool {
 	case a.Previous == nil || b.Previous == nil:
 		return false
 	default:
-		return a.Previous.Percent() == b.Previous.Percent()
+		return a.Previous.Percent() == b.Previous.Percent() &&
+			(a.Previous.Total() == 0) == (b.Previous.Total() == 0)
 	}
 }
 
@@ -1006,8 +1012,9 @@ func (r Report) thread() slackThread {
 			change := "new"
 			if !l.New && l.Previous != nil {
 				change = pctChange(l.Tests.Percent() - l.Previous.Percent())
-				if dp := l.Tests.Passed - l.Previous.Passed; dp != 0 {
-					change += fmt.Sprintf(" (%+d passed)", dp)
+				dp, dt := l.Tests.Passed-l.Previous.Passed, l.Tests.Total()-l.Previous.Total()
+				if dp != 0 || dt != 0 {
+					change += fmt.Sprintf(" (%+d passed, %+d total)", dp, dt)
 				}
 			}
 			rows = append(rows, rawCells(l.Name, before, slackPercent(l.Tests), change))
@@ -1166,7 +1173,7 @@ func mdCell(s string) string {
 // slackLimit is below Slack's 40,000-character message limit.
 const slackLimit = 39000
 
-// slackFitMargin reserves the truncation note and the link when a message is cut.
+// slackFitMargin reserves the truncation note when a message is cut; the link is reserved separately.
 const slackFitMargin = 100
 
 // escapeSlack escapes what Slack markup reads.
