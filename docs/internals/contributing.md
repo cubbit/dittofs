@@ -276,9 +276,10 @@ give ours another port.
 comma-separated list of `name=host:port` entries (e.g.
 `host1=10.0.0.1:9090,host2=10.0.0.2:9090`) and renders one scrape target per
 entry into the collector's config, each labelled `instance: name`. The name is
-what every dashboard's `Instance` selector lists, and it defaults to the host
-part when you write a bare `host:port`. `MONITORING_NODE_EXPORTER_TARGETS`
-does the same for node-exporter targets. Empty, each is the one local target
+what every DittoFS dashboard's `Instance` selector lists, and it defaults to
+the host part when you write a bare `host:port`.
+`MONITORING_NODE_EXPORTER_TARGETS` does the same for node-exporter targets,
+which the `Host` selector lists. Empty, each is the one local target
 named after this host, so the default stack lists exactly one instance. Name
 each target after that node's host name: a node stamps its spans with
 `service.instance.id` = its host name, and `Journal Traces` filters on that
@@ -464,10 +465,14 @@ the host's RAM, filesystem, inodes and device utilisation; the journal's
 capacity, index entries, descriptors, share usage and spare levels; the
 store's file descriptors, transaction entries and bytes, and LSM size against
 the store filesystem; the engine's work queue entries against each source's
-reservation; and the request-path memory pools. Every dashboard has
+reservation; and the request-path memory pools. Every DittoFS dashboard has
 an `Instance` selector over the scraped DittoFS nodes (`dittofs_build_info`),
-multi-select with All, and names its instance (or, for node-exporter panels,
-its host) in every legend.
+multi-select with All, and a `Node` selector for a host that runs many nodes:
+where the host's metrics agent labels each node with its run, cell and pid,
+it lists them as run / cell / pid, and where nothing does, as here, All is
+its one choice. A per-node series names the node's cell and pid after its
+instance in the legend. `10. Node State` and `20. Performance` draw one host's node-exporter
+series, picked by their `Host` selector.
 
 `50. Journal` (`50-journal.json`) follows the journal's throughput, sync,
 reclaim and errors; `60. Journal Traces` (`60-journal-traces.json`) shows the

@@ -17,32 +17,6 @@
   "templating": {
     "list": [
       {
-        "name": "instance",
-        "label": "Instance",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "prometheus"
-        },
-        "definition": "label_values(dittofs_build_info, instance)",
-        "query": "label_values(dittofs_build_info, instance)",
-        "refresh": 2,
-        "multi": true,
-        "includeAll": true,
-        "allValue": ".*",
-        "sort": 1,
-        "options": [],
-        "current": {
-          "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        }
-      },
-      {
         "name": "host",
         "label": "Host",
         "type": "query",
@@ -67,8 +41,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
-        "query": "label_values(node_network_info{device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
+        "definition": "label_values(node_network_info{instance=\"$host\",device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
+        "query": "label_values(node_network_info{instance=\"$host\",device!~\"lo|veth.*|docker.*|br-.*|dfsmon0|virbr.*|cni.*|cali.*|flannel.*\"}, device)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -91,8 +65,8 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
-        "query": "label_values(node_disk_info{device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+        "definition": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
+        "query": "label_values(node_disk_info{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}, device)",
         "refresh": 1,
         "multi": true,
         "includeAll": true,
@@ -175,7 +149,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"})",
+          "expr": "count(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"})",
           "instant": true,
           "range": false,
           "interval": "5s",
@@ -236,7 +210,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_memory_MemTotal_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_MemTotal_bytes{instance=\"$host\"}",
           "instant": true,
           "range": false,
           "interval": "5s",
@@ -297,7 +271,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(count by (device) (node_disk_io_time_seconds_total{instance=\"$instance\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}))",
+          "expr": "count(count by (device) (node_disk_io_time_seconds_total{instance=\"$host\",device!~\"loop.*|ram.*|zram.*|sr.*|dm-.*|md.*\"}))",
           "instant": true,
           "range": false,
           "interval": "5s",
@@ -358,7 +332,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - node_boot_time_seconds{instance=\"$instance\"}",
+          "expr": "time() - node_boot_time_seconds{instance=\"$host\"}",
           "instant": true,
           "range": false,
           "interval": "5s",
@@ -413,7 +387,7 @@
         {
           "expr": "up{job=\"dittofs\"}",
           "instant": true,
-          "legendFormat": "{{instance}}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -481,7 +455,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "1 - avg(rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval]))",
+          "expr": "1 - avg(rate(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"}[$__rate_interval]))",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -542,7 +516,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "1 - avg by (cpu) (rate(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"}[$__rate_interval]))",
+          "expr": "1 - avg by (cpu) (rate(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"}[$__rate_interval]))",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -606,7 +580,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "avg by (mode) (rate(node_cpu_seconds_total{instance=\"$instance\",mode!=\"idle\"}[$__rate_interval]))",
+          "expr": "avg by (mode) (rate(node_cpu_seconds_total{instance=\"$host\",mode!=\"idle\"}[$__rate_interval]))",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -666,7 +640,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_memory_MemTotal_bytes{instance=\"$instance\"} - node_memory_MemAvailable_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_MemTotal_bytes{instance=\"$host\"} - node_memory_MemAvailable_bytes{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -678,7 +652,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_memory_MemAvailable_bytes{instance=\"$instance\"}",
+          "expr": "node_memory_MemAvailable_bytes{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -748,7 +722,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_load1{instance=\"$instance\"}",
+          "expr": "node_load1{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -809,7 +783,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_filefd_allocated{instance=\"$instance\"}",
+          "expr": "node_filefd_allocated{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -868,7 +842,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_uname_info{instance=\"$instance\"}",
+          "expr": "node_uname_info{instance=\"$host\"}",
           "instant": true,
           "range": false,
           "format": "table",
@@ -943,7 +917,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_disk_read_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_read_bytes_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -955,7 +929,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_disk_written_bytes_total{instance=\"$instance\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
+          "expr": "rate(node_disk_written_bytes_total{instance=\"$host\",device=~\"$disk\",device!~\"dm-.*|md.*\"}[$__rate_interval])",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1029,7 +1003,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_network_receive_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
+          "expr": "rate(node_network_receive_bytes_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval]) * 8",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1041,7 +1015,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_network_transmit_bytes_total{instance=\"$instance\",device=~\"$nic\"}[$__rate_interval]) * 8",
+          "expr": "rate(node_network_transmit_bytes_total{instance=\"$host\",device=~\"$nic\"}[$__rate_interval]) * 8",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1102,7 +1076,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_load1{instance=\"$instance\"}",
+          "expr": "node_load1{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1114,7 +1088,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_load5{instance=\"$instance\"}",
+          "expr": "node_load5{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1126,7 +1100,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_load15{instance=\"$instance\"}",
+          "expr": "node_load15{instance=\"$host\"}",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1138,7 +1112,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "node_load1{instance=\"$instance\"} / on(instance) count by (instance)(node_cpu_seconds_total{instance=\"$instance\",mode=\"idle\"})",
+          "expr": "node_load1{instance=\"$host\"} / on(instance) count by (instance)(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"})",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1198,7 +1172,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(node_context_switches_total{instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(node_context_switches_total{instance=\"$host\"}[$__rate_interval])",
           "instant": false,
           "range": true,
           "interval": "5s",
@@ -1271,7 +1245,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "max by (mountpoint) (node_filesystem_device_error{instance=\"$instance\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"})",
+          "expr": "max by (mountpoint) (node_filesystem_device_error{instance=\"$host\",fstype!~\"tmpfs|overlay|autofs|proc.*|sysfs|squashfs|erofs\"})",
           "legendFormat": "{{instance}} {{mountpoint}}",
           "interval": "5s",
           "range": true,
