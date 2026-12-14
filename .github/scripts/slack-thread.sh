@@ -26,6 +26,7 @@ case "$API" in
 		exit 0
 		;;
 esac
+API="${API%/}"
 
 # api METHOD < PAYLOAD: Slack's answer. No -v, so headers are never printed.
 api() {
@@ -84,6 +85,8 @@ main() {
 	if [ -n "$blocks" ]; then
 		payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" --argjson b "$blocks" \
 			'{channel: $c, text: $t, blocks: $b, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
+		# A post that timed out may still have been accepted: retrying as text
+		# can duplicate one reply, which is better than losing the report.
 		if answer=$(printf '%s' "$payload" | api chat.postMessage) && accepted "$answer"; then
 			return 0
 		fi

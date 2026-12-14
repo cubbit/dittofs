@@ -11,7 +11,7 @@ import (
 	"github.com/cubbit/dittofs/test/harness/report"
 )
 
-// slackCell is a conformance cell with passed and failed tests.
+// mkSlackCell is a conformance cell with passed and failed tests.
 func mkSlackCell(name string, passed, failed int) report.Cell {
 	c := report.Cell{Name: name, Result: report.Passed}
 	if failed > 0 {
@@ -307,6 +307,30 @@ func TestScoreSlackThreadTableCap(t *testing.T) {
 		if len(last) == 0 || !strings.Contains(last[0].Text, "more in the full report") {
 			t.Errorf("capped table lacks the note: %+v", bl.Rows[len(bl.Rows)-1])
 		}
+	}
+}
+
+// Two cells that change in opposite directions leave the suite's total the
+// same; the suite and both cells must still be named.
+func TestScoreSlackCancellingCells(t *testing.T) {
+	previous := report.Run{Name: "old", Cells: []report.Cell{
+		mkSlackCell("pynfs/badger/0", 5, 0),
+		mkSlackCell("pynfs/memory/0", 4, 1),
+	}}
+	current := report.Run{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pynfs/badger/0", 4, 1),
+		mkSlackCell("pynfs/memory/0", 5, 0),
+	}}
+	var b bytes.Buffer
+	if err := Score([]report.Run{current}, []report.Run{previous}).Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if !strings.Contains(s, "pynfs/badger/0") || !strings.Contains(s, "pynfs/memory/0") {
+		t.Errorf("cancelling cells not named:\n%s", s)
+	}
+	if !strings.Contains(s, "breakdown: 1 changed") {
+		t.Errorf("changed suite not counted:\n%s", s)
 	}
 }
 

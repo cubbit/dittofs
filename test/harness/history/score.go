@@ -704,8 +704,18 @@ func (r Report) cellLines() []Line {
 	return out
 }
 
+// suiteChanged is whether any line under a suite changed: the suite's own
+// figure, or a cell whose change cancels another's so the suite's total stays.
 func (r Report) suiteChanged(l Line) bool {
-	return l.New || (l.Previous != nil && !l.unchanged())
+	if l.New || (l.Previous != nil && !l.unchanged()) {
+		return true
+	}
+	for _, c := range r.cellLines() {
+		if groupName(c.Name) == l.Name && r.cellChanged(c) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r Report) cellChanged(l Line) bool {
@@ -850,7 +860,7 @@ func (r Report) slackLinkLine() string {
 
 // fitSlack appends the link and, when the message is over Slack's limit, keeps
 // whole lines from the top and replaces the rest with a note. The link is never
-// cut.
+// cut; it can exceed the limit when the link alone does.
 func fitSlack(body, tail string, limit int) string {
 	body = strings.TrimRight(body, "\n")
 	full := body
