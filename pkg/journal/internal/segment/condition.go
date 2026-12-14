@@ -28,8 +28,9 @@ const (
 	Conditioned
 )
 
-// condChunk is the most one conditioning write covers, and so the longest a
-// take that claims the spare being conditioned waits (awaitRelease).
+// condChunk is the most one conditioning write covers, and so bounds the wait
+// a take that claims the spare being conditioned pays for that write: a piece's
+// sync may follow it (awaitRelease).
 const condChunk = 1 << 20
 
 // condPiece is how many bytes of a conditioned spare are written between two
@@ -303,13 +304,13 @@ func (p *Pool) conditioner() {
 
 // condition writes zeros over every byte of spare id, condChunk at a time,
 // syncing each condPiece as a conditioned make does, and marks it conditioned
-// once the last write is synced. Between two writes it stops if a
-// take claimed the spare, the pay-off rule paused, or the pool stopped: the
-// spare is then of the allocated grade still, whatever share of its blocks
-// the writes reached, for a block written with zeros and one unwritten both
-// read as zeros. A write or sync that fails leaves it so too, logged: the
-// conditioning is an optimisation, never a spare's validity. It reports
-// false only for such a failure.
+// once the last write is synced. Between two writes, and before each sync it
+// makes, it stops if a take claimed the spare, the pay-off rule paused, or
+// the pool stopped: the spare is then of the allocated grade still, whatever
+// share of its blocks the writes reached, for a block written with zeros and
+// one unwritten both read as zeros. A write or sync that fails leaves it so
+// too, logged: the conditioning is an optimisation, never a spare's validity.
+// It reports false only for such a failure.
 //
 // ponytail: a conditioning cut short keeps no progress: the spare's next
 // conditioning writes it again from its first byte, and one the pay-off
@@ -341,8 +342,17 @@ func (p *Pool) condition(id core.SegmentID) bool {
 		}
 		// Sync each piece as it fills, as a conditioned make does, so no
 		// sync holds the device for a whole cap. The last piece is covered by
-		// the sync below.
+		// the sync below. A claim, a pause or a stop that lands during the
+		// piece's last write is re-read here, as fillZeros checks its halt
+		// before each sync: the spare is not graded once any of them holds,
+		// so the sync buys nothing while a take waits through it.
 		if off-piece >= condPiece && off < size {
+			p.mu.Lock()
+			stop = p.cond.claimed || p.cond.paused || p.stopped
+			p.mu.Unlock()
+			if stop {
+				break
+			}
 			if err = f.Sync(); err != nil {
 				break
 			}
@@ -353,15 +363,15 @@ func (p *Pool) condition(id core.SegmentID) bool {
 	// No write follows this point: a take that claims the spare from here
 	// on, or claimed it already, waits for nothing more.
 	// A stopping pool skips the last sync: the spare stays of the allocated
-	// grade, and Stop does not wait for one piece's flush.
+	// grade, and Stop does not wait for that last piece's flush.
 	p.mu.Lock()
 	whole := off == size && err == nil && !p.cond.claimed && !p.stopped
 	p.releaseLocked()
 	p.mu.Unlock()
 
 	// The pieces before the last synced as they filled, so this covers at
-	// most one piece: a Stop or a take that lands while it runs waits for one
-	// piece, never for a cap.
+	// most one piece: a Stop that lands while it runs waits for that piece,
+	// never for a cap. A take never waits here: releaseLocked ran above.
 	if whole {
 		err = f.Sync()
 	}

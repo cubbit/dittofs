@@ -560,7 +560,16 @@ func TestConditioningSyncsEachPiece(t *testing.T) {
 	if got := p.Counters().ReadyConditioned; got != 0 {
 		t.Errorf("ReadyConditioned with a piece's sync in flight = %d, want 0: the spare is not whole yet", got)
 	}
+	// The second piece's sync, armed once the first call is already parked: a
+	// call matches the holds it finds on arrival, so it does not wait on this
+	// one, while the second sync — a piece's writes away — finds only this.
+	second := seam.HoldFirst(t, kit.OpSync, name)
 	held.Release()
+	awaitHold(t, "the second piece's sync", second)
+	if got, want := int64(seam.CallsFor(kit.OpWrite, name)), 2*piece/segment.CondChunk; got != want {
+		t.Errorf("writes into the spare when its second piece synced = %d, want %d, two pieces'", got, want)
+	}
+	second.Release()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second) // backstop only
 	defer cancel()
