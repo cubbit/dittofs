@@ -248,7 +248,7 @@ func TestScoreNothing(t *testing.T) {
 	if comma(1234567) != "1,234,567" || comma(999) != "999" || comma(-1234) != "-1,234" {
 		t.Errorf("comma: %q", []string{comma(1234567), comma(999), comma(-1234)})
 	}
-	if !slices.Equal(ScoreFormats, []string{"text", "md", "slack", "json"}) {
+	if !slices.Equal(ScoreFormats, []string{"text", "md", "slack", "slack-thread", "json"}) {
 		t.Errorf("formats: %v", ScoreFormats)
 	}
 }
@@ -399,7 +399,7 @@ func TestScoreZeroTotal(t *testing.T) {
 	if err := got.Write(&b, "slack"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(b.String(), "Conformance: — (2 skipped)") || strings.Contains(b.String(), "0.0%") {
+	if !strings.Contains(b.String(), "NFS conformance: — (2 skipped)") || strings.Contains(b.String(), "0.0%") {
 		t.Errorf("zero-total text:\n%s", b.String())
 	}
 }

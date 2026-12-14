@@ -1,0 +1,269 @@
+package history
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/cubbit/dittofs/test/harness/report"
+)
+
+// slackCell is a conformance cell with passed and failed tests.
+func mkSlackCell(name string, passed, failed int) report.Cell {
+	c := report.Cell{Name: name, Result: report.Passed}
+	if failed > 0 {
+		c.Result = report.Failed
+	}
+	for i := 0; i < passed; i++ {
+		c.Tests = append(c.Tests, testResult("p", report.Passed, "", ""))
+	}
+	for i := 0; i < failed; i++ {
+		c.Tests = append(c.Tests, testResult("f", report.Failed, "", ""))
+	}
+	return c
+}
+
+// A no-change night is a short post: one headline, a change count and no cell
+// rows that did not change.
+func TestScoreSlackNoChange(t *testing.T) {
+	current := report.Run{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 9, 1),
+		mkSlackCell("pynfs/badger/0", 5, 0),
+		mkSlackCell("wpts/badger-s3/1", 3, 0),
+	}}
+	previous := report.Run{Name: "old", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 9, 1),
+		mkSlackCell("pynfs/badger/0", 5, 0),
+		mkSlackCell("wpts/badger-s3/1", 3, 0),
+	}}
+	var b bytes.Buffer
+	if err := Score([]report.Run{current}, []report.Run{previous}).Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if n := len(strings.Split(strings.TrimRight(s, "\n"), "\n")); n > 8 {
+		t.Errorf("no-change slack is %d lines, want at most 8:\n%s", n, s)
+	}
+	if !strings.Contains(s, "no change") {
+		t.Errorf("no-change slack lacks the trend:\n%s", s)
+	}
+	if strings.Contains(s, "pjdfstest/badger/3:") {
+		t.Errorf("unchanged cell listed:\n%s", s)
+	}
+	if strings.Contains(s, "cells changed:") {
+		t.Errorf("cells changed count still printed:\n%s", s)
+	}
+}
+
+// A changed night names the changed cells, their before and after, and uses %
+// rather than pp for the change.
+func TestScoreSlackChanged(t *testing.T) {
+	current := report.Run{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 8, 2),
+		mkSlackCell("pynfs/reboot/badger/0", 5, 0),
+		mkSlackCell("pynfs/badger/1", 4, 0),
+	}}
+	previous := report.Run{Name: "old", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 10, 0),
+		mkSlackCell("pynfs/badger/1", 4, 0),
+	}}
+	var b bytes.Buffer
+	if err := Score([]report.Run{current}, []report.Run{previous}).Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if !strings.Contains(s, "pjdfstest/badger/3") || !strings.Contains(s, "80.0%") {
+		t.Errorf("changed cell not named with its figure:\n%s", s)
+	}
+	if !strings.Contains(s, "%") || strings.Contains(s, " pp") {
+		t.Errorf("change not rendered as %%:\n%s", s)
+	}
+	if !strings.Contains(s, "pynfs/reboot/badger/0") || !strings.Contains(s, "new") {
+		t.Errorf("new cell not named:\n%s", s)
+	}
+	if strings.Contains(s, "pynfs/badger/1:") {
+		t.Errorf("unchanged cell listed:\n%s", s)
+	}
+	if strings.Contains(s, "cells changed:") {
+		t.Errorf("cells changed count still printed:\n%s", s)
+	}
+}
+
+type slackThreadDoc struct {
+	Title  string `json:"title"`
+	Text   string `json:"text"`
+	Link   string `json:"link"`
+	Blocks []struct {
+		Type string `json:"type"`
+		Text *struct {
+			Text string `json:"text"`
+		} `json:"text"`
+		Elements []struct {
+			Text string `json:"text"`
+		} `json:"elements"`
+		Rows [][]struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"rows"`
+	} `json:"blocks"`
+}
+
+func renderThread(t *testing.T, r Report) slackThreadDoc {
+	t.Helper()
+	var b bytes.Buffer
+	if err := r.Write(&b, "slack-thread"); err != nil {
+		t.Fatal(err)
+	}
+	var doc slackThreadDoc
+	if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
+		t.Fatalf("slack-thread is not JSON: %v\n%s", err, b.String())
+	}
+	return doc
+}
+
+// The thread's parent is one recap line with the overall and per-protocol
+// figures, and its reply is a table with one row per headline.
+func TestScoreSlackThread(t *testing.T) {
+	current := report.Run{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 8, 2),
+		mkSlackCell("pynfs/reboot/badger/0", 5, 0),
+		mkSlackCell("wpts/badger-s3/1", 4, 0),
+	}}
+	previous := report.Run{Name: "old", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 10, 0),
+		mkSlackCell("wpts/badger-s3/1", 4, 0),
+	}}
+	r := Score([]report.Run{current}, []report.Run{previous})
+	r.Link = "https://github.com/o/r/actions/runs/1/attempts/1"
+	doc := renderThread(t, r)
+
+	if !strings.Contains(doc.Title, "overall") || !strings.Contains(doc.Title, "NFS") || !strings.Contains(doc.Title, "SMB") {
+		t.Errorf("title lacks the recap: %q", doc.Title)
+	}
+	if strings.Contains(doc.Title, "\n") {
+		t.Errorf("title is not one line: %q", doc.Title)
+	}
+	if doc.Link != r.Link {
+		t.Errorf("link %q, want %q", doc.Link, r.Link)
+	}
+	if doc.Text == "" {
+		t.Error("thread has no text fallback")
+	}
+	var table [][]struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	for _, bl := range doc.Blocks {
+		if bl.Type == "table" && len(bl.Rows) > 0 {
+			table = bl.Rows
+			break
+		}
+	}
+	if len(table) < 3 {
+		t.Fatalf("summary table has %d rows, want header + overall + protocols: %+v", len(table), doc.Blocks)
+	}
+	seen := map[string]bool{}
+	for _, row := range table {
+		if len(row) > 0 {
+			seen[row[0].Text] = true
+		}
+	}
+	for _, want := range []string{"Overall", "NFS", "SMB"} {
+		if !seen[want] {
+			t.Errorf("summary table lacks %q: %+v", want, seen)
+		}
+	}
+	if !strings.Contains(doc.Text, "full report") {
+		t.Errorf("text fallback lacks the link: %q", doc.Text)
+	}
+}
+
+// The recap title names a no-change night, a first run and a skipped-only
+// protocol without inventing a figure.
+func TestScoreSlackThreadTitle(t *testing.T) {
+	cell := mkSlackCell("pjdfstest/badger/3", 9, 1)
+	prev := report.Run{Name: "old", Cells: []report.Cell{cell}}
+	now := report.Run{Name: "new", Cells: []report.Cell{cell}}
+	if title := Score([]report.Run{now}, []report.Run{prev}).slackTitle(); !strings.Contains(title, "overall (no change)") || !strings.Contains(title, "NFS 90.0% (no change)") {
+		t.Errorf("no-change title: %q", title)
+	}
+	if title := Score([]report.Run{now}, nil).slackTitle(); !strings.Contains(title, "first run") {
+		t.Errorf("first-run title: %q", title)
+	}
+	skip := report.Run{Name: "new", Cells: []report.Cell{{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
+		testResult("s", report.Skipped, report.Skipped, report.ExpectedSkip),
+	}}}}
+	if title := Score([]report.Run{skip}, nil).slackTitle(); !strings.Contains(title, "NFS — ") {
+		t.Errorf("skipped-only title: %q", title)
+	}
+	drop := report.Run{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 8, 2)}}
+	if title := Score([]report.Run{drop}, []report.Run{prev}).slackTitle(); !strings.HasPrefix(title, ":x: ") {
+		t.Errorf("regressed title: %q", title)
+	}
+}
+
+// Without a link the thread has no link field and no full-report line.
+func TestScoreSlackThreadNoLink(t *testing.T) {
+	r := Score([]report.Run{{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 9, 1)}}}, nil)
+	doc := renderThread(t, r)
+	if doc.Link != "" || strings.Contains(doc.Text, "full report: <") {
+		t.Errorf("link without --link: %q, %q", doc.Link, doc.Text)
+	}
+}
+
+// A run with nothing counted still yields a valid thread whose title says so.
+func TestScoreSlackThreadNothing(t *testing.T) {
+	r := Score([]report.Run{{Name: "r", Cells: []report.Cell{{Name: "unit", Result: report.Passed}}}}, nil)
+	doc := renderThread(t, r)
+	if !strings.Contains(doc.Title, "no conformance cell ran") || !strings.Contains(doc.Text, "no conformance cell ran") {
+		t.Errorf("nothing: %q, %q", doc.Title, doc.Text)
+	}
+}
+
+// An over-long Slack message keeps whole lines, says how many it dropped and
+// never cuts the link.
+func TestScoreSlackTruncated(t *testing.T) {
+	var now, before []report.Cell
+	for i := 0; i < 800; i++ {
+		name := fmt.Sprintf("pynfs/reboot/badger/%03d%s", i, strings.Repeat("x", 60))
+		now = append(now, mkSlackCell(name, 1, 0))
+		c := mkSlackCell(name, 0, 1)
+		before = append(before, c)
+	}
+	r := Score([]report.Run{{Name: "new", Cells: now}}, []report.Run{{Name: "old", Cells: before}})
+	link := "https://github.com/cubbit/dittofs/actions/runs/1/attempts/1"
+	r.Link = link
+	var b bytes.Buffer
+	if err := r.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if len(s) > slackLimit {
+		t.Errorf("slack is %d bytes, over the limit", len(s))
+	}
+	if !strings.Contains(s, "more lines in the full report") || !strings.Contains(s, "<"+link+"|Actions run summary>") {
+		t.Errorf("truncation path: %q", s[max(0, len(s)-200):])
+	}
+	if !strings.HasSuffix(s, "|Actions run summary>\n") {
+		t.Errorf("link is not the last line: %q", s[max(0, len(s)-100):])
+	}
+}
+
+// Slack markup in a cell name is escaped, and the link's markup is not.
+func TestScoreSlackEscapes(t *testing.T) {
+	r := Score([]report.Run{{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3&<x>", 1, 0)}}}, nil)
+	r.Link = "https://x/a?b=1&c=2"
+	var b bytes.Buffer
+	if err := r.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if !strings.Contains(s, "&amp;&lt;x&gt;") {
+		t.Errorf("cell not escaped:\n%s", s)
+	}
+	if !strings.Contains(s, "<https://x/a?b=1&amp;c=2|Actions run summary>") {
+		t.Errorf("link escaped wrong:\n%s", s)
+	}
+}

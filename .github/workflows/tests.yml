@@ -983,9 +983,10 @@ jobs:
   # On the schedule only, after gate, one conformance score for the whole run:
   # the share of conformance tests that passed, by protocol and cell, and the
   # change since a recent scheduled run. It reads the runs every job gate waits
-  # for uploaded, and posts to #dittofs-ci through the incoming webhook the P0
-  # alerts already use. A missing webhook or no run posts nothing; the job is
-  # continue-on-error, so the score never turns the run red.
+  # for uploaded, and posts a thread to #dittofs-ci through a bot token: the
+  # recap title in the channel and the report as its reply. A missing token or
+  # channel, or no run, posts nothing; the job is continue-on-error, so the
+  # score never turns the run red.
   score:
     name: score
     needs: [plan, gate]
@@ -1020,6 +1021,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BLOCKING: ${{ needs.plan.outputs.blocking }}
           FIXED: ${{ needs.plan.outputs.fixed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1031,28 +1033,16 @@ jobs:
           cells=$(jq -rn --argjson b "${BLOCKING:-[]}" --argjson f "${FIXED:-[]}" '($b | map(.name)) + $f | join(",")')
           planned=()
           [ -z "$cells" ] || planned=(--planned "$cells")
-          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack --md "$RUNNER_TEMP/score.md" \
-            "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.txt"
+          "$RUNNER_TEMP/dt" score --ci "${planned[@]}" --format slack-thread --link "$RUN_URL" \
+            --md "$RUNNER_TEMP/score.md" "${runs[@]%/summary.json}" > "$RUNNER_TEMP/score.json"
           cat "$RUNNER_TEMP/score.md" >> "$GITHUB_STEP_SUMMARY"
 
-      # The webhook is only in this step, so a compute failure never has it.
+      # The bot token is only in this step, so a compute failure never has it.
       - name: Post the conformance score
         env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_P0_WEBHOOK }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL_ID: ${{ secrets.SLACK_CHANNEL_ID }}
         run: |
           set -euo pipefail
-          if [ ! -s "$RUNNER_TEMP/score.txt" ]; then
-            exit 0
-          fi
-          if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
-            echo "SLACK_P0_WEBHOOK is not set; not posting the conformance score"
-            exit 0
-          fi
-          jq -n --rawfile text "$RUNNER_TEMP/score.txt" \
-            '{text: $text, unfurl_links: false, unfurl_media: false}' > "$RUNNER_TEMP/slack.json"
-          if ! curl -q --silent --show-error --fail-with-body --globoff --proto '=https' \
-            --connect-timeout 5 --max-time 10 --retry 0 \
-            -H 'Content-Type: application/json' --data-binary @"$RUNNER_TEMP/slack.json" \
-            --url "$SLACK_WEBHOOK_URL"; then
-            echo "::warning::Slack did not accept the conformance score"
-          fi
+          [ -s "$RUNNER_TEMP/score.json" ] || exit 0
+          .github/scripts/slack-thread.sh "$RUNNER_TEMP/score.json"

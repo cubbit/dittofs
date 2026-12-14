@@ -86,6 +86,29 @@ func TestScore(t *testing.T) {
 	if _, _, err := run("score", "--ci", "--previous", "x"); err == nil {
 		t.Error("--ci and --previous: no error")
 	}
+	link := "https://github.com/cubbit/dittofs/actions/runs/1/attempts/1"
+	out, _, err = run("score", "--previous", "20261020T100000Z-old", "--format", "slack", "--link", link)
+	if err != nil || !strings.Contains(out, "<"+link+"|Actions run summary>") {
+		t.Errorf("slack link: %v\n%s", err, out)
+	}
+	out, _, err = run("score", "--previous", "20261020T100000Z-old", "--format", "slack-thread", "--link", link)
+	var thread struct{ Title, Text, Link string }
+	if err != nil || json.Unmarshal([]byte(out), &thread) != nil || thread.Link != link || !strings.Contains(thread.Text, "full report") {
+		t.Errorf("slack-thread: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{
+		{"score", "--format", "text", "--link", link},
+		{"score", "--format", "md", "--link", link},
+		{"score", "--format", "json", "--link", link},
+		{"score", "--format", "slack", "--link", "ftp://x"},
+		{"score", "--format", "slack", "--link", "https://a b"},
+		{"score", "--format", "slack", "--link", "https://a|b"},
+		{"score", "--format", "slack", "--link", "notaurl"},
+	} {
+		if _, _, err := run(args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
 	empty := filepath.Join(t.TempDir(), "none")
 	if err := os.MkdirAll(empty, 0o755); err != nil {
 		t.Fatal(err)
