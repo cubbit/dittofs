@@ -159,7 +159,7 @@ type storeHalf struct {
 	refused [sched.NumReasons]atomic.Uint64 // by sched.Reason; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
-	// the worker-time of the transfers folded, and the rate they give.
+	// the time in the store of the transfers folded, and the rate they give.
 	bytes, nanos float64
 	rate         int64
 }
@@ -177,16 +177,15 @@ const meanWeight = 8
 // link, and exact as a float64.
 const maxRate = 1 << 62
 
-// fold folds a transfer that moved bytes in held into the store's estimate
-// and returns the rate it gives, at least 1, from means seeded by addStore.
-// The caller holds the half's lock and folds only a transfer with bytes and
-// held both positive.
+// fold folds a transfer that moved bytes in took into the store's estimate
+// and returns the rate it gives, at least 1, from means seeded by addStore. The caller holds the
+// half's lock and folds only a transfer with bytes and took both positive.
 //
 // ponytail: a mean with a fixed weight lags a store whose speed changes faster
 // than about eight transfers. Replace it with a time window when a store that
 // slows makes a flow wait more than one round.
-func (sh *storeHalf) fold(bytes int64, held time.Duration) int64 {
-	b, n := float64(bytes), float64(held)
+func (sh *storeHalf) fold(bytes int64, took time.Duration) int64 {
+	b, n := float64(bytes), float64(took)
 	sh.bytes += (b - sh.bytes) / meanWeight
 	sh.nanos += (n - sh.nanos) / meanWeight
 	sh.rate = int64(min(max(sh.bytes/sh.nanos*float64(time.Second), 1), maxRate))
@@ -243,8 +242,9 @@ func (h *half) closeFlow(f *flow) {
 
 // run runs one transfer of class on flow f, charged at size: it admits and
 // queues the call, waits for a worker, runs attempt once with a meter
-// counting the bytes it moves, and returns attempt's error as it is.
-func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error) error {
+// counting the bytes it moves, and returns attempt's error as it is. inStore
+// is as transfer's.
+func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error, inStore func() time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, atte
 	}
 
 	var moved atomic.Int64
-	defer func() { h.done(cl, moved.Load()) }()
+	defer func() { h.done(cl, moved.Load(), inStore) }()
 	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
 }
 
@@ -331,16 +331,32 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 }
 
 // done returns the call's worker, corrects its flow by the worker-time it
-// held, and folds a transfer that took time and moved bytes into its store's
-// rate.
-func (h *half) done(cl *call, moved int64) {
+// held, and folds a transfer that took time in the store and moved bytes
+// into its store's rate.
+//
+// decision: the flow is corrected by the whole time it held the worker, and
+// the store's rate is folded from the time spent in the store alone, inStore
+// when set. A fetch holds its worker while its caller's loop body runs
+// between chunks; that time is the flow's, so its flow pays for it, but it
+// says nothing of the store's throughput (RFC 3 §2.4, §2.9), so one slow
+// reader does not lower the rate every flow on the store is charged at. An
+// upload's attempt is the store's from dispatch to return, so it passes nil.
+// The time in the store is a lower bound on the store's own time, since
+// kernel and HTTP buffers keep receiving while the loop body runs, so the
+// rate it gives is an upper bound when the body overlaps the transfer; the
+// flow's correction by the whole hold bounds what that costs other flows.
+func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
 	h.s.Done(&cl.e, held)
 	cl.sh.busy.Add(-1)
-	if held > 0 && moved > 0 {
-		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, held))
+	store := held
+	if inStore != nil {
+		store = inStore()
+	}
+	if store > 0 && moved > 0 {
+		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, store))
 	}
 	h.dispatch()
 }

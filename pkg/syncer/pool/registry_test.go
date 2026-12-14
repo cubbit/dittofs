@@ -189,7 +189,7 @@ func closedFlow(t *testing.T) syncer.Flow {
 func TestRegistryLeavesAnOpenFlowsCallsUnrefused(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	s := newSyncer(t)
-	f := openFlow(t, s, register(t, s, "a"))
+	f := openFlow(t, s, registerCodec(t, s))
 	if err := f.Upload(t.Context(), remote.Name{}, 1, func(context.Context, remote.Meter) error { return nil }); errors.Is(err, remote.ErrInvalid) {
 		t.Errorf("Upload on an open flow = %v, want no remote.ErrInvalid", err)
 	}
@@ -334,7 +334,7 @@ func TestCloseRefusesACallerArrivingWhileItWaits(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		s := newSyncer(t)
-		f := openFlow(t, s, register(t, s, "a"))
+		f := openFlow(t, s, registerCodec(t, s))
 		closed := make(chan error, 1)
 		blocked := func(when string) {
 			t.Helper()

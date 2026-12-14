@@ -3,10 +3,8 @@
 package pool
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -29,7 +27,8 @@ const (
 	maxBlockTarget = 64 << 20
 )
 
-// errNotBuilt is what every call answers until its behaviour is written.
+// errNotBuilt is what the health calls answer until their behaviour is
+// written.
 var errNotBuilt = errors.New("syncer: not built yet")
 
 // Clock is the time the syncer reads, the subset of the node's one clock it
@@ -115,10 +114,11 @@ func New(cfg Config) (syncer.Syncer, error) {
 		return nil, fmt.Errorf("syncer: %w: %w", remote.ErrInvalid, err)
 	}
 	return &pool{
-		cfg:     cfg,
-		halves:  [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
-		stores:  make(map[syncer.StoreID]*store),
-		drained: make(chan struct{}),
+		cfg:      cfg,
+		maxBlock: maxBlock,
+		halves:   [halves]*half{newHalf(upHalf, cfg.UploadWorkers, maxBlock, cfg.Clock), newHalf(fetchHalf, cfg.FetchWorkers, maxBlock, cfg.Clock)},
+		stores:   make(map[syncer.StoreID]*store),
+		drained:  make(chan struct{}),
 	}, nil
 }
 
@@ -130,8 +130,9 @@ func New(cfg Config) (syncer.Syncer, error) {
 // round. A transfer call reads closed and inside, both atomics, and takes no
 // lock of the registry's.
 type pool struct {
-	cfg    Config
-	halves [halves]*half
+	cfg      Config
+	maxBlock int64 // LargestBlock(cfg), a whole-block fetch's charge
+	halves   [halves]*half
 
 	mu     sync.Mutex
 	lastID uint64 // the last StoreID or FlowID minted, both from this one count
@@ -294,8 +295,7 @@ func (p *pool) Close() error {
 	return nil
 }
 
-// flow is the Flow behind OpenFlow, bound to one store. Its fetch calls
-// answer the not-built error until the fetch half runs them.
+// flow is the Flow behind OpenFlow, bound to one store.
 type flow struct {
 	p          *pool
 	id         syncer.FlowID
@@ -305,11 +305,7 @@ type flow struct {
 
 	// closed is set by Flow.Close and by the syncer's Close, under p.mu and
 	// before either takes a half's lock. Admission reads it under the half's
-	// lock; the fetch calls read it with no lock.
-	//
-	// ponytail: read without the half's lock, so a fetch racing Flow.Close
-	// can pass the check and run after Flow.Close returned. Admit fetches
-	// through the fetch half as Upload is admitted once that half runs them.
+	// lock.
 	closed atomic.Bool
 }
 
@@ -317,40 +313,8 @@ var _ syncer.Flow = (*flow)(nil)
 
 func (f *flow) ID() syncer.FlowID { return f.id }
 
-// enter counts a transfer call into the syncer, or refuses it on a closed
-// flow or after the syncer's Close.
-func (f *flow) enter() error {
-	if err := f.p.enter(); err != nil {
-		return err
-	}
-	if f.closed.Load() {
-		f.p.leave()
-		return f.errClosed()
-	}
-	return nil
-}
-
 func (f *flow) errClosed() error {
 	return fmt.Errorf("syncer: %w: flow %d is closed", remote.ErrInvalid, f.id)
-}
-
-func (f *flow) Fetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-	return f.stream
-}
-
-func (f *flow) Prefetch(context.Context, remote.Name, []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
-	return f.stream
-}
-
-// stream is a fetch's iterator, counted inside the syncer from its first pull
-// to the end of its caller's loop.
-func (f *flow) stream(yield func(remote.Chunk, error) bool) {
-	if err := f.enter(); err != nil {
-		yield(remote.Chunk{}, err)
-		return
-	}
-	defer f.p.leave()
-	yield(remote.Chunk{}, errNotBuilt)
 }
 
 func (f *flow) Healthy(remote.Direction) bool { return false }
