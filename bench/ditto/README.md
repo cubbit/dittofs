@@ -164,7 +164,8 @@ The Ganesha v4.1 comparison needs one client setting, made by `competitors.sh` f
 alone and put back after it: Linux 6.19+ clients ask a server for a directory delegation in a
 directory GETATTR, Ganesha 6.5 answers `NFS4ERR_OP_ILLEGAL` for that optional operation, and the
 failing compound makes every listing return `EREMOTEIO`. The other NFSv4.1 comparisons keep the
-kernel default.
+kernel default, so the reused DittoFS side still asks; DittoFS grants no such delegation either
+way, so only that optional request differs between the two sides.
 
 ### How to test on the host
 

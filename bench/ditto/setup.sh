@@ -97,6 +97,12 @@ apparmor_fuse_mounts() {
     test -e /etc/apparmor.d/fusermount3 || return 0
     command -v apparmor_parser >/dev/null || return 0
     command install -d -m 0755 "${f%/*}"
+    # An interrupted earlier append can leave the start marker without its end; drop the partial
+    # block so the rule below is written whole again.
+    if grep -qx '# dittofs-perf: fuse mounts' "$f" 2>/dev/null &&
+        ! grep -qx '# dittofs-perf: end' "$f" 2>/dev/null; then
+        sed -i '/^# dittofs-perf: fuse mounts$/,$d' "$f"
+    fi
     if ! grep -qx '# dittofs-perf: fuse mounts' "$f" 2>/dev/null; then
         # Start the block on its own line whatever an existing file ends with.
         test ! -s "$f" || test -z "$(tail -c1 "$f")" || echo >>"$f"
@@ -128,6 +134,9 @@ competitors() {
         systemctl enable --now rpcbind.service rpcbind.socket 2>/dev/null || true
     fi
     mkdir -p "$dir"
+    # An earlier revision forced directory delegations off for every NFSv4.1 mount through this
+    # modprobe file; the setting is per target now, so drop the stale file.
+    rm -f /etc/modprobe.d/dittofs-perf-nfsv4.conf
     install_pinned juicefs "${JUICEFS_URL:-}" "${JUICEFS_SHA256:-}" JUICEFS
     install_pinned weed "${SEAWEEDFS_URL:-}" "${SEAWEEDFS_SHA256:-}" SEAWEEDFS
     apparmor_fuse_mounts
@@ -175,12 +184,15 @@ remove() {
         flock -n 9 || refuse "a run holds $LOCK; remove when it has ended"
     fi
     rm -f "$CRON"
+    rm -f /etc/modprobe.d/dittofs-perf-nfsv4.conf
     # The host change competitors() made: drop the marked AppArmor block and reload the profile.
     if test -e /etc/apparmor.d/local/fusermount3; then
-        # Delete the block only when both markers are present, so a half-removed block never
-        # takes an operator's later lines with it.
+        # Delete a whole block, or a partial one whose end marker is missing, so a malformed
+        # block never keeps the profile from loading.
         if grep -qx '# dittofs-perf: end' /etc/apparmor.d/local/fusermount3; then
             sed -i '/^# dittofs-perf: fuse mounts$/,/^# dittofs-perf: end$/d' /etc/apparmor.d/local/fusermount3
+        elif grep -qx '# dittofs-perf: fuse mounts' /etc/apparmor.d/local/fusermount3; then
+            sed -i '/^# dittofs-perf: fuse mounts$/,$d' /etc/apparmor.d/local/fusermount3
         fi
         test -s /etc/apparmor.d/local/fusermount3 || rm -f /etc/apparmor.d/local/fusermount3
         if command -v apparmor_parser >/dev/null; then
@@ -226,6 +238,13 @@ remove() {
     for b in juicefs weed; do
         test ! -f "/usr/local/lib/dittofs-perf/$b.sha256" || rm -f "/usr/local/bin/$b"
     done
+    # A run killed during Ganesha's v4.1 target may have left the client setting at N; put the
+    # saved value back while its record still exists, but only on the boot that saved it.
+    if test -s /var/tmp/dittofs-perf/nfsv4-dir-delegations &&
+        test "$(cat /var/tmp/dittofs-perf/nfsv4-dir-delegations-owned 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        cat /var/tmp/dittofs-perf/nfsv4-dir-delegations \
+            >/sys/module/nfsv4/parameters/directory_delegations 2>/dev/null || true
+    fi
     rm -rf /srv/perf /var/tmp/dittofs-perf "$SECRETS" /usr/local/lib/dittofs-perf
     ! id "$PERF_USER" >/dev/null 2>&1 || userdel "$PERF_USER"
 }

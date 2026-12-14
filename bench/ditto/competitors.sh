@@ -30,19 +30,32 @@ fuse_mounted() {
 # Ganesha 6.5 answers NFS4ERR_OP_ILLEGAL for that optional operation, which fails the compound
 # and returns EREMOTEIO to every listing. Directory delegations are optional, so the client is
 # told not to ask while Ganesha's v4.1 target runs, and the value found first is put back after,
-# leaving the other NFSv4.1 comparisons on the kernel's default.
+# leaving the other NFSv4.1 comparisons on the kernel's default. The saved value carries the
+# boot it was taken on, like the run's other claims: a value from an earlier boot is not this
+# module's current default.
 dir_delegations_off() {
-    local p=/sys/module/nfsv4/parameters/directory_delegations
-    test -w "$p" || return 0
-    test -e "$WORK/nfsv4-dir-delegations" || cat "$p" >"$WORK/nfsv4-dir-delegations"
+    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
+        owned="$WORK/nfsv4-dir-delegations-owned" boot
+    boot="$(cat /proc/sys/kernel/random/boot_id)"
+    if ! test -w "$p"; then
+        log "nfsv4 directory_delegations is not writable; Ganesha's v4.1 listings may fail"
+        return 0
+    fi
+    if ! test -s "$f" || test "$(cat "$owned" 2>/dev/null)" != "$boot"; then
+        cat "$p" >"$f.tmp" && mv "$f.tmp" "$f" || return 0
+        echo "$boot" >"$owned"
+    fi
     echo N >"$p"
 }
 
 dir_delegations_restore() {
-    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations"
+    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
+        owned="$WORK/nfsv4-dir-delegations-owned"
     test -e "$f" || return 0
-    test ! -w "$p" || cat "$f" >"$p"
-    rm -f "$f"
+    if test -s "$f" && test "$(cat "$owned" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        cat "$f" >"$p" 2>/dev/null || true
+    fi
+    rm -f "$f" "$owned"
 }
 
 # start_reexport TARGET EXPORT_DIR VERS: the kernel's NFS server over EXPORT_DIR, at NFSv3 or
