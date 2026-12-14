@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/cubbit/dittofs/internal/keyfile"
 )
@@ -120,20 +121,33 @@ func keyFileError(err error) error {
 // current key changes. Retired keys are decrypt-only: nothing is ever
 // wrapped under them again.
 type aesGCMKEK struct {
+	// mu guards the key material: Wrap and Unwrap hold it for reading for
+	// the whole operation, Close for writing, so Close never zeroes a key
+	// under a call that is using it, and a call that has not taken the
+	// read lock by the time Close starts reads no key.
+	mu sync.RWMutex
+
 	masterKey   []byte
 	masterKeyID string
 
 	// retired maps a master key id to decrypt-only key material. Written
-	// once during construction and read-only thereafter, so it needs no
-	// lock alongside the concurrent Wrap / Unwrap calls.
+	// once during construction, read under mu for reading, and dropped by
+	// Close under mu for writing.
 	retired map[string][]byte
+
+	// keyInUse is a test hook, nil in production: Wrap and Unwrap run it
+	// with the key they will use resolved and mu held for reading, before
+	// they use it.
+	keyInUse func()
 }
 
+// CurrentMasterKeyID returns the identifier that Wrap records. The id is
+// fixed at construction and Close does not touch it, so it needs no lock.
 func (k *aesGCMKEK) CurrentMasterKeyID() string { return k.masterKeyID }
 
 // keyForID returns the master key that wrapped a frame recording
 // masterKeyID. An empty id means the frame predates id recording and can
-// only have come from the current key.
+// only have come from the current key. The caller holds k.mu for reading.
 func (k *aesGCMKEK) keyForID(masterKeyID string) ([]byte, error) {
 	if masterKeyID == "" || masterKeyID == k.masterKeyID {
 		return k.masterKey, nil
@@ -148,6 +162,13 @@ func (k *aesGCMKEK) keyForID(masterKeyID string) ([]byte, error) {
 func (k *aesGCMKEK) Wrap(_ context.Context, blockKey []byte) ([]byte, string, error) {
 	if len(blockKey) == 0 {
 		return nil, "", fmt.Errorf("keyprovider: empty block key")
+	}
+
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
+	if k.keyInUse != nil {
+		k.keyInUse()
 	}
 	aead, err := newGCM(k.masterKey)
 	if err != nil {
@@ -164,9 +185,15 @@ func (k *aesGCMKEK) Wrap(_ context.Context, blockKey []byte) ([]byte, string, er
 }
 
 func (k *aesGCMKEK) Unwrap(_ context.Context, wrapped []byte, masterKeyID string) ([]byte, error) {
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+
 	masterKey, err := k.keyForID(masterKeyID)
 	if err != nil {
 		return nil, err
+	}
+	if k.keyInUse != nil {
+		k.keyInUse()
 	}
 	aead, err := newGCM(masterKey)
 	if err != nil {
@@ -184,10 +211,15 @@ func (k *aesGCMKEK) Unwrap(_ context.Context, wrapped []byte, masterKeyID string
 	return plain, nil
 }
 
-// Close zeros the master key bytes in memory, retired keys included.
-// Best-effort — the Go runtime makes no guarantee the bytes are not
-// retained on a GC heap.
+// Close zeros the master key bytes in memory, retired keys included, once
+// every Wrap and Unwrap call holding the key has returned. A Wrap or Unwrap
+// that has not taken the key by then fails, as it reads no key. Best-effort
+// — the Go runtime makes no guarantee the bytes are not retained on a GC
+// heap.
 func (k *aesGCMKEK) Close() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+
 	zeroKey(k.masterKey)
 	k.masterKey = nil
 	zeroKeys(k.retired)
