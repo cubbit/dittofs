@@ -1176,6 +1176,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     starts within one round, and while B has work waiting no dispatch takes A past its cap (D13).
   - Worker-time per flow within one quantum when one flow's transfers take four times as long per
     byte, and bytes per flow within one quantum when they do not.
+    The measure: worker-time credited per flow (held time plus deficit minus the running
+    transfers' overrun) stays within one quantum; held time is logged.
   - "Store level": the healthy store's flow within one round, and while the healthy store has work
     waiting no dispatch takes the slow store past its cap (D13); with the slow store
     at its cap and the healthy one holding none, the next free worker to the healthy store.

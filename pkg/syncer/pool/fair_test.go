@@ -596,3 +596,21 @@ func TestFairClassesInOrder(t *testing.T) {
 		}
 	})
 }
+
+// The ledger's excuse lasts only until the excused flow's next dispatch: a
+// flow put in debt on purpose binds no cap while parked, and binds it again
+// once it runs. Fed the half's records directly: flow 2's dispatch ends its
+// excuse, so flow 1 passing its cap beside flow 2's queued work is counted.
+func TestLedgerExcuseEndsAtTheFlowsNextDispatch(t *testing.T) {
+	l := &ledger{cap: cap8, start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, exempt: map[syncer.FlowID]bool{2: true}}
+	waiting := pool.Queued{Store: 1}
+	waiting.N[pool.Background] = 1
+	queued := map[syncer.FlowID]pool.Queued{2: waiting}
+	l.record(pool.Held{Flow: 2, Store: 1, Class: pool.Background, Delta: 1, Queued: queued})
+	for range cap8 + 1 {
+		l.record(pool.Held{Flow: 1, Store: 1, Class: pool.Background, Delta: 1, Queued: queued})
+	}
+	if len(l.past) != 1 {
+		t.Errorf("dispatches past the cap counted beside flow 2 after its own dispatch = %d, want 1: its excuse should have ended (%v)", len(l.past), l.past)
+	}
+}
