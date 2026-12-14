@@ -140,7 +140,8 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // store's bucket, and registers the ID in Keys: the escrow refusal must leave
 // no namespace record, so the keys exist before the record commits. The
 // request is held open while the bucket refuses the keys object's put, the
-// provider retrying until the request's context ends. Withdrawn once the
+// provider retrying until the request's context ends or its default write
+// retries run out, twelve failed steps of backoff, about 25 minutes. Withdrawn once the
 // node's reconcile makes a namespace's keys from its committed record.
 //
 // decision: the dry run is createNamespace itself, run a second time in a

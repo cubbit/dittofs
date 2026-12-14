@@ -55,7 +55,7 @@ type Keys struct {
 	// tries of a keys object's put; nil, a timer of the real clock.
 	After func(d time.Duration) <-chan struct{}
 
-	// slot holds one escrow check at a time; once makes it.
+	// slot holds one escrow check or CreateKeys provider at a time; once makes it.
 	once sync.Once
 	slot chan struct{}
 
@@ -283,7 +283,8 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // over store's committed remote section. check runs first, and its error
 // refuses the call before anything is registered or made. It returns once the
 // namespace's keys object holds the keys, the provider retrying a bucket that
-// refuses its put until ctx ends. An encrypting namespace on a key-file master
+// refuses its put until ctx ends or, at the latest, after twelve failed steps
+// of backoff, about 25 minutes, the provider's default write retries. An encrypting namespace on a key-file master
 // key with no committed escrow pass is keys.ErrNotEscrowed, naming the key,
 // before any key is made. It first registers ns at store and prefix, the
 // create's remote.prefix, refusing it with entity.ErrRecordChanged, a
@@ -309,8 +310,9 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // composes the remote tier is on by default.
 //
 // ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
-// key file of the store and a walk of every namespace's key records. Ask the
-// store's running provider once the node holds one.
+// key file of the store and a walk of every namespace's key records, one
+// call at a time in the escrow checks' slot. Ask the store's running provider
+// once the node holds one.
 func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
 	if !k.MakesKeys() {
 		return nil
@@ -350,6 +352,17 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	cfg, _, err := k.ProviderConfig(ctx, store)
 	if err != nil {
 		return err
+	}
+	// No retry gives the node a passphrase, so this is no unavailable key file.
+	if cfg.KeyFile != "" && k.Passphrase == "" {
+		return errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
+	}
+	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
+	select {
+	case k.slot <- struct{}{}:
+		defer func() { <-k.slot }()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	p, err := provider.New(ctx, cfg, k.deps(store, k.objectsOf))
 	if err != nil {

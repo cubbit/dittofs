@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -508,4 +509,51 @@ func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 		t.Errorf("a provider opened after the rotation reported a rotation needed, want every record under the next key")
 	}
 	mu.Unlock()
+}
+
+// A CreateKeys on a key-file store with no passphrase is refused naming its
+// variable, never as unavailable material a retry could make available.
+func TestCreateKeysRefusesAnUnsetPassphrase(t *testing.T) {
+	k, store, _ := keysOver(t)
+	k.KeysObjects = (&placed{}).at
+	k.Passphrase = ""
+	err := k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, func() error { return nil })
+	if err == nil || errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "DITTOFS_ENCRYPTION_PASSPHRASE") {
+		t.Errorf("CreateKeys with no passphrase: %v, want an error naming DITTOFS_ENCRYPTION_PASSPHRASE and not ErrMaterialUnavailable", err)
+	}
+}
+
+// A CreateKeys whose check passed waits for the slot an escrow check holds,
+// making no keys meanwhile, and makes them once the slot is free.
+func TestCreateKeysWaitsForTheSlot(t *testing.T) {
+	k, store, _ := keysOver(t)
+	places := &placed{}
+	k.KeysObjects = places.at
+	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
+	k.slot <- struct{}{}
+
+	checked := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, func() error { close(checked); return nil })
+	}()
+	<-checked
+	// A bounded wait is the assertion: nothing the call waits on takes a clock.
+	select {
+	case err := <-done:
+		t.Fatalf("CreateKeys returned %v while the slot was held, want it to wait", err)
+	case <-time.After(time.Second):
+	}
+	if b := places.object(t, store, "p/"); b != nil {
+		t.Errorf("keys object put while the slot was held (%d bytes), want none", len(b))
+	}
+	<-k.slot
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("CreateKeys once the slot was free: %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second): // backstop
+		t.Fatal("CreateKeys did not return once the slot was free")
+	}
 }
