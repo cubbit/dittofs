@@ -220,3 +220,36 @@ func TestATransferredSlackSpareServesTheReceivingHold(t *testing.T) {
 		t.Fatal("TransferSlack moved a spare out of a closed hold")
 	}
 }
+
+// TestHoldIsEmptyOnlyUntilATransferFillsIt checks the classification a
+// covered write's empty handle carries: it is empty until a transfer fills
+// it, and a real hold is never empty, not even after its last spare is
+// spent. The roll's journal-maximum answer reads the difference.
+func TestHoldIsEmptyOnlyUntilATransferFillsIt(t *testing.T) {
+	pool := slackPool(t, 1, 16<<10)
+	real, err := pool.Hold(1, 1)
+	if err != nil {
+		t.Fatalf("Hold(1,1): %v", err)
+	}
+	if real.IsEmpty() {
+		t.Fatal("a real hold is empty, want it classified as a hold")
+	}
+	empty := pool.Handle()
+	if !empty.IsEmpty() {
+		t.Fatal("a fresh handle is not empty")
+	}
+	if !pool.TransferSlack(real, empty) {
+		t.Fatal("TransferSlack refused an open slack hold")
+	}
+	if empty.IsEmpty() {
+		t.Fatal("a filled handle is still empty, want it classified as a hold")
+	}
+	if _, err := empty.Take(); err != nil {
+		t.Fatalf("the filled handle's take: %v", err)
+	}
+	if empty.IsEmpty() {
+		t.Fatal("a filled handle is empty again after spending its spare, want it classified as a hold")
+	}
+	real.Close()
+	empty.Close()
+}

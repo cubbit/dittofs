@@ -400,11 +400,13 @@ type Grant struct {
 	// another domain.
 	holdMu sync.Mutex
 	// protected marks a covered grant whose hold carries a transferred
-	// spare; guarded by holdMu. spareHolder names the lane registry the
-	// grant sits in: written before the grant is published and read by
-	// its own Release.
+	// spare; guarded by holdMu. spareHolder marks a grant counted in its
+	// lane's spareHolders, and coveredReg one seated in the lane's covered
+	// registry; a protected covered grant is both. spareHolder is guarded
+	// by holdMu, coveredReg is written before the grant is published.
 	protected   bool
 	spareHolder bool
+	coveredReg  bool
 
 	// version is the version the write carries: the one the admission drew in
 	// its section, or the one a reservation drew for its write.
@@ -1005,7 +1007,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		g = &Grant{
 			c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
 			bytes: bytes, left: bytes, roomPart: roomPart, version: v, heldEntries: adds,
-			hold: coveredHandle,
+			hold: coveredHandle, coveredReg: true,
 		}
 		// The claim and its registration are one step: a thief that takes
 		// after this section sees the grant, and one that took before it is
@@ -1103,6 +1105,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			if !v.released && !v.protected && v.hold != nil && c.cfg.TransferSlack != nil {
 				if c.cfg.TransferSlack(hold, v.hold) {
 					v.protected = true
+					c.countSpareHolder(v)
 				}
 			}
 			v.holdMu.Unlock()
@@ -1153,10 +1156,23 @@ func (c *Capacity) selfProtect(g *Grant) {
 	old := g.hold
 	g.hold = h
 	g.protected = true
+	c.countSpareHolder(g)
 	g.holdMu.Unlock()
 	if old != nil {
 		old.Close()
 	}
+}
+
+// countSpareHolder marks g as a spare-holder and counts it on its lane,
+// once. The caller holds g.holdMu.
+func (c *Capacity) countSpareHolder(g *Grant) {
+	if g.spareHolder {
+		return
+	}
+	g.spareHolder = true
+	g.lane.mu.Lock()
+	g.lane.spareHolders++
+	g.lane.mu.Unlock()
 }
 
 // unprotected returns the grants a spare-holding take can still protect:
@@ -1209,6 +1225,7 @@ func (c *Capacity) Cover(g *Grant, stream int) {
 		if !v.released && !v.protected && v.hold != nil && c.cfg.TransferSlack != nil {
 			if c.cfg.TransferSlack(h, v.hold) {
 				v.protected = true
+				c.countSpareHolder(v)
 			}
 		}
 		v.holdMu.Unlock()
@@ -1473,13 +1490,15 @@ func (g *Grant) Release() {
 		return
 	}
 	g.released = true
+	counted, registered := g.spareHolder, g.coveredReg
 	g.holdMu.Unlock()
-	if g.lane != nil {
+	if g.lane != nil && (counted || registered) {
 		g.lane.mu.Lock()
-		if g.spareHolder {
-			g.lane.spareHolders--
-		} else {
+		if registered {
 			delete(g.lane.covered, g)
+		}
+		if counted {
+			g.lane.spareHolders--
 		}
 		g.lane.mu.Unlock()
 	}
@@ -1490,9 +1509,10 @@ func (g *Grant) Release() {
 	g.c.releaseReservation(g.lane, g.tag, g.roomPart, g.left, g.limited)
 	g.holdMu.Lock()
 	h := g.hold
+	protected := g.protected
 	g.hold = nil
 	g.holdMu.Unlock()
-	if h != nil {
+	if h != nil && (counted || protected) {
 		h.Close()
 	}
 	// The entries this write's pieces never published go back to the pending

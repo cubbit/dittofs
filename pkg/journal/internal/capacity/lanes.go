@@ -279,7 +279,7 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	roomPart := min64(bytes+format.CatalogEntrySize, roomLeft)
 	g := &Grant{
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds,
+		roomPart: roomPart, version: v, heldEntries: adds, coveredReg: true,
 	}
 	if c.cfg.HoldHandle != nil {
 		g.hold = c.cfg.HoldHandle()

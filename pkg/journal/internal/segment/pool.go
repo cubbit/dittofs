@@ -831,7 +831,7 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 // spare-holding take may transfer to it. It holds nothing, so its Take
 // answers as an unreserved one until a transfer fills it. A stopped pool
 // answers at the take, as it does for any hold.
-func (p *Pool) Handle() *Hold { return &Hold{p: p} }
+func (p *Pool) Handle() *Hold { return &Hold{p: p, empty: true} }
 
 // TransferSlack moves one borrowed spare from one open hold to another:
 // the spare stays held and slack, only its owner changes, so the pool's
@@ -847,6 +847,7 @@ func (p *Pool) TransferSlack(from, to *Hold) bool {
 	from.slack--
 	to.left++
 	to.slack++
+	to.filled = true
 	return true
 }
 
@@ -859,6 +860,12 @@ func (p *Pool) TransferSlack(from, to *Hold) bool {
 type Hold struct {
 	p    *Pool
 	left int
+	// empty marks a covered write's handle: it holds nothing until a
+	// transfer fills it, so a roll under it is classified as unreserved.
+	empty bool
+	// filled marks a handle a transfer has filled: from then on it is a
+	// real hold, spent or not. Guarded by the pool's mu.
+	filled bool
 	// slack is the part of left the admission borrowed for a piece its
 	// write may never draw: consumed last by the hold's takes — the slack
 	// portion is the hold's trail — so what Close returns of it is the
@@ -963,6 +970,15 @@ func (h *Hold) Left() int {
 	h.p.mu.Lock()
 	defer h.p.mu.Unlock()
 	return h.left
+}
+
+// IsEmpty reports whether the hold is a covered write's handle no transfer
+// has filled: a roll under it is classified as unreserved. A handle a
+// transfer filled is a real hold from then on, spent or not.
+func (h *Hold) IsEmpty() bool {
+	h.p.mu.Lock()
+	defer h.p.mu.Unlock()
+	return h.empty && !h.filled
 }
 
 // Close returns the hold's left spares to unreserved takes. It is idempotent,

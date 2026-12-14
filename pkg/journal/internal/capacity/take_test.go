@@ -2157,6 +2157,12 @@ func TestTake_SpareHoldingTakeProtectsTheCoveredGrants(t *testing.T) {
 	if pc := r.pool.Counters(); pc.Held != 0 {
 		t.Fatalf("the pool holds %d after every grant released, want 0", pc.Held)
 	}
+	ln := r.c.laneOf(1)
+	ln.mu.Lock()
+	defer ln.mu.Unlock()
+	if len(ln.covered) != 0 || ln.spareHolders != 0 {
+		t.Fatalf("the lane keeps %d covered grants and %d spare-holders after every release, want none", len(ln.covered), ln.spareHolders)
+	}
 }
 
 // TestTake_TheTightPoolWaivesTheProtection checks the protection rides only
