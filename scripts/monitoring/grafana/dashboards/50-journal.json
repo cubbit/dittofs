@@ -471,6 +471,45 @@
           "legendFormat": "{{instance}} {{journal}} headroom short",
           "range": true,
           "refId": "F"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_spares_target{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} spares target",
+          "range": true,
+          "refId": "G"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_reconcile_spares_target{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} reconcile target",
+          "range": true,
+          "refId": "H"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_headroom_spares_target{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{journal}} headroom target",
+          "range": true,
+          "refId": "I"
         }
       ],
       "title": "Segment and spare levels",

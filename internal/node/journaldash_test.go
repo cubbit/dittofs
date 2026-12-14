@@ -134,13 +134,16 @@ func seriesDeclared(name string) bool {
 	return false
 }
 
+// journalDashboards are the provisioned dashboards that name journal series.
+var journalDashboards = []string{"30-system-limits.json", "50-journal.json"}
+
 // TestJournalDashboardsUseExportedSeries fails when a dashboard names a
 // dittofs_journal_* series the node's collector does not declare.
 func TestJournalDashboardsUseExportedSeries(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"journal.json", "journal-traces.json"} {
+	for _, name := range journalDashboards {
 		series := dashboardSeries(readDashboard(t, name))
-		if name == "journal.json" && len(series) == 0 {
+		if len(series) == 0 {
 			t.Errorf("%s: no dittofs_journal_* series found; the dashboard's shape may have drifted", name)
 		}
 		for _, s := range series {
@@ -163,6 +166,18 @@ func fillJournal(s string) string {
 func panelHasLegend(p grafanaPanel) bool {
 	for _, target := range p.Targets {
 		if target.LegendFormat != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// panelUsesJournalSeries reports whether any of the panel's queries names a
+// journal series. The shared system-limits dashboard also holds node,
+// metadata and engine panels; their overrides are not this test's subject.
+func panelUsesJournalSeries(p grafanaPanel) bool {
+	for _, target := range p.Targets {
+		if journalSeriesName.MatchString(target.Expr) {
 			return true
 		}
 	}
@@ -216,9 +231,12 @@ func overrideProblems(p grafanaPanel) []string {
 // silently dropped the overrides' units and thresholds.
 func TestJournalDashboardOverridesMatchLegends(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"journal.json", "journal-traces.json"} {
+	for _, name := range journalDashboards {
 		withLegends := 0
 		walkPanels(readDashboard(t, name).Panels, func(p grafanaPanel) {
+			if !panelUsesJournalSeries(p) {
+				return
+			}
 			if panelHasLegend(p) {
 				withLegends++
 			}
@@ -255,7 +273,7 @@ func traceQLStrings(query string) []string {
 func TestJournalTracesQueriesHaveValidStrings(t *testing.T) {
 	t.Parallel()
 	queries := 0
-	walkPanels(readDashboard(t, "journal-traces.json").Panels, func(p grafanaPanel) {
+	walkPanels(readDashboard(t, "60-journal-traces.json").Panels, func(p grafanaPanel) {
 		for _, target := range p.Targets {
 			if target.QueryType != "traceql" {
 				continue
@@ -269,7 +287,7 @@ func TestJournalTracesQueriesHaveValidStrings(t *testing.T) {
 		}
 	})
 	if queries == 0 {
-		t.Error("journal-traces.json holds no TraceQL query; the check would be vacuous")
+		t.Error("60-journal-traces.json holds no TraceQL query; the check would be vacuous")
 	}
 }
 
