@@ -8,14 +8,6 @@
 # with "fixture:", or on a journal that does not yet refuse what the RFC refuses -- and any
 # other failure is graded new.
 
-- test: TestRFC1B_RecordsWithoutBytesAtTheLimit
-  status: fail
-  fix: planned
-  category: feature
-  reason: 'The journal opens and the five records each draw on the headroom; the seal the row counts draws nothing, for neither a roll''s seal nor an idle seal is admitted on the headroom — only a share-scoped repack''s seal is — so headroom_draws moves by five where RFC 1 section 6 counts the seal marker and footer too. Needs every seal at the limit counted as a draw, #7289.'
-  issue: '#7289'
-  message: 'over five records and a seal at the limit, want at least 6'
-
 - test: TestRFC28A_AZeroSlotIsNotTheEnd
   status: fail
   fix: planned
