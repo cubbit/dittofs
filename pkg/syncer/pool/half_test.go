@@ -91,19 +91,20 @@ func (r *rig) upload(ctx context.Context, f syncer.Flow, i int, errs chan<- erro
 	go func() { errs <- f.Upload(ctx, blockName(i), 1, put(r.w, blockName(i), []byte{1})) }()
 }
 
-func (r *rig) storeStats(t *testing.T, half int) syncer.StoreStats {
-	t.Helper()
-	st := r.s.Stats()
+// storeStats is store id's counters in half, from one Stats snapshot of s.
+func storeStats(tb testing.TB, s syncer.Syncer, id syncer.StoreID, half int) syncer.StoreStats {
+	tb.Helper()
+	st := s.Stats()
 	h := st.Upload
 	if half == pool.FetchHalf {
 		h = st.Fetch
 	}
 	for _, ss := range h.Stores {
-		if ss.Store == r.id {
+		if ss.Store == id {
 			return ss
 		}
 	}
-	t.Fatalf("Stats() lists no store %d in half %d", r.id, half)
+	tb.Fatalf("Stats() lists no store %d in half %d", id, half)
 	return syncer.StoreStats{}
 }
 
@@ -181,7 +182,7 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 		if l := r.mem.Load(); l.InFlight != 8 || l.Peak != 8 {
 			t.Errorf("store load with 16 uploads held on pool 8: InFlight %d, Peak %d; want 8, 8", l.InFlight, l.Peak)
 		}
-		ss := r.storeStats(t, pool.UploadHalf)
+		ss := storeStats(t, r.s, r.id, pool.UploadHalf)
 		if ss.WorkersBusy != 8 || ss.QueueDepth.Background != 8 || ss.Waiters.Background != 8 {
 			t.Errorf("Stats with 16 uploads held on pool 8: busy %d, background depth %d, waiters %d; want 8, 8, 8",
 				ss.WorkersBusy, ss.QueueDepth.Background, ss.Waiters.Background)
@@ -197,7 +198,7 @@ func TestUploadInFlightPeakIsThePool(t *testing.T) {
 		if l := r.mem.Load(); l.Peak != 8 || l.Puts == nil || len(l.Puts) != uploads {
 			t.Errorf("store load after the uploads: Peak %d, %d names put; want 8, %d", l.Peak, len(l.Puts), uploads)
 		}
-		ss = r.storeStats(t, pool.UploadHalf)
+		ss = storeStats(t, r.s, r.id, pool.UploadHalf)
 		var waited uint64
 		for _, n := range ss.QueueWait.Background.Counts {
 			waited += n
@@ -233,7 +234,7 @@ func TestUploadCancelledWhileQueuedLeavesItsQueue(t *testing.T) {
 		if err := <-cancelled; err != context.Canceled {
 			t.Errorf("Upload whose ctx ended while queued = %v, want ctx.Err(), %v", err, context.Canceled)
 		}
-		if ss := r.storeStats(t, pool.UploadHalf); ss.QueueDepth.Background != 0 || ss.Waiters.Background != 0 {
+		if ss := storeStats(t, r.s, r.id, pool.UploadHalf); ss.QueueDepth.Background != 0 || ss.Waiters.Background != 0 {
 			t.Errorf("Stats after the queued upload's ctx ended: background depth %d, waiters %d; want 0, 0",
 				ss.QueueDepth.Background, ss.Waiters.Background)
 		}
@@ -301,7 +302,7 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 			}
 			if i%2 == 1 {
 				synctest.Wait()
-				if busy := r.storeStats(t, pool.UploadHalf).WorkersBusy; busy != 1 {
+				if busy := storeStats(t, r.s, r.id, pool.UploadHalf).WorkersBusy; busy != 1 {
 					t.Fatalf("run %d: busy with the second put held = %d, want 1", i, busy)
 				}
 				cancel()
@@ -312,7 +313,7 @@ func TestUploadCancelledAsItIsDispatchedLosesNoWorker(t *testing.T) {
 				t.Fatalf("run %d: the upload cancelled as it was dispatched (even) or with its put in flight (odd) = %v, want %v", i, err, context.Canceled)
 			}
 			synctest.Wait()
-			if ss := r.storeStats(t, pool.UploadHalf); ss.WorkersBusy != 0 {
+			if ss := storeStats(t, r.s, r.id, pool.UploadHalf); ss.WorkersBusy != 0 {
 				t.Fatalf("run %d: busy after both uploads returned = %d, want 0", i, ss.WorkersBusy)
 			}
 			path, want := "cancelled at its dispatch, so no attempt runs", 0
@@ -353,7 +354,7 @@ func TestFlowCloseRefusesQueuedUploadsAndLetsRunningOnesFinish(t *testing.T) {
 			t.Fatalf("Flow.Close = %v, want nil", err)
 		}
 		returned(t, errs, 3, "a queued Upload at Flow.Close", isInvalid)
-		ss := r.storeStats(t, pool.UploadHalf)
+		ss := storeStats(t, r.s, r.id, pool.UploadHalf)
 		if ss.Refused.Closed != 3 || ss.WorkersBusy != 2 || ss.QueueDepth.Background != 0 {
 			t.Errorf("Stats after Flow.Close: refused closed %d, busy %d, background depth %d; want 3, 2, 0",
 				ss.Refused.Closed, ss.WorkersBusy, ss.QueueDepth.Background)
@@ -528,7 +529,7 @@ func TestFlowCloseRacingUploadsLeavesNoneQueued(t *testing.T) {
 				t.Errorf("Upload racing Flow.Close = %v, want nil or remote.ErrInvalid", err)
 			}
 		}
-		ss := r.storeStats(t, pool.UploadHalf)
+		ss := storeStats(t, r.s, r.id, pool.UploadHalf)
 		if ss.Refused.Closed != refused || ss.WorkersBusy != 0 || ss.QueueDepth.Background != 0 {
 			t.Errorf("Stats after Flow.Close raced %d uploads: refused closed %d, busy %d, background depth %d; want %d, 0, 0",
 				uploads, ss.Refused.Closed, ss.WorkersBusy, ss.QueueDepth.Background, refused)
@@ -571,7 +572,7 @@ func TestHalvesAreSaturatedApart(t *testing.T) {
 				}()
 			}
 			synctest.Wait()
-			busy, idle := r.storeStats(t, tc.half).WorkersBusy, r.storeStats(t, tc.idle).WorkersBusy
+			busy, idle := storeStats(t, r.s, r.id, tc.half).WorkersBusy, storeStats(t, r.s, r.id, tc.idle).WorkersBusy
 			if l := r.mem.Load(); l.InFlight != tc.pool || busy != tc.pool || idle != 0 {
 				t.Errorf("half %d saturated: puts in flight %d, its busy %d, the idle half's busy %d; want %d, %d, 0",
 					tc.half, l.InFlight, busy, idle, tc.pool, tc.pool)
@@ -892,7 +893,7 @@ func TestUploadCancelledAfterItsDispatchGivesTheWorkerBack(t *testing.T) {
 		if err := <-second; err != context.Canceled {
 			t.Errorf("the upload cancelled before its dispatch was settled = %v, want %v", err, context.Canceled)
 		}
-		ss := r.storeStats(t, pool.UploadHalf)
+		ss := storeStats(t, r.s, r.id, pool.UploadHalf)
 		var dispatched uint64
 		for _, n := range ss.QueueWait.Background.Counts {
 			dispatched += n
@@ -944,7 +945,7 @@ func TestUploadWithAnEndedCtxNeverQueues(t *testing.T) {
 		if err := r.f.Upload(ended, blockName(9), 1, attempt); err != context.Canceled {
 			t.Errorf("Upload with an ended ctx on a full queue = %v, want %v", err, context.Canceled)
 		}
-		if ss := r.storeStats(t, pool.UploadHalf); ss.Refused != (syncer.Refused{}) {
+		if ss := storeStats(t, r.s, r.id, pool.UploadHalf); ss.Refused != (syncer.Refused{}) {
 			t.Errorf("Stats after an upload with an ended ctx: refused %+v, want none", ss.Refused)
 		}
 		close(release)

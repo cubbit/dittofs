@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"iter"
-	"log/slog"
 	"math"
 	"slices"
 	"testing"
@@ -14,32 +13,13 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
-	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
-	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/syncer"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
-	"github.com/cubbit/dittofs/pkg/transform"
-	"github.com/cubbit/dittofs/pkg/transform/chain"
-	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
 
-// codecRig is a syncer with the codec over the in-memory store, under the
-// fault wrapper, registered as its store, and a flow open on it.
-type codecRig struct {
-	s      syncer.Syncer
-	mem    *memory.Store
-	w      *memory.Wrapper
-	cs     *codec.Store
-	pin    transform.Attempt
-	census map[remote.Name][]transform.Encoded
-	clock  pool.BubbleClock
-	id     syncer.StoreID
-	f      syncer.Flow
-}
-
-// chunksPerBlock is how many chunks each block a codecRig puts carries.
+// chunksPerBlock is how many chunks each block putBlock puts carries.
 const chunksPerBlock = 4
 
 // The slow-loop-body tests' times: a get's wait before its first byte, which
@@ -49,133 +29,39 @@ const (
 	body    = 10 * time.Second
 )
 
-// newCodecRig builds a codecRig on a fetch pool of fetch workers. Inside a
-// bubble, build it there.
-func newCodecRig(t *testing.T, fetch int) *codecRig {
+// newCodecRig builds an env on a fetch pool of fetch workers, an upload pool
+// of one and chunks of at most 64 KiB, its codec registered with a flow open.
+// Inside a bubble, build it there.
+func newCodecRig(t *testing.T, fetch int) *env {
 	t.Helper()
-	cfg := validConfig()
-	clock := pool.NewBubbleClock()
-	cfg.FetchWorkers, cfg.Clock = fetch, clock
-	s, err := pool.New(cfg)
-	if err != nil {
-		t.Fatalf("New(%+v) = %v, want nil", cfg, err)
-	}
-	r := &codecRig{s: s, mem: memory.New(time.Now, remote.ChecksumNone), census: map[remote.Name][]transform.Encoded{}, clock: clock}
-	r.w = memory.Wrap(r.mem)
-	r.cs, r.pin = codecOver(t, r.w, r.census)
-	r.id = registerStore(t, s, "a", r.cs)
-	r.f = openFlow(t, s, r.id)
-	return r
+	e := newEnv(t, 1, fetch, 64<<10)
+	e.register(t)
+	return e
 }
 
-// registerStore registers st under name with both probes on.
-func registerStore(t *testing.T, s syncer.Syncer, name string, st syncer.Store) syncer.StoreID {
+// storeStats is the env's store's stats in the fetch half.
+func (e *env) storeStats(t *testing.T) syncer.StoreStats {
 	t.Helper()
-	id, err := s.Register(name, st, syncer.ProbeKey{}, bothProbes)
-	if err != nil {
-		t.Fatalf("Register(%q) = %v, want nil", name, err)
-	}
-	return id
-}
-
-// codecOver is the codec over w with the empty chain, whose Census answers
-// from census.
-func codecOver(t *testing.T, w *memory.Wrapper, census map[remote.Name][]transform.Encoded) (*codec.Store, transform.Attempt) {
-	t.Helper()
-	c, err := chain.NewChain(t.Context(), nil, keystest.NewMemory(), chain.Deps{
-		Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, Encrypts: func(entity.NamespaceID) bool { return false },
-	})
-	if err != nil {
-		t.Fatalf("chain.NewChain = %v, want nil", err)
-	}
-	ns := entity.NamespaceID{15: 1}
-	pin, err := c.Pin(t.Context(), ns)
-	if err != nil {
-		t.Fatalf("Chain.Pin = %v, want nil", err)
-	}
-	t.Cleanup(pin.Release)
-	cs, err := codec.New(w, codec.Config{
-		Namespace: ns,
-		Chain:     c,
-		ChunkID:   func(plain []byte) [32]byte { return sha256.Sum256(plain) },
-		Name:      codecName,
-		Census: func(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
-			if e, ok := census[name]; ok {
-				return e, nil
-			}
-			return nil, remote.ErrNotFound
-		},
-		MaxChunk: 64 << 10,
-		Version:  1,
-	}, codec.Deps{Logger: slog.New(slog.DiscardHandler), Recorder: noRecorder{}, CPU: freeCPU{}})
-	if err != nil {
-		t.Fatalf("codec.New = %v, want nil", err)
-	}
-	return cs, pin
-}
-
-// storeStats is the rig's store's stats in the fetch half.
-func (r *codecRig) storeStats(t *testing.T) syncer.StoreStats {
-	return (&rig{s: r.s, id: r.id}).storeStats(t, pool.FetchHalf)
+	return storeStats(t, e.s, e.id, pool.FetchHalf)
 }
 
 // putBlock puts block i, chunksPerBlock chunks of distinct bytes, through the
 // codec, and returns its name, its chunks and their ranges in the block.
-func (r *codecRig) putBlock(t *testing.T, i int) (remote.Name, []remote.Chunk, []remote.ChunkRange) {
+func (e *env) putBlock(t *testing.T, i int) (remote.Name, []remote.Chunk, []remote.ChunkRange) {
 	t.Helper()
 	cs := make([]remote.Chunk, chunksPerBlock)
-	ids := make([][32]byte, chunksPerBlock)
 	for j := range cs {
 		b := bytes.Repeat([]byte{byte(i), byte(j + 1)}, 500)
 		cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
-		ids[j] = cs[j].Hash
 	}
-	nonce := [16]byte{byte(i)}
-	name := codecName(nonce, r.pin.ID(), ids)
-	p := r.cs.NewPut(name, nonce, r.pin, func(yield func(remote.Chunk, error) bool) {
-		for _, c := range cs {
-			if !yield(c, nil) {
-				return
-			}
-		}
-	})
+	name, p := e.newPut([16]byte{byte(i)}, cs)
 	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
 		t.Fatalf("put of block %d through the codec = %v, want nil", i, err)
 	}
-	ranges, enc := p.Stored()
-	r.census[name] = enc
+	e.keep(name, p)
+	ranges, _ := p.Stored()
 	return name, cs, ranges
 }
-
-// codecName is the test's block name: a hash over its nonce, chain and chunk
-// IDs.
-func codecName(nonce [16]byte, chainID [32]byte, ids [][32]byte) remote.Name {
-	h := sha256.New()
-	h.Write(nonce[:])
-	h.Write(chainID[:])
-	for _, id := range ids {
-		h.Write(id[:])
-	}
-	return remote.Name(h.Sum(nil))
-}
-
-// noRecorder resolves series that keep nothing: a sink, asserted on by no
-// test.
-type noRecorder struct{}
-
-func (noRecorder) For(string) chain.TransformRecorder    { return noRecorder{} }
-func (noRecorder) Encoded(bool, int, int, time.Duration) {}
-func (noRecorder) Decoded(int, int, time.Duration)       {}
-func (noRecorder) DecodeFailed(chain.FailureReason)      {}
-func (noRecorder) Verified(int)                          {}
-func (noRecorder) MeasuringPass()                        {}
-func (noRecorder) VerifyFailed(string)                   {}
-func (noRecorder) Took(remote.Direction, time.Duration)  {}
-
-// freeCPU is the codec's CPU as a load: it grants at once and keeps nothing.
-type freeCPU struct{}
-
-func (freeCPU) Acquire(context.Context) (func(), error) { return func() {}, nil }
 
 // drain ranges over seq to its end, returning the chunks it yielded, their
 // bytes copied, and the errors.
@@ -264,7 +150,7 @@ func hashes(cs []remote.Chunk) [][32]byte {
 
 // holdFirstGet holds the first get reaching the store at body byte off until
 // the returned func is called.
-func (r *codecRig) holdFirstGet(off int64) (release func()) {
+func (r *env) holdFirstGet(off int64) (release func()) {
 	ch := make(chan struct{})
 	r.w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Hold(off, ch))
 	return func() { close(ch) }
@@ -383,9 +269,9 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCodecRig(t, 1)
 		name, _, ranges := r.putBlock(t, 1)
-		largest, err := pool.LargestBlock(validConfig())
+		largest, err := pool.LargestBlock(r.cfg)
 		if err != nil {
-			t.Fatalf("LargestBlock(valid config) = %v, want nil", err)
+			t.Fatalf("LargestBlock(the rig's config) = %v, want nil", err)
 		}
 		release := r.holdFirstGet(0)
 		holder := fetchAsync(r.f.Fetch(t.Context(), name, nil))
@@ -515,8 +401,7 @@ func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 // fetch on it reaches a real Get, which answers remote.ErrNotFound.
 func registerCodec(t *testing.T, s syncer.Syncer) syncer.StoreID {
 	t.Helper()
-	cs, _ := codecOver(t, memory.Wrap(memory.New(time.Now, remote.ChecksumNone)), map[remote.Name][]transform.Encoded{})
-	return registerStore(t, s, "a", cs)
+	return registerStore(t, s, "a", newEnv(t, 1, 1, 64<<10).codec)
 }
 
 // A Fetch whose ctx ends while it is queued yields ctx's error once and
