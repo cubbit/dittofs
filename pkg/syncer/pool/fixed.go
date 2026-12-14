@@ -70,3 +70,50 @@ const defaultRate = 20 << 20
 
 // seedWindow is the worker-time the estimate's seeded means stand for.
 const seedWindow = time.Second
+
+// The retry budget: a bucket per store and direction holding the half's pool
+// size in tokens, counted in tenths, a quarter of it a reserve only
+// demand retries may spend; an error retry takes one token and a transfer that
+// succeeds without an error retry returns a tenth of one (RFC 3 §2.4, §2.10).
+const (
+	tokenTenths  = 10 // tenths in one token
+	refundTenths = 1  // the 0.1 a clean success returns
+	reserveDen   = 4  // the reserve is capacity / reserveDen
+)
+
+// The slow-tail retry: a first byte later than the tailPercentile-th
+// percentile of the store's first-byte times in that direction over
+// tailWindow is retried, at most the larger of one and tailSharePercent of the
+// transfers dispatched over the same window (RFC 3 §2.4, §2.10).
+const (
+	tailWindow       = 60 * time.Second
+	tailPercentile   = 90
+	tailSharePercent = 5
+
+	// tailSlots is the window in seconds.
+	tailSlots = int(tailWindow / time.Second)
+
+	// tailSamplesPerWorker bounds each of tail's rings, per worker of the
+	// half's pool: samplesPerSecond a second over the window.
+	samplesPerSecond     = 5
+	tailSamplesPerWorker = tailSlots * samplesPerSecond
+)
+
+// percent is the unit a percentage is a share of.
+const percent = 100
+
+// The throughput floor: floorRate over floorWindow, judged on the store's
+// aggregate per direction; a transfer moving no byte over the window has
+// stalled, and one under 1/trickleDen of its store's mean per-transfer rate
+// trickles (RFC 3 §2.4, §2.10).
+const (
+	floorRate   = 64 << 10 // bytes a second
+	floorWindow = 30 * time.Second
+
+	// floorSlots is the window in one-second slots, and floorBytes the bytes
+	// the floor moves over it.
+	floorSlots = int(floorWindow / time.Second)
+	floorBytes = floorRate * int64(floorSlots)
+
+	trickleDen = 4
+)

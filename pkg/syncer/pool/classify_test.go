@@ -261,6 +261,15 @@ func TestFixedValuesAreRFCFigures(t *testing.T) {
 		{"maxThrottledAttempts", maxThrottledAttempts, 8},
 		{"backoffBase", int64(backoffBase), int64(100 * time.Millisecond)},
 		{"backoffCap", int64(backoffCap), int64(5 * time.Second)},
+		{"tokenTenths", tokenTenths, 10},
+		{"refundTenths", refundTenths, 1},
+		{"reserveDen", reserveDen, 4},
+		{"tailWindow", int64(tailWindow), int64(60 * time.Second)},
+		{"tailPercentile", tailPercentile, 90},
+		{"tailSharePercent", tailSharePercent, 5},
+		{"floorRate", floorRate, 64 << 10},
+		{"floorWindow", int64(floorWindow), int64(30 * time.Second)},
+		{"trickleDen", trickleDen, 4},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d (RFC 3 §2.10)", c.name, c.got, c.want)
