@@ -328,8 +328,10 @@ of §15.4's decision block is R23.
   accepting **Lost** wider than D2 allows (§9 point 12).
 - **D6, the benchmarks are `testing.B`, reported with `b.ReportMetric`, compared with
   `benchstat`.** One iteration is one run of the scenario's workload, so
-  `-benchtime=1x -count=10` gives `benchstat` its samples. Each benchmark reports its p99 and
-  its transactions per burst as metrics (as `kvstoretest/bench.go` does with `p99-µs` and
+  `-benchtime=1x -count=4` gives `benchstat` its samples. Four runs take about 17 minutes on the
+  dedicated host, the length the team chose for a performance run. A wide spread between runs is a
+  reason to raise the count, in the pull request that raises it. Each benchmark reports its p99
+  and its transactions per burst as metrics (as `kvstoretest/bench.go` does with `p99-µs` and
   `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken, since those
   counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
   targets, counts included, is the evidence for the write-intent upgrade, so B9 reports. The
@@ -655,7 +657,7 @@ internal/vfs/integration/
   of D7, a `tier: pr` entry with `-benchtime=1x` and `blocking: { pr: false }`; and their
   names in the plan step's select in `.github/workflows/tests.yml`, since a suite runs on the
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
-  from a run of ten on the named reference box over the benchmark composition (D12), its
+  from a run of four (D6) on the named reference box over the benchmark composition (D12), its
   header carrying R26's fields. Then
   the soak's resource constants (D9), each the measured value plus headroom; and the
   replacement of RFC 8 §15.4's proposed figures by the measured ones, through the RFC pull
