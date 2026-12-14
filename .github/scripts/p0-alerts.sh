@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# The Slack notice for an issue set to P0: one message per issue to the
-# channel the webhook was made for, #dittofs-ci, so a P0 is seen when it is
-# set rather than at the next triage. P0 is an issue's Priority on the
-# project board, a field no repository event reports and the channel's
-# GitHub subscription can't filter on, so a sweep reads it.
+# The Slack notice for an issue set to P0, or opened as develop gone red:
+# one message per issue to the channel the webhook was made for, #dittofs-ci,
+# so a P0 is seen when it is set rather than at the next triage. P0 is an
+# issue's Priority on the project board, a field no repository event reports
+# and the channel's GitHub subscription can't filter on, so a sweep reads it.
+# Develop gone red is an open issue with the RED label, which the nightly
+# runs put on the issue each opens for a failure on develop.
+#
+# decision: the develop-red issues post here, not through the channel's
+# GitHub subscription, which posts each issue's close too, as a reply that
+# also shows in the channel, and has no setting to drop the closes alone.
+# The channel wants an issue when it opens, not when it is fixed, so the
+# subscription leaves issues out and this posts their openings alone.
 #
 # Every decision is a function of its arguments or stdin alone, so the test
 # judges each with nothing standing in for GitHub or Slack: check_board,
@@ -28,7 +36,11 @@
 # exist.
 set -euo pipefail
 
+# The mark of an issue posted, whichever kind it posted as: an issue P0 and
+# red posts once.
 LABEL=p0-posted
+RED=develop-red
+RED_ISSUES="https://github.com/cubbit/dittofs/issues?q=is%3Aopen+label%3A$RED"
 BOARD=https://github.com/orgs/cubbit/projects/20
 # The Priority options that alert: each whose name begins with this.
 P0=P0
@@ -94,32 +106,35 @@ check_board() {
 }
 
 # pick: of the pages on stdin, each issue P0 on BOARD, not archived there,
-# and without LABEL, as {number, title, url}, one a line. GitHub matches
-# label names whatever their case, so this does too.
+# or labelled RED, and without LABEL, as {number, title, url, kind}, one a
+# line, its kind "P0" when it is P0 and "Develop red" otherwise. GitHub
+# matches label names whatever their case, so this does too.
 # decision: an issue keeps its label when it leaves P0, so one that goes
 # P0, P1, then P0 again posts once. Remove the label to post it again.
 pick() {
-	jq -c --arg board "$BOARD" --arg p0 "$P0" --arg label "$LABEL" '
+	jq -c --arg board "$BOARD" --arg p0 "$P0" --arg label "$LABEL" --arg red "$RED" '
 		.data.repository.issues.nodes[]
-		| select(any(.projectItems.nodes[]; .project.url == $board and (.isArchived | not)
-			and ((.fieldValueByName.name // "") | startswith($p0))))
-		| select(all(.labels.nodes[]; (.name | ascii_downcase) != ($label | ascii_downcase)))
-		| {number, title, url}'
+		| ([.labels.nodes[].name | ascii_downcase]) as $labels
+		| (any(.projectItems.nodes[]; .project.url == $board and (.isArchived | not)
+			and ((.fieldValueByName.name // "") | startswith($p0)))) as $isp0
+		| select($isp0 or any($labels[]; . == ($red | ascii_downcase)))
+		| select(all($labels[]; . != ($label | ascii_downcase)))
+		| {number, title, url, kind: (if $isp0 then "P0" else "Develop red" end)}'
 }
 
-# message ITEM: the line posted for ITEM. Its title has each run of white
+# message ITEM: the line posted for ITEM, headed by its kind. Its title has each run of white
 # space, a line break or separator included, made one space, and loses the
 # control and bidi characters that could reorder or split the line; its &,
 # < and > are escaped as Slack asks, so it makes no link or mention.
 message() {
-	jq -r '"P0: <\(.url)|#\(.number)> \(.title | gsub("\\s+"; " ") | gsub("\\p{C}"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))"' <<<"$1"
+	jq -r '"\(.kind // "P0"): <\(.url)|#\(.number)> \(.title | gsub("\\s+"; " ") | gsub("\\p{C}"; "") | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;"))"' <<<"$1"
 }
 
-# batch COUNT: the one message for COUNT P0 issues not yet posted, or
-# nothing when they post one by one.
+# batch COUNT: the one message for COUNT issues not yet posted, or nothing
+# when they post one by one.
 batch() {
 	[ "$1" -gt "$MAX_POSTS" ] || return 0
-	echo "P0: $1 issues are P0 and not yet posted, too many to post one by one: see <$BOARD|the board>"
+	echo "P0 or develop red: $1 issues are not yet posted, too many to post one by one: see <$BOARD|the board> and <$RED_ISSUES|the develop-red issues>"
 }
 
 # plan ITEMS: the steps that announce ITEMS, pick's lines, in the order they

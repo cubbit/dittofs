@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tests for p0-alerts.sh: the Slack notice for an issue set to P0. Every
+# Tests for p0-alerts.sh: the Slack notice for an issue set to P0 or opened
+# as develop gone red. Every
 # decision of the sweep is a function of its input, judged here in tables.
 # announce and run, the sweep's loop, take the command that carries out a
 # step, and run here with each step's outcome given as data. Nothing runs
@@ -67,7 +68,15 @@ same "pick takes the issues of every page" \
 	"$({ page "$(issue 1 P0/Critical "$BOARD")" "$(issue 5 P1/High "$BOARD")"
 		page "$(issue 4 P0/Critical "$BOARD")"; } | pick | jq -r .number | tr '\n' ' ')" "1 4 "
 same "pick keeps what the message needs" "$(page "$(issue 1 P0/Critical "$BOARD")" | pick)" \
-	'{"number":1,"title":"issue 1","url":"https://github.com/o/r/issues/1"}'
+	'{"number":1,"title":"issue 1","url":"https://github.com/o/r/issues/1","kind":"P0"}'
+same "pick takes a develop-red issue on no board, as develop red" "$(page "$(issue 11 "" "" develop-red)" | pick | jq -r '"\(.number) \(.kind)"')" \
+	"11 Develop red"
+same "pick takes a develop-red issue in another case" "$(picked "$(issue 12 "" "" Develop-Red)")" 12
+same "pick takes a develop-red issue of a lower priority" "$(picked "$(issue 13 P1/High "$BOARD" develop-red)")" 13
+same "pick posts an issue P0 and red once, as P0" "$(page "$(issue 14 P0/Critical "$BOARD" develop-red)" | pick | jq -r '"\(.number) \(.kind)"')" \
+	"14 P0"
+same "pick leaves a develop-red issue already posted" \
+	"$(page "$(issue 15 "" "" develop-red | jq -c '.labels.nodes += [{name: "p0-posted"}]')" | pick)" ""
 
 # check_board: an issue on the board has a Priority, of a field with a P0
 # option, or the run fails rather than staying green and silent.
@@ -101,13 +110,15 @@ same "message strips bidi overrides and makes a line separator a space" \
 same "message makes each run of line breaks and tabs one space" \
 	"$(message '{"number": 7, "title": "one\ntwo\r\tthree", "url": "https://github.com/o/r/issues/7"}')" \
 	'P0: <https://github.com/o/r/issues/7|#7> one two three'
+same "message heads a develop-red issue so" "$(message "$(item 7 "a crash on start" | jq -c '.kind = "Develop red"')")" \
+	"Develop red: <https://github.com/o/r/issues/7|#7> a crash on start"
 same "message keeps every other character" "$(message "$(jq -nc '{number: 7, title: "café ✓ 日本", url: "https://github.com/o/r/issues/7"}')")" \
 	"$(jq -rn '"P0: <https://github.com/o/r/issues/7|#7> café ✓ 日本"')"
 
 # batch: up to MAX_POSTS post one by one; one more makes the one message.
 same "batch is nothing for 10" "$(batch 10)" ""
 same "batch is one message for 11" "$(batch 11)" \
-	'P0: 11 issues are P0 and not yet posted, too many to post one by one: see <https://github.com/orgs/cubbit/projects/20|the board>'
+	'P0 or develop red: 11 issues are not yet posted, too many to post one by one: see <https://github.com/orgs/cubbit/projects/20|the board> and <https://github.com/cubbit/dittofs/issues?q=is%3Aopen+label%3Adevelop-red|the develop-red issues>'
 
 # plan: one by one, each issue labelled, then posted; a batch posted, then
 # each issue labelled.
@@ -171,6 +182,9 @@ same "announce labels and posts the issues pick takes" \
 	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 5 P1/High "$BOARD")" \
 		"$(issue 2 P0/Critical "$BOARD" p0-posted)")" fails ""; echo "exit $?")" \
 	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'exit 0')"
+same "announce posts a develop-red issue with the P0 ones" \
+	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 11 "" "" develop-red)")" fails ""; echo "exit $?")" \
+	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'label 11: held' 'post 11: held' 'exit 0')"
 
 # payload: the text as Slack's JSON, with the link's previews off.
 same "payload carries the text, previews off" "$(payload 'P0: "a" \b')" \
