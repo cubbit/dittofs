@@ -24,46 +24,53 @@ func testResolver() *sd.Resolver {
 // value in it resolves: sizes evaluate, descriptors parse, flags are known.
 func TestGeneratedPlansRoundTrip(t *testing.T) {
 	res := testResolver()
-	for round := uint64(1); round <= 2000; round++ {
-		p, _ := Generate("smb", 1, round)
-		if len(p.Steps) != StepsPerPlan {
-			t.Fatalf("round %d: %d steps", round, len(p.Steps))
-		}
-		users := map[string]bool{}
-		for _, s := range p.Steps {
-			users[s.User] = true
-		}
-		if len(users) < 2 {
-			t.Fatalf("round %d names one user", round)
-		}
-		text := p.Format()
-		q, err := ParsePlan(strings.NewReader(text))
-		if err != nil {
-			t.Fatalf("round %d: parse: %v\n%s", round, err, text)
-		}
-		if q.Format() != text {
-			t.Fatalf("round %d: round trip differs:\n%s\n---\n%s", round, text, q.Format())
-		}
-		for _, s := range p.Steps {
-			for _, k := range []string{"off", "off2", "len"} {
-				if v, ok := s.Args[k]; ok {
-					if _, err := EvalSize(v); err != nil {
-						t.Fatalf("round %d: %v", round, err)
+	for gen := 1; gen <= LatestGen; gen++ {
+		for round := uint64(1); round <= 2000; round++ {
+			p, _ := Generate("smb", gen, round)
+			if len(p.Steps) != StepsPerPlan {
+				t.Fatalf("gen %d round %d: %d steps", gen, round, len(p.Steps))
+			}
+			users := map[string]bool{}
+			for _, s := range p.Steps {
+				users[s.User] = true
+			}
+			if len(users) < 2 {
+				t.Fatalf("gen %d round %d names one user", gen, round)
+			}
+			text := p.Format()
+			q, err := ParsePlan(strings.NewReader(text))
+			if err != nil {
+				t.Fatalf("gen %d round %d: parse: %v\n%s", gen, round, err, text)
+			}
+			if q.Format() != text {
+				t.Fatalf("gen %d round %d: round trip differs:\n%s\n---\n%s", gen, round, text, q.Format())
+			}
+			for _, s := range p.Steps {
+				for _, k := range []string{"off", "off2", "len"} {
+					if v, ok := s.Args[k]; ok {
+						if _, err := EvalSize(v); err != nil {
+							t.Fatalf("gen %d round %d: %v", gen, round, err)
+						}
 					}
 				}
-			}
-			if v, ok := s.Args["sd"]; ok {
-				if _, err := res.Parse(v); err != nil {
-					t.Fatalf("round %d: sd %q: %v", round, v, err)
+				if v, ok := s.Args["sd"]; ok {
+					if _, err := res.Parse(v); err != nil {
+						t.Fatalf("gen %d round %d: sd %q: %v", gen, round, v, err)
+					}
 				}
-			}
-			if s.Op == "open" {
-				if _, err := parseFlags(s.Args["flags"], openFlagNames); err != nil {
-					t.Fatalf("round %d: %v", round, err)
+				if s.Op == "open" {
+					if _, err := parseFlags(s.Args["flags"], openFlagNames); err != nil {
+						t.Fatalf("gen %d round %d: %v", gen, round, err)
+					}
 				}
-			}
-			if s.Op == "setsparse" && s.User != "admin" {
-				t.Fatalf("round %d: setsparse as %s", round, s.User)
+				if s.Op == "setsparse" && s.User != "admin" {
+					t.Fatalf("gen %d round %d: setsparse as %s", gen, round, s.User)
+				}
+				if s.Op == "symlink" {
+					if err := planPath(s.Args["target"]); err != nil {
+						t.Fatalf("gen %d round %d: target %q: %v", gen, round, s.Args["target"], err)
+					}
+				}
 			}
 		}
 	}
@@ -130,6 +137,86 @@ func TestGeneratorV3IsFrozen(t *testing.T) {
 	}
 }
 
+// Test N of generator 4 is fixed too: its step table depends on the options
+// it drew, so a change to a weight, a domain or a gate is generator 5.
+func TestGeneratorV4IsFrozen(t *testing.T) {
+	want := map[string]string{
+		"smb": "6a78947169ff21defbfd54ff915eff2a9726b68c18c6f43ffb07d3c17870e50b",
+		"nfs": "de9c509b83e8045062d4bffee9308bea37a1e614adabcfebdad4dcff4deb5bce",
+	}
+	for proto, pin := range want {
+		h := sha256.New()
+		for round := uint64(1); round <= 2000; round++ {
+			p, err := Generate(proto, 4, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.Write([]byte(p.Format()))
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != pin {
+			t.Errorf("%s generator 4 changed: hash %s, pinned %s", proto, got, pin)
+		}
+	}
+}
+
+// Generator 4 draws the operations and the options that serve them together:
+// no symlink or readlink without mfsymlinks, no mknod without sfu.
+func TestGeneratorV4DrawsGatedOps(t *testing.T) {
+	seen := map[string]bool{}
+	for round := uint64(1); round <= 20000; round++ {
+		p, err := Generate("smb", 4, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eff := smbProtocol.Effective(p.MountOptions)
+		for _, s := range p.Steps {
+			if !smbProtocol.Can(s.Op) {
+				continue
+			}
+			switch s.Op {
+			case "symlink", "readlink":
+				if eff["mfsymlinks"] != "yes" {
+					t.Fatalf("round %d: %s without mfsymlinks", round, s.Op)
+				}
+			case "mknod":
+				if eff["sfu"] != "yes" {
+					t.Fatalf("round %d: mknod without sfu", round)
+				}
+			default:
+				continue
+			}
+			seen[s.Op] = true
+		}
+		if eff["mfsymlinks"] == "yes" {
+			seen["mfsymlinks"] = true
+		}
+		if eff["sfu"] == "yes" {
+			seen["sfu"] = true
+		}
+	}
+	for _, want := range []string{"symlink", "readlink", "mknod", "mfsymlinks", "sfu"} {
+		if !seen[want] {
+			t.Errorf("20000 rounds never drew %s", want)
+		}
+	}
+}
+
+// Where neither gate is drawn, generator 4's steps are generator 1's: the
+// only difference a version-4 round can show is its mount.
+func TestGeneratorV4KeepsV1StepsWithoutGates(t *testing.T) {
+	for round := uint64(1); round <= 5000; round++ {
+		p4, _ := Generate("smb", 4, round)
+		eff := smbProtocol.Effective(p4.MountOptions)
+		if eff["mfsymlinks"] != "no" || eff["sfu"] != "no" {
+			continue
+		}
+		p1, _ := Generate("smb", 1, round)
+		if stepsText(p4) != stepsText(p1) {
+			t.Fatalf("round %d: gen 4 differs from gen 1 without a gate:\n%s\n---\n%s", round, stepsText(p1), stepsText(p4))
+		}
+	}
+}
+
 // A plan's drawn mount options are printed in its header and read back, so a
 // round that failed with them replays with the same client.
 func TestMountOptionsRoundTrip(t *testing.T) {
@@ -142,6 +229,15 @@ func TestMountOptionsRoundTrip(t *testing.T) {
 	if !maps.Equal(p.MountOptions, q.MountOptions) {
 		t.Errorf("mount options %v, want %v", q.MountOptions, p.MountOptions)
 	}
+}
+
+// stepsText renders a plan's steps without its header, tree or options.
+func stepsText(p *Plan) string {
+	var b strings.Builder
+	for i, s := range p.Steps {
+		b.WriteString(FormatStep(i+1, s) + "\n")
+	}
+	return b.String()
 }
 
 func TestEvalSize(t *testing.T) {

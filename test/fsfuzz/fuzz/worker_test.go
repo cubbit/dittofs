@@ -85,6 +85,82 @@ func TestWorkerLocal(t *testing.T) {
 	}
 }
 
+// A worker makes and reads a symlink and a FIFO, and a bounded open does not
+// wait for a peer the plan never supplies.
+func TestWorkerLocalLinksAndNodes(t *testing.T) {
+	dir := t.TempDir()
+	link, fifo := filepath.Join(dir, "f1"), filepath.Join(dir, "p0")
+	reqs := []Request{
+		{Step: 1, Op: "symlink", Path: link, Target: "f0"},
+		{Step: 2, Op: "readlink", Path: link},
+		{Step: 3, Op: "lstat", Path: link},
+		{Step: 4, Op: "mknod", Path: fifo, Mode: 0o644 | unix.S_IFIFO},
+		{Step: 5, Op: "lstat", Path: fifo},
+		{Step: 6, Op: "readdir", Path: dir},
+		{Step: 7, Op: "open", Path: fifo, Flags: unix.O_RDONLY | unix.O_NONBLOCK, NoBlock: true, Slot2: "ref:alice.h0"},
+		{Step: 8, Op: "close", Slot: "ref:alice.h0"},
+	}
+	var in bytes.Buffer
+	enc := json.NewEncoder(&in)
+	for i := range reqs {
+		_ = enc.Encode(&reqs[i])
+	}
+	var out bytes.Buffer
+	if err := RunWorker(WorkerConfig{User: "alice", Auth: "local"}, &in, &out); err != nil {
+		t.Fatal(err)
+	}
+	var reps []Reply
+	for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		var r Reply
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			t.Fatal(err)
+		}
+		reps = append(reps, r)
+	}
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0} {
+		if reps[i].Errno != want {
+			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
+		}
+	}
+	if got := string(reps[1].Out.Bytes); got != "f0" {
+		t.Errorf("readlink = %q, want f0", got)
+	}
+	if reps[2].Out.Stat.Type != "symlink" {
+		t.Errorf("lstat link type = %q, want symlink", reps[2].Out.Stat.Type)
+	}
+	if reps[4].Out.Stat.Type != "fifo" {
+		t.Errorf("lstat node type = %q, want fifo", reps[4].Out.Stat.Type)
+	}
+	wantDir := []DirEnt{{"f1", "symlink"}, {"p0", "fifo"}}
+	if got := reps[5].Out.Dir; len(got) != 2 || got[0] != wantDir[0] || got[1] != wantDir[1] {
+		t.Errorf("readdir = %+v, want %+v", got, wantDir)
+	}
+}
+
+// A bounded open keeps O_NONBLOCK only on a FIFO; a regular file gets the
+// flags the step asked for.
+func TestOpenNoBlockClearsRegular(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "f0")
+	fd, err := unix.Open(f, unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Close(fd)
+	fd, err = openRequest(&Request{Path: f, Flags: unix.O_RDWR, NoBlock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fl&unix.O_NONBLOCK != 0 {
+		t.Errorf("regular file kept O_NONBLOCK (flags %#x)", fl)
+	}
+}
+
 // A divergence's signature names the op and the two errnos; outputs name the
 // part that differs.
 func TestCompareSignatures(t *testing.T) {

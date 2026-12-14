@@ -56,8 +56,9 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 3, the default, also draws the client's mount options from the round's seed — for
-SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) — and
+Generator 4, the default, also draws the client's mount options from the round's seed — for
+SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) and the
+`mfsymlinks`/`sfu` encodings under which plans draw `symlink`, `readlink` and `mknod` — and
 prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
 the end of a run the coverage of every option value the run's generator can draw is written

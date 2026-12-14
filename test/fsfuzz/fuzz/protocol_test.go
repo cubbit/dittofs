@@ -61,6 +61,60 @@ func TestParseRefusesOpOutsideProtocol(t *testing.T) {
 	}
 }
 
+// A gated operation is refused unless the plan's generator and mount
+// options can draw it.
+func TestParseRefusesUngatedOp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		head  string
+		step  string
+		valid bool
+	}{
+		{"gen 3 symlink", "# fsfuzz plan gen=3 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=f1", false},
+		{"gen 4 symlink without mfsymlinks", "# fsfuzz plan gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+		{"gen 4 symlink with mfsymlinks", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=f1", true},
+		{"gen 4 mknod without sfu", "# fsfuzz plan gen=4 round=1 root=open", "01 alice mknod f0 0644 type=fifo", false},
+		{"gen 4 mknod with sfu", "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes", "01 alice mknod f0 0644 type=fifo", true},
+		{"nfs symlink", "# fsfuzz plan proto=nfs gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+	} {
+		_, err := ParsePlan(strings.NewReader(tc.head + "\n" + tc.step + "\n"))
+		if tc.valid && err != nil {
+			t.Errorf("%s: %v, want it accepted", tc.name, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("%s: accepted, want it refused", tc.name)
+		}
+	}
+}
+
+// A link target cannot escape the round directory, at parse or at resolve.
+func TestParseRefusesEscapingLinkTarget(t *testing.T) {
+	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes\n"
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	for _, target := range []string{"../x", "/etc/passwd", "d0/../../x"} {
+		step := "01 alice symlink f0 target=" + target + "\n"
+		if _, err := ParsePlan(strings.NewReader(head + step)); err == nil {
+			t.Errorf("%s: parsed, want it refused", target)
+		}
+		s := Step{User: "alice", Op: "symlink", Args: map[string]string{"path": "f0", "target": target}}
+		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+			t.Errorf("%s: resolved, want it refused", target)
+		}
+	}
+}
+
+// The minimiser never removes an option a remaining step needs.
+func TestMountOptionShrinksKeepGatedOps(t *testing.T) {
+	p := &Plan{Proto: "smb", Gen: 4, Root: "open",
+		MountOptions: map[string]string{"mfsymlinks": "yes", "rsize": "4096"},
+		Steps:        []Step{{User: "alice", Op: "symlink", Args: map[string]string{"path": "f0", "target": "f1"}}}}
+	for _, cand := range mountOptionShrinks(p) {
+		if _, ok := cand.MountOptions["mfsymlinks"]; !ok {
+			t.Fatalf("shrank away mfsymlinks while a symlink step remains: %v", cand.MountOptions)
+		}
+	}
+}
+
 func TestParseRefusesUnknownProtocol(t *testing.T) {
 	_, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nope gen=1 round=1 root=open\n"))
 	if err == nil || !strings.Contains(err.Error(), `unknown protocol "nope"`) {

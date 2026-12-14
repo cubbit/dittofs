@@ -71,6 +71,9 @@ var opList = []OpSpec{
 	{Name: "copy_file_range", Params: []param{{"slot", kSlot}, {"off", kSize}, {"slot2", kSlot}, {"off2", kSize}, {"len", kSize}}, Handle: true},
 	{Name: "ficlone_range", Params: []param{{"slot", kSlot}, {"off", kSize}, {"slot2", kSlot}, {"off2", kSize}, {"len", kSize}}, Handle: true},
 	{Name: "mkdir", Params: []param{{"path", kPath}, {"mode", kMode}}},
+	{Name: "symlink", Params: []param{{"path", kPath}, {"target", kEnum}}},
+	{Name: "readlink", Params: []param{{"path", kPath}}},
+	{Name: "mknod", Params: []param{{"path", kPath}, {"mode", kMode}, {"type", kEnum}}},
 	{Name: "rmdir", Params: []param{{"path", kPath}}},
 	{Name: "unlink", Params: []param{{"path", kPath}}},
 	{Name: "rename", Params: []param{{"path", kPath}, {"path2", kPath}, {"flags", kEnum}}},
@@ -337,6 +340,18 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 	for _, s := range p.Steps {
 		if !pr.Can(s.Op) {
 			return nil, fmt.Errorf("step %q: protocol %s expresses no %s", s.Op, p.Proto, s.Op)
+		}
+		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
+			return nil, fmt.Errorf("step %q: %s is not drawn under this plan's generator and mount options", s.Op, s.Op)
+		}
+		if s.Op == "symlink" {
+			t := s.Args["target"]
+			if t == "" || len(t) > maxSymlinkTarget {
+				return nil, fmt.Errorf("step %q: symlink target %q", s.Op, t)
+			}
+			if err := planPath(t); err != nil {
+				return nil, fmt.Errorf("step %q: symlink target: %w", s.Op, err)
+			}
 		}
 	}
 	for k, v := range p.MountOptions {

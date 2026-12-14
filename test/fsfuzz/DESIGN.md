@@ -336,11 +336,13 @@ Both shares **MUST** be mounted with the same options, and the options are part 
 with Administrator's credentials, so the mount's own session — the one the passthrough ioctl
 uses (§7.2) — is admin's.
 
-**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect.** A
-round may change up to three of the options above whose only effect is on the client's
-transport, caching or negotiated dialect — `cache`, `actimeo`, `nolease`, `nohandlecache`,
-`rsize`, `wsize`, `seal` for SMB, with `vers` from version 3; `ac`, `lookupcache`, `sync`,
-`rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's header prints
+**Generator version 2 draws deviations from this set; version 3 adds the SMB dialect, and
+version 4 the client-side symlink and special-file encodings.** A round may change up to
+three of the options above whose only effect is on the client's transport, caching or
+negotiated dialect — `cache`, `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal`
+for SMB, with `vers` from version 3 and `mfsymlinks`/`sfu` from version 4; `ac`,
+`lookupcache`, `sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's
+header prints
 them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
 divergence is the server's and not the client's; a combination the reference refuses is not
 run, and the DUT refusing what the reference accepted is a divergence signed `mount:refused`
@@ -363,6 +365,9 @@ so it is not drawn with 2.1: when a set drew `seal` before `vers=2.1`, the re-ch
 `seal`, so the set can hold fewer than three deviations. 2.0.2 is not drawn because the
 reference and RFC 22 both refuse it. Not drawable:
 
+- SMB `unix`/`posix` and `nounix`: RFC 22 §12.2 has the node refuse the SMB 3.1.1 POSIX
+  extensions, so a `unix` mount is refused at mount time (and RFC 29 R10 grades such an
+  epoch not run); `nounix` is the SMB2+ default and changes nothing.
 - SMB `nobrl`, NFS `nolock` and `local_lock`: a mount that locks locally compares two local
   lock managers, not the servers (§7.5).
 - SMB `noperm` and `multiuser`: `multiuser` implies `noperm`, and the fixed set relies on
@@ -550,6 +555,15 @@ that must skip a released version extends that field rather than copying the tab
 why there are no per-version copies to maintain. A new entry only moves the hash of the
 generators at or above its `Since`; changing an existing entry's weight or value moves every
 generator that draws it, and both pins catch that.
+
+**Version 4** adds `symlink`, `readlink` and `mknod` to the shared operation table and draws
+them only under the mount option that carries each to the server: the two link operations
+need `mfsymlinks=yes`, the node needs `sfu=yes`. Both are `Since: 4` options in the shared
+table, so versions 2 and 3 do not draw them and their pins stay unchanged. The gated
+operations are appended to the drawable set only when the options serve them; where neither
+gate is drawn, version 4's steps are version 1's, so a difference is attributable to the
+mount. The header, the parser and the minimiser all hold a plan to the same rule: a step
+whose gate is absent is not a plan this version could have drawn.
 
 ### 5.2 Shape
 
@@ -803,6 +817,18 @@ bytes. Values: empty, 1 byte, 255 bytes, 4096 bytes, 65000 bytes — each a §6.
 A value is a subset: each settable attribute with p = 0.25, each other one with p = 0.05, and
 the empty set with p = 0.1 (which the client sends as `NORMAL`).
 
+### 6.10 Link targets and node types
+
+A symlink's target is drawn from `f0` 25, `f1` 15, `d0` 15, `d0/f0` 15, `nx` 30, one of the
+names the pool may hold; `nx` is in no pool entry, so the link dangles. A target is always
+**relative to the link's own directory** and has no `..` component and no leading `/`, so
+resolving it cannot leave the round directory. This matters beyond tidiness: the SMB mount
+does not carry `nosymfollow`, so an absolute target would be followed on the client host.
+
+A node type is `fifo`. A socket is refused by the client's SFU encoding; a character or block
+device needs `CAP_MKNOD`, which the workers do not have, and the SMB mount does not carry
+`nodev`, so opening one would touch a real local device.
+
 ## 7. Operations
 
 Every operation is one system call, made by the step's user's worker on the step's side. The
@@ -880,6 +906,9 @@ opens it inside the same compound, so it takes a path.
 | `unlink(path)` | §6.3 | — |
 | `rename(old, new, flags)` | below; `0` 75, `RENAME_NOREPLACE` 25 (`renameat2`) | — |
 | `link(old, new)` | below | — |
+| `symlink(path, target)` | §6.3, §6.10; only under `mfsymlinks=yes` | — |
+| `readlink(path)` | §6.3; only under `mfsymlinks=yes` | the target bytes, exact |
+| `mknod(path, mode, type)` | §6.3, §6.5, §6.10; only under `sfu=yes` | — |
 | `readdir(path)` | §6.3 (`opendir` + `getdents64` to the end) | the sorted list of (name, type) without `.` and `..` (§9.4) |
 | `statfs(path)` | §6.3 (`statfs`, `FileFsFullSizeInformation`) | — (sizes and free space are each server's own) |
 
@@ -900,9 +929,12 @@ subtree, over a non-empty directory, a directory over a file and back, a case-on
 full directory, and a rename or unlink of a file open through another handle (which the client
 turns into a rename aside and a delete on close).
 
-`symlink`, `mknod` and `RENAME_EXCHANGE` are not drawn in generator version 1: the first two
-need a client-side encoding (`mfsymlinks`, reparse points) that is a test of the client, and
-the third is refused by the client.
+`symlink`, `readlink` and `mknod` are drawn from generator version 4, and only when the round
+mounted the client encoding that carries them: `mfsymlinks` for the link operations (an XSym
+file rather than a native reparse point) and `sfu` for the FIFO (a SYSTEM file with an
+`LnxFIFO` header). Without those options the operation would either diverge by design or test
+a client path the reference does not serve, so a plan that contains one without its option is
+refused. `RENAME_EXCHANGE` is still not drawn: the client refuses it.
 
 ### 7.4 Attributes
 
@@ -1041,6 +1073,10 @@ and DittoFS's audit stream is [RFC 25](../../docs/internals/rfcs/rfc-25-observab
 
 In the `posix` profile `chmod` and `chown` take 2 and 1 within the attribute group.
 
+From generator 4 a round whose mount carries `mfsymlinks=yes` also draws `symlink` 5 and
+`readlink` 3; one whose mount carries `sfu=yes` also draws `mknod` 4. They are appended to the
+table rather than folded into a group, so the fixed operations keep their relative weights.
+
 ## 8. The ACL generator
 
 ### 8.1 What an ACE is drawn from
@@ -1173,6 +1209,7 @@ to one errno and be invisible here (§14).
 | bytes written, copied, resulting offset | exact |
 | listings | the set of (name, type), sorted bytewise; order is the server's and never compared |
 | xattr values and lists | exact |
+| a symlink's target | exact bytes |
 | DOS attributes | exact, every bit of §6.9 |
 | security descriptor | parsed, then compared field by field: owner, group, DACL present/null, each ACE in order (type, flags, mask, trustee), SACL likewise; control flags `SE_DACL_PROTECTED`, `SE_DACL_AUTO_INHERITED`, `SE_SACL_PROTECTED`, `SE_SACL_AUTO_INHERITED` only (`SE_SELF_RELATIVE` and the "defaulted" flags are not compared) |
 | lock query | type, start, length |
@@ -1186,7 +1223,7 @@ server's local accounts compare by role, not by machine.
 
 | Field | Compared |
 |---|---|
-| file type | exact |
+| file type | exact: `file`, `dir`, `symlink`, `fifo`, `socket`, `char`, `block` |
 | size | exact |
 | nlink | exact |
 | inode | never as a number, which is each server's own; as a relation only: two paths of the round that have equal inode numbers on one side must have equal ones on the other. A removed name is forgotten with every name below it and every name that differs from it only in case (a file's case alias, §6.3, names the same object on both servers, which compare names without case), so a number one server reuses is never related to a name gone; a rename forgets the source's case aliases likewise. A rename carries the source's number to the target, and the next look there relates it before replacing it, so a rename that changes an object's id on one side diverges. After each round the runner checks that both mounts still have `serverino` in `/proc/mounts`; when either lost it (a step made a directory under a file's case alias), an inode divergence of that round is reported as not run, and both shares are mounted again |
@@ -1327,7 +1364,7 @@ under the same rule.
 ```
 fsfuzz fixture up --proto smb --dut ref [--auth ntlm|krb5] [--profile sd|posix]   # §3, state in /var/tmp/fsfuzz
 fsfuzz fixture up --proto nfs --vers 3 --dut ref                                  # §3, state in /var/tmp/fsfuzz-nfs
-fsfuzz run   --proto smb --from 1 --count 500 [--gen 3] [--minimise=false] [--stop] [--junit FILE]
+fsfuzz run   --proto smb --from 1 --count 500 [--gen 4] [--minimise=false] [--stop] [--junit FILE]
 fsfuzz run   --proto smb --plan FILE              # one plan, e.g. a minimised one or a corpus entry
 fsfuzz plan  --round 4242 [--gen 1]   # print, don't run
 fsfuzz fixture down --proto smb|nfs

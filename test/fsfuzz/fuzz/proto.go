@@ -10,8 +10,13 @@ type Request struct {
 	Op    string `json:"op"`
 	Path  string `json:"path,omitempty"`
 	Path2 string `json:"path2,omitempty"`
-	Slot  string `json:"slot,omitempty"`  // "ref:alice.h0"
-	Slot2 string `json:"slot2,omitempty"` // second slot, or the slot an open fills
+	// Target is a symlink's target, relative to the link's directory.
+	Target string `json:"target,omitempty"`
+	// NoBlock opens without waiting for a FIFO's peer, then restores the
+	// requested blocking mode on anything that is not a FIFO.
+	NoBlock bool   `json:"noblock,omitempty"`
+	Slot    string `json:"slot,omitempty"`  // "ref:alice.h0"
+	Slot2   string `json:"slot2,omitempty"` // second slot, or the slot an open fills
 
 	Flags  int    `json:"flags,omitempty"`
 	Mode   uint32 `json:"mode,omitempty"`

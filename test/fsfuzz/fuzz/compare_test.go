@@ -9,6 +9,18 @@ import (
 	"testing"
 )
 
+func TestCompareReadlink(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	s := Step{Op: "readlink", Args: map[string]string{"path": "f1"}}
+	d, _ := c.compare(s, Reply{Out: &Output{Bytes: []byte("f0")}}, Reply{Out: &Output{Bytes: []byte("f2")}})
+	if d == nil || d.Sig != "readlink:target" || d.Ref != `"f0"` || d.Dut != `"f2"` {
+		t.Fatalf("got %+v", d)
+	}
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: []byte("f0")}}, Reply{Out: &Output{Bytes: []byte("f0")}}); d != nil {
+		t.Fatalf("equal targets: got %+v", d)
+	}
+}
+
 func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 	all := bytes.Repeat([]byte{0xFF}, 8)
 	zero := make([]byte, 8)

@@ -14,7 +14,7 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 3
+const LatestGen = 4
 
 // Generate returns round's plan for a protocol and generator version.
 //
@@ -23,7 +23,9 @@ const LatestGen = 3
 // introduced it (the option's Since), so its pinned hash does not move.
 // Version 2 draws the same steps and tree as version 1 and adds the client
 // mount options, so a difference between the two is attributable to the
-// mount. Version 3 adds the SMB dialect to those options.
+// mount. Version 3 adds the SMB dialect to those options. Version 4 draws
+// symlink, readlink and mknod where the mount options carry them, and the
+// mfsymlinks and sfu options that make them reach the server.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -36,6 +38,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV2(pr, round), nil
 	case 3:
 		return genV3(pr, round), nil
+	case 4:
+		return genV4(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -66,6 +70,16 @@ func genV3(pr *Protocol, round uint64) *Plan {
 	p := genV1(pr, round)
 	p.Gen = 3
 	p.MountOptions = drawMountOptions(pr, 3, round)
+	return p
+}
+
+// genV4 draws the mount options first, then the steps from the operations
+// those options serve. Where an option that gates an operation is off, the
+// steps are genV1's, so a difference is attributable to the mount.
+func genV4(pr *Protocol, round uint64) *Plan {
+	opts := drawMountOptions(pr, 4, round)
+	p := genSteps(pr, 4, round, pr.OpsFor(4, opts))
+	p.MountOptions = opts
 	return p
 }
 
@@ -187,27 +201,35 @@ type slotRef struct{ user, slot, path string }
 type lockRef struct{ path, off, len string }
 
 type genState struct {
-	r       *RNG
-	slots   []slotRef
-	paths   []string
-	locks   []lockRef
-	writes  []lockRef         // ranges pwrite and fallocate named, per path
-	slotOf  map[string]string // slot -> path
-	tree    Tree
-	touched []string  // paths a namespace step changed, and their parents
-	sdWrote []slotRef // descriptor writes so far: who wrote which path
+	r        *RNG
+	slots    []slotRef
+	paths    []string
+	locks    []lockRef
+	writes   []lockRef         // ranges pwrite and fallocate named, per path
+	symlinks []string          // paths an earlier symlink created
+	slotOf   map[string]string // slot -> path
+	tree     Tree
+	touched  []string  // paths a namespace step changed, and their parents
+	sdWrote  []slotRef // descriptor writes so far: who wrote which path
 }
 
 func genV1(pr *Protocol, round uint64) *Plan {
+	return genSteps(pr, 1, round, pr.Ops)
+}
+
+// genSteps draws a plan of gen from ops on the round's step stream. Every
+// generator shares this stream, so a version that draws the same operations
+// draws the same plan.
+func genSteps(pr *Protocol, gen int, round uint64, ops []WeightedChoice[string]) *Plan {
 	r := NewRNG(round)
-	p := &Plan{Proto: pr.Name, Gen: 1, Round: round}
+	p := &Plan{Proto: pr.Name, Gen: gen, Round: round}
 	p.Root = PickW(r, pr.Roots)
 	g := &genState{r: r, slotOf: map[string]string{}}
 	p.Tree = g.drawTree()
 	g.tree = p.Tree
 	for i := 0; i < StepsPerPlan; i++ {
 		user := PickW(r, Users)
-		op := PickW(r, pr.Ops)
+		op := PickW(r, ops)
 		// A handle operation drawn before any open would only hit an empty
 		// slot; it becomes an open with probability 0.8 (DESIGN.md §5.4).
 		if spec := Ops[op]; spec.Handle && len(g.slots) == 0 && r.Chance(0.8) {
@@ -698,6 +720,22 @@ func (g *genState) step(user, op string) Step {
 	case "mkdir":
 		a["path"] = g.pathOf(objDir)
 		a["mode"] = Pick(r, Modes)
+		g.touch(a["path"], parentOf(a["path"]))
+	case "symlink":
+		a["path"] = g.pathOf(objFile)
+		a["target"] = PickW(r, LinkTargets)
+		g.symlinks = append(g.symlinks, a["path"])
+		g.touch(a["path"], parentOf(a["path"]))
+	case "readlink":
+		if len(g.symlinks) > 0 && r.Chance(0.6) {
+			a["path"] = Pick(r, g.symlinks)
+		} else {
+			a["path"] = g.observed(objAny)
+		}
+	case "mknod":
+		a["path"] = g.pathOf(objFile)
+		a["mode"] = Pick(r, Modes)
+		a["type"] = Pick(r, NodeTypes)
 		g.touch(a["path"], parentOf(a["path"]))
 	case "rmdir":
 		a["path"] = g.pathOf(objDir)

@@ -222,6 +222,9 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		data(c.slotPath[s.Args["slot2"]])
 	case "mkdir", "rmdir", "unlink":
 		strict(parentOf(c.pathOf(s)))
+	case "symlink", "mknod":
+		strict(s.Args["path"])
+		strict(parentOf(s.Args["path"]))
 	case "link":
 		// path is the source, path2 the new name in the directory that
 		// changes (DESIGN.md §7.4). Both names are the same object, so both
@@ -614,6 +617,10 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	case "readdir":
 		if rd, dd := sillyNames(ro.Dir), sillyNames(do.Dir); !slices.Equal(rd, dd) {
 			return div(s, "listing", fmtDir(rd), fmtDir(dd)), nil
+		}
+	case "readlink":
+		if !slices.Equal(ro.Bytes, do.Bytes) {
+			return div(s, "target", fmt.Sprintf("%q", ro.Bytes), fmt.Sprintf("%q", do.Bytes)), nil
 		}
 	case "stat", "lstat", "fstat":
 		if ro.Stat == nil || do.Stat == nil {

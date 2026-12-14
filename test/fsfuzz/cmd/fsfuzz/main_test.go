@@ -259,6 +259,34 @@ func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
 	}
 }
 
+// The coverage table reports the options the run's generator introduced, and
+// not those a later one did.
+func TestCoverageNamesGeneratorFourOptions(t *testing.T) {
+	read := func(gen int) string {
+		c := newCoverage("smb", gen)
+		c.record(nil, &fuzz.Result{})
+		dir := t.TempDir()
+		if err := c.write(dir); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "mount-options.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	four := read(4)
+	for _, want := range []string{"mfsymlinks", "sfu"} {
+		if !strings.Contains(four, want) {
+			t.Errorf("generator 4 coverage omits %s:\n%s", want, four)
+		}
+	}
+	three := read(3)
+	if strings.Contains(three, "mfsymlinks") || strings.Contains(three, "sfu") {
+		t.Errorf("generator 3 coverage lists an option it cannot draw:\n%s", three)
+	}
+}
+
 // A plan file was drawn by its own generator, so its coverage must not use
 // the --gen flag (which defaults to the newest).
 func TestCoverageUsesThePlanGenerator(t *testing.T) {
