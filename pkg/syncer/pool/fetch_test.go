@@ -389,6 +389,46 @@ func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 	})
 }
 
+// A fetch whose caller's ctx ends while its get is held mid-stream, after
+// chunk 0, yields the ctx's error at once and gives its worker back: the
+// caller's ctx is the one that reaches Store.Get.
+func TestFetchCancelledMidStreamYieldsItsErrorAndFreesItsWorker(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFetchEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		release, _ := e.faults(t).Hold(remote.DirGet, ranges[1].Range.Off, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		first, goOn, fetch := pausedFetch(e.f.Fetch(ctx, name, nil), nil)
+		if h := <-first; h != cs[0].Hash {
+			t.Fatalf("the fetch's first chunk = %x, want chunk 0, %x", h, cs[0].Hash)
+		}
+		close(goOn)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		var res result
+		select {
+		case res = <-fetch:
+		default:
+			// The get is held only by the store's hold, which a ctx that
+			// never reached the store does not end: release it, so the
+			// row fails here rather than hang.
+			t.Errorf("the fetch whose ctx ended with its get held had not returned, want it ended by its ctx")
+			release()
+			res = <-fetch
+		}
+		if len(res.errs) != 1 || !errors.Is(res.errs[0], context.Canceled) {
+			t.Errorf("the fetch cancelled mid-stream yielded errors %v, want one wrapping context.Canceled", res.errs)
+		}
+		if busy := e.storeStats(t).WorkersBusy; busy != 0 {
+			t.Errorf("fetch half's busy workers once the cancelled fetch returned = %d, want 0", busy)
+		}
+	})
+}
+
 // registerCodec registers the codec over an empty in-memory store, so a
 // fetch on it reaches a real Get, which answers remote.ErrNotFound.
 func registerCodec(t *testing.T, s syncer.Syncer) syncer.StoreID {
