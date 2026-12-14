@@ -762,6 +762,7 @@ var settingKeys = []string{
 	"offload.retry_max_pressure",
 	"offload.retry_min",
 	"open_state.lease",
+	"open_state.proposals_per_source",
 	"readahead.max_blocks",
 	"readahead.max_bytes",
 	"rehome.rate",

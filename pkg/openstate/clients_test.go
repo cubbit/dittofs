@@ -635,6 +635,50 @@ func TestProposalBounds(t *testing.T) {
 	}
 }
 
+// SetProposalsPerSource takes a cap from 1 to MaxProposalsPerSource and
+// refuses any other, keeping the cap it had; a source is then held to the
+// cap set, not the default.
+func TestSetProposalsPerSource(t *testing.T) {
+	f := newFixture(t)
+	if got := f.ProposalsPerSource(); got != DefaultProposalsPerSource {
+		t.Fatalf("a new table's per-source cap: %d, want %d", got, DefaultProposalsPerSource)
+	}
+	for _, c := range []struct {
+		n  int
+		ok bool
+	}{
+		{0, false},
+		{-1, false},
+		{1, true},
+		{MaxProposalsPerSource, true},
+		{MaxProposalsPerSource + 1, false},
+	} {
+		before := f.ProposalsPerSource()
+		err := f.SetProposalsPerSource(c.n)
+		if (err == nil) != c.ok {
+			t.Errorf("SetProposalsPerSource(%d): %v, want accepted %v", c.n, err, c.ok)
+		}
+		if want := map[bool]int{true: c.n, false: before}[c.ok]; f.ProposalsPerSource() != want {
+			t.Errorf("after SetProposalsPerSource(%d), the cap is %d, want %d", c.n, f.ProposalsPerSource(), want)
+		}
+	}
+
+	const raised = 2 * DefaultProposalsPerSource
+	if err := f.SetProposalsPerSource(raised); err != nil {
+		t.Fatal(err)
+	}
+	owner, from := entity.NewUser(), netip.MustParseAddr("192.0.2.7")
+	for i := range raised {
+		if _, err := f.Propose(ctx, nfs(fmt.Sprint("raised-", i), 1, owner), from); err != nil {
+			t.Fatalf("proposal %d of a source capped at %d: %v", i+1, raised, err)
+		}
+	}
+	var d *DelayError
+	if _, err := f.Propose(ctx, nfs("raised-over", 1, owner), from); !errors.As(err, &d) || d.Cause != DelayResources {
+		t.Errorf("proposal %d of a source capped at %d: %v, want ErrDelay(DelayResources)", raised+1, raised, err)
+	}
+}
+
 // AddSession writes its bytes only over the bytes its caller read, and
 // otherwise answers ErrRecordChanged with the current record; what it wrote
 // is the record after a restart.

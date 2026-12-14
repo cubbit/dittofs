@@ -423,9 +423,10 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 // fixture's users, each with its UID, all with the password {password}
 // names; for the fixture user self, a group holding dt's own gid; the
 // remote store and namespace the shares are in; each of the fixture's
-// shares with its grants; the fixture's lease, as the node's
-// open_state.lease, which the node reads only as it starts, so dfs is
-// halted and started again and the setting waited on until applied; and,
+// shares with its grants; the fixture's lease and per-source proposal cap,
+// as the node's open_state.lease and open_state.proposals_per_source, which
+// the node reads only as it starts, so dfs is halted and started again once
+// and each setting waited on until applied; and,
 // for a fixture serving NFS, enables the NFS adapter on a port the system
 // picks, and reads that port.
 func (s *Server) configure(ctx context.Context) error {
@@ -476,19 +477,30 @@ func (s *Server) configure(ctx context.Context) error {
 			return err
 		}
 	}
+	// open state's settings, which the node reads only as it starts.
+	restart := map[string]json.RawMessage{}
 	if s.f.Lease != "" {
-		spec := apiv1.SettingSpec{Value: json.RawMessage(strconv.Quote(s.f.Lease))}
-		if _, err := s.client.Settings(client.ScopeInstallation, "").Put(ctx, leaseSetting, spec, "*"); err != nil {
-			return fmt.Errorf("setting the lease %s: %w", s.f.Lease, err)
+		restart[leaseSetting] = json.RawMessage(strconv.Quote(s.f.Lease))
+	}
+	if s.f.ProposalsPerSource != 0 {
+		restart[proposalsSetting] = json.RawMessage(strconv.Itoa(s.f.ProposalsPerSource))
+	}
+	if len(restart) > 0 {
+		for key, v := range restart {
+			if _, err := s.client.Settings(client.ScopeInstallation, "").Put(ctx, key, apiv1.SettingSpec{Value: v}, "*"); err != nil {
+				return fmt.Errorf("setting %s to %s: %w", key, v, err)
+			}
 		}
 		if err := s.Halt(); err != nil {
-			return fmt.Errorf("halting dfs to take the lease: %w", err)
+			return fmt.Errorf("halting dfs to take open state's settings: %w", err)
 		}
 		if err := s.Restart(ctx); err != nil {
-			return fmt.Errorf("starting dfs again with the lease: %w", err)
+			return fmt.Errorf("starting dfs again with open state's settings: %w", err)
 		}
-		if err := s.waitSettingApplied(ctx, leaseSetting); err != nil {
-			return err
+		for key := range restart {
+			if err := s.waitSettingApplied(ctx, key); err != nil {
+				return err
+			}
 		}
 	}
 	if !s.f.NFS.Serves() {
@@ -683,6 +695,10 @@ func (s *Server) kerberos(ctx context.Context, out string) error {
 // leaseSetting is the installation's setting the fixture's lease is
 // written to: open state's client lease, NFSv4's lease_time.
 const leaseSetting = "open_state.lease"
+
+// proposalsSetting is the installation's setting the fixture's per-source
+// proposal cap is written to: the unconfirmed clients one address may hold.
+const proposalsSetting = "open_state.proposals_per_source"
 
 // keytabSetting is the installation's setting that names the keytab's
 // secret, which setting the keytab writes.

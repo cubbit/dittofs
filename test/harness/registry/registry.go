@@ -116,6 +116,10 @@ type Fixture struct {
 	Client      string   `yaml:"client"`
 	Clients     int      `yaml:"clients"`
 	RPCBind     string   `yaml:"rpcbind"`
+
+	// ProposalsPerSource is the node's open_state.proposals_per_source, 0
+	// leaving the node's default.
+	ProposalsPerSource int `yaml:"proposals_per_source"`
 }
 
 // Packages selects the Go packages {packages} holds: those whose tests a

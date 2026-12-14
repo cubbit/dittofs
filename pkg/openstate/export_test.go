@@ -257,3 +257,7 @@ const (
 	leasePeriod     = DefaultLease
 	renewalInterval = DefaultLease / renewalDivisor
 )
+
+// maxPerSource is the per-source proposal cap a table the test does not set
+// one on holds.
+const maxPerSource = DefaultProposalsPerSource
