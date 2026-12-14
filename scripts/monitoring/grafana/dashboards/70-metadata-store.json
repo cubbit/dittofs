@@ -1645,8 +1645,8 @@
         "overrides": [
           {
             "matcher": {
-              "id": "byName",
-              "options": "format"
+              "id": "byFrameRefID",
+              "options": "B"
             },
             "properties": [
               {
