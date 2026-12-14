@@ -43,25 +43,38 @@ func syncMarkKeyOf() []byte {
 	return binary.BigEndian.AppendUint32(key, 1)
 }
 
+// openGenKeyOf builds J‖journal‖og, the journal's open generation, which a
+// marks write reads and never writes.
+func openGenKeyOf() []byte {
+	key := keys.ID([]byte{keys.KindJ}, make([]byte, keys.IDLen))
+
+	return append(key, keys.JOg)
+}
+
 func TestKeyClassifiers(t *testing.T) {
 	for _, tc := range []struct {
-		name            string
-		key             []byte
-		existence, size bool
+		name                   string
+		key                    []byte
+		existence, size, marks bool
 	}{
-		{"overwrite record", keys.Uint64(fileKeyOf(keys.FOv), 4096), true, false},
-		{"overwrite range prefix", fileKeyOf(keys.FOv), true, false},
-		{"file record", fileKeyOf(), false, true},
-		{"acl", fileKeyOf(keys.FAcl), false, false},
-		{"streams", fileKeyOf(keys.FS), false, false},
-		{"hole", keys.Uint64(fileKeyOf(keys.FH), 0), false, false},
-		{"history", fileKeyOf(keys.FHis), false, false},
-		{"share version floor", shareKeyOf(keys.SVf), false, false},
-		{"sync mark", syncMarkKeyOf(), false, false},
-		{"format record", keys.Format, false, false},
-		{"empty", nil, false, false},
-		{"file kind alone", []byte{keys.KindF}, false, false},
-		{"one byte short of a file record", fileKeyOf()[:keys.IDLen*2], false, false},
+		{"overwrite record", keys.Uint64(fileKeyOf(keys.FOv), 4096), true, false, false},
+		{"overwrite range prefix", fileKeyOf(keys.FOv), true, false, false},
+		{"file record", fileKeyOf(), false, true, false},
+		{"acl", fileKeyOf(keys.FAcl), false, false, false},
+		{"streams", fileKeyOf(keys.FS), false, false, false},
+		{"hole", keys.Uint64(fileKeyOf(keys.FH), 0), false, false, false},
+		{"history", fileKeyOf(keys.FHis), false, false, false},
+		{"share version floor", shareKeyOf(keys.SVf), false, false, false},
+		{"share sync mark sub-kind", shareKeyOf(keys.JSm), false, false, false},
+		{"sync mark", syncMarkKeyOf(), false, false, true},
+		{"sync marks prefix", syncMarkKeyOf()[:2+keys.IDLen], false, false, true},
+		{"open generation", openGenKeyOf(), false, false, false},
+		{"journal kind alone", []byte{keys.KindJ}, false, false, false},
+		{"journal id alone", syncMarkKeyOf()[:1+keys.IDLen], false, false, false},
+		{"format record", keys.Format, false, false, false},
+		{"empty", nil, false, false, false},
+		{"file kind alone", []byte{keys.KindF}, false, false, false},
+		{"one byte short of a file record", fileKeyOf()[:keys.IDLen*2], false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := existenceKey(tc.key); got != tc.existence {
@@ -70,6 +83,10 @@ func TestKeyClassifiers(t *testing.T) {
 
 			if got := sizeKey(tc.key); got != tc.size {
 				t.Errorf("sizeKey = %v, want %v", got, tc.size)
+			}
+
+			if got := syncMarkKey(tc.key); got != tc.marks {
+				t.Errorf("syncMarkKey = %v, want %v", got, tc.marks)
 			}
 		})
 	}
@@ -125,7 +142,7 @@ func TestTxnRecordClassifiesCommittedTransactions(t *testing.T) {
 
 	want := []txnKeys{
 		{size: true, other: true},
-		{other: true},
+		{marks: true, other: true},
 		{existence: true, size: true, other: true},
 	}
 	if got := rec.takeTxns(); !slices.Equal(got, want) {
@@ -230,10 +247,20 @@ func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 			got.existence,
 		)
 	}
+
+	if _, err := fs.Store.Existence().Commit(t.Context(), nil, &metadata.MarksWrite{
+		Marks: []entity.SyncMark{{Stream: 1, Segment: 1, Through: 4096}},
+	}); err != nil {
+		t.Fatalf("write the marks: %v", err)
+	}
+
+	if got := countOf(rec.takeTxns()); got != (txnCounts{marks: 1}) {
+		t.Fatalf("marks: %+v, want one marks transaction and nothing else", got)
+	}
 }
 
 type txnCounts struct {
-	size, existence int
+	size, existence, marks int
 }
 
 func countOf(txns []txnKeys) txnCounts {
@@ -247,36 +274,50 @@ func countOf(txns []txnKeys) txnCounts {
 		if t.existence {
 			c.existence++
 		}
+
+		if t.marks {
+			c.marks++
+		}
 	}
 
 	return c
 }
 
 func TestAppendBurstError(t *testing.T) {
-	marks := txnKeys{other: true}
+	marks := txnKeys{marks: true, other: true}
+	share := txnKeys{other: true}
 	size := txnKeys{size: true, other: true}
 
 	for _, tc := range []struct {
-		name      string
-		txns      []txnKeys
-		wantMarks int
-		wantErr   bool
+		name                  string
+		txns                  []txnKeys
+		wantMarks, wantOthers int
+		wantErr               bool
 	}{
-		{"nothing committed", nil, 0, false},
-		{"one marks transaction", []txnKeys{marks}, 1, false},
-		{"three marks transactions", []txnKeys{marks, marks, marks}, 3, false},
-		{"one grouped existence commit", []txnKeys{size}, 0, true},
-		{"two grouped existence commits", []txnKeys{size, size}, 0, true},
-		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, 1, true},
-		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), 0, true},
+		{"nothing committed", nil, 0, 0, false},
+		{"one marks transaction", []txnKeys{marks}, 1, 0, false},
+		{"three marks transactions", []txnKeys{marks, marks, marks}, 3, 0, false},
+		{"one share transaction", []txnKeys{share}, 0, 1, false},
+		{"a marks and a share transaction", []txnKeys{share, marks}, 1, 1, false},
+		{"one grouped existence commit", []txnKeys{size}, 0, 0, true},
+		{"two grouped existence commits", []txnKeys{size, size}, 0, 0, true},
+		{"a marks transaction and a grouped commit", []txnKeys{marks, size}, 1, 0, true},
+		{"a commit per file", slices.Repeat([]txnKeys{size}, 64), 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := appendBurstError(tc.txns)
+			gotMarks, gotOthers, err := appendBurstError(tc.txns)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("appendBurstError = %v, want an error: %v", err, tc.wantErr)
 			}
-			if got != tc.wantMarks {
-				t.Fatalf("appendBurstError marks = %d, want %d", got, tc.wantMarks)
+
+			if gotMarks != tc.wantMarks || gotOthers != tc.wantOthers {
+				t.Fatalf(
+					"appendBurstError = %d marks, %d others, want %d and %d",
+					gotMarks,
+					gotOthers,
+					tc.wantMarks,
+					tc.wantOthers,
+				)
 			}
 		})
 	}

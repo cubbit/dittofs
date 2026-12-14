@@ -37,9 +37,11 @@ const benchB5AppendAge = time.Hour
 
 // benchB5Append appends past committed content: an fsync's path holds no
 // existence commit, only the group commit's marks transactions, counted and
-// reported but not bounded. The first MiB of each file is committed before
-// the bursts, since an fsync waits for marks only where its extent covers
-// committed content.
+// reported but not bounded. The transactions that wrote neither a file record
+// nor a sync mark, the composition's usage fold, are counted apart, on no
+// fsync's path. The first MiB of each file is committed before the bursts,
+// since an fsync waits for marks only where its extent covers committed
+// content.
 //
 // decision: the transactions of a burst are classified by the keys they wrote,
 // and the keys cannot tell an existence commit of the timer from one on an
@@ -57,7 +59,7 @@ func benchB5Append(b *testing.B) {
 
 	var fsyncs []time.Duration
 
-	most, mostMarks := 0, 0
+	most, mostMarks, mostOthers := 0, 0, 0
 
 	b.ResetTimer()
 
@@ -100,13 +102,20 @@ func benchB5Append(b *testing.B) {
 
 			fsyncs = append(fsyncs, took...)
 
-			marks, err := appendBurstError(txns)
+			marks, others, err := appendBurstError(txns)
 			if err != nil {
 				b.Fatalf("burst %d of run %d: %d fsyncs: %v", k+1, i+1, benchWriters, err)
 			}
 
-			b.Logf("burst %d of run %d: %d marks transactions", k+1, i+1, marks)
+			b.Logf(
+				"burst %d of run %d: %d marks transactions, %d other transactions",
+				k+1,
+				i+1,
+				marks,
+				others,
+			)
 			mostMarks = max(mostMarks, marks)
+			mostOthers = max(mostOthers, others)
 
 			most = max(most, updates)
 		}
@@ -117,6 +126,7 @@ func benchB5Append(b *testing.B) {
 	b.ReportMetric(microseconds(percentile(fsyncs, 99)), "fsync-p99-µs")
 	b.ReportMetric(float64(most), "txn/burst")
 	b.ReportMetric(float64(mostMarks), "marks-txn/burst")
+	b.ReportMetric(float64(mostOthers), "other-txn/burst")
 }
 
 // benchB5AppendInterval appends with no fsync, at the benchmark's existence

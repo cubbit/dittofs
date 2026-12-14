@@ -10,26 +10,29 @@ import (
 )
 
 // txnKeys is what the final attempt of one committed transaction wrote, by
-// class: an overwrite record (existence), a file record (size), or any key
-// that is not an overwrite record (other, a file record included).
+// class: an overwrite record (existence), a file record (size), a journal's
+// sync mark (marks), or any key that is not an overwrite record (other, a
+// file record and a sync mark included).
 type txnKeys struct {
-	existence, size, other bool
+	existence, size, marks, other bool
 }
 
 // txnRecord passes every call through to the store's kv.KV and records, for
 // each Update that committed, whether its final attempt wrote an existence key
 // (an overwrite record, F‖share‖file‖ov), a size key (the file record,
-// F‖share‖file), only other keys, or several of them. Earlier attempts the
-// backend retried count for nothing. It answers nothing in the store's place:
-// it is the pass-through record a test may assert on, beside kv.Counting.
+// F‖share‖file), a sync mark key (J‖journal‖sm‖stream), only other keys, or
+// several of them. Earlier attempts the backend retried count for nothing. It
+// answers nothing in the store's place: it is the pass-through record a test
+// may assert on, beside kv.Counting.
 //
 // decision: a transaction is classified by its keys' prefixes, from the key
 // layout of pkg/metadata/kv/keys; a change of that layout must change
-// existenceKey and sizeKey, or every transaction reads as the storm's. Only
-// the overwrite record marks an existence commit: a chmod writes the share's
-// version floor (S‖share‖vf) too, so that key would count every chmod as the
-// engine's. Only the file record marks a size commit: the sync marks of a
-// journal (J‖journal‖sm) and the open generation it reads are not sizes.
+// existenceKey, sizeKey and syncMarkKey, or every transaction reads as the
+// storm's. Only the overwrite record marks an existence commit: a chmod writes
+// the share's version floor (S‖share‖vf) too, so that key would count every
+// chmod as the engine's. Only the file record marks a size commit: the sync
+// marks of a journal (J‖journal‖sm) and the open generation it reads are not
+// sizes.
 type txnRecord struct {
 	kv.KV
 
@@ -62,6 +65,8 @@ func (t recordTxn) note(key []byte) {
 		t.seen.existence = true
 	case sizeKey(key):
 		t.seen.size, t.seen.other = true, true
+	case syncMarkKey(key):
+		t.seen.marks, t.seen.other = true, true
 	default:
 		t.seen.other = true
 	}
@@ -132,32 +137,43 @@ func sizeKey(key []byte) bool {
 	return len(key) == fileRecordLen && key[0] == keys.KindF
 }
 
+// syncMarkKey reports whether key is a journal's sync mark,
+// J‖journal‖sm‖stream, which the group commit writes on an fsync's path.
+func syncMarkKey(key []byte) bool {
+	return len(key) > 1+keys.IDLen && key[0] == keys.KindJ && key[1+keys.IDLen] == keys.JSm
+}
+
 // appendBurstError checks the transactions committed while the 64 fsyncs of an
 // appending burst ran, in a composition whose existence timer cannot come due
 // in the window: no transaction may write a file record (a size), the
 // existence commit RFC 8 §15.4's B5 forbids on an fsync's path. It answers how
-// many transactions wrote no file record, the group commit's marks, which it
-// leaves unbounded.
+// many transactions wrote a sync mark, the group commit's marks, and how many
+// wrote neither, such as the composition's usage fold, which it leaves
+// unbounded.
 //
 // decision: marks transactions are the journal reporting its sync marks, the
-// node's real behaviour, and are outside the bound.
-func appendBurstError(txns []txnKeys) (marks int, err error) {
+// node's real behaviour, and are outside the bound. The others run on no
+// fsync's path, so they are counted apart, not as marks.
+func appendBurstError(txns []txnKeys) (marks, others int, err error) {
 	sizes := 0
 
 	for _, t := range txns {
-		if t.size {
+		switch {
+		case t.size:
 			sizes++
-		} else {
+		case t.marks:
 			marks++
+		default:
+			others++
 		}
 	}
 
 	if sizes > 0 {
-		return marks, fmt.Errorf(
+		return marks, others, fmt.Errorf(
 			"%d transactions wrote a file record, want none: no existence commit on an fsync path",
 			sizes,
 		)
 	}
 
-	return marks, nil
+	return marks, others, nil
 }
