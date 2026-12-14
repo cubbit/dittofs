@@ -84,16 +84,19 @@ same "pick posts an issue P0 and red once, as P0" "$(page "$(issue 14 P0/Critica
 	"14 P0"
 same "pick leaves a develop-red issue already posted" "$(page "$(marked "$(issue 15 "" "" develop-red)")" | pick)" ""
 
-# unmark: each closed issue that still carries the mark has it taken off,
-# and nothing else.
+# unmark: each closed issue MARKED_QUERY read, which reads only marked
+# ones, has its mark taken off, up to MAX_CLEARS, and nothing else.
 same "unmark takes the mark off a closed issue" "$(page "$(closed "$(marked "$(issue 15 "" "" develop-red)")")" | unmark)" "clear 15"
 same "unmark takes the mark off a closed P0 issue too" "$(page "$(closed "$(issue 2 P0/Critical "$BOARD" p0-posted)")" | unmark)" "clear 2"
-same "unmark takes the mark in another case, as GitHub matches it" "$(page "$(closed "$(issue 3 "" "" P0-Posted)")" | unmark)" "clear 3"
-same "unmark leaves a closed issue with no mark" "$(page "$(closed "$(issue 11 "" "" develop-red)")" | unmark)" ""
 same "unmark leaves an issue not closed" "$(page "$(marked "$(issue 15 "" "" develop-red)")" | unmark)" ""
 same "unmark takes the issues of every page" \
 	"$({ page "$(closed "$(issue 2 "" "" p0-posted)")"; page "$(closed "$(issue 3 "" "" p0-posted)")"; } | unmark | tr '\n' ' ')" "clear 2 clear 3 "
+same "unmark takes the first MAX_CLEARS, across pages" \
+	"$({ page "$(closed "$(issue 2 "" "" p0-posted)")" "$(closed "$(issue 3 "" "" p0-posted)")"
+		page "$(closed "$(issue 4 "" "" p0-posted)")"; } | MAX_CLEARS=2 unmark | tr '\n' ' ')" "clear 2 clear 3 "
 same "unmark of no page is nothing" "$(unmark <<<"")" ""
+same "unmark fails on pages that do not read, clearing nothing" \
+	"$({ page "$(closed "$(issue 2 "" "" p0-posted)")"; echo '{'; } | unmark 2>/dev/null || echo failed)" failed
 
 # check_board: an issue on the board has a Priority, of a field with a P0
 # option, or the run fails rather than staying green and silent.
@@ -227,8 +230,16 @@ same "a red issue closed with its mark loses it, so reopened it posts again" \
 	"$(announce "$(page "$(issue 1 P1/High "$BOARD")")" "$(page "$(closed "$(marked "$status_issue")")")" fails ""
 		announce "$(page "$(issue 1 P1/High "$BOARD")" "$status_issue")" "" fails ""; echo "exit $?")" \
 	"$(printf '%s\n' 'clear 40: held' 'label 40: held' 'post 40: held' 'exit 0')"
+same "marked pages that do not read clear nothing, hold back no post, and fail the run" \
+	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")")" '{' fails "" 2>/dev/null; echo "exit $?")" \
+	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'exit 1')"
 same "an issue reopened still marked, as one closed and reopened between two reads, posts nothing" \
 	"$(announce "$(page "$(issue 1 P1/High "$BOARD")" "$(marked "$status_issue")")" "" fails ""; echo "exit $?")" 'exit 0'
+
+# RED is the label dt puts on the issue it opens for a failure on develop,
+# so renaming it there without here fails this.
+same "RED is dt's develop-red label" \
+	"$(sed -nE 's/^[[:space:]]+label[[:space:]]+= "([^"]+)"$/\1/p' "$(dirname "$SCRIPT")/../../test/harness/issues/issues.go")" "$RED"
 
 # payload: the text as Slack's JSON, with the link's previews off.
 same "payload carries the text, previews off" "$(payload 'P0: "a" \b')" \

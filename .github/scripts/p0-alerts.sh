@@ -4,8 +4,9 @@
 # so a P0 is seen when it is set rather than at the next triage. P0 is an
 # issue's Priority on the project board, a field no repository event reports
 # and the channel's GitHub subscription can't filter on, so a sweep reads it.
-# Develop gone red is an open issue with the RED label, which the nightly
-# runs put on the issue each opens for a failure on develop.
+# Develop gone red is an open issue with the RED label, which the test runs
+# on develop, nightly and on each merge, put on the issue each opens for a
+# failure there.
 #
 # decision: the develop-red issues post here, not through the channel's
 # GitHub subscription, which posts each issue's close too, as a reply that
@@ -24,15 +25,17 @@
 # posts once however often the sweep runs, and whoever removes the label
 # posts it again on the next sweep. The mark lasts one opening: the sweep
 # takes it off each closed issue, so an issue reopened posts again, as the
-# nightly runs' develop-status issue does, which they reopen each time
-# develop goes red again. Up to MAX_POSTS issues post one by one,
+# develop-status issue does, which the test runs on develop reopen each time
+# it goes red again. Up to MAX_POSTS issues post one by one,
 # each labelled first. A failed post gives its label back, and so does a
 # failed label, which GitHub may have applied though it answered a failure,
 # posting nothing; either ends the run red, and the next sweep tries the
 # issue again. More post as one message first and are labelled after it. The
 # ways a notice is lost, for that opening alone: a run killed between an
 # issue's label and its post, a give-back that failed while the label stood,
-# which its red names, and an issue closed and reopened between two sweeps.
+# which its red names, and an issue reopened before a sweep took its mark
+# off: one closed and reopened between two sweeps, or one whose clear failed
+# or waited past MAX_CLEARS.
 # The ways one posts twice: a post Slack kept though it answered a failure,
 # an issue whose label failed after the batch's post, and the batch again
 # after a run killed before its labels. With no webhook or no project token
@@ -57,14 +60,20 @@ P0=P0
 # mark is taken off. Raise it if a triage that sets more at once should
 # still post a line for each.
 MAX_POSTS=10
+# decision: up to this many closed issues have their mark taken off in one
+# sweep, one call each, about half a second, ahead of every post, so a
+# backlog, as the first sweep finds, can't hold the posts past the job's
+# timeout; the rest come off on the sweeps after.
+MAX_CLEARS=100
 CURL_CONNECT_SECONDS=5
 CURL_MAX_SECONDS=10
 # Slack takes about one message a second from a webhook.
 POST_GAP_SECONDS=1
 
 # The open issues with their labels and, on every board they are on, their
-# Priority and the board's Priority options, a page at a time. The $ names
-# are GraphQL's variables.
+# Priority and the board's Priority options, a page at a time, in the order
+# they were created, which no issue changes, so none is on two pages. The $
+# names are GraphQL's variables.
 # decision: only open issues are read for posting, so an issue set to P0,
 # or opened red, and closed before the next sweep never posts: a closed
 # issue needs nobody's eyes. Read closed ones too if one fixed within a
@@ -75,7 +84,7 @@ POST_GAP_SECONDS=1
 # shellcheck disable=SC2016
 QUERY='query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    issues(states: OPEN, first: 100, after: $endCursor) {
+    issues(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url
@@ -92,18 +101,19 @@ QUERY='query($owner: String!, $name: String!, $endCursor: String) {
   }
 }'
 
-# The closed issues that still carry LABEL, a page at a time, for unmark.
+# The closed issues that still carry LABEL, a page at a time, in the order
+# they were created, for unmark.
 # decision: the mark comes off here, in the sweep, rather than where an
-# issue closes, so a close by hand counts as the nightly runs' close does.
+# issue closes, so a close by hand counts as the test runs' close does.
 # An issue closed and reopened between two sweeps keeps its mark, so that
 # opening posts nothing: the sweep reads as one opening what it never saw
 # closed. Read each issue's reopen events if one is ever missed.
 # shellcheck disable=SC2016
 MARKED_QUERY='query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
-    issues(states: CLOSED, labels: ["'"$LABEL"'"], first: 100, after: $endCursor) {
+    issues(states: CLOSED, labels: ["'"$LABEL"'"], first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) {
       pageInfo { hasNextPage endCursor }
-      nodes { number state labels(first: 100) { nodes { name } } }
+      nodes { number state }
     }
   }
 }'
@@ -148,15 +158,16 @@ pick() {
 		| {number, title, url, kind: (if $isp0 then "P0" else "Develop red" end)}'
 }
 
-# unmark: of the closed issues' pages on stdin, as read_marked gives them,
-# the step "clear N" for each that still carries LABEL, one a line, so it
-# posts again if it reopens.
+# unmark: of the closed marked issues' pages on stdin, as read_marked gives
+# them, the step "clear N" for each of the first MAX_CLEARS, one a line, so
+# it posts again if it reopens. It fails when the pages do not read.
+# decision: MARKED_QUERY reads only issues that carry LABEL, so the label is
+# not checked again here, but the state is: a query that read open issues
+# would clear their marks each sweep and post them again each time.
 unmark() {
-	jq -r --arg label "$LABEL" '
-		.data.repository.issues.nodes[]
-		| select(.state == "CLOSED")
-		| select(any(.labels.nodes[].name; ascii_downcase == ($label | ascii_downcase)))
-		| "clear \(.number)"'
+	jq -rn --argjson max "$MAX_CLEARS" '
+		[inputs | .data.repository.issues.nodes[] | select(.state == "CLOSED")]
+		| .[:$max][] | "clear \(.number)"'
 }
 
 # message ITEM: the line posted for ITEM, headed by its kind. Its title has each run of white
@@ -205,7 +216,7 @@ plan() {
 # label after it, so the next sweep tries them all again. Anything else
 # leaves the rest as it was: a label that fails after the batch's post
 # leaves its issue to post again on the next sweep, and a clear that fails
-# leaves its issue to the next sweep's unmark.
+# leaves the mark until a sweep sees the issue closed again.
 # decision: a failed label is given back, as GitHub may have applied it
 # though it answered a failure, and a label left standing would keep its
 # issue from ever posting. Most never landed, so their give-back fails as
@@ -283,7 +294,7 @@ act() {
 	unlabel) gh api -X DELETE "repos/$REPO/issues/$2/labels/$LABEL" >/dev/null </dev/null ||
 		{ echo "#$2: giving its label back failed: if it still has $LABEL, remove that by hand to post it again" >&2; return 1; } ;;
 	clear)   gh api -X DELETE "repos/$REPO/issues/$2/labels/$LABEL" >/dev/null </dev/null ||
-		{ echo "#$2: taking $LABEL off the closed issue failed: the next sweep tries again" >&2; return 1; } ;;
+		{ echo "#$2: taking $LABEL off the closed issue failed: a sweep that sees it closed tries again, and reopened first it posts nothing" >&2; return 1; } ;;
 	post)    send "$3" ;;
 	*)       echo "unknown step: $1" >&2; return 1 ;;
 	esac
@@ -307,18 +318,24 @@ run() {
 
 # announce PAGES MARKED DO...: what a sweep does with the pages read_board
 # and read_marked gave: runs unmark's steps, then plan's for pick's issues,
-# through DO, as run does, and fails when a step or check_board does. The
-# clears go first, as a refused batch drops every step after it. A failed
-# check_board posts the red issues all the same, as their label needs no
-# board, and finds no P0, since what it misses is what pick reads.
+# through DO, as run does, and fails when a step, check_board or unmark does.
+# The clears go first, as a refused batch drops every step after it. A
+# failed check_board posts the red issues all the same, as their label needs
+# no board, and finds no P0, since what it misses is what pick reads. Marked
+# pages that do not read clear nothing and hold back no post: a mark left on
+# comes off on a later sweep.
 announce() {
-	local pages=$1 marked=$2 board=0 items steps
+	local pages=$1 marked=$2 failed=0 items clears steps
 	shift 2
-	check_board <<<"$pages" || board=1
+	check_board <<<"$pages" || failed=1
 	items=$(pick <<<"$pages")
-	steps=$(unmark <<<"$marked"; plan "$items")
+	clears=$(unmark <<<"$marked") || {
+		echo "the closed marked issues did not read: no mark comes off in this run" >&2
+		clears='' failed=1
+	}
+	steps=$([ -z "$clears" ] || echo "$clears"; plan "$items")
 	run "$steps" "$@" || return 1
-	return "$board"
+	return "$failed"
 }
 
 sweep() {
@@ -326,13 +343,21 @@ sweep() {
 		echo "off: PROJECT_TOKEN or SLACK_WEBHOOK_URL is not set, so nothing is read or posted"
 		return 0
 	fi
-	# decision: the closed issues are read first, so one reopened between
-	# the two reads still has its mark at the second, posts nothing in this
-	# run, and posts on the next, once this run has taken the mark off.
-	local marked pages
-	marked=$(read_marked)
+	# decision: read_marked runs before read_board. That way an issue
+	# reopened between the two reads is in both, closed in the first and
+	# still marked in the second: it posts nothing in this run, has its mark
+	# taken off, and posts on the next. The other way round it is in
+	# neither, open by the read of closed issues and closed by the read of
+	# open ones, and keeps its mark while it stays open.
+	# A failed read_marked holds back no post: the run posts, then fails.
+	local marked pages read=0
+	marked=$(read_marked) || {
+		echo "reading the closed marked issues failed: no mark comes off in this run" >&2
+		marked='' read=1
+	}
 	pages=$(read_board)
 	announce "$pages" "$marked" act
+	return "$read"
 }
 
 # Sourced by the test for its functions; only a direct run has a mode.
