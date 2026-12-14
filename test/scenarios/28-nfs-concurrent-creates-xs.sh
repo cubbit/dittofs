@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 32 NFSv4 writers create 20 files each in one directory while a loop changes the directory's
 # mode: every one of the 640 files lands once, with its content. The NFS half of 21, which this
-# runs until RFC 22 serves SMB. Over NFSv4 only: libnfs over NFSv3 mounts a URL's directory, and
-# the node answers MNT3ERR_ACCES for a path that is no share's. setup's /test is owned by nobody,
+# runs until RFC 22 serves SMB. Last, a file reads back over NFSv3 as well, for which libnfs
+# mounts the URL's directory, d, a directory inside the share. setup's /test is owned by nobody,
 # so no AUTH_SYS client may create a file in it (33): the files go in a share of the scenario's
 # own, w, on /test's namespace and owned by tester, once the node serves it.
 
@@ -11,6 +11,7 @@ dfsctl share create w --path /w --namespace "$N" --owner tester --group tester -
 dfsctl grant set w --user tester --access read-write
 timeout 30 bash -c "until dfsctl share get w -o json | jq -e '.status.applied.nodes == .status.applied.of' >/dev/null; do sleep 0.5; done"
 W='nfs://127.0.0.1/w'
+O3='?version=3&uid=1000&gid=1000&nfsport=2049&mountport=2049'
 O4='?version=4&uid=1000&gid=1000'
 mkdir /tmp/src /tmp/back /tmp/log
 for p in $(seq 1 32); do for i in $(seq 1 20); do echo "n$p-$i" >/tmp/src/n$p-$i; done; done
@@ -37,3 +38,7 @@ test "$CHS" -eq 0
 test -s /tmp/rounds
 test -z "$(uniq -d /tmp/listing)"
 diff -r /tmp/src /tmp/back
+
+# Over NFSv3, which mounts d
+nfs-cp "$W/d/n1-1$O3" /tmp/n1-1.v3
+cmp /tmp/n1-1.v3 /tmp/src/n1-1

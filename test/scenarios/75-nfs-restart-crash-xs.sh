@@ -4,11 +4,11 @@
 # d, and b are written over NFSv3; the server is killed, S3 resumes and the server starts: within
 # 3 min, once NFSv4's grace period ends, b and d/a read back over NFSv4, and the root lists d but
 # no longer a. The NFS steps of 10 and 73 that develop serves, which this runs until RFC 22 serves
-# SMB. d/a is read over NFSv4: libnfs over NFSv3 mounts a URL's directory, and the node answers
-# MNT3ERR_ACCES for a path that is no share's. libnfs has no rename tool, so the scenario builds
-# one. setup's /test is owned by nobody, so no AUTH_SYS client may create a file in it (33): the
-# files go in a share of the scenario's own, w, on /test's namespace and owned by tester, once
-# the node serves it.
+# SMB. Last, d/a reads back over NFSv3 as well, for which libnfs mounts the URL's directory, d, a
+# directory inside the share. libnfs has no rename tool, so the scenario builds one. setup's
+# /test is owned by nobody, so no AUTH_SYS client may create a file in it (33): the files go in a
+# share of the scenario's own, w, on /test's namespace and owned by tester, once the node serves
+# it.
 
 N="$(dfsctl share get test -o json | jq -r .spec.namespace)"
 dfsctl share create w --path /w --namespace "$N" --owner tester --group tester --mode 0775 --flavor sys --client 0.0.0.0/0=read-write
@@ -48,3 +48,7 @@ cmp /tmp/b.back /tmp/b.bin
 cmp /tmp/a.back /tmp/a.bin
 grep -qw d /tmp/root.ls
 test "$(grep -cw a.bin /tmp/root.ls)" -eq 0
+
+# Over NFSv3, which mounts d
+nfs-cp "$W/d/a.bin$O3" /tmp/a.v3
+cmp /tmp/a.v3 /tmp/a.bin
