@@ -141,6 +141,19 @@ export PORT_JFS_METRICS
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 drop_caches() { sync && echo 3 >/proc/sys/vm/drop_caches; }
+# clear_dir DIR: remove DIR, retrying briefly. An S3-backed FUSE mount answers an unlink before
+# the object and its dentry are gone, so an immediate rmdir can still see entries. The step has
+# already measured what it came to measure; a short bounded retry clears the directory without
+# changing a figure.
+clear_dir() {
+    local dir=$1 i
+    for i in $(seq 10); do
+        rm -rf "$dir" 2>/dev/null && return 0
+        sync
+        sleep 1
+    done
+    rm -rf "$dir"
+}
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # wait_port PORT SECONDS: waits until something listens on PORT.
 wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; return 1; }
@@ -865,7 +878,7 @@ matrix() {
             done
         done
     done
-    rm -rf "$dir"
+    clear_dir "$dir"
     test "$failed" -eq 0
 }
 
@@ -923,7 +936,7 @@ files() {
             --rw=read --bs="$bs" --filesize="$set" --nrfiles=$((FILES / jobs)) --numjobs="$jobs" \
             --openfiles=1 --file_service_type=sequential --ioengine=psync \
             --group_reporting --output-format=json --output="$out/files-$set-read.json" || failed=$((failed + 1))
-        rm -rf "$dir"
+        clear_dir "$dir"
     done
     test "$failed" -eq 0
 }
