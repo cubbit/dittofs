@@ -87,7 +87,7 @@ component_management:
     - component_id: shared
       name: shared libraries
       flag_regexes: ['^full$']
-      paths: [internal/archtest/**, internal/bytesize/**, internal/cli/**, internal/configunits/**, internal/dfsbench/**, internal/install/**, internal/logger/**, internal/pathutil/**, internal/prof/**, internal/tlsconfig/**, pkg/health/**, pkg/internal/**, pkg/metrics/**, pkg/sim/**]
+      paths: [internal/archtest/**, internal/bytesize/**, internal/cli/**, internal/configunits/**, internal/dfsbench/**, internal/install/**, internal/logger/**, internal/pathutil/**, internal/prof/**, internal/statfs/**, internal/tlsconfig/**, pkg/health/**, pkg/internal/**, pkg/metrics/**, pkg/sim/**]
 
 comment: false                  # the weekly run's own message is the only
                                 # coverage surface
