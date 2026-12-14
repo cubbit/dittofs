@@ -528,3 +528,160 @@ func TestStopAbandonsTheConditionedMakeInFlight(t *testing.T) {
 		})
 	}
 }
+
+// TestConditioningSyncsEachPiece adopts one allocated spare whose cap spans
+// two whole pieces and a last one short of a piece, and lets the conditioner
+// finish it: the spare is synced at each whole piece's end and once more for
+// the last, never in one sync over the whole cap, so a commit on the same
+// device waits behind one piece's write rather than the cap's, which on a
+// slow device is the cap's whole write time.
+func TestConditioningSyncsEachPiece(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	piece := int64(segment.ConditionPiece)
+	if piece%segment.CondChunk != 0 {
+		t.Fatalf("ConditionPiece %d is not a multiple of CondChunk %d: a piece no longer ends on a write's boundary", piece, segment.CondChunk)
+	}
+	size := 2*piece + segment.CondChunk // two whole pieces and a last one short of a piece
+	seam, p, _ := conditioningPool(t, segment.Targets{}, size, 10)
+	const id = core.SegmentID(3)
+	plantSpare(t, seam, id, size)
+	if err := p.Adopt(id, segment.Content, segment.Allocated); err != nil {
+		t.Fatalf("Adopt(%d, allocated): %v", id, err)
+	}
+	name := format.SegmentName(id)
+	planted := seam.CallsFor(kit.OpSync, name) // the planting's own sync
+	held := seam.HoldFirst(t, kit.OpSync, name)
+	p.Start()
+	awaitHold(t, "the first piece's sync", held)
+	if got, want := int64(seam.CallsFor(kit.OpWrite, name)), piece/segment.CondChunk; got != want {
+		t.Errorf("writes into the spare when its first piece synced = %d, want %d, one piece's", got, want)
+	}
+	if got := p.Counters().ReadyConditioned; got != 0 {
+		t.Errorf("ReadyConditioned with a piece's sync in flight = %d, want 0: the spare is not whole yet", got)
+	}
+	// The second piece's sync, armed once the first call is already parked: a
+	// call matches the holds it finds on arrival, so it does not wait on this
+	// one, while the second sync — a piece's writes away — finds only this.
+	second := seam.HoldFirst(t, kit.OpSync, name)
+	held.Release()
+	awaitHold(t, "the second piece's sync", second)
+	if got, want := int64(seam.CallsFor(kit.OpWrite, name)), 2*piece/segment.CondChunk; got != want {
+		t.Errorf("writes into the spare when its second piece synced = %d, want %d, two pieces'", got, want)
+	}
+	second.Release()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second) // backstop only
+	defer cancel()
+	if err := p.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle while the spare conditions: %v, want nil", err)
+	}
+	if got := p.Counters().ReadyConditioned; got != 1 {
+		t.Fatalf("ReadyConditioned once the conditioning ended = %d, want 1", got)
+	}
+	// One sync at each whole piece's end and one for the last, short piece.
+	if got, want := int64(seam.CallsFor(kit.OpSync, name)-planted), (size+piece-1)/piece; got != want {
+		t.Errorf("syncs of the conditioned spare = %d, want %d, one at each piece's end before the last, and the final one", got, want)
+	}
+}
+
+// TestAClaimDuringAPiecesLastWriteStopsTheConditioningBeforeItsSync adopts one
+// allocated spare whose cap spans two pieces and holds the first piece's last
+// write while a take claims the spare: the conditioner re-reads the claim
+// before the piece's sync and makes none, so the take waits for the write in
+// flight and not for a sync of a spare nothing will be graded on, and the
+// spare stays of the allocated grade.
+func TestAClaimDuringAPiecesLastWriteStopsTheConditioningBeforeItsSync(t *testing.T) {
+	piece := int64(segment.ConditionPiece)
+	// The seam keeps every write the conditioning has not synced, and this
+	// one is stopped before its piece's sync: its undo log holds the piece
+	// written and the bytes the piece covered, so twice one piece on top of
+	// what a test otherwise costs.
+	prof.Watch(t, prof.Options{HeapSlack: uint64(2*piece) + 16<<20})
+
+	size := 2 * piece
+	seam, p, _ := conditioningPool(t, segment.Targets{}, size, 10)
+	const id = core.SegmentID(3)
+	plantSpare(t, seam, id, size)
+	if err := p.Adopt(id, segment.Content, segment.Allocated); err != nil {
+		t.Fatalf("Adopt(%d, allocated): %v", id, err)
+	}
+	name := format.SegmentName(id)
+	planted := seam.CallsFor(kit.OpSync, name) // the planting's own sync
+
+	// Each of the first piece's writes is held in its turn, a hold armed
+	// before the one before it is let go, so the last of them is the write in
+	// flight when the take claims the spare.
+	held := seam.HoldFirst(t, kit.OpWrite, name)
+	p.Start()
+	awaitHold(t, "the first piece's first write", held)
+	for i := int64(1); i < piece/segment.CondChunk; i++ {
+		next := seam.HoldFirst(t, kit.OpWrite, name)
+		held.Release()
+		awaitHold(t, "the first piece's next write", next)
+		held = next
+	}
+
+	res := make(chan core.SegmentID, 1)
+	go func() {
+		got, err := p.Take(segment.Content)
+		if err != nil {
+			t.Errorf("Take with the spare under conditioning: %v", err)
+		}
+		res <- got
+	}()
+	awaitCounters(t, "the take's claim", p, func(c segment.PoolCounters) bool { return c.TakesAllocated == 1 })
+	held.Release()
+	if got := <-res; got != id {
+		t.Fatalf("the take = %d, want the spare under conditioning %d", got, id)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second) // backstop only
+	defer cancel()
+	if err := p.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle after the take: %v, want nil", err)
+	}
+	if got := seam.CallsFor(kit.OpSync, name) - planted; got != 0 {
+		t.Errorf("syncs of the claimed spare = %d, want 0: the piece's sync is skipped once a take holds the spare", got)
+	}
+	if got := p.Counters().ReadyConditioned; got != 0 {
+		t.Errorf("ReadyConditioned after the claimed spare's conditioning = %d, want 0: the spare was not graded", got)
+	}
+}
+
+// TestConditioningSyncsACapThatEndsOnAPieceOncePerPiece adopts one allocated
+// spare whose cap is a whole number of pieces, as the format's is, and lets
+// the conditioner finish it: the loop leaves the sync at the cap's end to the
+// final one, so the spare is synced once at each piece's end before the last
+// and once more for the last, and never a second time at its end.
+func TestConditioningSyncsACapThatEndsOnAPieceOncePerPiece(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	piece := int64(segment.ConditionPiece)
+	const pieces = 2
+	if core.SegmentCap%segment.ConditionPiece != 0 {
+		t.Fatalf("the format's cap %d is not a whole number of pieces of %d: a spare no longer ends on a piece's boundary", core.SegmentCap, segment.ConditionPiece)
+	}
+	size := pieces * piece
+	seam, p, _ := conditioningPool(t, segment.Targets{}, size, 10)
+	const id = core.SegmentID(3)
+	plantSpare(t, seam, id, size)
+	if err := p.Adopt(id, segment.Content, segment.Allocated); err != nil {
+		t.Fatalf("Adopt(%d, allocated): %v", id, err)
+	}
+	name := format.SegmentName(id)
+	planted := seam.CallsFor(kit.OpSync, name) // the planting's own sync
+	p.Start()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second) // backstop only
+	defer cancel()
+	if err := p.WaitIdle(ctx); err != nil {
+		t.Fatalf("WaitIdle while the spare conditions: %v, want nil", err)
+	}
+	if got := p.Counters().ReadyConditioned; got != 1 {
+		t.Fatalf("ReadyConditioned once the conditioning ended = %d, want 1", got)
+	}
+	if got, want := int64(seam.CallsFor(kit.OpSync, name)-planted), int64(pieces); got != want {
+		t.Errorf("syncs of the conditioned spare = %d, want %d, one per piece: a cap that ends on a piece's boundary is not synced there", got, want)
+	}
+}
