@@ -507,6 +507,9 @@ pkg/syncer/
   func (b *bucket) refund()               // a transfer that succeeded without an error retry
   ```
 
+  Below a pool of 4 the reserve rounds to under one token, so a small pool holds none for demand;
+  a `decision:` at the check says so, and keeps a pool of 1 its one background retry.
+
   Consumed by T4.6 and T4.7, which call `take` before an error retry and `refund` at a clean
   success; by `Stats`' `RetryBudgetExhausted`.
 - **Acceptance criteria:**

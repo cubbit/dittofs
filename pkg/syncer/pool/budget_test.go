@@ -21,7 +21,7 @@ func TestBucketHoldsTheReserveForDemand(t *testing.T) {
 	}{
 		{"pool 128", 128, 96, 32},
 		{"pool 4", 4, 3, 1},
-		{"pool 2", 2, 2, 0},
+		{"pool 2: no reserve below four workers", 2, 2, 0},
 		// A pool of one still retries background once: the reserve is checked before the take.
 		{"pool 1", 1, 1, 0},
 	} {

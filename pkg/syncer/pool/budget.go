@@ -27,8 +27,17 @@ func newBucket(pool int) bucket {
 // run. It refuses with less than a whole token left, and refuses a background
 // retry while the bucket holds no more than the reserve, a quarter of the
 // capacity, which only demand retries spend (RFC 3 §2.4). The reserve is
-// checked before the take, so a background retry may take the bucket below it.
+// checked before the take: a background retry is granted whenever the bucket
+// holds more than the reserve and at least one token, and its take may leave
+// the bucket below the reserve.
 func (b *bucket) take(demand bool) bool {
+	// decision: below a pool of 4 workers the reserve rounds to under one
+	// token, so such a pool holds no reserve for demand: a failing background
+	// transfer can spend the whole bucket, and a demand retry then finds none.
+	// It holds because only an explicit setting gets a pool that small, and the
+	// RFC's rule keeps a pool of 1 its one background retry. Small pools in real
+	// use overturn it: then reserve at least one token for demand when the pool
+	// can spare one.
 	if b.tenths < tokenTenths || (!demand && b.tenths <= b.capacity/reserveDen) {
 		return false
 	}
