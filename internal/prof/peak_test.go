@@ -36,3 +36,21 @@ func TestPeakLiveHeapSeesAPeakBetweenCollections(t *testing.T) {
 		t.Errorf("stop = %d with %d bytes held across a collection, want at least %d", got, peakHeld, peakHeld)
 	}
 }
+
+// PeakLiveHeap's base is the heap its own forced collection marks, not the
+// last collection's: a slice live at that collection and dropped before the
+// call is not in base.
+func TestPeakLiveHeapBaseIsItsOwnCollection(t *testing.T) {
+	held := make([]byte, peakHeld)
+	for i := 0; i < len(held); i += 4096 {
+		held[i] = 1
+	}
+	runtime.GC()
+	runtime.KeepAlive(held) // dropped here, before PeakLiveHeap
+
+	base, stop := PeakLiveHeap()
+	defer stop()
+	if base >= peakHeld {
+		t.Errorf("PeakLiveHeap base = %d after a %d-byte slice was dropped, want below %d: base read the previous collection", base, peakHeld, peakHeld)
+	}
+}

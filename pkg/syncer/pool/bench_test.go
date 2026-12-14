@@ -39,6 +39,10 @@ const (
 	fastPerByte    = workingPerByte / 10
 )
 
+// ceilingRounds is how many raw calls each worker makes, all workers at
+// once, to time the link ceiling link-% is read against.
+const ceilingRounds = 2
+
 // benchLink is one B1 configuration: the link the in-memory store is slowed
 // by and the pool size it runs at.
 type benchLink struct {
@@ -173,23 +177,29 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, l.perCall, l.perByte))
 
 	// Warm-up: one call per worker, so the pool's buffers are warm before the
-	// timer. Then one warm raw call per worker, one after another, timed
-	// alone: each at least the link's time, so the link waits on the wall
-	// clock, and their median is the time one block takes on this link,
-	// which link-% is read against.
+	// timer. Then ceilingRounds warm raw calls per worker, all workers at
+	// once, each timed: each at least the link's time, so the link waits on
+	// the wall clock, and their median is the time one block takes on this
+	// link at this worker count, which link-% is read against.
 	if err := workload(l.workers, l.workers, one); err != nil {
 		b.Fatalf("warm-up: %v", err)
 	}
-	tooks := make([]time.Duration, l.workers)
-	for c := range tooks {
+	tooks := make([]time.Duration, ceilingRounds*l.workers)
+	var timed atomic.Int64
+	err = workload(l.workers, len(tooks), func(caller int) error {
 		start := time.Now()
-		if err := call(c, true); err != nil {
-			b.Fatalf("timed raw %s of caller %d: %v", halfNames[half], c, err)
+		if err := call(caller, true); err != nil {
+			return fmt.Errorf("timed raw %s of caller %d: %w", halfNames[half], caller, err)
 		}
-		tooks[c] = time.Since(start)
-		if want := l.transfer(); tooks[c] < want {
-			b.Fatalf("one %s over link %s took %v, want at least the link's %v: not the wall clock", halfNames[half], l.name, tooks[c], want)
+		took := time.Since(start)
+		if want := l.transfer(); took < want {
+			return fmt.Errorf("one %s over link %s took %v, want at least the link's %v: not the wall clock", halfNames[half], l.name, took, want)
 		}
+		tooks[timed.Add(1)-1] = took
+		return nil
+	})
+	if err != nil {
+		b.Fatalf("ceiling: %v", err)
 	}
 	slices.Sort(tooks)
 	took := tooks[len(tooks)/2]
@@ -225,12 +235,13 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		peak = 0
 	}
 	// link-% is the throughput as a share of every worker moving blocks back
-	// to back at the median time of one warm raw call alone on this link, one
-	// per worker, measured above rather than taken from the link's figures:
-	// the link waits after each body read, so timer overshoot makes a block
-	// slower than perCall + bytes × perByte. Near 100 the pool keeps the store
-	// as busy as the link allows. It is not clamped: above 100, calls in
-	// parallel ran faster than one alone.
+	// to back at the median time of one warm raw call with every worker
+	// calling, measured above rather than taken from the link's figures: the
+	// link waits after each body read, and how far a timer overshoots depends
+	// on the OS and on how busy the CPUs are, so a call timed alone is no
+	// measure of one timed under load. Near 100 the pool keeps the store as
+	// busy as the link allows. It is not clamped: a reading a few points above
+	// 100 is the noise of one median against a whole run.
 	moved := float64(b.N) * benchBlocks * benchBlock
 	ceiling := float64(l.workers) * benchBlock / took.Seconds()
 	b.ReportMetric(100*moved/b.Elapsed().Seconds()/ceiling, "link-%")

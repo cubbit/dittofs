@@ -3,6 +3,7 @@ package prof
 import (
 	"runtime"
 	"runtime/metrics"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -18,7 +19,9 @@ const stopPoll = 10 * time.Millisecond
 // PeakLiveHeap forces a collection and returns base, the live heap it marked,
 // then watches the live heap until stop is called; stop returns the most it
 // saw at the end of any garbage collection in between, including one stop
-// forces, base among them. The most is a lower bound: see the marker.
+// forces, base among them. The most is a lower bound: see the marker. The
+// caller must call stop: a watch never stopped re-arms a finalizer on every
+// collection for the life of the process.
 //
 // ponytail: it reads the live heap in a finalizer re-armed on each
 // collection, so it misses collections closer together than a finalizer's
@@ -39,6 +42,9 @@ type peak struct {
 	runs    atomic.Uint64 // finalizer runs, read by the sampler's own test
 	stopped atomic.Bool
 	done    chan struct{}
+
+	once   sync.Once
+	result uint64 // what the first stop returned
 }
 
 // sentinel is what a finalizer is set on. It holds a pointer so it is not a
@@ -78,16 +84,21 @@ func (p *peak) read() {
 
 // stop clears the re-arm, forces collections until the armed sentinel's
 // finalizer has closed done, so no finalizer runs after it returns, and
-// reads the heap the last one marked. A second stop returns at once.
+// reads the heap the last one marked. A second stop returns the first's
+// result at once, forcing no collection.
 func (p *peak) stop() uint64 {
-	p.stopped.Store(true)
-	for {
-		runtime.GC()
-		select {
-		case <-p.done:
-			p.read()
-			return p.most.Load()
-		case <-time.After(stopPoll):
+	p.once.Do(func() {
+		p.stopped.Store(true)
+		for {
+			runtime.GC()
+			select {
+			case <-p.done:
+				p.read()
+				p.result = p.most.Load()
+				return
+			case <-time.After(stopPoll):
+			}
 		}
-	}
+	})
+	return p.result
 }
