@@ -26,6 +26,45 @@ fuse_mounted() {
     awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo
 }
 
+# The Linux 6.19+ client asks a server for a directory delegation in a directory GETATTR.
+# Ganesha 6.5 answers NFS4ERR_OP_ILLEGAL for that optional operation, which fails the compound
+# and returns EREMOTEIO to every listing. Directory delegations are optional, so the client is
+# told not to ask while Ganesha's v4.1 target runs, and the value found first is put back after,
+# leaving the other NFSv4.1 comparisons on the kernel's default. The saved value carries the
+# boot it was taken on, like the run's other claims: a value from an earlier boot is not this
+# module's current default.
+dir_delegations_off() {
+    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
+        owned="$WORK/nfsv4-dir-delegations-owned" boot
+    boot="$(cat /proc/sys/kernel/random/boot_id)"
+    test -e "$p" || return 0
+    if ! test -w "$p"; then
+        log "nfsv4 directory_delegations is not writable; Ganesha's v4.1 listings may fail"
+        return 0
+    fi
+    if ! test -s "$f" || test "$(cat "$owned" 2>/dev/null)" != "$boot"; then
+        if ! { cat "$p" >"$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" && echo "$boot" >"$owned"; }; then
+            rm -f "$f.tmp"
+            log "nfsv4 directory_delegations could not be saved; leaving it alone"
+            return 0
+        fi
+    fi
+    echo N >"$p" 2>/dev/null || log "nfsv4 directory_delegations could not be turned off"
+}
+
+dir_delegations_restore() {
+    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
+        owned="$WORK/nfsv4-dir-delegations-owned"
+    test -e "$f" || { rm -f "$f.tmp"; return 0; }
+    if test -s "$f" && test "$(cat "$owned" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
+        if ! cat "$f" 2>/dev/null >"$p"; then
+            log "nfsv4 directory_delegations could not be restored; keeping the saved value"
+            return 0
+        fi
+    fi
+    rm -f "$f" "$owned" "$f.tmp"
+}
+
 # start_reexport TARGET EXPORT_DIR VERS: the kernel's NFS server over EXPORT_DIR, at NFSv3 or
 # NFSv4.1, loopback alone. Its own mountd pid and export line live in WORK, so stop_competitor
 # takes down exactly this target's server.
@@ -199,6 +238,8 @@ reclaim_competitors() {
         rm -f "$WORK/seaweedfs-$target.pid" "$f"
         rm -rf "${DATA:?}/$target/s3"
     done
+    # A killed run may have left Ganesha's client setting behind; reclaim is where it is put back.
+    dir_delegations_restore
 }
 
 # start_s3 TARGET: one SeaweedFS per S3-backed target, loopback only, its data under the
@@ -225,10 +266,17 @@ start_s3() {
             "$(secret)" "$(secret)" >"$RUN/s3-identities.json"
         chmod 600 "$RUN/s3-identities.json"
         # VERIFY: the port flags and -ip.bind of the packaged SeaweedFS release.
+        # A flush on these mounts rewrites the whole object, so stable small writes make far
+        # more garbage than live data; the default sweep only runs every 14 minutes, and the
+        # 200 x 512 MiB cap fills before then. Sweep every 10 s plus SeaweedFS's own 0-120 s
+        # jitter, with a low threshold, so reclaimable garbage stays under the cap. The sweep
+        # shares the data disk with the measured points.
         setsid weed server -ip=127.0.0.1 -dir="$dir" -master.port="$PORT_S3_MASTER" \
             -volume.port="$PORT_S3_VOLUME" -filer.port="$PORT_S3_FILER" -s3 -s3.port="$PORT_S3" \
             -s3.config="$RUN/s3-identities.json" -master.electionTimeout=1s \
-            -master.volumeSizeLimitMB=512 -volume.max=200 >>"$RES/seaweedfs.log" 2>&1 </dev/null 9<&- &
+            -master.volumeSizeLimitMB=512 -volume.max=200 -master.vacuumIntervalSeconds=10 \
+            -master.garbageThreshold=0.1 -master.maxParallelVacuumPerServer=4 \
+            >>"$RES/seaweedfs.log" 2>&1 </dev/null 9<&- &
         echo "$!" >"$WORK/seaweedfs-$target.pid"
         echo "$(cat /proc/sys/kernel/random/boot_id)" >"$WORK/seaweedfs-$target-owned"
         wait_port "$PORT_S3" 60 || { log "$target: SeaweedFS did not start"; return 1; }
@@ -252,7 +300,7 @@ start_s3() {
 # mount_s3_fuse TARGET: the target's FUSE mount at MNT/fuse-TARGET. The three tools are
 # configured as they normally run; no durability tier is claimed by this comparison.
 mount_s3_fuse() {
-    local target=$1 kind=$2 mnt="$MNT/fuse-$1" cache="$DATA/$1/cache" meta="$DATA/$1/meta"
+    local target=$1 kind=$2 mnt="$MNT/fuse-$1" cache="$DATA/$1/cache" meta="$DATA/$1/meta" pid
     mkdir -p "$mnt" "$cache" "$meta"
     # A mount a killed run left is not this start's: unmount it before mounting afresh.
     if fuse_mounted "$mnt"; then
@@ -293,8 +341,8 @@ EOF
     s3fs)
         printf '%s:%s\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" >"$RUN/passwd-s3fs"
         chmod 600 "$RUN/passwd-s3fs"
-        # VERIFY: multipart_size is required by the 30 GiB points (default parts would exceed
-        # 10,000 at 10 MiB).
+        # VERIFY: multipart_size is the part size in MiB; 64 MiB keeps the largest point far
+        # below S3's 10,000-part limit, whatever the packaged default is.
         setsid s3fs "$S3_BUCKET" "$mnt" -f -o "passwd_file=$RUN/passwd-s3fs" -o "url=$S3_ENDPOINT" \
             -o use_path_request_style -o allow_other -o "use_cache=$cache" -o multipart_size=64 \
             >>"$RES/s3fs.log" 2>&1 </dev/null 9<&- &
@@ -305,6 +353,14 @@ EOF
     for _ in $(seq 60); do
         if fuse_mounted "$mnt"; then
             return 0
+        fi
+        # A daemon that exited never mounts: fail now, naming its log, instead of waiting the
+        # whole minute. A stale pid or a zombie is not a live daemon either.
+        pid="$(cat "$WORK/fuse-$target.pid" 2>/dev/null || true)"
+        if test -n "$pid" &&
+            { test ! -e "/proc/$pid" || test "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" = Z; }; then
+            log "$target: the FUSE daemon exited before mounting: $(tail -1 "$RES/$kind.log" 2>/dev/null || true)"
+            return 1
         fi
         sleep 1
     done
@@ -319,6 +375,12 @@ start_ganesha() {
     mkdir -p "$dir" "$RUN"
     rpcbind_up || return 1
     test "$vers" = 41 && protos=4
+    if test "$vers" = 41; then
+        # Load the client module so its parameter exists, then stop it asking for a delegation
+        # on this target's directories.
+        modprobe nfsv4 2>/dev/null || true
+        dir_delegations_off
+    fi
     cat >"$RUN/ganesha.conf" <<EOF
 NFS_CORE_PARAM {
     Bind_addr = 127.0.0.1;
@@ -381,6 +443,7 @@ stop_competitor() {
             for _ in $(seq 20); do listening "$PORT_GANESHA" || break; sleep 0.2; done
             rm -f "$WORK/ganesha.pid" "$WORK/ganesha-owned"
         fi
+        dir_delegations_restore
         ;;
     juicefs* | rclone* | s3fs*)
         stop_reexport "$target"

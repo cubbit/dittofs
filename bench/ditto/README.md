@@ -113,6 +113,13 @@ background (`--writeback`, `--vfs-write-back 0s`), and `drop_caches`' sync does 
 that queue. Until the figures are written up, read points on those systems are noted as
 contended by the layout's and the write points' background uploads.
 
+s3fs rewrites the whole object on every flush, so a direct, stable write point costs far more
+object traffic than its payload; the store's cap fills with garbage long before its live data
+would. SeaweedFS is therefore started with a 10 s vacuum interval plus its own 0–120 s jitter and
+a low garbage threshold, so reclaimable garbage stays under the cap. The sweep shares the data
+disk with the measured points, and applies to all three S3-backed comparisons, whose scores
+include both the amplification and the sweep's I/O.
+
 The competitor comparisons score the **compact set**, the same on both sides of each comparison:
 the matrix at 1 and 8 threads (8 scored points), the six small-file points, and `bigwrite` at 30 GiB
 with 1 and 4 threads. The full 90–100 GiB points are impossible for the S3-backed mounts, whose
@@ -146,6 +153,19 @@ binaries are fetched only with a checksum: set `JUICEFS_URL`/`JUICEFS_SHA256` an
 `SEAWEEDFS_URL`/`SEAWEEDFS_SHA256` (a missing pair refuses the setup). Flags the packaged
 versions may spell differently are marked `VERIFY` in `competitors.sh`; the first smoke run on
 a host is what confirms them.
+
+It also changes `fusermount3`'s confinement. The distribution's profile allows FUSE mounts only
+in a few places, such as the home directory, `/mnt`, `/media` and `/tmp`; rclone mounts through
+that helper, so a marked block in `/etc/apparmor.d/local/fusermount3` allows the run's own
+`/srv/perf/mnt/fuse-*` directories. The rule names the default mount root, so a run with a
+different `PERF_MNT` needs the rule widened to match. `setup.sh remove` deletes the block.
+
+The Ganesha v4.1 comparison needs one client setting, made by `competitors.sh` for that target
+alone and put back after it: Linux 6.19+ clients ask a server for a directory delegation in a
+directory GETATTR, Ganesha 6.5 answers `NFS4ERR_OP_ILLEGAL` for that optional operation, and the
+failing compound makes every listing return `EREMOTEIO`. The other NFSv4.1 comparisons keep the
+kernel default, so the reused DittoFS side still asks; DittoFS grants no such delegation either
+way, so only that optional request differs between the two sides.
 
 ### How to test on the host
 

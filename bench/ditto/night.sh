@@ -141,6 +141,19 @@ export PORT_JFS_METRICS
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 drop_caches() { sync && echo 3 >/proc/sys/vm/drop_caches; }
+# clear_dir DIR: remove DIR, retrying briefly. An S3-backed FUSE mount answers an unlink before
+# the object and its dentry are gone, so an immediate rmdir can still see entries. The step has
+# already measured what it came to measure; a short bounded retry clears the directory without
+# changing a figure.
+clear_dir() {
+    local dir=$1 i
+    for i in $(seq 10); do
+        rm -rf "$dir" 2>/dev/null && return 0
+        sync
+        sleep 1
+    done
+    rm -rf "$dir"
+}
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # wait_port PORT SECONDS: waits until something listens on PORT.
 wait_port() { for _ in $(seq "$2"); do listening "$1" && return; sleep 1; done; return 1; }
@@ -865,7 +878,7 @@ matrix() {
             done
         done
     done
-    rm -rf "$dir"
+    clear_dir "$dir"
     test "$failed" -eq 0
 }
 
@@ -923,7 +936,7 @@ files() {
             --rw=read --bs="$bs" --filesize="$set" --nrfiles=$((FILES / jobs)) --numjobs="$jobs" \
             --openfiles=1 --file_service_type=sequential --ioengine=psync \
             --group_reporting --output-format=json --output="$out/files-$set-read.json" || failed=$((failed + 1))
-        rm -rf "$dir"
+        clear_dir "$dir"
     done
     test "$failed" -eq 0
 }
@@ -947,7 +960,7 @@ tobytes() {
 # footprint once its files are deleted (space.tsv): DittoFS's journal releases deleted bytes by
 # its own schedule, which a df on the shared file system cannot separate.
 bigwrite() {
-    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1 i
     mkdir -p "$out"
     for point in $BIG_LIST; do
         # The point feeds arithmetic and a file name, so it is checked first: anything but
@@ -999,8 +1012,10 @@ bigwrite() {
             --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
         # The files go before the footprint is read, so space.tsv shows what the target still
         # holds of a point it was told to delete; the next restart, or the target's stop, frees
-        # the rest.
-        rm -f "$dir"/big.*
+        # the rest. Name them from fio's own numbering rather than a big.* glob: a glob needs a
+        # directory listing, and a server that cannot list then leaves the data behind while the
+        # delete reads as success.
+        for ((i = 0; i < t; i++)); do rm -f "$dir/big.$i"; done
         local du_dirs=("${DATA:?}/$target")
         case "$target" in
         *juicefs* | *rclone* | *s3fs*)
