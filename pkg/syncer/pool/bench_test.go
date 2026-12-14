@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"iter"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 )
 
@@ -50,21 +53,19 @@ var benchLinks = []benchLink{
 	{"working", 128, workingPerCall, workingPerByte},
 }
 
-// transfer is the link's time for one block's put.
+// transfer is the link's time for one block's put or get.
 func (l benchLink) transfer() time.Duration { return l.perCall + benchBlock*l.perByte }
 
-// B1, the syncer's own overhead (RFC 3 §7.4): 1,024 blocks put from as many
-// callers as the pool has workers, through the syncer's Upload and as raw
-// put attempts on the same codec over the same store, on the wall clock, one
-// workload per iteration. Each block is deleted once its put returns, so the
-// store holds no more than the pool's bodies. Throughput is the MB/s column,
-// and link-% the share of the link's bandwidth at the pool size it reaches;
-// benchstat -col /impl reads the syncer's against the raw twin's.
-//
-// decision: the fetch half is not measured: the fetch half does not run
-// Fetch yet, so a fetch through the syncer has nothing to time. Add
-// half=fetch, one stored block per caller fetched again after its last fetch
-// returned, when Fetch is built.
+// B1, the syncer's own overhead (RFC 3 §7.4): 1,024 blocks moved by as many
+// callers as the pool has workers, through the syncer and as raw calls on the
+// same codec over the same store, on the wall clock, one workload per
+// iteration. The upload half puts each block and deletes it once its put
+// returns, so the store holds no more than the pool's bodies. The fetch half
+// stores one block per caller before the timer, and each caller fetches its
+// own block again only after its last fetch returned, so no two fetches in
+// flight name one chunk. Throughput is the MB/s column, and link-% the share
+// of the link's bandwidth at the pool size it reaches; benchstat -col /impl
+// reads the syncer's against the raw twin's.
 func BenchmarkB1(b *testing.B) {
 	fmt.Printf("block: %d\nchunk: %d\n", benchBlock, benchChunk)
 	prof.Watch(b, prof.Options{})
@@ -74,12 +75,16 @@ func BenchmarkB1(b *testing.B) {
 			// Printed by the parent, once, so each label sits above every count
 			// of the results it labels.
 			fmt.Printf("link-per-call: %v\nlink-per-byte: %v\n", l.perCall, l.perByte)
-			for _, impl := range []string{"syncer", "raw"} {
-				b.Run("half=upload/impl="+impl, func(b *testing.B) { benchUpload(b, l, impl == "syncer", src) })
+			for _, half := range []int{pool.UploadHalf, pool.FetchHalf} {
+				for _, impl := range []string{"syncer", "raw"} {
+					b.Run("half="+halfNames[half]+"/impl="+impl, func(b *testing.B) { benchHalf(b, l, half, impl == "syncer", src) })
+				}
 			}
 		})
 	}
 }
+
+var halfNames = map[int]string{pool.UploadHalf: "upload", pool.FetchHalf: "fetch"}
 
 // benchSource is the one shared, read-only block every upload reads, under a
 // name of its own.
@@ -96,27 +101,29 @@ func benchSource() []remote.Chunk {
 	return cs
 }
 
-// benchUpload times b.N workloads of benchBlocks puts over l, through the
-// syncer or raw.
+// benchHalf times b.N workloads of benchBlocks puts or fetches over l, in
+// half, through the syncer or raw.
 //
 // decision: peak-heap-B is read beside bound-B but not against it. On the
 // in-memory store the heap also holds the stored bodies and the load record's
 // calls, so the raw twin's peak is the floor and the difference is what the
 // syncer adds; B5, whose bodies live outside the process, is the run read
 // against the bound.
-func benchUpload(b *testing.B, l benchLink, through bool, src []remote.Chunk) {
+func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.Chunk) {
 	ctx := b.Context()
 	runtime.GC()
 	base := prof.LiveHeap()
 	stop := prof.PeakLiveHeap()
 
-	e, _ := openEnv(b, l.workers, 1, syncertest.Mode{})
-	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, l.perCall, l.perByte))
+	e, _ := openEnv(b, l.workers, l.workers, syncertest.Mode{})
 	var nonces atomic.Uint64
-	one := func() error {
+	put := func() (remote.Name, *codec.Put) {
 		var nonce [16]byte
 		binary.BigEndian.PutUint64(nonce[:], nonces.Add(1))
-		name, p := e.newPut(nonce, src)
+		return e.newPut(nonce, src)
+	}
+	one := func(int) error {
+		name, p := put()
 		var err error
 		if through {
 			err = e.f.Upload(ctx, name, benchBlock, p.Attempt)
@@ -131,22 +138,54 @@ func benchUpload(b *testing.B, l benchLink, through bool, src []remote.Chunk) {
 		}
 		return nil
 	}
+	if half == pool.FetchHalf {
+		// One block per caller, stored before the link is injected.
+		names := make([]remote.Name, l.workers)
+		for i := range names {
+			name, p := put()
+			if err := p.Attempt(ctx, remote.Meter{}); err != nil {
+				b.Fatalf("storing caller %d's block: %v", i, err)
+			}
+			e.keep(name, p)
+			names[i] = name
+		}
+		one = func(caller int) error {
+			var seq iter.Seq2[remote.Chunk, error]
+			if through {
+				seq = e.f.Fetch(ctx, names[caller], nil)
+			} else {
+				seq = e.codec.Get(ctx, names[caller], nil, remote.Meter{})
+			}
+			n := 0
+			for _, err := range seq {
+				if err != nil {
+					return err
+				}
+				n++
+			}
+			if n != benchChunks {
+				return fmt.Errorf("fetch of caller %d's block yielded %d chunks, want %d", caller, n, benchChunks)
+			}
+			return nil
+		}
+	}
+	e.w.Inject(memory.Rule{}, memory.Link(e.cfg.Clock, l.perCall, l.perByte))
 
-	// Warm-up: one put per worker, so the pool's buffers are warm before the
+	// Warm-up: one call per worker, so the pool's buffers are warm before the
 	// timer. The first is timed alone, and is at least the link's time, so
 	// the link waits on the wall clock.
 	start := time.Now()
-	if err := one(); err != nil {
-		b.Fatalf("warm-up put: %v", err)
+	if err := one(0); err != nil {
+		b.Fatalf("warm-up %s: %v", halfNames[half], err)
 	}
 	if took, want := time.Since(start), l.transfer(); took < want {
-		b.Fatalf("one put over link %s took %v, want at least the link's %v: not the wall clock", l.name, took, want)
+		b.Fatalf("one %s over link %s took %v, want at least the link's %v: not the wall clock", halfNames[half], l.name, took, want)
 	}
 	if err := workload(l.workers, l.workers-1, one); err != nil {
 		b.Fatalf("warm-up: %v", err)
 	}
 
-	slowTail := e.slowTail(b)
+	slowTail := e.slowTail(b, half)
 	b.SetBytes(benchBlocks * benchBlock)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -172,23 +211,24 @@ func benchUpload(b *testing.B, l benchLink, through bool, src []remote.Chunk) {
 	b.ReportMetric(float64(peak), "peak-heap-B")
 	b.ReportMetric(float64(int64(l.workers)*(e.cfg.Max+e.cfg.MaxDecodeLen+e.cfg.HeaderCap)), "bound-B")
 	if through {
-		b.ReportMetric(float64(e.slowTail(b)-slowTail)/float64(b.N), "slow-tail/op")
+		b.ReportMetric(float64(e.slowTail(b, half)-slowTail)/float64(b.N), "slow-tail/op")
 	}
 }
 
 // workload runs n calls of one from callers goroutines, each taking the next
-// call until n are taken, and returns the first error.
-func workload(callers, n int, one func() error) error {
+// call until n are taken and passing its own index, and returns the first
+// error.
+func workload(callers, n int, one func(caller int) error) error {
 	var (
 		next  atomic.Int64
 		wg    sync.WaitGroup
 		first error
 		once  sync.Once
 	)
-	for range callers {
+	for c := range callers {
 		wg.Go(func() {
 			for next.Add(1) <= int64(n) {
-				if err := one(); err != nil {
+				if err := one(c); err != nil {
 					once.Do(func() { first = err })
 					return
 				}
@@ -199,14 +239,18 @@ func workload(callers, n int, one func() error) error {
 	return first
 }
 
-// slowTail is the upload half's slow-tail retries on the env's store.
-func (e *env) slowTail(tb testing.TB) uint64 {
+// slowTail is half's slow-tail retries on the env's store.
+func (e *env) slowTail(tb testing.TB, half int) uint64 {
 	tb.Helper()
-	for _, ss := range e.s.Stats().Upload.Stores {
+	h := e.s.Stats().Upload
+	if half == pool.FetchHalf {
+		h = e.s.Stats().Fetch
+	}
+	for _, ss := range h.Stores {
 		if ss.Store == e.id {
 			return ss.Retries.SlowTail
 		}
 	}
-	tb.Fatalf("Stats() lists no store %d in the upload half", e.id)
+	tb.Fatalf("Stats() lists no store %d in the %s half", e.id, halfNames[half])
 	return 0
 }
