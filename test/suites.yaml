@@ -592,8 +592,10 @@ suites:
   # and a fresh bucket for each row that sets a bucket setting, beside the rows that pin a fact of
   # LocalStack's, which stay on it. Without DITTOFS_TEST_S3_ENDPOINT it exits 2 naming it. The
   # run holds real credentials, so go test writes to a private temporary file, moved into
-  # {out}/remote-service.txt and printed only once test/remote/credgrep.sh finds neither
-  # credential, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it. On a hit it
+  # {out}/remote-service.txt and printed only once test/remote/s3run's check, which loads the keys
+  # into its own memory as the tests do (from DITTOFS_TEST_S3_PROFILE's source, or the key
+  # variables), finds neither, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it.
+  # test/remote/run.sh runs the cell in a bucket of its own, deleted afterwards. On a hit it
   # prints the file's name alone, and the file is deleted, so nothing reaches the cell's log or
   # {out} unchecked, even from a run killed before the grep. -count=1, as the test cache keys on the variables and a cached run reaches no
   # service and sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the
@@ -609,7 +611,7 @@ suites:
           trap 'rm -f "$tmp"' EXIT
           trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
           go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > "$tmp" 2>&1; s=$?
-          test/remote/credgrep.sh "$tmp" remote-service.txt || exit $?
+          go run ./test/remote/s3run check "$tmp" remote-service.txt || exit 2
           mv "$tmp" "$out/remote-service.txt" || exit 2
           cat "$out/remote-service.txt"; exit $s
     tier: manual

@@ -42,6 +42,8 @@ type Target struct {
 	// Bucket's disposable namespaces are fresh prefixes of it, each starting
 	// with dittofs-test-, the only keys of it the sweep deletes.
 	Bucket string
+	// Ledger is envLedger's file, or empty.
+	Ledger string
 	Admin  *s3.Client // reaches the service without the fault transport
 }
 
@@ -129,6 +131,12 @@ const (
 	envKeyID    = "DITTOFS_TEST_S3_ACCESS_KEY_ID"
 	envSecret   = "DITTOFS_TEST_S3_SECRET_ACCESS_KEY"
 	envBucket   = "DITTOFS_TEST_S3_BUCKET"
+	// envLedger, optional, names a file each bucket createBucket makes on a
+	// production target is appended to before it is made, for the run that
+	// set it to delete afterwards, even when go test was killed before its
+	// cleanups ran. A run that keeps a ledger lists no bucket: Service runs
+	// no sweep.
+	envLedger = "DITTOFS_TEST_S3_LEDGER"
 )
 
 // testPrefix starts every bucket FreshBucket makes, every namespace
@@ -188,7 +196,11 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
 	sweeps.Lock()
 	defer sweeps.Unlock()
-	if !sweeps.done[key] {
+	// decision: a run keeping a ledger runs no sweep, since the sweep lists
+	// the account's buckets and deletes leftovers of runs other than this
+	// one; the run that set the ledger deletes what it made. A killed run of
+	// one without a ledger is still swept by the next run without one.
+	if !sweeps.done[key] && t.Ledger == "" {
 		// Recorded whatever its outcome, so a leftover the sweep cannot
 		// delete is reported once, not retried, and failed, by every call.
 		sweeps.done[key] = true
@@ -284,26 +296,28 @@ func (t Target) Namespace(tb testing.TB) string {
 }
 
 // readVars reads the production target's variables through lookup, where an
-// empty value is an unset one. With all six unset the target is zero,
+// empty value is an unset one. With all of them unset the target is zero,
 // LocalStack's to fill; with any set, all six are required, since a half-set
 // run is a mistake, not an absent service, and a misspelled endpoint must
-// not send a production run to LocalStack. A production target also needs an
-// endpoint endpoint.Check accepts, and a run whose -timeout, timeout, checkTimeout accepts.
+// not send a production run to LocalStack. envProfile may stand for the two
+// keys, which are then loaded from the source it names; naming both is
+// refused, as a run whose keys come from two places is a mistake too. A
+// production target also needs an endpoint endpoint.Check accepts, and a run
+// whose -timeout, timeout, checkTimeout accepts.
 func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
 		AccessKeyID: newSecret(lookup(envKeyID)), SecretAccessKey: newSecret(lookup(envSecret)), Bucket: lookup(envBucket),
+		Ledger: lookup(envLedger),
 	}
-	if t == (Target{}) {
+	source := lookup(envProfile)
+	if t == (Target{}) && source == "" {
 		return Target{}, nil
 	}
 	if t.Endpoint == "" {
 		return Target{}, fmt.Errorf("%s is not set but other DITTOFS_TEST_S3_* variables are; set it, or unset them all for LocalStack", envEndpoint)
 	}
-	for _, v := range []struct{ name, value string }{
-		{envService, t.Service}, {envRegion, t.Region}, {envKeyID, t.AccessKeyID.Value()},
-		{envSecret, t.SecretAccessKey.Value()}, {envBucket, t.Bucket},
-	} {
+	for _, v := range []struct{ name, value string }{{envService, t.Service}, {envRegion, t.Region}, {envBucket, t.Bucket}} {
 		if v.value == "" {
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
@@ -320,7 +334,31 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 	if err := checkTimeout(timeout); err != nil {
 		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
 	}
+	id, key, err := Keys(lookup)
+	if err != nil {
+		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
+	}
+	t.AccessKeyID, t.SecretAccessKey = newSecret(id), newSecret(key)
 	return t, nil
+}
+
+// Keys is the access key ID and secret a production run's variables name,
+// through lookup: loaded from envProfile's source when it is set, or else
+// envKeyID's and envSecret's values. It refuses both or neither, so a check
+// searching output for the keys never runs with none to search for.
+func Keys(lookup func(string) string) (id, key string, err error) {
+	id, key, source := lookup(envKeyID), lookup(envSecret), lookup(envProfile)
+	switch {
+	case source != "" && (id != "" || key != ""):
+		return "", "", fmt.Errorf("%s is set and so is %s or %s: name the keys' source or the keys, not both", envProfile, envKeyID, envSecret)
+	case source != "":
+		return keysFrom(context.Background(), source)
+	case id == "":
+		return "", "", fmt.Errorf("%s is not set, and neither is %s", envKeyID, envProfile)
+	case key == "":
+		return "", "", fmt.Errorf("%s is not set, and neither is %s", envSecret, envProfile)
+	}
+	return id, key, nil
 }
 
 // adminClient is an SDK client on the target, with the target's credentials

@@ -8,8 +8,8 @@
 # benchmark breaks fails it through its b.Fatalf; no throughput or latency figure does.
 #
 # Against a production service the output is written to a private temporary file and moved into
-# OUTDIR, then printed, only once test/remote/credgrep.sh finds no credential in it; a run killed
-# before that leaves nothing unchecked in OUTDIR. On LocalStack the credentials are public and
+# OUTDIR, then printed, only once test/remote/s3run's check, holding the run's keys in its own
+# memory, finds no credential in it; a run killed before that leaves nothing unchecked in OUTDIR. On LocalStack the credentials are public and
 # the grep is skipped.
 set -u
 
@@ -52,7 +52,7 @@ go test -tags=integration -count=$count -benchtime=$benchtime -timeout=$timeout 
 status=$?
 
 if [ -n "${DITTOFS_TEST_S3_ENDPOINT:-}" ]; then
-	test/remote/credgrep.sh "$tmp" "$group.txt" || exit $?
+	go run ./test/remote/s3run check "$tmp" "$group.txt" || exit 2
 fi
 mv "$tmp" "$file" || exit 2
 

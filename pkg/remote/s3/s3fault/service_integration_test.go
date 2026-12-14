@@ -147,7 +147,7 @@ func TestNamespacesAreDistinctAndEmptied(t *testing.T) {
 // clock: before the leftovers were made they are another run's, still
 // going; after, a killed run's.
 func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	admin := target.Admin
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -189,7 +189,7 @@ func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
 // Service sweeps on its first call on a bucket in a test binary, and not
 // again on the next: a leftover made between the two calls is kept.
 func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	prefix := ownPrefix()
 	first, second := ownName(prefix), ownName(prefix)
 	createBucket(t, target, first)
@@ -211,6 +211,18 @@ func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 	if !exists(t, got.Admin, second) {
 		t.Fatalf("after the second Service call: bucket %s deleted, want the sweep run only once per bucket", second)
 	}
+}
+
+// sweepTarget is Service's target for a row that runs the sweep, which lists
+// the account's buckets. It skips on a run keeping a ledger, which lists no
+// bucket it did not make.
+func sweepTarget(t *testing.T) Target {
+	t.Helper()
+	target := Service(t)
+	if target.Ledger != "" {
+		t.Skipf("%s is set: this run lists no bucket it did not make, and the sweep lists the account's", envLedger)
+	}
+	return target
 }
 
 // ownPrefix is a prefix under testPrefix of this test's own, so the sweeps a
@@ -257,7 +269,7 @@ func waitListed(t *testing.T, admin *s3.Client, prefix, bucket string) {
 // A leftover the sweep cannot delete does not stop it: the other leftover is
 // deleted, and the error names the one kept.
 func TestSweepGoesPastALeftoverItCannotDelete(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, a, b := ownName(prefix), ownName(prefix), ownName(prefix)
@@ -344,7 +356,7 @@ func TestSweepKeepsALeftoverInAnotherRegion(t *testing.T) {
 // A leftover listed with no region is located before it is judged: the
 // sweep asks GetBucketLocation and deletes it, being in the target's region.
 func TestSweepLocatesALeftoverListedWithNoRegion(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -391,7 +403,7 @@ func TestInRegionLocatesABucketListedWithNoRegion(t *testing.T) {
 // A leftover listed with no region that is gone by the time the sweep
 // locates it counts as swept.
 func TestSweepTakesALeftoverGoneBeforeItIsLocatedAsSwept(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -410,7 +422,7 @@ func TestSweepTakesALeftoverGoneBeforeItIsLocatedAsSwept(t *testing.T) {
 // A leftover gone by the time the sweep deletes it, as one another sweep
 // deleted, counts as swept.
 func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -428,7 +440,7 @@ func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
 // The sweep keeps an old bucket under its prefix that FreshBucket did not
 // make, as a runner's hand-made one.
 func TestSweepKeepsABucketNotInFreshBucketsShape(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	prefix := ownPrefix()
 	own, handMade := ownName(prefix), prefix+"-runner"
 	for _, name := range []string{own, handMade} {
