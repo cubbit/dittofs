@@ -122,10 +122,8 @@ func (s *Server) planProvisioning(ctx context.Context, tx entity.ControlPlaneTx,
 	if s.d.Settings == nil {
 		return nil, errNoTable
 	}
-	c, _ := auth.CallerFrom(ctx)
-	c.Role = entity.RoleAdmin
 	p := &planner{
-		ctx: auth.With(ctx, c), tx: tx, d: s.d, f: f, seals: seals,
+		ctx: adminOf(ctx), tx: tx, d: s.d, f: f, seals: seals,
 		stores: map[string][16]byte{}, namespaces: map[string]entity.NamespaceID{},
 		users: map[string]entity.PrincipalID{}, groups: map[string]entity.PrincipalID{}, shares: map[string]entity.ShareID{},
 		planned: map[string]string{},
@@ -199,14 +197,29 @@ func (p *planner) marked() error {
 			if err != nil {
 				return err
 			}
-			name, pre := strings.CutPrefix(st.Managed.Name, "stores.")
-			name, suf := strings.CutSuffix(name, ".settings."+storeEndpoint)
-			if found && pre && suf {
+			if name, ok := storeOfMark(st.Managed.Name, storeEndpoint); found && ok {
 				p.stores[name] = scope.ID
 			}
 		}
 	}
 	return nil
+}
+
+// adminOf is ctx, its caller judged as an admin, keeping its principal:
+// how an apply's writes are judged.
+func adminOf(ctx context.Context) context.Context {
+	c, _ := auth.CallerFrom(ctx)
+	c.Role = entity.RoleAdmin
+	return auth.With(ctx, c)
+}
+
+// storeOfMark is the store's declaring name in mark, the mark of the
+// setting of key at a store's scope, "stores.<name>.settings.<key>"; false
+// for a mark of another form.
+func storeOfMark(mark, key string) (string, bool) {
+	name, pre := strings.CutPrefix(mark, "stores.")
+	name, suf := strings.CutSuffix(name, ".settings."+key)
+	return name, pre && suf
 }
 
 // settingRefAt is the scope and key a setting's reference names, false for
