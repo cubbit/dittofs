@@ -509,6 +509,67 @@ func TestSelfFenceAnswersAfterAReadOnlyJournal(t *testing.T) {
 	}
 }
 
+// On a fenced node, a truncate up answers ErrDelay as a write does and stages
+// nothing, while a truncate down is still staged: the fence refuses grows,
+// never removals.
+func TestSelfFenceAnswersAGrowAsAWrite(t *testing.T) {
+	u := newFenceUnit(t)
+	ctx := t.Context()
+	a := u.create(t, "a")
+
+	opts := engine.WriteOpts{Done: func() {}}
+	if _, err := u.e.Write(ctx, u.share.ID, a, 0, []byte("xyz"), opts); err != nil {
+		t.Fatal(err)
+	}
+
+	u.fence(t)
+
+	size := func() int {
+		t.Helper()
+
+		n, err := u.e.Read(ctx, u.share.ID, a, 0, make([]byte, 10))
+		if err != nil {
+			t.Fatalf("a read while fenced: %v", err)
+		}
+
+		return n
+	}
+	changes := func() int {
+		t.Helper()
+
+		n := 0
+
+		for _, err := range u.h.Since(ctx, journal.NewFileID(a), journal.Version{}) {
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			n++
+		}
+
+		return n
+	}
+
+	if err := u.e.Truncate(ctx, u.share.ID, a, 10); !fenced(err) {
+		t.Errorf("a truncate up while fenced: %v, want ErrDelay(DelayCommit)", err)
+	}
+
+	if n := size(); n != 3 {
+		t.Errorf("a read after the fenced truncate up: %d bytes, want 3, it staged nothing", n)
+	}
+
+	if n := changes(); n != 1 {
+		t.Errorf("the journal's changes after the fenced truncate up: %d, want 1, the write", n)
+	}
+
+	// Phase 1 fails on the store, after the journal's truncate.
+	_ = u.e.Truncate(ctx, u.share.ID, a, 1)
+
+	if n := size(); n != 1 {
+		t.Errorf("a read after a truncate down while fenced: %d bytes, want 1, it staged", n)
+	}
+}
+
 // fileRecord is file's record key as the fault schedule names it.
 func fileRecord(share entity.ShareID, file entity.FileID) string {
 	return keys.Describe(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), file[:]))
