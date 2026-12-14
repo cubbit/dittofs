@@ -107,7 +107,8 @@ type Fixture struct {
 	NFS         NFS      `yaml:"nfs"`
 	SMB         SMB      `yaml:"smb"`
 	Shares      string   `yaml:"shares"`
-	Users       []string `yaml:"users"` // UIDs, or self: the user dt runs as
+	Users       []string `yaml:"users"`  // UIDs, or self: the user dt runs as
+	Groups      []string `yaml:"groups"` // GIDs, each held by a group record of its own
 	Squash      string   `yaml:"squash"`
 	Delegations *bool    `yaml:"delegations"`
 	Lease       string   `yaml:"lease"`

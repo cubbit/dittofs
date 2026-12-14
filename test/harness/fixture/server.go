@@ -421,7 +421,8 @@ func (t *session) Refresh(ctx context.Context, _ string) (string, error) {
 
 // configure creates the users User and User2, with their UIDs, and the
 // fixture's users, each with its UID, all with the password {password}
-// names; for the fixture user self, a group holding dt's own gid; the
+// names; for the fixture user self, a group holding dt's own gid, and a
+// group holding each of the fixture's groups' gids; the
 // remote store and namespace the shares are in; each of the fixture's
 // shares with its grants; the fixture's lease and per-source proposal cap,
 // as the node's open_state.lease and open_state.proposals_per_source, which
@@ -461,12 +462,24 @@ func (s *Server) configure(ctx context.Context) error {
 	// owner's principal, shown as 65534, where the suite expects its own
 	// gid. Gid 0 needs no record: it maps to root by rule.
 	//
-	// decision: only self's gid gets a group, since a numeric fixture user
-	// names a uid alone and so no gid. Give those users groups too once a
-	// suite running as them is to stop failing for want of one.
+	// A numeric fixture user names a uid alone and so no gid: the gids a
+	// suite's callers claim are the fixture's groups, each a record of its
+	// own. A record needs no members, since a claimed gid is the caller's
+	// group whenever a record holds it.
+	var groups []apiv1.GroupSpec
 	if gid := uint32(os.Getgid()); slices.Contains(s.f.Users, "self") && gid != 0 {
-		if _, err := s.client.Groups().Create(ctx, apiv1.GroupSpec{Name: "dt-gid-self", GID: &gid}); err != nil {
-			return fmt.Errorf("creating the group of gid %d: %w", gid, err)
+		groups = append(groups, apiv1.GroupSpec{Name: "dt-gid-self", GID: &gid})
+	}
+	for _, g := range s.f.Groups {
+		gid, err := registry.GroupGID(g)
+		if err != nil {
+			return fmt.Errorf("the fixture group %s: %w", g, err)
+		}
+		groups = append(groups, apiv1.GroupSpec{Name: "dt-gid-" + g, GID: &gid})
+	}
+	for _, g := range groups {
+		if _, err := s.client.Groups().Create(ctx, g); err != nil {
+			return fmt.Errorf("creating the group of gid %d: %w", *g.GID, err)
 		}
 	}
 	if err := s.addNamespace(ctx); err != nil {
