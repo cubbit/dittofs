@@ -1,8 +1,11 @@
-# P0 alerts: post each issue set to P0 on the project board to #dittofs-ci,
-# one message each, so a P0 is seen when it is set rather than at the next
-# triage. P0 is a field of the board (cubbit, project 20), which no repository
-# event reports and the channel's GitHub subscription can't filter on, so a
-# sweep reads it; .github/scripts/p0-alerts.sh holds the rules.
+# P0 and develop-red alerts: post each issue set to P0 on the project board,
+# and each open develop-red issue, to #dittofs-ci, one message each, or one
+# for them all when more than ten are new at once, so a P0 is seen when it
+# is set rather than at the next triage, and develop gone red when its issue
+# opens or reopens, never its close. P0 is a field of the board (cubbit,
+# project 20), which no repository event reports and the channel's GitHub
+# subscription can't filter on, so a sweep reads it;
+# .github/scripts/p0-alerts.sh holds the rules.
 #
 # decision: off until both secrets exist: DITTOFS_P0_ALERTS, a fine-grained
 # token that only reads, Projects on the organisation and Issues on this
@@ -11,7 +14,7 @@
 # either the run stays green and posts nothing. The webhook, which can post
 # to its one channel and nowhere else, is the switch: delete it to turn the
 # alerts off.
-name: P0 alerts
+name: P0 and develop-red alerts
 
 on:
   schedule:
@@ -23,13 +26,14 @@ permissions:
 
 jobs:
   sweep:
-    name: Post new P0 issues
+    name: Post new P0 and develop-red issues
     if: github.repository == 'cubbit/dittofs'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      # The label that marks a posted issue.
+      # The label that marks a posted issue, put on and, once it closes,
+      # taken off.
       issues: write
     # Two sweeps at once would both post an issue neither has labelled yet.
     concurrency:
@@ -41,7 +45,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/scripts/p0-alerts.sh
           sparse-checkout-cone-mode: false
-      - name: Post new P0 issues
+      - name: Post new P0 and develop-red issues
         env:
           GH_TOKEN: ${{ github.token }}
           PROJECT_TOKEN: ${{ secrets.DITTOFS_P0_ALERTS }}
