@@ -17,21 +17,6 @@ timeout 30 bash -c "until dfsctl share get w -o json | jq -e '.status.applied.no
 W='nfs://127.0.0.1/w'
 O3='?version=3&uid=1000&gid=1000&nfsport=2049&mountport=2049'
 O4='?version=4&uid=1000&gid=1000'
-cat >/tmp/nfs-rename.c <<'EOF'
-#include <stdio.h>
-#include <sys/time.h>
-#include <nfsc/libnfs.h>
-int main(int argc, char **argv) {
-    struct nfs_context *nfs = nfs_init_context();
-    struct nfs_url *url = nfs_parse_url_dir(nfs, argv[1]);
-    if (url == NULL || nfs_mount(nfs, url->server, url->path) != 0 || nfs_rename(nfs, argv[2], argv[3]) != 0) {
-        fprintf(stderr, "nfs-rename: %s\n", nfs_get_error(nfs));
-        return 1;
-    }
-    return 0;
-}
-EOF
-tcc -o /usr/local/bin/nfs-rename /tmp/nfs-rename.c -lnfs
 head -c 8M /dev/urandom >/tmp/u.bin
 head -c 48M /dev/urandom >/tmp/a.bin
 head -c 40M /dev/urandom >/tmp/b.bin

@@ -16,19 +16,24 @@ mkdir /tmp/src /tmp/back /tmp/log
 for p in $(seq 1 32); do for i in $(seq 1 20); do echo "n$p-$i" >/tmp/src/n$p-$i; done; done
 
 nfs-io mkdir "$W/d$O4"
-(while ! test -e /tmp/stop; do nfs-io chmod 0755 "$W/d$O4"; nfs-io chmod 0775 "$W/d$O4"; done) >/tmp/log/chmod 2>&1 &
+(while ! test -e /tmp/stop; do nfs-io chmod 0755 "$W/d$O4"; nfs-io chmod 0775 "$W/d$O4"; echo round >>/tmp/rounds; done) >/tmp/log/chmod 2>&1 &
+CH=$!
 for p in $(seq 1 32); do (for i in $(seq 1 20); do nfs-cp /tmp/src/n$p-$i "$W/d/n$p-$i$O4" || echo "n$p-$i failed"; done >/tmp/log/n$p 2>&1) & P+=($!); done
 wait "${P[@]}"
 touch /tmp/stop
-wait
+CHS=0
+wait "$CH" || CHS=$?
 nfs-ls "$W/d$O4" | awk '{print $NF}' | grep -E '^n[0-9]+-[0-9]+$' | sort >/tmp/listing
 for f in /tmp/src/*; do nfs-cp "$W/d/${f##*/}$O4" "/tmp/back/${f##*/}"; done
 
 # Outcomes first, then the checks: no writer saw an I/O error or a failed copy, the listing holds
-# 640 names once each, and every file reads back as written
+# 640 names once each, every file reads back as written, and the mode changes ran throughout,
+# none failing
 grep -hE 'NFS4ERR|NFS3ERR|failed' /tmp/log/* | sort | uniq -c | head -20 || true
 wc -l </tmp/listing
 test -z "$(grep -hE 'NFS4ERR_IO|NFS3ERR_IO|failed' /tmp/log/n*)"
 test "$(wc -l </tmp/listing)" -eq 640
+test "$CHS" -eq 0
+test -s /tmp/rounds
 test -z "$(uniq -d /tmp/listing)"
 diff -r /tmp/src /tmp/back

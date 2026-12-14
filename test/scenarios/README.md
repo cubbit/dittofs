@@ -77,8 +77,8 @@ the merge tier runs (`[0-8][0-9]-nfs-*.sh`):
 They leave out what develop does not serve yet:
 - SMB alone: 22, 23, 26 and 92.
 - What reads the bucket: uploads, GC, cold reads, and S3 failures seen by reads or status. The
-  default build has no offload, so no block reaches the bucket. That covers 40, 52, 55, 56, 57 and
-  62 whole.
+  default build has no offload, so no block reaches the bucket. That covers 40, 52, 55, 56, 57, 62
+  and 90 whole.
 - `dfsctl` commands develop lacks: `system drain-uploads`, `store block`, `share snapshot`,
   `trash`. So do the settings it lacks: `remote.compression` (now a stage of `remote.transforms`),
   `upload_workers` and `journal.limit`.

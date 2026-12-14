@@ -34,3 +34,4 @@ test "$(awk '$6 == "v4.txt" {print $3 ":" $4}' /tmp/own.ls)" = 2002:2002
 test ! -e /tmp/carol-list.rc
 grep -q '"own"' /tmp/carol-list.out
 test -e /tmp/carol-create.rc
+grep -q "role does not permit" /tmp/carol-create.out

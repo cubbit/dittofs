@@ -35,3 +35,5 @@ grep -qw a.bin /tmp/resumed.ls
 cmp /tmp/a.back /tmp/a.bin
 test -e /tmp/x.rc
 test -e /tmp/w.rc
+grep -q 'no share named "x"' /tmp/x.out
+grep -q 'no share named "w"' /tmp/w.out

@@ -50,6 +50,7 @@ test -e /tmp/e1.rc
 test -e /tmp/e2.rc
 test -e /tmp/ny.rc
 test -z "$(grep unknown_key /tmp/b1.out /tmp/b2.out /tmp/o3.out /tmp/ny.out)"
+grep -q unknown_key /tmp/b3.out
 grep -q '(field remote\.compresion)' /tmp/b3.out
 grep -q spec.settings.encrypts /tmp/o3.out
 grep -q '(field spec\.settings\.remote\.prefix)' /tmp/ny.out

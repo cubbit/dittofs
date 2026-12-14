@@ -31,10 +31,10 @@ nfs-truncate "$W/f$O3" 5242880
 nfs-truncate "$W/f$O3" 10485760
 nfs-cp "$W/f$O3" /tmp/back/f
 
-# Three files with the same content, cut; b's cut is tried again for up to 10 s
+# Three files with the same content, each cut
 for F in a.bin b.bin c.bin; do nfs-cp "/tmp/$F" "$W/$F$O3"; done
 nfs-truncate "$W/a.bin$O3" 3000000
-for _ in $(seq 1 10); do nfs-truncate "$W/b.bin$O3" 3000000 && break; sleep 1; done
+nfs-truncate "$W/b.bin$O3" 3000000
 nfs-truncate "$W/c.bin$O3" 6000000
 for F in a.bin b.bin c.bin; do nfs-cp "$W/$F$O3" "/tmp/back/$F"; done
 
