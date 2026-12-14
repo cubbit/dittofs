@@ -162,8 +162,15 @@ fi
 
 # One run at a time per CACHE. A second run fails rather than exiting 0: a scheduled run that tested
 # nothing must not read as a pass. 75 (EX_TEMPFAIL) tells it apart from a scenario failure (1).
+# In a queue job (ditto-run --script) the job's run lock is the ordering, and a lock here would be a
+# second one on top of it: DITTO_RUN_LOCKED says so, and a run by hand that still holds CACHE is
+# named rather than waited for.
 exec 9<"$CACHE"
-flock -n 9 || { echo "not run: another run holds $CACHE" >&2; exit 75; }
+if test -n "${DITTO_RUN_LOCKED:-}"; then
+    flock -n 9 || echo "warning: a run by hand holds $CACHE; this run shares it with that one" >&2
+else
+    flock -n 9 || { echo "not run: another run holds $CACHE" >&2; exit 75; }
+fi
 
 # A scenario runs after the same setup. Tracing is off before the run line, so a failure's last
 # trace line is its own check. Each of the scenario's commands is traced as

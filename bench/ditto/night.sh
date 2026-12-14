@@ -1310,8 +1310,13 @@ trap finish EXIT
 find "$WORK" -mindepth 1 -maxdepth 1 -type d \( -name '20??-??-??*' -o -name 'smoke-*' \) -mtime +30 -exec rm -rf {} +
 find "$WORK/harness" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
 
+# In a queue job (ditto-run --script) the job's run lock is the ordering, and a lock here would be a
+# second one on top of it: DITTO_RUN_LOCKED says so, and a run by hand that still holds LOCK is named
+# rather than waited for. Otherwise a run of the night waits for the scenario runs, then gives up.
 exec 9<"$LOCK"
-if ! flock -w "${LOCK_WAIT:-1800}" 9; then
+if test -n "${DITTO_RUN_LOCKED:-}"; then
+    flock -n 9 || log "warning: a run by hand holds $LOCK; this night shares it with that one"
+elif ! flock -w "${LOCK_WAIT:-1800}" 9; then
     printf 'lock\t-\t-\tskipped\t0\n' >>"$NIGHT/steps.tsv"
     log "not run: $LOCK stayed locked"
     exit 75

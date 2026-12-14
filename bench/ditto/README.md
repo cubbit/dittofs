@@ -89,7 +89,8 @@ builds `dfs` from the fetched `develop`, and records both commits, the host's st
 drive's `smart-log`. A repeat writes about 200 GB to each drive over SMB, and hundreds of GB more
 over NFS: the drives' wear rating isn't a limit here — if the disks become the bottleneck, the
 runs move to another host. The night takes the lock of the scenario runs, so the two never
-overlap. Every step is cut to end by the hard stop, 05:45; a step that reaches its box is
+overlap; in a queue job (`ditto-run --script bench/ditto/night.sh`, which holds the run lock
+already) it takes no second lock, and only names a run by hand that still holds that one. Every step is cut to end by the hard stop, 05:45; a step that reaches its box is
 killed and recorded as `timeout`.
 
 ## Competitor runs
