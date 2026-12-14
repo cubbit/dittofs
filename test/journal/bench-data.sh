@@ -16,6 +16,11 @@ mutex_fraction=100
 
 case $group in
 j1) pattern='^Benchmark(J1_|RawSequential$|RawSequentialOneFile$|RawRandom$|RawLargeSequential$|RawOverwriteSequential$|RawOverwriteRandom$)' ;;
+# j1a and j1b are j1 split for the nightly cell's per-test limit: each half
+# stays under it on a loaded host, where the whole group does not. j1 remains
+# the hand run's group.
+j1a) pattern='^Benchmark(J1_WriteSequential|J1_WriteRandom|J1_OverwriteSequential|J1_OverwriteRandom|RawOverwriteSequential$)' ;;
+j1b) pattern='^Benchmark(J1_LargeSequential|J1_MixedDurability|J1_WriteColdPages|RawSequential$|RawSequentialOneFile$|RawRandom$|RawOverwriteRandom$|RawLargeSequential$)' ;;
 j2) pattern='^Benchmark(J2_|RawScaling$)' ;;
 j3) pattern='^BenchmarkJ3_' ;;
 *) echo "bench-data.sh: unknown group $group" >&2; exit 2 ;;

@@ -48,6 +48,68 @@ func TestAFailedWindowDropsItsWritesAndIsReportedOnce(t *testing.T) {
 	}
 }
 
+// A fill re-places offloaded bytes as a new unsynced record at the same
+// extent and version. A failed window drops that fill, not the durable
+// offloaded record underneath it.
+func TestAFailedWindowDropsTheUnsyncedFillOverAnOffloadedRecord(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.WriteAt(tag, id, 0, []byte("12345678"), 0, ver(1), nil))
+	ok(t, m.Offer(tag, id, ver(1), 0, 0, offerOf(m, id, 1, 1, dirty(0, 8, 1))))
+	ok(t, m.Report(tag, id, []journal.Extent{ext(0, 8)}, nil))
+	ok(t, m.EndOffer(tag, id, journal.Version{}, nil, nil))
+	ok(t, m.Release(tag, id, []journal.Extent{ext(0, 8)}, nil))
+	ok(t, m.Fill(tag, id, 0, []byte("refilled"), m.maxSeen, ver(1), nil))
+	ok(t, m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 8), Version: ver(1), Reason: journal.LossFailedWindow, Offloaded: true}))
+
+	var writes, fills int
+	for _, r := range m.files[id].recs {
+		switch r.kind {
+		case kindWrite:
+			writes++
+			if r.dropped {
+				t.Errorf("the durable offloaded write was dropped")
+			}
+		case kindFill:
+			fills++
+			if !r.dropped {
+				t.Errorf("the unsynced fill was not dropped")
+			}
+		}
+	}
+	if writes == 0 || fills == 0 {
+		t.Fatalf("the model holds %d write and %d fill records, want both", writes, fills)
+	}
+}
+
+// A failed window drops only unsynced records: an offloaded record an offer
+// made durable is not lost, whatever the event's Offloaded flag says.
+func TestAFailedWindowDoesNotDropADurableOffloadedRecord(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.WriteAt(tag, id, 0, []byte("12345678"), 0, ver(1), nil))
+	ok(t, m.Offer(tag, id, ver(1), 0, 0, offerOf(m, id, 1, 1, dirty(0, 8, 1))))
+	ok(t, m.Report(tag, id, []journal.Extent{ext(0, 8)}, nil))
+	ok(t, m.EndOffer(tag, id, journal.Version{}, nil, nil))
+	err := m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 8), Version: ver(1), Reason: journal.LossFailedWindow, Offloaded: true})
+	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "a Sync returned for") {
+		t.Fatalf("got %v, want a divergence naming the synced record", err)
+	}
+}
+
+// An event that calls dirty bytes offloaded is refused: the flag is the
+// journal's word that the bytes are in the remote tier, and the model checks
+// it against the offloaded bits its own reports set.
+func TestAFailedWindowClaimingDirtyBytesOffloadedDiverges(t *testing.T) {
+	m := New()
+	id, tag := fileOf(0), tagOf(0)
+	ok(t, m.WriteAt(tag, id, 0, []byte("dirty"), 0, ver(1), nil))
+	err := m.Lose(journal.LossEvent{SeqNum: 1, Share: tag, File: id, Extent: ext(0, 5), Version: ver(1), Reason: journal.LossFailedWindow, Offloaded: true})
+	if !errors.Is(err, ErrDiverged) || !strings.Contains(err.Error(), "holds those bytes dirty") {
+		t.Fatalf("got %v, want a divergence naming the dirty bytes", err)
+	}
+}
+
 // failing is a played journal whose answers a test bends: the faults of the
 // journal under test, each of which the model must see.
 type failing struct {

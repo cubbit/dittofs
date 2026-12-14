@@ -1,0 +1,13 @@
+# drawn from seed 2079842 over the alphabet with offload and release, 200 steps
+# reproduce: DITTOFS_MODEL_SEEDS=43 DITTOFS_MODEL_SEED_BASE=2079800 running TestModelManySeeds, which reruns seeds 2079800..2079842; or commit the shrunk sequence as testdata/model/seed-2079842.txt, which TestModel's corpus runs first
+# diverged: step 9, sync f=2 off=97 len=1 b=209 pick=19: model: loss file 6d6f64656c2d66696c652d3030303032: the journal reports [216,217) lost of a write at v1 that a Sync returned for: a window loses only what was not synced: the journal did what the RFC does not allow
+write f=2 off=216 len=1 b=147 pick=84
+write s=1 f=1 off=96 len=1 b=195 pick=109
+offload off=76 len=1 b=138 pick=210
+offload f=2 off=249 len=1 b=90 pick=16
+write off=175 len=1 b=235 pick=146
+release f=2 off=71 len=1 b=112 pick=2
+read f=2 off=194 len=1 b=232 pick=113
+fail_window s=1 off=96 len=1 b=255 pick=176
+fill off=223 len=1 b=158 pick=174
+sync f=2 off=97 len=1 b=209 pick=19
