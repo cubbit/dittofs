@@ -1398,11 +1398,11 @@ run, because the run exits 1 on that divergence rather than finishing the block.
 base cell stays not run, and off the workflow's schedule, until the node serves SMB.
 
 At the end of a `run`, a mount-option coverage table is written to
-`{reports}/mount-options.txt` and its path is printed: for every option and value in the
-domain, the rounds whose effective set had it and how they ended, so a nightly says what it
-explored and marks a value it never drew. Rounds are drawn in `MountEpoch` groups, so a run
-aligned to an epoch boundary puts every round of a set under one value; a run that starts
-mid-epoch counts only the rounds it ran.
+`{reports}/mount-options.txt` and its path is printed: for every option and value the run's
+generator can draw, the rounds whose effective set had it and how they ended, so a nightly
+says what it explored and marks a value it never drew. Rounds are drawn in `MountEpoch`
+groups, so a run aligned to an epoch boundary puts every round of a set under one value; a
+run that starts mid-epoch counts only the rounds it ran.
 
 
 ### 12.4 Opening an issue for a divergence

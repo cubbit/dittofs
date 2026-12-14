@@ -322,7 +322,7 @@ func runCmd(args []string) (int, error) {
 	commit, _ := exec.Command("git", "-C", c.Repo, "describe", "--always", "--abbrev=9", "--dirty", "--exclude=*").Output()
 	var passed, knownN, failed, notRun int
 	var cases []junitCase
-	cov := newCoverage(env.Proto, *gen)
+	cov := newCoverage(env.Proto, coverageGen(*gen, *planFile, plans))
 	for _, p := range plans {
 		res := r.Run(p)
 		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
@@ -442,14 +442,23 @@ func loadKnown(dut, proto, explicit, repo string) (*fuzz.Known, error) {
 // covCell is one mount value's round counts.
 type covCell struct{ rounds, passed, known, diverged, notRun int }
 
-// coverage counts, per domain value, the rounds that mounted with it, so a
-// run says what it explored and what it never drew. A round counts for every
-// option's effective value, defaults included.
+// coverage counts, per domain value the run's generator can draw, the rounds
+// that mounted with it, so a run says what it explored and what it never
+// drew. A round counts for every option's effective value, defaults included.
 type coverage struct {
 	proto  string
 	opts   []fuzz.MountOption
 	cells  map[string]map[string]*covCell
 	rounds int
+}
+
+// coverageGen is the generator whose domain the coverage table reports: a
+// plan file was drawn by its own generator, not by the --gen flag.
+func coverageGen(flagGen int, planFile string, plans []*fuzz.Plan) int {
+	if planFile != "" && len(plans) > 0 {
+		return plans[0].Gen
+	}
+	return flagGen
 }
 
 func newCoverage(proto string, gen int) *coverage {
