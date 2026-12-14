@@ -1632,7 +1632,7 @@ times `WriteAt` and counts read hits and misses itself. The counters live in
 | `reservation_refused` | writes refused at capacity ([§6](#6.%20Capacity)) |
 | `syncs`, `sync_failures` | syncs issued, and failed ([§5.2](#5.2%20Syncing)); syncs against writes shows whether group commit works |
 | `sync_reappended_bytes` | bytes re-appended to a new segment after a failed sync ([§5.3](#5.3%20A%20failed%20sync)) |
-| `headroom_draws` | records without bytes appended from the reserved headroom while the journal was at its limit ([§6](#6.%20Capacity)) |
+| `headroom_draws` | records without bytes appended from the reserved headroom while the journal was at its limit; a roll's seal counts here without drawing the headroom's ledger ([§6](#6.%20Capacity)) |
 | `corrupt_extents` | extents dropped as corrupt ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)), labelled `outcome` = `data_loss` (offloaded bit unset) or `repairable` (set). Any `data_loss` is an alert |
 | `stale_extents` | extents dropped as older than offloaded content ([RFC 28 §3.2](rfc-28-journal-format.md#3.2%20Offload%20state%20after%20recovery)) |
 | `superseded_extents` | extents `DropOlder` dropped as older than metadata ([§3.3](#3.3%20Offload)) |
@@ -2718,9 +2718,9 @@ and the half above is half of the headroom without it.
 > than repack returns space, and then every removal, held content or not, is
 > refused until it does. Offloaded records are dropped rather than refused
 > because losing one costs a redundant upload, never content. Overturned by a
-> workload that reaches `headroom_draws` near the headroom's size, less the open
-> reserve, while repack
-> has candidates it is not running.
+> workload that draws the headroom's ledger down near the open reserve —
+> `Stats.HeadroomBytes` near zero — while repack has candidates it is not
+> running.
 > The half kept for space-returning records and the default of
 > `journal.headroom_records` are unmeasured: overturned by a journal held at its
 > limit ([§10](#10.%20Open%20questions), question 4) whose removals reach the refusal, or whose
