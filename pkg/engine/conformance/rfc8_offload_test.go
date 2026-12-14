@@ -838,11 +838,16 @@ func awaitRetry(t *testing.T, f *enginetest.Fixture, retried <-chan remote.Name)
 // name on entered, until release is called, which also removes the rule. The
 // test's cleanup releases it, so a row that fails first leaves no put held.
 func holdPuts(t *testing.T, r *memory.Wrapper) (entered <-chan remote.Name, release func()) {
+	return holdCalls(t, r, "put", memory.End)
+}
+
+// holdCalls is holdPuts for every call of op, held at body byte at.
+func holdCalls(t *testing.T, r *memory.Wrapper, op string, at int64) (entered <-chan remote.Name, release func()) {
 	ch, open := make(chan remote.Name, 16), make(chan struct{})
-	remove := r.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool {
+	remove := r.Inject(memory.Rule{Op: op, When: func(m memory.Match) bool {
 		announce(ch, m.Name)
 		return true
-	}}, memory.Hold(memory.End, open))
+	}}, memory.Hold(at, open))
 	release = sync.OnceFunc(func() {
 		close(open)
 		remove()

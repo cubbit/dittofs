@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // RunPass runs one offload pass over share's dirty files, at the pass's own
@@ -151,4 +152,51 @@ func (f *Fixture) inspector() (journal.Inspector, error) {
 	}
 
 	return in.Inspect(), nil
+}
+
+// FailNextFill makes the journal's next Fill, the install of a cold read's
+// fetched bytes, fail with err. It refuses by name until the fixture
+// composes remote reads and their fill.
+func (f *Fixture) FailNextFill(err error) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the fill's fault"))
+}
+
+// HoldBetweenReadSteps holds the next read between its journal step and its
+// metadata step (RFC 8 §7.1) until release is called; entered is closed once
+// the read reaches the hold. It refuses by name until the fixture composes
+// remote reads.
+func (f *Fixture) HoldBetweenReadSteps() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold between a read's steps"))
+	return nil, nil
+}
+
+// HoldNextRelease holds the journal's next Release of a clone's source once
+// it is called, until release is called; entered is closed once it is. It
+// refuses by name until the fixture composes the clone's release of its
+// source.
+func (f *Fixture) HoldNextRelease() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold of a clone source's release"))
+	return nil, nil
+}
+
+// Relocate moves the chunk-th chunk of file id's refs, in offset order, to a
+// new block, repoints its chunk record there and sweeps the old block from
+// the remote store, as garbage collection's relocation does. It refuses by
+// name until the fixture composes relocation.
+func (f *Fixture) Relocate(id entity.FileID, chunk int) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the relocation of a chunk"))
+}
+
+// ChunkAt is the block holding the chunk whose ref covers offset off of file
+// id, and the chunk's position in that block, from the store's chunk record,
+// so a row can Flip that chunk's bytes on Remote. It refuses by name until
+// the fixture reads chunk records.
+func (f *Fixture) ChunkAt(id entity.FileID, off int64) (block remote.Name, at int64) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the chunk record's lookup"))
+	return remote.Name{}, 0
 }
