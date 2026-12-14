@@ -18,7 +18,9 @@ OLD=0ld
 # verdicts are each User's last non-comment review, as GitHub's
 # latestOpinionatedReviews gives them. THREADS is a JSON array of threads, each
 # an isResolved value, or [isResolved, login, type, first comment, at,
-# resolved by]. EXTRA is a jq update applied last.
+# resolved by] with an optional seventh element, the comment's last edit, and
+# eighth, the state of the review it was posted in; a null login is an account
+# that is gone. EXTRA is a jq update applied last.
 answer() {
 	jq -n --arg h "$HEAD" --argjson rv "$1" --argjson th "$2" '
 		[$rv[] | {author: {__typename: .[1], login: .[0]}, state: .[2], body: .[3], submittedAt: .[4], lastEditedAt: .[6], commit: {oid: .[5]}}] as $all
@@ -29,7 +31,9 @@ answer() {
 			reviews: {totalCount: ($all | length), nodes: [$all[] | del(.commit)]},
 			reviewThreads: {totalCount: ($th | length), nodes: [$th[] | if type == "boolean" then {isResolved: .} else
 				{isResolved: .[0], resolvedBy: (if .[5] then {login: .[5]} else null end),
-				 comments: {nodes: [{author: {__typename: .[2], login: .[1]}, body: .[3], createdAt: .[4]}]}} end]}}}}}
+				 comments: {nodes: [{author: (if .[1] then {__typename: .[2], login: .[1]} else null end),
+					body: .[3], createdAt: .[4], lastEditedAt: .[6],
+					pullRequestReview: (if .[7] then {state: .[7]} else null end)}]}} end]}}}}}
 		| '"${3:-.}"
 }
 
@@ -119,6 +123,22 @@ check "a bot's tagged thread the author resolved blocks" '{"approved":true,"open
 	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"author\"]]"
 check "a bot's tagged thread another writer resolved clears it" "$READY" \
 	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"rif\"]]"
+
+check "a thread comment edited after the approval blocks" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$HEAD'"]]' \
+	'[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author","2026-12-10T13:00:00Z"]]'
+check "an approval of an older head after the point clears it" "$READY" \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$OLD'"]]' "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "a dismissed review's tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author",null,"DISMISSED"]]'
+check "an approving review's own tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author",null,"APPROVED"]]'
+check "a bot's tagged thread resolved by nobody blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,null]]"
+check "a bot's open tagged thread blocks and counts open" '{"approved":true,"open":1,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[false,\"copilot\",\"Bot\",$TAGGED,null]]"
+check "a deleted account's tagged thread the author resolved blocks, named" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,null,null,$TAGGED,\"author\"]]"
 
 # An answer that yields no verdict exits 2 and prints nothing.
 for input in "" "not json" '{"data":null}'; do

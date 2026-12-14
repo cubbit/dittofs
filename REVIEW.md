@@ -123,7 +123,7 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   wherever its other side lives. Any other point outside the delta is a
   follow-up issue.
 - A push after an approval needs a new approval, and a blocking point
-  holds the merge until its reviewer approves a later head, whether it
+  holds the merge until its reviewer approves after raising it, whether it
   stands in a review's body or a thread's first comment, and whether the
   thread is resolved or not. The author addresses a review, resolves each
   thread they answered or fixed, an `issue (blocking)` one included, and

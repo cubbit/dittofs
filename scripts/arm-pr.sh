@@ -18,30 +18,33 @@ set -euo pipefail
 # write access does not, and neither does one followed by a request for
 # changes. A thread the query did not fetch counts as open.
 #
-# The author resolves the threads it answered, so a resolved thread is no sign
-# that its point is settled: the tags are read instead. A person (not a bot,
-# not the PR's author) blocks while any review body of theirs, on any head, or
-# the first comment of any thread they opened, resolved or not, names an issue
-# or objection (blocking) and no later review of theirs approves. A body or
-# comment edited after that approval counts from its edit. A dismissed review
-# blocks nothing. Past 100 reviews it never arms; a thread past 100 counts as
-# open. The tag's
-# words may be separated by any white space jq's \s matches, a tab or a line
-# break included, and "issue" starts a word.
+# The author resolves the threads they answered, so a resolved thread is no
+# sign that its point is settled: the tags are read instead. A person (not a
+# bot, not the PR's author) blocks while any review body of theirs, on any head,
+# or the first comment of any thread they opened, resolved or not, names an
+# issue or objection (blocking) and no review of theirs approves after it, by
+# time, whatever head the approval names. A body or comment edited after that
+# approval counts from its edit. A dismissed review blocks nothing, and neither
+# does an approving one: not its body, and not a thread it opened. Past 100
+# reviews it never arms; a thread past 100 counts as open. The tag's words may
+# be separated by any white space jq's \s matches, a tab or a line break
+# included, and "issue" starts a word.
 #
 # decision: a bot never approves, so its tag would hold for ever: its review
-# body is not read, and its tagged thread blocks until a writer other than the
-# PR's author resolves it, having checked the fix. The approval side does not
-# filter bots: GitHub counts only writers there, and a bot with write access
-# that approves is trusted as a writer. Filter it if a bot ever approves on its
-# own.
+# body is not read, and its tagged thread blocks until someone other than the
+# PR's author resolves it. That this is a writer who checked the fix, the check
+# cannot see. A thread whose author's account is gone is held the same way, and
+# named "(a deleted account)". The approval side does not filter bots: GitHub
+# counts only writers there, and a bot with write access that approves is
+# trusted as a writer. Filter it if a bot ever approves on its own.
 # shellcheck disable=SC2016 # the $ names are jq's, not the shell's
 verdict='.data.repository.pullRequest | .headRefOid as $h | .author.login as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
     | "\\b(issue|objection)\\s*\\(blocking\\)" as $tag
     | [.reviews.nodes[] | select(.author.__typename == "User" and .author.login != $me and .state != "DISMISSED")
        | .at = ([.submittedAt, .lastEditedAt // empty] | max)] as $v
-    | [$t.nodes[] | . as $th | (.comments.nodes[0] // empty) | select(.author.login != $me and (.body | test($tag; "i")))
-       | {who: .author.login, bot: (.author.__typename != "User"), at: ([.createdAt, .lastEditedAt // empty] | max),
+    | [$t.nodes[] | . as $th | (.comments.nodes[0] // empty)
+       | select(.author.login != $me and .pullRequestReview.state != "DISMISSED" and .pullRequestReview.state != "APPROVED" and (.body | test($tag; "i")))
+       | {who: (.author.login // "(a deleted account)"), bot: (.author.__typename != "User"), at: ([.createdAt, .lastEditedAt // empty] | max),
           settled: ($th.isResolved and ($th.resolvedBy.login // $me) != $me)}] as $tt
     | {head: $h,
        approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
@@ -85,7 +88,7 @@ answer=$(gh api graphql -F n="$pr" -F owner='{owner}' -F name='{repo}' -f query=
   latestOpinionatedReviews(first:100,writersOnly:true){nodes{state commit{oid}}}
   reviews(last:100){totalCount nodes{author{__typename login} state body submittedAt lastEditedAt}}
   reviewThreads(last:100){totalCount nodes{isResolved resolvedBy{login}
-    comments(first:1){nodes{author{__typename login} body createdAt lastEditedAt}}}}}}}') || {
+    comments(first:1){nodes{author{__typename login} body createdAt lastEditedAt pullRequestReview{state}}}}}}}}') || {
 	echo "arm-pr: the query for #$pr failed" >&2
 	exit 2
 }

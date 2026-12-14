@@ -182,8 +182,10 @@ thread to a maintainer. The script reads the tags too: it refuses while a person
 a review body or a thread's first comment, the thread resolved or not, naming an
 `issue (blocking)` or `objection (blocking)` that no later approval of theirs follows, a body or
 comment edited after that approval counting from its edit; a re-requested reviewer still counts,
-and a dismissed review does not. A bot never approves, so its tagged thread holds until a writer
-other than the PR's author resolves it. Past 100 threads or 100 reviews it never arms, which fails
+and a dismissed or approving review does not, its body or a thread it opened. An approval
+counts by time, whatever head it names: the head gate is the writer's approval of the current
+head above. A bot never approves, so its tagged thread holds until someone other than the PR's
+author resolves it; that it is a writer who checked the fix, the check cannot see. Past 100 threads or 100 reviews it never arms, which fails
 closed. Then read every review body and thread yourself, check that a writer's latest review approves the current head and no
 writer's latest review requests changes, and arm with
 `gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
