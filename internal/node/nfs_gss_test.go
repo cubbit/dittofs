@@ -27,6 +27,7 @@ const (
 	progNFS         = 100003
 	procGetattr     = 1
 	nfs3OK          = 0
+	nfs3ErrPerm     = 1
 	nfs3ErrAcces    = 13
 	authCredProblem = 13 // RPCSEC_GSS_CREDPROBLEM
 	authCtxProblem  = 14 // RPCSEC_GSS_CTXPROBLEM
