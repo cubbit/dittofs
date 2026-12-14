@@ -541,9 +541,13 @@ in a subtask (§9, gap 8).
   stable reply before the sync, R17); 10^4 `FILE_SYNC` appends under a held KV commit, every reply
   arriving (catches an append waiting on a metadata transaction, R21); an overwrite under the held
   commit answered only after release (catches an overwrite answered before its existence commit,
-  R21); a `FILE_SYNC` overwrite of committed bytes answered, then `Crash`, reading back the new
-  bytes (catches a reply before the sync mark covering it is recorded, R21); a failed sync window then `COMMIT` (catches a loss answered as an error or under the old
-  verifier, R18, R22); a failed sync under `FILE_SYNC` (R19); the journal filled, a write answered
+  R21); a `SETATTR` of `size` growing a file with no group commit of its own in flight, under
+  the held commit and before the self-fence threshold, answered before release, and reading back
+  the new size after a `Crash` (catches a grow waiting for its existence commit, or answered
+  before its journal record is durable, R21); a `FILE_SYNC` overwrite of committed bytes
+  answered, then `Crash`, reading back the new bytes (catches a reply before the sync mark
+  covering it is recorded, R21); a failed sync window then `COMMIT` (catches a loss answered as
+  an error or under the old verifier, R18, R22); a failed sync under `FILE_SYNC` (R19); the journal filled, a write answered
   `NFS4ERR_DELAY` and `NFS3ERR_JUKEBOX` with the clock past the deadline (catches "no space" at a
   deadline, R20, R21); the journal filled with every held byte live, a write answered `NOSPC` at
   once (catches a refusal nothing can free answered retry, R20); each quota (catches a quota

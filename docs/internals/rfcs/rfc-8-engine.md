@@ -3036,7 +3036,7 @@ append. It takes the file's guard for its journal step, as a removal does, and
 waits behind a removal that holds it or a group commit of the file in flight; it
 is refused with retry-later while the file's re-apply at start is skipped for an unread
 record ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 3). While the node is self-fenced it answers `ErrDelay`, as a write does
-([§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)). It is answered once its journal record is on
+([§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)), once it holds the file's guard and has read the committed size, so a wait or a failed read there comes first. It is answered once its journal record is on
 stable storage, and on a replicated shard once the whole replica set holds it
 ([RFC 10 §4](rfc-10-journal-replication.md#4.%20The%20write%20path)), so a crash keeps it and recovery re-applies it
 ([RFC 1 §3.6](rfc-1-journal.md#3.6%20Truncate%2C%20deallocate%20and%20delete)); its
