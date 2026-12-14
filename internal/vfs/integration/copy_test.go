@@ -435,21 +435,7 @@ func TestARunningCloneHoldsNoLockOfItsFiles(t *testing.T) {
 	c := compose(t)
 	src := c.written(t, "src", c.FS.Admin.Principal, 0o644, []byte("abcdefgh"))
 	dst := c.written(t, "dst", c.FS.Admin.Principal, 0o644, []byte("01234567"))
-	entered, release := c.HoldNextClone()
-	cloned := make(chan error, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), backstop)
-		defer cancel()
-		_, err := c.fs.Clone(ctx, c.admin, copyArgs(src, dst, vfs.Extent{Len: 4}))
-		cloned <- err
-	}()
-	select {
-	case <-entered:
-	case err := <-cloned:
-		t.Fatalf("the clone answered %v before its phase 1 reached the store", err)
-	case <-time.After(backstop):
-		t.Fatalf("the clone's phase 1 did not reach the store within %v", backstop)
-	}
+	cloned, release := c.startClone(t, src, dst, vfs.Extent{Len: 4})
 	// Each call gets a deadline well inside the backstop: one waiting on a
 	// lock the clone holds answers DelayConflict at it, not its own answer.
 	const short = 2 * time.Second
