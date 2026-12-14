@@ -357,7 +357,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   already consumed, so nothing in memory names the loss. So `RecordJournal`, when it replaces a
   device's identity, also writes an empty `J‖journal‖reinit` marker under the new journal, and the
   engine starts that journal's loss floor (RFC 8 §5.1's `ponytail:`) at 1 at every attach that finds
-  the marker; a clean `Close` of the journal deletes it at its step 4, once every journal closed
+  the marker; a clean `Close` of an engine that found it deletes it at its step 4, once every journal closed
   without error, through `Lifecycle.ClearReinitialised`, and skips the delete when step 5's join
   leaves one open. A crash before that keeps the floor at 1 at the next start too: each persistent
   open fails one more flush at every start that finds the marker, since `LossSeen` restarts at 0 in
@@ -416,7 +416,7 @@ pkg/metadata/kvstore/
   versions.go             T19.9  Existence.Versions
   kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
 pkg/engine/
-  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's two acknowledgement calls, `Reinitialised` and `ClearReinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
+  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's four acknowledgement calls, `LossAcknowledged`, `ConsumeLossAck`, `Reinitialised` and `ClearReinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
   reseed.go               T19.3  the reseed walk; T19.4 the asked-first queue and the gates
   recover.go              T19.5  intents abandoned; T19.6 every device, the retry per refused device; T19.7 steps 6 and 7 at a late attach; T19.8 the lost journal's retry and its acknowledgement
   loss.go                 T19.8  the journal's loss floor at 1 while the reinit marker stands (D7)
@@ -668,10 +668,10 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Covers:** R24, R25, R26, R27, R28, R29, R30.
 - **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), the
   marker key deleted by `RecordJournal` with its journal's records;
-  `Lifecycle` in `deps.go` gains a read, `Reinitialised`, and a delete, `ClearReinitialised`; a lost journal's open retried every 30 s by the first
+  `Lifecycle` in `deps.go` gains `LossAcknowledged` and `ConsumeLossAck` (D6), and a read, `Reinitialised`, and a delete, `ClearReinitialised` (D7); a lost journal's open retried every 30 s by the first
   part's retry loop, widened to a missing or foreign journal, reading the
   acknowledgement at each retry, `journal_lost` cleared once acknowledged, the acknowledgement consumed
-  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by a clean `Close`, and the
+  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by the clean `Close` of an engine that found it, and the
   journal's loss floor at 1 while it stands (D7), with its `decision:`;
   `AcknowledgeLoss(dir)` in `enginetest` made real; the two rows' entries removed, the "journal gone"
   leg re-initialising the device as the operator's step, and RFC 8 §15.1's "§2.5 journal gone" row
@@ -689,7 +689,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   `Stats`, an acknowledgement naming another journal keeping the shares refused (catches a device-wide
   acknowledgement, R25); at `Commit`, the loss sequence after the re-initialised attach (catches a floor
   left at 0, R28), again after a crash following that attach (catches a floor lost to a crash, R28),
-  and after a clean `Close` and a restart, a floor of 0 (catches a marker left by a clean close, which would fail an open made after the re-initialisation, R28), and with a join that step 5 leaves open, the marker still standing (catches a delete before the journals closed, R28).
+  and after a clean `Close` and a restart, a floor of 0 (catches a marker left by a clean close, which would fail an open made after the re-initialisation, R28), and with a join that step 5 leaves open, the marker still standing (catches a delete before the journals closed, R28); and a marker written while the engine runs and never read by it still standing after its clean `Close` (catches a delete of a marker never read, R28).
   Doubles: the injected clock and the crash seam.
 - **Rules:** rule 9, D7's marker.
 

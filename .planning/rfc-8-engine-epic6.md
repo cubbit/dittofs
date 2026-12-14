@@ -79,9 +79,10 @@ rows of RFC 8 §15 for §2.3, §2.5 and §2.7 that this part can pass.
 - The asynchronous copy `Unbind` cancels (RFC 14 §2.7): RFC 14's, not built in this part.
 - The operator's acknowledgement of a lost journal device, which re-initialises it: the
   second part. Here the shares stay refused, and a test re-initialises the directory and
-  calls `RecordJournal`, which rewrites the shards' primary journal identity (D10), as the
-  operator's step would. The loss sequence of 1 that RFC 8 §5.1 gives each file at a start
-  past an acknowledged loss goes with that step (the offload plan's T19.8).
+  calls `RecordJournal`, as the operator's step would. Its rewrite of the shards' primary
+  journal identity (D10) comes with the offload plan's T19.6. The loss sequence of 1 that
+  RFC 8 §5.1 gives each file at a start past an acknowledged loss goes with that step (the
+  offload plan's T19.8).
 - The salvage export of a stranded tag and its `Forget` while serving (`salvage.path`): the
   second part. Here a stranded tag stays stranded until the next start.
 - A read-only journal reopened in place (RFC 8 §2.5, E42): RFC 1 §5.4's read-only state,
@@ -507,6 +508,9 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
 
 **Subtask T6.1 estimate: 4 man-days.**
 
+T6.1 shipped without the shard rewrite. Where its deliverables, acceptance criteria and tests
+name that rewrite, the offload plan's T19.6 does it (D10).
+
 - **Track:** C. **Depends on:** S2; the RFC 8 §2.1 and RFC 16 §3 edits that settle #3631
   and #3632, and §9 point 14.
 - **Covers:** R1 to R5.
@@ -671,8 +675,8 @@ test/engine/known.yaml    T6.2 to T6.10  each new red row, naming this epic's is
   "attach after a device loss", adapted: the device destroyed and re-initialised, and
   before `RecordJournal` the share is refused by name (catches a re-initialised journal
   opened before the operator's step, R16, R17); then `RecordJournal` as the operator's step
-  would, rewriting the primary journal identity of the device's shards in its transactions
-  (D10), the share attached to it: its first version is above its old limit, and a share
+  would (its rewrite of the device's shards is the offload plan's T19.6, D10), the share
+  attached to it: its first version is above its old limit, and a share
   whose removal reads offloaded is not attached.
 
 ### T6.4 Start step 2: the start transaction

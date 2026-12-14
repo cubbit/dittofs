@@ -475,7 +475,8 @@ scaling device.
   `JournalID` answers for each of `Deps.Devices` ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing), step 1). For shards with no replica, a share whose shards name
   no device's journal is refused by name. A zero identity, a shard created before a
   placement names its journal, binds to the only device while `Deps.Devices` names one, and
-  is refused by name while it names several (proposal). **Release 1:** a share is one shard
+  is refused by name while it names several (proposal), so until a placement names its
+  journal, adding a second device to its node refuses its share. **Release 1:** a share is one shard
   ([RFC 0 glossary](rfc-0-data-lifecycle.md#Glossary)), so a share whose shards name more than one
   journal is refused by name; a handle on each of several journals comes only with a share
   split into shards, which only a cluster does. The tag is how a journal tells shares apart: it accounts capacity,
@@ -630,7 +631,7 @@ engine reads it through `Lifecycle` at step 1 and at each retried open
 that writes it, shaped as `acknowledge-unreadable`, whose `expect JournalID` it
 follows). It applies only to that recorded journal, never to one not recorded,
 and is consumed when the new journal's `RecordJournal` commits or the recorded
-journal opens, so it never acknowledges a later loss on the same device. The re-initialisation that follows the acknowledgement rewrites, before its `RecordJournal` commits and in transactions of at most `K` keys, the primary journal identity of every shard whose primary names the lost journal and that has no replica ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)); until `RecordJournal` commits, those shares stay refused. A replicated shard rejoins from its replicas ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)), and the match of its share is open ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)). A journal not recorded raises no `journal_lost`: its content is
+journal opens, so it never acknowledges a later loss on the same device. The re-initialisation that follows the acknowledgement rewrites, before its `RecordJournal` commits and in transactions of at most `K` keys, the primary journal identity of every shard whose primary names the lost journal and that has no replica ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)); until `RecordJournal` commits, those shares stay refused. A node rejoins a replicated shard from its replicas ([RFC 10 §2.2](rfc-10-journal-replication.md#2.2%20One%20journal%20carries%20many%20shards)), and the match of its share is open ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)). A journal not recorded raises no `journal_lost`: its content is
 intact, and acknowledging a loss would resolve what it alone holds as **Lost**
 ([§7.1](#7.1%20Resolution%20asks%20the%20journal%20first%2C%20then%20metadata)). It serves once `RecordJournal` records it, at a later start (step 1),
 and no condition names it yet.
@@ -703,8 +704,9 @@ tag counter above that journal's tags ([RFC 26 §2.3](rfc-26-catalog-backups.md#
 > against the journal's unread and acknowledged states, or by a snapshot seen
 > completing over a dropped extent.
 
-1. **Open the journal.** Read the version floor and the version limit for
-   every share the device journal may serve, the shares whose shards, with no replica, name its recorded identity, or a zero identity while `Deps.Devices` names one device ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)) ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)), and the journal identity the metadata store
+1. **Open the journal.** Read the version floor and the version limit
+   ([RFC 6 §8.3](rfc-6-block-metadata.md#8.3%20A%20file%27s%20refs%20and%20the%20version%20floor)) for
+   every share the device journal may serve, the shares whose shards, with no replica, name its recorded identity, or a zero identity while `Deps.Devices` names one device ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)), and the journal identity the metadata store
    records for this node's device ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and its sync marks ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), and open the journal with the floor, the identity and the marks. `Lifecycle.SyncMarks` reads the marks and raises the journal's open
    generation in the same transaction, and returns the generation the group commit's marks writes carry ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict))
    ([RFC 28 §3.1](rfc-28-journal-format.md#3.1%20Rebuilding), [§3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records), [§3.4](rfc-28-journal-format.md#3.4%20Unattachable%20files)). The engine opens each journal itself, through
@@ -1204,7 +1206,7 @@ running.
    closing, by a failed `Bind` or the metadata reconcile, is not closed here: once
    no lifecycle call is in progress, `Close` joins that handle's own `Close`, as a
    retried `Bind` waits for it, within the stop bound (step 5: past it, that handle
-   and its journal are left open and reported in the error), and closes the rest. Once every journal has closed without error, it deletes each re-initialisation marker through `Lifecycle` ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), and a join that step 5 leaves open skips that delete, so the marker stands. A component **MUST NOT** be closed while any work
+   and its journal are left open and reported in the error), and closes the rest. Once every journal has closed without error, it deletes through `Lifecycle` each re-initialisation marker it found standing at step 1 or at an attach, and no other ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), and a join that step 5 leaves open skips that delete, so the marker stands. A component **MUST NOT** be closed while any work
    that uses it is still running ([RFC 1 §8.7](rfc-1-journal.md#8.7%20Shutdown)).
 5. A join that does not complete within its bound **MUST** leave the components
    it depends on open and report the failure, rather than close them under a
@@ -1822,12 +1824,12 @@ after a loss, each client resends its recent unstable writes once.
   ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
   A start knows it by the marker the re-initialisation's `RecordJournal` writes under the new
   journal ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)), read through `Lifecycle` at step 1 and at each attach.
-  A clean `Close` deletes the marker through `Lifecycle` at step 4 of Stop ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), and until then
-  each start that finds it starts the floor at 1. The sequence is a process's own and open state
+  A clean `Close` of an engine that found the marker deletes it through `Lifecycle` at step 4 of Stop ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), and until then
+  each start that finds it starts the floor at 1; one written while an engine runs that never reads it stands for the next start. The sequence is a process's own and open state
   reinstates a persistent open with `LossSeen` 0
   ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), so while the marker stands each persistent open fails
-  one more flush at every start that finds it, and a crash before the delete leaves it to the next start. Once a
-  clean `Close` has deleted it the floor is 0.
+  one more flush at every start that finds it, one opened after the re-initialisation included, and a crash
+  before the delete leaves it to the next start. Once a clean `Close` has deleted it the floor is 0.
 
   > decision: a persistent open from before the loss that reconnects but does not flush
   > before that clean `Close` is never failed, since after the delete its reinstated

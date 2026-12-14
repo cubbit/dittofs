@@ -375,7 +375,10 @@ the node is primary or replica of. Nothing in this layer is per journal:
   whose entry in the shard record adds its node epoch. A lost device therefore
   loses the node's place in every shard that journal held; the node rejoins a shard with replicas
   from them ([§7.3](#7.3%20Joining)), and gets one with none back only through the re-initialisation's
-  rewrite of its primary's journal identity ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled));
+  rewrite of its primary's journal identity ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)).
+  A primary whose journal identity is zero, no placement having named one, is the exception:
+  its entry names no journal, no rewrite changes it, and the shard binds to its node's device while the node names
+  one ([RFC 8 §2.3](rfc-8-engine.md#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding); proposal);
 - each journal has a **generation**, kept in its `format` file and in the
   metadata store under its journal identity ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)). At every open of
   the journal, every acquisition of its node's lease and every renewal of it
