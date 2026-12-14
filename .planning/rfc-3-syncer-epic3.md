@@ -79,7 +79,7 @@ lifecycle rows (T3.7); the §7.2 pool rows (T3.9, T3.10).
 - Fetch resume, the verification re-get, single flight, joining (in the pool, in `sched` and in
   the model), re-homing, detaching, the stream rules: E6. Joined callers enter T3.4's waiter count
   there.
-- `syncer_inflight_bytes`, the consistent snapshot behind `Stats` and the memory bound: E7.
+- `syncer_inflight_bytes`, the lock-free `Stats` and the memory bound: E7.
   `syncer_detached_buffers` and the joined callers in `syncer_waiters`: E6. `syncer_workers` is
   E1's.
 - RFC 3 §2.10's values other than the quantum, the caps, the queue length, the waiter bound and the
@@ -209,7 +209,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R38 | `Stats` makes observable, by half and store, `syncer_workers_busy`; `syncer_queue_depth` and `syncer_waiters` by class, per flow and summed; `syncer_queue_wait_seconds` by class; and `syncer_refused_total` with `reason` `queue_full`, `waiters_full`, `displaced`, `evicted` and `closed`, and no class label (the user's decision, 2026-11-26). `syncer_workers` is E1's, `unhealthy` E5's, the joined callers in `syncer_waiters` E6's, `syncer_inflight_bytes` E7's | MUST | §2.12 | T3.5 |
-| R39 | Reading the counters takes no lock a dispatch needs, and costs nothing per transfer in flight. E3's counters are kept so; the consistent snapshot across them is E7's | MUST NOT | §2.12 | T3.5 |
+| R39 | Reading the counters takes no lock a dispatch needs, and costs nothing per transfer in flight. E3's counters are kept so, each read atomically; the lock-free `Stats` over them is E7's | MUST NOT | §2.12 | T3.5 |
 
 RFC 3 §1.3's other obligations belong to E4 (`Upload`'s tries, the error table), E5
 (`Healthy`, `Health`, probe groups) and E6 (`Fetch`'s stream rules); §2.9's "a transfer to an
@@ -559,6 +559,10 @@ already state with their two exceptions.
   - `Env.Wait(done)` over the in-memory opener waits on `done`, and fails the row once the
     bubble's clock passes one hour after the row started, a bound in fake time that costs no real
     time and catches the probe-loop case.
+  - A row bounds a wait that needs no time to pass by a count of polls, since `syncertest` reads
+    no clock: an opener outside a bubble, epic 21's over a real store, must give the rows spare
+    CPU or the bound runs short. A flake under such an opener overturns it, and the opener then
+    supplies the bound through `Env`.
   - `syncertest.Run` gains one parameter, how to run a row: the in-memory caller passes
     `synctest.Test`, RFC 8 offload plan epic 21 a plain call over the S3 store, which a bubble
     cannot hold. That changes E2's frame, which merged with `Run(t, Opener)` (#5881): epic 2's D5
@@ -1053,11 +1057,17 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     `Drop` left nil (E2's §9); `Wait` as D12 says; `syncertest.Run(t, opener, synctest.Test)` in
     `unit` (D12). "§1.3 unregister"'s flows and counters half through `Register`.
   - `syncertest/suite.go`: `Run`'s row-runner parameter (D12), a change to E2's frame, and its
-    entry in `syncertest`'s frozen list in `surface_test.go`.
+    entry in `syncertest`'s frozen list in `surface_test.go`. Both landed earlier, with the
+    frame (#6828), so T3.7 changes neither.
   - `syncertest/lifecycle.go`: the "§1.3 lifecycle" rows (a call on a closed flow and after `Close`
     fails; `Close` returns only once transfers have ended; `src` is never called after `Upload`
     returns), with `Flow.Close` while transfers are queued and running, so RFC 8 offload plan epic
     21's opener runs them too.
+
+  The in-memory construction behind the opener is shared with T3.6's fetch tests and T9.1's
+  benchmarks. Its census keeps one entry per block put for the construction's life, so a
+  benchmark putting many blocks holds them all; it drops a block's entry when it deletes the
+  block, once deletes exist.
 
   Consumed by E4's and E6's rows, E5's and E7's checks that wait on the syncer's time, S3 and
   epic 21.

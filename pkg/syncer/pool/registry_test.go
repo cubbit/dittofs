@@ -29,11 +29,11 @@ func register(t *testing.T, s syncer.Syncer, name string) syncer.StoreID {
 	return id
 }
 
-func openFlow(t *testing.T, s syncer.Syncer, id syncer.StoreID) syncer.Flow {
-	t.Helper()
+func openFlow(tb testing.TB, s syncer.Syncer, id syncer.StoreID) syncer.Flow {
+	tb.Helper()
 	f, err := s.OpenFlow(id, false)
 	if err != nil {
-		t.Fatalf("OpenFlow(%d) = %v, want nil", id, err)
+		tb.Fatalf("OpenFlow(%d) = %v, want nil", id, err)
 	}
 	return f
 }

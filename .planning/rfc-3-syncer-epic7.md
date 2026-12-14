@@ -44,8 +44,8 @@ are accepted, each landing with the subtask pull request that needs it.
 ## 1. Goal
 
 Epic 7 adds the checks that span both halves once both are built. It states the memory each
-worker reserves and shows the heap stays under it, makes `Stats` a consistent snapshot that takes
-no lock at all, gates allocations per chunk on pull requests, and sweeps a fault over every call
+worker reserves and shows the heap stays under it, makes `Stats` a snapshot that takes
+no lock at all, its sums agreeing with their parts, gates allocations per chunk on pull requests, and sweeps a fault over every call
 of a scripted run and every change RFC 3 §8.3 makes beneath the syncer.
 
 **At the end of the epic:**
@@ -67,7 +67,7 @@ of a scripted run and every change RFC 3 §8.3 makes beneath the syncer.
 
 ### 1.1 In scope
 
-`syncer_inflight_bytes`, the consistent snapshot, and the slow-tail try's end (T7.1); the
+`syncer_inflight_bytes`, the lock-free snapshot, and the slow-tail try's end (T7.1); the
 allocation gate, the snapshot's cost check and the `unit/syncer-allocs` option (T7.2); the
 held-pool heap check (T7.3); the fault sweep, the store changes and the no-persistence check
 (T7.4).
@@ -162,7 +162,7 @@ them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R10 | `Stats` returns a consistent snapshot of the counters, and the syncer reports each queue gauge per flow and summed over all flows (D2 says what consistent covers) | invariant | §2.12 | T7.1 |
+| R10 | `Stats` returns the counters, each read atomically, and the syncer reports each queue gauge per flow and summed over all flows (D2 says which figures agree within one call) | invariant | §2.12 | T7.1 |
 | R11 | Taking a snapshot never takes a lock a dispatch needs | MUST NOT | §2.12 | T7.1 |
 | R12 | A snapshot's cost never grows with the number of transfers in flight | MUST NOT | §2.12 | T7.1, T7.2 |
 

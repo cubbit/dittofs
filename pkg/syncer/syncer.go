@@ -58,7 +58,11 @@ type Syncer interface {
 	// ended; a call after it fails (RFC 3 §1.3, §2.4).
 	Close() error
 
-	// Stats returns a consistent snapshot of the counters (RFC 3 §2.12).
+	// Stats returns the counters (RFC 3 §2.12). Each counter is read
+	// atomically, but the counters are not read together, so across fields
+	// they can disagree while calls move: a call being dispatched may show in
+	// neither a store's busy count nor its queue depth. A store's queue
+	// depth and waiters are the sums of its flows' reported beside them.
 	Stats() Stats
 }
 
