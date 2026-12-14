@@ -1902,3 +1902,74 @@ func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
 		}
 	}
 }
+
+// Two backlogged flows on one store, pool 8 with a cap of 8 so no cap binds,
+// both charged 2 MiB at 13.5 MB/s, about 155 ms: flow 1's transfers hold
+// their worker 105 ms, flow 2's 420 ms, so flow 2 overruns every charge and
+// parks after most of its ends. Over a minute their worker-time stays within
+// one quantum and the overrun still uncorrected at the cut: every round a
+// flow waits with work credits it once, whether it waited on its ring or
+// parked. Credited by turns alone, the overrunning flow held 3m37s to the
+// other's 4m23s.
+func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
+	const (
+		pool   = 8
+		size   = 2 << 20
+		rate   = 13_500_000
+		window = time.Minute
+	)
+	hold := map[FlowKey]time.Duration{1: 105 * time.Millisecond, 2: 420 * time.Millisecond}
+	s := New(Config{Pool: pool, Cap: pool, QueueLen: 4 * pool, Waiters: 8 * pool, MaxBlock: size})
+	s.AddStore(1, rate)
+	s.AddFlow(1, 1)
+	s.AddFlow(1, 2)
+
+	add := func(f FlowKey) {
+		if _, err := s.Add(&Entry{Flow: f, Class: Background, Size: size}); err != nil {
+			t.Fatalf("Add on flow %d = %v, want nil", f, err)
+		}
+	}
+	for range 2 * pool {
+		add(1)
+		add(2)
+	}
+
+	type running struct {
+		e          *Entry
+		start, end time.Duration
+	}
+	var (
+		now  time.Duration
+		runs []running
+		held = map[FlowKey]time.Duration{}
+	)
+	for now < window {
+		for e := s.Next(); e != nil; e = s.Next() {
+			runs = append(runs, running{e, now, now + hold[e.Flow]})
+		}
+		i := slices.IndexFunc(runs, func(r running) bool {
+			return !slices.ContainsFunc(runs, func(o running) bool { return o.end < r.end })
+		})
+		r := runs[i]
+		runs = slices.Delete(runs, i, i+1)
+		now = r.end
+		held[r.e.Flow] += hold[r.e.Flow]
+		s.Done(r.e, hold[r.e.Flow])
+		add(r.e.Flow)
+	}
+
+	// The transfers still running at the cut: their worker-time so far
+	// counts, and what of it overran their charges, which no correction has
+	// yet taken from their flow, widens the bound.
+	var overrun time.Duration
+	for _, r := range runs {
+		held[r.e.Flow] += now - r.start
+		overrun += max(now-r.start-time.Duration(r.e.charge), 0)
+	}
+	bound := time.Duration(s.cls[Background].quantum()) + overrun
+	t.Logf("worker-time over %v: flow 1 %v, flow 2 %v; bound %v", now, held[1], held[2], bound)
+	if d := held[1] - held[2]; d > bound || d < -bound {
+		t.Errorf("worker-time over %v: flow 1 %v, flow 2 %v, %v apart; want within one quantum and the uncorrected overrun, %v",
+			now, held[1], held[2], d, bound)
+	}
+}

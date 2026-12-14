@@ -321,10 +321,14 @@ already state with their two exceptions.
     flow is released: it is served within one round. `RemoveStore` therefore finds the store, whose
     flows are all closed, off both wheels, and asserts it.
   - A flow or store released from a wheel is credited, at its own turn, the quantum sum now less
-    the sum it recorded, capped at its debt plus one quantum: the quanta its rounds actually gave,
+    the sum it recorded, capped at its debt plus one quantum plus its head's charge: the quanta its rounds actually gave,
     so a slow store whose leaving its bucket lowered the quantum pays its debt in those smaller
     quanta, not at the quantum current when it returns. Still short, it parks again for the rounds
-    still needed, one more O(1) step. Likewise a flow whose turn a cap cuts short keeps at most one
+    still needed, one more O(1) step. A flow parked before its turn in a round is owed that
+    round, so its recorded sum starts from the round before. Each round a flow waits with work
+    credits it once: a flow already credited in a round, put back on its ring in it, takes no
+    second quantum, and a flow that joins its ring past the round's last turn is owed nothing for
+    it (the fix of #8141). Likewise a flow whose turn a cap cuts short keeps at most one
     quantum of its own store, the quantum it parks in, so repeated cuts cannot build credit past it
     (added by T3.8, which found S22 broken without it).
   - For class order, a class whose store wheel is not empty has work waiting. When its store ring is
