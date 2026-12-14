@@ -261,8 +261,9 @@ type mFC struct {
 	cumGot, cumLost int64
 	cumCapLost      int64 // what releases at its cap took this stay
 	cumTurnLost     int64 // what releases at its turn took this stay
-	// slack reports that, parked, a Done reparked it or its store sat out:
-	// a release at its turn may then drop what its rounds gave past its due.
+	// slack reports that, parked or spliced and not yet released, a Done
+	// returned it credit or its store sat out: a release at its turn may then
+	// drop what its rounds gave past its debt.
 	slack bool
 	cumOn bool
 	paid  uint64 // its store's flow round it was last credited in, plus one
@@ -1146,7 +1147,6 @@ func (m *model) given(fc *mFC, q int64) uint64 {
 
 func (m *model) repark(fc *mFC) {
 	sc := fc.sc
-	fc.slack = true
 	if sc.where == inWheel {
 		m.catchUp(sc)
 	}
@@ -1308,6 +1308,9 @@ func (m *model) correct(me *mEntry, held time.Duration) {
 
 	if d := me.charge - int64(held); d > 0 {
 		fc.returned += d
+		if fc.where == inWheel {
+			fc.slack = true // a refund parked or spliced: its rounds may now overpay
+		}
 	}
 
 	fc.deficit = max(satAdd(fc.deficit, me.charge-int64(held)), minDeficit)
@@ -2354,8 +2357,9 @@ func (r *run) cumulative(fc *mFC) {
 
 // lostAt is under-credit's check. A release at a clean flow's turn takes
 // nothing: the flow parks for no more rounds than its debt and head need. It
-// may take something only when the flow waited past that for its turn, after
-// a Done reparked it or while its store sat out, which parking in its own
+// may take something only when a Done returned the flow credit while it was
+// parked or spliced, which shrinks the debt its rounds were counted against,
+// or when its store sat out while it was parked, which parking in its own
 // quanta leaves it (the decision: at release); those takes add up, over one
 // stay, to less than a quantum. Releases at its cap take, over one stay, at
 // most one head's charge.
