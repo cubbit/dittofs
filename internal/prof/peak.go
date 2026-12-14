@@ -15,17 +15,20 @@ const liveHeapMetric = "/gc/heap/live:bytes"
 // the forced collection survives it.
 const stopPoll = 10 * time.Millisecond
 
-// PeakLiveHeap watches the live heap from now until stop is called, and stop
-// returns the most it saw at the end of any garbage collection in between,
-// including one stop forces. It is a lower bound: see the marker.
+// PeakLiveHeap forces a collection and returns base, the live heap it marked,
+// then watches the live heap until stop is called; stop returns the most it
+// saw at the end of any garbage collection in between, including one stop
+// forces, base among them. The most is a lower bound: see the marker.
 //
 // ponytail: it reads the live heap in a finalizer re-armed on each
 // collection, so it misses collections closer together than a finalizer's
 // turn. Upgrade to counting collections through /gc/cycles/total:gc-cycles
 // beside the finalizer's runs and reporting those missed, when a benchmark's
 // peak moves between runs of one commit by more than its noise.
-func PeakLiveHeap() (stop func() uint64) {
-	return watchPeak().stop
+func PeakLiveHeap() (base uint64, stop func() uint64) {
+	runtime.GC()
+	p := watchPeak()
+	return p.most.Load(), p.stop
 }
 
 // peak is one PeakLiveHeap's watch. One sentinel is armed at a time: each
@@ -61,22 +64,21 @@ func (p *peak) arm() {
 	})
 }
 
-// read raises most to the live heap the last collection marked.
+// read raises most to the live heap the last collection marked. No two reads
+// overlap: the first runs before the first sentinel is armed, each finalizer
+// arms the next only after its own read, and stop's runs once done closes,
+// after the last; most is atomic only for its test, which reads it meanwhile.
 func (p *peak) read() {
 	s := []metrics.Sample{{Name: liveHeapMetric}}
 	metrics.Read(s)
-	v := s[0].Value.Uint64()
-	for {
-		m := p.most.Load()
-		if v <= m || p.most.CompareAndSwap(m, v) {
-			return
-		}
+	if v := s[0].Value.Uint64(); v > p.most.Load() {
+		p.most.Store(v)
 	}
 }
 
 // stop clears the re-arm, forces collections until the armed sentinel's
 // finalizer has closed done, so no finalizer runs after it returns, and
-// reads the heap the last one marked.
+// reads the heap the last one marked. A second stop returns at once.
 func (p *peak) stop() uint64 {
 	p.stopped.Store(true)
 	for {
