@@ -7,6 +7,7 @@ import (
 	"iter"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -405,13 +406,16 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	up := e.NewPut(seqOf(ucs))
 	upStarted, upDone := make(chan struct{}), make(chan struct{})
 
-	var upErr error
+	var (
+		upErr  error
+		upOnce sync.Once // a pool calling attempt again reaches the assertions, not a double close
+	)
 
 	go func() {
 		defer close(upDone)
 
 		upErr = f.Upload(ctx, up.Name, charge(ucs), func(ctx context.Context, m remote.Meter) error {
-			close(upStarted)
+			upOnce.Do(func() { close(upStarted) })
 
 			err := up.Attempt(ctx, m)
 			notReturned(t, "Close", closed, "before the held upload's attempt returned")
@@ -521,11 +525,19 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 	} {
 		cs := chunks(e, tc.name, 2)
 
-		var returned atomic.Bool
+		var (
+			returned atomic.Bool
+			lateMu   sync.Mutex
+			lates    []string // what was called after Upload returned
+		)
 
+		// late records rather than fails: a call after Upload returned can
+		// outlive the row, and a T must not fail once its row has ended.
 		late := func(what string) {
 			if returned.Load() {
-				t.Errorf("%s: %s after Upload returned, want none", tc.name, what)
+				lateMu.Lock()
+				lates = append(lates, what)
+				lateMu.Unlock()
 			}
 		}
 		src := func(yield func(remote.Chunk, error) bool) {
@@ -554,14 +566,17 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		putDone, gate, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 		var (
-			moved atomic.Int64
-			err   error
+			moved   atomic.Int64
+			calls   atomic.Int64
+			putOnce sync.Once // a second call reaches the assertions, not a double close
+			err     error
 		)
 
 		go func() {
 			defer close(done)
 
 			err = f.Upload(ctx, p.Name, charge(cs), func(ctx context.Context, m remote.Meter) error {
+				calls.Add(1)
 				late("attempt called")
 
 				counted := remote.Meter{Moved: func(n int64) {
@@ -573,7 +588,7 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 				}}
 				err := p.Attempt(ctx, counted)
 
-				close(putDone)
+				putOnce.Do(func() { close(putDone) })
 				<-gate
 
 				return err
@@ -593,6 +608,19 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		notReturned(t, tc.name+": Upload", done, "while its attempt was still running")
 		close(gate)
 		e.Wait(done)
+
+		// bounded wait is the assertion: the put succeeds or its ctx ends, so
+		// no pool retries it, and a call after Upload returned needs no time
+		// to start.
+		if polled(func() bool { return calls.Load() > 1 }) {
+			t.Errorf("%s: attempt called %d times, want once: a call after Upload returned", tc.name, calls.Load())
+		}
+
+		lateMu.Lock()
+		for _, what := range lates {
+			t.Errorf("%s: %s after Upload returned, want none", tc.name, what)
+		}
+		lateMu.Unlock()
 		release()
 		cancel()
 

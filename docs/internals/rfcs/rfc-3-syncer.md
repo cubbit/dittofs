@@ -1683,7 +1683,9 @@ The syncer keeps counters, as [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20
 them from a `Stats` call on the syncer. Each counter **MUST** be read atomically; the counters are
 not read together, so across fields they can disagree while calls move: a call being dispatched
 may show in neither a store's busy count nor its queue depth. A reader that needs two counters to
-agree reads them where the syncer moves them together, not from one `Stats` call. It depends on no
+agree reads them where the syncer moves them together, not from one `Stats` call, with one
+exception: a store's queue depth and waiters, per class, are summed from its flows' in the same
+`Stats` call, so they always equal the sum over the flows reported beside them. It depends on no
 metrics library ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)); the engine exports the snapshot. Taking a snapshot **MUST NOT** take a lock a dispatch
 needs, and its cost **MUST NOT** grow with the number of transfers in flight.
 

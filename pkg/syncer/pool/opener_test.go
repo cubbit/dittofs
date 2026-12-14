@@ -40,6 +40,14 @@ const (
 	envVersion   = 1 // the block format version the codec writes
 )
 
+// suitePut writes a counter into the last bytes of each put's nonce, so no
+// two puts share one.
+const (
+	nonceLen       = 16 // the codec's block nonce
+	counterLen     = 8  // a uint64
+	nonceCounterAt = nonceLen - counterLen
+)
+
 // waitBound is how far the env's clock may run past its start before
 // Env.Wait fails the row it waits in.
 const waitBound = time.Hour
@@ -193,8 +201,8 @@ func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 		}
 		ids = append(ids, c.Hash)
 	}
-	var nonce [16]byte
-	binary.BigEndian.PutUint64(nonce[8:], e.nonces.Add(1))
+	var nonce [nonceLen]byte
+	binary.BigEndian.PutUint64(nonce[nonceCounterAt:], e.nonces.Add(1))
 	name := codecName(nonce, e.pin.ID(), ids)
 	p := e.codec.NewPut(name, nonce, e.pin, src)
 	return syncertest.Put{
