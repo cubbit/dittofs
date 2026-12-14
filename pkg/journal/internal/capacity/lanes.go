@@ -277,6 +277,21 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	// record's bytes and its footer entry, no slack (see Take).
 	bytes := recordSplit(r.Payload, roomNow, c.cfg.SegmentCap)
 	roomPart := min64(bytes+format.CatalogEntrySize, roomLeft)
+	g := &Grant{
+		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
+		roomPart: roomPart, version: v, heldEntries: adds,
+	}
+	if c.cfg.HoldHandle != nil {
+		g.hold = c.cfg.HoldHandle()
+	}
+	// The claim and its registration are one step: a thief that takes
+	// after this section sees the grant, and one that took before it is
+	// already counted in spareHolders.
+	if ln.covered == nil {
+		ln.covered = map[*Grant]struct{}{}
+	}
+	ln.covered[g] = struct{}{}
+	selfProtect := ln.spareHolders > 0
 	ln.room.Add(roomPart)
 	ln.versions.Add(^uint64(0))
 	ln.drawn++
@@ -284,10 +299,8 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	ln.mu.Unlock()
 	c.reserved.Add(bytes)
 	c.reservedTagged.Add(r.Tag, bytes)
-	g := &Grant{
-		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds,
+	if selfProtect {
+		c.selfProtect(g)
 	}
-	c.registerCovered(g, ln)
 	return g, indexCheck{}, nil
 }

@@ -829,16 +829,9 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 
 // Handle returns an empty hold: a covered write's seat for a spare a
 // spare-holding take may transfer to it. It holds nothing, so its Take
-// answers as an unreserved one until a transfer fills it. Nil once the
-// pool is stopped.
-func (p *Pool) Handle() *Hold {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.stopped {
-		return nil
-	}
-	return &Hold{p: p}
-}
+// answers as an unreserved one until a transfer fills it. A stopped pool
+// answers at the take, as it does for any hold.
+func (p *Pool) Handle() *Hold { return &Hold{p: p} }
 
 // TransferSlack moves one borrowed spare from one open hold to another:
 // the spare stays held and slack, only its owner changes, so the pool's
@@ -847,7 +840,7 @@ func (p *Pool) Handle() *Hold {
 func (p *Pool) TransferSlack(from, to *Hold) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if from.closed || to.closed || from.left < 1 || from.slack < 1 {
+	if from.p != p || to.p != p || from.closed || to.closed || from.left < 1 || from.slack < 1 {
 		return false
 	}
 	from.left--
@@ -987,6 +980,7 @@ func (h *Hold) Close() {
 		h.p.mu.Unlock()
 		return
 	}
+	returned := h.left
 	h.closed = true
 	h.p.held.Add(-int64(h.left))
 	h.p.slack -= int64(h.slack)
@@ -994,7 +988,9 @@ func (h *Hold) Close() {
 	h.left = 0
 	h.p.mu.Unlock()
 
-	h.p.wakeSpare()
+	if returned > 0 {
+		h.p.wakeSpare()
+	}
 }
 
 // wantRecycle reserves a slot for a recycled spare in the first class short of

@@ -676,7 +676,7 @@ func (s *Stream) takeSpare(hasPayload bool, r Roll) (core.SegmentID, Class, erro
 	// recycle that clears it, so its answer stays the pool's. Neither this
 	// answer nor a hold's miss is counted: `spare_refusals` counts only the
 	// roll the pool itself can refill.
-	if errors.As(err, &spare) && spare.Limit == core.LimitSpare && hasPayload && r.Hold == nil && !r.Repack && !s.pool.retiredToHand() {
+	if errors.As(err, &spare) && spare.Limit == core.LimitSpare && hasPayload && (r.Hold == nil || r.Hold.Left() == 0) && !r.Repack && !s.pool.retiredToHand() {
 		if ns := s.pool.journalRefuses(); ns != nil {
 			return 0, 0, fmt.Errorf("%w: %w", ErrNoSegmentForTheRoll, ns)
 		}

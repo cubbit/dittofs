@@ -1990,12 +1990,11 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 	})
 }
 
-// TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim pins the residual the
-// stream-side bound leaves: a covered write claims the whole warmed room,
-// so the later writer's take reads no claimable room at all. Bounded to
-// nothing, that writer rolls — and its roll seals the segment holding the
-// covered claim, then lands its piece in the fresh segment ahead of the
-// claim. The claimer must still answer whole.
+// TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim pins the roomless
+// writer's half of the guarantee: a covered write claims the whole warmed
+// room, so the later writer's take reads no claimable room at all and its
+// first piece lands in the claimed window. The claimer must still answer
+// whole, on the spare the protection transferred into its handle.
 func TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim(t *testing.T) {
 	checkCoveredClaimSurvivesSpareHolder(t, func(room int64) (int64, int64) {
 		claimAsk := room - 16

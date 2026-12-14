@@ -2150,6 +2150,9 @@ func TestTake_SpareHoldingTakeProtectsTheCoveredGrants(t *testing.T) {
 	}
 	first.Release()
 	second.Release()
+	if pc := r.pool.Counters(); pc.Held != 2 {
+		t.Fatalf("the pool holds %d after the covered grants released, want the thief's own 2", pc.Held)
+	}
 	thief.Release()
 	if pc := r.pool.Counters(); pc.Held != 0 {
 		t.Fatalf("the pool holds %d after every grant released, want 0", pc.Held)
@@ -2174,10 +2177,11 @@ func TestTake_TheTightPoolWaivesTheProtection(t *testing.T) {
 	if covered.protected {
 		t.Fatal("the covered grant was protected on a pool that cannot serve it")
 	}
-	for _, n := range asked {
-		if n != 2 {
-			t.Fatalf("the pool was asked for %d spares, want the split's 2 with the protection waived", n)
-		}
+	if len(asked) != 1 {
+		t.Fatalf("the pool was asked %d times, want the one hold of the split's own", len(asked))
+	}
+	if asked[0] != 2 {
+		t.Fatalf("the pool was asked for %d spares, want the split's 2 with the protection waived", asked[0])
 	}
 	covered.Release()
 	thief.Release()
