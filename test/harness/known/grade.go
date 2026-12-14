@@ -98,7 +98,9 @@ func Intermittent(entries []Entry, name string, at map[string]string) bool {
 // and "/", that failed too. It needs at least one, and each must be covered:
 // a known-failure entry matches it, its reader graded it known, or it has
 // failed subtests of its own, which are among those checked. A subtest its
-// reader graded otherwise, such as a crash or a hang, is never covered.
+// reader graded otherwise, such as a crash or a hang, is never covered, nor
+// is a result whose message holds a panic, the parent's own included: a crash
+// test2json reports on the parent, as one in a cleanup, is no subtest's.
 //
 // decision: a parent with no entry of its own is graded from its subtests,
 // because go test fails every parent of a failed subtest, so an entry naming
@@ -110,7 +112,7 @@ func Intermittent(entries []Entry, name string, at map[string]string) bool {
 // such as pjdfstest's, have no result at the bare prefix, so it applies to Go
 // tests alone.
 func failedThroughSubtests(tests []report.Test, i int, apply []Entry) bool {
-	if tests[i].Status != report.Failed || tests[i].Grade != "" {
+	if tests[i].Status != report.Failed || tests[i].Grade != "" || panicked.MatchString(tests[i].Message) {
 		return false
 	}
 	// failedUnder reports whether a result failed under the one at p.
@@ -130,6 +132,8 @@ func failedThroughSubtests(tests []report.Test, i int, apply []Entry) bool {
 			if s.Grade != report.Known {
 				return false
 			}
+		case panicked.MatchString(s.Message):
+			return false
 		case describes(apply, s, "fail"):
 		case !slices.ContainsFunc(tests, failedUnder(j)):
 			return false
