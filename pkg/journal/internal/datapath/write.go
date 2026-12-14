@@ -168,6 +168,16 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 		// it.
 		roll.Pin = c.liveness
 	}
+	// A write the room does not cover whole places at most its claim in
+	// the segment the stream already holds; the rest rolls. A drawn
+	// grant's reservation already holds its rolls and is unbounded.
+	if res == nil {
+		if room := grant.RoomPart(); room < int64(len(p)) {
+			roll.Bounded = true
+			roll.HeldRoom = max(room, 0)
+		}
+	}
+	firstPiece := true
 	// A reserved write's roll is replaced only while the reservation's hold has
 	// fallen behind what its still-undrawn bytes need. A hold at or above that
 	// figure has what those bytes' own rolls will take, so a replacement there
@@ -238,6 +248,22 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 			// between a take and an append, which no interleaving caller can, or by a
 			// write contract that reports the extent a refused write held.
 			return core.Version{}, published, err
+		}
+		if firstPiece {
+			firstPiece = false
+			if roll.Bounded {
+				if pl.Rolled {
+					// The first piece rolled into a fresh segment: the
+					// rest of the write is the roller's own.
+					roll.Bounded = false
+				} else {
+					// The claim is spent in the held segment: the next
+					// piece rolls rather than placing past it.
+					roll.HeldRoom = 0
+				}
+			}
+		} else {
+			roll.Bounded = false
 		}
 		// The stream pinned an unreserved piece's segment inside the append, so
 		// the piece joins placed before anything can return and the deferred

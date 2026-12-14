@@ -1402,6 +1402,12 @@ func (g *Grant) releaseEntries() {
 // which borrows its reservation's hold.
 func (g *Grant) Hold() *segment.Hold { return g.hold }
 
+// RoomPart returns the payload bytes the grant may place in the segment
+// the stream already held when it was taken: its claim. A write the room
+// covers whole claims at least its payload; a partly covered one claims
+// less, and a roomless one nothing.
+func (g *Grant) RoomPart() int64 { return g.roomPart }
+
 // Drawn reports whether the grant was drawn from a reservation rather than
 // taken by the admission: a drawn grant's write appends against a hold that
 // carries the spares its rolls take, and no limit of the journal refuses it.
