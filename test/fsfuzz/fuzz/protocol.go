@@ -41,9 +41,13 @@ type MountValue struct {
 
 // MountOption is one drawable client mount option.
 type MountOption struct {
-	Name    string       // the plan's key
-	Default string       // the value in the fixture's fixed set
-	Values  []MountValue // every value a plan may carry, Default included
+	Name    string // the plan's key
+	Default string // the value in the fixture's fixed set
+	// Since is the first generator version that may draw the option. Zero
+	// means the option predates the versioned tables, so every generator that
+	// draws options may carry it.
+	Since  int
+	Values []MountValue // every value a plan may carry, Default included
 	// Needs reports whether the option is meaningful with the options drawn
 	// so far, defaults filled in. nil means always.
 	Needs func(drawn map[string]string) bool
@@ -67,10 +71,12 @@ func (p *Protocol) Can(op string) bool {
 
 // smbMountOptions are the cifs options a round may draw.
 //
-// decision: vers is not drawable. The reference runs `server min protocol =
-// SMB3_11`, so every older dialect is refused; SMB rounds are all 3.1.1 until
-// a fixture serves another. decision: nobrl is not drawable: it lets the
-// client answer byte-range locks, and §7.5 needs the server to answer them.
+// decision: vers is drawn from generator 3 among the older dialects the
+// reference serves and RFC 22 has the node serve: 2.1, 3.0 and 3.02. 3.1.1
+// stays the default, and 2.0.2 is not drawn because the reference and RFC 22
+// both refuse it. decision: nobrl
+// is not drawable: it lets the client answer byte-range locks, and §7.5 needs
+// the server to answer them.
 // noperm is not drawable either: the fixed multiuser already implies it, so
 // drawing it off would change nothing. decision: multiuser and sec are not
 // drawable: the fixture's workers and authentication are fixed when it signs
@@ -107,9 +113,19 @@ var smbMountOptions = []MountOption{
 		{V: "65536", Drop: []string{"wsize"}, Add: []string{"wsize=65536"}, W: 1},
 		{V: "1048576", Drop: []string{"wsize"}, Add: []string{"wsize=1048576"}, W: 1},
 	}},
-	{Name: "seal", Default: "no", Values: []MountValue{
+	{Name: "seal", Default: "no", Needs: func(drawn map[string]string) bool {
+		// SMB 2.1 has no encryption, so a sealed 2.1 mount is refused rather
+		// than compared.
+		return drawn["vers"] != "2.1"
+	}, Values: []MountValue{
 		{V: "no", Drop: []string{"seal"}, W: 1},
 		{V: "yes", Drop: []string{"seal"}, Add: []string{"seal"}, W: 1},
+	}},
+	{Name: "vers", Default: "3.1.1", Since: 3, Values: []MountValue{
+		{V: "2.1", Drop: []string{"vers"}, Add: []string{"vers=2.1"}, W: 1},
+		{V: "3.0", Drop: []string{"vers"}, Add: []string{"vers=3.0"}, W: 1},
+		{V: "3.02", Drop: []string{"vers"}, Add: []string{"vers=3.02"}, W: 1},
+		{V: "3.1.1", Drop: []string{"vers"}, Add: []string{"vers=3.1.1"}, W: 1},
 	}},
 }
 
@@ -258,7 +274,9 @@ func (p *Protocol) HasMountValue(name, v string) bool {
 
 // ValidMountOptions reports whether opts is a set the protocol could draw:
 // every value in its domain and every Needs rule satisfied with defaults
-// filled in. A minimised or hand-written plan is held to it too.
+// filled in. A minimised or hand-written plan is held to it too. It does not
+// know the generator: ParsePlan checks that an option does not predate the
+// plan's version.
 func (p *Protocol) ValidMountOptions(opts map[string]string) bool {
 	for k, v := range opts {
 		if !p.HasMountValue(k, v) {

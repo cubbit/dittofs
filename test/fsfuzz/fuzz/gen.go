@@ -14,14 +14,16 @@ import (
 const StepsPerPlan = 12
 
 // LatestGen is the newest generator version, the default.
-const LatestGen = 2
+const LatestGen = 3
 
 // Generate returns round's plan for a protocol and generator version.
 //
-// A released version is frozen by keeping its code and tables untouched.
+// A released version stays fixed: its own code answers for the steps, and a
+// shared option table entry cannot enter it before the generator that
+// introduced it (the option's Since), so its pinned hash does not move.
 // Version 2 draws the same steps and tree as version 1 and adds the client
 // mount options, so a difference between the two is attributable to the
-// mount.
+// mount. Version 3 adds the SMB dialect to those options.
 func Generate(proto string, gen int, round uint64) (*Plan, error) {
 	pr, err := ProtocolFor(proto)
 	if err != nil {
@@ -32,6 +34,8 @@ func Generate(proto string, gen int, round uint64) (*Plan, error) {
 		return genV1(pr, round), nil
 	case 2:
 		return genV2(pr, round), nil
+	case 3:
+		return genV3(pr, round), nil
 	}
 	return nil, fmt.Errorf("unknown generator version %d", gen)
 }
@@ -53,14 +57,23 @@ const MountEpoch = 10
 func genV2(pr *Protocol, round uint64) *Plan {
 	p := genV1(pr, round)
 	p.Gen = 2
-	p.MountOptions = drawMountOptions(pr, round)
+	p.MountOptions = drawMountOptions(pr, 2, round)
+	return p
+}
+
+// genV3 is genV1's plan plus gen 2's option table and the SMB dialect.
+func genV3(pr *Protocol, round uint64) *Plan {
+	p := genV1(pr, round)
+	p.Gen = 3
+	p.MountOptions = drawMountOptions(pr, 3, round)
 	return p
 }
 
 // drawMountOptions draws 0 to 3 deviations from the fixed set, from a stream
 // separate from the plan's, so drawing them never moves a step. A quarter of
-// the epochs keep the fixed set, which keeps the baseline exercised.
-func drawMountOptions(pr *Protocol, round uint64) map[string]string {
+// the epochs keep the fixed set, which keeps the baseline exercised. An
+// option is only eligible from the generator version that introduced it.
+func drawMountOptions(pr *Protocol, gen int, round uint64) map[string]string {
 	r := newRNG2(round/MountEpoch, mountSalt)
 	if r.Chance(0.25) {
 		return nil
@@ -74,6 +87,9 @@ func drawMountOptions(pr *Protocol, round uint64) map[string]string {
 		for i := range pr.MountOptions {
 			o := &pr.MountOptions[i]
 			if _, ok := drawn[o.Name]; ok {
+				continue
+			}
+			if o.Since > gen {
 				continue
 			}
 			if o.Needs != nil && !o.Needs(pr.Effective(drawn)) {

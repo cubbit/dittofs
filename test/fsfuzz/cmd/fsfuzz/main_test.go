@@ -229,10 +229,10 @@ func TestFixtureDefaultsPerProtocol(t *testing.T) {
 	}
 }
 
-// The coverage table lists every domain value, including the ones a run
-// never drew.
+// The coverage table lists every domain value the run's generator can draw,
+// including the ones a run never drew.
 func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
-	c := newCoverage("smb")
+	c := newCoverage("smb", 2)
 	c.record(nil, &fuzz.Result{})
 	c.record(map[string]string{"cache": "strict"}, &fuzz.Result{})
 	dir := t.TempDir()
@@ -252,5 +252,29 @@ func TestCoverageNamesDrawnAndUndrawn(t *testing.T) {
 	}
 	if !bytes.Contains(b, []byte("2 rounds")) {
 		t.Fatalf("round count missing:\n%s", s)
+	}
+	// Generator 2 cannot draw the dialect, so its row is not reported as a gap.
+	if bytes.Contains(b, []byte("vers")) {
+		t.Fatalf("a gen 2 run listed the dialect it cannot draw:\n%s", s)
+	}
+}
+
+// A plan file was drawn by its own generator, so its coverage must not use
+// the --gen flag (which defaults to the newest).
+func TestCoverageUsesThePlanGenerator(t *testing.T) {
+	plan := &fuzz.Plan{Proto: "smb", Gen: 2}
+	for _, c := range []struct {
+		flagGen  int
+		planFile string
+		plans    []*fuzz.Plan
+		want     int
+	}{
+		{3, "plan", []*fuzz.Plan{plan}, 2},
+		{3, "", []*fuzz.Plan{plan}, 3},
+		{3, "plan", nil, 3},
+	} {
+		if got := coverageGen(c.flagGen, c.planFile, c.plans); got != c.want {
+			t.Errorf("coverageGen(%d, %q, %d plans) = %d, want %d", c.flagGen, c.planFile, len(c.plans), got, c.want)
+		}
 	}
 }

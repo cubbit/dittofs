@@ -54,7 +54,10 @@ cat > /etc/samba/smb.conf <<EOF
     idmap config $DOMAIN : backend = rid
     idmap config $DOMAIN : range = 10000-999999
     winbind use default domain = no
-    server min protocol = SMB3_11
+    # The lowest dialect RFC 22 has the node serve, so a round can draw vers=2.1, 3.0
+    # or 3.02; 2.0.2 and SMB1 are refused, as RFC 22 §3.1 has the node do
+    # (DESIGN.md §3.2).
+    server min protocol = SMB2_10
     kernel oplocks = no
     ea support = yes
     store dos attributes = yes

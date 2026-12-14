@@ -79,14 +79,138 @@ func TestGeneratorV2KeepsV1Steps(t *testing.T) {
 	}
 }
 
+// Generator 3 draws gen 2's options plus the SMB dialect: every set is
+// deterministic, inside the domain and satisfies each option's Needs.
+func TestGeneratorV3DrawsMountOptions(t *testing.T) {
+	for _, proto := range []string{"smb", "nfs"} {
+		pr, err := ProtocolFor(proto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for round := uint64(1); round <= 1000; round++ {
+			p, err := Generate(proto, 3, round)
+			if err != nil {
+				t.Fatalf("%s round %d: %v", proto, round, err)
+			}
+			q, err := Generate(proto, 3, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(p.MountOptions, q.MountOptions) {
+				t.Fatalf("%s round %d is not deterministic: %v then %v", proto, round, p.MountOptions, q.MountOptions)
+			}
+			eff := pr.Effective(p.MountOptions)
+			for k, v := range p.MountOptions {
+				if !pr.HasMountValue(k, v) {
+					t.Fatalf("%s round %d draws %s=%s outside the domain", proto, round, k, v)
+				}
+				if o := pr.MountOption(k); o != nil && o.Needs != nil && !o.Needs(eff) {
+					t.Fatalf("%s round %d draws %s=%s though Needs rejects %v", proto, round, k, v, eff)
+				}
+			}
+			rp, err := ParsePlan(strings.NewReader(p.Format()))
+			if err != nil {
+				t.Fatalf("%s round %d: parse: %v", proto, round, err)
+			}
+			if !maps.Equal(p.MountOptions, rp.MountOptions) {
+				t.Fatalf("%s round %d: options did not round-trip: %v then %v", proto, round, p.MountOptions, rp.MountOptions)
+			}
+		}
+	}
+}
+
+// Generator 3 has generator 1's tree and steps, so a gen-3-only divergence is
+// the mount's.
+func TestGeneratorV3KeepsV1Steps(t *testing.T) {
+	for _, proto := range []string{"smb", "nfs"} {
+		for round := uint64(1); round <= 200; round++ {
+			p1, err := Generate(proto, 1, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p3, err := Generate(proto, 3, round)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p1.Root != p3.Root || !reflect.DeepEqual(p1.Tree, p3.Tree) || !reflect.DeepEqual(p1.Steps, p3.Steps) {
+				t.Fatalf("%s round %d: gen 3 changed the plan", proto, round)
+			}
+		}
+	}
+}
+
+// Every older SMB dialect is reachable, and generator 2 never draws the
+// dialect it was released without.
+func TestGeneratorV3DrawsEveryDialect(t *testing.T) {
+	if LatestGen < 3 {
+		t.Fatalf("LatestGen = %d, want at least 3 so the default run draws the dialect", LatestGen)
+	}
+	seen := map[string]bool{}
+	for round := uint64(1); round <= 5000; round++ {
+		p, err := Generate("smb", 3, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := p.MountOptions["vers"]; v != "" {
+			seen[v] = true
+		}
+	}
+	for _, want := range []string{"2.1", "3.0", "3.02"} {
+		if !seen[want] {
+			t.Errorf("vers=%s never drawn in 5000 rounds (saw %v)", want, seen)
+		}
+	}
+	for round := uint64(1); round <= 2000; round++ {
+		p, err := Generate("smb", 2, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := p.MountOptions["vers"]; ok {
+			t.Fatalf("gen 2 round %d drew vers=%s", round, v)
+		}
+	}
+}
+
+// A sealed mount needs SMB3: seal=yes is invalid with 2.1, valid from 3.0,
+// and no generated round pairs them.
+func TestSealNeedsSMB3(t *testing.T) {
+	pr, err := ProtocolFor("smb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		opts map[string]string
+		want bool
+	}{
+		{map[string]string{"vers": "2.1", "seal": "yes"}, false},
+		{map[string]string{"vers": "3.0", "seal": "yes"}, true},
+		{map[string]string{"vers": "3.02", "seal": "yes"}, true},
+		{map[string]string{"vers": "2.1", "seal": "no"}, true},
+		{map[string]string{"seal": "yes"}, true},
+	} {
+		if got := pr.ValidMountOptions(c.opts); got != c.want {
+			t.Errorf("ValidMountOptions(%v) = %v, want %v", c.opts, got, c.want)
+		}
+	}
+	for round := uint64(1); round <= 5000; round++ {
+		p, err := Generate("smb", 3, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.MountOptions["vers"] == "2.1" && p.MountOptions["seal"] == "yes" {
+			t.Fatalf("round %d drew seal with SMB 2.1: %v", round, p.MountOptions)
+		}
+	}
+}
+
 // Rounds within one MountEpoch share a drawn set, so a run remounts once per
 // epoch; the next epoch draws again.
 func TestMountEpochGroupsRounds(t *testing.T) {
 	pr, _ := ProtocolFor("smb")
 	for base := uint64(0); base < 100; base += MountEpoch {
-		want := drawMountOptions(pr, base)
+		want := drawMountOptions(pr, LatestGen, base)
 		for r := base; r < base+MountEpoch; r++ {
-			if got := drawMountOptions(pr, r); !maps.Equal(got, want) {
+			if got := drawMountOptions(pr, LatestGen, r); !maps.Equal(got, want) {
 				t.Fatalf("round %d: options %v, epoch %d has %v", r, got, base, want)
 			}
 		}
@@ -254,6 +378,8 @@ func TestParseRefusesImpossibleMountOptions(t *testing.T) {
 	for _, line := range []string{
 		"# fsfuzz plan proto=nfs gen=2 round=1 root=open mount-options=sync=no\n",
 		"# fsfuzz plan gen=2 round=1 root=open mount-options=cache=\n",
+		"# fsfuzz plan gen=2 round=1 root=open mount-options=vers=3.0\n",
+		"# fsfuzz plan gen=3 round=1 root=open mount-options=seal=yes,vers=2.1\n",
 	} {
 		if _, err := ParsePlan(strings.NewReader(line)); err == nil {
 			t.Errorf("%q was accepted", strings.TrimSpace(line))
@@ -262,6 +388,10 @@ func TestParseRefusesImpossibleMountOptions(t *testing.T) {
 	// An explicit default is a no-op and stays valid.
 	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nfs gen=2 round=1 root=open mount-options=sync=yes\n")); err != nil {
 		t.Errorf("sync=yes was refused: %v", err)
+	}
+	// A generator that can draw the dialect accepts it.
+	if _, err := ParsePlan(strings.NewReader("# fsfuzz plan gen=3 round=1 root=open mount-options=vers=3.02\n")); err != nil {
+		t.Errorf("gen 3 vers=3.02 was refused: %v", err)
 	}
 }
 
