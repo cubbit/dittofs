@@ -238,9 +238,9 @@ func statsSnapshot() *journal.Stats {
 		MaxBytes: 101, UsedBytes: 102, ReservedBytes: 103, HeldBytes: 104, DirtyBytes: 105,
 		OldestDirty: startish.Add(-37 * time.Second),
 		Files:       106, ExtentCount: 107, DropRanges: 108,
-		Segments: 109, Sealed: 110, Spares: 111, HeadroomSparesShort: 301,
+		Segments: 109, Sealed: 110, Spares: 111, SparesTarget: 303, HeadroomSparesShort: 301, HeadroomSparesTarget: 304,
 		UnreclaimedBytes: 112, UnreclaimedEndedBytes: 113,
-		HeadroomBytes: 114, RepackReserveBytes: 115, ReconcileSpares: 302,
+		HeadroomBytes: 114, RepackReserveBytes: 115, ReconcileSpares: 302, ReconcileSparesTarget: 305,
 		PinnedSegments: 116, OpenDescriptors: 117, DescriptorLimit: 118,
 		DamagedSegments: 119,
 		SyncMarks:       map[uint32]journal.SyncMark{7: {Stream: 7, Through: 120, Offset: 121, Sequence: 122}},
@@ -249,7 +249,7 @@ func statsSnapshot() *journal.Stats {
 			Bounds: []time.Duration{time.Second, 2 * time.Second},
 			Counts: []uint64{1, 2, 3}, Sum: 4 * time.Second,
 		},
-		RemovalMarkers: 123, VersionsLeft: 124, ExtentLimit: 125,
+		RemovalMarkers: 123, VersionsLeft: 124, VersionLimit: journal.Version{Counter: 306}, NextVersion: journal.Version{Counter: 307}, ExtentLimit: 125,
 		Counters: journal.Counters{
 			WrittenBytes: 201, FilledBytes: 202, FillRefused: 203, OfferedBytes: 204,
 			MarkedBytes: 205, ReleasedBytes: 206, FreedBytes: 207, RepackedBytes: 208,
@@ -380,6 +380,11 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 		"dittofs_journal_last_sync_error":           1,
 		"dittofs_journal_read_only":                 1,
 		"dittofs_journal_recovery_duration_seconds": 129,
+		"dittofs_journal_spares_target":             303,
+		"dittofs_journal_headroom_spares_target":    304,
+		"dittofs_journal_reconcile_spares_target":   305,
+		"dittofs_journal_version_limit":             306,
+		"dittofs_journal_next_version":              307,
 	}
 	for series, v := range want {
 		vals, ok := scr[series]

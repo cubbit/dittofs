@@ -930,7 +930,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_target{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom target\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -1005,7 +1005,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 54
       },
       "id": 13,
       "options": {
@@ -1124,7 +1124,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 56
+        "y": 62
       },
       "panels": []
     },
@@ -1140,7 +1140,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 57
+        "y": 63
       },
       "fieldConfig": {
         "defaults": {
@@ -1206,7 +1206,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 57
+        "y": 63
       },
       "fieldConfig": {
         "defaults": {
@@ -1272,7 +1272,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 57
+        "y": 63
       },
       "fieldConfig": {
         "defaults": {
@@ -1354,7 +1354,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 65
+        "y": 71
       },
       "fieldConfig": {
         "defaults": {
@@ -1436,7 +1436,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 65
+        "y": 71
       },
       "fieldConfig": {
         "defaults": {
@@ -1518,7 +1518,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 73
+        "y": 79
       },
       "fieldConfig": {
         "defaults": {
@@ -1614,7 +1614,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 81
+        "y": 87
       },
       "panels": []
     },
@@ -1631,7 +1631,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 82
+        "y": 88
       },
       "fieldConfig": {
         "defaults": {
@@ -1707,7 +1707,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 82
+        "y": 88
       },
       "fieldConfig": {
         "defaults": {
@@ -1790,7 +1790,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 82
+        "y": 88
       },
       "fieldConfig": {
         "defaults": {
@@ -1869,7 +1869,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 90
+        "y": 96
       },
       "panels": []
     },
@@ -1882,7 +1882,7 @@
         "h": 3,
         "w": 24,
         "x": 0,
-        "y": 91
+        "y": 97
       },
       "options": {
         "mode": "markdown",
@@ -1902,7 +1902,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 94
+        "y": 100
       },
       "fieldConfig": {
         "defaults": {
@@ -2197,7 +2197,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 38
+        "y": 44
       },
       "id": 29,
       "options": {
@@ -2261,6 +2261,111 @@
         }
       ],
       "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "The version counter and the limit the engine keeps a block ahead of it. The limit is a moving mark, not a capacity: the engine re-raises it as versions are consumed, so next/limit tends to 1 on a healthy journal and is not a saturation signal. Versions left is the exhaustion signal. A limit of zero means no version may be issued, so writes are refused until the engine sets one; the ratio is then absent.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "locale"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".* next/limit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 38
+      },
+      "id": 30,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}} next",
+          "range": false,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}} limit",
+          "range": false,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_next_version{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_version_limit{instance=~\"$instance\",journal=~\"$journal\"} > 0), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}} next/limit",
+          "range": false,
+          "refId": "C"
+        }
+      ],
+      "title": "Version counter",
+      "type": "stat"
     }
   ]
 }

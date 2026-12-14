@@ -426,7 +426,9 @@ var journalGauges = []gaugeSpec{
 	{"Segments", "segments", "Segments in total.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.Segments) }},
 	{"Sealed", "sealed", "Sealed segments.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.Sealed) }},
 	{"Spares", "spares", "Content spare segments the pool holds, ready for a stream to take.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.Spares) }},
+	{"SparesTarget", "spares_target", "Content spare segments the pool is configured to keep ready.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.SparesTarget) }},
 	{"HeadroomSparesShort", "headroom_spares_short", "Headroom spares an open borrowed for its re-appends and the pool has not made again.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomSparesShort) }},
+	{"HeadroomSparesTarget", "headroom_spares_target", "The headroom spare target the pool is running with.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomSparesTarget) }},
 	{"UnreclaimedBytes", "unreclaimed_bytes", "Storage in segments not yet unlinked that backs no held or retained extent and no live record: what repack can recover.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.UnreclaimedBytes) }},
 	// decision: UnreclaimedEndedBytes reads zero until Repack seals — the
 	// journal's own ponytail names the unmaintained counter — and a zero
@@ -437,12 +439,15 @@ var journalGauges = []gaugeSpec{
 	{"HeadroomBytes", "headroom_bytes", "The headroom's unused reservation for records without bytes, at one record's charge each: not allocated storage.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomBytes) }},
 	{"RepackReserveBytes", "repack_reserve_bytes", "The repack reserve, as allocated now.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.RepackReserveBytes) }},
 	{"ReconcileSpares", "reconcile_spares", "Reconcile spare segments the pool holds ready: the one spare only an open's reconcile record takes.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.ReconcileSpares) }},
+	{"ReconcileSparesTarget", "reconcile_spares_target", "Reconcile spare segments the pool is configured to keep ready.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.ReconcileSparesTarget) }},
 	{"PinnedSegments", "pinned_segments", "Segments held by running offers.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.PinnedSegments) }},
 	{"OpenDescriptors", "open_descriptors", "Open segment descriptors.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.OpenDescriptors) }},
 	{"DescriptorLimit", "descriptor_limit", "The bound open descriptors are held under.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.DescriptorLimit) }},
 	{"DamagedSegments", "damaged_segments", "Segments holding records that do not verify.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.DamagedSegments) }},
 	{"RemovalMarkers", "removal_markers", "Removal markers not yet settled: a caller that never settles.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.RemovalMarkers) }},
 	{"VersionsLeft", "versions_left", "Versions remaining below the limit.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.VersionsLeft) }},
+	{"VersionLimit", "version_limit", "The version limit: no version is issued at or above it.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.VersionLimit.Counter) }},
+	{"NextVersion", "next_version", "The next version the counter issues.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.NextVersion.Counter) }},
 	{"ExtentLimit", "extent_limit", "The configured index entry bound.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.ExtentLimit) }},
 	{"RejectedSegments", "rejected_segments", "Segments not attached at open.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.RejectedSegments) }},
 	{"LossGeneration", "loss_generation", "Raised on every loss of content not yet offloaded and every failed sync window; never lower than any value this process exposed.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.LossGeneration) }},
@@ -531,12 +536,6 @@ var journalExcluded = map[string]exclusion{
 	// maintains a source for it — and a zero would claim nothing is
 	// suspect. The series lands with its source.
 	"SuspectSegments": {reason: "carried but never set: a zero would claim nothing is suspect; the series lands with its source"},
-	// decision: VersionLimit and NextVersion are static per open, and
-	// VersionsLeft carries the level an operator or an alert needs; a
-	// series per static value grows the export without an action to take.
-	// Revisit when a dashboard asks for either by name.
-	"VersionLimit": {reason: "a static bound; versions_left is the exported gauge an operator needs"},
-	"NextVersion":  {reason: "the next version the counter issues, a moment-in-time value; not charted"},
 	// decision: Losses is a bounded list of events and a series per event
 	// needs the file label, which RFC 25 §2.8 forbids; loss_generation
 	// carries every loss past, and the loss events' detail is the tracer's

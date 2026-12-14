@@ -195,6 +195,7 @@ func TestStatsFromDistinct(t *testing.T) {
 	in := datapath.Stats{
 		MaxBytes: 1, UsedBytes: 2, ReservedBytes: 3, HeldBytes: 4, DirtyBytes: 5,
 		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23,
+		SparesTarget: 25, HeadroomSparesTarget: 26, ReconcileSparesTarget: 27,
 		SparesReady:      true,
 		SparesError:      boom,
 		UnreclaimedBytes: 11, HeadroomBytes: 12, RepackReserveBytes: 13, PinnedSegments: 14,
@@ -221,6 +222,7 @@ func TestStatsFromDistinct(t *testing.T) {
 	want := Stats{
 		MaxBytes: 1, UsedBytes: 2, ReservedBytes: 3, HeldBytes: 4, DirtyBytes: 5,
 		OldestDirty: at, Files: 6, ExtentCount: 7, DropRanges: 8, Segments: 9, Sealed: 10, Spares: 23,
+		SparesTarget: 25, HeadroomSparesTarget: 26, ReconcileSparesTarget: 27,
 		SparesReady:      true,
 		SparesError:      boom,
 		UnreclaimedBytes: 11, HeadroomBytes: 12, RepackReserveBytes: 13, PinnedSegments: 14,
