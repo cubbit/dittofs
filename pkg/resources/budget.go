@@ -98,16 +98,16 @@ func (u *underflow) reportPastZero(first bool) {
 	if u.panics {
 		panic(fmt.Sprintf("resources: release past zero on %s", u.name))
 	}
-	// ponytail: one Error record per count stands in for RFC 24 §10's count
-	// of releases past zero, since a budget and the connection count are given
-	// no registry and no logger; the counter replaces it when they can reach a
-	// registry.
+	// ponytail: one Error record per count stands in for the count of releases
+	// past zero RFC 24 §2.7 asks for, since a budget and the connection count
+	// are given no registry and no logger; the counter replaces it when they
+	// can reach a registry.
 	if first {
 		log := u.log
 		if log == nil {
 			log = slog.Default()
 		}
-		log.Error("resources: release past zero, count clamped", "budget", u.name)
+		log.Error("resources: release past zero, count clamped", "pool", u.name)
 	}
 }
 
