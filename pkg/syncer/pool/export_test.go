@@ -2,6 +2,7 @@ package pool
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -109,3 +110,17 @@ func SetCloseHook(s syncer.Syncer, hook func()) { s.(*pool).closeHook = hook }
 
 // WorkerCap is the per-store and per-flow cap of a half of pool workers.
 func WorkerCap(pool int) int { return workerCap(pool) }
+
+// QueuedSizes is the Entry.Size of each call queued in half i, smallest
+// first: what the scheduler was handed to charge.
+func QueuedSizes(s syncer.Syncer, i int) []int64 {
+	h := s.(*pool).halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []int64
+	for e := range h.waiting {
+		out = append(out, e.Size)
+	}
+	slices.Sort(out)
+	return out
+}
