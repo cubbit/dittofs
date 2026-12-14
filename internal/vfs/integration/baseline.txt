@@ -6,11 +6,12 @@
 # Compare: benchstat -ignore commit,device-raw baseline.txt new.txt, since both lines change on every run and benchstat compares nothing without it.
 # No headroom is set, since these figures miss RFC 8 section 15.4 in every run, and each miss is a design finding:
 #   transactions per burst, bounded at 1 per journal per burst, with one journal in this composition:
-#     B5/append 5, 4, 4 (#8139), B5/overwrite 5, 6, 5, 5 (#7823), B9/stable 10, 12, 12, 11 (#8139).
+#     B5/append 5, 4, 4 (#8139), B5/overwrite 5, 6, 5, 5 (#7823), B9/stable 10, 12, 12, 11 (#8139),
+#     B9/stable-unheld 8, 6, 9, 5 (#8139), B9/stable-held 9, 9, 7, 9 (#8139).
 #   B7 fsync p99 within 2x of B5's: 3.18x of B5/overwrite at the medians, 2.32x to 3.93x across every pair of runs.
 #   B9 stable write p99 within 2x of unstable: 145x at the medians, 120x to 151x across every pair of runs.
 #   B9 stable-held write p99 within 2x of stable-unheld: 7.3x at the medians, 6.5x to 9.0x across every pair of runs.
-# Left out, both in #8138: B5/append-interval (its one run failed: 5 existence transactions in 2 existence intervals), and the fourth B5/append run (1 transaction wrote a file record on an fsync path).
+# No result line was printed where a run failed, both in #8138: B5/append-interval (its one run: 5 existence transactions in 2 existence intervals), and the fourth B5/append run (1 transaction wrote a file record on an fsync path).
 # The other figures are tracked, not gated. B5/append has 3 samples, too few for benchstat to flag a change.
 # Run: DITTOFS_BENCH_DIR=<a directory on the device under test> dt run engine-bench
 goos: linux
