@@ -89,32 +89,76 @@ func TestShareSeal_HeadroomAtHalf(t *testing.T) {
 	}
 }
 
-// TestShareSeal_OtherScopesSealNothing is a zero-scope pass and a
-// segment-set pass: neither seals the active segment.
-func TestShareSeal_OtherScopesSealNothing(t *testing.T) {
-	for name, scope := range map[string]func(core.SegmentID) reclaim.Scope{
-		"zero": func(core.SegmentID) reclaim.Scope { return reclaim.Scope{} },
-		"segment set": func(seg core.SegmentID) reclaim.Scope {
-			return reclaim.Scope{Share: copyTag, Segments: []core.SegmentID{seg}}
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			p := &passFixture{f: newCopyFixtureBounded(t, nil, sealMax, copyHeadroomRecords)}
-			rec, _, _ := p.f.plant(t, copyTag, copyFile(1), []byte("unreclaimed bytes in an active segment"), 0)
-			p.f.waitSpares(t)
-			before := p.f.core.Stats().Counters.HeadroomDraws
+// TestSegmentSetScopeSealsNothing: a pass naming a segment set seals nothing;
+// the segments it names are the caller's to have sealed.
+func TestSegmentSetScopeSealsNothing(t *testing.T) {
+	p := &passFixture{f: newCopyFixtureBounded(t, nil, sealMax, copyHeadroomRecords)}
+	rec, _, _ := p.f.plant(t, copyTag, copyFile(1), []byte("unreclaimed bytes in an active segment"), 0)
+	p.f.waitSpares(t)
+	before := p.f.core.Stats().Counters.HeadroomDraws
 
-			if _, err := p.f.core.Repack(t.Context(), copySegCap, scope(rec.Segment)); err != nil {
-				t.Fatalf("Repack: %v", err)
-			}
+	if _, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{Share: copyTag, Segments: []core.SegmentID{rec.Segment}}); err != nil {
+		t.Fatalf("Repack: %v", err)
+	}
+	if st, err := p.f.set.State(rec.Segment); err != nil || st != segment.Active {
+		t.Errorf("segment %d is in state %v (%v) after a segment-set pass, want it still Active", rec.Segment, st, err)
+	}
+	if got := p.f.core.Stats().Counters.HeadroomDraws; got != before {
+		t.Errorf("headroom draws moved from %d to %d, want a pass that seals nothing to draw nothing", before, got)
+	}
+}
 
-			if st, err := p.f.set.State(rec.Segment); err != nil || st != segment.Active {
-				t.Errorf("segment %d is in state %v (%v) after a %s pass, want it still Active", rec.Segment, st, err, name)
-			}
-			if got := p.f.core.Stats().Counters.HeadroomDraws; got != before {
-				t.Errorf("headroom draws moved from %d to %d, want a pass that seals nothing to draw nothing", before, got)
-			}
-		})
+// TestZeroScopeSeal_AtLimit is a zero-scope pass at the journal's limit: the
+// journal-wide capacity scope seals the active segment holding the
+// unreclaimed bytes, selects it and returns its storage.
+func TestZeroScopeSeal_AtLimit(t *testing.T) {
+	p := &passFixture{f: newCopyFixtureBounded(t, nil, sealMax, copyHeadroomRecords)}
+	file := copyFile(1)
+	rec, _, _ := p.f.plant(t, copyTag, file, []byte("unreclaimed bytes in an active segment"), 0)
+	p.f.plantDead(t, file)
+	p.f.waitSpares(t)
+	atLimit(t, p)
+	before := p.f.core.Stats()
+
+	freed, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{})
+	if err != nil {
+		t.Fatalf("Repack with a zero scope: %v", err)
+	}
+	if !p.setGone(rec.Segment) {
+		t.Errorf("segment %d is still in the set after a zero-scope pass, want it sealed, selected and retired", rec.Segment)
+	}
+	if freed <= 0 {
+		t.Errorf("the pass freed %d bytes, want the sealed segment's storage back", freed)
+	}
+	if got := p.f.core.Stats().Counters.HeadroomDraws - before.Counters.HeadroomDraws; got != 1 {
+		t.Errorf("headroom draws rose by %d, want 1: the seal marker draws on the headroom", got)
+	}
+}
+
+// TestSealer_ZeroScopeSkipsAFullyLiveSegment: a zero-scope seal leaves an
+// active segment whose payload is all live alone. Sealed early it would
+// return its free tail, then fail the selector's floor and hold the stream's
+// one seal slot until it went.
+func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
+	p := &passFixture{f: newCopyFixture(t)}
+	live := func(id core.SegmentID) int64 {
+		b := p.f.ix.SegmentBytes(id)
+		return b.Held + b.Retained
+	}
+	sl := reclaim.NewSealer(p.f.core.Streams(), p.f.set, live, nil, nil, nil)
+	file := copyFile(1)
+	rec, _, _ := p.f.plant(t, copyTag, file, []byte("fully live payload"), 0)
+
+	if n := sl.SealAll(); n != 0 {
+		t.Fatalf("SealAll sealed %d segments, want 0: the segment's payload is all live", n)
+	}
+	if st, _ := p.f.set.State(rec.Segment); st != segment.Active {
+		t.Fatalf("segment %d is in state %v, want it still Active", rec.Segment, st)
+	}
+
+	p.f.plantDead(t, file)
+	if n := sl.SealAll(); n != 1 {
+		t.Fatalf("SealAll sealed %d segments after a dead record landed, want 1", n)
 	}
 }
 
@@ -125,7 +169,11 @@ func TestShareSeal_OtherScopesSealNothing(t *testing.T) {
 func TestSealer_OnePerStreamUntilRetired(t *testing.T) {
 	p := &passFixture{f: newCopyFixture(t)}
 	file := copyFile(1)
-	sl := reclaim.NewSealer(p.f.core.Streams(), p.f.set, nil, nil, nil)
+	live := func(id core.SegmentID) int64 {
+		b := p.f.ix.SegmentBytes(id)
+		return b.Held + b.Retained
+	}
+	sl := reclaim.NewSealer(p.f.core.Streams(), p.f.set, live, nil, nil, nil)
 
 	first, _, _ := p.f.plant(t, copyTag, file, []byte("first"), 0)
 	if n := sl.SealShare(copyTag); n != 1 {

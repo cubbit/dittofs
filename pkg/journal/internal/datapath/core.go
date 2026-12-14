@@ -1151,7 +1151,10 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			Count:    c.cap.CopyLanded,
 			Transfer: c.cap.CopiesTransfer,
 		},
-		Sealer: reclaim.NewSealer(c.streams, state.Set, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
+		Sealer: reclaim.NewSealer(c.streams, state.Set, func(id core.SegmentID) int64 {
+			b := state.Index.SegmentBytes(id)
+			return b.Held + b.Retained
+		}, c.headroom.Admit, c.headroom.Drawn, c.headroom.Refund),
 	})
 	// The cut guard orders every drop's cut of a record against the pass's
 	// copies of it: every drop holds it (holdCut) before its cut, the copier
