@@ -253,7 +253,7 @@
   status: fail
   fix: planned
   category: env
-  reason: 'Stops at line 19, its disk check: it wants the free space and the kept 125 GB input to exceed 385 GB, and the dedicated host''s root filesystem had 227 GB free on the 2 December night. Past it, its first SMB call (line 22) fails as every scenario''s does (#3615); past that, the upload drain of a 125 GB file stopped making progress on v1, at `dfsctl system drain-uploads --timeout 120m` (#2910).'
+  reason: 'Stops at line 19, its disk check: it wants the free space and the kept 125 GB input to exceed 385 GB, three copies of the input and 10 GB, and the dedicated host has one 437 GB filesystem, so it never passes there. Past it, its first SMB call (line 22) fails as every scenario''s does (#3615).'
   issue: '#7299'
   message: ': line 19: test'
 - test: test/scenarios/92-smb-fslogix-container-xl.sh
