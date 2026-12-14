@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,8 +52,11 @@ const (
 	// age tick or more per step.
 	stallStep = 10 * time.Second
 	// fillSteps is the steps of stallStep in which OffloadHealth's writer fills
-	// the journal: 15 minutes, three times stallBound.
-	fillSteps = 90
+	// the journal: three times stallBound.
+	fillSteps = int64(3 * stallBound / stallStep)
+	// conflictWait bounds one pass of OffloadHealth in real time: its commit
+	// conflicts on every try, and the store retries it until its context ends.
+	conflictWait = 100 * time.Millisecond
 	// healthFile is the bytes each small file of these rows holds.
 	healthFile = 8192
 	// stranded is the bytes left under a tag no share names.
@@ -98,30 +102,31 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 	}
 
 	puts := countPuts(t, r)
+	putProbe := memory.Rule{Op: "health", Dir: remote.DirPut}
 	legs := []struct {
 		name  string
 		cause error
 		// fault makes the store put-unhealthy and returns its lift.
 		fault func() (lift func())
-		// first: the flow learns of the fault before the leg's file is
-		// written, so no pass offloads it in between.
-		first bool
 	}{
 		{"every put fails", errPutsDown, func() func() {
-			return r.Inject(memory.Rule{Op: "put"}, memory.Fail(errPutsDown))
-		}, false},
+			// Every put, the put probe's included, so the flow sees it too.
+			a := r.Inject(memory.Rule{Op: "put"}, memory.Fail(errPutsDown))
+			b := r.Inject(putProbe, memory.Fail(errPutsDown))
+			return func() { a(); b() }
+		}},
 		{"the recheck reports drift", errDrift, func() func() {
-			return r.Inject(memory.Rule{Op: "health", Dir: remote.DirPut}, memory.Fail(errDrift))
-		}, true},
+			return r.Inject(putProbe, memory.Fail(errDrift))
+		}},
 	}
 	for i, leg := range legs {
 		lift := leg.fault()
-		if leg.first {
-			settled(t, leg.name+": the flow reports the store put-unhealthy", func() bool {
-				f.Clock.Advance(stallStep)
-				return f.FlowHealth(remote.DirPut) != nil
-			})
-		}
+		// The flow learns of the fault before the leg's file is written, so no
+		// pass offloads it in between and no put is counted before it.
+		settled(t, leg.name+": the flow reports the store put-unhealthy", func() bool {
+			f.Clock.Advance(stallStep)
+			return f.FlowHealth(remote.DirPut) != nil
+		})
 		_, dirty := f.File(fmt.Sprintf("dirty-%d", i))
 		offWrite(t, f, dirty, 0, pattern(healthFile, uint64(20+i)))
 		ageOut(f)
@@ -132,11 +137,15 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 			return stalledBy(f, f.Share.ID, leg.cause)
 		})
 
-		// Passes stop: none attempts a put once the store is put-unhealthy.
+		// Passes stop: a pass over a put-unhealthy store is skipped and its
+		// files returned, never failed, and none attempts a put. The syncer
+		// refuses puts itself, so the answer is the check; the count backs it.
 		before := puts.Load()
 		for range 3 {
 			f.Clock.Advance(stallStep)
-			_ = f.RunPass(bounded(t), f.Share.ID)
+			if err := f.RunPass(bounded(t), f.Share.ID); err != nil {
+				t.Errorf("%s: a pass over the put-unhealthy store answered %v, want it skipped with nil", leg.name, err)
+			}
 		}
 		if got := puts.Load(); got != before {
 			t.Errorf("%s: %d puts attempted once offload_stalled stood, want none", leg.name, got-before)
@@ -144,8 +153,14 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 		if got := carvedOf(t, f, dirty, 0, healthFile); len(got) != 0 {
 			t.Errorf("%s: the dirty file has committed refs %v while the store is put-unhealthy, want none", leg.name, got)
 		}
-		if conds := f.E.Stats().Shares[f.Share.ID].Conditions; len(conds) != 1 || conds[0].Name != "offload_stalled" {
-			t.Errorf("%s: the share's conditions are %v, want offload_stalled alone, none naming reads", leg.name, names(conds))
+		conds := f.E.Stats().Shares[f.Share.ID].Conditions
+		if !slices.Contains(names(conds), "offload_stalled") {
+			t.Errorf("%s: the share's conditions are %v, want offload_stalled", leg.name, names(conds))
+		}
+		for _, c := range conds {
+			if strings.Contains(c.Name, "get") || strings.Contains(c.Detail, "get") {
+				t.Errorf("%s: the share raises %s (%s), naming the get direction while gets succeed", leg.name, c.Name, c.Detail)
+			}
 		}
 		if err := f.FlowHealth(remote.DirGet); err != nil {
 			t.Errorf("%s: the flow reports the store get-unhealthy (%v) while gets succeed", leg.name, err)
@@ -171,31 +186,34 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 func TestRFC8B_OffloadHealth(t *testing.T) {
 	f := offloadFixture(t)
 	_, id := f.File("a")
-	max := f.E.Stats().Journals[f.Dir].Stats.MaxBytes
-	if max == 0 {
+	capacity := f.E.Stats().Journals[f.Dir].Stats.MaxBytes
+	if capacity == 0 {
 		t.Fatal("the journal reports a capacity of 0 bytes, so no fill is bounded")
 	}
 	// Each write of the file's refs conflicts, so its store retries the
 	// commit until the commit's context ends, as a commit losing every race
-	// for the file does; the file's other records commit.
+	// for the file does; the file's other records commit. Each pass gets a
+	// short context of its own, so a retried commit ends in conflictWait.
 	f.FaultStore(conflictOn{describedFile(f, id) + "‖ref*"})
 
-	chunk := max / fillSteps
-	for off := int64(0); off+chunk <= max; off += chunk {
+	chunk := capacity / fillSteps
+	for off := int64(0); off+chunk <= capacity; off += chunk {
 		if err := boundedWrite(t, f, f.Share.ID, id, off, pattern(chunk, uint64(off))); err != nil {
-			t.Fatalf("the write at %d of a %d-byte journal, before offload_stalled: %v", off, max, err)
+			t.Fatalf("the write at %d of a %d-byte journal, before offload_stalled: %v", off, capacity, err)
 		}
 		f.Clock.Advance(stallStep)
-		_ = f.RunPass(bounded(t), f.Share.ID)
+		ctx, cancel := context.WithTimeout(t.Context(), conflictWait)
+		_ = f.RunPass(ctx, f.Share.ID) // its answer is the conflict, or its context's end
+		cancel()
 		if healthNamed(f, "journal_full") {
-			t.Fatalf("journal_full raised at %d of %d bytes before offload_stalled", off+chunk, max)
+			t.Fatalf("journal_full raised at %d of %d bytes before offload_stalled", off+chunk, capacity)
 		}
 		if stalledBy(f, f.Share.ID, metadata.ErrConflict) {
 			return
 		}
 	}
 	t.Fatalf("the journal took %d bytes over %v with no offload_stalled caused by the conflict; the share's conditions: %v",
-		max, fillSteps*stallStep, names(f.E.Stats().Shares[f.Share.ID].Conditions))
+		capacity, time.Duration(fillSteps)*stallStep, names(f.E.Stats().Shares[f.Share.ID].Conditions))
 }
 
 // §11.1 stranded_export_failed: a stranded tag's salvage export refused by
@@ -246,44 +264,47 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 }
 
 // §11.4 drain names its blocker: with one file whose offered reader fails
-// every read, WaitOffloaded waits; a second file, kept pending, is truncated
+// every read, WaitOffloaded waits; an older file, kept pending, is truncated
 // while it waits; at the wait's end the error names the failing file and
-// file_offload_failing, never the truncated one.
+// file_offload_failing, never the truncated one, which a drain naming its
+// oldest file left would name had the truncate not removed it.
+//
+// The wait's deadline is its context's, in real time, which the fixture's
+// clock cannot reach, so the row ends it by cancelling the context once the
+// truncate has returned: the deterministic form of the deadline passing.
 func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithSegmentCap(mebi),
 		enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
 
-	// A file of a whole segment first, so the failing file's bytes start in
-	// a later segment; that segment must hold none of the pad's bytes, or the
-	// pad's reads fail too and the drain could name it.
-	_, pad := f.File("pad")
-	pp := pattern(mebi, 52)
-	offWrite(t, f, pad, 0, pp)
+	// Every put is held from the start, so the truncated file stays pending:
+	// nothing of it commits before the truncate. The failing file never puts.
+	holdPuts(t, f.Remote())
+
+	// The truncated file fills a whole segment first, so the failing file's
+	// bytes start in a later one; that segment must hold none of the
+	// truncated file's bytes, or its reads would fail too.
+	_, truncated := f.File("truncated")
+	pt := pattern(mebi, 51)
+	offWrite(t, f, truncated, 0, pt)
 	_, failing := f.File("failing")
 	pf := pattern(healthFile, 53)
 	offWrite(t, f, failing, 0, pf)
 	ageOut(f)
 
 	bad := f.SegmentHolding(pf)
-	if image, err := f.Seam.Durable(bad); err != nil || bytes.Contains(image, pp[len(pp)-pageSize:]) {
-		t.Fatalf("segment %s holds the pad's last page too (%v), so the pad's reads would fail as well", bad, err)
+	if image, err := f.Seam.Durable(bad); err != nil || bytes.Contains(image, pt[len(pt)-pageSize:]) {
+		t.Fatalf("segment %s holds the truncated file's last page too (%v), so its reads would fail as well", bad, err)
 	}
 	f.FailReads(bad)
 
-	settled(t, "the pad offloaded and file_offload_failing raised naming the failing file", func() bool {
+	// The first pass holds the truncated file in its put; later passes skip
+	// that file and offer the failing one.
+	goPass(t, f)
+	settled(t, "file_offload_failing raised naming the failing file", func() bool {
 		f.Clock.Advance(enginetest.Settings.OffloadRetryMax)
 		_ = f.RunPass(bounded(t), f.Share.ID)
-		return covered(carvedOf(t, f, pad, 0, mebi), entity.Extent{Length: mebi}) &&
-			healthNamed(f, "file_offload_failing", failing.String())
+		return healthNamed(f, "file_offload_failing", failing.String())
 	})
-
-	// The truncated file stays pending: its put is held, so nothing of it
-	// commits before the truncate.
-	holdPuts(t, f.Remote())
-	_, truncated := f.File("truncated")
-	offWrite(t, f, truncated, 0, pattern(healthFile, 51))
-	ageOut(f)
-	goPass(t, f)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -297,7 +318,7 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 		t.Fatalf("WaitOffloaded returned %v with a failing file left, want it waiting", err)
 	case <-time.After(notReturned):
 	}
-	if got := carvedOf(t, f, truncated, 0, healthFile); len(got) != 0 {
+	if got := carvedOf(t, f, truncated, 0, mebi); len(got) != 0 {
 		t.Fatalf("the truncated file has committed refs %v before its truncate, so the truncate proves nothing", got)
 	}
 	if err := f.E.Truncate(bounded(t), f.Share.ID, truncated, 0); err != nil {
@@ -313,10 +334,8 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 	if !strings.Contains(msg, failing.String()) || !strings.Contains(msg, "file_offload_failing") {
 		t.Errorf("WaitOffloaded's error %q, want it naming file %v and file_offload_failing", msg, failing)
 	}
-	for what, id := range map[string]entity.FileID{"truncated": truncated, "pad": pad} {
-		if strings.Contains(msg, id.String()) {
-			t.Errorf("WaitOffloaded's error %q names the %s file %v", msg, what, id)
-		}
+	if strings.Contains(msg, truncated.String()) {
+		t.Errorf("WaitOffloaded's error %q names the truncated file %v, older but removed", msg, truncated)
 	}
 }
 
@@ -358,13 +377,14 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 		stuckRemoval(t, f, f.Share.ID, id)
 		settled(t, fmt.Sprintf("stuck run %d dispatched", i+1), func() bool { return running(one) == i+1 })
 	}
-	theirs := healthSecondFile(t, f, "theirs")
+	theirs := secondOf(t, f, "theirs")
 	if _, err := f.E.Write(bounded(t), f.Second.ID, theirs, 0, pattern(healthFile, 70), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Fatalf("write the other tenant's file: %v", err)
 	}
 
-	// Past the overdue edge, not on it; then the clock stays still.
-	f.Clock.Advance(2*limits.RunTimeout + time.Second)
+	// Exactly to the overdue bound, so a raise later than it fails; then the
+	// clock stays still.
+	f.Clock.Advance(2 * limits.RunTimeout)
 	settled(t, "work_queue_stalled raised naming the source and the tenant", func() bool {
 		return healthNamedNumber(f, "work_queue_stalled", uint64(one), removalSource)
 	})
@@ -375,28 +395,45 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 		t.Fatalf("truncate the other tenant's file: %v", err)
 	}
 	settled(t, "the other tenant's removal finishes while the first's runs are stuck", func() bool {
-		return len(healthUnfinished(t, f, f.Second.ID)) == 0
+		f.Clock.Advance(removalBackoff)
+		return len(healthUnfinished(t, f, f.Second)) == 0
 	})
+	// With a slot free, liveness holds past the watchdog's bound.
+	stepPastWatchdog(t, f)
 	if err := f.Liveness(); err != nil {
-		t.Errorf("liveness fails with a slot of the source free: %v", err)
+		t.Errorf("liveness fails with a slot of the source free, %v on: %v", watchdogBound, err)
 	}
 
 	// The last slot held too, and one more removal due: every slot of a
 	// source with an entry due holds an overdue run.
 	f.BlockNextRun(removalSource, other)
-	again := healthSecondFile(t, f, "again")
+	again := secondOf(t, f, "again")
 	stuckRemoval(t, f, f.Second.ID, again)
 	settled(t, "the last slot's run dispatched", func() bool { return running(other) == 1 })
 	_, due := f.File("due")
 	stuckRemoval(t, f, f.Share.ID, due)
 	settled(t, "the last removal due", func() bool { return shardWork(f, one).Pending > 0 })
 
-	f.Clock.Advance(2*limits.RunTimeout + watchdogBound + time.Second)
+	// The same steps as with a slot free: only the held slots differ.
+	f.Clock.Advance(2 * limits.RunTimeout)
+	stepPastWatchdog(t, f)
 	loop := "engine.sched." + f.Dir
-	settled(t, "liveness failing naming the scheduler's loop", func() bool {
-		err := f.Liveness()
-		return err != nil && (strings.Contains(err.Error(), loop) || strings.Contains(err.Error(), removalSource))
-	})
+	err := f.Liveness()
+	if err == nil || !strings.Contains(err.Error(), loop) && !strings.Contains(err.Error(), removalSource) {
+		t.Errorf("liveness = %v with every slot of %q overdue and an entry due, want it failing naming %q or the source", err, removalSource, loop)
+	}
+}
+
+// stepPastWatchdog moves the clock past the watchdog's bound in steps below
+// it, waiting after each for a timer to be armed again, the turn the engine's
+// loops show, so a watchdog that only checks a heartbeat's age cannot pass or
+// fail by timing alone.
+func stepPastWatchdog(t *testing.T, f *enginetest.Fixture) {
+	t.Helper()
+	for moved := time.Duration(0); moved <= watchdogBound; moved += stallStep {
+		f.Clock.Advance(stallStep)
+		settled(t, "a timer armed again after the clock's step", func() bool { return f.Clock.Pending() > 0 })
+	}
 }
 
 // §2.5 join: Close with an offload parked in a stalled put closes no
@@ -481,8 +518,10 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	})
 
 	// Retried at the cap: an hour of retries on, both items are still held,
-	// neither dropped nor expired. Each step waits for the retry's timer to be
-	// armed again before the next.
+	// neither dropped nor expired. Each step waits for a timer to be armed
+	// again and both items backing off before the next. The retry's own timer
+	// cannot be awaited by its duration, since the scheduler jitters it, and no
+	// figure counts retries.
 	for range wedgeHorizon / removalCap {
 		f.Clock.Advance(removalCap)
 		settled(t, "the wedged items backing off again", func() bool {
@@ -639,11 +678,11 @@ func healthSettle(t *testing.T, f *enginetest.Fixture, h entity.Handle) {
 	})
 }
 
-// healthUnfinished is the removals of share s not yet pruned.
-func healthUnfinished(t *testing.T, f *enginetest.Fixture, s entity.ShareID) []metadata.UnfinishedRemoval {
+// healthUnfinished is the removals of share s, on its shard, not yet pruned.
+func healthUnfinished(t *testing.T, f *enginetest.Fixture, s engine.Share) []metadata.UnfinishedRemoval {
 	t.Helper()
 	var out []metadata.UnfinishedRemoval
-	for u, err := range f.FS.Store.Content().UnfinishedRemovals(t.Context(), s, 0) {
+	for u, err := range f.FS.Store.Content().UnfinishedRemovals(t.Context(), s.ID, uint64(s.Shard)) {
 		if err != nil {
 			t.Fatalf("UnfinishedRemovals: %v", err)
 		}
@@ -656,17 +695,10 @@ func healthUnfinished(t *testing.T, f *enginetest.Fixture, s entity.ShareID) []m
 // not yet pruned.
 func healthPending(t *testing.T, f *enginetest.Fixture, id entity.FileID) bool {
 	t.Helper()
-	for _, u := range healthUnfinished(t, f, f.Share.ID) {
+	for _, u := range healthUnfinished(t, f, f.Share) {
 		if u.File == id {
 			return true
 		}
 	}
 	return false
-}
-
-// healthSecondFile creates a regular file on the second share.
-func healthSecondFile(t *testing.T, f *enginetest.Fixture, name string) entity.FileID {
-	t.Helper()
-	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, name, metadata.Regular(0o644))
-	return file.ID
 }

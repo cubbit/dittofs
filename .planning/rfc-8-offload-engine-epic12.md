@@ -337,7 +337,8 @@ pkg/engine/enginetest/
   fixture.go              T12.5  CrashAll, beside Crash
   restart.go              T12.4  WithDevices, the acknowledgements, a journal owing a reconcile
   material.go             T12.5  the material controls; WithoutGates
-  work.go                 T12.6  BlockNextRun, Liveness, FlowHealth
+  work.go                 T12.6  BlockNextRun, Liveness
+  remote.go               T12.6  FlowHealth, beside Remote
   salvage.go              T12.6  SalvageTo, LeaveTag
   fixture.go              T12.6  PutRecord, beside FaultStore
 pkg/engine/conformance/
@@ -603,9 +604,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   engine's work queue is not built` until epic 14, its release also registered with the test's
   cleanup. Proposed, in `work.go`: `Liveness() error`, the watchdog's verdict over the scheduler's
   loops on the fixture's clock, refusing with `fixture: the work scheduler's watchdog is not built`,
-  made real by epic 14's T14.1; `FlowHealth(d remote.Direction) error`, the share's syncer flow's
+  made real by epic 14's T14.1. Proposed, in `remote.go`: `FlowHealth(d remote.Direction) error`, the share's syncer flow's
   `Health(d)`, the store's own state the rows read instead of the engine's `Stats`, refusing with
-  `fixture: the share's syncer flow is not built`, made real by epic 16. Proposed, in `salvage.go`,
+  `fixture: the share's syncer flow is not built`, made real by epic 16's T16.1. Proposed, in `salvage.go`,
   made real by epic 20's T20.3: `SalvageTo(dir string)`, refusing with `fixture: the salvage export
   is not built`, and `LeaveTag(tag journal.ShareTag, n int64)`, n bytes left on the real journal
   under a tag no share record names, for the next restart to strand, refusing with `fixture: the
@@ -623,12 +624,12 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   for that reason instead of the one the row sets. The export is refused by naming a path under a
   regular file, which refuses even a root process. An
   offered reader that fails every read is a `Seam.SetFault` rule on the file's segment. Rows read
-  conditions from `Stats().Journals[dir].Conditions` and the scheduler's figures from
+  conditions from `Stats()` in every scope, the node's, the journal's and each share's, and the scheduler's figures from
   `JournalStats.Work` by source and shard.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
-  | §11.1 health per direction | `TestRFC8B_HealthPerDirection` | c, ch, s | carver | 20 |
+  | §11.1 health per direction | `TestRFC8B_HealthPerDirection` | c, ch, s; `FlowHealth` (epic 16) | carver | 20 |
   | §11.1 offload health | `TestRFC8B_OffloadHealth` | c, ch, s | carver | 20 |
   | §11.1 `stranded_export_failed` | `TestRFC8B_StrandedExportFailed` | ch; `LeaveTag`, `SalvageTo` | `fixture: the chain is not composed` | 20 |
   | §11.4 drain names its blocker | `TestRFC8B_DrainNamesItsBlocker` | c, ch, s | carver | 20 |

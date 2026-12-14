@@ -403,9 +403,9 @@ pkg/engine/
   internal/policy/        T16.6  Gates, Ungated (D6)
   enginetest/components.go  T16.1  WithSyncer composing nothing more (D9); Recorder
   enginetest/material.go  T16.6  WithoutGates made real
-  enginetest/remote.go    T16.1  Remote made real and RemoteOf added, over RFC 4's fault wrapper, two stores
+  enginetest/remote.go    T16.1  Remote made real and RemoteOf added, over RFC 4's fault wrapper, two stores; FlowHealth made real
   enginetest/offload.go   T16.3  RunPass made real; T16.10 PrimaryPair made real
-  enginetest/work.go      T16.1  FlowHealth made real; T16.3  BlockNextRun("offload") made real
+  enginetest/work.go      T16.3  BlockNextRun("offload") made real
   enginetest/ungated_on.go, ungated_off.go  T16.6  engine_ungated and !engine_ungated: ungatedDefaults, WithoutGates() under the tag
   conformance/ungated_canary_test.go  T16.6  engine_conformance && engine_ungated: TestRFC8A_DefaultFixtureIsUngated
   enginetest/fixture.go, unit.go  T16.1  the syncer and its stores on every engine; T16.9 the settings table with Target's section
@@ -468,7 +468,7 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
     `fixture: the offload pass is not built` for most.
     `Recorder()`, epic 12's D8 control for RFC 5's engine rows, made real: what the codec under the
     syncer recorded (RFC 4's outputs, such as its verification failures), read after the fact.
-    In `enginetest/work.go`, epic 12's `FlowHealth(d remote.Direction) error` made real: the
+    In `enginetest/remote.go`, epic 12's `FlowHealth(d remote.Direction) error` made real: the
     share's flow's `Health(d)` (RFC 3 §2.8), the store's own state in direction d, which epic 12's
     health rows read instead of the engine's `Stats`; until then it refuses with `fixture: the
     share's syncer flow is not built`.

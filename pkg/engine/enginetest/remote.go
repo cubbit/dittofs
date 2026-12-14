@@ -6,6 +6,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 )
 
@@ -18,6 +19,15 @@ import (
 func (f *Fixture) Remote() *memory.Wrapper {
 	f.t.Helper()
 	f.t.Fatal(refuse("the remote store"))
+	return nil
+}
+
+// FlowHealth is the share's syncer flow's Health(d) (RFC 3 §2.8), the store's
+// own state in direction d as the engine reads it: nil while healthy, else
+// the cause. It refuses by name until the fixture composes the syncer.
+func (f *Fixture) FlowHealth(d remote.Direction) error {
+	f.t.Helper()
+	f.t.Fatal(refuse("the share's syncer flow"))
 	return nil
 }
 
