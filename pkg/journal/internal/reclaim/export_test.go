@@ -5,6 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // ReadSource reads one record of seg whole through the unread set, the same
@@ -50,3 +51,9 @@ func (t *Tracker) ForgetPendingOf(rec Rec) bool { return t.forgetPendingOf(rec) 
 
 // ForgetSnapshotOf returns a clone of rec's forget snapshot.
 func (t *Tracker) ForgetSnapshotOf(rec Rec) []core.SegmentID { return t.forgetSnapshotOf(rec) }
+
+// WorthSealing reports worthSealing over rows, so a test can decide a row no
+// stream can be driven to hold: an active segment holding no record.
+func (s *Sealer) WorthSealing(rows []segment.Row, id core.SegmentID) bool {
+	return s.worthSealing(rows, id)
+}

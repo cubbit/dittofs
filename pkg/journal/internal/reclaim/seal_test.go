@@ -162,6 +162,39 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	}
 }
 
+// TestSealer_ZeroScopeSkipsAnEmptySegment: a zero-scope seal leaves an active
+// segment that holds no record alone: it has nothing to reclaim, and sealing it
+// would draw a headroom marker and hold the stream's one seal slot.
+func TestSealer_ZeroScopeSkipsAnEmptySegment(t *testing.T) {
+	const (
+		segID    core.SegmentID = 7
+		recBytes                = 100
+		overhead                = 40
+		liveByte                = recBytes - overhead
+	)
+	cases := []struct {
+		name string
+		row  segment.Row
+		live int64
+		want bool
+	}{
+		{"no record", segment.Row{ID: segID, State: segment.Active}, 0, false},
+		{"header-only records", segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, 0, true},
+		{"fully live payload", segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, liveByte, false},
+		{"dead payload", segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, 0, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := &passFixture{f: newCopyFixture(t)}
+			live := func(core.SegmentID) int64 { return c.live }
+			sl := reclaim.NewSealer(p.f.core.Streams(), p.f.set, live, nil, nil, nil)
+			if got := sl.WorthSealing([]segment.Row{c.row}, segID); got != c.want {
+				t.Fatalf("WorthSealing(%s) = %v, want %v", c.name, got, c.want)
+			}
+		})
+	}
+}
+
 // TestSealer_OnePerStreamUntilRetired seals a share's active segment, then
 // asks again while that segment is still in the set: the stream has rolled
 // onto a new active segment holding the share's bytes, and nothing seals it
