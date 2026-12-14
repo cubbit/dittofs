@@ -93,9 +93,10 @@ func awaitGrants(t *testing.T, hh *nfsclient.Host, n int) []nfsclient.Received {
 // resendUntil advances the filesystem's clock 10 s at a time until hh has
 // received n grants: the service sends an unanswered grant again every 10 s
 // on that clock, and rpcclient, on the same clock, holds a host whose call
-// failed back for 30 s. Each step waits for the grant itself, a bounded wait
-// only because the service's timer may be armed after the step's advance,
-// which the next step then reaches.
+// failed back for 30 s. Each step waits for the grant itself, bounded only by
+// a hang guard: a resend can reach a loaded host later than a short budget,
+// and advances paced to a budget the resend outlasts run the clock out from
+// under it before the grant lands.
 func (g *nlmRig) resendUntil(t *testing.T, hh *nfsclient.Host, n int) {
 	t.Helper()
 	for range 12 {
@@ -103,7 +104,7 @@ func (g *nlmRig) resendUntil(t *testing.T, hh *nfsclient.Host, n int) {
 			return
 		}
 		g.mem.Clock.Advance(10 * time.Second)
-		ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+		ctx, cancel := context.WithTimeout(t.Context(), callGuard)
 		_ = hh.Until(ctx, func() bool { return len(grants(hh)) >= n })
 		cancel()
 	}
