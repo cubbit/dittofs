@@ -150,8 +150,12 @@ func TestKillRemovesContainer(t *testing.T) {
 					}
 				}()
 			}
-			if _, err := Run(ctx, cells, o); err != nil {
+			rep, err := Run(ctx, cells, o)
+			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(log); err != nil { // no docker call at all: say what the cell did
+				t.Fatalf("no docker call (%v); the cell: %+v", err, rep.Outcomes)
 			}
 			got := calls(t, log)
 			run, rm := got[len(got)-2], got[len(got)-1]

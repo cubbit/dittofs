@@ -149,7 +149,7 @@ func TestTestsRunUnderTheirLimits(t *testing.T) {
 		t.Error("the test after the failures didn't run")
 	}
 	for _, test := range []string{"t/c.sh", "t/e.sh"} {
-		if alive(t, filepath.Join(root, test+".pid")) {
+		if outlived(t, filepath.Join(root, test+".pid")) {
 			t.Errorf("%s: the timed-out test's child outlived it", test)
 		}
 	}
@@ -167,7 +167,7 @@ func TestLeftoversAreKilled(t *testing.T) {
 	if o := rep.Outcomes[0]; o.Result != report.Passed {
 		t.Errorf("outcome %+v", o)
 	}
-	if alive(t, filepath.Join(root, "t/a.sh.pid")) {
+	if outlived(t, filepath.Join(root, "t/a.sh.pid")) {
 		t.Error("the process the test left behind outlived it")
 	}
 	if took > 3*time.Second {
@@ -175,9 +175,11 @@ func TestLeftoversAreKilled(t *testing.T) {
 	}
 }
 
-// alive reports whether the process whose pid is in file still runs. It only
-// looks: a pid can be reused, so a test never signals one.
-func alive(t *testing.T, file string) bool {
+// outlived reports whether the process whose pid is in file still runs ten
+// seconds on. A process is killed when it next runs, so one just sent SIGKILL
+// can still show as running on a loaded machine: the bounded wait is the
+// assertion. It only looks: a pid can be reused, so a test never signals one.
+func outlived(t *testing.T, file string) bool {
 	t.Helper()
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -187,8 +189,15 @@ func alive(t *testing.T, file string) bool {
 	if _, err := strconv.Atoi(pid); err != nil {
 		t.Fatalf("pid %q in %s", pid, file)
 	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
-	return err == nil && !strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		out, err := exec.Command("ps", "-o", "stat=", "-p", pid).Output()
+		if err != nil || strings.HasPrefix(strings.TrimSpace(string(out)), "Z") {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return true
+		}
+	}
 }
 
 // When the cell's limit passes, the running test is stopped and the rest
