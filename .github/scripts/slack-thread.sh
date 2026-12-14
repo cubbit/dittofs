@@ -11,6 +11,8 @@ set -uo pipefail
 
 API="${SLACK_API:-https://slack.com/api}"
 PROTO='=https'
+# decision: only Slack's API, or a loopback address for the test, may receive
+# the bearer token; any other value would send it elsewhere.
 case "$API" in
 	https://slack.com/api|https://slack.com/api/) PROTO='=https' ;;
 	http://127.0.0.1:*)
@@ -52,9 +54,18 @@ reason() {
 accepted() { jq -e '.ok == true' <<<"$1" >/dev/null 2>&1; }
 
 main() {
-	local file=$1 title text link blocks answer ts payload plain
+	local file="${1:-}" title text link blocks answer ts payload plain
+	if [ -z "$file" ]; then
+		echo "::warning::usage: $0 FILE"
+		return 0
+	fi
 	if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SLACK_CHANNEL_ID:-}" ]; then
 		echo "::notice::SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set; not posting the conformance score"
+		return 0
+	fi
+	SLACK_CHANNEL_ID="${SLACK_CHANNEL_ID//[[:space:]]/}"
+	if ! [[ $SLACK_BOT_TOKEN =~ ^xox[a-z]-[A-Za-z0-9-]+$ ]]; then
+		echo "::warning::SLACK_BOT_TOKEN is not a bot token"
 		return 0
 	fi
 	[[ $SLACK_CHANNEL_ID =~ ^[CG][A-Z0-9]{8,}$ ]] || {
@@ -70,6 +81,10 @@ main() {
 		return 0
 	fi
 	link=$(jq -r '.link // ""' "$file")
+	if [ -n "$link" ] && ! [[ $link =~ ^https?://[^[:space:]\<\>\|]+$ ]]; then
+		echo "::warning::$file has an unusable link"
+		return 0
+	fi
 	blocks=$(jq -c '.blocks // empty' "$file")
 
 	payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$title" \

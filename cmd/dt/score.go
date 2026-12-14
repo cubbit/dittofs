@@ -111,10 +111,13 @@ func newScore() *cobra.Command {
 // the newest one with a readable conformance result.
 const scoreBaselineRuns = 5
 
+// maxLinkBytes keeps a link well inside Slack's markup budget.
+const maxLinkBytes = 2000
+
 // validLink is an http(s) URL the Slack markup can carry: no <, >, | or
 // whitespace can break out of it.
 func validLink(s string) bool {
-	if len(s) > 2000 || strings.ContainsAny(s, "<>| \t\r\n") {
+	if len(s) > maxLinkBytes || strings.ContainsAny(s, "<>| \t\r\n") {
 		return false
 	}
 	u, err := url.Parse(s)

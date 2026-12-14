@@ -334,6 +334,20 @@ func TestScoreSlackCancellingCells(t *testing.T) {
 	}
 }
 
+// A planned cell that no run wrote is "gone" once, not also a second not-run line.
+func TestScoreSlackPlannedGoneOnce(t *testing.T) {
+	prev := report.Run{Name: "old", Cells: []report.Cell{mkSlackCell("pynfs/badger/0", 1, 0)}}
+	r := ScorePlanned(nil, []report.Run{prev}, []string{"pynfs/badger/0"})
+	var b bytes.Buffer
+	if err := r.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if strings.Contains(s, "pynfs/badger/0: not run") || !strings.Contains(s, "gone: pynfs/badger/0") {
+		t.Errorf("planned cell listed twice or not gone:\n%s", s)
+	}
+}
+
 // A one-protocol night prints one headline, not the overall line twice.
 func TestScoreSlackOneHeadline(t *testing.T) {
 	r := Score([]report.Run{{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 9, 1)}}},
@@ -345,6 +359,19 @@ func TestScoreSlackOneHeadline(t *testing.T) {
 	s := b.String()
 	if !strings.Contains(s, "NFS conformance:") || strings.Contains(s, "\nConformance:") {
 		t.Errorf("one headline not merged:\n%s", s)
+	}
+	// Two protocols with the same figure collapse to the overall headline.
+	r = Score([]report.Run{{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 5, 0),
+		mkSlackCell("wpts/badger-s3/1", 5, 0),
+	}}}, nil)
+	b.Reset()
+	if err := r.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s = b.String()
+	if !strings.HasPrefix(s, "Conformance:") || strings.Contains(s, "NFS conformance:") || strings.Contains(s, "SMB conformance:") {
+		t.Errorf("equal protocols did not collapse:\n%s", s)
 	}
 }
 

@@ -207,6 +207,24 @@ call "$WORK/score.json" >/dev/null
 same "a loopback look-alike posts nothing" "$(count)" 1
 contains "a loopback look-alike warns" "$(cat "$WORK/out")" "SLACK_API must be"
 
+# a token of the wrong shape, a padded channel and an unusable link are handled.
+setup
+SLACK_BOT_TOKEN='not a token'
+export SLACK_BOT_TOKEN
+call "$WORK/score.json" >/dev/null
+same "a malformed token posts nothing" "$(count)" 0
+contains "a malformed token warns" "$(cat "$WORK/out")" "is not a bot token"
+setup
+SLACK_CHANNEL_ID=' C0123456789 '
+export SLACK_CHANNEL_ID
+call "$WORK/score.json" >/dev/null
+same "a padded channel is trimmed" "$(count)" 2
+setup
+score "t" "x" "javascript:alert(1)" >"$WORK/badlink.json"
+call "$WORK/badlink.json" >/dev/null
+same "an unusable link posts nothing" "$(count)" 0
+contains "an unusable link warns" "$(cat "$WORK/out")" "has an unusable link"
+
 if [ "$FAILURES" -ne 0 ]; then
 	echo "$FAILURES failed"
 	exit 1

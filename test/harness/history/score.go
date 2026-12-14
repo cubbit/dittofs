@@ -613,7 +613,7 @@ func (r Report) summaryLines() []Line {
 }
 
 func sameLine(a, b Line) bool {
-	if a.Tests != b.Tests {
+	if a.Tests.Percent() != b.Tests.Percent() {
 		return false
 	}
 	switch {
@@ -622,7 +622,7 @@ func sameLine(a, b Line) bool {
 	case a.Previous == nil || b.Previous == nil:
 		return false
 	default:
-		return *a.Previous == *b.Previous
+		return a.Previous.Percent() == b.Previous.Percent()
 	}
 }
 
@@ -747,9 +747,13 @@ func (r Report) changedCellLines() []Line {
 
 // notableLines are the cells that must always be shown, even unchanged.
 func (r Report) notableLines() []Line {
+	gone := map[string]bool{}
+	for _, name := range r.Gone {
+		gone[name] = true
+	}
 	var out []Line
 	for _, l := range r.cellLines() {
-		if l.notable() {
+		if l.notable() && !gone[l.Name] {
 			out = append(out, l)
 		}
 	}
@@ -867,14 +871,14 @@ func fitSlack(body, tail string, limit int) string {
 	if tail != "" {
 		full = body + "\n" + tail
 	}
-	if len(full) <= limit {
+	if len(full)+1 <= limit {
 		return full + "\n"
 	}
 	if tail != "" && limit <= len(tail)+2 {
 		return tail + "\n"
 	}
 	lines := strings.Split(body, "\n")
-	budget := limit - len(tail) - 100
+	budget := limit - len(tail) - slackFitMargin
 	if budget < 1 {
 		budget = 1
 	}
@@ -1002,6 +1006,9 @@ func (r Report) thread() slackThread {
 			change := "new"
 			if !l.New && l.Previous != nil {
 				change = pctChange(l.Tests.Percent() - l.Previous.Percent())
+				if dp := l.Tests.Passed - l.Previous.Passed; dp != 0 {
+					change += fmt.Sprintf(" (%+d passed)", dp)
+				}
 			}
 			rows = append(rows, rawCells(l.Name, before, slackPercent(l.Tests), change))
 		}
@@ -1156,7 +1163,11 @@ func mdCell(s string) string {
 	return strings.ReplaceAll(strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s), "|", `\|`)
 }
 
+// slackLimit is below Slack's 40,000-character message limit.
 const slackLimit = 39000
+
+// slackFitMargin reserves the truncation note and the link when a message is cut.
+const slackFitMargin = 100
 
 // escapeSlack escapes what Slack markup reads.
 func escapeSlack(s string) string {
