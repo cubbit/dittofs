@@ -125,7 +125,7 @@ linters:
         source: "^\\s*\\Qa.Count = uint32(left)\\E\\s*$"
       - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/read.go\\E$"
         linters: [gosec]
-        source: "^\\s*\\Qreturn read3Res{Ok: &read3ResOk{Count: uint32(n), EOF: eof, Data: data}}, nil\\E\\s*$"
+        source: "^\\s*\\Qreturn read3Res{FileAttributes: attrs, Ok: &read3ResOk{Count: uint32(rd.N), EOF: rd.EOF, Data: protocol.Lend(buf, rd.N)}}, nil\\E\\s*$"
       - path: "(^|/)\\Qinternal/adapter/nfs/ops/v3/write.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn write3Res{FileWcc: d, Ok: &write3ResOk{Count: uint32(w.N), Committed: stableHow{How: committed}, Verf: w.Verifier}}, nil\\E\\s*$"
@@ -138,6 +138,9 @@ linters:
       - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QTimeDelta:       nfsTime{Seconds: int64(caps.TimeGranularity / time.Second), NSeconds: uint32(caps.TimeGranularity % time.Second)},\\E\\s*$"
+      - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qa.LeaseTime = uint32(lease / time.Second) // open state's lease, as the node set it\\E\\s*$"
       - path: "(^|/)\\Qinternal/adapter/nfs/ops/v4/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn nfsTime{Seconds: t.Unix(), NSeconds: uint32(t.Nanosecond())}\\E\\s*$"
@@ -441,6 +444,9 @@ linters:
       - path: "(^|/)\\Qinternal/vfs/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qcut := openstate.ByteRange{Offset: uint64(min(f.Size, ch.Size)), Length: ^uint64(0)}\\E\\s*$"
+      - path: "(^|/)\\Qinternal/vfs/attrs.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qf.Version = entity.MaxVersion(o.Version, entity.VersionOf(f.Version.Counter()+uint64(o.Above(f.Applied))))\\E\\s*$"
       - path: "(^|/)\\Qinternal/vfs/contenttest/suite.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qctx, want := t.Context(), bytes.Repeat([]byte{byte('a' + i)}, rounds)\\E\\s*$"
@@ -690,10 +696,22 @@ linters:
         source: "^\\s*\\QSyncedThrough: int64(binary.LittleEndian.Uint64(b[76:84])),\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
+        source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint32(dst, uint32(h.Offset))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
+        linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(body.Clone.Off))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(body.MTime))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Len))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(h.Extent.Off))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qdst = binary.LittleEndian.AppendUint64(dst, uint64(h.SyncedThrough))\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/format/record.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qoff := int64(binary.LittleEndian.Uint64(body[32:40]))\\E\\s*$"
@@ -1123,6 +1141,42 @@ linters:
       - path: "(^|/)\\Qpkg/secrets/envelope.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qenv = binary.BigEndian.AppendUint32(env, uint32(len(wrapped)))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qfc.deficit = satAdd(fc.deficit, int64(min(given, limit)))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qfunc bitOf(est int64) int { return bits.Len64(uint64(est)) - 1 }\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qhi, lo := bits.Mul64(uint64(size), uint64(time.Second))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qif hi >= uint64(x.rate) {\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qk.qsum += uint64(k.quantum())\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qk.qsum += uint64(q) * d\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qlimit := uint64(max(-fc.deficit, 0)) + uint64(q)\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qns, _ := bits.Div64(hi, lo, uint64(x.rate))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qreturn uint64(bits.TrailingZeros64(bits.RotateLeft64(w.mask, -int((round+1)%wheelSlots)))) + 1\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qreturn uint64(min((need-1)/q+1, wheelCap))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qs.wheelFlow(fc, sc.round+rounds(need-int64(given), ownQuantum(sc.st)))\\E\\s*$"
+      - path: "(^|/)\\Qpkg/syncer/pool/internal/sched/sched.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qsc.qsum += uint64(s.cls[sc.c].quantum())\\E\\s*$"
       - path: "(^|/)\\Qpkg/transform/chain/chainid.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qb := []byte{byte(len(steps))}\\E\\s*$"
@@ -1231,6 +1285,9 @@ linters:
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/compare.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qc.seed(path, \"ftbtime\", int64(fileTime(t)))\\E\\s*$"
+      - path: "(^|/)\\Qtest/fsfuzz/fuzz/gen.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qwant := 1 + int(r.Below(3)) // 1..3\\E\\s*$"
       - path: "(^|/)\\Qtest/fsfuzz/fuzz/runner.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreq.Attrs = uint32(v)\\E\\s*$"
@@ -1273,6 +1330,9 @@ linters:
       - path: "(^|/)\\Qtest/fuzz/trace.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbuf[0] = byte(slices.Index(table[:], step.Op))\\E\\s*$"
+      - path: "(^|/)\\Qtest/harness/fixture/server.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qif gid := uint32(os.Getgid()); slices.Contains(s.f.Users, \"self\") && gid != 0 {\\E\\s*$"
       - path: "(^|/)\\Qtest/harness/fixture/server.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Quid := uint32(os.Getuid())\\E\\s*$"
