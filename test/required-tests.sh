@@ -74,7 +74,8 @@ done < <(jq -r '.packages | keys[]' "$MANIFEST")
 if [ "$status" -ne 0 ]; then
 	echo >&2
 	echo "A name above is missing, renamed, skipped or failing. These tests pin" >&2
-	echo "authorization and encryption gates whose removal is otherwise silent." >&2
+	echo "gates whose removal is otherwise silent: an authorization, encryption or" >&2
+	echo "squashing check, or the engine's import rule." >&2
 	echo >&2
 	echo "If the test moved or was renamed, update test/required-tests.json in the" >&2
 	echo "same change. If it should no longer exist, delete the entry there and say" >&2

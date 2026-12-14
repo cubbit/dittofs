@@ -38,8 +38,11 @@ suites:
       # platform, so they are vetted for Windows and macOS beside the host's own.
       - { sh: 'for os in windows darwin; do GOOS=$os go vet ./pkg/adapter/... ./pkg/resources/... ./internal/adapter/... || exit 1; done' }
       - go run ./test/spec-citations          # the MS-FSCC, MS-FSA and MS-SMB2 citations
-      # The tests that pin an authorization or encryption gate, run by name: the edit that
-      # reopens a gate can delete its test in the same change.
+      # The tests that pin a gate whose removal is silent, run by name: the edit that
+      # reopens a gate can delete its test in the same change. Pinning also runs them when
+      # the change they guard is elsewhere — the unit cell narrows to the packages a diff
+      # touches, so the engine's import rule, which walks its own subtree, is otherwise
+      # left out by a change to one of its subpackages.
       - test/required-tests.sh
       # The build that ships, then the FoundationDB backend, which builds only with its tag.
       - golangci-lint run --timeout=5m
