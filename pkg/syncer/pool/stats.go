@@ -46,6 +46,10 @@ func byClass[T any](v [classes]T) syncer.ByClass[T] {
 // Flow.Close let finish may still be running on it, and flows stay listed
 // after Close, which closes them in the halves but not in the registry.
 //
+// Each counter is read atomically, but the counters are not read together,
+// so across fields they can disagree while calls move: a call being
+// dispatched may show in neither a store's busy count nor its queue depth.
+//
 // ponytail: Waiters equals QueueDepth, since no caller joins another yet.
 // Add the joined callers to it when fetches join.
 func (p *pool) Stats() syncer.Stats {

@@ -60,14 +60,14 @@ type env struct {
 	nonces atomic.Uint64
 
 	mu     sync.Mutex
-	census map[remote.Name][]transform.Encoded // what keep recorded, for the codec's Census
+	census map[remote.Name][]transform.Encoded // what each put stored, for the codec's Census
 }
 
-// newEnv builds an env with the two pool sizes and a codec cutting chunks of
-// at most maxChunk bytes, on the clock the standard library's time gives:
-// inside a testing/synctest bubble the bubble's, outside one the wall clock.
-// Inside a bubble, build it there. Its cleanup closes the syncer.
-func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
+// newCodec builds the store half of an env: the codec, cutting chunks of at
+// most maxChunk bytes, over a fresh in-memory store under the fault wrapper,
+// with the empty chain pinned, and the figures pool.New reads from them. It
+// builds no syncer.
+func newCodec(tb testing.TB, maxChunk int) *env {
 	tb.Helper()
 	ctx := context.Background()
 	c, err := chain.NewChain(ctx, nil, keystest.NewMemory(), chain.Deps{
@@ -88,28 +88,14 @@ func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
 		tb.Fatalf("WriteHeaderLen(%d): unknown version", envVersion)
 	}
 	chunkMax := max(maxChunk, envMax)
-	e := &env{pin: pin, clock: newEnvClock(), census: map[remote.Name][]transform.Encoded{}}
+	e := &env{pin: pin, census: map[remote.Name][]transform.Encoded{}}
 	e.cfg = pool.Config{
-		UploadWorkers: up,
-		FetchWorkers:  fetch,
-		Max:           int64(chunkMax),
-		MaxDecodeLen:  int64(c.MaxDecodeLen(chunkMax)),
-		HeaderCap:     int64(hdr),
-		BlockTarget:   envTarget,
-		MaxChunks:     envMaxChunks,
-		Clock:         e.clock,
-		Logger:        slog.New(slog.DiscardHandler),
+		Max:          int64(chunkMax),
+		MaxDecodeLen: int64(c.MaxDecodeLen(chunkMax)),
+		HeaderCap:    int64(hdr),
+		BlockTarget:  envTarget,
+		MaxChunks:    envMaxChunks,
 	}
-	if e.s, err = pool.New(e.cfg); err != nil {
-		tb.Fatalf("New(%+v) = %v, want nil", e.cfg, err)
-	}
-	tb.Cleanup(func() {
-		// A test that closed the syncer itself is refused here as closed.
-		if err := e.s.Close(); err != nil && !errors.Is(err, remote.ErrInvalid) {
-			tb.Errorf("Close = %v, want nil or remote.ErrInvalid", err)
-		}
-	})
-
 	e.mem = memory.New(time.Now, remote.ChecksumNone)
 	e.w = memory.Wrap(e.mem)
 	e.codec, err = codec.New(e.w, codec.Config{
@@ -127,23 +113,35 @@ func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
 	return e
 }
 
+// newEnv builds an env with the two pool sizes over newCodec's store half, on
+// the clock the standard library's time gives: inside a testing/synctest
+// bubble the bubble's, outside one the wall clock. Inside a bubble, build it
+// there. Its cleanup closes the syncer.
+func newEnv(tb testing.TB, up, fetch, maxChunk int) *env {
+	tb.Helper()
+	e := newCodec(tb, maxChunk)
+	e.clock = newEnvClock()
+	e.cfg.UploadWorkers, e.cfg.FetchWorkers = up, fetch
+	e.cfg.Clock, e.cfg.Logger = e.clock, slog.New(slog.DiscardHandler)
+	var err error
+	if e.s, err = pool.New(e.cfg); err != nil {
+		tb.Fatalf("New(%+v) = %v, want nil", e.cfg, err)
+	}
+	tb.Cleanup(func() {
+		// A test that closed the syncer itself is refused here as closed.
+		if err := e.s.Close(); err != nil && !errors.Is(err, remote.ErrInvalid) {
+			tb.Errorf("Close = %v, want nil or remote.ErrInvalid", err)
+		}
+	})
+	return e
+}
+
 // register registers e's codec as store "a", both probes on, and opens the
 // flow e.f on it.
 func (e *env) register(tb testing.TB) {
 	tb.Helper()
 	e.id = registerStore(tb, e.s, "a", e.codec)
 	e.f = openFlow(tb, e.s, e.id)
-}
-
-// newPut is the put of src's block under the name it mints from nonce, as
-// production mints it.
-func (e *env) newPut(nonce [16]byte, src []remote.Chunk) (remote.Name, *codec.Put) {
-	ids := make([][32]byte, len(src))
-	for i, c := range src {
-		ids[i] = c.Hash
-	}
-	name := codecName(nonce, e.pin.ID(), ids)
-	return name, e.codec.NewPut(name, nonce, e.pin, chunksOf(src))
 }
 
 // chunksOf yields cs, read-only, on every range.
@@ -157,16 +155,7 @@ func chunksOf(cs []remote.Chunk) iter.Seq2[remote.Chunk, error] {
 	}
 }
 
-// keep records the census p stored under name, so a Get of name decodes.
-// Call it once p's Attempt has returned nil.
-func (e *env) keep(name remote.Name, p *codec.Put) {
-	_, enc := p.Stored()
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.census[name] = enc
-}
-
-// censusOf answers the codec's census lookups from what keep recorded.
+// censusOf answers the codec's census lookups from what each put recorded.
 func (e *env) censusOf(_ context.Context, name remote.Name) ([]transform.Encoded, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -194,7 +183,8 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 
 // suitePut is Env.NewPut: the put of src's block under a name minted from a
 // fresh nonce, the chain and src's chunk IDs, which ranging src once gives.
-// Its Attempt records the census once it stores the block.
+// Its Attempt records the block's census once it stores it, so a Get of the
+// name decodes; the env keeps one entry per block put for its whole life.
 func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 	var ids [][32]byte
 	for c, err := range src {
@@ -213,7 +203,10 @@ func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 			if err := p.Attempt(ctx, m); err != nil {
 				return err
 			}
-			e.keep(name, p)
+			_, enc := p.Stored()
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.census[name] = enc
 			return nil
 		},
 		Stored: func() []remote.ChunkRange {
@@ -388,17 +381,16 @@ func TestGroupASuiteOverTheInMemoryStore(t *testing.T) {
 
 // An upload under a Link on every call ends exactly its link time after it
 // starts on the env's clock: the per-call time plus the per-byte time of
-// every byte of the block, never sooner. The 10 s link costs no real time,
+// every byte of the block, never sooner. Neither link costs real time,
 // since the bubble's clock jumps once every goroutine waits.
 func TestOpenerUploadUnderLinkTakesExactlyItsLinkTime(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	for _, tc := range []struct {
 		name             string
 		perCall, perByte time.Duration
-		realBound        bool // the run's wall time is checked against perCall
 	}{
-		{"1 s per call", time.Second, time.Microsecond, false},
-		{"10 s per call", 10 * time.Second, 0, true},
+		{"1 s per call", time.Second, time.Microsecond},
+		{"10 s per call", 10 * time.Second, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wall := time.Now()
@@ -440,7 +432,7 @@ func TestOpenerUploadUnderLinkTakesExactlyItsLinkTime(t *testing.T) {
 			// decision: a bound on wall time is the assertion here, since
 			// what it checks is that the bubble's clock costs no real time,
 			// which no injected clock can show.
-			if real := time.Since(wall); tc.realBound && real >= tc.perCall {
+			if real := time.Since(wall); real >= tc.perCall {
 				t.Errorf("the upload under a %v link took %v of real time, want less than the link's own", tc.perCall, real)
 			}
 		})
@@ -500,7 +492,7 @@ func TestOpenerWaitFailsADoneThatNeverCloses(t *testing.T) {
 // Unregister of a store with a flow open is refused and leaves it in Stats;
 // once the flow is closed, Unregister drops it, and its counters and the
 // flow's gauges leave both halves of Stats.
-func TestOpenerUnregisterWaitsForTheFlowsThenDropsTheCounters(t *testing.T) {
+func TestOpenerUnregisterIsRefusedWhileAFlowIsOpenThenDropsTheCounters(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		se, _ := inMemory(t, syncertest.Mode{})

@@ -559,6 +559,10 @@ already state with their two exceptions.
   - `Env.Wait(done)` over the in-memory opener waits on `done`, and fails the row once the
     bubble's clock passes one hour after the row started, a bound in fake time that costs no real
     time and catches the probe-loop case.
+  - A row bounds a wait that needs no time to pass by a count of polls, since `syncertest` reads
+    no clock: an opener outside a bubble, epic 21's over a real store, must give the rows spare
+    CPU or the bound runs short. A flake under such an opener overturns it, and the opener then
+    supplies the bound through `Env`.
   - `syncertest.Run` gains one parameter, how to run a row: the in-memory caller passes
     `synctest.Test`, RFC 8 offload plan epic 21 a plain call over the S3 store, which a bubble
     cannot hold. That changes E2's frame, which merged with `Run(t, Opener)` (#5881): epic 2's D5
@@ -1053,11 +1057,17 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     `Drop` left nil (E2's §9); `Wait` as D12 says; `syncertest.Run(t, opener, synctest.Test)` in
     `unit` (D12). "§1.3 unregister"'s flows and counters half through `Register`.
   - `syncertest/suite.go`: `Run`'s row-runner parameter (D12), a change to E2's frame, and its
-    entry in `syncertest`'s frozen list in `surface_test.go`.
+    entry in `syncertest`'s frozen list in `surface_test.go`. Both landed earlier, with the
+    frame (#6828), so T3.7 changes neither.
   - `syncertest/lifecycle.go`: the "§1.3 lifecycle" rows (a call on a closed flow and after `Close`
     fails; `Close` returns only once transfers have ended; `src` is never called after `Upload`
     returns), with `Flow.Close` while transfers are queued and running, so RFC 8 offload plan epic
     21's opener runs them too.
+
+  The in-memory construction behind the opener is shared with T3.6's fetch tests and T9.1's
+  benchmarks. Its census keeps one entry per block put for the construction's life, so a
+  benchmark putting many blocks holds them all; it drops a block's entry when it deletes the
+  block, once deletes exist.
 
   Consumed by E4's and E6's rows, E5's and E7's checks that wait on the syncer's time, S3 and
   epic 21.

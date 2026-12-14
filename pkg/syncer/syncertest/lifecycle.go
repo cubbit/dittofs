@@ -7,7 +7,6 @@ import (
 	"iter"
 	"runtime"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -34,13 +33,22 @@ func init() {
 const chunkLen = 16 << 10
 
 // pollBound is how many times until polls before it fails its row.
+//
+// decision: the rows bound a wait by a count of polls, since syncertest may
+// read no clock (RFC 3 §1.4) and every wait it bounds needs no time to pass.
+// An opener that runs the rows outside a bubble, over a real store, must give
+// them spare CPU, or the bound runs short. A flake under such an opener
+// overturns it: the opener then supplies the bound through Env.
 const pollBound = 100_000
+
+// bothProbes is the probes every row registers a store with.
+var bothProbes = syncer.Probes{PutProbe: true, GetProbe: true}
 
 // openFlow registers e.Store with both probes on and opens a flow on it.
 func openFlow(t *testing.T, e Env) (syncer.StoreID, syncer.Flow) {
 	t.Helper()
 
-	id, err := e.Syncer.Register("lifecycle", e.Store, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
+	id, err := e.Syncer.Register("lifecycle", e.Store, syncer.ProbeKey{}, bothProbes)
 	if err != nil {
 		t.Fatalf("Register = %v, want nil", err)
 	}
@@ -130,12 +138,6 @@ func firstErr(t *testing.T, call string, seq iter.Seq2[remote.Chunk, error]) err
 	return nil
 }
 
-// closedCall is a call a row expects refused as closed, and how to make it.
-type closedCall struct {
-	call string
-	err  func() error
-}
-
 // Every call on a closed flow fails wrapping remote.ErrInvalid, a second
 // Flow.Close included, and so does every call after the syncer's Close, a
 // second Close included, without running an attempt. The opener's own
@@ -154,6 +156,13 @@ func closedCallsFail(t *testing.T, e Env) {
 		t.Fatalf("OpenFlow of a second flow = %v, want nil", err)
 	}
 
+	// A store with no flow, so Unregister after Close is refused only as
+	// closed.
+	lone, err := e.Syncer.Register("no flow", e.Store, syncer.ProbeKey{}, bothProbes)
+	if err != nil {
+		t.Fatalf("Register of a store with no flow = %v, want nil", err)
+	}
+
 	p := e.NewPut(seqOf(chunks(e, "closed", 1)))
 
 	var ran atomic.Bool
@@ -166,7 +175,10 @@ func closedCallsFail(t *testing.T, e Env) {
 		t.Fatalf("Flow.Close = %v, want nil", err)
 	}
 
-	refused := func(calls []closedCall) {
+	refused := func(calls []struct {
+		call string
+		err  func() error
+	}) {
 		for _, c := range calls {
 			if err := c.err(); !errors.Is(err, remote.ErrInvalid) {
 				t.Errorf("%s = %v, want an error wrapping remote.ErrInvalid", c.call, err)
@@ -174,7 +186,10 @@ func closedCallsFail(t *testing.T, e Env) {
 		}
 	}
 
-	refused([]closedCall{
+	refused([]struct {
+		call string
+		err  func() error
+	}{
 		{"Upload on a closed flow", func() error { return f.Upload(ctx, p.Name, 1, attempt) }},
 		{"Fetch on a closed flow", func() error { return firstErr(t, "Fetch on a closed flow", f.Fetch(ctx, p.Name, nil)) }},
 		{"Prefetch on a closed flow", func() error { return firstErr(t, "Prefetch on a closed flow", f.Prefetch(ctx, p.Name, nil)) }},
@@ -185,13 +200,16 @@ func closedCallsFail(t *testing.T, e Env) {
 		t.Fatalf("Close = %v, want nil", err)
 	}
 
-	refused([]closedCall{
+	refused([]struct {
+		call string
+		err  func() error
+	}{
 		{"Register after Close", func() error {
-			_, err := e.Syncer.Register("after close", e.Store, syncer.ProbeKey{}, syncer.Probes{PutProbe: true, GetProbe: true})
+			_, err := e.Syncer.Register("after close", e.Store, syncer.ProbeKey{}, bothProbes)
 			return err
 		}},
 		{"OpenFlow after Close", func() error { _, err := e.Syncer.OpenFlow(id, false); return err }},
-		{"Unregister after Close", func() error { return e.Syncer.Unregister(id) }},
+		{"Unregister after Close of a store with no flow", func() error { return e.Syncer.Unregister(lone) }},
 		{"Upload after Close", func() error { return other.Upload(ctx, p.Name, 1, attempt) }},
 		{"Fetch after Close", func() error { return firstErr(t, "Fetch after Close", other.Fetch(ctx, p.Name, nil)) }},
 		{"Prefetch after Close", func() error { return firstErr(t, "Prefetch after Close", other.Prefetch(ctx, p.Name, nil)) }},
@@ -257,10 +275,11 @@ func isDone(ch <-chan struct{}) bool {
 // running its attempt, and each running one returns nil once its put is
 // released (RFC 3 §8.2, "Flow.Close with transfers queued and running").
 //
-// Stats reads the queue depth and the busy workers apart, so a call it shows
-// queued may be mid-dispatch. The row so reads no snapshot as the queue:
-// after Flow.Close, each upload not yet running either starts its attempt,
-// dispatched before the close, or returns, and the second must be refused.
+// Stats reads each counter atomically but not the counters together, so a
+// call being dispatched can show in neither the queue depth nor the busy
+// count. The row so reads no snapshot as the queue: after Flow.Close, each
+// upload not yet running either starts its attempt, dispatched before the
+// close, or returns, and the second must be refused.
 func flowCloseRefusesQueued(t *testing.T, e Env) {
 	ctx := t.Context()
 	_, f := openFlow(t, e)
@@ -273,8 +292,7 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 		ups[i] = startUpload(ctx, e, f, fmt.Sprintf("upload %d", i))
 	}
 
-	// Every upload has entered once each is running or counted in the queue;
-	// one refused for a full queue has returned.
+	// Every upload has entered once each is running or counted in the queue.
 	until(t, "every upload running, queued or returned", func() bool {
 		n := queued(e.Syncer, f)
 		for _, u := range ups {
@@ -286,8 +304,20 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 		return n >= len(ups)
 	})
 
-	if err := f.Close(); err != nil {
-		t.Fatalf("Flow.Close with uploads queued and running = %v, want nil", err)
+	closing := make(chan struct{})
+
+	var closeErr error
+
+	go func() {
+		defer close(closing)
+
+		closeErr = f.Close()
+	}()
+
+	until(t, "Flow.Close returning while every put is held", func() bool { return isDone(closing) })
+
+	if closeErr != nil {
+		t.Fatalf("Flow.Close with uploads queued and running = %v, want nil", closeErr)
 	}
 
 	var running []*upload
@@ -330,10 +360,22 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 	}
 }
 
+// notReturned fails t, naming when, if done closes within pollBound polls.
+func notReturned(t *testing.T, call string, done <-chan struct{}, when string) {
+	t.Helper()
+
+	// bounded wait is the assertion: the call is blocked on what the row
+	// holds, so it never returns, and a wrong return needs no time to pass.
+	if polled(func() bool { return isDone(done) }) {
+		t.Errorf("%s returned %s, want it to wait", call, when)
+	}
+}
+
 // With an upload's put held at its end and a fetch's get held after its
-// first chunk, Close has not returned; once both are released it returns
-// only after the upload's attempt has returned and while the caller ranges
-// over the fetch's last chunk it is still waiting (RFC 3 §1.3).
+// first chunk, Close has not returned; once the put is released and the
+// upload has returned, it has not either, nor while the get is released and
+// the caller sits in its loop body on the fetch's last chunk; it returns once
+// the loop ends (RFC 3 §1.3).
 func closeWaitsForTransfers(t *testing.T, e Env) {
 	ctx := t.Context()
 	id, f := openFlow(t, e)
@@ -358,13 +400,6 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 	given(t, ok, fmt.Sprintf("a hold of a get at body byte %d", ranges[1].Range.Off))
 
 	closed := make(chan struct{})
-	early := func(what string) {
-		select {
-		case <-closed:
-			t.Errorf("Close returned %s, want it to wait", what)
-		default:
-		}
-	}
 
 	ucs := chunks(e, "uploaded", 1)
 	up := e.NewPut(seqOf(ucs))
@@ -379,7 +414,7 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 			close(upStarted)
 
 			err := up.Attempt(ctx, m)
-			early("before the held upload's attempt returned")
+			notReturned(t, "Close", closed, "before the held upload's attempt returned")
 
 			return err
 		})
@@ -387,7 +422,8 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 
 	e.Wait(upStarted)
 
-	first, fetchDone := make(chan struct{}), make(chan struct{})
+	// The loop body sits on the last chunk until body closes.
+	first, last, body, fetchDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 	var (
 		got  []remote.Chunk
@@ -409,7 +445,8 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 			}
 
 			if len(got) == len(fcs) {
-				early("while the caller ranged over the fetch's last chunk")
+				close(last)
+				<-body
 			}
 		}
 	}()
@@ -424,16 +461,27 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 		closeErr = e.Syncer.Close()
 	}()
 
-	// Close has begun once it refuses a new flow.
+	// Close has begun once it refuses a new flow; a flow the poll opens first
+	// is closed again.
 	until(t, "Close refusing a new flow", func() bool {
-		_, err := e.Syncer.OpenFlow(id, false)
+		g, err := e.Syncer.OpenFlow(id, false)
+		if err == nil {
+			_ = g.Close()
+		}
+
 		return err != nil
 	})
-	early("with an upload and a fetch held mid-stream")
+	notReturned(t, "Close", closed, "with an upload and a fetch held mid-stream")
 
 	relPut()
-	relGet()
 	e.Wait(upDone)
+	notReturned(t, "Close", closed, "with the upload returned and the fetch held mid-stream")
+
+	relGet()
+	e.Wait(last)
+	notReturned(t, "Close", closed, "while the caller sat in its loop body on the fetch's last chunk")
+
+	close(body)
 	e.Wait(fetchDone)
 	e.Wait(closed)
 
@@ -457,9 +505,10 @@ func closeWaitsForTransfers(t *testing.T, e Env) {
 }
 
 // src, wrapped to record each call and pass it through, is never called
-// once Upload has returned, nor is attempt, and Upload returns only once its
-// attempt has: for an upload that completes, and for one whose ctx ends
-// while its put is held inside its first chunk (RFC 3 §1.3).
+// once Upload has returned, and Upload returns only once its attempt has:
+// with the attempt held on the row's gate after its put returns, Upload has
+// not returned, for an upload that completes and for one whose ctx ends while
+// its put is held inside its first chunk (RFC 3 §1.3).
 func noSrcCallAfterUpload(t *testing.T, e Env) {
 	_, f := openFlow(t, e)
 
@@ -502,12 +551,11 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 		}
 
 		ctx, cancel := context.WithCancel(t.Context())
-		entered, done := make(chan struct{}), make(chan struct{})
+		putDone, gate, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 
 		var (
-			inside atomic.Int64
-			once   sync.Once
-			err    error
+			moved atomic.Int64
+			err   error
 		)
 
 		go func() {
@@ -515,26 +563,35 @@ func noSrcCallAfterUpload(t *testing.T, e Env) {
 
 			err = f.Upload(ctx, p.Name, charge(cs), func(ctx context.Context, m remote.Meter) error {
 				late("attempt called")
-				inside.Add(1)
 
-				defer inside.Add(-1)
+				counted := remote.Meter{Moved: func(n int64) {
+					moved.Add(n)
 
-				once.Do(func() { close(entered) })
+					if m.Moved != nil {
+						m.Moved(n)
+					}
+				}}
+				err := p.Attempt(ctx, counted)
 
-				return p.Attempt(ctx, m)
+				close(putDone)
+				<-gate
+
+				return err
 			})
-			if n := inside.Load(); n != 0 {
-				t.Errorf("%s: Upload returned with %d calls of attempt running, want 0", tc.name, n)
-			}
 
 			returned.Store(true)
 		}()
 
 		if tc.cancel {
-			e.Wait(entered)
+			// The put has reached its hold once the store has read the
+			// bytes before it.
+			until(t, tc.name+": the put reaching its hold", func() bool { return moved.Load() >= chunkLen })
 			cancel()
 		}
 
+		e.Wait(putDone)
+		notReturned(t, tc.name+": Upload", done, "while its attempt was still running")
+		close(gate)
 		e.Wait(done)
 		release()
 		cancel()
