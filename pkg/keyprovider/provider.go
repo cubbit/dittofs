@@ -45,8 +45,11 @@ type KeyProvider interface {
 	// CurrentMasterKeyID returns the identifier that Wrap will record.
 	CurrentMasterKeyID() string
 
-	// Close releases any resources held by the provider (file handles
-	// network connections, in-memory key material).
+	// Close releases any resources held by the provider (file handles,
+	// network connections, in-memory key material). It may be called while
+	// Wrap and Unwrap calls are in flight: it waits for the calls already
+	// holding the key, and a Wrap or Unwrap that has not taken the key by
+	// the time Close begins fails instead of reading the cleared key.
 	Close() error
 }
 
