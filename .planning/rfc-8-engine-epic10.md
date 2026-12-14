@@ -329,10 +329,12 @@ of §15.4's decision block is R23.
 - **D6, the benchmarks are `testing.B`, reported with `b.ReportMetric`, compared with
   `benchstat`.** One iteration is one run of the scenario's workload, so
   `-benchtime=1x -count=4` gives `benchstat` its samples. Four runs take about 17 minutes on the
-  dedicated host. They show a figure several times off its RFC 8 §15.4 target, but not a
-  regression of about 10% on the noisier benchmarks (B5's fsync p99): `benchstat` still gives a
-  p-value at four samples, but prints no confidence interval below six. A pull request whose
-  comparison needs that interval runs six, about 26 minutes, and says so. Each benchmark reports
+  dedicated host. They show a figure several times off its RFC 8 §15.4 target, but not a small
+  regression on the noisier benchmarks: across six runs on that host, B5's overwrite fsync p99
+  ranged from 175 to 251 ms, B9's stable write p99 from 194 to 382 ms and its stable-unheld
+  write p99 from 30 to 73 ms. `benchstat` still gives a p-value at four samples, but prints no
+  confidence interval below six. A pull request whose comparison needs that interval runs six,
+  about 26 minutes, and says so. Each benchmark reports
   its p99 and its transactions per burst as metrics (as `kvstoretest/bench.go` does with
   `p99-µs` and `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken,
   since those counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
