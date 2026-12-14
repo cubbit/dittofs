@@ -67,21 +67,49 @@ func dump() []byte {
 	}
 }
 
+// finishedGoroutine reports whether stack is a goroutine that has finished
+// its entry function, by returning or by runtime.Goexit, and is only
+// unwinding through the runtime's exit stub. The runtime may keep such a g in
+// a dump until it reaps it, so a watch that counts it blames the test for a
+// goroutine that cannot run again.
+//
+// decision: such a goroutine is not a leak, however long the runtime takes to
+// reap it. Withdraw this if the runtime stops leaving finished goroutines in
+// dumps.
+func finishedGoroutine(stack string) bool {
+	_, rest, _ := strings.Cut(stack, "\n")
+	frame, _, _ := strings.Cut(rest, "\n")
+	// The exit stub prints with and without the runtime package qualifier
+	// depending on the toolchain.
+	return strings.HasPrefix(frame, "runtime.goexit") || strings.HasPrefix(frame, "goexit(")
+}
+
 // leakedGoroutines returns the stacks of the goroutines live now that were not
 // in before.
 //
-// decision: no goroutine is exempt, not even the ones the standard library
-// starts on first use and keeps for the life of the process. A test that is
+// decision: no live goroutine is exempt, not even one the standard library
+// starts on first use and keeps for the life of the process: a test that is
 // the first user of os/signal is blamed for its goroutines, and on macOS for
 // its descriptors too, which no goroutine filter could excuse. Start such a
 // package before the watch, in Watch itself, once a watched test needs one.
+// A goroutine that has returned from its entry function is not live
+// (finishedGoroutine).
 func leakedGoroutines(before map[uint64]struct{}) []string {
-	var leaked []string
-	for id, stack := range goroutines() {
-		if _, ok := before[id]; !ok {
-			leaked = append(leaked, stack)
-		}
-	}
+	return leakedFrom(before, goroutines())
+}
 
+// leakedFrom is leakedGoroutines over a snapshot, so the finished-goroutine
+// exemption can be tested without racing the runtime's reaper.
+func leakedFrom(before map[uint64]struct{}, current map[uint64]string) []string {
+	var leaked []string
+	for id, stack := range current {
+		if _, ok := before[id]; ok {
+			continue
+		}
+		if finishedGoroutine(stack) {
+			continue
+		}
+		leaked = append(leaked, stack)
+	}
 	return leaked
 }
