@@ -129,7 +129,7 @@ func TestClaimedSquashOrderFollowsTheProof(t *testing.T) {
 	s := newShares(t, nil, nil)
 	ctx := t.Context()
 	alice := s.user(t, "alice", "", s.share, entity.AccessReadWrite)
-	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "60999"}, {Scheme: entity.SchemeSID, Value: "sid-60999"}}}
+	nobody := entity.User{Principal: entity.NewUser(), Name: "nobody", IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "1000"}, {Scheme: entity.SchemeSID, Value: "sid-1000"}}}
 	s.must(t, errOf(s.cp.PutUser(ctx, nobody, 0, entity.Alloc{})))
 	s.must(t, errOf(s.cp.SetGrant(ctx, entity.ShareGrant{Share: s.share, Principal: entity.Everyone, Access: entity.AccessRead}, 0)))
 	dir, err := s.Create(ctx, proven(s.fs.Admin.Principal, inLab), s.fs.Root, []byte("d"), vfs.CreateArgs{Kind: vfs.CreateDir, Attrs: entity.Attrs{}.WithMode(0o777)})
