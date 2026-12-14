@@ -122,6 +122,11 @@ func TestSymlinkStatAndLstatKeepSeparateTimes(t *testing.T) {
 		t.Fatal(d)
 	}
 	if d, _ := c.compare(lstat, reply(1e12), reply(1e12)); d != nil {
+		t.Fatal(d)
+	}
+	// The target moves on both sides; if the link shared the stat key, only
+	// one side would look advanced.
+	if d, _ := c.compare(stat, reply(2e12), reply(1e12)); d != nil {
 		t.Fatalf("lstat shared stat's time: %+v", d)
 	}
 }
@@ -147,6 +152,20 @@ func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
 	c2.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
 	if !c2.wasWritten("d0/f1") {
 		t.Fatal("write to the target did not mark its link")
+	}
+	// A link created after the target was written still sees the write.
+	c3 := newComparer("smb", "sd", testResolver())
+	c3.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
+	c3.symlink["d0/f1"] = "d0/f0"
+	if !c3.wasWritten("d0/f1") {
+		t.Fatal("a later link did not see the target's write")
+	}
+	// A directory above the target is not the link.
+	if got, ok := c3.linkTarget("d0"); ok {
+		t.Fatalf("directory d0 matched link target %q", got)
+	}
+	if c3.wasWritten("d0") {
+		t.Fatal("writing below d0 marked d0 as written")
 	}
 }
 

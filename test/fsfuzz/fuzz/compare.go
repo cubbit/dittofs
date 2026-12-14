@@ -92,13 +92,28 @@ func (c *comparer) takeDirty(path string) bool {
 	return dirty
 }
 
-// linkTarget returns the path p's link names, matching a case alias too.
+// samePath reports whether p and q name the same entry, not the same
+// subtree: a directory is not a symlink because a link sits below it.
+func (c *comparer) samePath(p, q string) bool {
+	if p == q {
+		return true
+	}
+	return c.fold && strings.EqualFold(p, q)
+}
+
+// linkTarget returns the path p's link names, matching a case alias and a
+// hard link of the link too.
 func (c *comparer) linkTarget(p string) (string, bool) {
 	if t, ok := c.symlink[p]; ok {
 		return t, true
 	}
 	for l, t := range c.symlink {
-		if c.sameObject(l, p) {
+		if c.samePath(l, p) {
+			return t, true
+		}
+	}
+	for q := range c.links[c.linkKey(p)] {
+		if t, ok := c.symlink[q]; ok {
 			return t, true
 		}
 	}
@@ -128,7 +143,7 @@ func (c *comparer) wasWritten(path string) bool {
 		return true
 	}
 	for l, t := range c.symlink {
-		if c.sameObject(t, path) && c.written[l] {
+		if c.samePath(t, path) && c.written[l] {
 			return true
 		}
 	}
@@ -225,7 +240,7 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 				}
 			}
 			for l, t := range c.symlink {
-				if c.sameObject(t, p) {
+				if c.samePath(t, p) {
 					c.dirty[l], c.written[l] = true, true
 				}
 			}
