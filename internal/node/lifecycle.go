@@ -364,8 +364,10 @@ func (n *Node) register(ctx context.Context) error {
 	}, n.cfg.Metrics)
 }
 
-// readRecords reads the counters and the shares, keeping those reconcile
-// binds, and the shares being removed, for the engine's start, then calls
+// readRecords first applies the bootstrap's provisioning file, when it names
+// one, so the records it reads hold the file's. It then reads the counters
+// and the shares, keeping those reconcile binds, and the shares being
+// removed, for the engine's start, then calls
 // apply, which hands identity its first State, and sets open state's lease
 // from the walk apply published, before open state starts. The counters it read first
 // are those reconcile has acted on, so only Start's full first pass, not a
@@ -377,6 +379,9 @@ func (n *Node) register(ctx context.Context) error {
 // between. Identity may run a newer State than the mark says, which costs
 // one more pass, never a missed one. Each pass keeps the same mark.
 func (n *Node) readRecords(ctx context.Context) error {
+	if err := n.provision(ctx); err != nil {
+		return err
+	}
 	c, err := n.counters(ctx)
 	if err != nil {
 		return err

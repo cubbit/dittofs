@@ -66,8 +66,9 @@ func SettingRef(scope SettingScope, key string) ResourceRef {
 
 // AuditRecord is one management action, written in the transaction of the
 // change it records and never rewritten.
-// HostCredential prefixes the Credential of the break-glass reset's audit
-// record, the host's name following it: the one actor that is a host.
+// HostCredential prefixes the Credential of the audit records of what a
+// host started, the host's name following it: the break-glass reset's, and
+// a node's apply of its provisioning file at start.
 const HostCredential = "host:"
 
 type AuditRecord struct {
@@ -80,8 +81,9 @@ type AuditRecord struct {
 	Actor     Principal
 	ActorName string // the account's name as it was when it acted
 	// Credential is the session or API token ID the actor acted under, or
-	// host:<name> for the break-glass reset, whose Actor is zero, naming the
-	// host it ran on; empty for the schedule.
+	// host:<name> for the break-glass reset and a provisioning apply at
+	// start, whose Actor is zero, naming the host it ran on; empty for the
+	// schedule.
 	Credential    string
 	Node          NodeID // the node that took the request
 	Source        string // the client's address

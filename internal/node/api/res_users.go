@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"net/mail"
 	"strconv"
@@ -372,7 +373,7 @@ func kerberosLink(ctx context.Context, rq request[userDoc]) (krbLink, error) {
 	case errors.Is(err, vfserr.ErrUnknownPrincipal):
 		return krbLink{}, &componentError{field: "spec.kerberos", detail: "the directory holds no user " + name, err: err}
 	case err != nil:
-		return krbLink{}, err
+		return krbLink{}, fmt.Errorf("the directory, asked for %s: %w", name, err)
 	}
 	id := entity.ProtocolID{Scheme: entity.SchemeKerberos, Value: name}
 	if s.Revision != 0 {

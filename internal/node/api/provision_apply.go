@@ -25,26 +25,26 @@ const (
 	reasonTooLarge     = "too_large"     // writes past what one transaction of the store commits
 )
 
-// provisionReport is what one provisioning apply did: the source, revision
+// ProvisionReport is what one provisioning apply did: the source, revision
 // and content hash it applied, and every item the file declares, with what
 // the apply did to it. An item whose CreateOnly is not empty was left as
 // created, the fields named there differing from the file: a case the caller
 // reports rather than refuses.
-type provisionReport struct {
+type ProvisionReport struct {
 	Source   string
 	Revision uint64
 	Hash     [sha256.Size]byte
-	Items    []provisionedItem
+	Items    []ProvisionedItem
 }
 
-// provisionedItem is one item of an apply: its kind, its declaring name,
+// ProvisionedItem is one item of an apply: its kind, its declaring name,
 // what the apply did to it (create, replace, unchanged or
 // create-only-differs; for a record the file no longer declares, released,
 // pruned or prune-refused), its record's reference, the fields set at the
 // record's creation that the file states otherwise, a refused prune's
 // refusal, a *planRefusal: a case the caller reports rather than refuses,
 // and the ID of the operation a prune started, empty for none.
-type provisionedItem struct {
+type ProvisionedItem struct {
 	Kind       entity.ResourceKind
 	Name       string
 	Action     string
@@ -65,7 +65,7 @@ type opener interface {
 // commits nothing, no audit record among it.
 var errNothingWritten = errors.New("api: the apply writes nothing")
 
-// provision applies file, a provisioning file, as the API would write each
+// Provision applies file, a provisioning file, as the API would write each
 // record it declares, in one Write: it reads the file's source record and
 // refuses a revision below the one recorded (stale) and the recorded
 // revision with another content (same_revision); plans the file inside the
@@ -75,12 +75,13 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // commits one audit record per record written, actor's fields its actor and
 // request, the first in the write's Audit and the rest in More; each
 // record's change names the source, revision and item, so actor's request
-// names only what started the apply, a route's request or the file's path
-// on the host. On an error the report holds the source, revision and hash
-// alone. The file's secrets are read from their references and sealed in
-// the transaction, after the source is judged, each only when its value
-// differs from the version held, and once: a retried attempt takes the
-// version the first sealed.
+// names only what started the apply: a route's request, or, for the node's
+// apply at start, the host as actor and the file's path on the host in its
+// request, which only the caller knows. On an error the report holds the
+// source, revision and hash alone. The file's secrets are read from their
+// references and sealed in the transaction, after the source is judged,
+// each only when its value differs from the version held, and once: a
+// retried attempt takes the version the first sealed.
 // Every record the source marks that the file no longer declares is then
 // released or, with prune, deleted (removeUndeclared); a prune the API
 // refuses abandons the attempt, which runs again with that record left
@@ -90,27 +91,28 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // nothing. It never waits for the node to apply what it committed, since at
 // start nothing reconciles yet.
 //
-// A refusal is a *planRefusal naming the item and the reason, and leaves
-// the store as it was; any other error is the store's or the node's.
+// A refusal is a *planRefusal naming the item and the reason, which
+// ProvisionRefusal reads, and leaves the store as it was; any other error is
+// the store's or the node's.
 //
 // decision: the apply is the API's own writes and judging, not a second
 // writer beside it, and its one Write, audited, is the one the API makes
 // outside the write adapter, which serves an HTTP request and so cannot
-// carry a file. It stays unexported until the node calls it at start;
-// export it then, beside New, Start, Stop and Close. Withdraw this if a
-// caller outside the node appears.
+// carry a file. It is exported, beside New, Start, Stop and Close, for the
+// node's apply at start alone. Withdraw this if a caller outside the node
+// appears.
 //
 // ponytail: the whole file is one transaction, so a file is bounded by what
 // the store commits at once, and one past it is refused too_large: measured
 // on Badger with an 8 MiB memtable, a file of bare users passes it near
 // 12,000 users. Batch the apply under a durable cursor once a file past that
 // limit is needed.
-func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditRecord) (provisionReport, error) {
+func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditRecord) (ProvisionReport, error) {
 	if s.d.Store == nil {
-		return provisionReport{}, errNoStore
+		return ProvisionReport{}, errNoStore
 	}
 	if s.d.Settings == nil {
-		return provisionReport{}, errNoTable
+		return ProvisionReport{}, errNoTable
 	}
 	f, err := decodeProvisioning(file, s.d.Settings)
 	if err != nil {
@@ -119,11 +121,11 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 		if errors.As(err, &fe) {
 			item = fe.field
 		}
-		return provisionReport{}, &planRefusal{reason: reasonInvalid, item: item, err: err}
+		return ProvisionReport{}, &planRefusal{reason: reasonInvalid, item: item, err: err}
 	}
 	hash, err := provisioningHash(f)
 	if err != nil {
-		return provisionReport{}, err
+		return ProvisionReport{}, err
 	}
 	newStores := map[string][16]byte{}
 	for name := range f.Stores {
@@ -133,7 +135,7 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 	if actor.Node == (entity.NodeID{}) {
 		actor.Node = s.d.Node
 	}
-	var rep provisionReport
+	var rep ProvisionReport
 	var first entity.AuditRecord
 	var more []entity.AuditRecord
 	// pruneRefused holds each prune an attempt found refused: the attempt
@@ -141,7 +143,7 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 	// each run adds one and the runs end.
 	pruneRefused := map[string]error{}
 	attempt := func(tx entity.ControlPlaneTx) error {
-		rep = provisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}
+		rep = ProvisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}
 		src, found, err := judgeSource(tx, f, hash)
 		if err != nil {
 			return err
@@ -177,7 +179,7 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 			if err != nil {
 				return err
 			}
-			rep.Items = append(rep.Items, provisionedItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
+			rep.Items = append(rep.Items, ProvisionedItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
 			// A store has no record of its own: a new one's settings' items
 			// audit it, and a replaced one is audited too, as its PATCH is,
 			// since its patch also removes the settings the file dropped,
@@ -230,7 +232,7 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 		err = &planRefusal{reason: reasonTooLarge, err: fmt.Errorf("the file's writes pass the store's limit of one transaction's bytes or entries: %w", err)}
 	}
 	if err != nil {
-		return provisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}, err
+		return ProvisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}, err
 	}
 	return rep, nil
 }
@@ -251,11 +253,11 @@ func judgeSource(tx entity.ControlPlaneTx, f provisioningFile, hash [sha256.Size
 	return src, found, nil
 }
 
-// provisionRefusal is the reason and the item an apply's refusal names, the
+// ProvisionRefusal is the reason and the item an apply's refusal names, the
 // reason one of invalid, refused, unresolved, unavailable, other_source,
 // stale, same_revision and too_large; ok false for an error that is no
 // refusal, the store's or the node's own.
-func provisionRefusal(err error) (reason, item string, ok bool) {
+func ProvisionRefusal(err error) (reason, item string, ok bool) {
 	var r *planRefusal
 	if !errors.As(err, &r) {
 		return "", "", false
@@ -772,7 +774,7 @@ var removalOrder = []entity.ResourceKind{
 // outlive the API's own delete of a setting or a store, since the secret
 // provider's Delete takes no transaction. Delete them here when those
 // deletes do.
-func (s *Server) removeUndeclared(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, items []planItem, refused map[string]error) ([]provisionedItem, error) {
+func (s *Server) removeUndeclared(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, items []planItem, refused map[string]error) ([]ProvisionedItem, error) {
 	declared := map[string]bool{}
 	for _, it := range items {
 		declared[refKey(it.ref)] = true
@@ -789,7 +791,7 @@ func (s *Server) removeUndeclared(ctx context.Context, tx entity.ControlPlaneTx,
 		marked[refKey(ref)] = true
 	}
 	ctx = adminOf(ctx)
-	var out []provisionedItem
+	var out []ProvisionedItem
 	whole := map[string]bool{} // the stores pruned whole, by key
 	for _, ref := range refs {
 		if declared[refKey(ref)] {
@@ -861,7 +863,7 @@ func (s *Server) removeUndeclared(ctx context.Context, tx entity.ControlPlaneTx,
 				target, name = store, storeName
 			}
 		}
-		it := provisionedItem{Kind: target.Kind, Name: name, Ref: target.ID}
+		it := ProvisionedItem{Kind: target.Kind, Name: name, Ref: target.ID}
 		switch rerr, was := refused[refKey(target)]; {
 		case !f.Prune:
 			if err := r.put(entity.Managed{}); err != nil {

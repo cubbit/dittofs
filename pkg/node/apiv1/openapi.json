@@ -1005,6 +1005,9 @@
           "lapsed": {
             "type": "boolean"
           },
+          "provisioned": {
+            "$ref": "#/components/schemas/Provisioned"
+          },
           "reconciled": {
             "$ref": "#/components/schemas/Reconciled"
           }
@@ -1149,6 +1152,26 @@
           "done",
           "total",
           "unit"
+        ],
+        "type": "object"
+      },
+      "Provisioned": {
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "revision",
+          "hash"
         ],
         "type": "object"
       },

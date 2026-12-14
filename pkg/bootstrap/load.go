@@ -88,6 +88,12 @@ type Bootstrap struct {
 		} `mapstructure:"rpcbind" yaml:"rpcbind"`
 	} `mapstructure:"sidecars" yaml:"sidecars"`
 
+	// Provisioning names the host's provisioning file, which the node applies
+	// at start before it reads its records; unset, it applies none.
+	Provisioning struct {
+		File string `mapstructure:"file" yaml:"file"`
+	} `mapstructure:"provisioning" yaml:"provisioning"`
+
 	// Keys names each role's wrapping key for Secret records.
 	Keys struct {
 		Protocol WrappingKey `mapstructure:"protocol" yaml:"protocol" jsonschema:"required"`

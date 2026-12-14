@@ -99,6 +99,7 @@ var keySpecs = slices.Concat(
 		{key: "api.socket", kind: kindSocket, def: ""},
 		{key: "metrics.listen", kind: kindListenOff, def: "127.0.0.1:9090", nullUnset: true},
 		{key: "sidecars.rpcbind.socket", kind: kindSocket, def: "/run/rpcbind.sock"},
+		{key: "provisioning.file", kind: kindPath, def: ""},
 		{
 			key: "logging.level", kind: kindEnum, enum: []string{"debug", "info", "warn", "error"},
 			def: "info",

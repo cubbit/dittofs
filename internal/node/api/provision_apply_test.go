@@ -31,7 +31,7 @@ func (p *planned) provision(t *testing.T, file string) (api.ProvisionReport, err
 // wantRefused fails the test unless err is an apply's refusal for reason.
 func wantRefused(t *testing.T, what string, err error, reason string) {
 	t.Helper()
-	if got, _, ok := api.PlanRefused(err); !ok || got != reason {
+	if got, _, ok := api.ProvisionRefusal(err); !ok || got != reason {
 		t.Fatalf("%s: %v, want refused %s", what, err, reason)
 	}
 }
@@ -274,7 +274,7 @@ func TestProvisionRefusesAnotherSourcesRecord(t *testing.T) {
 			p.apply(t, planFile)
 			_, err := p.provision(t, tc.file)
 			wantRefused(t, "another source declaring a "+tc.name, err, "other_source")
-			if _, item, _ := api.PlanRefused(err); item != tc.item {
+			if _, item, _ := api.ProvisionRefusal(err); item != tc.item {
 				t.Errorf("another source declaring a %s: refusal names %q, want %q", tc.name, item, tc.item)
 			}
 			u, _, err := p.store.UserNamed(t.Context(), "alice")
@@ -446,7 +446,7 @@ func TestProvisionRefusesAChangedStoreCredential(t *testing.T) {
 	p.apply(t, planFile)
 	t.Setenv("CRED", `{"access_key_id":"AKID2","secret_access_key":"s2"}`)
 	_, err := p.provision(t, revised(planFile, 2))
-	reason, item, ok := api.PlanRefused(err)
+	reason, item, ok := api.ProvisionRefusal(err)
 	if !ok || reason != "refused" || item != "stores.main.settings.remote.credential" {
 		t.Fatalf("revision 2 with the credential's value changed: %v; want refused naming stores.main.settings.remote.credential", err)
 	}
