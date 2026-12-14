@@ -103,9 +103,15 @@ Exporter (`internal/node/stats.go`, `pkg/journal`):
   `reconcile_spares_target`, `version_limit`, `next_version`; the
   `VersionLimit`/`NextVersion` exclusions are removed.
 - `statsSnapshot` and `TestStatsFromDistinct` carry distinct sentinels for
-  the new fields; the datapath `statsUnserved` table names the headroom and
-  reconcile targets (zero in the test core) and a focused test drives all
-  three from `coreOptions.targets`.
+  the new fields; the datapath `statsUnserved` table names the reconcile
+  target (zero in the test core; the "headroom" scenario serves the headroom
+  target) and a focused test drives all three from `coreOptions.targets`.
+- Naming: the spare series are `_target`, not `_limit`. RFC 25 §2.2 reserves
+  `_limit` for a value that bounds a measured metric, and the pool's content
+  goal can exceed its target (`contentGoalLocked`:
+  `max(target-slack, pending) + max(held, opening)`), so the target is a level
+  the pool works back to, not a ceiling on `Spares`. `version_limit` is a true
+  bound — no version is issued at or above it — and keeps `_limit`.
 
 Dashboard (`journal.json`, on top of #8121):
 

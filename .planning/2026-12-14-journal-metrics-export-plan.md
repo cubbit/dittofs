@@ -120,14 +120,13 @@ In `pkg/journal/internal/datapath/stats.go`, in `Core.Stats`, right after `pc :=
 - [ ] **Step 5: Run the datapath test and the field-coverage test**
 
 Run: `go test ./pkg/journal/internal/datapath -run 'TestStatsServesThePoolsTargets|TestStatsEveryFieldIsServedOrNamed' -count=1`
-Expected: `TestStatsServesThePoolsTargets` PASS; `TestStatsEveryFieldIsServedOrNamed` FAIL naming `HeadroomSparesTarget` and `ReconcileSparesTarget` as zero in every scenario.
+Expected: `TestStatsServesThePoolsTargets` PASS; `TestStatsEveryFieldIsServedOrNamed` FAIL naming `ReconcileSparesTarget` as zero in every scenario. The "headroom" scenario sets `headroomRecords`, so the datapath recomputes a non-zero headroom target and serves it.
 
-- [ ] **Step 6: Name the two zero-in-test-core fields**
+- [ ] **Step 6: Name the zero-in-test-core field**
 
 Add to the `statsUnserved` map in `pkg/journal/internal/datapath/stats_test.go`:
 
 ```go
-	"HeadroomSparesTarget":  "the test core's pool targets no headroom spares; the open's buildTargets sizes them, and TestStatsServesThePoolsTargets covers the mapping",
 	"ReconcileSparesTarget": "the test core's pool targets no reconcile spare; the open's buildTargets sets one, and TestStatsServesThePoolsTargets covers the mapping",
 ```
 
