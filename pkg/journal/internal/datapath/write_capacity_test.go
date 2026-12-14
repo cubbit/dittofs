@@ -1867,6 +1867,23 @@ func TestWriteAt_ThePoolReturnsToItsTargetAfterABorrowedSpare(t *testing.T) {
 // parks with its grant open; the free ready set is drained; the claimer
 // must still answer whole.
 func TestWriteAt_ACoveredClaimSurvivesASpareHoldingWriter(t *testing.T) {
+	checkCoveredClaimSurvivesSpareHolder(t, func(room int64) (int64, int64) {
+		claimAsk := room - 512
+		claim := recordBytes(claimAsk) + format.CatalogEntrySize
+		thiefLeft := room - claim
+		if thiefLeft <= 0 || thiefLeft >= room {
+			t.Fatalf("the claimer leaves %d of room %d, want a partly covered thief", thiefLeft, room)
+		}
+		return claimAsk, thiefLeft + 120
+	})
+}
+
+// checkCoveredClaimSurvivesSpareHolder stages the covered claim's window:
+// the claimer parks before its first piece, the spare-holding writer lands
+// its first piece in the claimed window and parks with its grant open, the
+// free ready set is drained, and the claimer must still answer whole.
+func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (claimAsk, thiefAsk int64)) {
+	t.Helper()
 	var armed, claimerSeen, thiefSeen atomic.Bool
 	claimerParked, thiefParked := make(chan struct{}), make(chan struct{})
 	claimGo, thiefGo := make(chan struct{}), make(chan struct{})
@@ -1911,16 +1928,7 @@ func TestWriteAt_ACoveredClaimSurvivesASpareHoldingWriter(t *testing.T) {
 		t.Fatalf("Schedule: %v", err)
 	}
 
-	// The claimer's record and footer entry leave the thief a small claim;
-	// the thief's payload exceeds that claim, so its first piece is the
-	// partly covered one the admission sizes spares for.
-	claimAsk := room - 512
-	claim := recordBytes(claimAsk) + format.CatalogEntrySize
-	thiefLeft := room - claim
-	if thiefLeft <= 0 || thiefLeft >= room {
-		t.Fatalf("the claimer leaves %d of room %d, want a partly covered thief", thiefLeft, room)
-	}
-	thiefAsk := thiefLeft + 120
+	claimAsk, thiefAsk := asks(room)
 
 	armed.Store(true)
 	claimerErr := make(chan error, 1)
@@ -1978,5 +1986,22 @@ func TestWriteAt_ACoveredClaimSurvivesASpareHoldingWriter(t *testing.T) {
 	waitIn(t, 5*time.Second, "the pool to hold nothing more", func() bool {
 		pc := c.pool.Counters()
 		return pc.Held == 0
+	})
+}
+
+// TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim pins the residual the
+// stream-side bound leaves: a covered write claims the whole warmed room,
+// so the later writer's take reads no claimable room at all. Bounded to
+// nothing, that writer rolls — and its roll seals the segment holding the
+// covered claim, then lands its piece in the fresh segment ahead of the
+// claim. The claimer must still answer whole.
+func TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim(t *testing.T) {
+	checkCoveredClaimSurvivesSpareHolder(t, func(room int64) (int64, int64) {
+		claimAsk := room - 16
+		claim := min(recordBytes(claimAsk)+format.CatalogEntrySize, room)
+		if claim != room {
+			t.Fatalf("the claimer claims %d of room %d, want the whole room", claim, room)
+		}
+		return claimAsk, emptyRoomOf(testSegmentCap) - 1000
 	})
 }
