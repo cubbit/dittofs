@@ -29,7 +29,7 @@ import (
 // with its dial pinned there, and a bucket that exists there.
 func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	at, _ := LocalStack(t)
-	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket} {
+	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket, envProfile, envLedger} {
 		t.Setenv(k, "")
 	}
 
