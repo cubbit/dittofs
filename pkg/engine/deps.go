@@ -114,6 +114,9 @@ type Reservation interface {
 
 // Existence is block metadata's existence view, as the engine calls it.
 type Existence interface {
+	// Probe writes the journal's open generation back unchanged, so a caller
+	// can learn whether the store takes writes without changing anything.
+	Probe(ctx context.Context, journal [16]byte) error
 	Commit(ctx context.Context, pending []entity.PendingExistence, marks *entity.MarksWrite) (map[entity.FileID]error, error)
 	Overwrites(ctx context.Context, share entity.ShareID, file entity.FileID, runs []entity.Extent) (bool, error)
 	Applied(ctx context.Context, share entity.ShareID, file entity.FileID) (entity.JournalVersion, error)

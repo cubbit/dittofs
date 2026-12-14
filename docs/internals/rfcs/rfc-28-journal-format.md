@@ -1446,10 +1446,11 @@ recovered mark of a stream not synced since, lower where the device lost a tail
 ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed)), and an idle stream does not report the same loss at every open. A stream
 dropped at a restart has no entry, so its kept mark is never lowered; there the
 per-range `reconciled` record keeps the lost tail from being counted again. A
-mark is written by nothing else. The marks
-only find a loss; the `reconcile` record keeps it owed, and correctness rests on it. The next
-sequence number and the next segment id exceed every mark's, as they exceed every
-one on disk. That way a restored or drained directory never reissues them.
+mark is written by the group commit once it runs, and before then by a
+start's replay of a removal, through `Existence.Remove`. The marks only find
+a loss; the `reconcile` record keeps it owed, and correctness rests on it.
+The next sequence number and the next segment id exceed every mark's, as
+they exceed every one on disk. That way a restored or drained directory never reissues them.
 
 **What the marks cannot see.** A mark is recorded at the group commit after its
 sync, at most `existence_age` later ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). A stability point follows a `Sync`

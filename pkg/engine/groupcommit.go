@@ -982,10 +982,6 @@ func (e *Engine) syncAndCommit(ctx context.Context, g *groupCommit, batch []capt
 		g.recorded(mw, read)
 	case mw != nil:
 		g.marksFailed(mw, err)
-	case err == nil:
-		g.mu.Lock()
-		g.marks.failed = false
-		g.mu.Unlock()
 	}
 	end(nil)
 	return failed, alone, nil
@@ -1096,6 +1092,7 @@ var (
 // answers errMarksStopped, so a removal never commits ahead of its mark and
 // never waits on a store that cannot write it.
 func (g *groupCommit) awaitMarks(ctx context.Context, read uint64, failFast bool) error {
+	probed := false
 	for {
 		g.mu.Lock()
 		done, closed, lost, returned := g.marks.readAt > read, g.closed, g.halted, g.returned
@@ -1105,6 +1102,22 @@ func (g *groupCommit) awaitMarks(ctx context.Context, read uint64, failFast bool
 			g.marks.ask = true
 		}
 		g.mu.Unlock()
+		if failed && !done && !closed && !lost && !stopped && !probed {
+			probed = true
+			// A marks write failed, but the store may have healed since: a
+			// write that changes nothing is the probe, and a healthy store
+			// lets the group commit's own retry record the marks.
+			if err := g.e.d.Existence.Probe(ctx, g.marks.journal); err != nil {
+				return errMarksNotRecorded
+			}
+			g.mu.Lock()
+			g.marks.failed = false
+			g.marks.backoff, g.marks.notBefore = 0, time.Time{}
+			g.marks.ask = true
+			g.mu.Unlock()
+			g.poke()
+			continue
+		}
 		switch {
 		case done:
 			return nil

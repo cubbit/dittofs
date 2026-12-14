@@ -1472,6 +1472,13 @@ func (x fencedExistence) Commit(ctx context.Context, pending []metadata.PendingE
 	return failed, err
 }
 
+func (x fencedExistence) Probe(ctx context.Context, journal [16]byte) error {
+	if x.crashed.Load() {
+		return errCrashed
+	}
+	return x.Existence.Probe(ctx, journal)
+}
+
 func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp, marks *metadata.MarksWrite) error {
 	if x.crashed.Load() {
 		return errCrashed
