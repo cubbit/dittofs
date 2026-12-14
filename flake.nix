@@ -170,6 +170,12 @@
             # the server's TCP delays 40 ms. WRT15 sends 8192 records of
             # growing size and spent ~260 s of its 271 s in those stalls.
             # Set TCP_NODELAY before each fragment so they go out at once.
+            #
+            # LOCK18, LOCK19, LOCK21 and LOCK22 (flag fairlocks) name their
+            # open and lock owners with str literals, which xdrlib cannot pack
+            # as opaque data, so each raises TypeError before it sends a
+            # request. LOCK20 already names its owners in bytes; do the same
+            # for the other four.
             postPatch = ''
               substituteInPlace nfs4.0/lib/rpc/rpcsec/sec_auth_gss.py \
                 --replace-fail "import gss_type" "from . import gss_type"
@@ -179,6 +185,11 @@
               substituteInPlace nfs4.0/lib/rpc/rpc.py \
                 --replace-fail "        self.sendall(mark + chunk)" \
                                "        self.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1); self.sendall(mark + chunk)"
+              substituteInPlace nfs4.0/servertests/st_lock.py \
+                --replace-fail 'open_confirm("owner' 'open_confirm(b"owner' \
+                --replace-fail 'lock_file("owner' 'lock_file(b"owner' \
+                --replace-fail 'lockowner="lock' 'lockowner=b"lock' \
+                --replace-fail '["owner%i" % i' '[b"owner%i" % i'
             '';
 
             nativeBuildInputs = [
