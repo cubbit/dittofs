@@ -393,6 +393,7 @@ pkg/engine/
   enginetest/fake.go      T14.2  FakeHandle.DirtyFiles
   enginetest/journal_test.go  T14.2  DirtyFiles agrees with the journal
   enginetest/fixture.go enginetest/unit.go  T14.1  Watch over a real watchdog
+  enginetest/work.go      T14.1  Liveness over that watchdog
   enginetest/work.go      T14.9  BlockNextRun for "removal"
   conformance/            T14.9  the stuck-run and wedge rows green; T14.10 the rebuild check
 pkg/metadata/kvstore/
@@ -456,7 +457,10 @@ docs/internals/rfcs/rfc-8-engine.md  this pull request: §2.6's Watch and Loop (
   it into `Deps.Watch`; the fixture, `enginetest/unit.go`, `engine_test.go`'s `fullDeps`, the `Deps`
   literals of `start_test.go`, `close_bubble_test.go` and `internal/vfs/integration/benchcompose_test.go`,
   and `internal/node/content/content_test.go`'s `Params` pass a real `*health.Watchdog`'s loops on
-  the injected clock. Consumed by
+  the injected clock. In `enginetest/work.go`, epic 12's `Liveness() error` made real: the
+  watchdog's verdict over the fixture's scheduler loops on its clock, nil while each turns, else the
+  error naming the loop (`engine.sched.` and the device); until then it refuses with `fixture: the
+  work scheduler's watchdog is not built`. Consumed by
   T14.2, T14.5 and epics 19 and 20.
 - **Acceptance criteria:**
   - Each journal opened has one instance with two sources registered, every bound shard a tenant of
