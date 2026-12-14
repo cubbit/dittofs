@@ -155,6 +155,9 @@ type Fixture struct {
 	// watch, the seam's one fault for the fixture's life, records the
 	// segment written last, so FailNextWindow fails one segment alone.
 	watch *seamFaults
+	// stale names the segment FailNextWindow made serve its durable image,
+	// until the next process's journal open gives its page cache back.
+	stale atomic.Pointer[string]
 
 	// cloneGate, once set by HoldNextClone, holds the next clone's phase 1.
 	cloneGate atomic.Pointer[gate]
@@ -357,7 +360,9 @@ func (f *Fixture) FailNextSync() {
 // the stale reads end with the window's consumption: the failure ends that
 // segment, which takes no record after and whose durable image is exactly its
 // synced bytes, so every later write of the stream lands on a segment made
-// after, which reads as written. It fails the test, refusing, before the
+// after, which reads as written. That holds while the process runs: the next
+// process's open adopts the segment again and appends to it, so the stale
+// reads end once that open returns. It fails the test, refusing, before the
 // journal wrote any segment.
 func (f *Fixture) FailNextWindow() {
 	f.t.Helper()
@@ -367,6 +372,7 @@ func (f *Fixture) FailNextWindow() {
 	}
 
 	f.Seam.StaleReads(target)
+	f.stale.Store(&target)
 
 	if err := f.watch.rules(kit.Failing(kit.OpSync, target, 1, errors.New("fixture: an injected sync failure"))); err != nil {
 		f.t.Fatalf("fixture: schedule a sync failure: %v", err)
@@ -1220,6 +1226,13 @@ func (f *Fixture) start() {
 		j, err := open(ctx, dir, floor, expect, marks)
 		if err != nil {
 			return nil, err
+		}
+		// The page cache of a process lives no longer than the process, so
+		// a segment whose fsync failed reads what it holds once a new open
+		// has proven its tail from the durable image: the open adopts it
+		// and appends to it, and the new records read back as written.
+		if seg := f.stale.Swap(nil); seg != nil {
+			f.Seam.FreshReads(*seg)
 		}
 		if err := awaitSpares(ctx, j, f.settings.SpareTarget); err != nil {
 			_ = j.Close()

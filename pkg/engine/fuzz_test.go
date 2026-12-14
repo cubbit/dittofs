@@ -31,10 +31,6 @@ func fuzzByte(step int, off int64) byte {
 const (
 	fuzzFiles = 3
 
-	// fuzzStreams is the count of append streams the files share out: the first
-	// two share one, the third holds the other alone, as streamOf puts them.
-	fuzzStreams = 2
-
 	// fuzzMaxSteps and fuzzMaxWrite are the longest program and the longest
 	// write.
 	fuzzMaxSteps = 64
@@ -60,10 +56,11 @@ const (
 )
 
 // fuzzFileIDs are fixed, because the journal picks a file's append stream by a
-// hash of its ID, and a sync of one file makes the whole stream durable: with
-// drawn IDs, what a crash keeps would differ between two runs of one input.
-// Over the fixture's two streams these put the first two files together and the
-// third apart, so a program reaches both.
+// hash of its ID where no stream's segment has room to choose by, and a sync
+// of one file makes the whole stream durable: with drawn IDs, what a crash
+// keeps could differ between two runs of one input. Otherwise the journal
+// places a file by room at its first interest, so which files share a stream
+// follows the program, not the IDs.
 var fuzzFileIDs = [fuzzFiles]entity.FileID{{15: 1}, {15: 3}, {15: 2}}
 
 // engineWorld is the real side of one input: the engine over the real journal
@@ -164,14 +161,13 @@ type faultState struct {
 	// it (probed 20/20 over a deallocate, a shrink and a delete, each before
 	// and after the write).
 	lastRemovalStep int
-	// lastSyncStep is the step of each stream's latest sync. A commit fsyncs
-	// the whole segment its file shares, taking the sibling's parked write
-	// along, so a sync of a stream after its write makes the write durable
-	// and no window holds over it: an arm of that stream skips. A sync of
-	// the other stream fsyncs its own segment only (probed 20/20 every which
-	// way: same-stream sync after the write leaves the write alive, the
-	// other stream's sync after and every sync before stay canonical).
-	lastSyncStep [fuzzStreams]int
+	// lastSyncStep is the step of the latest sync of any file. A commit
+	// fsyncs the whole segment its file shares, taking a sibling's parked
+	// write along, so a sync of the write's stream after it makes the write
+	// durable and no window holds over it. Which files share a stream the
+	// model cannot tell (see noEffect), so a sync of any file after the
+	// write skips the arm.
+	lastSyncStep int
 }
 
 // newFaultState is a fresh world's: no write, no seal, no start.
@@ -181,18 +177,8 @@ func newFaultState() faultState {
 		lastSealStep:    -1,
 		lastStartStep:   -1,
 		lastRemovalStep: -1,
-		lastSyncStep:    [fuzzStreams]int{-1, -1},
+		lastSyncStep:    -1,
 	}
-}
-
-// streamOf is the append stream a file belongs to: the first two files share
-// the journal's first segment, the third holds the other alone, as fuzzFileIDs
-// put them. Sharing a segment makes the stream's files race one sync, which
-// the window rules skip on, but a commit still makes durable its own file's
-// writes alone (probed 20/20: a sibling commit leaves the other file's write
-// to die at the crash and to survive a restart).
-func streamOf(file int) int {
-	return file / 2
 }
 
 // wrote takes an applied write of file at step: its record is the one a window
@@ -225,7 +211,7 @@ func (s *faultState) synced(file, step int) {
 	s.pending[file] = 0
 	s.pendingGrow[file] = 0
 	s.syncSize[file] = s.size[file]
-	s.lastSyncStep[streamOf(file)] = step
+	s.lastSyncStep = step
 }
 
 // committed takes what a successful commit did: the sync of the file's own
@@ -252,9 +238,7 @@ func (s *faultState) advanced(synced [fuzzFiles]bool, step int) {
 		}
 	}
 
-	for i := range s.lastSyncStep {
-		s.lastSyncStep[i] = step
-	}
+	s.lastSyncStep = step
 }
 
 // armedWindow takes FailNextWindow's call: the armed window fails the stream
@@ -290,7 +274,7 @@ func (s faultState) canArm() bool {
 		return false
 	case s.lastRemovalStep > s.lastWriteStep:
 		return false
-	case s.lastSyncStep[streamOf(s.lastWriteFile)] > s.lastWriteStep:
+	case s.lastSyncStep > s.lastWriteStep:
 		return false
 	}
 
@@ -341,9 +325,7 @@ func (s *faultState) started(files [fuzzFiles]string, step int) {
 	s.lastRemovalStep = -1
 	// The new process committed every size it serves: its start is a sync of
 	// every stream, so an arm holds only over a write of the new process.
-	for i := range s.lastSyncStep {
-		s.lastSyncStep[i] = step
-	}
+	s.lastSyncStep = step
 	s.window = false
 	// The loss sequence a seal answered dies with the process: the next open
 	// serves the record it kept of it, if it kept any, without raising the
@@ -367,21 +349,29 @@ func (s faultState) noEffect(op string, file int) bool {
 	// The steps that could race the seal, or whose records a failed window
 	// drops besides its own write, call nothing while the window waits for
 	// it: everything the arm settled stays as it is until one commit of the
-	// armed file answers the loss. What the armed stream's loss never touches
-	// still runs: reads of any file, and the writes and commits of the other
-	// stream. An existence commit of any file waits out every window.
+	// armed file answers the loss. Reads of any file still run, and the armed
+	// file's commit, which seals the window. An existence commit of any file
+	// waits out every window.
+	//
+	// decision: every write, and every other file's commit, is held to the
+	// armed stream, though one on another stream is never touched by the
+	// failed window. The journal places a file on a stream once per process,
+	// at its first interest, by the room each stream's segment has left, so
+	// the stream depends on every step before it, and a crash or a restart
+	// starts the choice over: after a crash every file here takes the first
+	// stream, and a write of the third file lands inside the armed window.
+	// Predict the placement, or have the journal report it, to reach the
+	// other stream's writes and commits while a window waits again.
 	if s.window {
 		switch op {
 		case "read":
 			// A read writes nothing: every file answers whatever it holds.
 		case "commit":
-			if file != s.windowFile && streamOf(file) == streamOf(s.windowFile) {
+			if file != s.windowFile {
 				return true
 			}
 		case "write":
-			if streamOf(file) == streamOf(s.windowFile) {
-				return true
-			}
+			return true
 		default:
 			return true
 		}
@@ -2395,8 +2385,8 @@ func engineTarget() fuzz.Target[*engineWorld, engineModel] {
 			fuzz.Skipped(
 				"window_pending_leaves_the_armed_stream_alone",
 				"while a window waits for its seal, the steps that could race the drop or land inside it call "+
-					"nothing: removals, truncates, the store faults, a new process, a second window, and the "+
-					"writes and commits of the armed stream's own files, and every existence commit",
+					"nothing: removals, truncates, the store faults, a new process, a second window, every write, "+
+					"the commits of every file but the armed one, and every existence commit",
 			),
 		},
 		NewReal:    newEngineWorld,
@@ -2874,6 +2864,37 @@ func TestTheGuardSkipsOnlyWhileTheStoreFails(t *testing.T) {
 					c.armed, got, c.skipped)
 			}
 		})
+	}
+}
+
+// TestAWaitingWindowHoldsEveryFileToItsStream holds the window rules to the
+// placement the model cannot predict: any file may share the armed file's
+// stream, so while the window waits a write of any file, or a commit of any
+// other, would land in the window and is skipped; the armed file's commit,
+// which seals it, and reads still run.
+func TestAWaitingWindowHoldsEveryFileToItsStream(t *testing.T) {
+	faults := newFaultState()
+	faults.window = true
+	faults.windowFile = 0
+
+	cases := []struct {
+		op      string
+		file    int
+		skipped bool
+	}{
+		{op: "write", file: 0, skipped: true},
+		{op: "write", file: 1, skipped: true},
+		{op: "write", file: 2, skipped: true},
+		{op: "commit", file: 1, skipped: true},
+		{op: "commit", file: 2, skipped: true},
+		{op: "commit", file: 0},
+		{op: "read", file: 2},
+	}
+
+	for _, c := range cases {
+		if got := faults.noEffect(c.op, c.file); got != c.skipped {
+			t.Errorf("%s of file %d while file 0's window waits is skipped: %v, want %v", c.op, c.file, got, c.skipped)
+		}
 	}
 }
 
