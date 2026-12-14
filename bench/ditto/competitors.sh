@@ -37,25 +37,32 @@ dir_delegations_off() {
     local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
         owned="$WORK/nfsv4-dir-delegations-owned" boot
     boot="$(cat /proc/sys/kernel/random/boot_id)"
+    test -e "$p" || return 0
     if ! test -w "$p"; then
         log "nfsv4 directory_delegations is not writable; Ganesha's v4.1 listings may fail"
         return 0
     fi
     if ! test -s "$f" || test "$(cat "$owned" 2>/dev/null)" != "$boot"; then
-        cat "$p" >"$f.tmp" && mv "$f.tmp" "$f" || return 0
-        echo "$boot" >"$owned"
+        if ! { cat "$p" >"$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" && echo "$boot" >"$owned"; }; then
+            rm -f "$f.tmp"
+            log "nfsv4 directory_delegations could not be saved; leaving it alone"
+            return 0
+        fi
     fi
-    echo N >"$p"
+    echo N >"$p" 2>/dev/null || log "nfsv4 directory_delegations could not be turned off"
 }
 
 dir_delegations_restore() {
     local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations" \
         owned="$WORK/nfsv4-dir-delegations-owned"
-    test -e "$f" || return 0
+    test -e "$f" || { rm -f "$f.tmp"; return 0; }
     if test -s "$f" && test "$(cat "$owned" 2>/dev/null)" = "$(cat /proc/sys/kernel/random/boot_id)"; then
-        cat "$f" >"$p" 2>/dev/null || true
+        if ! cat "$f" 2>/dev/null >"$p"; then
+            log "nfsv4 directory_delegations could not be restored; keeping the saved value"
+            return 0
+        fi
     fi
-    rm -f "$f" "$owned"
+    rm -f "$f" "$owned" "$f.tmp"
 }
 
 # start_reexport TARGET EXPORT_DIR VERS: the kernel's NFS server over EXPORT_DIR, at NFSv3 or
