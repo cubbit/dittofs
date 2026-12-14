@@ -2,30 +2,6 @@ package api
 
 import "testing"
 
-// Two prefixes overlap when one is the other or begins with it, compared as
-// bytes, so a sibling sharing a leading string does not.
-func TestPrefixesOverlap(t *testing.T) {
-	for _, tc := range []struct {
-		a, b string
-		want bool
-	}{
-		{"a/", "a/", true},
-		{"a/", "a/b/", true},
-		{"a/b/", "a/", true},
-		{"a/", "a//", true},
-		{"/", "/x/", true},
-		{"a/", "a2/", false},
-		{"a/", "b/", false},
-		{"a/", "A/", false},
-		{"/", "a/", false},
-		{"café/", "café/", false},
-	} {
-		if got := prefixesOverlap(tc.a, tc.b); got != tc.want {
-			t.Errorf("prefixesOverlap(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
-		}
-	}
-}
-
 // Two spellings of one endpoint URL share a key; another host, port or path
 // does not.
 func TestEndpointKey(t *testing.T) {

@@ -211,7 +211,7 @@ not guessed.
 - `node.New` builds every component of a node, and the node then follows the
   records. Start brings up the store, the content side, the filesystem service,
   the API, then the adapters; stop is the reverse. Every node runs both roles.
-- The API writes records; it never calls a component. Every node
+- The API writes records; it never calls a component (one exception: CP2). Every node
   applies records by their binding class and reports the generation it runs.
 - A resource is addressed by ID. Reads are consistent; lists page by an opaque
   cursor. Every update and delete carries `If-Match` with the `ETag` read;
@@ -380,12 +380,13 @@ took the request.
 
 **The node is never on the request path.** `New` hands each adapter a
 `vfs.Service` once, and an adapter's call goes to that service, never to the
-node. The management API calls the node for nothing: it writes the
+node. The management API calls the node for nothing (one exception: CP2): it writes the
 control-plane store, and the node applies the change through reconcile (§2.3).
 So every change takes effect by one path — API, store, reconcile, the
-component's call — on every node alike. The API's one direct call is to
+component's call — on every node alike. The API's direct calls, but CP2's, are to
 identity, to check a password and an account
-([RFC 18 §8.1](rfc-18-identity.md#8.1%20The%20API%27s%20sign-in%20interface)), which changes nothing. The node holds no routing or cluster
+([RFC 18 §8.1](rfc-18-identity.md#8.1%20The%20API%27s%20sign-in%20interface)), and to the material provider for a store's escrow check
+([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)), whose pass the API then records; both change nothing. The node holds no routing or cluster
 logic: in a cluster, the one thing `New` does differently is build `vfs.Serve`
 and the gateway.
 
@@ -2137,7 +2138,7 @@ These rules bind from the single node on, where most of them cost nothing
 | # | Invariant |
 | --- | --- |
 | CP1 | `node.New` builds every component; after start, only the node changes which components run, and only from records. |
-| CP2 | The API changes nothing but records; it never calls a component to change it, and a write answers success only after its transaction commits. |
+| CP2 | The API changes nothing but records; it never calls a component to change it, and a write answers success only after its transaction commits. One exception: a namespace's create makes its keys through the material provider before its record commits (the escrow refusal must leave no namespace), until the node's reconcile makes them ([RFC 5 Appendix B.2](rfc-5-transforms.md#B.2%20Keys)). A store's escrow check calls the material provider too, a read that changes nothing, and the API records its pass. |
 | CP3 | Every node applies records by their binding class, in counter order, and reports the position it has reconciled through per kind, the records it refused and those awaiting a restart; a record of a reconciled kind is applied on a node only when that position reaches the record's own and it is in neither set; a grant, an export policy, a netgroup or a quota is applied from its commit, and a secret version once the node reports holding it (§2.4). |
 | CP4 | Stop is the reverse of start; the API outlives the adapters and the store outlives everything. |
 | CP5 | Every `PUT`, `PATCH` and `DELETE` carries `If-Match` — or, for a `PUT` that creates, `If-None-Match: *` — checked inside the write's transaction; a write never commits over a tag, or over a record, its author did not read. |

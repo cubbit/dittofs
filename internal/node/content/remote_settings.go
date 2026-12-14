@@ -85,7 +85,7 @@ func Sections(keys *Keys) []settings.Section {
 			settings.SecretRef("Credential", entity.SecretRemoteCredential),
 			settings.SecretRef("KMIPClientKey", entity.SecretKey),
 			settings.CheckTx(keys.check)),
-		settings.Of("remote.prefix", settings.At(entity.ScopeNamespace), s3.NamespaceSettings{},
+		settings.Of(keyNamespacePrefix, settings.At(entity.ScopeNamespace), s3.NamespaceSettings{},
 			settings.SelfKey(), settings.Required("Prefix")),
 		// decision: the default is version 1, a constant, not the newest
 		// version this binary reads: a default that followed the binary

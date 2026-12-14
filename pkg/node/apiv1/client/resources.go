@@ -256,8 +256,8 @@ func (c *Client) DeleteKeytab(ctx context.Context, etag string) error {
 // Namespaces is the namespaces: List, Create, Get and Delete are GET and
 // POST /namespaces and GET and DELETE /namespaces/{id}; no route serves Put
 // or Patch.
-func (c *Client) Namespaces() Resource[apiv1.NamespaceSpec, struct{}] {
-	return Resource[apiv1.NamespaceSpec, struct{}]{c: c, path: "/api/v1/namespaces"}
+func (c *Client) Namespaces() Resource[apiv1.NamespaceSpec, apiv1.NamespaceStatus] {
+	return Resource[apiv1.NamespaceSpec, apiv1.NamespaceStatus]{c: c, path: "/api/v1/namespaces"}
 }
 
 // Adapters is the adapters, each named by its protocol: List is GET

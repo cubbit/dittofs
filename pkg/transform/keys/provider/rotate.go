@@ -423,7 +423,7 @@ func (p *Provider) rewrap(ctx context.Context, ns entity.NamespaceID, rows []Row
 		if err := p.wrapAgain(ctx, ns, rows, primary, mk, made); err != nil {
 			return err
 		}
-		err := p.write(ctx, ns, func(rows []Row) ([]Row, error) {
+		err := p.rewrite(ctx, ns, func(rows []Row) ([]Row, error) {
 			var out []Row
 			for _, row := range rows {
 				stale, _, err := p.stale(ns, row, primary)

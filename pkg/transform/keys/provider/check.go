@@ -486,7 +486,8 @@ func (p *Provider) startRepairs(ctx context.Context, wg *sync.WaitGroup) {
 // repair runs one write with no change on ns, which puts its committed
 // records over a bucket behind the key lock. A failure leaves ns queued, for
 // Run to start again at the next period. A namespace whose current export
-// key is destroyed is dropped: the writer refuses it for good.
+// key is destroyed is dropped: the writer refuses it for good; so is one whose
+// keys object has no place, ErrNoKeysObject.
 func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 	err := p.write(ctx, ns, func([]Row) ([]Row, error) { return nil, nil })
 	c := &p.check
@@ -498,6 +499,10 @@ func (p *Provider) repair(ctx context.Context, ns entity.NamespaceID) {
 		delete(c.repairs, ns)
 	case errors.Is(err, keys.ErrMaterialDestroyed):
 		p.log.WarnContext(ctx, "keys object repair stopped: the namespace's current export key is destroyed", "namespace", ns.String(), "err", err)
+		delete(c.repairs, ns)
+	case errors.Is(err, ErrNoKeysObject):
+		// A namespace whose keys object has no place has no bucket copy to
+		// bring forward: its records hold the marks, and that is all.
 		delete(c.repairs, ns)
 	default:
 		if ctx.Err() == nil {

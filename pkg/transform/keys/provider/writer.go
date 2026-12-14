@@ -48,6 +48,11 @@ var (
 	// ErrKeysObjectNotAhead refuses ClearAheadKeysObject on a namespace whose
 	// keys object is not the one a write refuses with errKeysObjectAhead.
 	ErrKeysObjectNotAhead = errors.New("provider: the keys object is not further ahead of the key lock than lost commits leave it")
+	// ErrNoKeysObject is Deps.KeysObjects' answer for a namespace whose keys
+	// object has no place, such as one with no namespace record. A master-key
+	// re-wrap writes such a namespace's records alone (recordsOnly), a repair
+	// drops it, and every other write fails with it.
+	ErrNoKeysObject = errors.New("provider: the namespace's keys object has no place")
 )
 
 // maxAhead is how far above the key lock a write takes the sequence of the
@@ -132,7 +137,14 @@ func realAfter(d time.Duration) <-chan struct{} {
 // committed, and a write with no change returns at once, leaving them; the
 // next write with a change puts over them.
 func (p *Provider) write(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
-	return p.run(ctx, ns, change, nil)
+	return p.run(ctx, ns, change, nil, false)
+}
+
+// rewrite is write for a master-key re-wrap, the one write that takes a
+// namespace whose keys object has no place, ErrNoKeysObject from
+// Deps.KeysObjects, as records only: see recordsOnly.
+func (p *Provider) rewrite(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error)) error {
+	return p.run(ctx, ns, change, nil, true)
 }
 
 // ClearAheadKeysObject puts ns's committed key records over a keys object a
@@ -163,7 +175,7 @@ func (p *Provider) ClearAheadKeysObject(ctx context.Context, ns entity.Namespace
 	if err := p.refuseClosed(); err != nil {
 		return err
 	}
-	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{})
+	return p.run(ctx, ns, func([]Row) ([]Row, error) { return nil, nil }, &clearing{}, false)
 }
 
 // clearing is one ClearAheadKeysObject call's put: the claim it made and the
@@ -175,7 +187,7 @@ type clearing struct {
 }
 
 // run is write, or ClearAheadKeysObject when clr is set and change has no rows.
-func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error), clr *clearing) error {
+func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(rows []Row) ([]Row, error), clr *clearing, recordsOK bool) error {
 	op := "write the keys"
 	if clr != nil {
 		op = "clear the keys object"
@@ -195,8 +207,13 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	}
 
 	store, err := p.objects(ctx, ns)
-	if err != nil {
+	switch {
+	case errors.Is(err, ErrNoKeysObject) && recordsOK:
+		return p.recordsOnly(ctx, ns, change)
+	case err != nil:
 		return fmt.Errorf("provider: %s of namespace %s: the remote store: %w", op, ns, err)
+	case store == nil:
+		return fmt.Errorf("provider: %s of namespace %s: Deps.KeysObjects answered no store and no error, a wiring error: %w", op, ns, keys.ErrMaterialUnavailable)
 	}
 
 	wait := &backoff{d: putBackoffMin, clear: clr != nil}
@@ -209,6 +226,44 @@ func (p *Provider) run(ctx context.Context, ns entity.NamespaceID, change func(r
 	for {
 		if err := p.pass(ctx, ns, store, change, clr, held, wait); !errors.Is(err, errAgain) {
 			return err
+		}
+	}
+}
+
+// recordsOnly is a master-key re-wrap of a namespace whose keys object has no
+// place: change's rows commit to the key records alone, the key lock's
+// sequence left as it is, and no bucket is read or written, so the records
+// leave a retired master key with no copy put anywhere. Only a re-wrap takes
+// this path, which keeps every record's ID and kind, so no export key of a new
+// generation is written here and the kept sequence never meets one; why a
+// caller answers ErrNoKeysObject is its own decision.
+func (p *Provider) recordsOnly(ctx context.Context, ns entity.NamespaceID, change func([]Row) ([]Row, error)) error {
+	for {
+		rows, err := p.loadRecords(ctx, ns)
+		if err != nil {
+			return err
+		}
+		out, err := change(rows)
+		if err != nil {
+			return err
+		}
+		if _, err := apply(ns, rows, out); err != nil {
+			return err
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		err = p.commit(ctx, ns, func(seq uint64, now []Row) (uint64, []Row, error) {
+			if !sameRows(now, rows) {
+				return 0, nil, errAgain
+			}
+			return seq, out, nil
+		})
+		if !errors.Is(err, errAgain) {
+			if err != nil {
+				return fmt.Errorf("provider: write the keys of namespace %s: %w", ns, err)
+			}
+			return nil
 		}
 	}
 }

@@ -54,6 +54,10 @@ type planItem struct {
 	principal  entity.Principal
 }
 
+// errPlanNamespaceKeys refuses a namespace a plan creates on a node that
+// makes namespace keys, for good: no wait makes a retry answer otherwise.
+var errPlanNamespaceKeys = &refusal{code: apiv1.CodeUnavailable, detail: "a provisioning file cannot create a namespace while the node makes namespace keys; create it with POST /namespaces", wait: -1}
+
 // The reasons a plan refuses a file for.
 const (
 	reasonInvalid     = "invalid"     // an item the API would refuse as malformed, or one at another node's scope
@@ -491,9 +495,22 @@ func (p *planner) planNamespaces() error {
 		if !found {
 			spec := ns.NamespaceSpec
 			spec.Store = idString(st)
-			_, wrote, err := createNamespace(p.ctx, p.tx, coreIn(p, [16]byte{}, "", namespaceDoc{spec}, struct{}{}, 0))
+			_, wrote, err := createNamespace(p.ctx, p.tx, coreIn(p, [16]byte{}, "", namespaceDoc{spec}, namespaceStep{id: entity.NewNamespaceID()}, 0))
 			if err != nil {
 				return judged(item, err)
+			}
+			// decision: a plan runs in one transaction its caller commits, and a
+			// namespace's keys are made outside any transaction before its
+			// record commits, so while the node makes keys, a remote store
+			// composed, a plan creates no namespace rather than commit one
+			// without them; the item's own checks run first, and the refusal
+			// leaves the transaction uncommitted. It holds for as long as the
+			// remote tier is composed, so it is final and a caller must not
+			// retry it. With none composed a create makes no keys, as a
+			// POST's does. Withdrawn once the apply makes a namespace's keys
+			// before its transaction, or the node's reconcile makes them.
+			if p.d.Keys != nil && p.d.Keys.MakesKeys() {
+				return judged(item, errPlanNamespaceKeys)
 			}
 			p.namespaces[name] = entity.NamespaceID(wrote)
 			if err := p.add(item, name, planCreate, recordRef(entity.ResourceNamespace, wrote)); err != nil {

@@ -152,7 +152,7 @@ and A10 after it merged:
 ### 1.1 What we are building
 
 RFC 23's "Start here" and "In short" describe the result: one composition root, `node.New`; a
-management API that writes records and never calls a component; and a CLI that is only a client of
+management API that writes records and never calls a component (one exception: CP2); and a CLI that is only a client of
 that API. "Control plane" names that pair. No v2 package or object carries the name.
 
 What replaces what:

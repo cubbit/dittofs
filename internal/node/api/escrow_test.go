@@ -378,7 +378,7 @@ func TestVerifyEscrowRefusedByCause(t *testing.T) {
 			http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"no remote.materials", "", nil, http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"no passphrase", `{"key_file":"` + storage + `"}`, func(k *content.Keys, _ *api.Deps) { k.Passphrase = "" },
-			http.StatusInternalServerError, "", "", false},
+			http.StatusBadRequest, "invalid", "remote.materials.key_file", false},
 		{"no material provider", `{"key_file":"` + storage + `"}`, func(_ *content.Keys, d *api.Deps) { d.Keys = nil },
 			http.StatusServiceUnavailable, "unavailable", "", true},
 	} {

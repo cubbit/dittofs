@@ -209,6 +209,8 @@ func tieringFilter(c types.IntelligentTieringConfiguration) ruleFilter {
 // exactly at 1 byte or at the largest object's size.
 func couldMatch(f ruleFilter, prefix string, largest int64) bool {
 	if f.tagged || len(f.prefixes) > 0 && !slices.ContainsFunc(f.prefixes, func(p string) bool {
+		// A byte-prefix overlap, as S3 matches rule prefixes; rule prefixes
+		// need not end in "/".
 		return strings.HasPrefix(prefix, p) || strings.HasPrefix(p, prefix)
 	}) {
 		return false

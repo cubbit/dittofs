@@ -1339,13 +1339,75 @@ var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).Provision"}
 // check, checked none, so it is counted and not recorded.
 var signInCounts = []string{"reserve", "unreserve"}
 
+// dryRuns are the API's functions, each by its package, file and name, that
+// may call Write for a dry run: a namespace create runs its own refusals so,
+// before its keys are made.
+//
+// decision: a dry run's Write is exempt from both the adapter and the audit
+// record only while its transaction's function is a literal with unnamed
+// results whose every return is cmp.Or(..., errDryRun), both names resolved
+// to the standard library's cmp and to the API's package-level errDryRun
+// (endsInDryRun), so it commits nothing and has nothing to audit. Withdrawn
+// once the create's keys are made by the node's reconcile, which leaves the
+// create no step before its write.
+var dryRuns = []struct{ path, file, name string }{
+	{module + "internal/node/api", "res_namespaces.go", "prepareNamespace"},
+}
+
+// endsInDryRun reports whether fn, a Write's transaction function, is a
+// function literal with unnamed results each of whose returns, outside the
+// literals nested in it, is a call of the standard library's cmp.Or whose
+// last argument is the API's package-level errDryRun, as info resolves them.
+func endsInDryRun(info *types.Info, fn ast.Expr) bool {
+	lit, ok := fn.(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+	// A named result can be reset by a deferred call after its return.
+	if r := lit.Type.Results; r != nil && slices.ContainsFunc(r.List, func(f *ast.Field) bool { return len(f.Names) > 0 }) {
+		return false
+	}
+	resolves := func(e ast.Expr, pkg, name string, kind func(types.Object) bool) bool {
+		if sel, ok := e.(*ast.SelectorExpr); ok {
+			e = sel.Sel
+		}
+		id, ok := e.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		o := info.Uses[id]
+		return o != nil && kind(o) && o.Name() == name && o.Pkg() != nil && o.Pkg().Path() == pkg && o.Parent() == o.Pkg().Scope()
+	}
+	isFunc := func(o types.Object) bool { _, ok := o.(*types.Func); return ok }
+	isVar := func(o types.Object) bool { _, ok := o.(*types.Var); return ok }
+	ends := true
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			var call *ast.CallExpr
+			if len(n.Results) == 1 {
+				call, _ = n.Results[0].(*ast.CallExpr)
+			}
+			if call == nil || len(call.Args) == 0 || !resolves(call.Fun, "cmp", "Or", isFunc) ||
+				!resolves(call.Args[len(call.Args)-1], module+"internal/node/api", "errDryRun", isVar) {
+				ends = false
+			}
+		}
+		return true
+	})
+	return ends
+}
+
 // writeCalls type-checks the package in dir, as import path path, and
 // returns each way it breaks the write rule: a use of the store's Write
 // other than as the function of a call, a method value that could be handed
 // anywhere; a call of it from a function writeAdapters does not name, unless
 // the package is auth, whose every function may call it; and a call whose
 // WriteMeta is not a literal setting Audit to &x or to a call's result, but
-// auth's signInCounts. A
+// auth's signInCounts; a dry run of dryRuns whose transaction ends in
+// errDryRun breaks neither rule. A
 // Write is any method so named whose second parameter is entity.WriteMeta.
 func writeCalls(dir, path string) ([]string, error) {
 	_, files, info, err := typeCheck(dir, path)
@@ -1381,6 +1443,13 @@ func writeCalls(dir, path string) ([]string, error) {
 		}
 		return "package scope"
 	}
+	// dryRun reports whether the call of Write at id, in the function named
+	// name, is one of dryRuns, its transaction ending in errDryRun.
+	dryRun := func(id *ast.Ident, name string, c *ast.CallExpr) bool {
+		fset, _ := exportImporter()
+		at := struct{ path, file, name string }{path, filepath.Base(fset.Position(id.Pos()).Filename), name}
+		return len(c.Args) == 3 && slices.Contains(dryRuns, at) && endsInDryRun(info, c.Args[2])
+	}
 	var bad []string
 	for id, o := range info.Uses {
 		fn, ok := o.(*types.Func)
@@ -1393,6 +1462,8 @@ func writeCalls(dir, path string) ([]string, error) {
 		switch {
 		case c == nil:
 			bad = append(bad, name+" takes Write as a value")
+			continue
+		case !isAuth && dryRun(id, name, c):
 			continue
 		case !isAuth && !slices.Contains(writeAdapters, name):
 			bad = append(bad, name+" calls Write outside the write adapter")
@@ -1669,7 +1740,10 @@ func setsAudit(e ast.Expr) bool {
 // value; planted packages calling Write from a resource handler or from a
 // method named like the adapter, taking it as a method value, and calling it
 // from auth with no audit record, a nil one or a variable that may be nil
-// are caught; auth's sign-in count, writing none, is not.
+// are caught, and so is a dry run whose transaction may return other than
+// errDryRun, through a plain return, a named result a deferred call resets or
+// a local errDryRun, or that is declared in another file or package; auth's sign-in count, writing none, and a dry run ending
+// in errDryRun are not.
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
 	var dirs []string
@@ -1698,6 +1772,26 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 			"(shares).write calls Write outside the write adapter",
 			"hand takes Write as a value",
 			"putShare calls Write outside the write adapter",
+		}},
+		{"testdata/arch/write-calls/dryrun", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-named", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-shadow", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-file", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
+		}},
+		{"testdata/arch/write-calls/dryrun-package", "internal/node/api/other", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
 		}},
 		{"testdata/arch/write-calls/auth", "internal/node/api/auth", []string{
 			"drop calls Write with no audit record",

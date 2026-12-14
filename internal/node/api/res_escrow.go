@@ -75,16 +75,26 @@ func checkEscrow(ctx context.Context, rq request[apiv1.VerifyEscrow]) (escrowChe
 		return escrowCheck{}, err
 	}
 	materials, pass, held, err := rq.d.Keys.VerifyEscrow(ctx, rq.ID, rq.Body.Copy)
-	if errors.Is(err, settings.ErrInvalid) {
-		field := storeMaterials + ".key_file"
-		// A refused file names the member of remote.materials holding it.
-		var named interface{ Field() string }
-		if errors.As(err, &named) {
-			field = strings.TrimSuffix(storeMaterials+"."+named.Field(), ".")
-		}
-		return escrowCheck{}, &componentError{field: field, detail: err.Error(), err: err}
+	if err != nil {
+		return escrowCheck{}, materialsRefusal(err)
 	}
-	return escrowCheck{materials, pass, held}, err
+	return escrowCheck{materials, pass, held}, nil
+}
+
+// materialsRefusal answers a key file the node cannot use for good,
+// settings.ErrInvalid from the material provider, as a refusal naming the
+// member of remote.materials holding it, the key file when it names none,
+// with its text; any other error is returned as it is.
+func materialsRefusal(err error) error {
+	if !errors.Is(err, settings.ErrInvalid) {
+		return err
+	}
+	field := storeMaterials + ".key_file"
+	var named interface{ Field() string }
+	if errors.As(err, &named) {
+		field = strings.TrimSuffix(storeMaterials+"."+named.Field(), ".")
+	}
+	return &componentError{field: field, detail: err.Error(), err: err}
 }
 
 // recordEscrow is POST /stores/{id}:verify-escrow: the pass the step made

@@ -2,8 +2,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -57,8 +61,8 @@ var namespaces = writing[namespaceDoc]{kind: entity.ResourceNamespace, raises: t
 // change racing each other read each other's row, and one of the two retries.
 // Withdrawn if the store's chain is ever read from a record the namespace's
 // own section can reach.
-func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[namespaceDoc, struct{}]) (apiv1.Namespace, [16]byte, error) {
-	id := entity.NewNamespaceID()
+func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[namespaceDoc, namespaceStep]) (apiv1.Namespace, [16]byte, error) {
+	id := in.Step.id
 	spec := in.Body.Spec
 	st, err := entity.ParseShareID(spec.Store)
 	if err != nil {
@@ -103,6 +107,106 @@ func createNamespace(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[n
 	gen, err := tx.PutNamespace(entity.Namespace{ID: id, Store: st, Bound: b}, 0)
 
 	return apiv1.Namespace{ID: idString(id), Generation: gen, Spec: spec}, id, err
+}
+
+// namespaceStep is a namespace create's pre-write step's result: the ID the
+// namespace is created under, drawn once per request, and, once its keys are
+// made, the Keys holding its registration, which end drops.
+type namespaceStep struct {
+	id   entity.NamespaceID
+	keys storeKeys
+}
+
+func (s namespaceStep) end() {
+	if s.keys != nil {
+		s.keys.Unregister(s.id)
+	}
+}
+
+// errDryRun ends the transaction that runs a namespace create's refusals
+// before its keys are made, so it commits nothing.
+var errDryRun = errors.New("api: a namespace create's refusals passed")
+
+// prepareNamespace is POST /namespaces' pre-write step: it draws the new
+// namespace's ID and makes its keys before the write commits its record under
+// that ID (RFC 5 Appendix B.2), so a conflict retry of the write reuses the ID
+// and the keys. Before any key is made it runs the write's own refusals, the
+// whole create in a transaction that commits nothing, so a create the write
+// would refuse makes no keys.
+//
+// decision: the API never changes a component, yet this step writes the
+// namespace's key records in the provider's own transaction, outside the
+// write's and with no audit record of its own, puts its keys object in the
+// store's bucket, and registers the ID in Keys: the escrow refusal must leave
+// no namespace record, so the keys exist before the record commits. The
+// request is held open while the bucket refuses the keys object's put, the
+// provider retrying until the request's context ends or its default write
+// retries run out. Withdrawn once the node's reconcile makes a namespace's
+// keys from its committed record.
+//
+// decision: the dry run is createNamespace itself, run a second time in a
+// transaction that commits nothing, so it costs a create's reads twice: every
+// namespace's prefix and its store's location, the settings table's walk.
+// It is kept whole rather than replaced by a hand-written subset of the
+// refusals, which would drift from the write's. Overturned when that second
+// pass shows in a profile of creates.
+//
+// ponytail: the dry run does not close every path to an orphan, keys made
+// here under an ID no namespace record takes. These still make one: two
+// requests sharing an Idempotency-Key that both miss the replay record and
+// both make keys, one of them then answered as the other's replay; a refusal
+// the route makes around the core and the dry run does not repeat, a stale
+// If-Match (412), a managed record or a hidden one; a create or a chain
+// change committed while this request is held open on a refusing bucket,
+// which makes the write refuse a prefix or an encrypts the dry run passed, a
+// window as long as the bucket's outage; a conflict that turns into a
+// refusal, a commit that fails, and a client's retry that finds no
+// idempotency record. An orphan costs its stored records, up to four small
+// rows, and, under a key file, the four wraps its creation counted; the keys
+// object its create put stays in the bucket at the prefix it was made for;
+// once one holds a data key the escrow gate counts the configuration as
+// encrypting; and every master-key rotation spends wraps re-wrapping its
+// records, in the key records alone, so it pins no retired key file. They
+// stay until a namespace's removal erases its keys, which lands with the
+// provider's removal; sweep the records whose namespace has no record if a
+// store shows them accumulating.
+func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceStep, error) {
+	step := namespaceStep{id: entity.NewNamespaceID()}
+	spec := rq.Body.Spec
+	if rq.d.Keys == nil {
+		return step, nil
+	}
+	// The dry run refuses a store ID that does not parse and an encrypts that
+	// is not true or false before any key is made; CreateKeys runs it first.
+	st, _ := entity.ParseShareID(spec.Store)
+	// refused is the dry run's own refusal, answered as the write would.
+	var refused error
+	refusals := func() error {
+		err := rq.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+			_, _, err := createNamespace(ctx, tx, writeIn[namespaceDoc, namespaceStep]{Body: rq.Body, Step: step, d: rq.d})
+			return cmp.Or(err, errDryRun)
+		})
+		if errors.Is(err, errDryRun) {
+			return nil
+		}
+		refused = err
+		return err
+	}
+	// The dry run refuses a prefix that is absent or no string too.
+	var prefix string
+	_ = json.Unmarshal(spec.Settings[keyPrefix], &prefix)
+	if err := rq.d.Keys.CreateKeys(ctx, st, prefix, step.id, string(spec.Settings[keyEncrypts]) == "true", refusals); err != nil {
+		if errors.Is(err, keys.ErrNotEscrowed) {
+			// Its text names the master key by ID, never a byte of it.
+			return step, &componentError{field: storeMaterials, detail: err.Error(), err: err}
+		}
+		if refused != nil {
+			return step, err
+		}
+		return step, materialsRefusal(err)
+	}
+	step.keys = rq.d.Keys
+	return step, nil
 }
 
 // keyPrefix and keyBucket are a namespace's prefix and its store's bucket,
@@ -176,7 +280,7 @@ func prefixFree(tx entity.ControlPlaneTx, store [16]byte, stated json.RawMessage
 		if err != nil {
 			return err
 		}
-		if ok && prefixesOverlap(prefix, theirs) {
+		if ok && entity.PrefixesOverlap(prefix, theirs) {
 			return &fieldError{field: "spec.settings." + keyPrefix, detail: fmt.Sprintf(
 				"%q overlaps %q, the prefix of namespace %s on the same endpoint and bucket: no two namespaces share a prefix or nest one in another",
 				prefix, theirs, idString(n.ID))}
@@ -216,15 +320,6 @@ func locationOf(tx entity.ControlPlaneTx, store [16]byte) (location, bool, error
 		return location{}, false, err
 	}
 	return location{endpoint: endpointKey(ep), bucket: b}, true, nil
-}
-
-// prefixesOverlap reports whether one prefix is the other or begins with
-// it, compared as bytes, as S3 compares keys: case and Unicode form count.
-// Every prefix is non-empty and ends in "/", which the prefix's own check
-// holds, so no prefix names the whole bucket and a byte prefix is a whole
-// path segment's: ns/ does not overlap ns2/.
-func prefixesOverlap(a, b string) bool {
-	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
 // endpointKey is endpoint spelled so two spellings of one URL compare equal:
@@ -336,14 +431,32 @@ func deleteNamespace(ctx context.Context, rq request[none], keys []string, tx en
 	return none{}, rq.ID, removeScope(tx, namespaceScope(rq.ID), keys)
 }
 
-// namespaceOn is n on the wire, with its settings.
+// namespaceOn is n on the wire, with its settings and its current data key's
+// ID and fingerprint, read from its key records, never a byte of the key
+// (RFC 5 Appendix B.6).
+//
+// decision: a namespace whose key records cannot be read is answered without
+// its data key, logged at Warn by its ID and the error, rather than failing the
+// read, or a list over every namespace, on one namespace's keys. Fail the read
+// instead if a reader must tell a namespace with no data key from one whose
+// key could not be read.
 func namespaceOn(ctx context.Context, d Deps, n entity.Namespace) (apiv1.Namespace, error) {
 	all, err := scopeSettings(ctx, d.Store, namespaceScope(n.ID))
 	v := apiv1.Namespace{ID: idString(n.ID), Generation: n.Generation, Spec: apiv1.NamespaceSpec{Store: idString(n.Store), Settings: map[string]json.RawMessage{}}, Managed: managedOf(n.Managed)}
 	for k, s := range all {
 		v.Spec.Settings[k] = s.Value
 	}
-	return v, err
+	if err != nil || d.Keys == nil {
+		return v, err
+	}
+	id, fp, ok, kerr := d.Keys.CurrentDataKey(ctx, n.ID)
+	switch {
+	case kerr != nil:
+		d.Logger.WarnContext(ctx, "node api: a namespace's current data key cannot be read; answered without it", "namespace", n.ID.String(), "err", kerr)
+	case ok:
+		v.Status.DataKey = &apiv1.KeyID{ID: hex.EncodeToString([]byte(id)), Fingerprint: hex.EncodeToString(fp[:])}
+	}
+	return v, nil
 }
 
 // namespaceList is GET /namespaces: every namespace in ID order, with its
@@ -385,6 +498,15 @@ var namespace = watching[apiv1.Namespace]{
 		return namespaceOn(ctx, d, n)
 	},
 	tag: func(n apiv1.Namespace) uint64 { return n.Generation },
+	// decision: the ETag and ?wait= follow the record's generation alone, so a
+	// rotation of the data key, which writes key records and not the
+	// namespace's record, wakes no waiter and leaves the ETag as it was; so
+	// does a data key dropped from the answer because its records cannot be
+	// read, so a conditional read answered 304 hides that it is gone. Every
+	// read of such a namespace logs its Warn again, so a list or a ?wait= loop
+	// repeats it once per answer. Overturned if a reader must wait on the
+	// data key, or the Warns flood a log: fold its ID into the tag, or log
+	// each namespace's failure once, then.
 	until: changes(func(first, now apiv1.Namespace) bool {
 		return first.Generation != now.Generation
 	}),

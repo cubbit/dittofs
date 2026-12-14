@@ -132,6 +132,11 @@ func routed[B, S, R any](core func(context.Context, entity.ControlPlaneTx, write
 // that set it, with no row of write's own naming that resource.
 type sealingStep interface{ sealed() bool }
 
+// endingStep is a pre-write step's result that holds something outside the
+// store until the write it fed has committed or failed for good, which end
+// releases, after the transaction's last attempt.
+type endingStep interface{ end() }
+
 // secretMarker is what change names a field a secret with, for the {sub}
 // one request's path held: the keyed form, which asks what that key
 // declares, else the whole-body one, nil when the body's fields need no
@@ -325,6 +330,9 @@ func write[B, I, R any](w writing[B], prepare func(context.Context, request[B]) 
 			if in, err = prepare(ctx, rq); err != nil {
 				return answer{}, err
 			}
+		}
+		if e, ok := any(in).(endingStep); ok {
+			defer e.end() // once the write has committed or failed for good
 		}
 		st, _ := any(in).(opStart) // an action's step names the operation its row starts
 		committed := false

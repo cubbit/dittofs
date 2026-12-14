@@ -175,7 +175,7 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R8 | Every new or rewritten key record, at the namespace's creation, at every rotation and every re-wrap, is written to the namespace's `keys` object and becomes current only once that put has succeeded; a put that fails leaves the old key current | MUST, test row | Appendix B.2; Appendix B.3; RFC 16 §4.2 (`NS‖ns‖key‖kind‖keyID`); §8.2's Appendix B.2 row ("Fail the bucket's `keys` put") | T8.4, T8.5, T8.6 |
+| R8 | Every new or rewritten key record, at the namespace's creation, at every rotation and every re-wrap, is written to the namespace's `keys` object and becomes current only once that put has succeeded; a put that fails leaves the old key current. One exception: a namespace with no record (an orphan of a failed create, or one deleted before its drain) has no place for its `keys` object, so its master-key re-wrap alone is written to the key records with no put, letting the old master key retire, and every other write to it fails | MUST, test row | Appendix B.2; Appendix B.3; RFC 16 §4.2 (`NS‖ns‖key‖kind‖keyID`); §8.2's Appendix B.2 row ("Fail the bucket's `keys` put") | T8.4, T8.5, T8.6 |
 | R9 | The call that rotates or re-wraps makes the bucket's put itself, retries it with backoff, and returns once it has succeeded | MUST | Appendix B.2 | T8.4 |
 | R10 | Under the lock, a writer reads back the object before its own change, and when the sequence found is below the last one recorded it writes the whole object again at the next sequence first; a put of sequence 7 landing after sequence 8 is repaired at 9 by the next writer | MUST, test row | Appendix B.2 ("The lock orders writers, not puts"); §8.2's Appendix B.2 row (late put), bucket half | T8.4 |
 | R11 | After its own `keys` put, a writer reads back once more and requires its own sequence before it puts any version sealed under a key that put added; this epic also requires it before its change commits (D4) | MUST | Appendix B.2 | T8.4 |
@@ -271,6 +271,11 @@ Every obligation the sources place on this epic, numbered so that subtasks and t
 
   `Deps.KeysObjects func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error)` returns
   the namespace's store, which the content wiring opens; the provider passes only `remote.RoleKeys`.
+  It answers every namespace the key records list for the store: one whose keys object has no place,
+  as a namespace with no record (deleted before its drain, or an orphan of a failed create), is
+  `provider.ErrNoKeysObject`, which a master-key re-wrap alone takes as a write to the key records
+  with no keys object and every other write as a failure; a nil store with a nil error is refused as
+  a wiring error.
   The method set is `remote.Store`'s own, so RFC 4's stores and `pkg/remote/memory`'s satisfy it with
   no adapter, and an absent object is `remote.ErrNotFound`, not a copy. Prior art: E6's D1, the same
   consumer-declared shape for the metadata store.

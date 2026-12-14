@@ -193,7 +193,7 @@ tests can cite them. Where another epic does the rest, the row says so.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R14 | Every namespace has a chunk-ID key and an export key from its creation, and an encrypting one its first data key and chunking key too: creating a namespace creates its keys (E6 makes them) | MUST | RFC 5 Appendix B.2 | T9.4 |
+| R14 | Every namespace has a chunk-ID key and an export key from its creation, and an encrypting one its first data key and chunking key too: creating a namespace creates its keys (E6 makes them); a namespace created while the node composes no remote tier gets its keys later, the plan's §6.1 row owned by RFC 8's epic 21 | MUST | RFC 5 Appendix B.2 | T9.4 |
 | R15 | Where a namespace encrypts, a key-file master key must have passed its escrow check: until it has, creating an encrypting namespace is refused with `ErrNotEscrowed`, naming the key, and nothing is created. The same rule for catalog backups is RFC 26's | MUST | RFC 5 Appendix B.2, §8.2 T18; RFC 13 §4.2, §9 ("§7 key table") | T9.4 |
 | R16 | The escrow check is a setup step: the operator hands the off-host copy back once, the provider checks it (E6), and the pass is recorded in the store configuration so that it holds across restarts | MUST | RFC 5 Appendix B.2; RFC 13 §4.2; E6 D6 | T9.3 |
 | R17 | T18's API clause: on a key-file provider without a verified escrow, creating an encrypting namespace through the API is refused with `ErrNotEscrowed`; after the escrow check passes, it succeeds | test row | RFC 5 §8.2 T18 | T9.4 |
@@ -331,23 +331,36 @@ tests can cite them. Where another epic does the rest, the row says so.
 - **D6, keys are created before the namespace record commits.** The escrow refusal must leave no
   namespace, and the provider writes key records in its own transaction, not the control plane's, so
   the create's pre-write step draws the namespace's ID and calls `CreateKeys`, and the transaction
-  then writes the record under that ID. Before `CreateKeys`, the pre-write step refuses an
-  `encrypts` that is missing or differs from the store's chain, read untracked (D5's check, which
-  the transaction repeats tracked), so a mismatch is `400` with no key record made, not
+  then writes the record under that ID. Before `CreateKeys`, the pre-write step runs the write's own
+  refusals, the whole create (`createNamespace`) in a transaction that commits nothing, so a create
+  the write would refuse (a setting the table refuses, a prefix another namespace holds, an
+  `encrypts` missing or different from the store's chain) is refused with no key record made, not
   `not_escrowed` or a set of records under an ID no namespace takes. `CreateKeys` returns only once
   the namespace's `keys` object put has succeeded (E8's R8, R9), so the record commits after the
   bucket holds its keys; since no record names the namespace's store yet, `Keys.CreateKeys`
   registers the drawn ID with the store it is called for, and `Deps.KeysObjects` answers that ID
   from it (§9, needs on the RFC 8 offload plan's epic 21); the create unregisters it once its
-  transaction loop has ended, committed or failed, since a committed record names the store and a
-  failed create's ID is never asked for again, so the registrations held are those of the creates
-  in flight. The pre-write step runs once per request, so a conflict
-  retry of the transaction reuses the ID and the keys; a request whose transaction fails, or a
-  client's retry that finds no idempotency record, draws a new ID and leaves the first one's records
-  under an ID no namespace holds. `ponytail:` those records stay until a namespace's removal erases
-  its keys, which lands with `Provider.Remove` (RFC 9): each costs up to four small rows and four
-  wraps of the master key's count; sweep records whose namespace has no record if a store shows them
-  accumulating. Prior art: two-phase creation with an idempotent first phase, as Kubernetes'
+  transaction loop has ended, committed or failed, so the registrations held are those of the
+  creates in flight. `Keys.CreateKeys` registers first, before its check: a second create in
+  flight on the same store at an overlapping prefix is refused `409` `record_changed`, retryable,
+  before any key is made, since both would pass a check that sees only committed namespaces and both
+  put a keys object at one place; an empty prefix registers nothing and is left to the check's
+  `400`. The guard keys on the store's ID, not the endpoint and bucket `prefixFree` judges, and holds
+  in one process only, under a `decision:` there withdrawn once the namespace claim proves a prefix
+  free across every node (the RFC 5 plan's §6.1 row on the cross-node guard). The registration carries the store and the create's `remote.prefix`, and
+  `Keys.KeysObjects` takes `(ctx, store, prefix)`, never a store alone, since a store's objects live
+  under each namespace's prefix. A namespace with no record and no registration, a deleted one
+  awaiting its drain or an orphan, is given no place, `provider.ErrNoKeysObject`: `RotateMasterKey`
+  alone takes it as a write to the key records, every other write failing; it re-wraps its records in the
+  control plane alone, writing no keys object anywhere, so it pins no retired key file and no
+  guessed place overwrites a live namespace's object. The pre-write step runs once per request, so a
+  conflict retry of the transaction reuses the ID and the keys; the paths that still leave an
+  orphan are listed at the step's `ponytail:` marker, which also says what one costs. A `decision:`
+  marker at the step says it breaks the rule that the API never changes a component: it writes key
+  records outside the control-plane transaction with no audit record, puts the keys object and
+  registers the ID, because the escrow refusal must leave no namespace record, and it holds the
+  request open while the bucket refuses its put; withdrawn once the node's reconcile makes a
+  namespace's keys. Prior art: two-phase creation with an idempotent first phase, as Kubernetes'
   finalizers (from memory).
 
 - **D7, a rotation step is idempotent by what it reads, with no token.** RFC 23 §4.6 makes each step
@@ -688,15 +701,19 @@ docs/guide/configuration.md  T9.1, T9.2  the remote store's transform and materi
 - **Track:** the team. **Depends on:** T9.2, T9.3; E6's `CreateKeys`.
 - **Covers:** R14, R15, R17, R30 (the key ID).
 - **Deliverables:**
-  - `Keys.CreateKeys(ctx, store [16]byte, ns entity.NamespaceID, encrypts bool) error` and
-    `Keys.CurrentDataKey(ctx, store [16]byte, ns entity.NamespaceID) (keys.MaterialID, bool, error)`,
-    the `MaterialID` carrying the key's ID and fingerprint.
-  - `Keys.CreateKeys` registers the drawn ID with its store before E6's `CreateKeys` runs, so the
+  - `Keys.CreateKeys(ctx, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error` and
+    `Keys.CurrentDataKey(ctx, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)`,
+    read from the key records alone (`provider.RecordedCurrent`), with no load where the node composes
+    no remote store.
+  - `Keys.CreateKeys` registers the drawn ID with its store and prefix first, refusing it `409`
+    `record_changed`, retryable, while another create in flight on the store holds an overlapping
+    prefix (one process, keyed by the store's ID, D6), then runs the create's check, before E6's
+    `CreateKeys` runs, so the
     content wiring's `Deps.KeysObjects` answers a namespace with no record yet, and returns once the
-    `keys` object put has succeeded (D6); `Keys.Unregister(store [16]byte, ns entity.NamespaceID)`,
+    `keys` object put has succeeded (D6); `Keys.Unregister(ns entity.NamespaceID)`,
     which the create calls once its transaction loop ends, committed or failed (D6).
-  - `res_namespaces.go`: the create's pre-write step draws the ID, reads `encrypts` from the request,
-    refuses it missing or different from the store's chain (D5's check, untracked here), and only
+  - `res_namespaces.go`: the create's pre-write step draws the ID, runs the write's own refusals
+    (the whole create, D5's check among them) in a transaction that commits nothing, and only
     then calls `CreateKeys` before the transaction, which writes the record under that ID (D6); the
     read adds the current data key's ID and fingerprint to the namespace's status, absent for a
     namespace that does not encrypt (Appendix B.6's "the key ID itself is read through the management
@@ -1023,10 +1040,16 @@ A suggestion only: one pull request per subtask works as well.
   declares only the walk inside the provider. A key file's ID and fingerprint (`Keys.KeyFileID`)
   come from `internal/keyfile` with the passphrase from the root, which E6's R2 places there. Not
   edited here; for E8's document.
-- **Needs on the RFC 8 offload plan's epic 21.** Its T21.3 passes E8's `Deps.KeysObjects`, which
-  resolves a namespace's remote store; at a create no record names it yet, so the function it
-  passes answers an ID `Keys.CreateKeys` registered with its store, until the record commits or the
-  create fails (D6). Not edited here; for that epic's document.
+- **A provisioning file's namespaces while the remote tier is composed.** The provisioning plan
+  refuses a namespace create, unavailable and final, on a node that makes namespace keys, since its
+  keys are made before its transaction (D6); the RFC 5 plan's §6.1 has the row, owned by the RFC 23
+  plan's epic 9 (the apply).
+- **Needs on the RFC 8 offload plan's epic 21.** Its T21.3 builds `Keys.KeysObjects(ctx, store,
+  prefix)`, the remote store rooted at a namespace's `remote.prefix` on its store; the content
+  wiring's `Deps.KeysObjects` answers an ID `Keys.CreateKeys` registered with its store and prefix,
+  until the record commits or the create fails, then the store and bound prefix its record names,
+  and answers a namespace with neither `provider.ErrNoKeysObject`, so its records are re-wrapped in the control plane
+  alone and no keys object is put for it (D6). Edited in that epic's document too.
 - **O9 (the RFC 5 plan's), settled by E7 and E8:** PyKMIP 0.10.0 cannot rotate a key in place but
   can retarget a Name, the alias case. T9.5's end-to-end row retargets, and no row moves to the
   cloud-key-service ledger row.

@@ -158,8 +158,11 @@ type Deps struct {
 	// rotate-machine-password answer 503.
 	Joins joins
 	// Keys is the remote stores' material providers as the API reaches
-	// them: verify-escrow's check of a store's key file; nil, it answers
-	// 503.
+	// them: verify-escrow's check of a store's key file, the keys a
+	// namespace's create makes before its record commits, the registration
+	// its end drops, and the current data key a namespace's read shows.
+	// Nil, verify-escrow answers 503, a create makes no keys, and a read
+	// shows no data key.
 	Keys storeKeys
 }
 
@@ -177,6 +180,21 @@ type storeKeys interface {
 	// AppendEscrow is row, remote.escrowed as stored, nil for none, with pass
 	// added once.
 	AppendEscrow(row, pass []byte) ([]byte, error)
+	// CreateKeys gives ns, a namespace being created at prefix on store, its
+	// keys once check, run first, passes, and returns once its keys object at
+	// that prefix holds them; an encrypting namespace on a key-file master key with no escrow
+	// pass is keys.ErrNotEscrowed. A node composing no remote store runs no
+	// check and makes no keys. It registers ns until Unregister, unless it
+	// fails.
+	CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error
+	// Unregister ends CreateKeys' registration of ns.
+	Unregister(ns entity.NamespaceID)
+	// MakesKeys reports whether CreateKeys makes keys, which it does only
+	// while the node composes a remote store.
+	MakesKeys() bool
+	// CurrentDataKey is ns's current data key's ID and fingerprint, never its
+	// bytes; false when it holds none.
+	CurrentDataKey(ctx context.Context, ns entity.NamespaceID) (id string, fingerprint [32]byte, ok bool, err error)
 }
 
 // controlPlane is the metadata store's control plane as the API reaches it:

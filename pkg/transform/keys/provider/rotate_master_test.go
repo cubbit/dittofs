@@ -18,6 +18,7 @@ import (
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keystest"
 )
@@ -1518,5 +1519,174 @@ func TestACancelledRotationReportsItsCancelOverTheGate(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || errors.Is(err, keys.ErrNotEscrowed) || !strings.Contains(err.Error(), "rotation stopped before namespace") {
 		t.Errorf("RotateMasterKey cancelled as its pass is withdrawn = %v, want the cancel alone, as a stop before a namespace", err)
+	}
+}
+
+// A namespace whose keys object has no place, ErrNoKeysObject from
+// Deps.KeysObjects, is re-wrapped by RotateMasterKey in its key records
+// alone: its records leave the old master key, its key lock keeps its
+// sequence and its bucket is neither read nor written. Every other write
+// refuses it: CreateKeys, RotateDataKey and ClearAheadKeysObject. A re-wrap
+// that puts a keys object, moves the lock, or fails the rotation, and a
+// write other than the re-wrap that takes the namespace as records only,
+// fails here.
+func TestARewrapWithNoKeysObjectWritesRecordsOnly(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	r := newRotation(t, records)
+	a, b := newMasterKey(t), newMasterKey(t)
+	nowhere, fresh := entity.NewNamespaceID(), entity.NewNamespaceID()
+	var mu sync.Mutex
+	unplaced := map[entity.NamespaceID]bool{fresh: true}
+	objects := func(ctx context.Context, ns entity.NamespaceID) (ControlStore, error) {
+		mu.Lock()
+		no := unplaced[ns]
+		mu.Unlock()
+		if no {
+			return nil, fmt.Errorf("namespace %s has no record: %w", ns, ErrNoKeysObject)
+		}
+		return r.buckets.objects(ctx, ns)
+	}
+	open := func(cfg Config) *Provider {
+		p, err := New(ctx, cfg, Deps{Records: records, Rand: rand.Reader, KeysObjects: objects, Store: r.store, Logger: r.leaks.log})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		r.leaks.watch(p)
+		return p
+	}
+	p := open(configOf(a, nil, a.pass))
+	create(t, p, records, nowhere, r.store, true)
+	mu.Lock()
+	unplaced[nowhere] = true
+	mu.Unlock()
+	bucket := r.buckets.of(nowhere)
+	bucket.putSeqs()
+	object, _, err := bucket.GetControl(ctx, remote.RoleKeys)
+	if err != nil {
+		t.Fatalf("the namespace's keys object: %v", err)
+	}
+	peek := errors.New("only a read of the key lock")
+	seq := func() uint64 {
+		var at uint64
+		if err := records.Update(ctx, nowhere, func(s uint64, _ []Row) (uint64, []Row, error) {
+			at = s
+			return 0, nil, peek
+		}); !errors.Is(err, peek) {
+			t.Fatalf("read the key lock: %v", err)
+		}
+		return at
+	}
+	lock := seq()
+	if lock == 0 {
+		t.Fatal("control: the namespace's key lock is at 0 after its creation")
+	}
+
+	q := open(configOf(b, []masterKey{a}, a.pass, b.pass))
+	if err := r.leaks.err(q.RotateMasterKey(ctx)); err != nil {
+		t.Fatalf("RotateMasterKey over a namespace with no keys object place: %v, want nil", err)
+	}
+	allUnder(t, records, b.id, nowhere)
+	if got := seq(); got != lock {
+		t.Errorf("the key lock's sequence after the records-only re-wrap = %d, want %d, unchanged", got, lock)
+	}
+	if puts := bucket.putSeqs(); len(puts) != 0 {
+		t.Errorf("the records-only re-wrap put keys objects at %v, want none", puts)
+	}
+	if got, _, err := bucket.GetControl(ctx, remote.RoleKeys); err != nil || !bytes.Equal(got, object) {
+		t.Errorf("the namespace's keys object after the records-only re-wrap changed (%v), want it as it was", err)
+	}
+
+	if err := records.AddNamespace(fresh, r.store); err != nil {
+		t.Fatal(err)
+	}
+	rewrapped := loadRows(t, records, nowhere)
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{"CreateKeys", func() error { return q.CreateKeys(ctx, fresh, false) }},
+		{"RotateDataKey", func() error { _, err := q.RotateDataKey(ctx, nowhere); return err }},
+		{"ClearAheadKeysObject", func() error { return q.ClearAheadKeysObject(ctx, nowhere) }},
+	} {
+		if err := tc.call(); !errors.Is(err, ErrNoKeysObject) {
+			t.Errorf("%s of a namespace with no keys object place = %v, want ErrNoKeysObject", tc.name, err)
+		}
+	}
+	if rows := loadRows(t, records, fresh); len(rows) != 0 {
+		t.Errorf("the refused CreateKeys wrote %d key records, want none", len(rows))
+	}
+	if rows := loadRows(t, records, nowhere); !sameRows(rows, rewrapped) {
+		t.Errorf("the refused RotateDataKey or ClearAheadKeysObject changed the namespace's records: %s, want %s", rowNames(rows), rowNames(rewrapped))
+	}
+	if got := seq(); got != lock {
+		t.Errorf("the key lock's sequence after the refused writes = %d, want %d, unchanged", got, lock)
+	}
+}
+
+// A Deps.KeysObjects that answers no store and no error is refused as a
+// wiring error, unavailable material: CreateKeys fails and writes no record,
+// and RotateMasterKey fails and leaves the records as they were. A provider
+// that puts through the nil store, or takes it as records only, fails here.
+func TestANilKeysObjectStoreIsRefused(t *testing.T) {
+	ctx := context.Background()
+	records := keystest.NewRecords()
+	a := newMasterKey(t)
+	store := uuid.New()
+	p, err := New(ctx, configOf(a, nil, a.pass), Deps{Records: records, Rand: rand.Reader, Store: store,
+		KeysObjects: func(context.Context, entity.NamespaceID) (ControlStore, error) { return nil, nil }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer p.Close()
+	ns := entity.NewNamespaceID()
+	if err := records.AddNamespace(ns, store); err != nil {
+		t.Fatal(err)
+	}
+	var cerr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				cerr = fmt.Errorf("panicked: %v", v)
+				t.Errorf("CreateKeys over a nil keys object store panicked: %v, want an error", v)
+			}
+		}()
+		cerr = p.CreateKeys(ctx, ns, false)
+	}()
+	if !errors.Is(cerr, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys over a nil keys object store = %v, want a wiring error, ErrMaterialUnavailable", cerr)
+	}
+	if rows := loadRows(t, records, ns); len(rows) != 0 {
+		t.Errorf("CreateKeys over a nil keys object store wrote %d records, want none", len(rows))
+	}
+
+	// A namespace whose keys are under A, for a rotation over the nil store.
+	r := newRotation(t, records)
+	r.store = store
+	b := newMasterKey(t)
+	held := entity.NewNamespaceID()
+	create(t, r.provider(t, configOf(a, nil, a.pass)), records, held, store, false)
+	before := loadRows(t, records, held)
+	q, err := New(ctx, configOf(b, []masterKey{a}, a.pass, b.pass), Deps{Records: records, Rand: rand.Reader, Store: store,
+		KeysObjects: func(context.Context, entity.NamespaceID) (ControlStore, error) { return nil, nil }})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer q.Close()
+	var rerr error
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				rerr = fmt.Errorf("panicked: %v", v)
+				t.Errorf("RotateMasterKey over a nil keys object store panicked: %v, want an error", v)
+			}
+		}()
+		rerr = q.RotateMasterKey(ctx)
+	}()
+	if !errors.Is(rerr, keys.ErrMaterialUnavailable) {
+		t.Errorf("RotateMasterKey over a nil keys object store = %v, want ErrMaterialUnavailable", rerr)
+	}
+	if after := loadRows(t, records, held); !sameRows(after, before) {
+		t.Errorf("RotateMasterKey over a nil keys object store changed the records: %s, want %s", rowNames(after), rowNames(before))
 	}
 }

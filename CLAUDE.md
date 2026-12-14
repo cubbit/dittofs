@@ -119,7 +119,9 @@ replaces v1's Runtime, whose jobs now have three owners:
 - **The management API** (`internal/node/api`, wire types in `pkg/node/apiv1`) is the one door
   for every change. It writes records, with their audit record, in one transaction through the
   store's control-plane view, and never changes a component: it reads their progress and
-  health and, for sign-in and a domain join, calls the identity server. `dfsctl` is only its client.
+  health and, for sign-in and a domain join, calls the identity server. One exception: a
+  namespace's create makes its keys through the material provider before its record commits
+  (the escrow refusal must leave no namespace), until the node's reconcile makes them. `dfsctl` is only its client.
 - **The filesystem service** (`vfs.Service`, `pkg/vfs`, implemented in `internal/vfs`) is the
   one entrypoint for file operations. Adapters reach files and the engine only through it.
 

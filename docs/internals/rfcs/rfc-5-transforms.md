@@ -1762,7 +1762,11 @@ that seals them, then by sequence ([B.1](#B.1%20How%20a%20chunk%20is%20encrypted
 key record — at the namespace's creation, at every rotation and every re-wrap —
 is written, as the metadata store holds it, to the namespace's `keys` control
 object ([RFC 4 §4.13](rfc-4-remote-tier.md#4.13%20Control%20objects)), and becomes `current` only once that put has
-succeeded; a put that fails leaves the old key current and is retried. It is
+succeeded; a put that fails leaves the old key current and is retried. One
+exception: a namespace with no record, an orphan of a failed create or one
+deleted before its drain, has no place for its `keys` object, so its
+master-key re-wrap alone is written to the key records with no put, letting the
+old master key retire, and every other write to it fails. It is
 also written to the `keys` object of every backup location a policy of the
 namespace writes to ([RFC 4 §4.15](rfc-4-remote-tier.md#4.15%20Versioned%20objects%20at%20a%20backup%20location)), but those puts do not gate a data or
 master key's rotation. **Every writer of a version at a location first brings
@@ -1780,7 +1784,7 @@ an export key's rotation is the one that reaches every location
 export; one rotated after it is needed only where relocation re-encoded that
 backup's chunks, which is in the bucket, beside its `keys` object. The call that
 rotates or re-wraps owns these puts: it makes them through the namespace's
-remote store, retries them with backoff, and returns once the bucket's put has
+remote store, retries them with backoff, and, except as above, returns once the bucket's put has
 succeeded, leaving each location's put to the next writer of a version there,
 which brings that location's object up to date first.
 **Every version of a `keys` object is authenticated.** Each carries a sequence,
@@ -1954,7 +1958,8 @@ There are three rotations, and they cost different things:
   export does and no move pins it ([B.2](#B.2%20Keys)): it stays held, retired, until the
   last backup that carries its wrapping expires. The new key becomes current only
   after its escrow check where [B.2](#B.2%20Keys) requires one, and each re-wrapped record only once it has reached the
-  bucket's `keys` object ([B.2](#B.2%20Keys)); a backup location receives it before the
+  bucket's `keys` object ([B.2](#B.2%20Keys)), but for a namespace with no record, whose re-wrap
+  is written to the key records alone so the old master key can retire; a backup location receives it before the
   next version is written there. This is the rotation a
   compliance schedule usually asks for.
 - **Rotating a data key re-encrypts.** A new data key becomes current for its

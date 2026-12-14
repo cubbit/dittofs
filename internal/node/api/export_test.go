@@ -428,3 +428,9 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 	}
 	return out, err
 }
+
+// ProblemOf is err's problem body as the API answers it.
+func ProblemOf(err error) apiv1.Problem {
+	p, _ := problemOf(err)
+	return p
+}
