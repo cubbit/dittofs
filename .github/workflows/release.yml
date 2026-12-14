@@ -97,6 +97,7 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install Linux packaging tools
+        timeout-minutes: 5
         run: |
           # Drop the runner image's pre-configured Microsoft apt repos; they
           # periodically break signing verification and fail apt-get update

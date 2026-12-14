@@ -60,6 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install the kernel NFS server and the clients' tools
+        timeout-minutes: 5
         run: |
           sudo apt-get update
           sudo apt-get install -y nfs-kernel-server nfs-common rpcbind openssh-server iproute2 tcpdump netcat-openbsd
