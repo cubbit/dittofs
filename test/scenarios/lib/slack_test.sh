@@ -206,19 +206,23 @@ else
 fi
 
 # The scenario runs' failures, graded by the real dt against the real known.yaml. A and B are the
-# scenarios of its first two entries with an issue: each fails at the line its entry names, which
-# grades known, or at its first line, which grades new. SHIFTED holds a copy of A with a line added
-# above its stop, so the same check comes a line later, where its entry no longer names it. dt-wrap
-# is the real dt behind a fault on cue (FAULT): slow waits past the bound the test sets before
-# calling it, and fail calls it, then exits 3, saying so on stderr. Each call it passes on adds a
-# line to TMP/dt-calls, for the run that must call no dt.
+# scenarios of its first two entries with an issue among those the nightly tier runs, the tier
+# report.sh grades against: each fails at the line its entry names, which grades known, or at its
+# first line, which grades new. SHIFTED holds a copy of A with a line added above its stop, so the
+# same check comes a line later, where its entry no longer names it. dt-wrap is the real dt behind
+# a fault on cue (FAULT): slow waits past the bound the test sets before calling it, and fail calls
+# it, then exits 3, saying so on stderr. Each call it passes on adds a line to TMP/dt-calls, for the
+# run that must call no dt.
 DT="$ROOT/test/harness/bin/dt"
 "$DT" --help >/dev/null 2>&1 || fail "the real dt builds"
+"$DT" plan --tier nightly --json | jq -r '.cells[] | select(.suite == "system") | .tests[]' >"$TMP/nightly" ||
+    fail "dt plans the nightly tier's scenarios"
 read -r A A_ISSUE A_LINE B B_ISSUE B_LINE <<<"$(awk -F"'" '
-    /^- test: / { name = $0; sub(/.*\//, "", name); issue = "" }
+    NR == FNR { nightly[$0] = 1; next }
+    /^- test: / { path = substr($0, 9); name = path; sub(/.*\//, "", name); issue = "" }
     /^  issue: / { issue = $2 }
-    /^  message: .: line [0-9]+: / && issue != "" { split($2, m, " "); printf "%s %s %d ", name, issue, m[3]; if (++n == 2) exit }' "$HERE/known.yaml")"
-test -n "$B_LINE" || fail "known.yaml has two entries with an issue that name a stop line"
+    /^  message: .: line [0-9]+: / && issue != "" && (path in nightly) { split($2, m, " "); printf "%s %s %d ", name, issue, m[3]; if (++n == 2) exit }' "$TMP/nightly" "$HERE/known.yaml")"
+test -n "$B_LINE" || fail "known.yaml has two entries with an issue and a stop line among the nightly tier's"
 SHIFTED="$TMP/shifted"
 mkdir "$SHIFTED"
 ln -s "$HERE/lib" "$SHIFTED/lib"
