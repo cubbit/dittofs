@@ -19,8 +19,9 @@ override matchers.
   targets.
 - `dittofs_journal_version_limit` and `dittofs_journal_next_version` exported
   from the version counter.
-- The journal dashboard shows version consumption as a ratio and spare levels
-  beside their targets.
+- The journal dashboard shows the version counter and its moving bound as
+  neutral numbers, keeps `versions_left` as the exhaustion signal, and shows
+  spare levels beside their targets.
 - A Go test parses `journal.json` and `journal-traces.json` and asserts:
   1. every `dittofs_journal_*` name (less `_bucket`) is a series
      `internal/node/stats.go` declares;
@@ -34,8 +35,11 @@ override matchers.
 - A repack-reserve target: no reserve *level* in segments is exported to
   compare it against (`repack_reserve_bytes` is bytes, not spares).
 - A spare-pool ratio panel: the Limits row's bar chart shows levels and
-  targets side by side; the ratio is left to the reader. (Version consumption
-  does get a ratio, as #7814 asks.)
+  targets side by side; the ratio is left to the reader.
+- A version saturation ratio: the limit is a moving block mark
+  (`limitTarget = max(last, next) + block`), so `next/limit` tends to 1 on a
+  healthy journal. The dashboard shows it as a neutral number and keeps
+  `versions_left` as the alert.
 - Full TraceQL parsing. Grafana validates TraceQL in the editor and Tempo at
   query time; the gap is the provisioned JSON, which no human re-types. The
   lexer's string rule is what catches the `journal\.$op$` class of bug, so
@@ -105,9 +109,12 @@ Exporter (`internal/node/stats.go`, `pkg/journal`):
 
 Dashboard (`journal.json`, on top of #8121):
 
-- Panel 5 becomes a "Versions used" bar gauge:
-  `next_version / version_limit`, legend `{{journal}}  {{amount}}` with
-  `now / limit`, 70%/90% thresholds like the other limit gauges.
+- Panel 5 stays the "Versions left" stat: the engine keeps the limit a block
+  ahead of use, so this level is the exhaustion signal.
+- New panel 26, "Version counter", shows `next_version`, `version_limit` and
+  `next/limit` as neutral numbers with no saturation thresholds. The ratio is
+  absent when the limit is zero, which means no version may be issued and
+  writes are refused.
 - Panel 7 ("Spares and segments") gains `Spares target`, `Reconcile target`,
   `Headroom target` rows.
 - Panel 15 ("Segment and spare levels") gains the three target series as

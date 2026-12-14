@@ -22,7 +22,7 @@
 
 ## Review Focus
 
-- A journal whose version limit is unset (`version_limit == 0`): the Versions panel must show "no limit", not `+Inf`/`NaN`. Pinned in Task 3.
+- A journal whose version limit is unset (`version_limit == 0`): the Versions panel shows 0 (writes are refused) and the Version counter's ratio is absent, never `+Inf`/`NaN`/`-100%`. Pinned in Task 3.
 - A journal whose headroom or reconcile target is 0: the spare panels show a 0 target and never divide by it. Pinned in Task 3.
 - Override matchers with ids other than `byName`/`byRegexp` (`byType`, `byFrameRefID`): skipped, never a false failure. Pinned in Task 4.
 - TraceQL queries with raw string literals, `${...}` Grafana variables, or no string literal at all: no false failure. Pinned in Task 4.
@@ -253,15 +253,22 @@ git commit -m "feat(observability): export journal spare targets and version bou
 
 Write a Python script in the scratchpad (not committed) that loads `scripts/monitoring/grafana/dashboards/journal.json`, modifies the panels below, and writes it back with `json.dumps(d, indent=2, ensure_ascii=False) + "\n"` (verified byte-identical round-trip on this file).
 
-Panel id 5 — replace the whole panel object with a `bargauge` titled `Versions used`:
-- `description`: `Version counter against the journal's version limit. The limit is raised a block ahead of use, so the ratio sits low; a ratio near 1 means the limit is not being raised. A limit of zero shows 'no limit'.`
-- `fieldConfig.defaults`: `unit: percentunit`, `decimals: 0`, thresholds `green` base / `yellow` 0.7 / `red` 0.9, `color.mode: thresholds` (same as the other limit bar gauges).
-- `options`: copy panel id 3's `bargauge` options (`reduceOptions.calcs: ["lastNotNull"]`, `orientation: horizontal`, `displayMode: gradient`, `showUnfilled: true`).
-- target: `instant: true`, `legendFormat: "{{journal}}  {{amount}}"`, and this expression:
+Panel id 5 — restore the #8121 "Versions left" stat (from `ad6fa669af`), changing only its description to: `Version numbers left below the journal's version limit. The engine keeps the limit a block ahead of use, so this level, not the counter's ratio to that moving mark, is the exhaustion signal.`
+
+Insert a new panel id 26, "Version counter", immediately after panel id 8 in the panel list:
+- `type: stat`, `gridPos: {h: 6, w: 24, x: 0, y: 36}`, `options`: `colorMode: none`, `graphMode: none`, `textMode: value_and_name`, `reduceOptions.calcs: ["lastNotNull"]`.
+- `description`: `The version counter and the limit the engine keeps a block ahead of it. The limit is a moving mark, not a capacity: the engine re-raises it as versions are consumed, so next/limit tends to 1 on a healthy journal and is not a saturation signal. Versions left is the exhaustion signal. A limit of zero means no version may be issued, so writes are refused until the engine sets one; the ratio is then absent.`
+- `fieldConfig.defaults`: `unit: locale`, `decimals: 0`, `color.mode: thresholds`, one green threshold step (neutral, since `colorMode` is `none`).
+- one override: matcher `byRegexp` `.* next/limit` → `unit: percentunit`, `decimals: 3`.
+- targets (all `instant: true`, `format: time_series`, journal relabel `"$1"` with `"(.{5}).*"`):
 
 ```promql
-label_replace(label_join(label_replace(((dittofs_journal_next_version{instance="$instance",journal=~"$journal.*"} / dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"} and dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"} > 0) or (dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"} * 0 - 1)) * on(journal) group_left(now) count_values by (journal) ("now", round(dittofs_journal_next_version{instance="$instance",journal=~"$journal.*"}, 1)) * on(journal) group_left(limit) count_values by (journal) ("limit", round(dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"}, 1)) * on(journal) group_left(limit_raw) count_values by (journal) ("limit_raw", dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"}), "limit", "no limit", "limit_raw", "0"), "amount", " / ", "now", "limit"), "journal", "journal $1", "journal", "(.{6}).*")
+label_replace((dittofs_journal_next_version{instance="$instance",journal=~"$journal.*"}), "journal", "$1", "journal", "(.{5}).*")
+label_replace((dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"}), "journal", "$1", "journal", "(.{5}).*")
+label_replace((dittofs_journal_next_version{instance="$instance",journal=~"$journal.*"} / dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"} and dittofs_journal_version_limit{instance="$instance",journal=~"$journal.*"} > 0), "journal", "$1", "journal", "(.{5}).*")
 ```
+
+legends `{{journal}} next`, `{{journal}} limit`, `{{journal}} next/limit`; refIds `A`, `B`, `C`.
 
 Panel id 7 — inside the existing outer `label_replace((...) or (...), "journal", "j-$1", ...)`, add three more `or` clauses before the closing parenthesis, one per target series, each shaped like the existing clauses:
 
@@ -288,7 +295,8 @@ Expected: one file changed; hunks touch only panels 5, 7 and 15.
 Run:
 
 ```bash
-jq -e '.panels[] | select(.id==5) | .targets[0].expr | contains("dittofs_journal_next_version") and contains("dittofs_journal_version_limit") and contains("no limit")' scripts/monitoring/grafana/dashboards/journal.json
+jq -e '.panels[] | select(.id==5) | (.title == "Versions left") and (.targets[0].expr | contains("dittofs_journal_versions_left"))' scripts/monitoring/grafana/dashboards/journal.json
+jq -e '.panels[] | select(.id==26) | (.targets | length == 3) and ([.targets[].expr | contains("dittofs_journal_next_version") or contains("dittofs_journal_version_limit")] | all) and ([.targets[].expr | contains("no limit") or contains(" * 0 - 1")] | any | not)' scripts/monitoring/grafana/dashboards/journal.json
 jq -e '[.panels[] | select(.id==7 or .id==15) | [.targets[].expr] | join(" ") | contains("dittofs_journal_spares_target") and contains("dittofs_journal_reconcile_spares_target") and contains("dittofs_journal_headroom_spares_target")] | all' scripts/monitoring/grafana/dashboards/journal.json
 ```
 
