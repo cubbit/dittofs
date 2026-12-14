@@ -26,6 +26,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"github.com/cubbit/dittofs/pkg/vfs/vfstest"
 )
 
 var (
@@ -67,15 +68,15 @@ func (s *shares) must(t testing.TB, err error) {
 	}
 }
 
-// nextUID is the uid user gives a user it is not given one for.
-var nextUID atomic.Uint32
+// nextUID counts the uids user has handed out.
+var nextUID atomic.Uint64
 
-// user makes a user holding uid, or a fresh one above 60000 when uid is
-// empty, with access to share, and answers it.
+// user makes a user holding uid, or a fresh one no other call names when uid
+// is empty, with access to share, and answers it.
 func (s *shares) user(t testing.TB, name, uid string, share entity.ShareID, a entity.ShareAccess) entity.User {
 	t.Helper()
 	if uid == "" {
-		uid = strconv.FormatUint(uint64(60000+nextUID.Add(1)), 10)
+		uid = vfstest.UnclaimedUID(nextUID.Add(1))
 	}
 	u := entity.User{Principal: entity.NewUser(), Name: name, IDs: entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: uid}, {Scheme: entity.SchemeSID, Value: "sid-" + uid}}}
 	s.must(t, errOf(s.cp.PutUser(t.Context(), u, 0, entity.Alloc{})))
