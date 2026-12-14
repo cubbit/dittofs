@@ -306,7 +306,7 @@ func TestEngineSeriesRegistered(t *testing.T) {
 	for _, mf := range mfs {
 		got = append(got, mf.GetName())
 	}
-	for _, want := range []string{"dittofs_engine_self_fences_total", "dittofs_engine_stability_points_total", "dittofs_engine_pending_existence_ops", "dittofs_engine_read_seconds"} {
+	for _, want := range []string{"dittofs_engine_self_fences_total", "dittofs_engine_stability_points_total", "dittofs_engine_pending_existence_ops", "dittofs_engine_read_seconds", "dittofs_engine_removals_pending", "dittofs_engine_removals_oldest_seconds"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("series after New: %s missing from %v", want, got)
 		}

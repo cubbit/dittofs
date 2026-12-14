@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +20,9 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/workqueue"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 )
 
 // The engine's series, each of its kind and with its labels, are read from
@@ -27,10 +30,14 @@ import (
 // scrapes shows at the second.
 func TestEngineSeriesReadAtScrape(t *testing.T) {
 	t.Parallel()
-	s := engine.Stats{Reads: map[string]int64{}, RemovalRuns: map[string]int64{}}
+	share := entity.ShareID{1}
+	s := engine.Stats{
+		Reads: map[string]int64{}, RemovalRuns: map[string]int64{},
+		Shares: map[entity.ShareID]engine.ShareStats{share: {}},
+	}
 	c := engineSeries{snap: testSnapshot(func() engine.Stats { return s })}
 	scrape := func(n int) string {
-		return strings.ReplaceAll(`# HELP dittofs_engine_group_commit_splits_total Group commit batches split.
+		text := strings.ReplaceAll(`# HELP dittofs_engine_group_commit_splits_total Group commit batches split.
 # TYPE dittofs_engine_group_commit_splits_total counter
 dittofs_engine_group_commit_splits_total N
 # HELP dittofs_engine_lock_wait_seconds Contended takes of a lock.
@@ -52,6 +59,14 @@ dittofs_engine_reads_total{class="hole"} N
 # HELP dittofs_engine_removal_runs_total Removal runs, by their result.
 # TYPE dittofs_engine_removal_runs_total counter
 dittofs_engine_removal_runs_total{result="done"} N
+# HELP dittofs_engine_removals_oldest_seconds Age of the oldest removal not done, per share under the worst-n rule; share="" is the largest.
+# TYPE dittofs_engine_removals_oldest_seconds gauge
+dittofs_engine_removals_oldest_seconds{share=""} N
+dittofs_engine_removals_oldest_seconds{share="SHARE"} M
+# HELP dittofs_engine_removals_pending Removals not done, per share under the worst-n rule; share="" is the total.
+# TYPE dittofs_engine_removals_pending gauge
+dittofs_engine_removals_pending{share=""} N
+dittofs_engine_removals_pending{share="SHARE"} M
 # HELP dittofs_engine_self_fences_total Times the node fenced for a store that committed no write transaction.
 # TYPE dittofs_engine_self_fences_total counter
 dittofs_engine_self_fences_total{reason="store"} N
@@ -62,12 +77,17 @@ dittofs_engine_stability_points_total N
 # TYPE dittofs_engine_write_refusals_total counter
 dittofs_engine_write_refusals_total N
 `, "N", strconv.Itoa(n))
+		// the share's own row differs from the total, so a row read from the
+		// wrong figure shows
+		return strings.NewReplacer("M", strconv.Itoa(10*n), "SHARE", share.String()).Replace(text)
 	}
 	set := func(n int64) {
 		s.SelfFences, s.StabilityPoints, s.WriteRefusals, s.PendingExistenceOps, s.GroupCommitSplits = n, n, n, n, n
 		s.Reads["hole"], s.RemovalRuns["done"] = n, n
 		s.ReadSeconds = engine.Series{Count: n, Total: time.Duration(n) * time.Second}
 		s.FileStateLockWaits = s.ReadSeconds
+		s.RemovalsPending, s.OldestRemoval = n, time.Duration(n)*time.Second
+		s.Shares[share] = engine.ShareStats{RemovalsPending: 10 * n, OldestRemoval: 10 * time.Duration(n) * time.Second}
 	}
 	for _, n := range []int64{1, 2} {
 		set(n)
@@ -337,5 +357,57 @@ dittofs_engine_queue_entries_limit{journal="%[1]s",source="offload"} 100
 		"dittofs_engine_queue_entries", "dittofs_engine_queue_entries_limit")
 	if err != nil {
 		t.Errorf("scrape with three journals, two unidentified: %v", err)
+	}
+}
+
+// Each removal gauge names the worst topShares shares, largest first, ties
+// by share ID, and its share="" row is the total Stats carries, not the sum
+// of the rows shown.
+func TestEngineSeriesRemovalsWorstN(t *testing.T) {
+	t.Parallel()
+	// Shares 1 to 22 hold their own number; two more tie with the 3 of share
+	// 3, so the cut at topShares falls through the tie: the ones of figure 3
+	// shown are the first by ID.
+	s := engine.Stats{Shares: map[entity.ShareID]engine.ShareStats{}}
+	for i := 1; i <= topShares+2; i++ {
+		s.Shares[entity.ShareID{byte(i)}] = engine.ShareStats{
+			RemovalsPending: int64(i), OldestRemoval: time.Duration(i) * time.Second,
+		}
+	}
+	for _, b := range []byte{100, 200} {
+		s.Shares[entity.ShareID{b}] = engine.ShareStats{RemovalsPending: 3, OldestRemoval: 3 * time.Second}
+	}
+	s.RemovalsPending, s.OldestRemoval = 1000, 77*time.Second // no sum, no row
+	c := engineSeries{snap: testSnapshot(func() engine.Stats { return s })}
+
+	ch := make(chan prometheus.Metric, 1000)
+	c.Collect(ch)
+	close(ch)
+	got := map[string][]string{} // name to its rows in emission order
+	for m := range ch {
+		var d dto.Metric
+		if err := m.Write(&d); err != nil {
+			t.Fatal(err)
+		}
+		name := strings.Split(m.Desc().String(), `"`)[1]
+		if !strings.Contains(name, "removals_") {
+			continue
+		}
+		got[name] = append(got[name], fmt.Sprintf("%s=%v", d.GetLabel()[0].GetValue(), d.GetGauge().GetValue()))
+	}
+
+	var want []string
+	for i := topShares + 2; i >= 4; i-- { // 22 down to 4: 19 rows
+		want = append(want, fmt.Sprintf("%s=%d", entity.ShareID{byte(i)}, i))
+	}
+	// the 20th row: of the three shares at 3, the first by ID
+	want = append(want, fmt.Sprintf("%s=3", entity.ShareID{3}))
+	pending := append(slices.Clone(want), "=1000")
+	oldest := append(want, "=77") // the same shares, the same figures in seconds
+	if !reflect.DeepEqual(got["dittofs_engine_removals_pending"], pending) {
+		t.Errorf("removals_pending rows %v, want %v", got["dittofs_engine_removals_pending"], pending)
+	}
+	if !reflect.DeepEqual(got["dittofs_engine_removals_oldest_seconds"], oldest) {
+		t.Errorf("removals_oldest_seconds rows %v, want %v", got["dittofs_engine_removals_oldest_seconds"], oldest)
 	}
 }

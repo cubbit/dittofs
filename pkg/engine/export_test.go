@@ -632,7 +632,8 @@ func (e *Engine) RemovalStalled(f entity.FileID) bool {
 	return false
 }
 
-// RemovalsPending is engine_removals_pending over every loop.
+// RemovalsPending is the items on every loop, pending's count: unlike
+// engine_removals_pending, it leaves out the running item and the held ones.
 func (e *Engine) RemovalsPending() int {
 	e.gcMu.Lock()
 	defer e.gcMu.Unlock()

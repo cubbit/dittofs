@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -182,6 +183,17 @@ var (
 		"source",
 		"state",
 	)
+	removalsPending = engineDesc(
+		"removals_pending",
+		"Removals not done, per share under the worst-n rule; share=\"\" is the total.",
+		"share",
+	)
+	removalsOldest = engineDesc(
+		"removals_oldest_seconds",
+		"Age of the oldest removal not done, per share under the worst-n rule; "+
+			"share=\"\" is the largest.",
+		"share",
+	)
 	queueLimit = engineDesc(
 		"queue_entries_limit",
 		"The source's reservation of the work queue's entries.",
@@ -193,7 +205,7 @@ var (
 func (engineSeries) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{
 		selfFences, stabilityPoints, writeRefusals, pendingOps, commitSplits, reads, readSeconds,
-		lockWaits, removalRuns, queueEntries, queueLimit,
+		lockWaits, removalRuns, queueEntries, queueLimit, removalsPending, removalsOldest,
 	} {
 		ch <- d
 	}
@@ -222,8 +234,8 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	histogram := func(d *prometheus.Desc, v engine.Series, labels ...string) {
 		ch <- prometheus.MustNewConstHistogram(d, uint64(v.Count), v.Total.Seconds(), nil, labels...)
 	}
-	gauge := func(d *prometheus.Desc, v int, labels ...string) {
-		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, float64(v), labels...)
+	gauge := func(d *prometheus.Desc, v float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
 	}
 	counter(selfFences, s.SelfFences, "store")
 	counter(stabilityPoints, s.StabilityPoints)
@@ -238,6 +250,29 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 	for result, n := range s.RemovalRuns {
 		counter(removalRuns, n, result)
 	}
+	// share="" is the unlabelled total, read from Stats' own total: the
+	// labelled rows are only the worst topShares, so a sum over them would
+	// undercount.
+	//
+	// decision: the labelled rows rank the shares Stats lists, those
+	// refused, with a condition or with removals not done, not every attached
+	// share as the journal gauges do: a refused or conditioned share can show
+	// a 0 row, and a share that is neither loses its row once its removals
+	// are done. The worst shares, those an operator looks for, are listed
+	// either way. Rank every attached share if a panel needs a drained
+	// share's row to read 0.
+	pendingOf := func(sh engine.ShareStats) float64 { return float64(sh.RemovalsPending) }
+	oldestOf := func(sh engine.ShareStats) float64 { return sh.OldestRemoval.Seconds() }
+
+	for _, row := range worstShares(s.Shares, pendingOf) {
+		gauge(removalsPending, row.value, row.share)
+	}
+	gauge(removalsPending, float64(s.RemovalsPending), "")
+
+	for _, row := range worstShares(s.Shares, oldestOf) {
+		gauge(removalsOldest, row.value, row.share)
+	}
+	gauge(removalsOldest, s.OldestRemoval.Seconds(), "")
 
 	for _, js := range s.Journals {
 		// decision: a journal with no open behind it, or no identity, serves
@@ -257,9 +292,9 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 				running += w.Running
 			}
 
-			gauge(queueEntries, pending, id, source, "pending")
-			gauge(queueEntries, backoff, id, source, "backoff")
-			gauge(queueEntries, running, id, source, "running")
+			gauge(queueEntries, float64(pending), id, source, "pending")
+			gauge(queueEntries, float64(backoff), id, source, "backoff")
+			gauge(queueEntries, float64(running), id, source, "running")
 		}
 		// decision: the limit is the source's own part of the instance's
 		// total, so a ratio over it shows how full the source is. A post is
@@ -268,7 +303,7 @@ func (e engineSeries) Collect(ch chan<- prometheus.Metric) {
 		// is the sum of the parts. Withdraw when RFC 8 §14 asks for the
 		// instance's total by itself.
 		for source, l := range js.WorkLimits {
-			gauge(queueLimit, l.Total, id, source)
+			gauge(queueLimit, float64(l.Total), id, source)
 		}
 	}
 }
@@ -652,6 +687,30 @@ type shareRow struct {
 	value float64
 }
 
+// sortShareRows orders rows largest first, ties by share ID.
+func sortShareRows(rows []shareRow) {
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].value != rows[j].value {
+			return rows[i].value > rows[j].value
+		}
+
+		return rows[i].share < rows[j].share
+	})
+}
+
+// worstShares is the topShares shares with the largest value, largest first.
+func worstShares(
+	shares map[entity.ShareID]engine.ShareStats,
+	value func(engine.ShareStats) float64,
+) []shareRow {
+	rows := make([]shareRow, 0, len(shares))
+	for id, sh := range shares {
+		rows = append(rows, shareRow{share: id.String(), value: value(sh)})
+	}
+	sortShareRows(rows)
+	return rows[:min(len(rows), topShares)]
+}
+
 func (c *journalSeries) Collect(ch chan<- prometheus.Metric) {
 	st, ok := c.snap.get()
 	if !ok {
@@ -732,12 +791,7 @@ func (c *journalSeries) shareGauges(ch chan<- prometheus.Metric, js engine.Journ
 				rows = append(rows, shareRow{share: sid.String(), value: value})
 			}
 		}
-		sort.Slice(rows, func(i, j int) bool {
-			if rows[i].value != rows[j].value {
-				return rows[i].value > rows[j].value
-			}
-			return rows[i].share < rows[j].share
-		})
+		sortShareRows(rows)
 		if len(rows) > topShares {
 			rows = rows[:topShares]
 		}
