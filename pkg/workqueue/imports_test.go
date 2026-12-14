@@ -97,10 +97,20 @@ func TestImportRuleWalksPlantedFiles(t *testing.T) {
 		name, file, body string
 		want             []string
 	}{
-		{"production file", "x.go", `import _ "` + health + `"`,
-			[]string{`forbidden import "` + health + `": the scheduler may import only the standard library`}},
-		{"other platform", "x_plan9.go", `import _ "` + health + `"`,
-			[]string{`forbidden import "` + health + `": the scheduler may import only the standard library`}},
+		{
+			"production file", "x.go", `import _ "` + health + `"`,
+			[]string{
+				`forbidden import "` + health + `": ` +
+					"the scheduler may import only the standard library",
+			},
+		},
+		{
+			"other platform", "x_plan9.go", `import _ "` + health + `"`,
+			[]string{
+				`forbidden import "` + health + `": ` +
+					"the scheduler may import only the standard library",
+			},
+		},
 		{"test file", "x_test.go", `import _ "` + health + `"`, nil},
 	} {
 		dir := t.TempDir()
@@ -133,8 +143,11 @@ func forbidden(test bool, path string) string {
 
 	if test {
 		switch path {
-		case modulePath + "/pkg/workqueue", modulePath + "/pkg/health", modulePath + "/pkg/health/monitor",
-			modulePath + "/pkg/sim", modulePath + "/internal/archtest":
+		case modulePath + "/pkg/workqueue",
+			modulePath + "/pkg/health",
+			modulePath + "/pkg/health/monitor",
+			modulePath + "/pkg/sim",
+			modulePath + "/internal/archtest":
 			return ""
 		}
 

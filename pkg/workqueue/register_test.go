@@ -21,8 +21,14 @@ import (
 // a verified in-memory Source once tests drive dispatch.
 type noWork struct{}
 
-func (noWork) Rebuild(context.Context, workqueue.TenantID, func(workqueue.Item)) error { return nil }
-func (noWork) Run(context.Context, []workqueue.Item, func(int, workqueue.Result))      {}
+func (noWork) Rebuild(
+	context.Context,
+	workqueue.TenantID,
+	func(workqueue.Item),
+) error {
+	return nil
+}
+func (noWork) Run(context.Context, []workqueue.Item, func(int, workqueue.Result)) {}
 
 func validLimits() workqueue.Limits {
 	return workqueue.Limits{Batch: 1, Concurrency: 1, Weight: 1, Total: 1, RunTimeout: time.Second}
@@ -52,7 +58,6 @@ func TestRegisterRefusesLimitsItCannotHonour(t *testing.T) {
 			t.Errorf("Register(%+v) panic = %q, want one naming Limits.%s", l, got, c.field)
 		}
 	}
-
 }
 
 // Register numbers the sources it accepts in registration order, a Deadline of
@@ -101,7 +106,10 @@ func TestNewRefusesNilArguments(t *testing.T) {
 		{"nil Clock", nil, loop},
 		{"nil Loop", clk, nil},
 	} {
-		if got := panicOf(func() { workqueue.New(c.clk, c.loop) }); !strings.Contains(got, "nil Clock or Loop") {
+		if got := panicOf(func() { workqueue.New(c.clk, c.loop) }); !strings.Contains(
+			got,
+			"nil Clock or Loop",
+		) {
 			t.Errorf("New with %s: panic = %q, want one naming the nil argument", c.name, got)
 		}
 	}
@@ -109,7 +117,10 @@ func TestNewRefusesNilArguments(t *testing.T) {
 
 // Register refuses a nil Source, which it could never run.
 func TestRegisterRefusesNilSource(t *testing.T) {
-	if got := panicOf(func() { newScheduler(t).Register(nil, validLimits()) }); !strings.Contains(got, "nil Source") {
+	if got := panicOf(func() { newScheduler(t).Register(nil, validLimits()) }); !strings.Contains(
+		got,
+		"nil Source",
+	) {
 		t.Errorf("Register(nil) panic = %q, want one naming the nil Source", got)
 	}
 }
