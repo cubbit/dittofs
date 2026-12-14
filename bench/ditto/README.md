@@ -113,6 +113,11 @@ background (`--writeback`, `--vfs-write-back 0s`), and `drop_caches`' sync does 
 that queue. Until the figures are written up, read points on those systems are noted as
 contended by the layout's and the write points' background uploads.
 
+s3fs rewrites the whole object on every flush, so a direct, stable write point costs far more
+object traffic than its payload; the store's cap fills with garbage long before its live data
+would. SeaweedFS is therefore started with a 10 s vacuum sweep and a low garbage threshold, so
+the comparison measures the workload and not the churn.
+
 The competitor comparisons score the **compact set**, the same on both sides of each comparison:
 the matrix at 1 and 8 threads (8 scored points), the six small-file points, and `bigwrite` at 30 GiB
 with 1 and 4 threads. The full 90–100 GiB points are impossible for the S3-backed mounts, whose
@@ -146,6 +151,14 @@ binaries are fetched only with a checksum: set `JUICEFS_URL`/`JUICEFS_SHA256` an
 `SEAWEEDFS_URL`/`SEAWEEDFS_SHA256` (a missing pair refuses the setup). Flags the packaged
 versions may spell differently are marked `VERIFY` in `competitors.sh`; the first smoke run on
 a host is what confirms them.
+
+It also makes two host settings the comparisons need. The distribution's `fusermount3` profile
+allows FUSE mounts only under the home directory, `/mnt`, `/media` and `/tmp`; rclone mounts
+through that helper, so a marked block in `/etc/apparmor.d/local/fusermount3` allows the run's
+own `/srv/perf/mnt/fuse-*` directories. And Linux 6.19+ clients ask a server for directory
+delegations in a READDIR compound; Ganesha 6.5 answers `NFS4ERR_OP_ILLEGAL` for that optional
+operation, failing every listing, so `nfsv4.directory_delegations=N` is set for the module. Both
+are removed by `setup.sh remove`.
 
 ### How to test on the host
 

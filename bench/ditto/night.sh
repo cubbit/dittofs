@@ -947,7 +947,7 @@ tobytes() {
 # footprint once its files are deleted (space.tsv): DittoFS's journal releases deleted bytes by
 # its own schedule, which a df on the shared file system cannot separate.
 bigwrite() {
-    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1
+    local dir="$DIR/bigwrite" out="$RES/bigwrite" target="${DIR##*/}" point size t name used total failed=0 copies=1 i
     mkdir -p "$out"
     for point in $BIG_LIST; do
         # The point feeds arithmetic and a file name, so it is checked first: anything but
@@ -999,8 +999,10 @@ bigwrite() {
             --output-format=json --output="$out/$name.json" || failed=$((failed + 1))
         # The files go before the footprint is read, so space.tsv shows what the target still
         # holds of a point it was told to delete; the next restart, or the target's stop, frees
-        # the rest.
-        rm -f "$dir"/big.*
+        # the rest. Name them from fio's own numbering rather than a big.* glob: a glob needs a
+        # directory listing, and a server that cannot list then leaves the data behind while the
+        # delete reads as success.
+        for ((i = 0; i < t; i++)); do rm -f "$dir/big.$i"; done
         local du_dirs=("${DATA:?}/$target")
         case "$target" in
         *juicefs* | *rclone* | *s3fs*)
