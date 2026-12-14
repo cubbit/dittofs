@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -53,13 +54,25 @@ func TestOpenLossesDefersOnlyCorruptDropsWhenSparesAreShort(t *testing.T) {
 		st.Kinds.ReadOnlyDrops = []ReadOnlyDrop{planFailed(10)}
 		st.Tails.Corrupt = []corruptRecord{planCorrupt(951, 12)}
 		var asked []int
-		_ = OpenLosses(context.Background(), &st, dur, 4, func(n int) error {
+		err := OpenLosses(context.Background(), &st, dur, 4, func(n int) error {
 			asked = append(asked, n)
 			if len(asked) == 1 {
 				return short
 			}
 			return nil
 		})
+		want := &core.NoSpaceError{Limit: core.LimitHeadroom, Missing: 1, Unit: core.UnitSegments}
+		var ns *core.NoSpaceError
+		if !errors.As(err, &ns) || *ns != *want {
+			t.Fatalf("OpenLosses error = %v, want the throwaway stream's headroom refusal %v", err, want)
+		}
+		deferred, derr := durability.DeferredFor(r.dir, journalID)
+		if derr != nil {
+			t.Fatalf("DeferredFor: %v", derr)
+		}
+		if got := len(deferred[951]); got != 1 {
+			t.Errorf("losses deferred against segment 951 = %d, want 1 (%v)", got, deferred)
+		}
 		if len(asked) != 2 || asked[0] != 1 || asked[1] != 1 {
 			t.Errorf("waits asked = %v, want [1 1]: the failed record still rolls", asked)
 		}

@@ -54,6 +54,11 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	v := write(t, h, id, 0, p)
 	syncFile(t, h, id)
 	loc := entryAt(t, f, id, 0).Location
+	src, found := segmentInfo(f, loc.Segment)
+	if !found {
+		t.Fatalf("the source segment %d is not in the set", loc.Segment)
+	}
+	sourceStream := src.Stream
 	name := segmentName(loc.Segment)
 	data := liveBytes(t, f, name)
 	start := bytes.Index(data[loc.Offset:], p)
@@ -161,24 +166,25 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	// What the convergence pass then proves is that the copy's segment, left
 	// holding nothing live by the settle, is reclaimed and fails on nothing —
 	// it does not prove the liveness ended, which the index count above does.
-	// The segment is named before the pass, so the assertion does not depend
-	// on whether the pass or the retirement worker took it.
-	var active []journal.SegmentID
+	// The copy rides the source stream's open segment: the file's entry names
+	// the source, and a stream takes appends in one healthy segment at a time.
+	// Naming that segment leaves another stream's active segments out of the
+	// row. The segment is named before the pass, so the assertion does not
+	// depend on whether the pass or the retirement worker took it.
+	var carried []journal.SegmentID
 	for _, seg := range f.J.Inspect().Segments() {
-		if !seg.Sealed && !seg.Retired {
-			active = append(active, seg.ID)
+		if seg.Stream == sourceStream && !seg.Sealed && !seg.Retired && !seg.Failed {
+			carried = append(carried, seg.ID)
 		}
 	}
-	if len(active) == 0 {
-		t.Fatal("no active segment holds the carried copy after the settle")
+	if len(carried) != 1 {
+		t.Fatalf("the source stream holds %d open segments after the settle (%v), want the one carrying the copy", len(carried), carried)
 	}
 	if _, err = f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{}); err != nil {
 		t.Fatalf("the repack after the settle: %v", err)
 	}
-	for _, id := range active {
-		if _, ok := segmentInfo(f, id); ok {
-			t.Errorf("segment %d is still in the set after the convergence pass, want the copy's segment reclaimed", id)
-		}
+	if _, ok := segmentInfo(f, carried[0]); ok {
+		t.Errorf("segment %d is still in the set after the convergence pass, want the copy's segment reclaimed", carried[0])
 	}
 
 	// What the loss record names stays lost after the passes: nothing of

@@ -1262,40 +1262,48 @@ func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
 	o := std()
 	o.unprimed, o.spares = true, 0
 	o.makerMax = 2 * testCap
-	r := newRig(t, o)
+	o.maxBytes = 2*testCap - 1
+	var (
+		r       *rig
+		hold    *segment.Hold
+		held    *kit.Hold
+		foot    int64
+		started bool
+	)
+	o.cfg = func(c *Config) {
+		c.Footprint = func() int64 {
+			if started {
+				return r.set.Counters().UsedBytes
+			}
+			started = true
+			// The make starts after the footprint was read and before the making
+			// snapshot: release the held spare, take it, and hold the refill's
+			// make at its create.
+			hold.Close()
+			if _, err := r.pool.Take(segment.Content); err != nil {
+				t.Fatalf("Take of the held spare: %v", err)
+			}
+			select {
+			case <-held.Reached():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the pool's spare make never reached the held create")
+			}
+			return foot
+		}
+	}
+	r = newRig(t, o)
 
 	// The opening spare is the pool's one ready spare. Hold it out of the
 	// unreserved takes' reach without letting the pool replace it, so the
 	// write's ready snapshot is empty and the make starts only where the
 	// Footprint snapshot starts it.
-	hold, err := r.pool.Hold(1, 0)
+	var err error
+	hold, err = r.pool.Hold(1, 0)
 	if err != nil {
 		t.Fatalf("Hold: %v", err)
 	}
-	held := r.seam.Hold(t, kit.OpCreate, "*.spare.tmp")
-	foot := r.set.Counters().UsedBytes
-	r.c.cfg.MaxBytes = foot + testCap - 1
-
-	started := false
-	r.c.cfg.Footprint = func() int64 {
-		if started {
-			return r.set.Counters().UsedBytes
-		}
-		started = true
-		// The make starts after the footprint was read and before the making
-		// snapshot: release the held spare, take it, and hold the refill's
-		// make at its create.
-		hold.Close()
-		if _, err := r.pool.Take(segment.Content); err != nil {
-			t.Fatalf("Take of the held spare: %v", err)
-		}
-		select {
-		case <-held.Reached():
-		case <-time.After(5 * time.Second):
-			t.Fatal("the pool's spare make never reached the held create")
-		}
-		return foot
-	}
+	held = r.seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+	foot = r.set.Counters().UsedBytes
 
 	q := req() // the stream is unprimed: the write needs one whole segment
 	ns := r.refused(t, q, core.LimitSpare)

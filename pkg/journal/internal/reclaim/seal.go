@@ -110,13 +110,14 @@ func (s *Sealer) SealAll() int {
 	return n
 }
 
-// worthSealing reports whether id would be a candidate of a zero-scope pass
-// once sealed early: it holds records and either no payload (header-only
-// records) or some of its payload is dead. A segment holding no record has
-// nothing to reclaim and is skipped, as is a fully live payload segment: an early seal
-// returns its free tail, after which the selector's floor keeps it out, and
-// it would hold the stream's one seal slot until it went. A segment the set
-// no longer holds active is skipped as well: it is already a candidate or gone.
+// worthSealing reports whether id would pass the selector's dead-payload
+// floor once sealed early: it holds records and either no payload
+// (header-only records) or some of its payload is dead. A segment holding
+// no record has nothing to reclaim and is skipped, as is a fully live
+// payload segment: an early seal returns its free tail, after which the
+// selector's floor keeps it out, and it would hold the stream's one seal
+// slot until it went. A segment the set no longer holds active is skipped
+// as well: it is already a candidate or gone.
 func (s *Sealer) worthSealing(rows []segment.Row, id core.SegmentID) bool {
 	for _, r := range rows {
 		if r.ID != id {

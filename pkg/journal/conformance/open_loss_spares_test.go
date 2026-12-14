@@ -65,7 +65,8 @@ func TestOpenAtTheLimitDefersLossWithoutASpare(t *testing.T) {
 		t.Fatalf("inspect the marker: %v, %d entries", err, len(entries))
 	}
 	loc := entries[0].Location
-	flipAt(t, f, segmentName(loc.Segment), loc.Offset+int64(raw.WriteMTimeOffset)+8)
+	const mtimeWidth = 8 // the modification time's width in the write body
+	flipAt(t, f, segmentName(loc.Segment), loc.Offset+int64(raw.WriteMTimeOffset)+mtimeWidth)
 
 	f.Crash()
 

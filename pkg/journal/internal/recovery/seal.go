@@ -387,9 +387,11 @@ func corruptLoss(c corruptRecord) durability.Loss {
 // answers its error here, refusing the open — the piece its Lose took is
 // handed back with the failure, so nothing holds the retry behind the
 // record the first attempt could not append, and its number is on the
-// directory's failed list for the next open to answer. The generational
-// raise, the marker and the counters are Lose's own, whichever call they
-// came from: extension of the one rule, not a second one.
+// directory's failed list for the next open to answer. The corrupt drops
+// the plan already marked deferred are recorded before that error returns,
+// so a refused open does not discard the corruption the pass found. The
+// generational raise, the marker and the counters are Lose's own, whichever
+// call they came from: extension of the one rule, not a second one.
 func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headroomRecords int, waitForSpares func(streams int) error) error {
 	for _, lo := range st.Kinds.Losses {
 		d.Place(lo.Ev, lo.Dropped)
@@ -414,7 +416,8 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// rather than ahead of the pass, for the placement above is what names
 	// the pieces the found records hold — the first open of a process knows
 	// a drop is named only once it has placed the record naming it. The wait
-	// runs once, before the first record that appends — never for a
+	// runs before the first record that appends, and again for the failed leg
+	// alone when a spare refusal defers the corrupt drops — never for a
 	// name-only pass over an open the disk answers whole. Nil waits on
 	// nothing, the caller that has settled its pool already.
 	//
@@ -446,10 +449,11 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 					return err
 				}
 				// At the maximum the open adopts the same spares on every
-				// retry, so a spare the pool cannot ready now never comes.
-				// The corrupt drops defer: the copy that retires each
-				// dropped record's segment writes its loss record. The
-				// failed leg's records never defer.
+				// retry and retires nothing before it serves, so a wait the
+				// pool cannot answer now repeats unchanged. The corrupt
+				// drops defer: the copy that retires each dropped record's
+				// segment writes its loss record. The failed leg's records
+				// never defer.
 				for i := range plan {
 					if !plan[i].Deferred && plan[i].Reason == core.LossCorrupt {
 						plan[i].Deferred = true
@@ -477,8 +481,20 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 		}
 	}
 
-	for _, l := range plan {
+	for i, l := range plan {
 		if _, err := d.Lose(ctx, l); err != nil {
+			// A failed append refuses the open, but the plan's later
+			// deferrals are the corrupt drops' own registry entries: record
+			// them before the refusal, or the corruption this pass found is
+			// left for the next attempt to find again.
+			for _, rest := range plan[i+1:] {
+				if !rest.Deferred {
+					continue
+				}
+				if _, derr := d.Lose(ctx, rest); derr != nil {
+					err = errors.Join(err, derr)
+				}
+			}
 			return err
 		}
 	}
