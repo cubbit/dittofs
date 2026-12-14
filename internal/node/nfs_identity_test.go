@@ -348,8 +348,8 @@ func TestNFSv3ClientInTheKey(t *testing.T) {
 // RFC 18 section 10's "root", its AUTH_SYS clauses through NFSv3 on the
 // composed node: with Squash none, uid 0, which no user record holds,
 // changes a file's owner with SETATTR, and GETATTR shows the new owner; with
-// Squash root, its SETATTR is NFS3ERR_ACCES, the file's ACL refusing nobody
-// the owner change as the service refuses it ErrAccess, and the owner stays.
+// Squash root, its SETATTR is NFS3ERR_PERM, as chown(2) answers a caller
+// that does not own the file, and the owner stays.
 // Catches a claimed uid 0 not mapped to root, or kept privileged under a
 // root squash.
 func TestNFSv3ClaimedRoot(t *testing.T) {
@@ -367,8 +367,8 @@ func TestNFSv3ClaimedRoot(t *testing.T) {
 		t.Errorf("GETATTR after root's SETATTR: status %d, uid %d; want NFS3_OK, 1500", st, uid)
 	}
 	n.policy(t, func(p *entity.ExportPolicy) { p.Squash = entity.SquashRoot })
-	if got := chown(t, c, root, f, 0, "root's SETATTR, Squash root"); got != nfs3ErrAcces {
-		t.Errorf("root's SETATTR of the owner to uid 0, Squash root: status %d, want NFS3ERR_ACCES", got)
+	if got := chown(t, c, root, f, 0, "root's SETATTR, Squash root"); got != nfs3ErrPerm {
+		t.Errorf("root's SETATTR of the owner to uid 0, Squash root: status %d, want NFS3ERR_PERM", got)
 	}
 	if st, uid := getattr(t, c, root, f, "GETATTR after the squashed SETATTR"); st != nfs3OK || uid != 1500 {
 		t.Errorf("GETATTR after the squashed SETATTR: status %d, uid %d; want NFS3_OK, 1500", st, uid)
