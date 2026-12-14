@@ -196,7 +196,7 @@ func TestReleasePastZeroClampsAndLogsOncePerBudget(t *testing.T) {
 					t.Errorf("record %q at %v, want Error", r.Message, r.Level)
 				}
 				r.Attrs(func(a slog.Attr) bool {
-					if a.Key == "budget" {
+					if a.Key == "pool" {
 						names = append(names, a.Value.String())
 					}
 					return true
@@ -850,7 +850,7 @@ func TestConnLimitReleasePastZeroClampsAndLogsOncePerLimit(t *testing.T) {
 	for _, r := range h.got {
 		var name string
 		r.Attrs(func(a slog.Attr) bool {
-			if a.Key == "budget" {
+			if a.Key == "pool" {
 				name = a.Value.String()
 			}
 			return true
