@@ -969,11 +969,12 @@ func (h *Hold) Left() int {
 // and safe after the pool's Stop, which leaves them accounted and on disk
 // for the next open to re-adopt.
 //
-// The return fires the spare wake: the spares it frees need no landing to
-// become takeable — the unreserved take reads them past held — and a caller
-// parked on the shortage, a worker whose re-append a hold's spares refused,
-// retries at once rather than at its own tick, which a clock-driven test
-// never advances.
+// A return that frees a spare fires the spare wake: the spares it frees
+// need no landing to become takeable — the unreserved take reads them
+// past held — and a caller parked on the shortage, a worker whose
+// re-append a hold's spares refused, retries at once rather than at its
+// own tick, which a clock-driven test never advances. An empty handle
+// returns nothing and wakes nobody.
 func (h *Hold) Close() {
 	h.p.mu.Lock()
 	if h.closed {
