@@ -73,10 +73,7 @@ func TestTailThresholdIsRecomputedOnceASecond(t *testing.T) {
 func TestTailRingDropsItsOldest(t *testing.T) {
 	const pool = 1
 	tl := newTail(pool)
-	size := len(tl.ring)
-	if size != pool*tailSamplesPerWorker || cap(tl.scratch) != size {
-		t.Fatalf("ring len %d, scratch cap %d, want both %d", size, cap(tl.scratch), pool*tailSamplesPerWorker)
-	}
+	size := pool * tailSamplesPerWorker
 	// A full ring of 9 s times, then a ring's worth of 1 s ones: none of the 9 s is left.
 	for range size {
 		tl.sample(time.Second, 9*time.Second)
@@ -87,8 +84,20 @@ func TestTailRingDropsItsOldest(t *testing.T) {
 	if got, _ := tl.threshold(2 * time.Second); got != time.Second {
 		t.Errorf("threshold after the ring wrapped = %v, want 1s", got)
 	}
-	if len(tl.ring) != size || cap(tl.scratch) != size {
-		t.Errorf("ring len %d, scratch cap %d after wrapping, want both fixed at %d", len(tl.ring), cap(tl.scratch), size)
+	if n, c := tl.samples.len(), cap(tl.samples.items); n != size || c != size {
+		t.Errorf("sample ring len %d, cap %d after wrapping, want both %d", n, c, size)
+	}
+}
+
+// An idle tail holds no ring memory, and reading it allocates nothing.
+func TestTailIdleAllocatesNothing(t *testing.T) {
+	const pool = 128
+	tl := newTail(pool)
+	if c := cap(tl.samples.items) + cap(tl.dispatches.items) + cap(tl.granted.items) + cap(tl.scratch); c != 0 {
+		t.Fatalf("an idle tail of pool %d holds %d entries of capacity, want 0", pool, c)
+	}
+	if n := testing.AllocsPerRun(100, func() { tl.threshold(time.Minute) }); n != 0 {
+		t.Fatalf("threshold on an idle tail made %v allocations, want 0", n)
 	}
 }
 
@@ -105,7 +114,7 @@ func TestTailAllowsTheLargerOfOneAndFivePercent(t *testing.T) {
 		{"30 dispatches, 5% rounds down", 30, 3, 1},
 		{"1,000 dispatches", 1000, 60, 50},
 	} {
-		tl := newTail(1)
+		tl := newTail(4) // room for 1,200 dispatches
 		// The dispatches spread over the window's 60 seconds.
 		for i := range c.dispatches {
 			tl.dispatched(time.Duration(i%tailSlots) * time.Second)
@@ -124,7 +133,7 @@ func TestTailAllowsTheLargerOfOneAndFivePercent(t *testing.T) {
 }
 
 func TestTailShareForgetsPastTheWindow(t *testing.T) {
-	tl := newTail(1)
+	tl := newTail(4) // room for 1,200 dispatches
 	for range 1000 {
 		tl.dispatched(0)
 	}
@@ -141,5 +150,47 @@ func TestTailShareForgetsPastTheWindow(t *testing.T) {
 	}
 	if tl.allow(tailWindow + time.Second) {
 		t.Errorf("a second allow with no dispatch in the window = true, want false")
+	}
+}
+
+// The share is counted over the exact window (now − 60 s, now], to the
+// nanosecond, for the dispatches and the grants alike.
+func TestTailShareIsCountedOverTheExactWindow(t *testing.T) {
+	const ms = time.Millisecond
+	type event struct {
+		at       time.Duration
+		dispatch int // dispatches at at
+		allow    int // allow calls at at
+	}
+	for _, c := range []struct {
+		name   string
+		events []event
+		want   int // grants of the last event's allow calls
+	}{
+		// 50 grants at 1.5 s stay in the window at 61 s, whose 2,000 dispatches fund 100.
+		{"grants in the oldest second still count", []event{{500 * ms, 1000, 0}, {1500 * ms, 0, 50}, {2500 * ms, 2000, 0}, {61 * time.Second, 0, 200}}, 50},
+		// The 1,000 dispatches at 0.6 s are inside (0.5 s, 60.5 s].
+		{"dispatches in the oldest second still fund", []event{{600 * ms, 1000, 0}, {60500 * ms, 0, 100}}, 50},
+		{"a dispatch exactly 60 s old has left", []event{{500 * ms, 1000, 0}, {60500 * ms, 0, 100}}, 1},
+		{"a dispatch a nanosecond under 60 s old stays", []event{{500*ms + 1, 1000, 0}, {60500 * ms, 0, 100}}, 50},
+		// 50 grants at 0.5 s leave at 60.5 s exactly: the 1,000 dispatches at 0.7 s fund 50 more.
+		{"a grant exactly 60 s old has left", []event{{0, 1000, 0}, {500 * ms, 0, 50}, {700 * ms, 1000, 0}, {60500 * ms, 0, 100}}, 50},
+		{"a grant a nanosecond under 60 s old stays", []event{{0, 1000, 0}, {500*ms + 1, 0, 50}, {700 * ms, 1000, 0}, {60500 * ms, 0, 100}}, 0},
+	} {
+		tl := newTail(128)
+		got := 0
+		for i, e := range c.events {
+			for range e.dispatch {
+				tl.dispatched(e.at)
+			}
+			for range e.allow {
+				if tl.allow(e.at) && i == len(c.events)-1 {
+					got++
+				}
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %d slow-tail retries granted at the end, want %d", c.name, got, c.want)
+		}
 	}
 }

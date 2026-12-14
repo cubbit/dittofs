@@ -2,48 +2,62 @@ package pool
 
 import (
 	"slices"
+	"sort"
 	"time"
 )
 
 // tail is the slow-tail rule's state for one store in one direction: the
-// first-byte times of the last tailWindow, their 90th percentile, and
-// per-second counts of the transfers dispatched and the slow-tail retries
-// granted over the same window (RFC 3 §2.4). Times are offsets on the pool's
-// clock. It is guarded by the half's lock, threshold included, which writes
-// its cache.
+// first-byte times of the last tailWindow and their 90th percentile, and the
+// times of the transfers dispatched and of the slow-tail retries granted, each
+// counted over the same window, (now − tailWindow, now] (RFC 3 §2.4). Times
+// are offsets on the pool's clock, and each ring is chronological since the
+// clock never goes back.
 //
-// ponytail: the ring holds at most tailSamplesPerWorker times the half's pool,
-// so past that rate the window is shorter than 60 s, and the percentile is
-// recomputed by sorting a copy, O(n log n) once a second. Replace it with
-// per-second buckets when a CPU profile of the engine's soak shows it, or a
-// store fills the ring in under 60 s.
+// It is guarded by its half's lock, half.mu, threshold included, which writes
+// its cache. threshold's sort is CPU work under that lock, which is held only
+// for such work, never across a transfer or a wait; the sort covers at most
+// tailSamplesPerWorker times the pool, once a second.
+//
+// ponytail: each ring holds at most tailSamplesPerWorker times the half's
+// pool, so past that rate the first-byte window is shorter than 60 s, the
+// dispatches are undercounted, which only refuses retries the share would
+// allow, and the percentile is recomputed by sorting a copy, O(n log n) once a
+// second. Replace them with per-second buckets when a CPU profile of the
+// engine's soak shows it, or a store fills a ring in under 60 s.
 type tail struct {
-	ring    []firstByte // len fixed at construction; the oldest is overwritten
-	next, n int
+	samples    ring[firstByte]
+	dispatches ring[time.Duration]
+
+	// granted holds the retries granted. It is sized to the largest share the
+	// dispatches ring can fund, so a grant is only ever dropped once it has
+	// left the window: while the grants in the window are under the cap, the
+	// ring holds one that has left it, and the oldest is that one.
+	granted ring[time.Duration]
 
 	p90     time.Duration
 	p90OK   bool
 	p90Sec  int64 // the second p90 was computed in; -1 before the first
 	scratch []time.Duration
-
-	sec                 [tailSlots]int64 // the second each slot counts
-	dispatches, granted [tailSlots]int
 }
 
 type firstByte struct{ at, took time.Duration }
 
-// newTail is an empty window for a half of pool workers.
+// newTail is an empty window for a half of pool workers. It allocates nothing
+// for its rings: each grows as entries arrive, up to its bound.
 func newTail(pool int) *tail {
 	n := pool * tailSamplesPerWorker
-	return &tail{ring: make([]firstByte, n), p90Sec: -1, scratch: make([]time.Duration, 0, n)}
+	return &tail{
+		samples:    ring[firstByte]{max: n},
+		dispatches: ring[time.Duration]{max: n},
+		granted:    ring[time.Duration]{max: max(1, n*tailSharePercent/percent)},
+		p90Sec:     -1,
+	}
 }
 
 // sample records a transfer whose first byte came took after its dispatch,
 // seen at now; a full ring drops its oldest sample.
 func (t *tail) sample(now, took time.Duration) {
-	t.ring[t.next] = firstByte{at: now, took: took}
-	t.next = (t.next + 1) % len(t.ring)
-	t.n = min(t.n+1, len(t.ring))
+	t.samples.add(firstByte{at: now, took: took})
 }
 
 // threshold is the 90th percentile, by nearest rank, of the first-byte times
@@ -56,8 +70,8 @@ func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 		return t.p90, t.p90OK
 	}
 	t.scratch = t.scratch[:0]
-	for _, f := range t.ring[:t.n] {
-		if now-f.at < tailWindow {
+	for i := range t.samples.len() {
+		if f := t.samples.get(i); now-f.at < tailWindow {
 			t.scratch = append(t.scratch, f.took)
 		}
 	}
@@ -72,35 +86,54 @@ func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 
 // dispatched counts a transfer dispatched at now.
 func (t *tail) dispatched(now time.Duration) {
-	t.dispatches[t.slot(now)]++
+	t.dispatches.add(now)
 }
 
 // allow grants a slow-tail retry at now, and counts it, while the retries
-// granted over the window stay within the larger of one and tailSharePercent
-// of the transfers dispatched over it (RFC 3 §2.4).
+// granted over (now − tailWindow, now] stay within the larger of one and
+// tailSharePercent of the transfers dispatched over the same window (RFC 3
+// §2.4). It counts a grant whenever it returns true, so the caller asks it
+// only once the transfer's own gate, tries.slowTailAllowed, has passed.
 func (t *tail) allow(now time.Duration) bool {
-	i := t.slot(now)
-	s := int64(now / time.Second)
-	var dispatches, retries int
-	for j := range tailSlots {
-		if s-t.sec[j] < int64(tailSlots) {
-			dispatches += t.dispatches[j]
-			retries += t.granted[j]
-		}
-	}
-	if retries >= max(1, dispatches*tailSharePercent/percent) {
+	from := now - tailWindow
+	if since(&t.granted, from) >= max(1, since(&t.dispatches, from)*tailSharePercent/percent) {
 		return false
 	}
-	t.granted[i]++
+	t.granted.add(now)
 	return true
 }
 
-// slot is now's per-second slot, cleared when it last counted an older second.
-func (t *tail) slot(now time.Duration) int {
-	s := int64(now / time.Second)
-	i := int(s % int64(tailSlots))
-	if t.sec[i] != s {
-		t.sec[i], t.dispatches[i], t.granted[i] = s, 0, 0
-	}
-	return i
+// since is how many of r's times are after from, by binary search over the
+// chronological ring.
+func since(r *ring[time.Duration], from time.Duration) int {
+	n := r.len()
+	return n - sort.Search(n, func(i int) bool { return r.get(i) > from })
 }
+
+// ring is a bounded ring of entries in the order added, grown on demand up to
+// max and then overwriting its oldest.
+type ring[T any] struct {
+	items []T
+	head  int // the oldest entry's index once items is at max
+	max   int
+}
+
+func (r *ring[T]) add(v T) {
+	if len(r.items) < r.max {
+		if len(r.items) == cap(r.items) {
+			// grow by doubling, but never past the bound
+			grown := make([]T, len(r.items), min(max(2*cap(r.items), 1), r.max))
+			copy(grown, r.items)
+			r.items = grown
+		}
+		r.items = append(r.items, v)
+		return
+	}
+	r.items[r.head] = v
+	r.head = (r.head + 1) % len(r.items)
+}
+
+func (r *ring[T]) len() int { return len(r.items) }
+
+// get is the i-th entry from the oldest.
+func (r *ring[T]) get(i int) T { return r.items[(r.head+i)%len(r.items)] }

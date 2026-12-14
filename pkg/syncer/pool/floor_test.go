@@ -68,46 +68,82 @@ func TestWindowFoldsTheLastThirtySeconds(t *testing.T) {
 	}
 }
 
-// A paused second neither advances the window nor reads as a stalled second:
-// a get that moved bytes, then waited on its caller for longer than the
-// window, is not judged stalled.
-func TestWindowPausedSecondsDoNotCount(t *testing.T) {
+// A paused window is never judged, so its caller's time never trips it, and
+// once it resumes it is judged again only after a full window of unpaused
+// seconds. Each row folds a window, pauses it, then judges it as the watchdog
+// would, beside its store's window.
+func TestWindowPausedIsNotJudged(t *testing.T) {
+	const (
+		kib = 1 << 10
+		mib = 1 << 20
+		s   = int64(floorSlots)
+	)
+	for _, c := range []struct {
+		name                    string
+		before                  int64 // bytes a second before the pause, for floorSlots seconds
+		paused                  int   // paused folds, each given no byte
+		after                   int   // unpaused folds after the pause, each at afterRate
+		afterRate               int64
+		aggregate, transferSecs int64
+		want                    trip
+		full                    bool
+	}{
+		// 32 KiB/s beside a 1 MiB/s store of 32 transfers is no trip; once paused,
+		// a store that moved to 4 MiB/s over 8 transfers would read it as a trickle.
+		{"no trickle while paused against a faster store", 32 * kib, floorSlots, 0, 0, 4 * mib * s, 8 * s, noTrip, false},
+		{"no stall on an empty paused window", 0, 2 * floorSlots, 0, 0, mib * s, 8 * s, noTrip, false},
+		{"not judged one second short of a full unpaused window", 32 * kib, 1, floorSlots - 1, 0, 4 * mib * s, 8 * s, noTrip, false},
+		// A full unpaused window after the pause is judged on its own seconds:
+		// 32 KiB/s against a 4 MiB/s store of 8 is a trickle now.
+		{"judged again after a full unpaused window", 32 * kib, 1, floorSlots, 32 * kib, 4 * mib * s, 8 * s, trickleTrip, true},
+		{"stall after a full unpaused window", 32 * kib, 1, floorSlots, 0, mib * s, 8 * s, stalledTrip, true},
+	} {
+		var w window
+		for range floorSlots {
+			w.fold(c.before)
+		}
+		if !w.full() {
+			t.Fatalf("%s: full before the pause = false, want true", c.name)
+		}
+		w.paused = true
+		for range c.paused {
+			w.fold(0)
+		}
+		w.paused = c.after == 0
+		for range c.after {
+			w.fold(c.afterRate)
+		}
+		got, _ := w.verdict(c.aggregate, c.transferSecs)
+		if got != c.want || w.full() != c.full {
+			t.Errorf("%s: verdict = %d, full = %v, want %d, %v", c.name, got, w.full(), c.want, c.full)
+		}
+	}
+}
+
+func TestWindowPausedFreshDoesNotAdvance(t *testing.T) {
+	var w window
+	w.paused = true
+	w.fold(0)
+	if w.n != 0 {
+		t.Fatalf("a paused fresh window advanced to %d seconds, want 0", w.n)
+	}
+}
+
+// What paused folds are given carries into the first unpaused fold after
+// them, the window re-based: none of the bytes moved since the pause is lost,
+// and none from before it is kept.
+func TestWindowCarriesAPausedFoldsBytesIntoTheRebase(t *testing.T) {
+	const half = floorRate / 2 // the bytes of a half second's pull at the floor
 	var w window
 	for range floorSlots {
 		w.fold(floorRate)
 	}
 	w.paused = true
-	for range 2 * floorSlots {
-		w.fold(0)
-	}
-	if w.sum != floorBytes || !w.full() {
-		t.Fatalf("after paused seconds sum = %d, full = %v, want %d, true", w.sum, w.full(), floorBytes)
-	}
-	if got, _ := judge(w.sum, w.sum, int64(floorSlots)); got != noTrip {
-		t.Fatalf("judge after paused seconds = %d, want noTrip", got)
-	}
-
-	var fresh window
-	fresh.paused = true
-	fresh.fold(0)
-	if fresh.n != 0 {
-		t.Fatalf("a paused fresh window advanced to %d seconds, want 0", fresh.n)
-	}
-}
-
-// A get that pulls for half of each second and leaves its chunk with the
-// caller for the other half, the watchdog's folds alternating paused and not:
-// every byte moved reaches the window, those of the paused folds included.
-func TestWindowCarriesAPausedFoldsBytes(t *testing.T) {
-	const half = floorRate / 2 // the bytes of a half second's pull at the floor
-	var w window
-	for range floorSlots {
-		w.paused = true
-		w.fold(half)
-		w.paused = false
-		w.fold(half)
-	}
-	if !w.full() || w.sum != floorRate*int64(floorSlots) {
-		t.Fatalf("after %d alternating folds sum = %d, full = %v, want %d, true", 2*floorSlots, w.sum, w.full(), floorRate*int64(floorSlots))
+	w.fold(half)
+	w.fold(half)
+	w.paused = false
+	w.fold(half)
+	if w.n != 1 || w.sum != 3*half {
+		t.Fatalf("after two paused folds and one unpaused, n = %d, sum = %d, want 1, %d", w.n, w.sum, 3*half)
 	}
 }

@@ -44,10 +44,19 @@ func judge(own, aggregate, transferSecs int64) (t trip, counts bool) {
 
 // window is the last floorSlots seconds of a count, guarded by the half's
 // lock: a transfer's or a store's bytes moved, or a store's transfers in
-// flight. Only a transfer's own window is ever paused. A paused window, a get's while a chunk is with its caller, takes no
-// second, so the caller's time neither advances it nor reads as a stalled
-// second (RFC 3 §2.4); what a paused fold is given is carried into the next
-// unpaused one, so no moved byte is lost.
+// flight. Only a transfer's own window is ever paused: a get's, while a chunk
+// is with its caller. A paused window takes no second and is not judged, so
+// the caller's time neither advances it, nor reads as a stalled second, nor
+// trips it on a store whose rate moved meanwhile (RFC 3 §2.4).
+//
+// decision: the first fold after a pause re-bases the window, so it is judged
+// again only after floorSlots unpaused seconds, on bytes moved since the
+// pause, never on seconds from before it beside a store's seconds from after.
+// What the paused folds were given carries into that first fold, so no moved
+// byte is lost from the count. The cost is a get whose caller pauses it at
+// least once every floorWindow: it is never judged, and only its first-byte
+// bound and its caller's ctx bound it. Judge such a get over its unpaused
+// seconds alone if a get held that way is seen trickling.
 type window struct {
 	secs   [floorSlots]int64
 	next   int
@@ -55,13 +64,18 @@ type window struct {
 	sum    int64
 	carry  int64
 	paused bool
+	rebase bool // a paused fold came since the last unpaused one
 }
 
 // fold records one second's count, dropping the oldest second.
 func (w *window) fold(count int64) {
 	if w.paused {
 		w.carry += count
+		w.rebase = true
 		return
+	}
+	if w.rebase {
+		*w = window{carry: w.carry}
 	}
 	count, w.carry = count+w.carry, 0
 	w.sum += count - w.secs[w.next]
@@ -70,6 +84,16 @@ func (w *window) fold(count int64) {
 	w.n = min(w.n+1, floorSlots)
 }
 
-// full reports whether the window spans the whole interval, so it may be
-// judged: a transfer is judged only once it has run for floorWindow.
-func (w *window) full() bool { return w.n == floorSlots }
+// full reports whether the window spans the whole interval unpaused, so it
+// may be judged: a transfer is judged only once it has run for floorWindow
+// since its start or its last pause, and never while paused.
+func (w *window) full() bool { return w.n == floorSlots && !w.paused }
+
+// verdict judges the window beside its store's, or gives noTrip while it is
+// not full.
+func (w *window) verdict(aggregate, transferSecs int64) (trip, bool) {
+	if !w.full() {
+		return noTrip, false
+	}
+	return judge(w.sum, aggregate, transferSecs)
+}

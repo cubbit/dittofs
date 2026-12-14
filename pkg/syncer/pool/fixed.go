@@ -89,15 +89,18 @@ const (
 	tailWindow       = 60 * time.Second
 	tailPercentile   = 90
 	tailSharePercent = 5
-	percent          = 100
 
-	// tailSlots is the window's per-second counts, one slot a second.
+	// tailSlots is the window in seconds.
 	tailSlots = int(tailWindow / time.Second)
 
-	// tailSamplesPerWorker bounds the ring of first-byte times: 300 per
-	// worker of the half's pool, five a second per worker over the window.
-	tailSamplesPerWorker = 300
+	// tailSamplesPerWorker bounds each of tail's rings, per worker of the
+	// half's pool: samplesPerSecond a second over the window.
+	samplesPerSecond     = 5
+	tailSamplesPerWorker = tailSlots * samplesPerSecond
 )
+
+// percent is the unit a percentage is a share of.
+const percent = 100
 
 // The throughput floor: floorRate over floorWindow, judged on the store's
 // aggregate per direction; a transfer moving no byte over the window has

@@ -190,8 +190,8 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R22 | Every error retry, an attempt beyond the first after an `ErrTransient` that is not `ErrThrottled` or after a put's `ErrCorrupt`, takes a token from its store's bucket for that direction; every transfer in that direction that succeeds without an error retry returns 0.1; with the bucket empty the failed attempt is reported, not retried | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.6, T4.9 |
 | R23 | Each bucket holds the half's pool size in tokens, a quarter of it a reserve that only demand retries spend: a `Fetch` on a flow that is not background in the get direction, an `Upload` on a flow that is not background in the put direction | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.9 |
-| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2, T4.6, T4.7, T4.9 |
-| R25 | Throttled retries, slow-tail retries and verification re-gets take no token | invariant | §2.4; §2.10; §6, RFC 3 S21; §7.2, "§2.4 slow tail is not charged" | T4.2, T4.9 |
+| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2 (the type only), T4.6, T4.7, T4.9 |
+| R25 | Throttled retries, slow-tail retries and verification re-gets take no token | invariant | §2.4; §2.10; §6, RFC 3 S21; §7.2, "§2.4 slow tail is not charged" | T4.2 (the type only), T4.9 |
 
 **Throttling**
 
@@ -340,7 +340,10 @@ field (E1's R18).
   in a second only when its own window folds unpaused in that second, so the judged transfer's
   bytes and the divisor are in the same units; a paused fold's bytes carry into its next
   unpaused one, so no moved byte is lost. After a pause a get's window spans more wall time than
-  the store's, which can hide a trickling get; T4.7 judges that case. The verdict is stalled,
+  the store's, which can hide a trickling get; T4.7 judges that case. A paused window is never
+  judged, and the first fold after a pause re-bases it, its carried bytes kept, so it is judged
+  again only after 30 unpaused seconds; a get its caller pauses at least once every 30 s is never
+  judged, and its first-byte bound and its caller's `ctx` bound it. The verdict is stalled,
   trickling, or below the floor with the aggregate below it too. The verdict cancels the try's `ctx` and names its reason. It stops when the half has
   nothing in flight, so an idle syncer runs no timer. `ponytail:` the window is judged in
   one-second steps, so a trip is seen up to a second late and a transfer's first second is never
@@ -497,7 +500,8 @@ pkg/syncer/
 **Subtask T4.2 estimate: 0.75 man-days.**
 
 - **Track:** B. **Depends on:** T4.1.
-- **Covers:** R22, R23, R24 (the type only; tested in T4.6 and T4.9), R25.
+- **Covers:** R22, R23, R24 (the type only; tested in T4.6 and T4.9), R25 (the type only; tested in
+  T4.9).
 - **Deliverables:** `budget.go` (D5): a bucket per store and direction, with
   RFC 3 §2.4's `decision:` note on slow-tail retries and re-gets at the site:
 
@@ -528,17 +532,21 @@ pkg/syncer/
 
 - **Track:** B. **Depends on:** T4.1.
 - **Covers:** R36, R37.
-- **Deliverables:** `slowtail.go`: a ring per store and direction of the first-byte times of the
-  last 60 s, at most 300 times the half's pool; the 90th percentile by `slices.Sort` on a copy,
-  recomputed at most once a second; a `ponytail:` at the ring saying past 300 times the pool the
-  window is shorter than 60 s and the recomputation is O(n log n) once a second, to be replaced
-  by per-second buckets when a CPU profile of the engine's soak shows it or a store fills the ring
-  in under 60 s; per-second counts of
-  transfers dispatched and slow-tail retries over 60 s.
+- **Deliverables:** `slowtail.go`: per store and direction, chronological rings of the first-byte
+  times, the dispatch times and the grant times, each grown on demand up to 300 times the half's
+  pool, so an idle store holds none; the 90th percentile by `slices.Sort` on a copy, recomputed at
+  most once a second; the dispatches and the grants counted over the exact window
+  (now − 60 s, now] by binary search, so the share never exceeds its cap at the window's edge; a
+  `ponytail:` at the rings saying past 300 times the pool the first-byte window is shorter than
+  60 s, the dispatches are undercounted, which only refuses retries, and the recomputation is
+  O(n log n) once a second, to be replaced by per-second buckets when a CPU profile of the
+  engine's soak shows it or a store fills a ring in under 60 s. `allow` counts a grant whenever
+  it returns true, so its caller asks it only once the transfer's own gate,
+  `tries.slowTailAllowed`, has passed.
 
   ```go
   type tail struct{ /* unexported */ }
-  func (t *tail) sample(now, firstByte time.Duration)
+  func (t *tail) sample(now, took time.Duration)
   func (t *tail) dispatched(now time.Duration)
   func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) // ok false with no sample
   func (t *tail) allow(now time.Duration) bool // a slow-tail retry within max(1, 5% of dispatched); counts it
@@ -548,12 +556,14 @@ pkg/syncer/
 - **Acceptance criteria:**
   - `threshold` is the 90th percentile of the samples of the last 60 s, and forgets older ones.
   - `allow` grants one retry on a store with no traffic and at most 5% of the window's dispatches
-    on a busy one, counted per second over 60 s.
-  - A full ring drops its oldest sample, and its memory is fixed at construction.
+    on a busy one, counted over the exact window (now − 60 s, now].
+  - A full ring drops its oldest sample, its memory never exceeds its bound, and an idle tail
+    holds none.
 - **Tests:** at `threshold` and `allow`, as tables over passed-in times (no double). Samples
   spanning 90 s (catches a window that never forgets). One dispatch on an idle store: one retry
   allowed (catches a bare 5% rounding to none, R37). 1,000 dispatches in a window, 60 retries
-  asked: 50 allowed (catches a per-transfer cap alone, R37).
+  asked: 50 allowed (catches a per-transfer cap alone, R37). Grants and dispatches a nanosecond
+  either side of 60 s old (catches a window that drops part of its oldest second, R37).
 
 ### T4.4 The floor judge
 
@@ -713,8 +723,8 @@ R38's counts for the get half. Consumed by E6, which adds the resume and
   in-memory store under E2's `Fail`, `Hold` and `Link` (kind 2 under kind 3), in a bubble (D13).
   The first-byte and slow-tail cases of a get are T4.10's and T4.9's rows. Each
   criterion, and a get under `Cut` after one chunk (catches a retry that yields chunk one twice,
-  D9), and a get paused with its caller beside a busy store, then pulled at a trickle, judged a
-  trickle once its window spans 30 unpaused seconds (catches a paused get counted in flight, or
+  D9), and a get paused with its caller beside a busy store, never judged while paused, then
+  pulled at a trickle, judged a trickle once its re-based window spans 30 unpaused seconds (catches a paused get counted in flight, or
   its pause hiding its trickle, D6). Under `-race` and the leak check.
 
 ### T4.8 The Group A rows
