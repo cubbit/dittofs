@@ -23,7 +23,7 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(settleBound); !cond(); {
 		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within 10s", what)
+			t.Fatalf("%s: not within %v", what, settleBound)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

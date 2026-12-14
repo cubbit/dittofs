@@ -311,6 +311,9 @@ func TestRFC8A_Reresolution(t *testing.T) {
 		select {
 		case <-entered:
 		case err := <-read:
+			if i == 2 {
+				t.Fatalf("the read answered %v before its third resolution, after relocation 2, want it re-resolved", err)
+			}
 			t.Fatalf("the read answered %v before relocation %d, want it re-resolved", err, i+1)
 		case <-time.After(backstop):
 			t.Fatalf("resolution %d of the read, before its get: never happened within %v", i+1, backstop)
@@ -690,6 +693,9 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err := recv(t, run, "the release run after Release returned"); err != nil {
 			t.Errorf("the release run after Release returned = %v, want the source released with no restart", err)
 		}
+		// The orphan is open state's to report, not the engine's: the source
+		// was unlinked before the clone's hold was taken, so the table knows
+		// it nameless only once CloneClose reads that from the store.
 		if !orphaned(f, src) {
 			t.Error("after Release returned open state did not report the source an orphan")
 		}

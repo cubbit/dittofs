@@ -78,11 +78,16 @@ func (f *Fixture) HoldBetweenCommitAndMark() (entered <-chan struct{}, release f
 
 // HoldNextUnmark holds the destroy notice's next Unmark of the extents the
 // destroyed material covered, until release is called; entered is closed once
-// the notice reaches the hold. The notice records the material reported
-// destroyed before it waits for anything, in-flight attempts included, and
-// the hold sits after that and before the notice takes the lock its Unmark
-// shares with Mark's check (RFC 8 §10.4): once entered is closed, a Mark
-// sees the material destroyed and leaves its extents unmarked on its own. The hold
+// the notice reaches the hold. It sits immediately after the notice records
+// the material reported destroyed, before any wait for in-flight attempts and
+// before the lock the notice's Unmark shares with Mark's check (RFC 8 §10.4):
+// once entered is closed, a Mark sees the material destroyed and leaves its
+// extents unmarked on its own.
+//
+// decision: recording before the notice waits is this design's choice, not
+// RFC 8's, which asks only that Mark check under the shared lock; a hook
+// after the wait would deadlock a row whose attempt is one the notice waits
+// for. The hold
 // also ends when the engine's context does, so a Crash under it stops the old
 // engine at once; a crash while it holds leaves the bits set for the
 // restart's reseed. It refuses by name until the fixture can hold the

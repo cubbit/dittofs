@@ -121,7 +121,11 @@ func TestBlockRecordsReadsTheIntentAndTheBlock(t *testing.T) {
 func TestClosedReportsAreTheRunningTablesSink(t *testing.T) {
 	f := New(t, WithCloseReports())
 	_, id := f.File("a")
-	f.sink.Load().Closed(id, openstate.CloseResult{Orphan: true})
+	s := f.sink.Load()
+	if s == nil {
+		t.Fatal("the fixture built WithCloseReports holds no Sink for the running table")
+	}
+	s.Closed(id, openstate.CloseResult{Orphan: true})
 	if got, want := f.ClosedReports(), []Closed{{File: id, Result: openstate.CloseResult{Orphan: true}}}; !slices.Equal(got, want) {
 		t.Fatalf("ClosedReports after one report = %v, want %v", got, want)
 	}

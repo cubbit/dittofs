@@ -121,7 +121,7 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	// refill lands, it is parked on a backoff no clock here advances. The
 	// pool works in real time and no clock can be injected there, so the
 	// wait polls the real condition.
-	eventually(t, "a content spare for the clone", func() bool { return f.E.Stats().Journals[f.Dir].Stats.Spares >= 1 })
+	settled(t, "a content spare for the clone", func() bool { return f.E.Stats().Journals[f.Dir].Stats.Spares >= 1 })
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 	go func() { cloned <- f.E.Clone(bounded(t), f.Second.ID, src, f.Second.ID, dst, vfserr.Extent{Len: n}) }()
@@ -164,7 +164,7 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	}
 
 	up()
-	eventually(t, "the resumed clone finishing once the remote returned", func() bool {
+	settled(t, "the resumed clone finishing once the remote returned", func() bool {
 		f.Clock.Advance(time.Second)
 		p := make([]byte, n)
 		_, err := f.E.Read(ctx, f.Second.ID, dst, 0, p)

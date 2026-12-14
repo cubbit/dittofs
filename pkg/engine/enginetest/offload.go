@@ -213,14 +213,10 @@ func (f *Fixture) Relocate(ctx context.Context, id entity.FileID, chunk int) err
 // ClosedReports is every close open state's table reported to its Sink since
 // the engine running now started, oldest first, an orphan's included: a file
 // whose last entry and last open are gone, the clone's hold on it among them.
-// It needs WithCloseReports, and fails the test without it, or while
-// WithCompose's service is the table's Sink, which no offload row composes.
+// It needs WithCloseReports, and fails the test without it.
 func (f *Fixture) ClosedReports() []Closed {
 	f.t.Helper()
-	switch {
-	case f.svc != nil:
-		f.t.Fatal("fixture: the composed service owns the table's close reports")
-	case !f.closes:
+	if !f.closes {
 		f.t.Fatal("fixture: ClosedReports needs the fixture built WithCloseReports()")
 	}
 	return f.sink.Load().ClosedCalls()

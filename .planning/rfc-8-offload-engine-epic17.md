@@ -876,7 +876,12 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   func())`, the removal loop held between a clone's first and second phase-2 batches, fixture-only
   at the traced `removal_batch` span as `HoldBatches` is, with no engine work; `ChunkAt(id
   entity.FileID, off int64) (block remote.Name, at int64)`, read from the chunk record; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
-  journal until S6. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
+  journal until S6. Open state's orphan report for a clone source unlinked before the clone's hold
+  is taken: the unlink, finding no hold in the table, sets nothing the hold's later entry keeps, so
+  `CloneClose` reports no orphan; `CloneClose` reports one when the hold closes and the store shows
+  the source has no name left, the upgrade its own `decision:` names (or `CloneOpen` sets the
+  entry's unlinked mark from the store's records, if smaller), which the stalled-release leg of
+  `TestRFC8A_OneSourceState` asserts. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
   into `TestRFC8A_ReresolutionRelocation`, in an `engine_offload` file, with its own
   `offload-known.yaml` entry (D2), whose `issue:`
   names RFC 9's relocation issue, not epic 22's, so epic 22's burn-down never takes it as its own. "§7.1 the join"'s carved and stale rows
@@ -895,7 +900,9 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Tests:** `fill`'s table run ungated, every row filling (catches a gate that ignores the
   switch, R63). The thirteen rows, in `engine-offload` (epic 12's D9). Doubles: RFC 4's in-memory store, kind 2,
   under its fault wrapper, kind 3; the fixture's fault `kv.KV`, kind 3. "§7.1 the order" is also run
-  once over a build with the two steps swapped, which must fail it (R51).
+  once over a build with the two steps swapped, which must fail it (R51). A `pkg/openstate` unit
+  test of the window below: a source unlinked before a clone's hold is taken, then the hold taken
+  and closed, reported an orphan by `CloneClose`.
 - **Rules:** rule 6, the entries; rule 8, the rows run over the real journal on a real directory.
 
 ## 7. Order of work

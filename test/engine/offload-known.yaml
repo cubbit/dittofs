@@ -218,8 +218,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 9.1 one source state, the stalled-release leg: the source unlinked with no open before the clone''s phase 1, its Release stalled: the release is pending, then DelayClone, refused again while stalled, and released once Release returns. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
-  issue: '#6459'
+  reason: 'RFC 8 section 9.1 one source state, the stalled-release leg: the source unlinked with no open before the clone''s phase 1, its Release stalled: the release is pending, then DelayClone, refused again while stalled, and released once Release returns, open state then reporting the source an orphan. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), whose T17.9 also makes open state report an orphan for a source unlinked before the clone''s hold is taken, which turns it green.'
+  issue: '#6468'
 
 - test: TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown
   message: 'fixture: the carver is not composed'

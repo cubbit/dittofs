@@ -833,11 +833,13 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   `DestroyCurrent`, and the two holds through the pipeline's per-instance hooks; `DestroyDataKey`
   and `MarkRecordDestroyed` install a fresh current data key, `DestroyMasterKey` and
   `DestroyCurrent` none, `DestroyCurrent` leaving the provider answering `ErrMaterialDestroyed`;
-  `HoldNextUnmark()`, a per-instance hook in the destroy notice; the notice records the material
-  "reported destroyed" before it waits for anything, in-flight attempts included, as RFC 8 §10.4
-  implies by having Mark check it under the lock the notice's `Unmark` takes, and the hook sits
-  after that record and before the notice takes that lock, and which also ends when the engine's context does, so a
-  `Crash` under it stops the old engine at once: the commit-to-mark leg waits for the notice to
+  `HoldNextUnmark()`, a per-instance hook in the destroy notice. RFC 8 §10.4 asks only that Mark
+  check "reported destroyed" under the lock the notice's `Unmark` takes; recording it before the
+  notice waits for anything is this design's decision, so a Mark that runs meanwhile sees it. The
+  hook sits immediately after that record, before any wait for in-flight attempts and before the
+  lock the notice shares with Mark: a hook after that wait would deadlock the commit-to-mark leg on
+  a correct engine, its attempt being one the notice waits for. The hook also ends when the
+  engine's context does, so a `Crash` under it stops the old engine at once: the commit-to-mark leg waits for the notice to
   reach it before the Mark runs, and holds it until after the check, so only Mark's own check
   leaves the bits clear, and epic 19's crash row crashes under it;
   `TestRFC8A_DestroyedMaterial` green over the in-memory journal, its entry's `message:` rewritten

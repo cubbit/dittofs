@@ -36,7 +36,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		}
 
 		f.DestroyDataKey(f.Share.Namespace)
-		eventually(t, "the destroy notice's Unmark of the held file", func() bool { return len(f.Offloaded(held)) == 0 })
+		settled(t, "the destroy notice's Unmark of the held file", func() bool { return len(f.Offloaded(held)) == 0 })
 		gets, stop := refuseGets(t, f.Remote())
 		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
 			t.Error("after the destroy the held file reads other than its bytes: they left the journal")
