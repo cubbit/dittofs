@@ -38,6 +38,8 @@ go build -o dfs cmd/dfs/main.go
 ./dfs start
 ```
 
+The flake has no dev shell for Intel Macs, which its pinned nixpkgs no longer supports: work there in dtc, the harness's Linux container ([testing.md](testing.md)).
+
 The Nix flake provides:
 - Go 1.26 with gopls, delve debugger
 - golangci-lint for code quality
