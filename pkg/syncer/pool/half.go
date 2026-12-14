@@ -43,11 +43,6 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
-	// doneHook, when set, runs under the lock as each call is done, with the
-	// worker-time its flow is corrected by; only tests set it, before any
-	// call.
-	doneHook func(held time.Duration)
-
 	mu      sync.Mutex
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
@@ -164,7 +159,8 @@ type storeHalf struct {
 	refused [sched.NumReasons]atomic.Uint64 // by sched.Reason; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
-	// the worker-time of the transfers folded, and the rate they give.
+	// the time in the store (the worker-time for an upload) of the
+	// transfers folded, and the rate they give.
 	bytes, nanos float64
 	rate         int64
 }
@@ -182,16 +178,16 @@ const meanWeight = 8
 // link, and exact as a float64.
 const maxRate = 1 << 62
 
-// fold folds a transfer that moved bytes in held into the store's estimate
-// and returns the rate it gives, at least 1, from means seeded by addStore.
-// The caller holds the half's lock and folds only a transfer with bytes and
-// held both positive.
+// fold folds a transfer that moved bytes in took, its time in the store (the
+// worker-time for an upload), into the store's estimate and returns the rate
+// it gives, at least 1, from means seeded by addStore. The caller holds the
+// half's lock and folds only a transfer with bytes and took both positive.
 //
 // ponytail: a mean with a fixed weight lags a store whose speed changes faster
 // than about eight transfers. Replace it with a time window when a store that
 // slows makes a flow wait more than one round.
-func (sh *storeHalf) fold(bytes int64, held time.Duration) int64 {
-	b, n := float64(bytes), float64(held)
+func (sh *storeHalf) fold(bytes int64, took time.Duration) int64 {
+	b, n := float64(bytes), float64(took)
 	sh.bytes += (b - sh.bytes) / meanWeight
 	sh.nanos += (n - sh.nanos) / meanWeight
 	sh.rate = int64(min(max(sh.bytes/sh.nanos*float64(time.Second), 1), maxRate))
@@ -347,13 +343,14 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 // says nothing of the store's throughput (RFC 3 §2.4, §2.9), so one slow
 // reader does not lower the rate every flow on the store is charged at. An
 // upload's attempt is the store's from dispatch to return, so it passes nil.
+// The time in the store is a lower bound on the store's own time, since
+// kernel and HTTP buffers keep receiving while the loop body runs, so the
+// rate it gives is an upper bound when the body overlaps the transfer; the
+// flow's correction by the whole hold bounds what that costs other flows.
 func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
-	if h.doneHook != nil {
-		h.doneHook(held)
-	}
 	h.s.Done(&cl.e, held)
 	cl.sh.busy.Add(-1)
 	store := held

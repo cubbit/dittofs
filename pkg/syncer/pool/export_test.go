@@ -61,12 +61,6 @@ func SetDispatchHook(s syncer.Syncer, i int, hook func()) {
 	s.(*pool).halves[i].dispatchHook = hook
 }
 
-// SetDoneHook makes half i call hook under its lock as each call is done,
-// with the worker-time its flow is corrected by. Call it before any transfer.
-func SetDoneHook(s syncer.Syncer, i int, hook func(held time.Duration)) {
-	s.(*pool).halves[i].doneHook = hook
-}
-
 // LockHalf takes half i's lock and returns the func that releases it.
 func LockHalf(s syncer.Syncer, i int) (unlock func()) {
 	h := s.(*pool).halves[i]

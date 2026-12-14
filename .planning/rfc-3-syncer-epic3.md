@@ -425,9 +425,12 @@ already state with their two exceptions.
   is in no bucket and not counted, and the quantum rises when it rejoins.
 - **D5, the estimate is a running mean per store and direction.** Each ended transfer that held
   its slot for a positive time and moved at least one byte, whatever its outcome, folds its bytes,
-  from the `Meter` T3.5 passes in (E1's surface, RFC 3 §2.4), and its worker-time, from the
-  injected clock, into two means with weight one eighth, one of bytes and one of worker-time,
-  divided to give the rate; a mean of per-transfer rates would let small ranged fetches inflate
+  from the `Meter` T3.5 passes in (E1's surface, RFC 3 §2.4), and its time in the store, from the
+  injected clock, into two means with weight one eighth, one of bytes and one of that time,
+  divided to give the rate. An upload's time in the store is its worker-time; a fetch's is the
+  time spent inside `Store.Get`'s iterator, each pull to the chunk it gives, since "time a caller
+  spends not reading a fetched stream is the caller's" (RFC 3 §2.4). The flow's correction still
+  takes the whole time the transfer held its slot; a mean of per-transfer rates would let small ranged fetches inflate
   the quantum; a transfer that ended in no time, as under
   `Hold` in a bubble, or moved no byte, as one failing before its first, is not folded. The rate
   is integer bytes per second, at least one; `sched` computes a transfer's charge at dispatch as

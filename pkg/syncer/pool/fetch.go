@@ -10,9 +10,14 @@ import (
 )
 
 // Fetch waits in the flow's demand queue of the fetch half, or its background
-// queue on a background flow, then streams one Store.Get of name and want. A
-// Fetch or Prefetch started inside another fetch's loop body waits for a
-// second worker, since the first holds its own until its loop ends.
+// queue on a background flow, then streams one Store.Get of name and want.
+//
+// ponytail: a fetch holds its worker until its caller's loop ends, so a Fetch
+// or Prefetch started inside another fetch's loop body waits for a second
+// worker, and on a pool of one, or with every worker held by outer loops,
+// waits until its ctx ends. RFC 3 forbids nesting only on the same block, so
+// it is not refused. Detaching a fetch from its caller's loop (RFC 3 epic 6)
+// frees the worker and lifts this.
 func (f *flow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
 	c := sched.Demand
 	if f.background {
@@ -46,12 +51,12 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 				ok := yield(ch, err)
 				pulled = clock.Elapsed()
 				if !ok {
-					return nil
+					break
 				}
 			}
 			inStore += clock.Elapsed() - pulled
 			return nil
-		}, func() time.Duration { return inStore })
+		}, func() time.Duration { return inStore }) // read on the attempt's goroutine, after attempt returns
 		if err != nil {
 			yield(remote.Chunk{}, err)
 		}
