@@ -117,7 +117,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 	for i, leg := range legs {
 		lift := leg.fault()
 		if leg.first {
-			eventually(t, leg.name+": the flow reports the store put-unhealthy", func() bool {
+			settled(t, leg.name+": the flow reports the store put-unhealthy", func() bool {
 				f.Clock.Advance(stallStep)
 				return f.FlowHealth(remote.DirPut) != nil
 			})
@@ -126,7 +126,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 		offWrite(t, f, dirty, 0, pattern(healthFile, uint64(20+i)))
 		ageOut(f)
 
-		eventually(t, leg.name+": offload_stalled raised with the put cause", func() bool {
+		settled(t, leg.name+": offload_stalled raised with the put cause", func() bool {
 			f.Clock.Advance(stallStep)
 			_ = f.RunPass(bounded(t), f.Share.ID) // its error is the fault's
 			return stalledBy(f, f.Share.ID, leg.cause)
@@ -155,7 +155,7 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 		}
 
 		lift()
-		eventually(t, leg.name+": the dirty file offloaded and offload_stalled cleared once the store takes puts", func() bool {
+		settled(t, leg.name+": the dirty file offloaded and offload_stalled cleared once the store takes puts", func() bool {
 			f.Clock.Advance(stallStep)
 			_ = f.RunPass(bounded(t), f.Share.ID)
 			return len(carvedOf(t, f, dirty, 0, healthFile)) > 0 && !healthNamed(f, "offload_stalled")
@@ -217,7 +217,7 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 	f.Restart()
 
 	named := func() bool { return healthNamedNumber(f, "stranded_export_failed", uint64(tag)) }
-	eventually(t, "stranded_export_failed raised naming the tag", func() bool {
+	settled(t, "stranded_export_failed raised naming the tag", func() bool {
 		f.Clock.Advance(stallStep)
 		return named()
 	})
@@ -236,7 +236,7 @@ func TestRFC8B_StrandedExportFailed(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("make the salvage path a directory: %v", err)
 	}
-	eventually(t, "stranded_export_failed cleared once the export retried", func() bool {
+	settled(t, "stranded_export_failed cleared once the export retried", func() bool {
 		f.Clock.Advance(stallStep)
 		return !named()
 	})
@@ -270,7 +270,7 @@ func TestRFC8B_DrainNamesItsBlocker(t *testing.T) {
 	}
 	f.FailReads(bad)
 
-	eventually(t, "the pad offloaded and file_offload_failing raised naming the failing file", func() bool {
+	settled(t, "the pad offloaded and file_offload_failing raised naming the failing file", func() bool {
 		f.Clock.Advance(enginetest.Settings.OffloadRetryMax)
 		_ = f.RunPass(bounded(t), f.Share.ID)
 		return covered(carvedOf(t, f, pad, 0, mebi), entity.Extent{Length: mebi}) &&
@@ -356,7 +356,7 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 		}
 		_, id := f.File(fmt.Sprintf("stuck-%d", i))
 		stuckRemoval(t, f, f.Share.ID, id)
-		eventually(t, fmt.Sprintf("stuck run %d dispatched", i+1), func() bool { return running(one) == i+1 })
+		settled(t, fmt.Sprintf("stuck run %d dispatched", i+1), func() bool { return running(one) == i+1 })
 	}
 	theirs := healthSecondFile(t, f, "theirs")
 	if _, err := f.E.Write(bounded(t), f.Second.ID, theirs, 0, pattern(healthFile, 70), engine.WriteOpts{Done: func() {}}); err != nil {
@@ -365,16 +365,16 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 
 	// Past the overdue edge, not on it; then the clock stays still.
 	f.Clock.Advance(2*limits.RunTimeout + time.Second)
-	eventually(t, "work_queue_stalled raised naming the source and the tenant", func() bool {
+	settled(t, "work_queue_stalled raised naming the source and the tenant", func() bool {
 		return healthNamedNumber(f, "work_queue_stalled", uint64(one), removalSource)
 	})
-	eventually(t, "the stuck runs counted overdue", func() bool { return shardWork(f, one).Overdue > 0 })
+	settled(t, "the stuck runs counted overdue", func() bool { return shardWork(f, one).Overdue > 0 })
 
 	// The other tenant's work still runs: its truncate's removal finishes.
 	if err := f.E.Truncate(bounded(t), f.Second.ID, theirs, 0); err != nil {
 		t.Fatalf("truncate the other tenant's file: %v", err)
 	}
-	eventually(t, "the other tenant's removal finishes while the first's runs are stuck", func() bool {
+	settled(t, "the other tenant's removal finishes while the first's runs are stuck", func() bool {
 		return len(healthUnfinished(t, f, f.Second.ID)) == 0
 	})
 	if err := f.Liveness(); err != nil {
@@ -386,14 +386,14 @@ func TestRFC8B_AStuckRun(t *testing.T) {
 	f.BlockNextRun(removalSource, other)
 	again := healthSecondFile(t, f, "again")
 	stuckRemoval(t, f, f.Second.ID, again)
-	eventually(t, "the last slot's run dispatched", func() bool { return running(other) == 1 })
+	settled(t, "the last slot's run dispatched", func() bool { return running(other) == 1 })
 	_, due := f.File("due")
 	stuckRemoval(t, f, f.Share.ID, due)
-	eventually(t, "the last removal due", func() bool { return shardWork(f, one).Pending > 0 })
+	settled(t, "the last removal due", func() bool { return shardWork(f, one).Pending > 0 })
 
 	f.Clock.Advance(2*limits.RunTimeout + watchdogBound + time.Second)
 	loop := "engine.sched." + f.Dir
-	eventually(t, "liveness failing naming the scheduler's loop", func() bool {
+	settled(t, "liveness failing naming the scheduler's loop", func() bool {
 		err := f.Liveness()
 		return err != nil && (strings.Contains(err.Error(), loop) || strings.Contains(err.Error(), removalSource))
 	})
@@ -475,7 +475,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	if _, ok := f.E.Stats().Journals[f.Dir].WorkLimits[removalSource]; !ok {
 		t.Fatalf("the removal source reports no retry of the wedged file: no %q source is registered on the work scheduler", removalSource)
 	}
-	eventually(t, "the removal source reports no retry of the wedged file", func() bool {
+	settled(t, "the removal source reports no retry of the wedged file", func() bool {
 		f.Clock.Advance(removalBackoff)
 		return shardWork(f, shard).Backoff > 0
 	})
@@ -485,7 +485,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	// armed again before the next.
 	for range wedgeHorizon / removalCap {
 		f.Clock.Advance(removalCap)
-		eventually(t, "the wedged items backing off again", func() bool {
+		settled(t, "the wedged items backing off again", func() bool {
 			return f.Clock.Pending() > 0 && shardWork(f, shard).Backoff >= 2
 		})
 	}
@@ -502,7 +502,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	if err := f.E.Truncate(bounded(t), f.Share.ID, good, 0); err != nil {
 		t.Fatalf("the other file's truncate: %v", err)
 	}
-	eventually(t, "the other file's removal finishes while the wedged ones retry", func() bool {
+	settled(t, "the other file's removal finishes while the wedged ones retry", func() bool {
 		f.Clock.Advance(removalBackoff)
 		return !healthPending(t, f, good)
 	})
@@ -512,7 +512,7 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 	}
 	// One cap, then the clock stays still: both retry within it.
 	f.Clock.Advance(removalCap)
-	eventually(t, "both wedged removals finish within one cap once their records are repaired", func() bool {
+	settled(t, "both wedged removals finish within one cap once their records are repaired", func() bool {
 		return !healthPending(t, f, bad) && !healthPending(t, f, dst) && !healthNamed(f, "removal_stalled")
 	})
 	for what, ch := range map[string]chan error{"truncate": truncated, "clone": cloned} {
@@ -633,7 +633,7 @@ func names(conds []engine.Condition) []string {
 // committed file h's size.
 func healthSettle(t *testing.T, f *enginetest.Fixture, h entity.Handle) {
 	t.Helper()
-	eventually(t, "the existence commit", func() bool {
+	settled(t, "the existence commit", func() bool {
 		f.Clock.Advance(enginetest.Settings.ExistenceAge)
 		return f.Committed(h).Size == healthFile
 	})
