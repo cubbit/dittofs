@@ -324,3 +324,59 @@
   category: feature
   reason: 'RFC 8 section 3.2 no gate is safety: with suspension, pins and health gating off and eviction as eager as possible, every other Group A check passes. Lands as the refusal of WithoutGates, its first check today. The row ends in a failure naming the missing rerun, ''the Group A rerun under no gates is not built'', so it stays red once the switch lands: epic 16, building the switch, rewrites this message to that text, and the change that reruns every TestRFC8A_ row under the switch as a subtest of this one removes that failure and gives each subtest that then fails its own entry.'
   issue: '#6280'
+
+- test: TestRFC8B_HealthPerDirection
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 11.1 health per direction: with every put failing and gets succeeding, offload passes stop, reads of Remote extents succeed and the share''s one condition is offload_stalled caused by the put error; with the recheck reporting drift, the same with the drift as its cause, both clearing once puts succeed. The store''s own put and get state is the syncer''s, read from the share''s flow. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with its flow over the in-memory remote store (epic 16), and on offload_stalled (epic 20), which turns it green.'
+  issue: '#6212'
+
+- test: TestRFC8B_OffloadHealth
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 11.1 offload health: with every offload commit of a file conflicting and the remote healthy, the share raises offload_stalled caused by the conflict, distinct from remote-unreachable, before a writer fills the journal. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the offload conditions (epic 20), which turns it green.'
+  issue: '#6212'
+
+- test: TestRFC8B_StrandedExportFailed
+  message: 'fixture: the chain is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 11.1 stranded_export_failed: a stranded tag''s salvage export refused by its directory names the tag while service continues, and clears once a retry succeeds with no restart. Waits on the fixture composing the chain (epic 15), whose master key seals every export, and on the salvage export with its stranded-tag and salvage-path controls (epic 20), which turns it green.'
+  issue: '#6212'
+
+- test: TestRFC8B_DrainNamesItsBlocker
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 11.4 drain names its blocker: WaitOffloaded, with one file whose offered reader fails every read and another truncated mid-drain, returns at its deadline naming the failing file and file_offload_failing, never the truncated one. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on WaitOffloaded (epic 20), which turns it green.'
+  issue: '#6212'
+
+- test: TestRFC8B_AStuckRun
+  message: 'fixture: the engine''s work queue is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 6.1.1 a stuck run, over the engine''s instances: runs of one tenant blocked in its slots raise work_queue_stalled naming the source and tenant within twice RunTimeout, the overdue figure rises, the other tenant''s work runs, and liveness fails once every slot of the source is overdue. The lost-dispatch-wakeup leg is the scheduler''s own single-instance test (epic 13), which no engine row reaches. Waits on the engine running its sources on the work scheduler with its figures, BlockNextRun and the watchdog''s Liveness (epic 14), and on work_queue_stalled (epic 20), which turns it green.'
+  issue: '#6212'
+
+- test: TestRFC8B_JoinWaitsForAPassInAStalledPut
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 join: Close with an offload parked in a stalled put closes no component while the pass runs. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass and its join (epic 16), which turns it green.'
+  issue: '#6280'
+
+- test: TestRFC8B_RemovalWedgeUndecodableRef
+  message: 'the removal source reports no retry of the wedged file'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 8.1 removal wedge, the undecodable ref: a truncate over an undecodable ref record and a clone from a source whose ref record is undecodable retry at the backoff cap, removal_stalled names each, other removals complete, and both finish once repaired. The removal loop does not report through the work scheduler''s figures, so JournalStats.Work has no removal entry. Waits on the removal source on the work scheduler (epic 14), which turns it green.'
+  issue: '#6368'

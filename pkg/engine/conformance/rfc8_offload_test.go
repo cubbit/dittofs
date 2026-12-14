@@ -882,11 +882,15 @@ func (h *hold) At(op string, key []byte) (time.Duration, int, error) {
 	return 0, 0, h.err
 }
 
+// refPrefix is the key prefix of every ref of file id in share: F‖share‖file‖ref.
+func refPrefix(share entity.ShareID, id entity.FileID) []byte {
+	return append(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), id[:]), keys.FRef)
+}
+
 // refOffset is the file offset of the ref key when it is a ref of file id in
 // share: F‖share‖file‖ref‖offset, decoded from the key's bytes.
 func refOffset(share entity.ShareID, id entity.FileID, key []byte) (int64, bool) {
-	prefix := append(keys.ID(keys.ID([]byte{keys.KindF}, share[:]), id[:]), keys.FRef)
-	rest, ok := bytes.CutPrefix(key, prefix)
+	rest, ok := bytes.CutPrefix(key, refPrefix(share, id))
 	if !ok {
 		return 0, false
 	}

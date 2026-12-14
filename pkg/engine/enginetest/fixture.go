@@ -1608,6 +1608,53 @@ func (f *Fixture) FaultStore(s sim.Fault) {
 	f.faults.SetFault(s)
 }
 
+// PutRecord writes value at key in the fixture's store, under no
+// transaction of the engine's, as a record a bug or a bit flip left behind
+// would be; restore puts back what key held before, or deletes it if it held
+// nothing. The test's cleanup restores it too, so the fixture's close never
+// meets it.
+func (f *Fixture) PutRecord(key, value []byte) (restore func()) {
+	f.t.Helper()
+
+	var old []byte
+	err := f.kv.Update(f.t.Context(), func(tx kv.Txn) error {
+		v, err := tx.Get(key)
+		switch {
+		case errors.Is(err, kv.ErrNotFound):
+			old = nil
+		case err != nil:
+			return err
+		default:
+			old = bytes.Clone(v) // the store may reuse v once the transaction ends
+		}
+		return tx.Set(key, value)
+	})
+	if err != nil {
+		f.t.Fatalf("fixture: put the record at %x: %v", key, err)
+	}
+
+	done := false
+	restore = func() {
+		f.t.Helper()
+		if done {
+			return
+		}
+		done = true
+		// Not the test's context: the cleanup runs once it is cancelled.
+		if err := f.kv.Update(context.WithoutCancel(f.t.Context()), func(tx kv.Txn) error {
+			if old == nil {
+				return tx.Delete(key)
+			}
+			return tx.Set(key, old)
+		}); err != nil {
+			f.t.Errorf("fixture: restore the record at %x: %v", key, err)
+		}
+	}
+	f.t.Cleanup(restore)
+
+	return restore
+}
+
 // fault replaces the store's faults with rules, delays on the fixture's
 // clock, and answers a channel closed once the store first runs a write
 // transaction under them. The test's cleanup heals them before the fixture's

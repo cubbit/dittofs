@@ -337,7 +337,10 @@ pkg/engine/enginetest/
   fixture.go              T12.5  CrashAll, beside Crash
   restart.go              T12.4  WithDevices, the acknowledgements, a journal owing a reconcile
   material.go             T12.5  the material controls; WithoutGates
-  work.go                 T12.6  the work-queue and salvage controls
+  work.go                 T12.6  BlockNextRun, Liveness
+  remote.go               T12.6  FlowHealth, beside Remote
+  salvage.go              T12.6  SalvageTo, LeaveTag
+  fixture.go              T12.6  PutRecord, beside FaultStore
 pkg/engine/conformance/
   rfc8_offload_test.go    T12.2  the offload-path rows
   rfc8_remote_test.go     T12.3  the read, clone and fill rows
@@ -598,31 +601,39 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 - **Covers:** R5, R6, R42 to R48.
 - **Deliverables:** seven rows in `rfc8_health_test.go` and their entries. In `work.go`, frozen:
   `BlockNextRun(source string, shard entity.ShardID) (release func())`, refusing with `fixture: the
-  engine's work queue is not built` until epic 14. Proposed, made real by epic 20: `SalvageTo(dir
-  string)`, refusing with `fixture: the salvage export is not built`, and `LeaveTag(tag
-  journal.ShareTag, n int64)`, n bytes left on the real journal under a tag no share record names,
-  for the next restart to strand. Drift is raised through a rule on
+  engine's work queue is not built` until epic 14, its release also registered with the test's
+  cleanup. Proposed, in `work.go`: `Liveness() error`, the watchdog's verdict over the scheduler's
+  loops on the fixture's clock, refusing with `fixture: the work scheduler's watchdog is not built`,
+  made real by epic 14's T14.1. Proposed, in `remote.go`: `FlowHealth(d remote.Direction) error`, the share's syncer flow's
+  `Health(d)`, the store's own state the rows read instead of the engine's `Stats`, refusing with
+  `fixture: the share's syncer flow is not built`, made real by epic 16's T16.1. Proposed, in `salvage.go`,
+  made real by epic 20's T20.3: `SalvageTo(dir string)`, refusing with `fixture: the salvage export
+  is not built`, and `LeaveTag(tag journal.ShareTag, n int64)`, n bytes left on the real journal
+  under a tag no share record names, for the next restart to strand, refusing with `fixture: the
+  stranded-tag writer is not built`. Real and frozen, in `fixture.go` beside `FaultStore`:
+  `PutRecord(key, value []byte) (restore func())`, a record written at key outside any engine
+  transaction and restored by the returned func or the test's cleanup. Drift is raised through a rule on
   `Remote()`, made real by epic 16. No control drops a dispatch wakeup: that leg of "§6.1.1 a stuck run"
   is epic 13's single-instance test, which epic 14's T14.9 names in the row's place.
   In `rfc8_health_test.go`, used there only: an undecodable value written at a file's ref key
-  through the fixture's `kv.KV` and restored, kind 3, as `TestRFC8B_RemovalWedge`'s `refsFault`
-  does for the truncate. The stranded tag is left with `LeaveTag`, over the real journal: the first
+  through `PutRecord` and restored, kind 3, as `TestRFC8B_RemovalWedge`'s `refsFault` does for the
+  truncate. The stranded tag is left with `LeaveTag`, over the real journal: the first
   part strands a tag only in unit tests over `FakeJournal` (`leaveTag` in `strand_start_test.go`),
   which no row can reuse. The row asks `WithChain`, since epic 20 seals every stranded export with a
   fresh salvage key wrapped under the master key (its D8), and an export with no master key fails
   for that reason instead of the one the row sets. The export is refused by naming a path under a
   regular file, which refuses even a root process. An
   offered reader that fails every read is a `Seam.SetFault` rule on the file's segment. Rows read
-  conditions from `Stats().Journals[dir].Conditions` and the scheduler's figures from
+  conditions from `Stats()` in every scope, the node's, the journal's and each share's, and the scheduler's figures from
   `JournalStats.Work` by source and shard.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
-  | §11.1 health per direction | `TestRFC8B_HealthPerDirection` | c, ch, s | carver | 20 |
+  | §11.1 health per direction | `TestRFC8B_HealthPerDirection` | c, ch, s; `FlowHealth` (epic 16) | carver | 20 |
   | §11.1 offload health | `TestRFC8B_OffloadHealth` | c, ch, s | carver | 20 |
   | §11.1 `stranded_export_failed` | `TestRFC8B_StrandedExportFailed` | ch; `LeaveTag`, `SalvageTo` | `fixture: the chain is not composed` | 20 |
   | §11.4 drain names its blocker | `TestRFC8B_DrainNamesItsBlocker` | c, ch, s | carver | 20 |
-  | §6.1.1 a stuck run | `TestRFC8B_AStuckRun` | `BlockNextRun` | `fixture: the engine's work queue is not built` | 14 |
+  | §6.1.1 a stuck run | `TestRFC8B_AStuckRun` | `BlockNextRun`, `Liveness` | `fixture: the engine's work queue is not built` | 14, then 20 (`work_queue_stalled`) |
   | §2.5 join | `TestRFC8B_JoinWaitsForAPassInAStalledPut` | c, ch, s | carver | 16 |
   | §8.1 removal wedge, undecodable ref | `TestRFC8B_RemovalWedgeUndecodableRef` | none | `the removal source reports no retry of the wedged file` | 14 |
 - **Acceptance criteria:**

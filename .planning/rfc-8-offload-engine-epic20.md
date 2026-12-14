@@ -453,7 +453,7 @@ pkg/engine/
   pass.go                 T20.4 each pass outcome to observe (epic 16's file)
   offload/stats.go        T20.4 OffloadedBytes (epic 15's file)
   close.go                T20.3 Stop joins the loop
-  enginetest/salvage.go   T20.3 SalvageTo made real
+  enginetest/salvage.go   T20.3 SalvageTo and LeaveTag made real
   enginetest/fake.go      T20.2 FakeHandle.Extents
   enginetest/journal_test.go  T20.2 Extents agrees with the journal
   salvage_test.go, salvagepath_test.go, health_test.go, drain_test.go, material_test.go  T20.1 to T20.8 the unit tests
@@ -566,7 +566,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   the tag's `stranded_export_failed` (node scope, naming the journal and the tag, its cause the
   failure, or T20.1's kept refusal), derived only while the tag holds a record. RFC 1 §3's "salvage
   runs after serving" `decision:` at the round, and D14's `ponytail:`. `Stop` cancels and joins the
-  loop. `enginetest`'s `SalvageTo(dir)` made real; the entry of `TestRFC8B_StrandedExportFailed`
+  loop. `enginetest`'s `SalvageTo(dir)` made real, and `LeaveTag(tag, n)`, n bytes written on the
+  real journal under a tag no share record names, which refuses with `fixture: the stranded-tag
+  writer is not built` until then, both in `enginetest/salvage.go`; the entry of `TestRFC8B_StrandedExportFailed`
   removed. `test/journal/trace.yaml`'s row keeps its `owner:`, its `reason:` naming
   `TestRFC8A_StrandedTagSalvagedAfterServing` in `engine-offload` for the single-node legs and
   RFC 26 for the import's, since the journal's trace test reads its own conformance package only.
