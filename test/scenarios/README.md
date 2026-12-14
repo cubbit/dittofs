@@ -52,6 +52,40 @@ one under a minute, and `4?-*-xs.sh` the xs ones of group 4.
 
 A new scenario takes the next free number in its group, and the size its first runs show.
 
+Until RFC 22 serves SMB, every SMB scenario stops at its first SMB call (`known.yaml`), so what
+NFS can run of each is a scenario of its own, named `-nfs-` and numbered in the same group, which
+the merge tier runs (`[0-8][0-9]-nfs-*.sh`):
+
+| NFS scenario | Runs the NFS part of |
+|---|---|
+| `02-nfs-roundtrip-rename-xs.sh` | 00, 01 |
+| `14-nfs-store-options-xs.sh` | 10, 11 |
+| `15-nfs-store-transforms-xs.sh` | 12, 13 |
+| `16-nfs-share-lifecycle-xs.sh` | the `dfsctl` steps of 45, 72 |
+| `27-nfs-case-names-xs.sh` | 20 |
+| `28-nfs-concurrent-creates-xs.sh` | 21 |
+| `29-nfs-large-file-s.sh` | 91, at 2 GiB |
+| `34-nfs-permission-revoke-xs.sh` | 30 |
+| `35-nfs-owner-and-viewer-xs.sh` | 31, 32 |
+| `47-nfs-delete-keeps-copies-s.sh` | 41, 42, 44 |
+| `48-nfs-open-unlinked-xs.sh` | 43 |
+| `49-nfs-truncate-xs.sh` | 24, 25, 46 |
+| `53-nfs-shares-and-stores-xs.sh` | 50, 51 |
+| `74-nfs-s3-outage-xs.sh` | 24, 70, 71, 72 |
+| `75-nfs-restart-crash-xs.sh` | 10, 73 |
+
+They leave out what develop does not serve yet:
+- SMB alone: 22, 23, 26 and 92.
+- What reads the bucket: uploads, GC, cold reads, and S3 failures seen by reads or status. The
+  default build has no offload, so no block reaches the bucket. That covers 40, 52, 55, 56, 57 and
+  62 whole.
+- `dfsctl` commands develop lacks: `system drain-uploads`, `store block`, `share snapshot`,
+  `trash`. So do the settings it lacks: `remote.compression` (now a stage of `remote.transforms`),
+  `upload_workers` and `journal.limit`.
+
+setup's `/test` is owned by nobody, so no AUTH_SYS client may create a file in it (33). Each NFS
+scenario writes in a share of its own, owned by `tester`, once the node serves it.
+
 Each scenario runs in its own throwaway rootless podman container (clean `ubuntu:26.04`),
 which builds DittoFS from this checkout and starts SeaweedFS as the S3 store and the DittoFS
 server. With several scenarios, `setup.sh` prints one PASS, FAIL or SLOW line per scenario; one
@@ -101,7 +135,7 @@ takes no lock, so it does not block a scheduled run.
 A scenario is a bash script next to `setup.sh`, run with `set -euxo pipefail`: one command
 per line, no functions, and the first failing command fails it. When it checks several
 things, it prints the outcomes first and checks them after, so a failing run shows all of
-them. Copy `00-smb-nfs-roundtrip-gc-xs.sh` to add one, and name it as above.
+them. Copy `02-nfs-roundtrip-rename-xs.sh` to add one, and name it as above.
 
 ## Host side
 
