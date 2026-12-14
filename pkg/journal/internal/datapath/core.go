@@ -240,6 +240,8 @@ type coreOptions struct {
 	// builds, keeping Deps at the figure it carries — zero meaning none, the
 	// same reading Deps.HeadroomRecords itself carries.
 	headroomRecords int
+	// idleSealBytes is the idle sealer's threshold; zero builds none.
+	idleSealBytes int64
 	// contentSpares overrides the pool's content target, so a test can hold a
 	// reservation wider than the target's few spares; zero keeps the test
 	// helper's own target.
@@ -1233,7 +1235,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.retiring.Stop)
 
 	if deps.IdleSealBytes > 0 {
-		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Holds, deps.Log)
+		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.sealAdmission(), c.unread.Holds, deps.Log)
 		c.sealer.Start()
 		c.addStop(c.sealer.Stop)
 	}
@@ -1369,6 +1371,22 @@ func (c *Core) LossGeneration() uint64 { return c.dur.Generation() }
 // call needs the refusal ahead of its own Admit, since two gates on one
 // append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
+
+// sealAdmission returns the idle sealer's admission of one seal's marker
+// and footer against the headroom. The idle seal is optional background
+// work, so it draws the ledger like a share-scoped repack's seal and is
+// refused once only the open reserve is left; a seal that wrote nothing
+// refunds the draw.
+func (c *Core) sealAdmission() segment.SealAdmission {
+	return func() (func(core.SegmentID), func(), error) {
+		d, err := c.headroom.Admit(capacity.Seal)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(seg core.SegmentID) { c.headroom.Drawn(d, seg) },
+			func() { c.headroom.Refund(d) }, nil
+	}
+}
 
 // Unread returns the set of records no read returned, which the repack
 // pass's reads mark and the per-segment rows report.

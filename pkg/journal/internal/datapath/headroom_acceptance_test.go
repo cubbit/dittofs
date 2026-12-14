@@ -163,19 +163,59 @@ func TestRollSealAtTheLimitCountsWithoutDrawing(t *testing.T) {
 		t.Fatalf("filling the active segment: %v", err)
 	}
 
-	sealed := c.Stats().Sealed
 	draws, spent := c.headroom.Draws(), c.headroom.Spent()
 	if _, err := c.Truncate(context.Background(), s, f, 0); err != nil {
 		t.Fatalf("Truncate at the limit: %v", err)
 	}
-	if got := c.Stats().Sealed; got <= sealed {
-		t.Fatalf("Sealed = %d after the truncate, want above %d: the record rolled", got, sealed)
-	}
+	// No Sealed assertion: the truncate makes the warm segment's records
+	// dead, so the retirer may remove the sealed segment at once and the
+	// gauge falls back. The draws are the roll's own evidence.
 	if got := c.headroom.Draws() - draws; got != 2 {
 		t.Fatalf("headroom_draws moved by %d over a truncate that rolled, want 2: the record and the roll's seal", got)
 	}
 	if got := c.headroom.Spent() - spent; got != capacity.RecordCharge {
 		t.Fatalf("the ledger moved by %d bytes, want %d: only the truncate draws it, the seal's reserve is beside headroom_records", got, capacity.RecordCharge)
+	}
+}
+
+// TestIdleSealAtTheLimitDraws checks that an idle seal at the journal's
+// limit is admitted on the headroom: headroom_draws counts it and the
+// ledger carries its charge until the segment retires.
+func TestIdleSealAtTheLimitDraws(t *testing.T) {
+	clock := kit.NewStopwatchClock()
+	c, _ := newTestCore(t, func(o *coreOptions) {
+		o.maxBytes = (4 + testHeadroomSpares) * testSegmentCap
+		o.headroomRecords = acceptanceRecords
+		o.idleSealBytes = 1
+		o.clock = clock
+	})
+	s := mustShare(t, c, 1)
+	f := testFile(1)
+	if _, err := c.WriteAt(context.Background(), s, f, 0, make([]byte, roomAfter(0)+1), 1); err != nil {
+		t.Fatalf("the warm write: %v", err)
+	}
+	waitIn(t, 5*time.Second, "the pool to settle at its last two spares", func() bool {
+		pc := c.pool.Counters()
+		return pc.Spares == 2 && pc.Held == 0
+	})
+	waitIn(t, 5*time.Second, "the warm roll's seal", func() bool { return c.Stats().Sealed >= 1 })
+
+	draws, spent := c.headroom.Draws(), c.headroom.Spent()
+	pass, err := c.sealer.WaitPass(t.Context())
+	if err != nil {
+		t.Fatalf("WaitPass: %v", err)
+	}
+	clock.Advance(2 * core.IdleSealAge)
+	select {
+	case <-pass:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle sealer did not finish a pass")
+	}
+	if got := c.headroom.Draws() - draws; got != 1 {
+		t.Fatalf("headroom_draws moved by %d over an idle seal at the limit, want 1", got)
+	}
+	if got := c.headroom.Spent() - spent; got != capacity.RecordCharge {
+		t.Fatalf("the ledger moved by %d bytes over an idle seal at the limit, want %d", got, capacity.RecordCharge)
 	}
 }
 

@@ -165,7 +165,7 @@ func TestAdmitBelowHalf(t *testing.T) {
 	// Everything that returns space draws on the rest.
 	for _, c := range []RecordClass{
 		Release, Truncate, Deallocate, Delete, Unmark, Loss, Unhold,
-		Forget, Reconciled,
+		Forget, Reconciled, Seal,
 	} {
 		got, err := h.Admit(c)
 		if err != nil {
@@ -190,11 +190,13 @@ func TestAdmitBelowHalf(t *testing.T) {
 		t.Fatalf("below half, Offloaded moved headroom_draws to %d, want %d", h.Draws(), drawsBefore)
 	}
 
-	// The Offloaded admission drew nothing — 2049 + 9 records are drawn —
+	// The Offloaded admission drew nothing — 2049 + 10 records are drawn —
 	// so the drawing side still runs to exactly the reserve: the next
-	// removal is refused, and an Open is admitted on the reserve.
-	drawWith(t, h, Release, bigRecords-4096-2049-9)
+	// removal and a seal are refused, and an Open is admitted on the reserve.
+	drawWith(t, h, Release, bigRecords-4096-2049-10)
 	_, err = h.Admit(Release)
+	noSpaceOrFatal(t, err)
+	_, err = h.Admit(Seal)
 	noSpaceOrFatal(t, err)
 	o, err := h.Admit(Open)
 	if err != nil {

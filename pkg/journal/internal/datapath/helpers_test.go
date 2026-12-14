@@ -98,17 +98,18 @@ func buildCore(t testing.TB, o coreOptions) (*Core, *kit.Seam) {
 		fs = o.wrapFS(fs)
 	}
 	c, err := newCore(Deps{
-		FS:          fs,
-		Clock:       clock,
-		Dir:         dir,
-		Identity:    testIdentity,
-		Streams:     testStreams,
-		SegmentCap:  segCap,
-		ExtentLimit: 1 << 20,
-		Descriptors: core.NewDescriptorBudget(64),
-		Tracer:      o.tracer,
-		Targets:     targets,
-		Check:       o.check,
+		FS:            fs,
+		Clock:         clock,
+		Dir:           dir,
+		Identity:      testIdentity,
+		Streams:       testStreams,
+		SegmentCap:    segCap,
+		ExtentLimit:   1 << 20,
+		Descriptors:   core.NewDescriptorBudget(64),
+		Tracer:        o.tracer,
+		Targets:       targets,
+		Check:         o.check,
+		IdleSealBytes: o.idleSealBytes,
 	}, o.state, o)
 	if err != nil {
 		t.Fatalf("New: %v", err)
