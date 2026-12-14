@@ -207,27 +207,22 @@ func closedCallsFail(t *testing.T, e Env) {
 // upload is one upload a row started: whether its attempt ran, and its
 // error once done closes.
 type upload struct {
-	ran     atomic.Bool
-	started chan struct{} // closed as its attempt is first called
-	done    chan struct{}
-	err     error
+	ran  atomic.Bool
+	done chan struct{}
+	err  error
 }
 
 // startUpload starts an upload of a fresh one-chunk block on f.
 func startUpload(ctx context.Context, e Env, f syncer.Flow, tag string) *upload {
 	cs := chunks(e, tag, 1)
 	p := e.NewPut(seqOf(cs))
-	u := &upload{started: make(chan struct{}), done: make(chan struct{})}
-
-	var once sync.Once
+	u := &upload{done: make(chan struct{})}
 
 	go func() {
 		defer close(u.done)
 
 		u.err = f.Upload(ctx, p.Name, charge(cs), func(ctx context.Context, m remote.Meter) error {
 			u.ran.Store(true)
-			once.Do(func() { close(u.started) })
-
 			return p.Attempt(ctx, m)
 		})
 	}()
@@ -246,11 +241,26 @@ func queued(s syncer.Syncer, f syncer.Flow) int {
 	return 0
 }
 
-// With every put held at its end, a flow's uploads run until the pool or the
-// flow's cap is full and the next one queues. Flow.Close then returns at
+// isDone reports whether ch has closed.
+func isDone(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// With every put held at its end, one more upload than the pool has workers
+// is started on one flow, so at least one queues. Flow.Close then returns at
 // once: each queued upload is refused wrapping remote.ErrInvalid without
 // running its attempt, and each running one returns nil once its put is
 // released (RFC 3 §8.2, "Flow.Close with transfers queued and running").
+//
+// Stats reads the queue depth and the busy workers apart, so a call it shows
+// queued may be mid-dispatch. The row so reads no snapshot as the queue:
+// after Flow.Close, each upload not yet running either starts its attempt,
+// dispatched before the close, or returns, and the second must be refused.
 func flowCloseRefusesQueued(t *testing.T, e Env) {
 	ctx := t.Context()
 	_, f := openFlow(t, e)
@@ -258,68 +268,55 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 	release, ok := e.Faults.Hold(remote.DirPut, End, 0)
 	given(t, ok, "a hold of every put at its end")
 
-	ups := []*upload{startUpload(ctx, e, f, "running 0")}
-	e.Wait(ups[0].started)
+	ups := make([]*upload, e.Syncer.Stats().Upload.Workers+1)
+	for i := range ups {
+		ups[i] = startUpload(ctx, e, f, fmt.Sprintf("upload %d", i))
+	}
 
-	// No more than the pool's workers run, so one of the uploads started
-	// here queues, or is refused for a full queue.
-	isQueued := false
-	for i := 1; !isQueued && i <= e.Syncer.Stats().Upload.Workers; i++ {
-		u := startUpload(ctx, e, f, fmt.Sprintf("upload %d", i))
-		ups = append(ups, u)
-
-		until(t, fmt.Sprintf("upload %d running or queued", i), func() bool {
-			select {
-			case <-u.done:
-				return true
-			default:
+	// Every upload has entered once each is running or counted in the queue;
+	// one refused for a full queue has returned.
+	until(t, "every upload running, queued or returned", func() bool {
+		n := queued(e.Syncer, f)
+		for _, u := range ups {
+			if u.ran.Load() || isDone(u.done) {
+				n++
 			}
-
-			isQueued = queued(e.Syncer, f) > 0
-
-			return isQueued || u.ran.Load()
-		})
-	}
-
-	if !isQueued {
-		t.Fatalf("none of %d uploads queued on a pool of %d, want the last one queued", len(ups), e.Syncer.Stats().Upload.Workers)
-	}
-
-	// Every worker is held, so an upload not running now stays queued until
-	// Flow.Close.
-	var running, waiting []*upload
-
-	for _, u := range ups {
-		if u.ran.Load() {
-			running = append(running, u)
-		} else {
-			waiting = append(waiting, u)
 		}
-	}
+
+		return n >= len(ups)
+	})
 
 	if err := f.Close(); err != nil {
 		t.Fatalf("Flow.Close with uploads queued and running = %v, want nil", err)
 	}
 
-	for i, u := range waiting {
+	var running []*upload
+
+	refused := 0
+
+	for i, u := range ups {
 		// bounded wait is the assertion: a queued upload Flow.Close leaves
-		// unrefused never returns, and a refusal reaches no store, so it
-		// needs no time to pass.
-		if !polled(func() bool {
-			select {
-			case <-u.done:
-				return true
-			default:
-				return false
-			}
-		}) {
-			t.Errorf("queued upload %d at Flow.Close had not returned within %d polls, want it refused at once with remote.ErrInvalid", i, pollBound)
+		// unrefused neither runs nor returns, and a refusal reaches no store,
+		// so it needs no time to pass.
+		if !polled(func() bool { return u.ran.Load() || isDone(u.done) }) {
+			t.Errorf("upload %d not running at Flow.Close had neither run nor returned within %d polls, want it refused at once with remote.ErrInvalid", i, pollBound)
 			continue
 		}
 
-		if !errors.Is(u.err, remote.ErrInvalid) || u.ran.Load() {
-			t.Errorf("queued upload %d at Flow.Close returned %v, its attempt run %v; want remote.ErrInvalid and not run", i, u.err, u.ran.Load())
+		if u.ran.Load() {
+			running = append(running, u)
+			continue
 		}
+
+		refused++
+
+		if !errors.Is(u.err, remote.ErrInvalid) {
+			t.Errorf("upload %d queued at Flow.Close returned %v, want remote.ErrInvalid", i, u.err)
+		}
+	}
+
+	if workers := e.Syncer.Stats().Upload.Workers; len(running) > workers || refused == 0 {
+		t.Errorf("of %d uploads on a pool of %d at Flow.Close, %d ran and %d were refused; want at most %d run and at least one refused", len(ups), workers, len(running), refused, workers)
 	}
 
 	release()
