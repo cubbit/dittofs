@@ -1,0 +1,1252 @@
+//go:build engine_offload
+
+package conformance
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"slices"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/cubbit/dittofs/pkg/engine"
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
+)
+
+// The restart rows of RFC 8 §15.1: a journal lost and acknowledged, a second
+// device beside a refused one, the metadata reconcile and the reseed. Every
+// leg runs over the real journal on a real directory, crashed through its
+// seam.
+
+const (
+	// retryEvery is the interval a refused device's open is retried at, for
+	// an unsuitable journal (RFC 8 §2.5).
+	retryEvery = 30 * time.Second
+	// rangeRetryEvery is the interval a journal with an unread range is
+	// retried at (RFC 8 §2.5).
+	rangeRetryEvery = 60 * time.Second
+	// farAbove is how many unstable writes the journal reports, none committed,
+	// before its device is lost, so a raise to the floor alone would reissue
+	// their versions.
+	farAbove = 64
+)
+
+// §4.1 verifier inputs, the offloaded loss: an extent already offloaded and
+// then lost from the journal reads from the remote store, and the write
+// verifier is the one the writes before the loss answered: no unstable write
+// was lost.
+func TestRFC8A_VerifierUnchangedByAnOffloadedLoss(t *testing.T) {
+	f := offloadFixture(t)
+	ctx := bounded(t)
+	_, id := f.File("a")
+	const n = 4 * mebi
+	p := pattern(n, 60)
+	before, err := f.E.Write(ctx, f.Share.ID, id, 0, p, engine.WriteOpts{Done: func() {}})
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, _, err := f.E.Commit(ctx, f.Share.ID, id, 0, n); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	ageOut(f)
+	offPass(t, f)
+	if got, want := f.Offloaded(id), []entity.Extent{{Length: n}}; !slices.Equal(got, want) {
+		t.Fatalf("the journal marks %v, want %v offloaded", got, want)
+	}
+
+	f.FailReads(f.SegmentHolding(p[:pageSize]))
+	if got := offRead(t, f, id, 0, n); !bytes.Equal(got, p) {
+		t.Error("the offloaded extent lost from the journal reads other than its bytes")
+	}
+
+	_, other := f.File("b")
+	after, err := f.E.Write(ctx, f.Share.ID, other, 0, []byte("after"), engine.WriteOpts{Done: func() {}})
+	if err != nil {
+		t.Fatalf("write after the loss: %v", err)
+	}
+	if after != before {
+		t.Errorf("the verifier after losing an offloaded extent is %x, want the %x from before it", after, before)
+	}
+}
+
+// §2.5 journal gone, the acknowledgement: two shares written without offload
+// on one device whose journal directory is deleted are refused until the
+// loss is acknowledged; then both serve, journal_lost clears, and the
+// unoffloaded extent reads Lost, never zeros. A loss acknowledged while the
+// journal is only missing, the journal then reattached and opened by the
+// retry, consumes the acknowledgement: losing it again raises journal_lost.
+// The replicated rejoin is the cluster stage's.
+func TestRFC8A_JournalGoneAcknowledged(t *testing.T) {
+	f := enginetest.New(t)
+	ctx := bounded(t)
+	_, file := f.File("f")
+	p := []byte("unoffloaded")
+	offWrite(t, f, file, 0, p)
+	if err := f.E.Bind(ctx, f.Second); err != nil {
+		t.Fatalf("Bind the second share: %v", err)
+	}
+	// A file the store holds, so its existence commits before the restart.
+	if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
+		t.Fatalf("write to the second share: %v", err)
+	}
+
+	f.RestartAfter(func() {
+		if err := os.RemoveAll(f.Dir); err != nil {
+			t.Fatalf("delete the journal: %v", err)
+		}
+	})
+	shares := []engine.Share{f.Share, f.Second}
+	for _, sh := range shares {
+		if got := f.E.Stats().Shares[sh.ID]; got.Refused == nil {
+			t.Fatalf("share %v serves over the deleted journal; the leg needs it refused", sh.ID)
+		}
+	}
+	if !raised(f, "journal_lost") {
+		t.Fatal("journal_lost is not raised; the leg needs the loss reported")
+	}
+
+	if err := f.AcknowledgeLoss(f.Dir); err != nil {
+		t.Fatalf("acknowledge the lost journal: %v", err)
+	}
+	eventually(t, "both shares serve after the acknowledgement", func() bool {
+		f.Clock.Advance(retryEvery)
+		return serves(f, f.Share.ID) && serves(f, f.Second.ID)
+	})
+	if raised(f, "journal_lost") {
+		t.Error("journal_lost is still raised after the acknowledgement")
+	}
+	if _, err := f.E.Read(ctx, f.Share.ID, file, 0, make([]byte, len(p))); !errors.Is(err, vfserr.ErrLost) {
+		t.Errorf("a read of the unoffloaded extent after the acknowledgement = %v, want ErrLost, never zeros", err)
+	}
+
+	away := f.Dir + ".away"
+	f.RestartAfter(func() {
+		if err := os.Rename(f.Dir, away); err != nil {
+			t.Fatalf("take the journal away: %v", err)
+		}
+	})
+	if !raised(f, "journal_lost") {
+		t.Fatal("journal_lost is not raised for the missing journal")
+	}
+	if err := f.AcknowledgeLoss(f.Dir); err != nil {
+		t.Fatalf("acknowledge the missing journal: %v", err)
+	}
+	if err := os.Rename(away, f.Dir); err != nil {
+		t.Fatalf("reattach the journal: %v", err)
+	}
+	eventually(t, "the reattached journal opens on the retry", func() bool {
+		f.Clock.Advance(retryEvery)
+		return serves(f, f.Share.ID) && !raised(f, "journal_lost")
+	})
+
+	f.RestartAfter(func() {
+		if err := os.RemoveAll(f.Dir); err != nil {
+			t.Fatalf("delete the journal again: %v", err)
+		}
+	})
+	if !raised(f, "journal_lost") {
+		t.Error("journal_lost is not raised for a loss after the reattached open; that open consumed the acknowledgement")
+	}
+}
+
+// §2.5 attach after a device loss, the acknowledgement: unstable writes with
+// the store stalled, so none commits, leave the journal's versions far above
+// the share's floor; the device is destroyed and its loss acknowledged. The
+// attach to the new journal, whose counter starts at 0, raises the counter
+// above the share's version limit S‖id‖vl as well as its floor, so no version
+// the lost journal reported is issued again, writes the limit as a tracked
+// max-write, changes the incarnation and the verifier, and does not attach a
+// share whose rm row reads offloaded; a write after it reads back.
+func TestRFC8A_AttachAfterDeviceLossAcknowledged(t *testing.T) {
+	f := enginetest.New(t)
+	ctx := bounded(t)
+	h, file := f.File("f")
+	share := []entity.ShareID{f.Share.ID}
+
+	// farAbove unstable writes with the store stalled, so none commits and the
+	// journal reports versions far past what the store recorded.
+	f.Stall()
+	var before vfserr.Verifier
+	for i := range int64(farAbove) {
+		v, err := f.E.Write(ctx, f.Share.ID, file, i*pageSize, pattern(pageSize, 70), engine.WriteOpts{Done: func() {}})
+		if err != nil {
+			t.Fatalf("an unstable write with the store stalled: %v", err)
+		}
+		before = v
+	}
+	reported, err := f.E.Draw(ctx, f.Share.ID, file)
+	if err != nil {
+		t.Fatalf("draw: %v", err)
+	}
+	limits, err := f.FS.Store.Lifecycle().VersionLimits(ctx, share)
+	if err != nil {
+		t.Fatalf("the share's version limit: %v", err)
+	}
+	limit := limits[f.Share.ID]
+	shard, err := f.FS.Store.Shard(ctx, f.Share.Shard)
+	if err != nil {
+		t.Fatalf("the share's shard: %v", err)
+	}
+
+	f.Crash()
+	f.RestartAfter(func() {
+		if err := os.RemoveAll(f.Dir); err != nil {
+			t.Fatalf("destroy the device: %v", err)
+		}
+	})
+	if got := f.E.Stats().Shares[f.Share.ID]; got.Refused == nil {
+		t.Fatal("the share serves over the destroyed device; the leg needs it refused")
+	}
+
+	if err := f.AcknowledgeLoss(f.Dir); err != nil {
+		t.Fatalf("acknowledge the lost device: %v", err)
+	}
+	removeOffloaded(t, f, f.Second) // before the retried attach, which must leave it unattached
+	eventually(t, "the share attaches to the new journal", func() bool {
+		f.Clock.Advance(retryEvery)
+		return serves(f, f.Share.ID)
+	})
+	drawn, err := f.E.Draw(ctx, f.Share.ID, file)
+	if err != nil {
+		t.Fatalf("draw after the attach: %v", err)
+	}
+	if drawn.Counter() <= limit.Counter() || drawn.Counter() <= reported.Counter() {
+		t.Errorf("the new journal's first version %d is not above the share's limit %d and the lost journal's last reported %d: it reissues a version the lost journal reported", drawn.Counter(), limit.Counter(), reported.Counter())
+	}
+	after, err := f.FS.Store.Lifecycle().VersionLimits(ctx, share)
+	if err != nil {
+		t.Fatalf("the share's version limit after the attach: %v", err)
+	}
+	if got := after[f.Share.ID]; got.Counter() < drawn.Counter() {
+		t.Errorf("the share's limit after the attach is %d, below the version %d drawn: the attach wrote no limit covering it", got.Counter(), drawn.Counter())
+	}
+	now, err := f.FS.Store.Shard(ctx, f.Share.Shard)
+	if err != nil {
+		t.Fatalf("the share's shard after the attach: %v", err)
+	}
+	if now.Incarnation <= shard.Incarnation {
+		t.Errorf("the shard's incarnation after the attach is %d, want above %d", now.Incarnation, shard.Incarnation)
+	}
+	p := []byte("after the attach")
+	v, err := f.E.Write(ctx, f.Share.ID, file, 0, p, engine.WriteOpts{Done: func() {}})
+	if err != nil {
+		t.Fatalf("a write after the attach: %v", err)
+	}
+	if v == before {
+		t.Errorf("a write after the attach answers the verifier %x from before the loss", v)
+	}
+	if got := offRead(t, f, file, 0, int64(len(p))); !bytes.Equal(got, p) {
+		t.Errorf("the write after the attach reads %q, want %q", got, p)
+	}
+	if c := f.Committed(h); c.Size < int64(len(p)) {
+		t.Errorf("the file's committed size after the attach is %d, want at least %d", c.Size, len(p))
+	}
+	if err := f.E.Bind(ctx, f.Second); err == nil {
+		t.Error("the attach bound a share whose rm row reads offloaded")
+	}
+}
+
+// §2.5 metadata reconcile, single node. Each leg reopens a journal owing the
+// reconcile. The replica and promotion legs are the cluster stage's, the
+// snapshot capture's visit RFC 12's, and the stranded tag's salvage export
+// during the reconcile the salvage export's, which adds its leg here.
+func TestRFC8A_MetadataReconcile(t *testing.T) {
+	t.Run("pieces below their version", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		const n, at = 4 * mebi, mebi
+		_, over := f.File("overwrite")
+		_, ref := f.File("ref")
+		_, hole := f.File("hole")
+		ht, trunc := f.File("truncate")
+		_, late := f.File("late")
+		_, held := f.File("held")
+		content := map[entity.FileID][]byte{}
+		for i, id := range []entity.FileID{over, ref, hole, trunc, late, held} {
+			content[id] = pattern(n, 90+uint64(i))
+			offWrite(t, f, id, 0, content[id])
+		}
+		ageOut(f)
+		offPass(t, f)
+		page := pattern(pageSize, 99)
+		offWrite(t, f, over, at, page)
+		if _, _, err := f.E.Commit(ctx, f.Share.ID, over, at, pageSize); err != nil {
+			t.Fatalf("Commit the overwrite: %v", err)
+		}
+		if err := f.E.Deallocate(ctx, f.Share.ID, hole, at, pageSize); err != nil {
+			t.Fatalf("Deallocate: %v", err)
+		}
+		if err := f.E.Truncate(ctx, f.Share.ID, trunc, n/2); err != nil {
+			t.Fatalf("Truncate: %v", err)
+		}
+		loss := lossesOf(f, over, ref, hole, trunc)
+
+		entered, release := f.HoldNextVisit(held)
+		f.ReopenOwingReconcile()
+		recv(t, entered, "the reconcile's visit of the held file")
+		// Past late's size, above its applied version, while the reconcile runs.
+		tail := pattern(pageSize, 98)
+		offWrite(t, f, late, n, tail)
+		release()
+		eventually(t, "the reconcile ends", func() bool { return !raised(f, "journal_unreconciled") })
+
+		want := bytes.Clone(content[over])
+		copy(want[at:], page)
+		if got := offRead(t, f, over, 0, n); !bytes.Equal(got, want) {
+			t.Error("the overwritten file reads other than its refs with the overwrite at its record's version kept")
+		}
+		if got := offRead(t, f, ref, 0, n); !bytes.Equal(got, content[ref]) {
+			t.Error("the file whose journal piece lies below its ref reads other than its ref")
+		}
+		wantHole := bytes.Clone(content[hole])
+		clear(wantHole[at : at+pageSize])
+		if got := offRead(t, f, hole, 0, n); !bytes.Equal(got, wantHole) {
+			t.Error("the deallocated file reads other than zeros in its hole and its ref elsewhere")
+		}
+		if c := f.Committed(ht); c.Size != n/2 {
+			t.Errorf("the truncated file's size is %d, want %d", c.Size, n/2)
+		}
+		if got := offRead(t, f, trunc, 0, n/2); !bytes.Equal(got, content[trunc][:n/2]) {
+			t.Error("the truncated file reads other than its first half")
+		}
+		if got := offRead(t, f, late, n, pageSize); !bytes.Equal(got, tail) {
+			t.Error("the piece written past the size during the reconcile was dropped")
+		}
+		now := lossesOf(f, over, ref, hole, trunc)
+		if now[over] <= loss[over] {
+			t.Errorf("the overwritten file's loss sequence is %d, want above %d", now[over], loss[over])
+		}
+		for _, id := range []entity.FileID{ref, hole, trunc} {
+			if now[id] != loss[id] {
+				t.Errorf("file %v's loss sequence moved from %d to %d; only the overwrite-record case raises it", id, loss[id], now[id])
+			}
+		}
+	})
+
+	t.Run("a deleted file with held content", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		_, gone := f.File("gone")
+		offWrite(t, f, gone, 0, pattern(mebi, 100))
+		if _, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte("gone")); err != nil {
+			t.Fatalf("Unlink: %v", err)
+		}
+		retry, err := f.E.Delete(ctx, f.Share.ID, gone)
+		if err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+		if err := recv(t, retry, "the release's prune"); err != nil {
+			t.Fatalf("the release's prune: %v", err)
+		}
+
+		f.ReopenOwingReconcile()
+		eventually(t, "the reconcile ends", func() bool { return !raised(f, "journal_unreconciled") })
+		if st := f.E.Stats().Journals[f.Dir].Stats; st == nil || st.HeldBytes != 0 {
+			t.Errorf("after the reconcile the journal holds %+v of the pruned file, want none", st)
+		}
+	})
+
+	t.Run("operations visit first", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		const n = mebi
+		ops := []struct {
+			name string
+			do   func(ctx context.Context, id, other entity.FileID) error
+		}{
+			{"read", func(ctx context.Context, id, _ entity.FileID) error {
+				_, err := f.E.Read(ctx, f.Share.ID, id, 0, make([]byte, pageSize))
+				return err
+			}},
+			{"write", func(ctx context.Context, id, _ entity.FileID) error {
+				return boundedWrite(t, f, f.Share.ID, id, 0, []byte("w"))
+			}},
+			{"truncate", func(ctx context.Context, id, _ entity.FileID) error {
+				return f.E.Truncate(ctx, f.Share.ID, id, pageSize)
+			}},
+			{"deallocate", func(ctx context.Context, id, _ entity.FileID) error {
+				return f.E.Deallocate(ctx, f.Share.ID, id, 0, pageSize)
+			}},
+			{"delete", func(ctx context.Context, id, _ entity.FileID) error {
+				_, err := f.E.Delete(ctx, f.Share.ID, id)
+				return err
+			}},
+			{"clone into", func(ctx context.Context, id, other entity.FileID) error {
+				return f.E.Clone(ctx, f.Share.ID, other, f.Share.ID, id, vfserr.Extent{Len: pageSize})
+			}},
+			{"offload offer", func(ctx context.Context, _, _ entity.FileID) error {
+				return f.RunPass(ctx, f.Share.ID)
+			}},
+			{"eviction", func(_ context.Context, id, _ entity.FileID) error {
+				return f.Evict(id)
+			}},
+			{"copy source", func(ctx context.Context, id, other entity.FileID) error {
+				_, _, err := f.E.Copy(ctx, f.Share.ID, id, f.Share.ID, other, []vfserr.Extent{{Len: pageSize}})
+				return err
+			}},
+			{"clone source", func(ctx context.Context, id, other entity.FileID) error {
+				return f.E.Clone(ctx, f.Share.ID, id, f.Share.ID, other, vfserr.Extent{Len: pageSize})
+			}},
+		}
+		files := make([]entity.FileID, len(ops))
+		others := make([]entity.FileID, len(ops))
+		handles := make([]entity.Handle, len(ops))
+		for i, op := range ops {
+			handles[i], files[i] = f.File(op.name)
+			_, others[i] = f.File(op.name + " other")
+			offWrite(t, f, files[i], 0, pattern(n, 110+uint64(i)))
+			offWrite(t, f, others[i], 0, pattern(n, 130+uint64(i)))
+		}
+		ageOut(f)
+		offPass(t, f)
+
+		_, slow := f.File("slow")
+		offWrite(t, f, slow, 0, pattern(n, 150))
+		f.ReopenOwingReconcile()
+		for i, op := range ops {
+			entered, release := f.HoldNextVisit(files[i])
+			done := make(chan error, 1)
+			go func() { done <- op.do(ctx, files[i], others[i]) }()
+			recv(t, entered, op.name+"'s visit of its file")
+			select {
+			case err := <-done:
+				t.Errorf("%s answered %v before its file's visit ended", op.name, err)
+			default:
+			}
+			if c := f.Committed(handles[i]); c.Size != n {
+				t.Errorf("%s: the file's metadata while its visit runs reads size %d, want %d", op.name, c.Size, n)
+			}
+			release()
+			if err := recv(t, done, op.name+" after its visit"); err != nil {
+				t.Errorf("%s after its file's visit: %v, want it to proceed", op.name, err)
+			}
+		}
+
+		entered, release := f.HoldNextVisit(slow)
+		defer release()
+		// A deadline already past on the engine's clock: the visit outlasts it.
+		bctx := enginetest.ClockDeadline{Context: ctx, At: f.Clock.Now()}
+		if _, err := f.E.Read(bctx, f.Share.ID, slow, 0, make([]byte, pageSize)); !errors.Is(err, vfserr.ErrDelay) {
+			t.Errorf("a read whose visit outlasts its deadline = %v, want ErrDelay", err)
+		}
+		recv(t, entered, "the slow file's visit")
+	})
+
+	t.Run("a group commit during the reconcile", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		_, held := f.File("held")
+		_, busy := f.File("busy")
+		offWrite(t, f, held, 0, pattern(mebi, 160))
+		offWrite(t, f, busy, 0, pattern(mebi, 161))
+
+		entered, release := f.HoldNextVisit(held)
+		f.ReopenOwingReconcile()
+		opened := f.OpenedWithMarks()
+		recv(t, entered, "the reconcile's visit of the held file")
+		offWrite(t, f, busy, mebi, pattern(pageSize, 162))
+		if _, _, err := f.E.Commit(ctx, f.Share.ID, busy, mebi, pageSize); err != nil {
+			t.Fatalf("Commit during the reconcile: %v", err)
+		}
+		marks := f.RecordedMarks()
+		changed := 0
+		for _, m := range opened {
+			if !slices.Contains(marks, m) {
+				changed++
+			}
+		}
+		if changed != 1 {
+			t.Errorf("the group commit during the reconcile moved %d streams' marks from %v to %v, want the synced stream's alone, the idle one's recovered mark kept", changed, opened, marks)
+		}
+		release()
+		eventually(t, "the reconcile ends", func() bool { return !raised(f, "journal_unreconciled") })
+		if got := f.RecordedMarks(); !slices.Equal(got, marks) {
+			t.Errorf("the reconcile wrote marks: %v after it, %v before", got, marks)
+		}
+	})
+
+	t.Run("a clone left before its phase 1", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		const n = mebi
+		_, src := f.File("src")
+		_, dst := f.File("dst")
+		p := pattern(n, 170)
+		offWrite(t, f, src, 0, p)
+		held, releaseClone := f.HoldNextClone()
+		go func() { _ = f.E.Clone(ctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}) }()
+		recv(t, held, "the clone's phase 1")
+
+		entered, release := f.HoldNextVisit(src)
+		f.ReopenOwingReconcile() // returns with the source's visit held: start waits for no visit
+		releaseClone()
+		recv(t, entered, "the source's visit")
+		_, other := f.File("other")
+		if err := boundedWrite(t, f, f.Share.ID, other, 0, []byte("served")); err != nil {
+			t.Errorf("a write while the clone's source waits for its visit: %v, want the share served", err)
+		}
+		release()
+		if got := offRead(t, f, dst, 0, n); !bytes.Equal(got, p) {
+			t.Error("the re-made clone reads other than its source")
+		}
+	})
+
+	t.Run("a failed metadata read", func(t *testing.T) {
+		f := refsFixture(t)
+		_, id := f.File("a")
+		p := pattern(mebi, 180)
+		offWrite(t, f, id, 0, p)
+		failing := &keyReads{id: id}
+		failing.on.Store(true)
+		f.FaultStore(failing)
+
+		f.ReopenOwingReconcile()
+		eventually(t, "journal_unreconciled names the share", func() bool {
+			return shareRaised(f, f.Share.ID, "journal_unreconciled")
+		})
+		bctx := enginetest.ClockDeadline{Context: bounded(t), At: f.Clock.Now()}
+		if _, err := f.E.Read(bctx, f.Share.ID, id, 0, make([]byte, pageSize)); !errors.Is(err, vfserr.ErrDelay) {
+			t.Errorf("a read of the file whose visit failed = %v, want ErrDelay while it stays gated", err)
+		}
+		failing.on.Store(false)
+		eventually(t, "the retried visit completes", func() bool {
+			f.Clock.Advance(enginetest.Settings.OffloadRetryMax)
+			return !shareRaised(f, f.Share.ID, "journal_unreconciled")
+		})
+		if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
+			t.Error("the file reads other than its bytes after its retried visit")
+		}
+	})
+
+	t.Run("a refused DropOlder", func(t *testing.T) {
+		f := refsFixture(t)
+		_, id := f.File("a")
+		offWrite(t, f, id, 0, pattern(mebi, 190))
+		ageOut(f)
+		offPass(t, f)
+		offWrite(t, f, id, 0, pattern(mebi, 191))
+		full := &seamRefusal{op: "write", err: syscall.ENOSPC}
+		f.Seam.SetFault(full)
+		full.on.Store(true)
+		t.Cleanup(func() { full.on.Store(false) })
+
+		f.ReopenOwingReconcile()
+		eventually(t, "journal_unreconciled after the refused DropOlder", func() bool {
+			return shareRaised(f, f.Share.ID, "journal_unreconciled")
+		})
+		if _, err := f.E.Read(bounded(t), f.Share.ID, id, 0, make([]byte, pageSize)); err != nil {
+			t.Errorf("a read of the file whose DropOlder was refused: %v, want it ungated", err)
+		}
+		full.on.Store(false)
+		eventually(t, "Reconciled succeeds once repack returns headroom", func() bool {
+			f.Clock.Advance(enginetest.Settings.OffloadRetryMax)
+			return !shareRaised(f, f.Share.ID, "journal_unreconciled")
+		})
+	})
+
+	t.Run("a crash with a share unattached", func(t *testing.T) {
+		f := refsFixture(t, enginetest.WithRefusedSecond())
+		ctx := bounded(t)
+		if err := f.E.Bind(ctx, f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("unattached")); err != nil {
+			t.Fatalf("write to the second share: %v", err)
+		}
+		_, id := f.File("a")
+		offWrite(t, f, id, 0, []byte("attached"))
+
+		f.ReopenOwingReconcile()
+		f.RefuseFirstServeSecond()
+		eventually(t, "every attached share is visited", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
+		f.Crash()
+		if !raised(f, "journal_unreconciled") {
+			t.Error("the open after the crash does not owe the reconcile: Reconciled was appended with a share unattached")
+		}
+	})
+
+	t.Run("read-only mid-reconcile", func(t *testing.T) {
+		f := refsFixture(t)
+		_, held := f.File("held")
+		offWrite(t, f, held, 0, pattern(mebi, 200))
+		entered, release := f.HoldNextVisit(held)
+		f.ReopenOwingReconcile()
+		recv(t, entered, "the reconcile's visit")
+		f.FailNextSync()
+		_, other := f.File("other")
+		_ = boundedWrite(t, f, f.Share.ID, other, 0, []byte("turns the journal read-only"))
+		release()
+		f.Crash()
+		if !raised(f, "journal_unreconciled") {
+			t.Error("the open after the journal turned read-only mid-reconcile does not owe the reconcile again")
+		}
+	})
+
+	t.Run("a drop the journal did not record", func(t *testing.T) {
+		f := refsFixture(t)
+		ctx := bounded(t)
+		_, id := f.File("a")
+		v6 := pattern(pageSize, 206)
+		offWrite(t, f, id, 0, v6)
+		ageOut(f)
+		offPass(t, f)
+		// No headroom: DropOlder drops v6 in memory and records nothing.
+		full := &seamRefusal{op: "write", err: syscall.ENOSPC}
+		f.Seam.SetFault(full)
+		full.on.Store(true)
+		f.ReopenOwingReconcile()
+		eventually(t, "the reconcile visits the file", func() bool {
+			return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0
+		})
+		full.on.Store(false)
+
+		f.FailNextWindow()
+		v10 := pattern(pageSize, 210)
+		_ = boundedWrite(t, f, f.Share.ID, id, 0, v10)
+		_, _, _ = f.E.Commit(ctx, f.Share.ID, id, 0, pageSize)
+		f.Crash()
+		got := make([]byte, pageSize)
+		if _, err := f.E.Read(ctx, f.Share.ID, id, 0, got); err == nil && bytes.Equal(got, v6) {
+			t.Error("the piece the reconcile dropped unrecorded is served again after the overwrite's failed window")
+		}
+	})
+}
+
+// §2.5 Bind takes over the reconcile's handle: share S, here the second
+// share, unattached by a reopen owing the reconcile and holding an imported
+// ref above the journal's counter, is bound while the reconcile visits its
+// files.
+func TestRFC8A_BindTakesOverTheReconcilesHandle(t *testing.T) {
+	// reopened is S written to and the journal reopened owing the reconcile,
+	// S left unattached, with S's imported ref above the journal's counter.
+	reopened := func(t *testing.T) (*enginetest.Fixture, entity.FileID, entity.FileID) {
+		f := enginetest.New(t)
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind S: %v", err)
+		}
+		visited, unvisited := secondOf(t, f, "visited"), secondOf(t, f, "unvisited")
+		for _, id := range []entity.FileID{visited, unvisited} {
+			if err := boundedWrite(t, f, f.Second.ID, id, 0, []byte("before the reopen")); err != nil {
+				t.Fatalf("write to S: %v", err)
+			}
+		}
+		f.ReopenOwingReconcile()
+		f.ImportRef(f.Second.ID, visited, 1<<40)
+		return f, visited, unvisited
+	}
+
+	t.Run("the takeover", func(t *testing.T) {
+		f, visited, unvisited := reopened(t)
+		ctx := bounded(t)
+		entered, release := f.HoldNextVisit(visited)
+		recv(t, entered, "the reconcile's visit of S's file")
+		if err := f.E.Bind(ctx, f.Second); err != nil {
+			t.Fatalf("Bind S during the reconcile: %v", err)
+		}
+		if got := len(f.E.Stats().Journals[f.Dir].TagShares); got != 2 {
+			t.Errorf("the journal holds %d tags' handles, want one of S's beside the first share's", got)
+		}
+		if v, err := f.E.Draw(ctx, f.Second.ID, unvisited); err != nil || v.Counter() <= 1<<40 {
+			t.Errorf("a version drawn on S after the takeover = %v, %v; want above the imported ref's %d", v.Counter(), err, uint64(1<<40))
+		}
+		bctx := enginetest.ClockDeadline{Context: ctx, At: f.Clock.Now()}
+		if _, err := f.E.Read(bctx, f.Second.ID, unvisited, 0, make([]byte, 1)); !errors.Is(err, vfserr.ErrDelay) {
+			t.Errorf("a read of S's unvisited file after the takeover = %v, want it still gated", err)
+		}
+		release()
+		eventually(t, "the reconcile ends", func() bool { return !raised(f, "journal_unreconciled") })
+		p := []byte("after the takeover")
+		if err := boundedWrite(t, f, f.Second.ID, visited, 0, p); err != nil {
+			t.Fatalf("write to S after the reconcile released its handle: %v", err)
+		}
+		got := make([]byte, len(p))
+		if _, err := f.E.Read(ctx, f.Second.ID, visited, 0, got); err != nil || !bytes.Equal(got, p) {
+			t.Errorf("S reads %q, %v after the reconcile released its handle; want the new write %q served over the imported ref", got, err, p)
+		}
+	})
+
+	t.Run("the limit write fails during the visit", func(t *testing.T) {
+		f, visited, _ := reopened(t)
+		ctx := bounded(t)
+		entered, release := f.HoldNextVisit(visited)
+		recv(t, entered, "the reconcile's visit of S's file")
+		f.FailUpdatesSetting(limitKeyOf(f.Second.ID))
+		if err := f.E.Bind(ctx, f.Second); err == nil {
+			t.Fatal("Bind S with its limit write failing succeeded")
+		}
+		f.Heal()
+		release()
+		eventually(t, "the reconcile ends", func() bool { return !raised(f, "journal_unreconciled") })
+		if err := f.E.Drop(ctx, f.Second.ID, f.Second.Tag); err != nil {
+			t.Errorf("Forget S's tag after the reconcile closed the failed Bind's handle: %v", err)
+		}
+	})
+
+	t.Run("the limit write fails after the visit", func(t *testing.T) {
+		f, _, _ := reopened(t)
+		ctx := bounded(t)
+		eventually(t, "S's visit ends", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
+		f.FailUpdatesSetting(limitKeyOf(f.Second.ID))
+		if err := f.E.Bind(ctx, f.Second); err == nil {
+			t.Fatal("Bind S with its limit write failing succeeded")
+		}
+		if _, ok := f.E.Stats().Journals[f.Dir].TagShares[f.Second.Tag]; ok {
+			t.Error("the failed Bind after S's visit left S's handle open")
+		}
+	})
+
+	t.Run("a failed Bind at the mark check", func(t *testing.T) {
+		f, _, _ := reopened(t)
+		ctx := bounded(t)
+		entered, release := f.HoldReconcileAfterMarkCheck()
+		recv(t, entered, "the reconcile's mark check at the end of S's visit")
+		f.FailUpdatesSetting(limitKeyOf(f.Second.ID))
+		if err := f.E.Bind(ctx, f.Second); err == nil {
+			t.Fatal("Bind S with its limit write failing succeeded")
+		}
+		release()
+		if _, ok := f.E.Stats().Journals[f.Dir].TagShares[f.Second.Tag]; ok {
+			t.Error("the failed Bind at the mark check left S's handle open: it did not see the visit ended")
+		}
+	})
+
+	for _, failed := range []bool{false, true} {
+		name := "Bind before the close"
+		if failed {
+			name = "a retried Bind after a failed Bind"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, visited, _ := reopened(t)
+			ctx := bounded(t)
+			if failed {
+				f.FailUpdatesSetting(limitKeyOf(f.Second.ID))
+				if err := f.E.Bind(ctx, f.Second); err == nil {
+					t.Fatal("Bind S with its limit write failing succeeded")
+				}
+				f.Heal()
+			}
+			entered, release := f.HoldReconcileBeforeClose()
+			recv(t, entered, "the reconcile's close of S's handle")
+			bound := make(chan error, 1)
+			go func() { bound <- f.E.Bind(ctx, f.Second) }()
+			select {
+			case err := <-bound:
+				t.Fatalf("Bind S answered %v before the reconcile's close returned", err)
+			default:
+			}
+			release()
+			if err := recv(t, bound, "Bind S after the close"); err != nil {
+				t.Fatalf("Bind S after the reconcile's close: %v, want served and never ErrDelay", err)
+			}
+			if _, err := f.E.Read(ctx, f.Second.ID, visited, 0, make([]byte, 1)); err != nil {
+				t.Errorf("S's next read after the Bind: %v, want served through a handle opened after the close", err)
+			}
+		})
+	}
+
+	t.Run("Drop after a failed Bind", func(t *testing.T) {
+		f, _, _ := reopened(t)
+		ctx := bounded(t)
+		f.FailUpdatesSetting(limitKeyOf(f.Second.ID))
+		if err := f.E.Bind(ctx, f.Second); err == nil {
+			t.Fatal("Bind S with its limit write failing succeeded")
+		}
+		f.Heal()
+		entered, release := f.HoldReconcileBeforeClose()
+		recv(t, entered, "the close of the failed Bind's handle")
+		dropped := make(chan error, 1)
+		go func() { dropped <- f.E.Drop(ctx, f.Second.ID, f.Second.Tag) }()
+		select {
+		case err := <-dropped:
+			t.Fatalf("Drop S answered %v before the close returned", err)
+		default:
+		}
+		release()
+		if err := recv(t, dropped, "Drop S"); err != nil {
+			t.Errorf("Drop S after the close: %v, want the whole-tag Forget to succeed", err)
+		}
+	})
+}
+
+// §2.5 unsuitable journal at start, two devices: one device's directory
+// refused by the platform's checks leaves Start succeeding with the other
+// device's share served. A Start that failed on the refusal would stop every
+// share of the node.
+func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
+	// refusedAtStart is two shares on two devices, written to, restarted with
+	// the first device's opens refused.
+	refusedAtStart := func(t *testing.T) (*enginetest.Fixture, entity.FileID, entity.FileID) {
+		f := enginetest.New(t, enginetest.WithDevices(2))
+		_, a := f.File("a")
+		offWrite(t, f, a, 0, []byte("first device"))
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		b := secondOf(t, f, "b")
+		if err := boundedWrite(t, f, f.Second.ID, b, 0, []byte("second device")); err != nil {
+			t.Fatalf("write to the second device: %v", err)
+		}
+		f.RestartAfter(func() { f.RefuseOpens(true) })
+		t.Cleanup(func() { f.RefuseOpens(false) })
+		return f, a, b
+	}
+
+	t.Run("start and the cleared check", func(t *testing.T) {
+		f, a, b := refusedAtStart(t)
+		ctx := bounded(t)
+		dir := dirFiles(t, f.Dir)
+		if !serves(f, f.Second.ID) {
+			t.Error("the other device's share is not served")
+		}
+		if got := f.E.Stats().Shares[f.Share.ID]; got.Device != f.Dir || !errors.Is(got.Refused, journalUnsuitable) {
+			t.Errorf("the refused share: device %q, refused %v; want %q and the rule", got.Device, got.Refused, f.Dir)
+		}
+		if !raised(f, "journal_unsuitable") {
+			t.Error("journal_unsuitable is not raised")
+		}
+		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+			t.Errorf("the refused directory changed: %v, was %v", now, dir)
+		}
+		shard, err := f.FS.Store.Shard(ctx, f.Share.Shard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := f.E.Write(ctx, f.Second.ID, b, 0, []byte("x"), engine.WriteOpts{Done: func() {}})
+		if err != nil {
+			t.Fatalf("a write to the served share: %v", err)
+		}
+		f.RefuseOpens(false)
+		eventually(t, "the refused share attaches", func() bool {
+			f.Clock.Advance(retryEvery)
+			return serves(f, f.Share.ID)
+		})
+		if got := offRead(t, f, a, 0, int64(len("first device"))); !bytes.Equal(got, []byte("first device")) {
+			t.Errorf("the attached share reads %q", got)
+		}
+		if now, err := f.FS.Store.Shard(ctx, f.Share.Shard); err != nil || now.Incarnation <= shard.Incarnation {
+			t.Errorf("the shard's incarnation after the attach is %d (%v), want above %d", now.Incarnation, err, shard.Incarnation)
+		}
+		if v, err := f.E.Write(ctx, f.Share.ID, a, 0, []byte("y"), engine.WriteOpts{Done: func() {}}); err != nil || v == before {
+			t.Errorf("a write after the attach answers %x, %v; want a verifier other than %x", v, err, before)
+		}
+		if raised(f, "journal_unsuitable") {
+			t.Error("journal_unsuitable is still raised after the attach")
+		}
+	})
+
+	t.Run("Close with a retry pending", func(t *testing.T) {
+		f, _, _ := refusedAtStart(t)
+		dir := dirFiles(t, f.Dir)
+		if err := f.E.Close(bounded(t)); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		f.RefuseOpens(false)
+		f.Clock.Advance(2 * retryEvery)
+		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+			t.Errorf("the directory changed after Close with the retry pending: %v, was %v", now, dir)
+		}
+	})
+
+	t.Run("a failed start transaction", func(t *testing.T) {
+		f := enginetest.New(t, enginetest.WithDevices(2))
+		_, a := f.File("a")
+		offWrite(t, f, a, 0, []byte("first device"))
+		dir := dirFiles(t, f.Dir)
+		f.FailUpdatesSetting(func([]byte) bool { return true })
+		if refused := f.CrashOrPlain(); refused == nil {
+			t.Error("Start succeeded with its start transaction failing, want its error")
+		}
+		f.Heal()
+		f.RefuseOpens(false)
+		f.Clock.Advance(2 * retryEvery)
+		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
+			t.Errorf("the directory changed after the failed Start: %v, was %v", now, dir)
+		}
+	})
+
+	t.Run("an emptied directory", func(t *testing.T) {
+		f, _, _ := refusedAtStart(t)
+		names, err := os.ReadDir(f.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range names {
+			if err := os.RemoveAll(f.Dir + string(os.PathSeparator) + e.Name()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.RefuseOpens(false)
+		eventually(t, "journal_lost replaces journal_unsuitable", func() bool {
+			f.Clock.Advance(retryEvery)
+			return raised(f, "journal_lost")
+		})
+		if raised(f, "journal_unsuitable") {
+			t.Error("journal_unsuitable is still raised beside journal_lost")
+		}
+		if serves(f, f.Share.ID) {
+			t.Error("the share over the emptied directory is attached, want it left as a lost device")
+		}
+		if now := dirFiles(t, f.Dir); len(now) != 0 {
+			t.Errorf("the retried open created %v in the emptied directory", now)
+		}
+	})
+
+	t.Run("Unbind with a retry pending", func(t *testing.T) {
+		f, _, _ := refusedAtStart(t)
+		if err := f.E.Unbind(bounded(t), f.Share.ID, false); !errors.Is(err, vfserr.ErrDelay) {
+			t.Errorf("Unbind of the refused share = %v, want ErrDelay", err)
+		}
+		f.RefuseOpens(false)
+		eventually(t, "the refused share attaches", func() bool {
+			f.Clock.Advance(retryEvery)
+			return serves(f, f.Share.ID)
+		})
+		if err := f.E.Unbind(bounded(t), f.Share.ID, false); err != nil {
+			t.Errorf("Unbind once the share serves: %v", err)
+		}
+	})
+
+	t.Run("a failed recovery", func(t *testing.T) {
+		f, _, _ := refusedAtStart(t)
+		f.FailReads(f.SegmentHolding([]byte("first device")))
+		f.RefuseOpens(false)
+		f.Clock.Advance(retryEvery)
+		if serves(f, f.Share.ID) {
+			t.Error("the share attached over a recovery that failed on I/O")
+		}
+		if got := f.E.Stats().Shares[f.Share.ID].Refused; !raised(f, "journal_unsuitable") || got == nil {
+			t.Errorf("after the failed recovery: refused %v, journal_unsuitable %v; want the error named", got, raised(f, "journal_unsuitable"))
+		}
+		f.HealReads()
+		eventually(t, "the next retry attaches the share", func() bool {
+			f.Clock.Advance(retryEvery)
+			return serves(f, f.Share.ID)
+		})
+	})
+}
+
+// §2.5 unread range at start: a range of one of two device journals
+// unreadable at the seam leaves Start succeeding, the other journal's share
+// served, and the first's shares unattached with journal_range_unreadable
+// naming the segment and range, retried at 60 s.
+func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
+	unread := func(t *testing.T) (*enginetest.Fixture, entity.FileID, []byte, string) {
+		f := enginetest.New(t, enginetest.WithDevices(2))
+		_, a := f.File("a")
+		p := pattern(pageSize, 220)
+		offWrite(t, f, a, 0, p)
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "b"), 0, []byte("second device")); err != nil {
+			t.Fatalf("write to the second device: %v", err)
+		}
+		seg := f.SegmentHolding(p)
+		f.RestartAfter(func() { f.FailReads(seg) })
+		if !serves(f, f.Second.ID) {
+			t.Error("the other journal's share is not served")
+		}
+		if serves(f, f.Share.ID) {
+			t.Error("the share over the unread range is attached")
+		}
+		if c, ok := shareCondition(f, f.Share.ID, "journal_range_unreadable"); !ok || !bytes.Contains([]byte(c.Detail+c.Subject.Name), []byte(seg)) {
+			t.Errorf("journal_range_unreadable is %+v (raised %v), want it naming segment %s and the range", c, ok, seg)
+		}
+		return f, a, p, seg
+	}
+
+	t.Run("the range reads again", func(t *testing.T) {
+		f, a, p, _ := unread(t)
+		f.Clock.Advance(rangeRetryEvery - time.Second)
+		if serves(f, f.Share.ID) {
+			t.Error("the share attached before the 60 s retry")
+		}
+		f.HealReads()
+		eventually(t, "the share attaches once the range reads", func() bool {
+			f.Clock.Advance(rangeRetryEvery)
+			return serves(f, f.Share.ID)
+		})
+		if got := offRead(t, f, a, 0, int64(len(p))); !bytes.Equal(got, p) {
+			t.Error("the share reads other than its bytes after the range read again")
+		}
+	})
+
+	t.Run("the range acknowledged", func(t *testing.T) {
+		f, a, p, seg := unread(t)
+		loss := f.E.LossSeq(f.Share.ID, a)
+		if err := f.AcknowledgeRange(f.Dir, seg, 0, int64(len(p))); err != nil {
+			t.Fatalf("acknowledge the unread range: %v", err)
+		}
+		eventually(t, "the share attaches once the range is acknowledged", func() bool {
+			f.Clock.Advance(rangeRetryEvery)
+			return serves(f, f.Share.ID)
+		})
+		if got := f.E.LossSeq(f.Share.ID, a); got <= loss {
+			t.Errorf("the file's loss sequence after the acknowledged range is %d, want above %d", got, loss)
+		}
+		got := make([]byte, len(p))
+		if _, err := f.E.Read(bounded(t), f.Share.ID, a, 0, got); err == nil && bytes.Equal(got, p) {
+			t.Error("the acknowledged range is served from the journal")
+		}
+	})
+
+	t.Run("unsuitable on the retry", func(t *testing.T) {
+		f, _, _, _ := unread(t)
+		f.RefuseOpens(true)
+		t.Cleanup(func() { f.RefuseOpens(false) })
+		f.Clock.Advance(rangeRetryEvery)
+		eventually(t, "the condition switches to unsuitable storage", func() bool {
+			return raised(f, "journal_unsuitable") && !raised(f, "journal_range_unreadable")
+		})
+		f.RefuseOpens(false)
+		f.HealReads()
+		eventually(t, "the share attaches on the unsuitable interval", func() bool {
+			f.Clock.Advance(retryEvery)
+			return serves(f, f.Share.ID)
+		})
+	})
+}
+
+// §2.5 reseed gates offer and eviction.
+func TestRFC8A_ReseedGatesOfferAndEviction(t *testing.T) {
+	t.Run("an unsynced commit record with the journal full", func(t *testing.T) {
+		f := refsFixture(t)
+		r := f.Remote()
+		const n = 4 * mebi
+		_, a := f.File("a")
+		_, b := f.File("b")
+		pa, pb := pattern(n, 230), pattern(n, 231)
+		offWrite(t, f, a, 0, pa)
+		offWrite(t, f, b, 0, pb)
+		ageOut(f)
+		offPass(t, f)
+		puts := len(stored(t, r))
+		// The report's record was never synced, so the crash loses it.
+		entered, release := f.HoldNextVisit(b)
+		f.Crash()
+		recv(t, entered, "the reseed's visit of b")
+		_, filler := f.File("filler")
+		_, _ = fillUntilRefused(t, f, f.Share.ID, filler, 0) // the refusal is the row's input: the journal is full
+		if got := f.Offloaded(b); len(got) != 0 {
+			t.Errorf("b has extents %v marked before the reseed visited it", got)
+		}
+		// With every get refused, b reads only if its extent is still in the
+		// journal: an eviction of it before its visit fails the read.
+		gets, stop := refuseGets(t, r)
+		if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
+			t.Error("b reads other than its bytes from the journal while the reseed holds its visit")
+		}
+		noGet(t, gets, "a read of b before its visit")
+		stop()
+		release()
+		eventually(t, "the reseed ends", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
+		if got := len(stored(t, r)); got != puts {
+			t.Errorf("the store holds %d objects after the reseed, want the %d from before the crash: a block was put again", got, puts)
+		}
+		evictMarked(t, f, b, n)
+		if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
+			t.Error("b reads other than its bytes after the reseed")
+		}
+	})
+
+	t.Run("a bit whose ref was deleted", func(t *testing.T) {
+		f := refsFixture(t)
+		const n = 4 * mebi
+		_, a := f.File("a")
+		p := pattern(n, 240)
+		offWrite(t, f, a, 0, p)
+		ageOut(f)
+		offPass(t, f)
+		if got := f.Offloaded(a); len(got) == 0 {
+			t.Fatal("the journal marks nothing; the leg needs a's bits set")
+		}
+		mismatches := f.E.Stats().LedgerMismatches
+		f.DropRefs(a)
+		puts := holdNextPut(t, f)
+		f.Restart()
+		if got := f.E.Stats().LedgerMismatches; got <= mismatches {
+			t.Errorf("engine_ledger_mismatches_total is %d after the restart, want above %d", got, mismatches)
+		}
+		recv(t, puts.entered, "the re-offer's put")
+		if got := f.Offloaded(a); len(got) != 0 {
+			t.Errorf("a's bits %v are still set after the reseed; want them cleared with Unmark", got)
+		}
+		// With the re-offer's put held and every get refused, a reads only from
+		// the journal: an eviction before the offer commits fails the read.
+		gets, stop := refuseGets(t, f.Remote())
+		if got := offRead(t, f, a, 0, n); !bytes.Equal(got, p) {
+			t.Error("a reads other than its bytes from the journal before its re-offer committed")
+		}
+		noGet(t, gets, "a read of a before its re-offer committed")
+		stop()
+		puts.release()
+		evictMarked(t, f, a, n)
+		if got := offRead(t, f, a, 0, n); !bytes.Equal(got, p) {
+			t.Error("a reads other than its bytes after the re-offer")
+		}
+	})
+}
+
+// refsFixture is a fixture composing the carver, the chain, the syncer and
+// the block reference records, with opts after them.
+func refsFixture(t *testing.T, opts ...enginetest.Option) *enginetest.Fixture {
+	t.Helper()
+	return enginetest.New(t, append([]enginetest.Option{
+		enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer(), enginetest.WithRefs(),
+	}, opts...)...)
+}
+
+// journalUnsuitable is the refusal a journal gives for a directory the
+// platform's checks refuse, as the fixture's RefuseOpens answers it.
+var journalUnsuitable = journal.ErrUnsuitableStorage
+
+// raised reports whether Stats raises condition name on any journal, share
+// or the node.
+func raised(f *enginetest.Fixture, name string) bool {
+	st := f.E.Stats()
+	conds := slices.Clone(st.Node.Conditions)
+	for _, j := range st.Journals {
+		conds = append(conds, j.Conditions...)
+	}
+	for _, s := range st.Shares {
+		conds = append(conds, s.Conditions...)
+	}
+	return slices.ContainsFunc(conds, func(c engine.Condition) bool { return c.Name == name })
+}
+
+// shareCondition is condition name as Stats raises it on share s.
+func shareCondition(f *enginetest.Fixture, s entity.ShareID, name string) (engine.Condition, bool) {
+	for _, c := range f.E.Stats().Shares[s].Conditions {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return engine.Condition{}, false
+}
+
+// shareRaised reports whether Stats raises condition name on share s.
+func shareRaised(f *enginetest.Fixture, s entity.ShareID, name string) bool {
+	_, ok := shareCondition(f, s, name)
+	return ok
+}
+
+// serves reports whether the engine reports share s bound and not refused.
+func serves(f *enginetest.Fixture, s entity.ShareID) bool {
+	st, ok := f.E.Stats().Shares[s]
+	return ok && st.Refused == nil
+}
+
+// dirFiles is each file of dir and its size.
+func dirFiles(t *testing.T, dir string) map[string]int64 {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	out := map[string]int64{}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			t.Fatalf("stat %s: %v", e.Name(), err)
+		}
+		out[e.Name()] = info.Size()
+	}
+	return out
+}
+
+// lossesOf is each file's loss sequence on the fixture's share.
+func lossesOf(f *enginetest.Fixture, ids ...entity.FileID) map[entity.FileID]uint64 {
+	out := make(map[entity.FileID]uint64, len(ids))
+	for _, id := range ids {
+		out[id] = f.E.LossSeq(f.Share.ID, id)
+	}
+	return out
+}
+
+// limitKeyOf matches share s's version limit key, S‖s‖vl.
+func limitKeyOf(s entity.ShareID) func(key []byte) bool {
+	limit := append(keys.ID([]byte{keys.KindS}, s[:]), keys.SVl)
+	return func(key []byte) bool { return bytes.Equal(key, limit) }
+}
+
+// removeOffloaded deletes share s and records its shard's removal at
+// offloaded, so its rm row reads offloaded. The share is one the engine has not bound.
+func removeOffloaded(t *testing.T, f *enginetest.Fixture, s engine.Share) {
+	t.Helper()
+	ctx := bounded(t)
+	sh, _, err := f.FS.Store.ControlPlane().Share(ctx, s.ID)
+	if err != nil {
+		t.Fatalf("read share %v: %v", s.ID, err)
+	}
+	if err := f.FS.Store.ControlPlane().DeleteShare(ctx, s.ID, entity.SnapshotsDelete, sh.Generation); err != nil {
+		t.Fatalf("delete share %v: %v", s.ID, err)
+	}
+	if _, _, err := f.FS.Store.Nodes().ContinueRemoval(ctx, s.ID); err != nil {
+		t.Fatalf("continue share %v's removal: %v", s.ID, err)
+	}
+	if err := f.FS.Store.Nodes().RecordShardRemoval(ctx, s.ID, s.Shard, entity.TagOffloaded); err != nil {
+		t.Fatalf("record share %v's removal offloaded: %v", s.ID, err)
+	}
+}
+
+// heldPut is the next put of the remote store, held at its end until release.
+type heldPut struct {
+	entered <-chan struct{}
+	release func()
+}
+
+// holdNextPut holds the remote store's puts, announcing the first.
+func holdNextPut(t *testing.T, f *enginetest.Fixture) heldPut {
+	t.Helper()
+	names, release := holdPuts(t, f.Remote())
+	entered := make(chan struct{})
+	go func() {
+		select {
+		case <-names:
+			close(entered)
+		case <-t.Context().Done():
+		}
+	}()
+	return heldPut{entered: entered, release: release}
+}
+
+// errStoreRead is the failure keyReads answers.
+var errStoreRead = errors.New("the store's read failed")
+
+// keyReads fails every read of a key holding id, as an unreachable store
+// would, while on is set.
+type keyReads struct {
+	id entity.FileID
+	on atomic.Bool
+}
+
+func (k *keyReads) At(op string, key []byte) (time.Duration, int, error) {
+	if k.on.Load() && (op == "get" || op == "scan") && bytes.Contains(key, k.id[:]) {
+		return 0, 0, errStoreRead
+	}
+	return 0, 0, nil
+}
+
+// seamRefusal fails every call of op at the journal's seam with err while on
+// is set.
+type seamRefusal struct {
+	op  string
+	err error
+	on  atomic.Bool
+}
+
+func (s *seamRefusal) At(op string, _ []byte) (time.Duration, int, error) {
+	if s.on.Load() && op == s.op {
+		return 0, 0, s.err
+	}
+	return 0, 0, nil
+}

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,5 +271,47 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 				t.Errorf("the write once puts are accepted again after %s = %v, want success", leg.cause, err)
 			}
 		})
+	}
+}
+
+// §2.4 settings, the pool half: a namespace Target the carver refuses is
+// refused at the share's Bind, which keeps the share's earlier binding, so
+// the share serves and chunks as before; a Target the namespace's record
+// changes underneath the engine is refused at the next Bind as a migration,
+// and nothing is cut under the new value.
+func TestRFC8C_SettingsPoolHalf(t *testing.T) {
+	f := offloadFixture(t)
+	ctx := bounded(t)
+	// refusedTarget is below the carver's smallest Target (RFC 2 §3.7);
+	// changedTarget is a valid Target other than the fixture's.
+	const refusedTarget, changedTarget = 1, 512 << 10
+
+	f.SetNamespaceTarget(f.Share.Namespace, refusedTarget)
+	if err := f.E.Bind(ctx, f.Share); err == nil {
+		t.Errorf("Bind with a namespace Target of %d succeeded, want the carver's refusal", refusedTarget)
+	}
+	_, id := f.File("a")
+	const n = 4 * mebi
+	offWrite(t, f, id, 0, pattern(n, 460))
+	ageOut(f)
+	offPass(t, f)
+	for _, x := range extentsOf(t, f, id, n) {
+		if x.Length > carverMax {
+			t.Errorf("after the refused Bind a chunk of %d bytes was cut, above the earlier binding's Max %d", x.Length, carverMax)
+		}
+	}
+
+	f.SetNamespaceTarget(f.Share.Namespace, changedTarget)
+	if err := f.E.Bind(ctx, f.Share); err == nil || !strings.Contains(err.Error(), "migration") {
+		t.Errorf("Bind with the namespace's Target changed underneath it = %v, want it refused as a migration", err)
+	}
+	_, other := f.File("b")
+	offWrite(t, f, other, 0, pattern(n, 461))
+	ageOut(f)
+	offPass(t, f)
+	for _, x := range extentsOf(t, f, other, n) {
+		if x.Length > carverMax {
+			t.Errorf("after the migration's refusal a chunk of %d bytes was cut under the new Target", x.Length)
+		}
 	}
 }

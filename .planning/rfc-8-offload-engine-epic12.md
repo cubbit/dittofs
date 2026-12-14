@@ -523,8 +523,10 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   Proposed: `AcknowledgeRange(dir string, seg int, off, n int64) error`, `HoldNextVisit(id
   entity.FileID) (entered <-chan struct{}, release func())`, `HoldReconcileAfterMarkCheck()` and
   `HoldReconcileBeforeClose()` (the two holds of R34, each `(entered <-chan struct{}, release
-  func())`), `ImportRef(share entity.ShareID, id entity.FileID, version uint64)`. All made real by
-  epic 19. An unreadable range is a `Seam.SetFault` rule.
+  func())`), `ImportRef(share entity.ShareID, id entity.FileID, version uint64)`, `DeviceOf(share
+  entity.ShareID) string` (the second device's directory) and `DropRefs(id entity.FileID)` (a file's
+  refs deleted behind the journal, for the reseed legs). All made real by epic 19: `DeviceOf` with
+  T19.6, `DropRefs` with T19.2. An unreadable range is a `Seam.SetFault` rule.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -691,7 +693,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `internal/vfs/integration/offload_rows_test.go` under `engine_offload`, run on its own rather than
   through `overBoth`, passing the options to `enginetest.New`, with `./internal/vfs/integration/...`
   added to the `engine-offload` suite's `cmd` (D9); their entries. Every file this subtask writes
-  carries `engine_offload`, and none of them is an `engine_conformance` file.
+  carries `engine_offload`, and none of them is an `engine_conformance` file. Proposed, made real by epic
+  16's T16.9: `SetNamespaceTarget(ns entity.NamespaceID, target int64)` in `space.go`, the
+  namespace's chunking Target written underneath the engine, for `TestRFC8C_SettingsPoolHalf`.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
