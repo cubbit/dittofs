@@ -370,17 +370,18 @@ func corruptLoss(c corruptRecord) durability.Loss {
 // never appended again — the planner below hands the drop it names to
 // no second Lose.
 //
-// The settle wait, when the caller passes one, precedes the first record
-// the pass appends and nothing else, and is handed the number of distinct
-// streams the plan's records append on: a fresh core holds no active
-// segment on any stream, so each of them rolls once. A pool that cannot
-// ready that many answers its refusal there, before any record is durable,
-// so a device short of every spare the plan asks for fails the open whole
-// rather than after part of the plan landed; the ask is capped at what the
-// pool ever keeps ready, so a plan wider than that lands what the spares
-// cover and the retry asks again. A pass whose every loss is named asks for no refill,
-// so a clean reopen — and a name-only one over a device that cannot make a
-// spare — blocks on nothing.
+// The settle wait, when the caller passes one, runs before the first record
+// the pass appends and again for the failed leg alone after a spare refusal
+// defers the corrupt drops. Each wait is handed the number of distinct
+// streams its records append on: a fresh core holds no active segment on any
+// stream, so each of them rolls once. A pool that cannot ready that many
+// answers its refusal there, before any record is durable: a spare refusal
+// defers the corrupt drops rather than failing the open, while any other
+// error fails it. The ask is capped at what the pool ever keeps ready, so a
+// plan wider than that lands what the spares cover and the retry asks again.
+// A pass whose every loss is named asks for no refill, so a clean reopen —
+// and a name-only one over a device that cannot make a spare — blocks on
+// nothing.
 //
 // Lose appends and syncs its record before it returns, so the open's caller
 // holds loss records durable the moment each leg lands; a Lose that fails
@@ -448,12 +449,13 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
 					return err
 				}
-				// At the maximum the open adopts the same spares on every
-				// retry and retires nothing before it serves, so a wait the
-				// pool cannot answer now repeats unchanged. The corrupt
-				// drops defer: the copy that retires each dropped record's
-				// segment writes its loss record. The failed leg's records
-				// never defer.
+				// The wait has already waited out every in-flight fill and
+				// recycle, and LimitSpare means the pool stands idle and
+				// short: at the maximum the open adopts the same spares on
+				// every retry and retires nothing before it serves, so the
+				// refusal repeats unchanged. The corrupt drops defer: the
+				// copy that retires each dropped record's segment writes
+				// its loss record. The failed leg's records never defer.
 				for i := range plan {
 					if !plan[i].Deferred && plan[i].Reason == core.LossCorrupt {
 						plan[i].Deferred = true

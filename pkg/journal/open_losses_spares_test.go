@@ -153,6 +153,10 @@ func TestATwoStreamOpenDefersBeforeAnyRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the two-stream open on a one-roll device: %v", err)
 	}
+	// The repack passes below are the only retirer: a tick of the running
+	// worker could claim a deferred segment between passes and leave a pass
+	// nothing to free.
+	j.core.HoldRetirements()
 	if n := len(f.lossRecords(t)); n != 0 {
 		t.Fatalf("%d loss records on disk after the deferred open, want none: a deferral appends no record", n)
 	}
