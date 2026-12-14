@@ -51,6 +51,12 @@ func (s providerSealer) Seal(
 	)
 }
 
+// Open opens ref's current version under the role of kind, checked
+// against kind and owner as every holder's read is.
+func (s providerSealer) Open(ctx context.Context, kind entity.SecretKind, owner entity.SecretOwner, ref entity.SecretRef) ([]byte, error) {
+	return s.p.Resolve(ctx, roleOfKind(kind), kind, owner, ref)
+}
+
 // authSealer is providerSealer as auth seals with it, the signing key's
 // rotation and a password's hashes: neither is ever handed over.
 type authSealer struct{ providerSealer }

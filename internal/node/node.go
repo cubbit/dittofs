@@ -471,6 +471,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Directory:    n.identity,
 		Joins:        n.identity,
 		Sealer:       providerSealer{p},
+		Opener:       providerSealer{p},
 		Keys:         keys,
 		CheckCredential: func(v []byte) error {
 			_, _, err := content.ParseCredential(v)

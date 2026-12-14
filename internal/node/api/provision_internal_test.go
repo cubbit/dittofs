@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -314,5 +316,48 @@ func TestReplacingPatchGivesTheFilesValue(t *testing.T) {
 		if !jsonEqual(got, []byte(tc.want)) {
 			t.Errorf("%s patched by %s: got %s, want %s", tc.old, patch, got, tc.want)
 		}
+	}
+}
+
+// referenced reads an environment variable's value as set, and a file's
+// with one trailing line ending dropped; it refuses an unset variable, a
+// missing file and an empty value, naming no value.
+func TestReferencedReadsTheValueItNames(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	t.Setenv("REFERENCED_SET", "v\n")
+	t.Setenv("REFERENCED_EMPTY", "")
+	for _, tc := range []struct {
+		name string
+		ref  secretReference
+		want string // empty for a refusal
+	}{
+		{"an environment variable, kept as set", secretReference{Env: "REFERENCED_SET"}, "v\n"},
+		{"a file, its line feed dropped", secretReference{File: write("lf", "s3cret\n")}, "s3cret"},
+		{"a file, its carriage return and line feed dropped", secretReference{File: write("crlf", "s3cret\r\n")}, "s3cret"},
+		{"a file, only one line ending dropped", secretReference{File: write("two", "s3cret\n\n")}, "s3cret\n"},
+		{"an unset variable", secretReference{Env: "REFERENCED_UNSET"}, ""},
+		{"an empty variable", secretReference{Env: "REFERENCED_EMPTY"}, ""},
+		{"a missing file", secretReference{File: filepath.Join(dir, "none")}, ""},
+		{"a file holding only a line ending", secretReference{File: write("blank", "\n")}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := referenced(tc.ref)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("referenced(%+v) = %q, want a refusal", tc.ref, got)
+				}
+				return
+			}
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("referenced(%+v) = %q, %v; want %q", tc.ref, got, err, tc.want)
+			}
+		})
 	}
 }

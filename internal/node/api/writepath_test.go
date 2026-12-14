@@ -34,6 +34,7 @@ type remoteFields struct {
 	Bucket     string           `json:"bucket"     class:"bound" location:"store"`
 	Credential entity.SecretRef `json:"credential" class:"live"  location:"store"`
 	Target     int64            `json:"target"     class:"bound"`
+	Region     string           `json:"region"     class:"live"`
 }
 
 func (remoteFields) Validate() error {
@@ -102,17 +103,25 @@ func (s credSealer) Seal(
 	value []byte,
 	handedOver bool,
 ) (entity.Secret, error) {
-	role := secrets.Storage
+	return s.p.Seal(ctx, sealRole(kind), kind, owner, ref, value, secrets.Meta{HandedOver: handedOver})
+}
 
+// Open opens ref's current version under the role Seal sealed it under.
+func (s credSealer) Open(ctx context.Context, kind entity.SecretKind, owner entity.SecretOwner, ref entity.SecretRef) ([]byte, error) {
+	return s.p.Resolve(ctx, sealRole(kind), kind, owner, ref)
+}
+
+// sealRole is the role the provider seals kind under: protocol for
+// authentication's secrets, storage for every other.
+func sealRole(kind entity.SecretKind) secrets.Role {
 	switch kind {
 	case entity.SecretNTHash,
 		entity.SecretKeytab,
 		entity.SecretMachinePassword,
 		entity.SecretDirectoryCredential:
-		role = secrets.Protocol
+		return secrets.Protocol
 	}
-
-	return s.p.Seal(ctx, role, kind, owner, ref, value, secrets.Meta{HandedOver: handedOver})
+	return secrets.Storage
 }
 
 // storeSealer is a real secret provider over d's store, one key file per
