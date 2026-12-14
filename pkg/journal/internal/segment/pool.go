@@ -827,6 +827,36 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 	return &Hold{p: p, left: n, slack: slack}, nil
 }
 
+// Handle returns an empty hold: a covered write's seat for a spare a
+// spare-holding take may transfer to it. It holds nothing, so its Take
+// answers as an unreserved one until a transfer fills it. Nil once the
+// pool is stopped.
+func (p *Pool) Handle() *Hold {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped {
+		return nil
+	}
+	return &Hold{p: p}
+}
+
+// TransferSlack moves one borrowed spare from one open hold to another:
+// the spare stays held and slack, only its owner changes, so the pool's
+// figures do not move. It answers false when either hold is closed or the
+// giver has no slack to give.
+func (p *Pool) TransferSlack(from, to *Hold) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if from.closed || to.closed || from.left < 1 || from.slack < 1 {
+		return false
+	}
+	from.left--
+	from.slack--
+	to.left++
+	to.slack++
+	return true
+}
+
 // Hold is a reservation's share of the pool's content spares. Its Take is a
 // reserved roll: it takes a held spare ahead of every unreserved write.
 // Replace returns one to the reservation once its write stopped short of an

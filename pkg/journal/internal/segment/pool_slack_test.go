@@ -181,3 +181,42 @@ func TestUnreservedTakesBorrowAgainstAnOpenSlackHold(t *testing.T) {
 		t.Fatalf("the unreserved take after the hold went home: %v", err)
 	}
 }
+
+// TestATransferredSlackSpareServesTheReceivingHold checks the covered
+// write's protection: a spare-holding take can hand one borrowed spare to
+// an empty handle, and the receiver's roll takes it ahead of every
+// unreserved write even when no free spare is left. The pool's held and
+// slack figures do not move — only the spare's owner.
+func TestATransferredSlackSpareServesTheReceivingHold(t *testing.T) {
+	pool := slackPool(t, 2, 16<<10)
+	from, err := pool.Hold(2, 1)
+	if err != nil {
+		t.Fatalf("Hold(2,1): %v", err)
+	}
+	to := pool.Handle()
+	if to == nil {
+		t.Fatal("Handle returned nil on a started pool")
+	}
+	if !pool.TransferSlack(from, to) {
+		t.Fatal("TransferSlack refused an open slack hold")
+	}
+	pool.mu.Lock()
+	if from.left != 1 || from.slack != 0 || to.left != 1 || to.slack != 1 {
+		t.Fatalf("after the transfer from left %d slack %d, to left %d slack %d, want 1/0 and 1/1", from.left, from.slack, to.left, to.slack)
+	}
+	if pool.held.Load() != 2 || pool.slack != 1 {
+		t.Fatalf("the pool holds %d with %d slack, want 2 and 1: the spare only changed owner", pool.held.Load(), pool.slack)
+	}
+	pool.mu.Unlock()
+	if _, err := to.Take(); err != nil {
+		t.Fatalf("the receiving hold's take: %v", err)
+	}
+	if _, err := from.Take(); err != nil {
+		t.Fatalf("the giving hold's take: %v", err)
+	}
+	from.Close()
+	to.Close()
+	if pool.TransferSlack(from, to) {
+		t.Fatal("TransferSlack moved a spare out of a closed hold")
+	}
+}
