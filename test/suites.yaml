@@ -781,6 +781,7 @@ suites:
     tier: pr
     needs: [linux, root, nfs-client]
     parallel: true   # each cell has its own ports, S3 prefix and mount point: three at once checked
+    timeout: { test: 15m, cell: 20m }   # a cell takes about 5 minutes: a hung one stops at 20, not the default hour
   pynfs:
     format: junit
     # A run that names no tests selects all, and the flags all leaves out whose tests RFC 21 §13

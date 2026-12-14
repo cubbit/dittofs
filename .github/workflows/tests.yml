@@ -269,6 +269,7 @@ jobs:
       # client, rpcbind for the NLM interop tests, the NFSv4 ACL tools, and
       # setfattr and getfattr for the NFSv4.2 xattr tests.
       - name: Install the e2e tests' system packages
+        timeout-minutes: 5
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -338,6 +339,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" test/harness/results
 
       - name: Install NFS client utilities
+        timeout-minutes: 5
         if: contains(matrix.needs, 'nfs-client')
         run: |
           sudo apt-get update
@@ -346,6 +348,7 @@ jobs:
       # The package starts the system's own server on 2049, which the knfsd
       # fixture starts itself, with its own export and settings.
       - name: Install the kernel's NFS server
+        timeout-minutes: 5
         if: contains(matrix.needs, 'knfsd')
         run: |
           sudo apt-get update
@@ -356,6 +359,7 @@ jobs:
       # cthon04's general group compiles against libtirpc on the mount and
       # shells out to time(1); nfstest captures packets with tcpdump.
       - name: Install the namespaced clients' tools
+        timeout-minutes: 5
         if: contains(matrix.needs, 'rpcbind')
         run: |
           sudo apt-get update
@@ -364,6 +368,7 @@ jobs:
       # mount.cifs for the smb-client need and smbclient for its own; the other
       # places' own clients are there already.
       - name: Install the SMB clients
+        timeout-minutes: 5
         if: runner.os == 'Linux' && (contains(matrix.needs, 'smb-client') || contains(matrix.needs, 'smbclient'))
         run: |
           sudo apt-get update
@@ -371,6 +376,7 @@ jobs:
 
       # MIT's GSS sample client, for the gss-client need.
       - name: Install MIT's GSS sample client
+        timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'gss-client')
         run: |
           sudo apt-get update
@@ -378,6 +384,7 @@ jobs:
 
       # fio, for the fio need.
       - name: Install fio
+        timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'fio')
         run: |
           sudo apt-get update
@@ -385,6 +392,7 @@ jobs:
 
       # tcpdump and tshark, for the tcpdump and tshark needs: the e2e rows that read a capture.
       - name: Install tcpdump and tshark
+        timeout-minutes: 5
         if: runner.os == 'Linux' && (contains(matrix.needs, 'tcpdump') || contains(matrix.needs, 'tshark'))
         run: |
           sudo apt-get update
@@ -394,6 +402,7 @@ jobs:
       # store of their own, so the package's service is stopped. Ubuntu's kernels build kernel TLS
       # as a module, loaded here, so a kernel without it fails this step rather than a row.
       - name: Install tlshd
+        timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'tlshd')
         run: |
           sudo apt-get update
@@ -646,6 +655,7 @@ jobs:
       # The pcap-corpus tests decode the corpus's captures with tshark, and
       # exit 75 (ran nothing) where it is missing.
       - name: Install tshark
+        timeout-minutes: 5
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
@@ -844,6 +854,7 @@ jobs:
       # without a terminal if left to their defaults, and a prompt blocks with
       # no output until the job's limit.
       - name: Install rpcbind
+        timeout-minutes: 5
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
           DEBIAN_FRONTEND: noninteractive
