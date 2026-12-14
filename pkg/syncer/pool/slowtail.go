@@ -65,7 +65,7 @@ func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 	if t.p90OK {
 		slices.Sort(t.scratch)
 		// nearest rank: the ceil(n × 90 / 100)-th smallest, one-based
-		t.p90 = t.scratch[(len(t.scratch)*tailPercentile+100-1)/100-1]
+		t.p90 = t.scratch[(len(t.scratch)*tailPercentile+percent-1)/percent-1]
 	}
 	return t.p90, t.p90OK
 }
@@ -88,7 +88,7 @@ func (t *tail) allow(now time.Duration) bool {
 			retries += t.granted[j]
 		}
 	}
-	if retries >= max(1, dispatches*tailSharePercent/100) {
+	if retries >= max(1, dispatches*tailSharePercent/percent) {
 		return false
 	}
 	t.granted[i]++

@@ -4,8 +4,8 @@ package pool
 // token so a long run of refunds stays exact (RFC 3 §2.4). It starts full,
 // and is guarded by the half's lock. Only an error retry calls take: a
 // throttled retry takes no token either, since throttling is backpressure and
-// not failure, and is bounded apart, at seven retries per transfer under the
-// store's lowered throttle limit (RFC 3 §2.4).
+// not failure, and is bounded apart by maxThrottledAttempts, under the store's
+// lowered throttle limit (RFC 3 §2.4).
 //
 // decision: slow-tail retries and verification re-gets are outside the retry
 // budget. The budget exists to stop retries piling onto a failing store;
@@ -25,14 +25,14 @@ func newBucket(pool int) bucket {
 
 // take spends a token for an error retry and reports whether the retry may
 // run. It refuses with less than a whole token left, and refuses a background
-// retry that would leave the bucket below the reserve, a quarter of the
-// capacity, which only demand retries spend (RFC 3 §2.4).
+// retry while the bucket holds no more than the reserve, a quarter of the
+// capacity, which only demand retries spend (RFC 3 §2.4). The reserve is
+// checked before the take, so a background retry may take the bucket below it.
 func (b *bucket) take(demand bool) bool {
-	left := b.tenths - tokenTenths
-	if left < 0 || (!demand && left < b.capacity/reserveDen) {
+	if b.tenths < tokenTenths || (!demand && b.tenths <= b.capacity/reserveDen) {
 		return false
 	}
-	b.tenths = left
+	b.tenths -= tokenTenths
 	return true
 }
 

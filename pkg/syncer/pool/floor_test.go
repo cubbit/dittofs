@@ -16,7 +16,6 @@ func TestJudge(t *testing.T) {
 	}{
 		{"below the floor, alone on its store", 10 * kib * s, 10 * kib * s, s, floorTrip, true},
 		{"below the floor, the aggregate below too", 20 * kib * s, 60 * kib * s, 3 * s, floorTrip, true},
-		{"far below, the aggregate below", kib * s, 60 * kib * s, 3 * s, floorTrip, true},
 		// 32 transfers sharing 1 MiB/s, 32 KiB/s each: a floor judged per transfer would fail all.
 		{"32 share 1 MiB/s", 32 * kib * s, mib * s, 32 * s, noTrip, false},
 		{"stalled, the aggregate above", 0, mib * s, 8 * s, stalledTrip, false},

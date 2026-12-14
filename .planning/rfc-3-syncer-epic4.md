@@ -190,7 +190,7 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R22 | Every error retry, an attempt beyond the first after an `ErrTransient` that is not `ErrThrottled` or after a put's `ErrCorrupt`, takes a token from its store's bucket for that direction; every transfer in that direction that succeeds without an error retry returns 0.1; with the bucket empty the failed attempt is reported, not retried | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.6, T4.9 |
 | R23 | Each bucket holds the half's pool size in tokens, a quarter of it a reserve that only demand retries spend: a `Fetch` on a flow that is not background in the get direction, an `Upload` on a flow that is not background in the put direction | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.9 |
-| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2, T4.6, T4.9 |
+| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2, T4.6, T4.7, T4.9 |
 | R25 | Throttled retries, slow-tail retries and verification re-gets take no token | invariant | §2.4; §2.10; §6, RFC 3 S21; §7.2, "§2.4 slow tail is not charged" | T4.2, T4.9 |
 
 **Throttling**
@@ -207,7 +207,7 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R29 | The throughput floor is 64 KiB/s over 30 s, judged on the store's aggregate per direction: a transfer below it fails on it only when the store's aggregate in that direction, summed over every transfer to it, is also below it over the interval, and only such a failure counts toward health | MUST | §2.4; §2.10, "throughput floor"; §6, RFC 3 S19 | T4.4, T4.6, T4.10 |
 | R30 | A transfer that moves no byte for the interval has stalled and fails, whatever the aggregate, and does not count toward health unless the aggregate is below the floor too | invariant | §2.4; §2.10 | T4.4, T4.10 |
-| R31 | A transfer moving under a quarter of its store's mean per-transfer rate in that direction, the aggregate divided by the transfers in flight, over the interval, while the aggregate is above the floor, fails as trickling and does not count toward health | invariant | §2.4; §6, RFC 3 S23; §7.2, "§2.4 trickle fails" | T4.4, T4.10 |
+| R31 | A transfer moving under a quarter of its store's mean per-transfer rate in that direction, the aggregate divided by the transfers in flight, both over the interval (the divisor is the store's transfer-seconds over the 30 s, clamped to at least the judged transfer's own 30, read as a mean count), while the aggregate is above the floor, fails as trickling and does not count toward health | invariant | §2.4; §6, RFC 3 S23; §7.2, "§2.4 trickle fails" | T4.4, T4.10 |
 | R32 | The first-byte bound is 10 s per direction: for a get from dispatch to the first body byte received; for a put from dispatch to the first body byte accepted, and again from the last body byte sent to the acknowledgement; a trip of it counts toward health only when the store's aggregate in that direction is below the floor (D11) | invariant | §2.4; §2.8; §2.10, "first-byte bound"; §7.2, "§2.4 first byte, per direction" | T4.6, T4.7, T4.10 |
 | R33 | Every bound, and `syncer_bytes_total`, measures wire bytes: the syncer passes a `remote.Meter` into every call of `attempt` and every `Store.Get`, and reads only its `Moved` counts and its `Sent`; decoded bytes never count | invariant | §2.4; §2.12; RFC 4 §4.1 | T4.6, T4.7, T4.10 |
 | R34 | Only the store's side counts: time a caller spends not reading a fetched stream never trips the floor or the stall rule | invariant | §2.4; §7.2, "§2.4 throughput floor" | T4.4, T4.7, T4.10 |
@@ -333,9 +333,15 @@ field (E1's R18).
   RFC 3 §2.4's figures read.
 - **D6, the floor is judged once a second by a watchdog per half.** While a half has transfers
   in flight, one goroutine waits on `Clock.After(1 s)`, folds each running transfer's `Moved`
-  bytes of the last second into a 30-slot ring per transfer and per store, and judges each
-  transfer that has run for 30 s: stalled, trickling, or below the floor with the aggregate below
-  it too. The verdict cancels the try's `ctx` and names its reason. It stops when the half has
+  bytes of the last second into a 30-slot ring per transfer and per store, folds each store's
+  count in flight into a store window of the same 30 slots, and judges each transfer that has
+  run for 30 s, `judge`'s third argument being that window's sum, the store's transfer-seconds
+  over the 30 s, clamped to at least the judged transfer's own 30. A transfer counts as in flight
+  in a second only when its own window folds unpaused in that second, so the judged transfer's
+  bytes and the divisor are in the same units; a paused fold's bytes carry into its next
+  unpaused one, so no moved byte is lost. After a pause a get's window spans more wall time than
+  the store's, which can hide a trickling get; T4.7 judges that case. The verdict is stalled,
+  trickling, or below the floor with the aggregate below it too. The verdict cancels the try's `ctx` and names its reason. It stops when the half has
   nothing in flight, so an idle syncer runs no timer. `ponytail:` the window is judged in
   one-second steps, so a trip is seen up to a second late and a transfer's first second is never
   partial; upgrade to per-transfer timers if a floor or stall trip a second late shows up in B5.
@@ -491,13 +497,13 @@ pkg/syncer/
 **Subtask T4.2 estimate: 0.75 man-days.**
 
 - **Track:** B. **Depends on:** T4.1.
-- **Covers:** R22, R23, R24, R25.
+- **Covers:** R22, R23, R24 (the type only; tested in T4.6 and T4.9), R25.
 - **Deliverables:** `budget.go` (D5): a bucket per store and direction, with
   RFC 3 §2.4's `decision:` note on slow-tail retries and re-gets at the site:
 
   ```go
   type bucket struct{ tenths, capacity int64 }
-  func (b *bucket) take(demand bool) bool // an error retry; false when empty, or at the reserve unless demand
+  func (b *bucket) take(demand bool) bool // an error retry; false under a token, or, before the take, at or below the reserve unless demand
   func (b *bucket) refund()               // a transfer that succeeded without an error retry
   ```
 
@@ -552,12 +558,13 @@ pkg/syncer/
 
 - **Track:** B. **Depends on:** T4.1.
 - **Covers:** R29, R30, R31, R34.
-- **Deliverables:** `floor.go` (D6): per store and direction, a 30-slot ring of bytes per second
-  and the count in flight; per transfer, the same ring and a paused flag.
+- **Deliverables:** `floor.go` (D6): per store and direction, a 30-slot window of bytes per
+  second and another of the count in flight, whose sum is the store's transfer-seconds; per
+  transfer, the same window of bytes and a paused flag, the only window ever paused.
 
   ```go
   type trip uint8 // none, floor, stalled, trickle
-  func judge(own, aggregate, inFlight int64) (t trip, counts bool) // bytes over the last 30 s
+  func judge(own, aggregate, transferSecs int64) (t trip, counts bool) // bytes and transfer-seconds over the last 30 s
   ```
 
   Consumed by T4.6's watchdog, which folds the seconds and cancels a tripped try, and by T4.7,
@@ -565,7 +572,8 @@ pkg/syncer/
 - **Acceptance criteria:**
   - Below 64 KiB/s with the aggregate below too: `floor`, counting toward health.
   - Below it with the aggregate above: no trip, unless it moved no byte (`stalled`) or under a
-    quarter of the aggregate over the transfers in flight (`trickle`), neither counting.
+    quarter of the aggregate over the mean in flight, transfer-seconds over 30, clamped to at
+    least the transfer's own 30 (`trickle`), neither counting.
   - Thirty-two transfers sharing 1 MiB/s, 32 KiB/s each: no trip.
   - A paused second neither advances the window nor counts as a stalled one.
 - **Tests:** at `judge` and the rings, as tables (no double). Each criterion, with the wrong design
@@ -630,7 +638,7 @@ pkg/syncer/
 
 - **Track:** B. **Depends on:** T4.2, T4.3, T4.4, T4.5, T3.5, S2, and RFC 4 plan epic 6's
   `codec.Store` (D13).
-- **Covers:** R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R15, R17, R18, R19, R21, R22, R26,
+- **Covers:** R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R15, R17, R18, R19, R21, R22, R24, R26,
   R27, R29, R32, R33, R35, R36, R38, R39.
 - **Deliverables:**
   - `attempt.go`: the loop on T3.5's slot (D2, D4). Each try on its own goroutine with a
@@ -644,8 +652,10 @@ pkg/syncer/
   - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` if any returned
     `nil`, D8's outcome.
   - `stats.go`: R38's counts for the put half, as E3's D11 atomics.
-  - Each half builds, per registered store, the bucket, the tail and the store's floor window
-    (with its count in flight), at `Register`, read under the half's lock.
+  - Each half builds, per registered store, the bucket, the tail and the store's floor windows
+    (bytes, and the count in flight), at `Register`, read under the half's lock. The watchdog
+    folds each store's count in flight, the transfers whose own window folded unpaused that
+    second, into the store's in-flight window each second; its sum is `judge`'s third argument.
   - `export_test.go`: `onOutcome` per instance, and the loop's inputs.
 
   Consumed by T4.7, which runs the same timers and watchdog under a get; T4.8 to T4.10; E5,
@@ -664,7 +674,9 @@ pkg/syncer/
   `Cut`, `Hold` and `Link` (kind 2 under kind 3), in E3's bubble (kind 1) (D13). Throttled and
   transient sequences are T4.9's rows, at the same layer. R24's row, two stores'
   buckets and one store's two directions apart, is written here and in T4.9 against the wiring,
-  since T4.2's buckets alone cannot show it. Each criterion above, and:
+  since T4.2's buckets alone cannot show it. A row with N transfers held moving and one
+  trickling, judged through a real store window by the watchdog, trips the trickling one only
+  (catches the instant count passed in place of transfer-seconds). Each criterion above, and:
   `attempt` wrapped to record each call and pass it through (the recording wrapper `CLAUDE.md`
   allows), no call after `Upload` returns (catches a slow-tail try started late, R2); a `Cut`
   put, the name absent from `List` and `Upload` failed (catches a partial put reported stored,
@@ -698,7 +710,9 @@ R38's counts for the get half. Consumed by E6, which adds the resume and
   in-memory store under E2's `Fail`, `Hold` and `Link` (kind 2 under kind 3), in a bubble (D13).
   The first-byte and slow-tail cases of a get are T4.10's and T4.9's rows. Each
   criterion, and a get under `Cut` after one chunk (catches a retry that yields chunk one twice,
-  D9). Under `-race` and the leak check.
+  D9), and a get paused with its caller beside a busy store, then pulled at a trickle, judged a
+  trickle once its window spans 30 unpaused seconds (catches a paused get counted in flight, or
+  its pause hiding its trickle, D6). Under `-race` and the leak check.
 
 ### T4.8 The Group A rows
 

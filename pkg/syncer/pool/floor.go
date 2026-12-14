@@ -23,7 +23,12 @@ const (
 // instant's count a burst that ended inside the window would leave its bytes
 // in the aggregate and its transfers out of the divisor, and fail the last
 // long transfer as a trickle. The judged transfer was in flight for the whole
-// window, so the divisor is never read below its floorSlots seconds.
+// window, so the divisor is never read below its floorSlots seconds. A
+// transfer counts as in flight in a second only when its own window folds
+// unpaused in that second, so own and the divisor are in the same units; a
+// paused fold's bytes carry into the next unpaused one. After a pause a get's
+// window spans more wall time than the store's, which can hide a trickling
+// get: the get loop judges that case.
 func judge(own, aggregate, transferSecs int64) (t trip, counts bool) {
 	switch {
 	case own == 0:
@@ -39,7 +44,7 @@ func judge(own, aggregate, transferSecs int64) (t trip, counts bool) {
 
 // window is the last floorSlots seconds of a count, guarded by the half's
 // lock: a transfer's or a store's bytes moved, or a store's transfers in
-// flight. A paused window, a get's while a chunk is with its caller, takes no
+// flight. Only a transfer's own window is ever paused. A paused window, a get's while a chunk is with its caller, takes no
 // second, so the caller's time neither advances it nor reads as a stalled
 // second (RFC 3 §2.4); what a paused fold is given is carried into the next
 // unpaused one, so no moved byte is lost.

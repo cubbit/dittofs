@@ -17,12 +17,12 @@ func TestTailThresholdIsTheP90OfTheLastMinute(t *testing.T) {
 		{"no sample", nil, 10 * time.Second, 0, false},
 		{"one sample", []firstByte{{time.Second, 40 * ms}}, 2 * time.Second, 40 * ms, true},
 		// ten samples 10..100 ms: the ninth smallest is the p90
-		{"ten samples", tenSamples(0), 30 * time.Second, 90 * ms, true},
+		{"ten samples", nSamples(0, 10), 30 * time.Second, 90 * ms, true},
 		// fifteen samples 10..150 ms: nearest rank ceil(13.5), the fourteenth, not the thirteenth
 		{"fifteen samples", nSamples(0, 15), 30 * time.Second, 140 * ms, true},
 		// 90 s of samples: a slow first 30 s, forgotten by 90 s, under fast ones
-		{"forgets past 60 s", append(slow30s(), tenSamples(31*time.Second)...), 90 * time.Second, 90 * ms, true},
-		{"all older than 60 s", tenSamples(0), 70 * time.Second, 0, false},
+		{"forgets past 60 s", append(slow30s(), nSamples(31*time.Second, 10)...), 90 * time.Second, 90 * ms, true},
+		{"all older than 60 s", nSamples(0, 10), 70 * time.Second, 0, false},
 	} {
 		tl := newTail(1)
 		for _, s := range c.samples {
@@ -34,9 +34,6 @@ func TestTailThresholdIsTheP90OfTheLastMinute(t *testing.T) {
 		}
 	}
 }
-
-// tenSamples is first-byte times of 10 to 100 ms, one a second from start.
-func tenSamples(start time.Duration) []firstByte { return nSamples(start, 10) }
 
 // nSamples is n first-byte times of 10, 20, … ms, one a second from start.
 func nSamples(start time.Duration, n int) []firstByte {

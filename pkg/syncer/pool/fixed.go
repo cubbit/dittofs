@@ -89,6 +89,7 @@ const (
 	tailWindow       = 60 * time.Second
 	tailPercentile   = 90
 	tailSharePercent = 5
+	percent          = 100
 
 	// tailSlots is the window's per-second counts, one slot a second.
 	tailSlots = int(tailWindow / time.Second)

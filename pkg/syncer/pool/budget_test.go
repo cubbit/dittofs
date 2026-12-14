@@ -21,8 +21,9 @@ func TestBucketHoldsTheReserveForDemand(t *testing.T) {
 	}{
 		{"pool 128", 128, 96, 32},
 		{"pool 4", 4, 3, 1},
-		{"pool 2", 2, 1, 1},
-		{"pool 1", 1, 0, 1},
+		{"pool 2", 2, 2, 0},
+		// A pool of one still retries background once: the reserve is checked before the take.
+		{"pool 1", 1, 1, 0},
 	} {
 		b := newBucket(c.pool)
 		if got := drain(&b, false, 2*c.pool); got != c.background {
@@ -42,28 +43,28 @@ func TestBucketHoldsTheReserveForDemand(t *testing.T) {
 	}
 }
 
-// Refunds that lift the bucket to just under a token above the reserve leave
-// background refused; the next refund lets one background take through.
-func TestBucketBackgroundJustAboveTheReserve(t *testing.T) {
+// At the reserve's edge: background is refused while the bucket holds no
+// more than the reserve, and granted one tenth above it; demand is granted
+// one tenth below it.
+func TestBucketReserveEdge(t *testing.T) {
 	const pool = 128
-	b := newBucket(pool)
-	drain(&b, false, 2*pool)
-	reserve := b.capacity / reserveDen
-	if b.tenths != reserve {
-		t.Fatalf("tenths after background drained = %d, want the reserve %d", b.tenths, reserve)
-	}
-	for range tokenTenths - 1 {
-		b.refund()
-	}
-	if b.take(false) {
-		t.Fatalf("background take at %d tenths, the reserve %d plus nine, = true, want false", b.tenths, reserve)
-	}
-	b.refund()
-	if !b.take(false) {
-		t.Fatalf("background take at %d tenths, a token above the reserve, = false, want true", b.tenths)
-	}
-	if b.tenths != reserve {
-		t.Fatalf("tenths after that take = %d, want the reserve %d", b.tenths, reserve)
+	capacity := int64(pool) * tokenTenths
+	reserve := capacity / reserveDen
+	for _, c := range []struct {
+		name   string
+		tenths int64
+		demand bool
+		want   bool
+	}{
+		{"background a tenth below the reserve", reserve - 1, false, false},
+		{"background at the reserve", reserve, false, false},
+		{"background a tenth above the reserve", reserve + 1, false, true},
+		{"demand a tenth below the reserve", reserve - 1, true, true},
+	} {
+		b := bucket{tenths: c.tenths, capacity: capacity}
+		if got := b.take(c.demand); got != c.want {
+			t.Errorf("%s: take at %d tenths = %v, want %v", c.name, c.tenths, got, c.want)
+		}
 	}
 }
 
