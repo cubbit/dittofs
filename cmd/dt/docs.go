@@ -56,8 +56,11 @@ func newDocs() *cobra.Command {
 			} {
 				before, rest, begun := strings.Cut(updated, b.begin)
 				_, after, ended := strings.Cut(rest, b.end)
-				if !begun || !ended {
-					return fmt.Errorf("%s: no %s followed by %s", suitesDoc, b.begin, b.end)
+				// A marker found twice, as a rebase that duplicates a block
+				// leaves it, is refused too: the copy dt doesn't write would
+				// stay stale for good.
+				if !begun || !ended || strings.Count(updated, b.begin) != 1 || strings.Count(updated, b.end) != 1 {
+					return fmt.Errorf("%s: want one %s followed by one %s", suitesDoc, b.begin, b.end)
 				}
 				if next := before + b.block + after; next != updated {
 					stale = append(stale, fmt.Sprintf("%s: %s differs from %s; run test/harness/bin/dt docs and commit the result", suitesDoc, b.what, b.from))

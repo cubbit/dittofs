@@ -61,7 +61,7 @@ func Grade(tests []report.Test, listed bool, entries []Entry, at map[string]stri
 				t.Status, t.RawStatus, t.Grade = report.Skipped, report.Failed, report.Known
 				t.Reason = "only its subtests failed, and they are known failures"
 			case e >= 0:
-				t.Reason = notCovered(apply[e])
+				t.Reason = notCovered(apply[e], t.Message)
 			}
 		case report.Skipped:
 			switch e := entryFor(apply, t.Name, "skip"); {
@@ -71,7 +71,7 @@ func Grade(tests []report.Test, listed bool, entries []Entry, at map[string]stri
 				t.Grade, t.Reason, t.Issue = report.ExpectedSkip, apply[e].Reason, apply[e].Issue
 			default:
 				if e >= 0 {
-					t.Reason = notCovered(apply[e])
+					t.Reason = notCovered(apply[e], t.Message)
 				}
 				// decision: rawStatus is set here too, since grading changed
 				// the status; it is set whenever a grade changes the status,
@@ -147,7 +147,10 @@ func describes(entries []Entry, t report.Test, status string) bool {
 
 // notCovered is the reason of a result its entry matches by name but not by
 // message: it is graded as if it had no entry, and the reason says why.
-func notCovered(e Entry) string {
+func notCovered(e Entry, message string) string {
+	if panicked.MatchString(message) {
+		return "known.yaml lists it, but it panicked, which no entry covers"
+	}
 	return fmt.Sprintf("known.yaml lists it, but only with a message containing %q", e.Message)
 }
 

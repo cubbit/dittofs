@@ -139,10 +139,17 @@ func (e Entry) applies(at map[string]string) bool {
 // covers reports whether the entry describes a result with this message: any
 // message, unless the entry names text the message must contain, so a test
 // that fails or skips for another reason than the one listed is graded as if
-// it had no entry.
+// it had no entry. A message holding a panic is never covered: no entry
+// excuses a crash (RFC 29 section 4.6), even one after the listed failure, as
+// in a cleanup.
 func (e Entry) covers(message string) bool {
-	return strings.Contains(message, e.Message)
+	return strings.Contains(message, e.Message) && !panicked.MatchString(message)
 }
+
+// panicked matches the line a panic that ends a test binary starts its report
+// with: the runtime writes it unindented, where a test's own log lines are
+// indented under its name.
+var panicked = regexp.MustCompile(`(?m)^panic: `)
 
 // matches reports whether the entry stands for the result named name: as
 // Match has it, or, for a quarantine entry, which names one test, exactly.
