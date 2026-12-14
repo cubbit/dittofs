@@ -6,12 +6,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -23,33 +24,19 @@ import (
 // A file evicted after its offload is read from the remote store alone.
 
 // smallBatchEntries is the store transaction's entry limit the clone rows
-// force, the smallest the store accepts: less the five fixed records the key
-// budget sets aside, it leaves K at nine, above the seven one item needs. A
+// force, a limit that leaves K at nine: less the five fixed records the key
+// budget sets aside, above the seven one item needs. A
 // phase-2 batch then takes one item of each kind, as it does for any K below
 // 54, since a batch reserves four keys and splits the rest over five kinds of
 // ten keys each; so the batches a clone takes follow its carved chunks, at
 // least one each, which the rows assert before they clone.
 const smallBatchEntries = 14
 
-// The carver's Target the clone rows count chunks at: the fixture's, RFC 13
-// Appendix B's 256 KiB, whose chunks are at most four times it. The rows
-// assert the chunk count they need rather than derive it from this.
-
-// waitFor waits, in real time, for cond to hold, failing the row naming what
-// never did once the backstop passes: what the engine's own goroutines do
-// after the test clock moves happens in real time. It is the engine_conformance
-// rows' eventually, under a name this tag's files can share with them.
-func waitFor(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(backstop); !cond(); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %v", what, backstop)
-		}
-	}
-}
-
 // carvedAtLeast fails the row unless the first n bytes of file id carve into
-// at least want chunks, so a clone of them takes at least want batches.
+// at least want chunks, so a clone of them takes at least want batches. The
+// rows count on the fixture carver's Target, RFC 13 Appendix B's 256 KiB,
+// whose chunks are at most four times it, and assert the count rather than
+// derive it.
 func carvedAtLeast(t *testing.T, f *enginetest.Fixture, id entity.FileID, n int64, want int) {
 	t.Helper()
 	if got := len(chunksOf(t, f, id, n)); got < want {
@@ -151,12 +138,24 @@ func cloneCursor(t *testing.T, f *enginetest.Fixture, id entity.FileID) int64 {
 
 // orphaned reports whether open state's table reported file id an orphan.
 func orphaned(f *enginetest.Fixture, id entity.FileID) bool {
-	for _, c := range f.ClosedReports() {
-		if c.File == id && c.Result.Orphan {
-			return true
-		}
+	return slices.ContainsFunc(f.ClosedReports(), func(c enginetest.Closed) bool { return c.File == id && c.Result.Orphan })
+}
+
+// unlinkThroughOpens unlinks name from the share's root with the file's
+// durable opens taken from open state's table, as the service does, so the
+// table knows the file has no entry and can report it an orphan.
+func unlinkThroughOpens(t *testing.T, f *enginetest.Fixture, name string, id entity.FileID) {
+	t.Helper()
+	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
+	recs, commit, err := f.Opens.Opens().Durable(t.Context(), key)
+	if err != nil {
+		t.Fatalf("the durable opens of %s: %v", name, err)
 	}
-	return false
+	_, err = f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte(name), recs...)
+	commit(err == nil)
+	if err != nil {
+		t.Fatalf("unlink %s: %v", name, err)
+	}
 }
 
 // Offload [0, 4 MiB), overwrite [1, 2 MiB) and Commit, then drop the
@@ -307,13 +306,25 @@ func TestRFC8A_Reresolution(t *testing.T) {
 	// Each relocation lands between one resolution and its get, so the read
 	// re-resolves twice, each answer naming a new location.
 	for i := range 2 {
-		recv(t, entered, fmt.Sprintf("resolution %d of the read, before its get", i+1))
+		select {
+		case <-entered:
+		case err := <-read:
+			t.Fatalf("the read answered %v after relocation %d, want it re-resolved", err, i)
+		case <-time.After(backstop):
+			t.Fatalf("resolution %d of the read, before its get: never happened within %v", i+1, backstop)
+		}
 		if err := f.Relocate(bounded(t), a, 0); err != nil {
 			t.Fatalf("relocate the read's chunk: %v", err)
 		}
 		next()
 	}
-	recv(t, entered, "the read's third resolution, after two relocations")
+	select {
+	case <-entered:
+	case err := <-read:
+		t.Fatalf("the read answered %v after relocation 2, want it re-resolved", err)
+	case <-time.After(backstop):
+		t.Fatalf("the read's third resolution, after two relocations: never happened within %v", backstop)
+	}
 	release()
 	if err := recv(t, read, "the read across two relocations"); err != nil || !bytes.Equal(got, p) {
 		t.Errorf("the read across two relocations = %v, or other bytes; want the file's bytes", err)
@@ -378,15 +389,15 @@ func TestRFC8A_ZeroRefUnderAnOverwrite(t *testing.T) {
 	}
 }
 
-// A clone onto a cold F while F is written outside the cloned extent, at a
-// stall before its phase 1, one between its phases and one between two of
-// its phase-2 batches: every acknowledged write outside the extent reads back
+// A clone of a source of at least two carved chunks onto a cold F while F
+// is written outside the cloned extent, at a stall before its phase 1, one
+// between its phases and one between two of its phase-2 batches: every acknowledged write outside the extent reads back
 // from the journal, and again after F is offloaded and evicted. F is cold
 // before the clone, so it holds refs outside the extent, which a clone that
 // drops refs by file rather than by extent loses.
 func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	f := enginetest.NewWithSmallBatches(t, smallBatchEntries, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
-	const n = 4 * mebi // at least four carved chunks, so phase 2 takes several batches
+	const n = 4 * mebi // at least two carved chunks, so phase 2 takes two batches or more
 	s := pattern(n, 61)
 	src := cold(t, f, "src", s)
 	carvedAtLeast(t, f, src, n, 2)
@@ -594,9 +605,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			default:
 			}
 		}
-		// Best effort: a release that answered late would slip past both
-		// checks, which see only what had answered by then.
-		silent("as soon as it was answered pending")
+		// Best effort: a release that answered late would slip past it.
 		silent("just before the clone's batches were released")
 		f.ReleaseBatches()
 		if err := recv(t, cloned, "the clone"); err != nil {
@@ -636,9 +645,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
 		}()
 		recv(t, entered, "the clone's phase 1")
-		if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("src")); err != nil {
-			t.Fatalf("unlink the source: %v", err)
-		}
+		unlinkThroughOpens(t, f, "src", src)
 		stalled, releaseRelease := f.HoldNextRelease()
 		retry, err := f.E.Delete(bounded(t), f.Share.ID, src)
 		if err != nil || retry == nil {
@@ -676,6 +683,11 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		}
 		if orphaned(f, src) {
 			t.Error("open state reported the source an orphan while the clone's Release of it is stalled, want its hold still open")
+		}
+		select {
+		case err := <-run:
+			t.Fatalf("the release run answered %v while the clone's Release of the source is stalled, want it to wait for the Release", err)
+		default:
 		}
 		releaseRelease()
 		if err := recv(t, run, "the release run after Release returned"); err != nil {

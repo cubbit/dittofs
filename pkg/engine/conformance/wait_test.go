@@ -1,0 +1,24 @@
+//go:build engine_conformance || engine_offload
+
+package conformance
+
+import (
+	"testing"
+	"time"
+)
+
+// backstop bounds every wait on an event, so a row whose event never comes
+// fails naming it rather than hanging.
+const backstop = time.Minute
+
+// eventually waits, in real time, for cond to hold, failing the row naming
+// what never did once the backstop passes: what the engine's own goroutines
+// do after the test clock moves happens in real time.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(backstop); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within %v", what, backstop)
+		}
+	}
+}

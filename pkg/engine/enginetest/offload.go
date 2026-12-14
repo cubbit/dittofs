@@ -197,9 +197,11 @@ func (f *Fixture) HoldNextRelease() (entered <-chan struct{}, release func()) {
 	return nil, nil
 }
 
-// Relocate moves the chunk-th chunk of file id's refs, in offset order, to a
-// new block, repoints its chunk record there and sweeps the old block from
-// the remote store, as garbage collection's relocation does, and returns its
+// Relocate moves every live chunk of the block holding the chunk-th chunk of
+// file id's refs, in offset order, to a new block, repoints their chunk
+// records there and sweeps the old block from the remote store, as garbage
+// collection's relocation does, so no chunk the old block carried reads
+// Lost, and returns its
 // error; it never fails the test itself, and ends with ctx. It refuses by
 // name until the fixture composes relocation.
 func (f *Fixture) Relocate(ctx context.Context, id entity.FileID, chunk int) error {
@@ -208,14 +210,16 @@ func (f *Fixture) Relocate(ctx context.Context, id entity.FileID, chunk int) err
 	return nil
 }
 
-// ClosedReports is every close open-state's table reported to its Sink since
-// the engine running now started, in order, an orphan's included: a file
-// whose last entry and last open are gone, the clone's hold on it among
-// them. It refuses by name until the fixture keeps the table's reports.
+// ClosedReports is every close open state's table reported to its Sink since
+// the engine running now started, oldest first, an orphan's included: a file
+// whose last entry and last open are gone, the clone's hold on it among them.
+// It reports nothing while WithCompose's service is the table's Sink, which
+// no offload row composes.
 func (f *Fixture) ClosedReports() []Closed {
-	f.t.Helper()
-	f.t.Fatal(refuse("the open-state table's close reports"))
-	return nil
+	if f.svc != nil {
+		return nil
+	}
+	return f.sink.Load().ClosedCalls()
 }
 
 // ChunkAt is the block holding the chunk whose ref covers offset off of file

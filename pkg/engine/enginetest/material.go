@@ -46,7 +46,8 @@ func (f *Fixture) MarkRecordDestroyed(ns entity.NamespaceID) {
 
 // DestroyCurrent destroys namespace ns's current material and, unlike
 // DestroyDataKey, installs no replacement: the namespace has no current
-// material after it. It refuses by name until the fixture composes the
+// material after it, and the provider answers keys.ErrMaterialDestroyed for
+// it from the call on, never unavailable. It refuses by name until the fixture composes the
 // chain's key provider.
 func (f *Fixture) DestroyCurrent(ns entity.NamespaceID) {
 	f.t.Helper()
@@ -66,20 +67,24 @@ func (f *Fixture) HoldBetweenPinAndCommit() (entered <-chan struct{}, release fu
 // HoldBetweenCommitAndMark holds the next offload attempt after its commit
 // transaction and before its Mark, until release is called; entered is
 // closed once the attempt reaches the hold. The hold holds no lock a destroy
-// notice's Unmark takes, so a destroy made while it holds can unmark. It
-// refuses by name until the fixture composes the offload pass.
+// notice takes, so a destroy made while it holds records the material
+// destroyed before the Mark runs. It refuses by name until the fixture
+// composes the offload pass.
 func (f *Fixture) HoldBetweenCommitAndMark() (entered <-chan struct{}, release func()) {
 	f.t.Helper()
 	f.t.Fatal(refuse("the hold between an attempt's commit and its mark"))
 	return nil, nil
 }
 
-// HoldNextUnmark holds the engine's next Unmark, the one a destroy notice
-// makes of the extents the destroyed material covered, before it reaches the
-// journal, until release is called; entered is closed once the Unmark
-// reaches the hold. The hold also ends when the engine's context does, so a
-// Crash under it stops the old engine at once; a crash while it holds leaves
-// the bits set for the restart's reseed. It refuses by name until the fixture can hold the
+// HoldNextUnmark holds the destroy notice's next Unmark of the extents the
+// destroyed material covered, until release is called; entered is closed once
+// the notice reaches the hold. The hold sits after the notice has recorded the
+// material destroyed and before it takes the lock its Unmark shares with
+// Mark's check of "reported destroyed" (RFC 8 §10.4), so a Mark meanwhile sees
+// the material destroyed and leaves its extents unmarked on its own. The hold
+// also ends when the engine's context does, so a Crash under it stops the old
+// engine at once; a crash while it holds leaves the bits set for the
+// restart's reseed. It refuses by name until the fixture can hold the
 // notice's Unmark.
 func (f *Fixture) HoldNextUnmark() (entered <-chan struct{}, release func()) {
 	f.t.Helper()

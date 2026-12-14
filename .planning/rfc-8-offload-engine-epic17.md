@@ -416,7 +416,7 @@ pkg/engine/
 pkg/engine/enginetest/
   fake.go                           T17.5  the in-memory journal's Fill and the Fill fault wrapper; T17.6 its Extents
   journal_test.go                   T17.5, T17.6  Fill and Extents agreement with the real journal
-  offload.go                        T17.9  FailNextFill, HoldBetweenReadSteps, HoldAfterResolution, HoldNextRelease, ClosedReports, ChunkAt, Evict
+  offload.go                        T17.9  FailNextFill, HoldBetweenReadSteps, HoldAfterResolution, HoldNextRelease, ChunkAt, Evict
   fixture.go                        T17.9  HoldBetweenBatches, fixture-only, at the traced removal_batch span
   components.go                     T17.6  WithoutReadahead
 pkg/engine/conformance/
@@ -867,11 +867,12 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   error) (fired <-chan struct{})`, T17.5's kind-3 wrapper around the handle's `Fill`, over the real
   journal's handle, closing `fired` once it failed;
   `HoldBetweenReadSteps() (entered <-chan struct{}, release func())`, the per-instance hook T17.2
-  added; `HoldAfterResolution() (entered <-chan struct{}, release func())`, a per-instance hook
-  between each resolution of a read and its get, re-resolutions included, `(entered <-chan
-  struct{}, next, release func())`; `HoldNextRelease() (entered <-chan struct{}, release func())`
-  on a clone's `CloneHold.Release`; `ClosedReports() []Closed`, the open-state table's close
-  reports kept by the fixture's Sink; `HoldBetweenBatches() (entered <-chan struct{}, release
+  added; `HoldAfterResolution() (entered <-chan struct{}, next, release func())`, a per-instance
+  hook between each resolution of a read and its get, re-resolutions included;
+  `HoldNextRelease() (entered <-chan struct{}, release func())` on a clone's `CloneHold.Release`,
+  read in the rows through epic 12's `ClosedReports`, built already: the fixture's own `Sink`
+  is the open-state table's whenever no service is composed, and the offload rows never compose
+  one; `HoldBetweenBatches() (entered <-chan struct{}, release
   func())`, the removal loop held between a clone's first and second phase-2 batches, fixture-only
   at the traced `removal_batch` span as `HoldBatches` is, with no engine work; `ChunkAt(id
   entity.FileID, off int64) (block remote.Name, at int64)`, read from the chunk record; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the

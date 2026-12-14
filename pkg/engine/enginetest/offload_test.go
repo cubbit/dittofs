@@ -9,6 +9,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
 )
 
 // Offloaded reports exactly the extents whose bit the real journal set, and
@@ -106,4 +107,20 @@ func TestBlockRecordsReadsTheIntentAndTheBlock(t *testing.T) {
 		t.Fatalf("Abandon: %v", err)
 	}
 	check("once abandoned", name, false, true)
+}
+
+// ClosedReports is what the running engine's open-state table reported to
+// the fixture's Sink: a report reaches it, and a restart, whose table has a
+// Sink of its own, starts with none.
+func TestClosedReportsAreTheRunningTablesSink(t *testing.T) {
+	f := New(t)
+	_, id := f.File("a")
+	f.sink.Load().Closed(id, openstate.CloseResult{Orphan: true})
+	if got, want := f.ClosedReports(), []Closed{{File: id, Result: openstate.CloseResult{Orphan: true}}}; !slices.Equal(got, want) {
+		t.Fatalf("ClosedReports after one report = %v, want %v", got, want)
+	}
+	f.Restart()
+	if got := f.ClosedReports(); len(got) != 0 {
+		t.Errorf("ClosedReports after a restart = %v, want none: the new table reported nothing", got)
+	}
 }

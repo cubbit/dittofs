@@ -509,7 +509,7 @@ pkg/engine/
   policy_test.go evict_test.go material_test.go capacity_test.go repack_test.go  T18.2 to T18.9
   enginetest/fake.go      T18.1  FakeHandle.Release and Unmark, FakeJournal.Inspect over the existing segment model
   enginetest/journal_test.go  T18.1  the three calls agree with the journal
-  enginetest/material.go  T18.5  WithChain's provider over kvstore's KeyRecords; T18.6 the material controls made real
+  enginetest/material.go  T18.5  WithChain's provider over kvstore's KeyRecords; T18.6 the material controls and HoldNextUnmark made real
   enginetest/space.go     T18.7  MeasuredDrain made real
   conformance/            T18.3, T18.6, T18.7, T18.8, T18.9  the rows green, or their messages rewritten
 pkg/metadata/kvstore/
@@ -832,7 +832,12 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   fixture's provider and pipeline: `DestroyDataKey`, `DestroyMasterKey`, `MarkRecordDestroyed`,
   `DestroyCurrent`, and the two holds through the pipeline's per-instance hooks; `DestroyDataKey`
   and `MarkRecordDestroyed` install a fresh current data key, `DestroyMasterKey` and
-  `DestroyCurrent` none;
+  `DestroyCurrent` none, `DestroyCurrent` leaving the provider answering `ErrMaterialDestroyed`;
+  `HoldNextUnmark()`, a per-instance hook in the destroy notice, which sits after the notice records
+  the material destroyed and before it takes the lock its `Unmark` shares with Mark's check of
+  "reported destroyed" (RFC 8 §10.4), and which also ends when the engine's context does, so a
+  `Crash` under it stops the old engine at once: the commit-to-mark leg holds it throughout, so
+  only Mark's own check leaves the bits clear, and epic 19's crash row crashes under it;
   `TestRFC8A_DestroyedMaterial` green over the in-memory journal, its entry's `message:` rewritten
   to the real journal's `Unmark` `ErrNotImplemented` until S6, removed once it passes.
   `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` keeps its entry, for epic 19.

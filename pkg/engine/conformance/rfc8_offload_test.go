@@ -52,9 +52,6 @@ const (
 	removalBackoff = time.Second
 	// listPage is the names one list of the remote store asks for.
 	listPage = 1000
-	// backstop bounds every wait on an event, so a row whose event never
-	// comes fails naming it rather than hanging.
-	backstop = time.Minute
 )
 
 // Of three block commits of one pass, the middle block's fails: the journal

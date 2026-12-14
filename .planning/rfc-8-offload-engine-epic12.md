@@ -467,7 +467,8 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   relocation or a truncate meanwhile leaves the get an absent block; `HoldNextRelease() (entered
   <-chan struct{}, release func())` on a clone's `CloneHold.Release`, open state's `CloneClose`;
   `ClosedReports() []Closed`, every close open state's table reported to its Sink, an orphan's
-  included, where "open state reports the source an orphan" is read; `HoldBetweenBatches()
+  included, where "open state reports the source an orphan" is read, real from the start: the
+  fixture's `Sink` is the table's whenever no service is composed; `HoldBetweenBatches()
   (entered <-chan struct{}, release func())`, in `fixture.go` beside `HoldBatches`, the removal loop
   held at the traced span of a clone's second phase-2 batch, a fixture-only control; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at
   int64)`, the block and position of the chunk covering `off`, from its chunk record, where a row
@@ -560,8 +561,10 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `MarkRecordDestroyed` install a fresh current data key, `DestroyCurrent` none, and
   `DestroyDataKey` waits for nothing, so the data-key leg waits for the notice's `Unmark` through
   the journal's bits and a destroy made under `HoldBetweenCommitAndMark` cannot deadlock on it;
-  and `HoldNextUnmark() (entered <-chan struct{}, release func())`, the destroy notice's `Unmark`
-  held before the journal, made real by epic 19 with the crash row, which crashes while it holds. The quota, `413`, `403` and outage legs
+  and `HoldNextUnmark() (entered <-chan struct{}, release func())`, the destroy notice held after it
+  records the material destroyed and before it takes the lock its `Unmark` shares with Mark's check
+  (RFC 8 §10.4), made real by epic 18's T18.6, whose commit-to-mark leg holds it throughout, and used
+  by epic 19's crash row, which crashes while it holds. The quota, `413`, `403` and outage legs
   are `Fail` rules on `Remote()`.
 
   | Row | Test | Asks | Message at S2 | Green |
@@ -569,7 +572,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   | §2.5 clone resumed at a full limit, remote half | `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` | c, ch, s; `CrashAll` | carver | 18 |
   | §10.2 retry later, store legs | `TestRFC8A_RetryLaterAtTheStore` | c, ch, s | carver | 18 |
   | §10.4 destroyed material | `TestRFC8A_DestroyedMaterial` | c, ch, s | carver | 18 |
-  | §10.4 destroyed material, crash before `Unmark` | `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` | c, ch, s, `WithRefs` | carver | 19 |
+  | §10.4 destroyed material, crash before `Unmark` | `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` | c, ch, s, `WithRefs`; `HoldNextUnmark` (18) | carver | 19 |
   | §3.2 no gate is safety | `TestRFC8A_NoGateIsSafety` | `WithoutGates` | `fixture: the gates' switch is not built` | 16 |
 - **Acceptance criteria:**
   - Each row is written whole as R38 to R40 state it and graded known at its message.
@@ -727,8 +730,8 @@ A suggestion only: one pull request per subtask works as well.
 - **The one-source-state row clones 16 MiB, not the RFC row's 1 GiB (user decision, 2026-12-14).**
   The fixture's journal holds 64 MiB, so 1 GiB cannot be held dirty or copied. The departure is
   accepted on three conditions, all met by `TestRFC8A_OneSourceState/batches`: at least four
-  batches. `NewWithSmallBatches` at 14 entries, the smallest limit `keyBudget` accepts (it sets five
-  fixed records aside, leaving K nine), gives one item per kind per batch, as any K below 54 does
+  batches. `NewWithSmallBatches` at 14 entries, a limit that leaves K at nine (`keyBudget` sets five
+  fixed records aside), gives one item per kind per batch, as any K below 54 does
   (`resumeBatch` reserves four keys and splits the rest over five kinds of ten keys). So the batch
   count follows the carved chunks, not K: only [0, 15 MiB) is carved before the clone, and the row
   asserts at least four carved chunks, at the fixture's 256 KiB Target that epic 15 composes, so a

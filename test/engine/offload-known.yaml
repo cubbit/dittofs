@@ -298,7 +298,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 10.4 destroyed material, the commit-to-mark leg: a destroy between an attempt''s Commit and its Mark leaves the extents unmarked. Also waits on the material controls (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  reason: 'RFC 8 section 10.4 destroyed material, the commit-to-mark leg: a destroy between an attempt''s Commit and its Mark leaves the extents unmarked, the notice held throughout by HoldNextUnmark, so only Mark''s own check clears them. Also waits on the material controls and HoldNextUnmark (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
   issue: '#6194'
 
 - test: TestRFC8A_DestroyedMaterial/no-current
@@ -314,7 +314,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 10.4 destroyed material, the crash leg: a crash after a destroy and before its Unmark is cleared by the reseed before any of those extents is evicted, and the content is offered again. Waits on the fixture composing the carver and the chain (epic 15), the syncer with the offload pass (epic 16), the material controls (epic 18), and on Refs and the restart''s reseed (epic 19), which turns it green.'
+  reason: 'RFC 8 section 10.4 destroyed material, the crash leg: a crash after a destroy and before its Unmark is cleared by the reseed before any of those extents is evicted, and the content is offered again. Waits on the fixture composing the carver and the chain (epic 15), the syncer with the offload pass (epic 16), the material controls and HoldNextUnmark, the hold of the destroy notice it crashes under (epic 18), and on Refs and the restart''s reseed (epic 19), which turns it green.'
   issue: '#6315'
 
 - test: TestRFC8A_NoGateIsSafety

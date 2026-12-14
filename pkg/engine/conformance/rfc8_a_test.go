@@ -42,18 +42,6 @@ func read(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64, n in
 	return p
 }
 
-// eventually waits, in real time, for cond to hold: what the engine's own
-// goroutines do after the test clock moves happens in real time.
-func eventually(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !cond(); {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within 10s", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
 // durable reports whether a crash now would leave p in some file of the
 // journal's directory.
 func durable(f *enginetest.Fixture, p []byte) bool {
