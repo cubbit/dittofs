@@ -1784,7 +1784,7 @@ an export key's rotation is the one that reaches every location
 export; one rotated after it is needed only where relocation re-encoded that
 backup's chunks, which is in the bucket, beside its `keys` object. The call that
 rotates or re-wraps owns these puts: it makes them through the namespace's
-remote store, retries them with backoff, and returns once the bucket's put has
+remote store, retries them with backoff, and, except as above, returns once the bucket's put has
 succeeded, leaving each location's put to the next writer of a version there,
 which brings that location's object up to date first.
 **Every version of a `keys` object is authenticated.** Each carries a sequence,

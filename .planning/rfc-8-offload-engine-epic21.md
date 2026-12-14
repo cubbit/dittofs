@@ -563,6 +563,9 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
     serves under, with no `Bind` between (D12).
   - `KeysObjects` resolves a namespace registered by a create in flight, at its store and prefix,
     before its record commits, and gives it no place once the create fails.
+  - A namespace created while the node composed no remote tier has its keys, and its `keys` object
+    put, once the flag composing the tier is on: the RFC 5 plan's §6.1 row on keys for namespaces
+    created before the remote tier was on, which this epic owns.
 - **Tests:** at the engine's read, which the filesystem calls, over `nodetest` with the in-memory
   store: a block written, the node restarted, read back verified (catches a chain rebuilt from other
   material); a provider failed through the RFC 5 plan's fault wrapper around `keystest`'s provider

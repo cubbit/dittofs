@@ -193,7 +193,7 @@ tests can cite them. Where another epic does the rest, the row says so.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R14 | Every namespace has a chunk-ID key and an export key from its creation, and an encrypting one its first data key and chunking key too: creating a namespace creates its keys (E6 makes them) | MUST | RFC 5 Appendix B.2 | T9.4 |
+| R14 | Every namespace has a chunk-ID key and an export key from its creation, and an encrypting one its first data key and chunking key too: creating a namespace creates its keys (E6 makes them); a namespace created while the node composes no remote tier gets its keys later, the plan's §6.1 row owned by RFC 8's epic 21 | MUST | RFC 5 Appendix B.2 | T9.4 |
 | R15 | Where a namespace encrypts, a key-file master key must have passed its escrow check: until it has, creating an encrypting namespace is refused with `ErrNotEscrowed`, naming the key, and nothing is created. The same rule for catalog backups is RFC 26's | MUST | RFC 5 Appendix B.2, §8.2 T18; RFC 13 §4.2, §9 ("§7 key table") | T9.4 |
 | R16 | The escrow check is a setup step: the operator hands the off-host copy back once, the provider checks it (E6), and the pass is recorded in the store configuration so that it holds across restarts | MUST | RFC 5 Appendix B.2; RFC 13 §4.2; E6 D6 | T9.3 |
 | R17 | T18's API clause: on a key-file provider without a verified escrow, creating an encrypting namespace through the API is refused with `ErrNotEscrowed`; after the escrow check passes, it succeeds | test row | RFC 5 §8.2 T18 | T9.4 |
