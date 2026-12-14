@@ -160,5 +160,17 @@ for input in "" "not json" '{"data":null}'; do
 	fi
 done
 
+# Nor does an answer without a count, which cannot show that all was fetched.
+for count in reviewThreads reviews; do
+	out=$(answer "[$APPROVED]" '[]' ".data.repository.pullRequest.$count.totalCount = null" | "$SCRIPT" --verdict 2>/dev/null)
+	status=$?
+	if [ "$status" -ne 2 ] || [ -n "$out" ]; then
+		FAILURES=$((FAILURES + 1))
+		echo "FAIL: no verdict without the $count count: exit $status, printed $out; want exit 2 and nothing"
+	else
+		echo "ok: no verdict without the $count count"
+	fi
+done
+
 [ "$FAILURES" -eq 0 ] || { echo "$FAILURES failed"; exit 1; }
 echo "all passed"

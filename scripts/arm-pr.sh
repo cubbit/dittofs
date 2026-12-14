@@ -40,9 +40,11 @@ set -euo pipefail
 # gone account's thread is not taken for the author's own. The approval side
 # does not filter bots: GitHub counts only writers there, and a bot with write
 # access that approves is trusted as a writer. Filter it if a bot ever
-# approves on its own.
+# approves on its own. An answer without its thread or review count yields no
+# verdict, since it cannot show that every thread and review was fetched.
 # shellcheck disable=SC2016 # the $ names are jq's, not the shell's
 verdict='.data.repository.pullRequest | .headRefOid as $h | (.author.login // "(a deleted account)") as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
+    | if [$t.totalCount, .reviews.totalCount] | all(type == "number") then . else error("an answer without its counts") end
     | "\\b(issue|objection)\\s*\\(blocking\\)" as $tag
     | [.reviews.nodes[] | select(.author.__typename == "User" and .author.login != $me and .state != "DISMISSED")
        | .at = ([.submittedAt, .lastEditedAt // empty] | max)] as $v
