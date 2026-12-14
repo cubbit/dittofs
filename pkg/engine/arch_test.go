@@ -26,6 +26,7 @@ var archTable = []archtest.Row{
 			"pkg/remote",
 			"pkg/vfs/vfserr",
 			"pkg/workqueue",
+			"internal/statfs",
 		},
 		But:  []string{"pkg/journal/internal/platform/platformtest"},
 		Libs: archtest.EntityLibs("golang.org/x/sys/..."),
