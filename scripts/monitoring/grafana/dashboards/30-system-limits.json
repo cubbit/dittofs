@@ -69,7 +69,7 @@
         "includeAll": true,
         "allValue": ".*",
         "sort": 1,
-        "regex": "",
+        "regex": "/^(?<value>(?<text>.{8}).*)$/",
         "options": [],
         "current": {}
       },
@@ -81,14 +81,14 @@
           "type": "prometheus",
           "uid": "prometheus"
         },
-        "definition": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
-        "query": "label_values(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\"}, share)",
+        "definition": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
+        "query": "label_values({__name__=~\"dittofs_journal_share_.*\",instance=~\"$instance\",journal=~\"$journal\",share!=\"\"}, share)",
         "refresh": 2,
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
         "sort": 1,
-        "regex": "",
+        "regex": "/^(?<value>(?<text>.{8}).*)$/",
         "options": [],
         "current": {}
       },
@@ -478,52 +478,56 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Allocated journal bytes as a fraction of the configured maximum. Yellow at 70%, red at 90%. With no maximum configured the panel says so rather than drawing a ratio.",
+      "description": "Allocated journal bytes as a fraction of the configured maximum. The label shows used / maximum; yellow at 70%, red at 90%. With no maximum configured the bar says 'no max' rather than drawing a ratio.",
       "fieldConfig": {
         "defaults": {
-          "max": 1,
-          "min": 0,
-          "noValue": "no metrics",
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "yellow",
-                "value": 0.7
-              },
-              {
-                "color": "red",
-                "value": 0.9
-              }
-            ]
+          "color": {
+            "mode": "thresholds"
           },
-          "unit": "percentunit",
           "mappings": [
             {
               "type": "value",
               "options": {
                 "-1": {
-                  "text": "no maximum configured",
-                  "color": "green"
+                  "color": "green",
+                  "text": "no max"
                 }
               }
             }
-          ]
+          ],
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          },
+          "unit": "percentunit"
         },
         "overrides": []
       },
       "gridPos": {
         "h": 6,
-        "w": 6,
+        "w": 12,
         "x": 0,
         "y": 18
       },
       "id": 7,
       "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -531,7 +535,15 @@
           "fields": "",
           "values": false
         },
-        "showThresholdMarkers": true
+        "showUnfilled": true,
+        "sizing": "manual",
+        "minVizHeight": 24,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 10,
+          "valueSize": 14
+        },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
@@ -540,25 +552,28 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "(dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} * 0 - 1)",
+          "expr": "label_replace((label_join(label_replace(label_replace(label_replace(((dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} and dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} > 0) or (dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} * 0 - 1)) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_used_bytes{instance=~\"$instance\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"} / 1073741824, 0.001)) * on(instance,journal) group_left(limit_raw) count_values by (instance,journal) (\"limit_raw\", dittofs_journal_max_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{instance}} {{journal}} used",
-          "range": true,
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Capacity used",
-      "type": "gauge"
+      "type": "bargauge"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Index entries as a fraction of their limit. Content writes and fills are refused at the bound; removals and splits can carry the count above it.",
+      "description": "Index entries as a fraction of their limit. The label shows current entries / limit. Content writes and fills are refused at the bound; removals and splits can carry the count above it.",
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
           "max": 1,
           "min": 0,
           "thresholds": {
@@ -584,12 +599,14 @@
       },
       "gridPos": {
         "h": 6,
-        "w": 6,
-        "x": 6,
+        "w": 12,
+        "x": 12,
         "y": 18
       },
       "id": 8,
       "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -597,7 +614,15 @@
           "fields": "",
           "values": false
         },
-        "showThresholdMarkers": true
+        "showUnfilled": true,
+        "sizing": "manual",
+        "minVizHeight": 24,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 10,
+          "valueSize": 14
+        },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
@@ -606,25 +631,28 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((label_join((dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_extent_count{instance=~\"$instance\",journal=~\"$journal\"}, 1)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_extent_limit{instance=~\"$instance\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{instance}} {{journal}} used",
-          "range": true,
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Index entries used",
-      "type": "gauge"
+      "type": "bargauge"
     },
     {
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Open segment descriptors as a fraction of their limit.",
+      "description": "Open segment descriptors as a fraction of their limit. The label shows open descriptors / limit.",
       "fieldConfig": {
         "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
           "max": 1,
           "min": 0,
           "thresholds": {
@@ -650,12 +678,14 @@
       },
       "gridPos": {
         "h": 6,
-        "w": 6,
-        "x": 12,
-        "y": 18
+        "w": 12,
+        "x": 0,
+        "y": 24
       },
       "id": 9,
       "options": {
+        "displayMode": "gradient",
+        "orientation": "horizontal",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -663,7 +693,15 @@
           "fields": "",
           "values": false
         },
-        "showThresholdMarkers": true
+        "showUnfilled": true,
+        "sizing": "manual",
+        "minVizHeight": 24,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 10,
+          "valueSize": 14
+        },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
@@ -672,16 +710,16 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((label_join((dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"} / dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}) * on(instance,journal) group_left(now) count_values by (instance,journal) (\"now\", round(dittofs_journal_open_descriptors{instance=~\"$instance\",journal=~\"$journal\"}, 1)) * on(instance,journal) group_left(limit) count_values by (instance,journal) (\"limit\", round(dittofs_journal_descriptor_limit{instance=~\"$instance\",journal=~\"$journal\"}, 1)), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{instance}} {{journal}} used",
-          "range": true,
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}}  {{amount}}",
+          "range": false,
           "refId": "A"
         }
       ],
       "title": "Descriptors used",
-      "type": "gauge"
+      "type": "bargauge"
     },
     {
       "datasource": {
@@ -691,7 +729,10 @@
       "description": "Version numbers left below the journal's version limit. The bound itself is not exported, so this is a level, not a ratio.",
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "color": {
+            "mode": "thresholds"
+          },
+          "decimals": 0,
           "thresholds": {
             "mode": "absolute",
             "steps": [
@@ -704,15 +745,16 @@
                 "value": 1
               }
             ]
-          }
+          },
+          "unit": "locale"
         },
         "overrides": []
       },
       "gridPos": {
         "h": 6,
-        "w": 6,
-        "x": 18,
-        "y": 18
+        "w": 12,
+        "x": 12,
+        "y": 24
       },
       "id": 10,
       "options": {
@@ -724,7 +766,8 @@
           ],
           "fields": "",
           "values": false
-        }
+        },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
@@ -733,11 +776,11 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_versions_left{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_versions_left{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
-          "instant": false,
-          "legendFormat": "{{instance}} {{journal}} versions left",
-          "range": true,
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}}",
+          "range": false,
           "refId": "A"
         }
       ],
@@ -749,78 +792,80 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Per-share journal usage against the share's journal_limit. A share whose limit series is present and zero shows 'unbounded'; a missing limit sample shows 'no data'. Only the 20 largest shares per figure are labelled, so a small share near its own limit can have no row; the unlabelled total is deliberately excluded.",
+      "description": "Per-share journal usage against the share's journal_limit, sorted by usage. Labels show used / limit. Bars keep a readable height and scroll when there are more shares than fit. A limit of zero shows 'no max'. Because each per-share gauge is exported independently for its own worst 20 shares, a share can have a used sample but no limit sample, or the reverse; both stay visible with the missing side named. Shares with a missing side or no limit sort after the ratio shares.",
       "fieldConfig": {
         "defaults": {
-          "unit": "bytes"
-        },
-        "overrides": [
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "used / limit"
-            },
-            "properties": [
-              {
-                "id": "unit",
-                "value": "percentunit"
-              },
-              {
-                "id": "noValue",
-                "value": "no data"
-              },
-              {
-                "id": "mappings",
-                "value": [
-                  {
-                    "options": {
-                      "-1": {
-                        "color": "green",
-                        "text": "unbounded"
-                      }
-                    },
-                    "type": "value"
-                  }
-                ]
-              },
-              {
-                "id": "thresholds",
-                "value": {
-                  "mode": "absolute",
-                  "steps": [
-                    {
-                      "color": "green",
-                      "value": null
-                    },
-                    {
-                      "color": "yellow",
-                      "value": 0.7
-                    },
-                    {
-                      "color": "red",
-                      "value": 0.9
-                    }
-                  ]
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "-1": {
+                  "color": "green",
+                  "text": "no max"
+                },
+                "-2": {
+                  "color": "yellow",
+                  "text": "no limit sample"
+                },
+                "-3": {
+                  "color": "yellow",
+                  "text": "no used sample"
                 }
+              }
+            }
+          ],
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
               },
               {
-                "id": "custom.displayMode",
-                "value": "gradient-gauge"
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
               }
             ]
-          }
-        ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
-        "y": 24
+        "y": 30
       },
       "id": 11,
       "options": {
-        "cellHeight": "sm",
-        "showHeader": true
+        "displayMode": "gradient",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showUnfilled": true,
+        "sizing": "manual",
+        "minVizHeight": 24,
+        "maxVizHeight": 40,
+        "text": {
+          "titleSize": 10,
+          "valueSize": 14
+        },
+        "textMode": "value_and_name"
       },
       "targets": [
         {
@@ -829,7 +874,63 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "label_join(label_replace(label_replace(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_held_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\") or label_join(label_replace(label_replace((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} and dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0) or (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1), \"metric\", \"used / limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\"), \"row\", \"/\", \"share\", \"journal\")",
+          "expr": "sort_desc(label_join(label_join(label_replace((label_replace((label_join(label_replace(label_replace(label_replace(((((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) and on(instance,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} > 0)) or ((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} * 0 - 1) and on(instance,journal,share) (dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} == 0))) * on(instance,journal,share) group_left(now) count_values by (instance,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit) count_values by (instance,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit_raw) count_values by (instance,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"})) or (label_replace(label_replace((((dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,journal,share) dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 2) * on(instance,journal,share) group_left(now) count_values by (instance,journal,share) (\"now\", round(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)), \"limit\", \"no sample\", \"journal\", \"(.+)\"), \"limit_raw\", \"no sample\", \"journal\", \"(.+)\")) or (label_replace((((dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} unless on(instance,journal,share) dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}) * 0) - 3) * on(instance,journal,share) group_left(limit) count_values by (instance,journal,share) (\"limit\", round(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"} / 1073741824, 0.001)) * on(instance,journal,share) group_left(limit_raw) count_values by (instance,journal,share) (\"limit_raw\", dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}), \"now\", \"no sample\", \"journal\", \"(.+)\")), \"now\", \"$1 GiB\", \"now\", \"([0-9.]+)\"), \"limit\", \"no max\", \"limit_raw\", \"0\"), \"limit\", \"$1 GiB\", \"limit\", \"([0-9.]+)\"), \"amount\", \" / \", \"now\", \"limit\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"share_journal\", \" / \", \"instance\", \"journal\", \"share\"), \"row\", \"  \", \"share_journal\", \"amount\"))",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{row}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Share usage",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Spare-pool levels and segment states per journal. Headroom short above zero means an open borrowed a spare it has not made again.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 12,
+        "y": 30
+      },
+      "id": 12,
+      "options": {
+        "barWidth": 0.7,
+        "groupWidth": 0.7,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "orientation": "horizontal",
+        "showValue": "never",
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "xField": "Instance / journal"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_join(label_replace((label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"row\", \" / \", \"instance\", \"journal\")",
           "format": "time_series",
           "instant": true,
           "legendFormat": "",
@@ -837,7 +938,7 @@
           "refId": "A"
         }
       ],
-      "title": "Share usage",
+      "title": "Spares and segments",
       "transformations": [
         {
           "id": "labelsToFields",
@@ -868,95 +969,17 @@
               "job": true,
               "service_instance_id": true,
               "service_name": true,
-              "stream": true
-            },
-            "renameByName": {
-              "row\\metric": "Share / journal"
-            }
-          }
-        }
-      ],
-      "type": "table"
-    },
-    {
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "description": "Spare-pool levels, segment states and removal bookkeeping. Headroom short above zero means an open borrowed a spare it has not made again.",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 24,
-        "x": 0,
-        "y": 32
-      },
-      "id": 12,
-      "options": {
-        "cellHeight": "sm",
-        "showHeader": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "editorMode": "code",
-          "expr": "label_replace(label_replace(dittofs_journal_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_reconcile_spares{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"reconcile spares\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_headroom_spares_short{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"headroom short\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"segments\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_sealed{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"sealed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_pinned_segments{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"pinned\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_drop_ranges{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")",
-          "format": "time_series",
-          "instant": true,
-          "legendFormat": "",
-          "range": false,
-          "refId": "A"
-        }
-      ],
-      "title": "Spares and segments",
-      "transformations": [
-        {
-          "id": "labelsToFields",
-          "options": {
-            "mode": "columns"
-          }
-        },
-        {
-          "id": "merge",
-          "options": {}
-        },
-        {
-          "id": "groupingToMatrix",
-          "options": {
-            "columnField": "metric",
-            "emptyValue": "null",
-            "rowField": "journal",
-            "valueField": "Value"
-          }
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "__name__": true,
-              "instance": true,
-              "job": true,
-              "service_instance_id": true,
-              "service_name": true,
               "share": true,
-              "stream": true
+              "stream": true,
+              "journal": true
             },
             "renameByName": {
-              "journal\\metric": "Journal"
+              "row\\metric": "Instance / journal"
             }
           }
         }
       ],
-      "type": "table"
+      "type": "barchart"
     },
     {
       "datasource": {
@@ -982,7 +1005,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 40
+        "y": 48
       },
       "id": 13,
       "options": {
@@ -1003,7 +1026,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} reserved",
@@ -1016,7 +1039,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_held_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_held_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} held",
@@ -1029,7 +1052,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} dirty",
@@ -1042,7 +1065,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} unreclaimed",
@@ -1055,7 +1078,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_unreclaimed_ended_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_unreclaimed_ended_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} unreclaimed ended",
@@ -1068,7 +1091,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_repack_reserve_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_repack_reserve_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} repack reserve",
@@ -1081,7 +1104,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "dittofs_journal_headroom_bytes{instance=~\"$instance\",journal=~\"$journal\"}",
+          "expr": "label_replace((dittofs_journal_headroom_bytes{instance=~\"$instance\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
           "format": "time_series",
           "instant": false,
           "legendFormat": "{{instance}} {{journal}} headroom",
@@ -1101,7 +1124,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 48
+        "y": 56
       },
       "panels": []
     },
@@ -1117,7 +1140,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 49
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1183,7 +1206,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 49
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1249,7 +1272,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 49
+        "y": 57
       },
       "fieldConfig": {
         "defaults": {
@@ -1331,7 +1354,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 57
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1413,7 +1436,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 57
+        "y": 65
       },
       "fieldConfig": {
         "defaults": {
@@ -1495,7 +1518,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 65
+        "y": 73
       },
       "fieldConfig": {
         "defaults": {
@@ -1591,7 +1614,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 73
+        "y": 81
       },
       "panels": []
     },
@@ -1608,7 +1631,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 74
+        "y": 82
       },
       "fieldConfig": {
         "defaults": {
@@ -1684,7 +1707,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 74
+        "y": 82
       },
       "fieldConfig": {
         "defaults": {
@@ -1767,7 +1790,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 74
+        "y": 82
       },
       "fieldConfig": {
         "defaults": {
@@ -1846,7 +1869,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 82
+        "y": 90
       },
       "panels": []
     },
@@ -1859,7 +1882,7 @@
         "h": 3,
         "w": 24,
         "x": 0,
-        "y": 83
+        "y": 91
       },
       "options": {
         "mode": "markdown",
@@ -1879,7 +1902,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 86
+        "y": 94
       },
       "fieldConfig": {
         "defaults": {
@@ -1940,6 +1963,304 @@
           "range": true
         }
       ]
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Index bookkeeping per journal: ranges the removal-drop test keeps and removal markers not yet settled.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 18,
+        "y": 30
+      },
+      "id": 28,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value_and_name"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((label_replace(label_replace(dittofs_journal_drop_ranges{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Drop ranges\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_removal_markers{instance=~\"$instance\",journal=~\"$journal\"}, \"metric\", \"Removal markers\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "{{instance}} / {{journal}} {{metric}}",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Index bookkeeping",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Per-share byte figures as bars. Each per-share gauge is exported independently for its own worst 20 shares, so a share can appear for one figure and not another; a cell reading 'no sample' is a missing sample, not zero.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "noValue": "no sample",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Used"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Limit"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "green",
+                        "text": "no max"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Held"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Dirty"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Reserved"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Unreclaimed"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bytes"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 340
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 38
+      },
+      "id": 29,
+      "options": {
+        "cellHeight": "sm",
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_join(label_replace((label_replace((label_replace(label_replace(dittofs_journal_share_used_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Used\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_limit{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Limit\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_held_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Held\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_dirty_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Dirty\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_reserved_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Reserved\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\") or label_replace(label_replace(dittofs_journal_share_unreclaimed_bytes{instance=~\"$instance\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}, \"metric\", \"Unreclaimed\", \"\", \"\"), \"__name__\", \"Value\", \"\", \"\")), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")), \"share\", \"share $1\", \"share\", \"(.{8})-.*\"), \"row\", \" / \", \"instance\", \"journal\", \"share\")",
+          "format": "time_series",
+          "instant": true,
+          "legendFormat": "",
+          "range": false,
+          "refId": "A"
+        }
+      ],
+      "title": "Share byte detail",
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {
+            "mode": "columns"
+          }
+        },
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "metric",
+            "emptyValue": "null",
+            "rowField": "row",
+            "valueField": "Value"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "service_instance_id": true,
+              "service_name": true,
+              "stream": true,
+              "journal": true,
+              "share": true
+            },
+            "renameByName": {
+              "row\\metric": "Share"
+            }
+          }
+        }
+      ],
+      "type": "table"
     }
   ]
 }
