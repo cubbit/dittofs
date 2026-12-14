@@ -104,6 +104,16 @@ func (p *Protocol) OpsFor(gen int, opts map[string]string) []WeightedChoice[stri
 	return out
 }
 
+// Gated reports the gate on op, or nil when op is a fixed operation.
+func (p *Protocol) Gated(op string) *GatedOp {
+	for i := range p.GatedOps {
+		if p.GatedOps[i].Op.V == op {
+			return &p.GatedOps[i]
+		}
+	}
+	return nil
+}
+
 // StepAllowed reports whether a plan of generator gen under opts may contain
 // op. A fixed operation is always allowed; a gated one needs its generator
 // and its mount options.

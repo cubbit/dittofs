@@ -542,6 +542,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	if !tree && !pr.Can(s.Op) {
 		return nil, fmt.Errorf("protocol %s expresses no %s", proto, s.Op)
 	}
+	if g := pr.Gated(s.Op); !tree && g != nil && g.Needs != nil && !g.Needs(pr.Effective(r.mountedOpts())) {
+		return nil, fmt.Errorf("%s needs the mount option that carries it", s.Op)
+	}
 	req := &Request{Step: n, Side: side, Op: s.Op, Seed: round}
 	a := s.Args
 	abs := func(p string) string {

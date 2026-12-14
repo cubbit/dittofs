@@ -555,7 +555,7 @@ table, so version 2 filters it out and its pinned hash stays unchanged. A later 
 that must skip a released version extends that field rather than copying the table, which is
 why there are no per-version copies to maintain. A new entry only moves the hash of the
 generators at or above its `Since`; changing an existing entry's weight or value moves every
-generator that draws it, and both pins catch that.
+generator that draws it, and the pins catch that.
 
 **Version 4** adds `symlink`, `readlink` and `mknod` to the shared operation table and draws
 them only under the mount option that carries each to the server: the two link operations
@@ -839,7 +839,11 @@ besides the errno, which every operation compares.
 
 ### 7.1 Opening and closing
 
-**`open(path, flags, mode) -> slot`** — `openat(AT_FDCWD, …)`.
+**`open(path, flags, mode) -> slot`** — `openat(AT_FDCWD, …)`. Under `sfu=yes` the worker
+opens with `O_NONBLOCK`, then `fstat`s and clears it on anything that is not a FIFO: an SFU
+FIFO is a SYSTEM file, and a blocking open of one has no peer in a plan. `readdir` opens with
+`O_DIRECTORY|O_NONBLOCK` for the same reason, so a FIFO named as a directory fails `ENOTDIR`
+instead of waiting.
 
 | Flag | Drawn as | What the client sends |
 |---|---|---|

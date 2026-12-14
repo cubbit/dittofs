@@ -87,6 +87,42 @@ func TestParseRefusesUngatedOp(t *testing.T) {
 	}
 }
 
+// A node type outside the domain is refused at parse, not at run time.
+func TestParseRefusesMknodTypeOutsideDomain(t *testing.T) {
+	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes\n"
+	if _, err := ParsePlan(strings.NewReader(head + "01 alice mknod f0 0644 type=sock\n")); err == nil {
+		t.Fatal("type=sock parsed, want it refused")
+	}
+}
+
+// StepAllowed keeps the generator gate apart from the mount gate.
+func TestStepAllowedNeedsBothGenerationAndOption(t *testing.T) {
+	opts := map[string]string{"mfsymlinks": "yes"}
+	if smbProtocol.StepAllowed("symlink", 3, opts) {
+		t.Error("generator 3 allowed a symlink")
+	}
+	if !smbProtocol.StepAllowed("symlink", 4, opts) {
+		t.Error("generator 4 refused a symlink with mfsymlinks")
+	}
+	if smbProtocol.StepAllowed("symlink", 4, nil) {
+		t.Error("generator 4 allowed a symlink without mfsymlinks")
+	}
+}
+
+// A gated operation resolved against a mount that does not carry it is
+// refused, so a plan built in code cannot smuggle one past the parser.
+func TestResolveRefusesGatedOpWithoutOption(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "f0", "target": "f1"}},
+		{Op: "mknod", Args: map[string]string{"path": "f0", "mode": "0644", "type": "fifo"}},
+	} {
+		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+			t.Errorf("%s resolved without its option, want it refused", s.Op)
+		}
+	}
+}
+
 // A link target cannot escape the round directory, at parse or at resolve.
 func TestParseRefusesEscapingLinkTarget(t *testing.T) {
 	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes\n"

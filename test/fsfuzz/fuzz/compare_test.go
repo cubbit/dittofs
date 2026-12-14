@@ -9,6 +9,32 @@ import (
 	"testing"
 )
 
+// Creating a link or a node changes its parent's attributes and makes the
+// next look at both names strict, though no data was written.
+func TestMarkWritesLinkAndNode(t *testing.T) {
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}},
+		{Op: "mknod", Args: map[string]string{"path": "d0/p0", "type": "fifo"}},
+	} {
+		c := newComparer("smb", "sd", testResolver())
+		c.markWrites(s, true)
+		if !c.dirty[s.Args["path"]] || !c.dirty["d0"] {
+			t.Errorf("%s: names not marked dirty: %v", s.Op, c.dirty)
+		}
+		if c.written[s.Args["path"]] {
+			t.Errorf("%s: marked as a data write", s.Op)
+		}
+	}
+}
+
+// readlink changes nothing a later step sees, so a known divergence at it
+// must not end the round.
+func TestReadlinkIsUnchanging(t *testing.T) {
+	if !unchanging["readlink"] {
+		t.Fatal("readlink is not in unchanging")
+	}
+}
+
 func TestCompareReadlink(t *testing.T) {
 	c := newComparer("smb", "sd", testResolver())
 	s := Step{Op: "readlink", Args: map[string]string{"path": "f1"}}

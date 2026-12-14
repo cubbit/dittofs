@@ -344,6 +344,9 @@ func ParsePlan(r io.Reader) (*Plan, error) {
 		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
 			return nil, fmt.Errorf("step %q: %s is not drawn under this plan's generator and mount options", s.Op, s.Op)
 		}
+		if s.Op == "mknod" && !slices.Contains(NodeTypes, s.Args["type"]) {
+			return nil, fmt.Errorf("step %q: mknod type %q is not in the domain", s.Op, s.Args["type"])
+		}
 		if s.Op == "symlink" {
 			t := s.Args["target"]
 			if t == "" || len(t) > maxSymlinkTarget {
