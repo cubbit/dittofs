@@ -178,12 +178,11 @@ func TestRollSealAtTheLimitCountsWithoutDrawing(t *testing.T) {
 	}
 }
 
-// TestIdleSealAtTheLimitDraws checks that an idle seal at the journal's
-// limit is admitted on the headroom: headroom_draws counts it and the
-// ledger carries its charge until the segment retires.
-func TestIdleSealAtTheLimitDraws(t *testing.T) {
-	clock := kit.NewStopwatchClock()
-	c, _ := newTestCore(t, func(o *coreOptions) {
+// idleAtTheLimit returns a core at its limit with the idle sealer on
+// clock, a share and the warm file, its warm roll's seal landed.
+func idleAtTheLimit(t *testing.T, clock kit.DrivenClock) (*Core, *kit.Seam, *Share, core.FileID) {
+	t.Helper()
+	c, seam := newTestCore(t, func(o *coreOptions) {
 		o.maxBytes = (4 + testHeadroomSpares) * testSegmentCap
 		o.headroomRecords = acceptanceRecords
 		o.idleSealBytes = 1
@@ -199,6 +198,15 @@ func TestIdleSealAtTheLimitDraws(t *testing.T) {
 		return pc.Spares == 2 && pc.Held == 0
 	})
 	waitIn(t, 5*time.Second, "the warm roll's seal", func() bool { return c.Stats().Sealed >= 1 })
+	return c, seam, s, f
+}
+
+// TestIdleSealAtTheLimitDraws checks that an idle seal at the journal's
+// limit is admitted on the headroom: headroom_draws counts it and the
+// ledger carries its charge until the segment retires.
+func TestIdleSealAtTheLimitDraws(t *testing.T) {
+	clock := kit.NewStopwatchClock()
+	c, _, _, _ := idleAtTheLimit(t, clock)
 
 	draws, spent := c.headroom.Draws(), c.headroom.Spent()
 	pass, err := c.sealer.WaitPass(t.Context())
@@ -216,6 +224,90 @@ func TestIdleSealAtTheLimitDraws(t *testing.T) {
 	}
 	if got := c.headroom.Spent() - spent; got != capacity.RecordCharge {
 		t.Fatalf("the ledger moved by %d bytes over an idle seal at the limit, want %d", got, capacity.RecordCharge)
+	}
+}
+
+// TestIdleSealRefusedAtTheExhaustedHeadroom checks that an idle seal is
+// skipped once only the open reserve is left: it is optional work, so the
+// headroom refuses it and nothing is written or drawn.
+func TestIdleSealRefusedAtTheExhaustedHeadroom(t *testing.T) {
+	clock := kit.NewStopwatchClock()
+	c, _, s, _ := idleAtTheLimit(t, clock)
+	// Drain on the other stream than the warm file's, so the warm stream
+	// keeps an open, idle-due segment for the pass below.
+	drain := testFile(2)
+	for i := 0; c.headroom.Unused() > 0; i++ {
+		if _, err := c.Deallocate(context.Background(), s, drain, core.Extent{Off: 2 * int64(i), Len: 1}); err != nil {
+			t.Fatalf("deallocate %d of nothing held: %v", i+1, err)
+		}
+	}
+	// Flush the drain's last roll, whose seal runs behind its stream, so
+	// the idle pass below is the only one measured.
+	if _, err := c.Streams().For(drain).Seal(false); err != nil &&
+		!errors.Is(err, segment.ErrWrongState) && !errors.Is(err, segment.ErrNoSegment) {
+		t.Fatalf("seal the drain's stream: %v", err)
+	}
+	sealed, draws, spent := c.Stats().Sealed, c.headroom.Draws(), c.headroom.Spent()
+
+	pass, err := c.sealer.WaitPass(t.Context())
+	if err != nil {
+		t.Fatalf("WaitPass: %v", err)
+	}
+	clock.Advance(2 * core.IdleSealAge)
+	select {
+	case <-pass:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle sealer did not finish a pass")
+	}
+	if got := c.Stats().Sealed; got != sealed {
+		t.Fatalf("Sealed = %d after an idle pass at an exhausted headroom, want %d: the seal was refused", got, sealed)
+	}
+	if got := c.headroom.Draws(); got != draws {
+		t.Fatalf("headroom_draws = %d after a refused idle seal, want %d", got, draws)
+	}
+	if got := c.headroom.Spent(); got != spent {
+		t.Fatalf("the ledger moved by %d bytes over a refused idle seal, want 0", got-spent)
+	}
+}
+
+// TestIdleSealRefundsAFailedSeal checks that an idle seal whose records
+// sync fails before its marker is durable hands its admission back: the
+// ledger and headroom_draws are as they were.
+func TestIdleSealRefundsAFailedSeal(t *testing.T) {
+	clock := kit.NewStopwatchClock()
+	c, seam, _, f := idleAtTheLimit(t, clock)
+	seg, ok := c.Streams().For(f).OpenSegment()
+	if !ok {
+		t.Fatal("the warm file's stream has no open segment")
+	}
+	rule := kit.Failing(kit.OpSync, format.SegmentName(seg), 1, syscall.EIO)
+	rule.Caller = "*WriteSeal*"
+	if err := seam.Schedule(rule); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	sealed, draws, spent := c.Stats().Sealed, c.headroom.Draws(), c.headroom.Spent()
+
+	pass, err := c.sealer.WaitPass(t.Context())
+	if err != nil {
+		t.Fatalf("WaitPass: %v", err)
+	}
+	clock.Advance(2 * core.IdleSealAge)
+	select {
+	case <-pass:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the idle sealer did not finish a pass")
+	}
+	if state, err := c.set.State(seg); err != nil || state != segment.Ended {
+		t.Fatalf("segment %d state = %v, %v; want Ended: the idle seal's failed sync", seg, state, err)
+	}
+	if got := c.Stats().Sealed; got != sealed {
+		t.Fatalf("Sealed = %d after the failed idle seal, want %d", got, sealed)
+	}
+	if got := c.headroom.Draws(); got != draws {
+		t.Fatalf("headroom_draws = %d after the failed idle seal, want %d", got, draws)
+	}
+	if got := c.headroom.Spent(); got != spent {
+		t.Fatalf("the ledger moved by %d bytes over the failed idle seal, want 0: the admission was refunded", got-spent)
 	}
 }
 

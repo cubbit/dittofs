@@ -2540,15 +2540,15 @@ func (s *Stream) idleDue(now time.Duration, threshold int64) (due bool, wait tim
 }
 
 // sealIdle seals the stream's active segment early when it is still due at
-// now, re-checked under the same hold the seal takes, handing the seal the
-// notify callback that accounts it: an append that
+// now, re-checked under the same hold the seal takes: an append that
 // reserved since the sealer's peek wins here and the segment stays open, for
 // the reservation and the seal's move to sealSealing happen under one hold
 // of appendMu, so no check ever acts on a state a later append moved. An
 // append arriving after that move parks on the seal's drain cond and then
 // rolls, exactly as for an explicit seal (R85). Not due any more — an append
 // landed, another seal ran, the stream closed — the stream is left exactly
-// as the peek's caller found it and nothing is written.
+// as the peek's caller found it and nothing is written. notify accounts the
+// seal once its marker, footer and trailer are durable.
 func (s *Stream) sealIdle(now time.Duration, threshold int64, notify func(core.SegmentID)) (sealed bool, res SealResult, err error) {
 	s.appendMu.Lock()
 	s.awaitBehindLocked() // a seal's first step is a sync of the segment

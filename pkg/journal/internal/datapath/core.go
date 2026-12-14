@@ -930,9 +930,8 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		SegmentCap:     state.Set.Cap(),
 	})
 	c.streams = segment.NewStreams(deps.Streams, deps.Identity, state.Set, c.pool, c.cache, d.Sink)
-	// A roll's seal is mandatory and takes no admission, so it counts in
-	// headroom_draws alone: RFC 1 §6 reserves at least one seal marker and
-	// footer per open stream beside headroom_records (capacity.SealDrawn).
+	// A roll's seal takes no admission: it counts in headroom_draws alone
+	// (capacity.SealDrawn).
 	c.streams.OnRollSeal(func(core.SegmentID) { c.headroom.SealDrawn() })
 	var unnamed []core.SegmentID
 	for _, row := range state.Set.Snapshot() {
