@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
 // soakDuration returns how long the soak runs: DITTOFS_SOAK_DURATION, parsed
@@ -223,12 +225,27 @@ func TestJournalSoakFindsPlantedFootprint(t *testing.T) {
 	if !strings.Contains(err.Error(), "the second half's median") {
 		t.Fatalf("the byte-total check failed with:\n%v\nwant it to fail on the median criterion exactly, the one criterion a never-returns rise trips", err)
 	}
-	// The medians move in the churn's own quantum - whole segments, a MiB
-	// at a time - so the plant's exact arithmetic reads through it as the
-	// orphan's eight segments within the three the churn swings.
-	med := len(bseries) / 2
-	rise := soakMedian(bseries[med:]) - soakMedian(bseries[soakWarmupWindows:med])
-	if d := rise - soakOrphanBytes; d < -3<<20 || d > 3<<20 {
-		t.Fatalf("the directory's bytes moved by %d between the halves' medians, want the %d-byte orphan within the churn's three segments: %v", rise, soakOrphanBytes, bseries)
+	// The orphan is exactly the storage the journal stopped accounting for and
+	// never gave back: the directory's bytes (DirBytes) less the journal's own
+	// accounted bytes (UsedBytes). Every counted segment and spare sits in
+	// UsedBytes, so that difference is flat across the clean windows - the
+	// format file's few bytes, nothing more - and the orphan's whole size
+	// higher after it, so the two halves' medians differ by the orphan. The
+	// gauge's own byte series instead swings in whole segments as the spare
+	// pool is made and spent, which is why the plant's arithmetic is read off
+	// this difference rather than that series: here a segment mid-seal or
+	// mid-retire, or a spare made between the Stats read and the directory
+	// walk, can move one window by one segment, and either half's median sits
+	// under it, so the rise is the orphan within the one-segment quantum the
+	// difference moves at.
+	const segmentBytes = journaltest.FixtureSegmentCap
+	plantAt := plant.plantOp / soakWindowOps // the first sample taken after the plant
+	unc := make([]int64, len(log.samples))
+	for i := range log.samples {
+		unc[i] = log.samples[i].DirBytes - log.samples[i].UsedBytes
+	}
+	rise := soakMedian(unc[plantAt:]) - soakMedian(unc[soakWarmupWindows:plantAt])
+	if d := rise - soakOrphanBytes; d < -segmentBytes || d > segmentBytes {
+		t.Fatalf("the unaccounted footprint moved by %d between the halves' medians, want the %d-byte orphan within the churn's one segment: %v", rise, soakOrphanBytes, unc)
 	}
 }
