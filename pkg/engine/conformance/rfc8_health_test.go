@@ -157,9 +157,11 @@ func TestRFC8B_HealthPerDirection(t *testing.T) {
 		if !slices.Contains(names(conds), "offload_stalled") {
 			t.Errorf("%s: the share's conditions are %v, want offload_stalled", leg.name, names(conds))
 		}
+		// A condition names its direction in its name, as store_get_unhealthy
+		// does: a whole word of it, so no name holding "target" or "budget" matches.
 		for _, c := range conds {
-			if strings.Contains(c.Name, "get") || strings.Contains(c.Detail, "get") {
-				t.Errorf("%s: the share raises %s (%s), naming the get direction while gets succeed", leg.name, c.Name, c.Detail)
+			if slices.Contains(strings.Split(c.Name, "_"), "get") {
+				t.Errorf("%s: the share raises %s, naming the get direction while gets succeed", leg.name, c.Name)
 			}
 		}
 		if err := f.FlowHealth(remote.DirGet); err != nil {
