@@ -7,7 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 )
 
@@ -17,8 +16,8 @@ import (
 // extents as soon as the reseed has visited that file, while the first's
 // visit is still held.
 func TestRFC8C_Reseed(t *testing.T) {
-	f := refsFixture(t, enginetest.WithJournalMax(rowJournalMax))
-	journalMax(t, f)
+	f := refsFixture(t, atRowMax())
+	rowMax(t, f)
 	const n = 4 * mebi
 	_, a := f.File("a")
 	_, b := f.File("b")
@@ -47,7 +46,7 @@ func TestRFC8C_Reseed(t *testing.T) {
 	// journal must take b's visited extents while a's visit is held. The
 	// fixture's share has no journal limit, so a refusal is the journal's.
 	_, filler := f.File("filler")
-	if err := evictByFilling(bounded(t), t, f, filler, func() bool { return len(f.Offloaded(b)) == 0 }, func() {}); err != nil {
+	if err := evictByFilling(bounded(t), t, f, filler, func() bool { return len(f.Offloaded(b)) == 0 }, func() bool { return true }, nil); err != nil {
 		t.Errorf("filling the journal did not evict b's visited extents while a's visit is held: %v", err)
 	}
 	release()

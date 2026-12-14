@@ -182,33 +182,49 @@ func TestRFC8A_JournalGoneAcknowledged(t *testing.T) {
 // it reads back; a share whose rm row reads offloaded is not attached.
 func TestRFC8A_AttachAfterDeviceLossAcknowledged(t *testing.T) {
 	t.Run("the attach", func(t *testing.T) { attachAfterDeviceLoss(t) })
-	t.Run("a share whose rm row reads offloaded", func(t *testing.T) {
-		f := enginetest.New(t)
-		if err := f.E.Bind(bounded(t), f.Second); err != nil {
-			t.Fatalf("Bind the second share: %v", err)
+	t.Run("a share whose rm row reads offloaded", func(t *testing.T) { attachBesideARemoval(t, true) })
+	// The twin, with no removal recorded: the second share attaches, so the
+	// leg above fails for the removal and not for the fixture.
+	t.Run("a share whose rm row reads nothing", func(t *testing.T) { attachBesideARemoval(t, false) })
+}
+
+// attachBesideARemoval loses the device under both shares and attaches the
+// first to a new journal, handing Start both, the second's rm row reading
+// offloaded when removed is set; it asserts the second attached exactly when
+// it was not removed.
+func attachBesideARemoval(t *testing.T, removed bool) {
+	f := enginetest.New(t)
+	if err := f.E.Bind(bounded(t), f.Second); err != nil {
+		t.Fatalf("Bind the second share: %v", err)
+	}
+	if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
+		t.Fatalf("write to the second share: %v", err)
+	}
+	f.CrashAllAfter(func() {
+		if err := os.RemoveAll(f.Dir); err != nil {
+			t.Fatalf("destroy the device: %v", err)
 		}
-		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "s"), 0, []byte("second")); err != nil {
-			t.Fatalf("write to the second share: %v", err)
-		}
-		// Start is handed both shares, so the attach after the loss has the
-		// second to consider, its rm row reading offloaded.
-		f.CrashAllAfter(func() {
-			if err := os.RemoveAll(f.Dir); err != nil {
-				t.Fatalf("destroy the device: %v", err)
-			}
+		if removed {
 			removeOffloaded(t, f, f.Second)
-		})
-		if err := f.AcknowledgeLoss(f.Dir); err != nil {
-			t.Fatalf("acknowledge the lost device: %v", err)
-		}
-		settled(t, "the first share attaches to the new journal", func() bool {
-			f.Clock.Advance(retryEvery)
-			return serves(f, f.Share.ID)
-		})
-		if serves(f, f.Second.ID) {
-			t.Error("the attach after the loss attached a share whose rm row reads offloaded")
 		}
 	})
+	opens := f.ShareOpens(f.Second.Tag)
+	if err := f.AcknowledgeLoss(f.Dir); err != nil {
+		t.Fatalf("acknowledge the lost device: %v", err)
+	}
+	// One attach decides every share on the device.
+	settled(t, "the first share attaches to the new journal", func() bool {
+		f.Clock.Advance(retryEvery)
+		return serves(f, f.Share.ID)
+	})
+	f.Clock.Advance(retryEvery) // a retry after the attach changes nothing it decided
+	if !removed {
+		settled(t, "the second share attaches beside the first", func() bool { return serves(f, f.Second.ID) })
+		return
+	}
+	if serves(f, f.Second.ID) || f.ShareOpens(f.Second.Tag) != opens {
+		t.Errorf("the attach after the loss attached a share whose rm row reads offloaded: served %v, its tag opened %d more times", serves(f, f.Second.ID), f.ShareOpens(f.Second.Tag)-opens)
+	}
 }
 
 // attachAfterDeviceLoss is the attach leg of the row above.
@@ -402,11 +418,12 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 	})
 
 	t.Run("operations visit first", func(t *testing.T) {
-		f := refsFixture(t, enginetest.WithJournalMax(rowJournalMax))
-		journalMax(t, f)
+		f := refsFixture(t, atRowMax())
+		rowMax(t, f)
 		ctx := bounded(t)
 		const n = mebi
 		_, filler := f.File("eviction filler")
+		var evictable []entity.FileID // every offloaded file of the leg, set below
 		full := make(chan struct{})
 		signalFull := sync.OnceFunc(func() { close(full) })
 		ops := []struct {
@@ -414,40 +431,48 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 			evicts bool // the engine's eviction on occupancy: it fills the journal, so it runs last
 			do     func(ctx context.Context, id, other entity.FileID) error
 		}{
-			{"read", false, func(ctx context.Context, id, _ entity.FileID) error {
+			{name: "read", do: func(ctx context.Context, id, _ entity.FileID) error {
 				_, err := f.E.Read(ctx, f.Share.ID, id, 0, make([]byte, pageSize))
 				return err
 			}},
-			{"write", false, func(ctx context.Context, id, _ entity.FileID) error {
+			{name: "write", do: func(ctx context.Context, id, _ entity.FileID) error {
 				return boundedWrite(t, f, f.Share.ID, id, 0, []byte("w"))
 			}},
-			{"truncate", false, func(ctx context.Context, id, _ entity.FileID) error {
+			{name: "truncate", do: func(ctx context.Context, id, _ entity.FileID) error {
 				return f.E.Truncate(ctx, f.Share.ID, id, pageSize)
 			}},
-			{"deallocate", false, func(ctx context.Context, id, _ entity.FileID) error {
+			{name: "deallocate", do: func(ctx context.Context, id, _ entity.FileID) error {
 				return f.E.Deallocate(ctx, f.Share.ID, id, 0, pageSize)
 			}},
-			{"delete", false, func(ctx context.Context, id, _ entity.FileID) error {
+			{name: "delete", do: func(ctx context.Context, id, _ entity.FileID) error {
 				_, err := f.E.Delete(ctx, f.Share.ID, id)
 				return err
 			}},
-			{"clone into", false, func(ctx context.Context, id, other entity.FileID) error {
+			{name: "clone into", do: func(ctx context.Context, id, other entity.FileID) error {
 				return f.E.Clone(ctx, f.Share.ID, other, f.Share.ID, id, vfserr.Extent{Len: pageSize})
 			}},
-			{"offload offer", false, func(ctx context.Context, _, _ entity.FileID) error {
+			{name: "offload offer", do: func(ctx context.Context, _, _ entity.FileID) error {
 				return f.RunPass(ctx, f.Share.ID)
 			}},
-			{"copy source", false, func(ctx context.Context, id, other entity.FileID) error {
+			{name: "copy source", do: func(ctx context.Context, id, other entity.FileID) error {
 				_, _, err := f.E.Copy(ctx, f.Share.ID, id, f.Share.ID, other, []vfserr.Extent{{Len: pageSize}})
 				return err
 			}},
-			{"clone source", false, func(ctx context.Context, id, other entity.FileID) error {
+			{name: "clone source", do: func(ctx context.Context, id, other entity.FileID) error {
 				return f.E.Clone(ctx, f.Share.ID, id, f.Share.ID, other, vfserr.Extent{Len: pageSize})
 			}},
 			// The journal is filled until the engine evicts the file, which it
 			// may do only once the file's visit has ended.
-			{"eviction on occupancy", true, func(ctx context.Context, id, _ entity.FileID) error {
-				return evictByFilling(ctx, t, f, filler, func() bool { return len(f.Offloaded(id)) == 0 }, signalFull)
+			{name: "eviction on occupancy", evicts: true, do: func(ctx context.Context, id, _ entity.FileID) error {
+				others := func() bool {
+					for _, o := range evictable {
+						if o != id && len(f.Offloaded(o)) > 0 {
+							return false
+						}
+					}
+					return true
+				}
+				return evictByFilling(ctx, t, f, filler, func() bool { return len(f.Offloaded(id)) == 0 }, others, signalFull)
 			}},
 		}
 		files := make([]entity.FileID, len(ops))
@@ -461,6 +486,7 @@ func TestRFC8A_MetadataReconcile(t *testing.T) {
 		}
 		ageOut(f)
 		offPass(t, f)
+		evictable = append(slices.Clone(files), others...)
 
 		_, slow := f.File("slow")
 		offWrite(t, f, slow, 0, pattern(n, 150))
@@ -985,20 +1011,27 @@ func TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice(t *testing.T) {
 		f := enginetest.New(t, enginetest.WithDevices(2))
 		_, a := f.File("a")
 		offWrite(t, f, a, 0, []byte("first device"))
+		if err := f.E.Bind(bounded(t), f.Second); err != nil {
+			t.Fatalf("Bind the second share: %v", err)
+		}
+		if err := boundedWrite(t, f, f.Second.ID, secondOf(t, f, "b"), 0, []byte("second device")); err != nil {
+			t.Fatalf("write to the second device: %v", err)
+		}
 		var dir map[string]int64
-		// Only the engine's start transaction writes the share's version
-		// limit, so the injected refusal is the engine's, not open state's.
-		err := f.RestartAnsweringStart(func() {
-			f.RefuseOpens(true)
-			f.FailUpdatesSetting(limitKeyOf(f.Share.ID))
+		// The first device refused and the served device's shard's incarnation
+		// write failed: that write is start step 2's, the start transaction.
+		err := f.RestartAllAnsweringStart(func() {
+			f.RefuseOpensOn(f.Dir, true)
+			f.FailUpdatesSetting(shardKeyOf(f.Second.Shard))
 			dir = dirFiles(t, f.Dir)
 		})
 		if !errors.Is(err, enginetest.ErrMatchedUpdate) {
 			t.Errorf("Start with its start transaction failing = %v, want the injected %v", err, enginetest.ErrMatchedUpdate)
 		}
 		f.FailUpdatesSetting(nil)
-		f.RefuseOpens(false)
-		// Start failed, so it left no retry running to act on the advance.
+		f.RefuseOpensOn(f.Dir, false)
+		// The failed start's engine is kept running, so a retry it armed would
+		// open the directory on this advance.
 		f.Clock.Advance(2 * retryEvery)
 		if now := dirFiles(t, f.Dir); !maps.Equal(now, dir) {
 			t.Errorf("the directory changed after the failed Start: %v, was %v", now, dir)
@@ -1111,15 +1144,15 @@ func TestRFC8A_UnreadRangeAtStart(t *testing.T) {
 		// interval never arms this wait.
 		recv(t, retry, "the open's 60 s retry armed")
 		f.HealReads() // readable now, so only the interval keeps the share unattached
-		pending := f.Clock.Pending()
+		opens := f.JournalOpenTimes()
+		refused := opens[len(opens)-1] // the restart's open, which met the unread range
 		f.Clock.Advance(rangeRetryEvery - time.Second)
-		// The waits the advance fired re-arm before anything they woke is seen.
-		settled(t, "the waits the advance fired re-arm", func() bool { return f.Clock.Pending() >= pending })
-		if serves(f, f.Share.ID) {
-			t.Error("the share attached before the 60 s retry fired")
-		}
 		f.Clock.Advance(time.Second)
 		settled(t, "the share attaches at the 60 s retry", func() bool { return serves(f, f.Share.ID) })
+		// Every open after the refused one ran on the clock; the first is the retry.
+		if later := f.JournalOpenTimes()[len(opens):]; len(later) == 0 || later[0].Before(refused.Add(rangeRetryEvery)) {
+			t.Errorf("the opens after the refused one at %v ran at %v, want the first at or after %v", refused, later, refused.Add(rangeRetryEvery))
+		}
 		if got := offRead(t, f, a, 0, int64(len(p))); !bytes.Equal(got, p) {
 			t.Error("the share reads other than its bytes after the range read again")
 		}
@@ -1321,6 +1354,13 @@ func lossesOf(f *enginetest.Fixture, ids ...entity.FileID) map[entity.FileID]uin
 		out[id] = f.E.LossSeq(f.Share.ID, id)
 	}
 	return out
+}
+
+// shardKeyOf matches shard id's record key, SH‖id, which holds its
+// incarnation.
+func shardKeyOf(id entity.ShardID) func(key []byte) bool {
+	shard := keys.Uint64([]byte{keys.KindSH}, uint64(id))
+	return func(key []byte) bool { return bytes.Equal(key, shard) }
 }
 
 // limitKeyOf matches share s's version limit key, S‖s‖vl.

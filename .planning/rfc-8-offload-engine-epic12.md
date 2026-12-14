@@ -528,12 +528,15 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `(entered <-chan struct{}, release func())`), T19.12; `ImportRef(share entity.ShareID, id
   entity.FileID, version uint64)`, T19.10; `DeviceOf(share entity.ShareID) string` (the second
   device's directory), T19.6; `DropRefs(id entity.FileID)` (a file's refs deleted behind the journal,
-  for the reseed legs), T19.2; `CrashAllAfter(change func())`, `CrashAll` with a change made while
-  no process runs, for R32's rm-row leg, a subtest with its own entry, epic 18 with `CrashAll`. Every hold is armed before the reopen or restart whose walk would
+  for the reseed legs), T19.2; `RefuseOpensOn(dir, on)`, `RefuseOpens` for one device, for R35's
+  failed-start leg, T19.6; `CrashAllAfter(change func())` and `RestartAllAnsweringStart(change func())
+  error`, restarts that hand `Start` every bound share, for R32's rm-row legs and R35's failed-start
+  leg, epic 18's T18.10 with `CrashAll`. Every hold is armed before the reopen or restart whose walk would
   pass its point, one hold per file at a time. Real from the start: `RestartAnsweringStart(change
   func()) error`, a restart that answers Start's error, for the failed-start leg of R35, with
-  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`; `WithJournalMax(n)`, the
-  journal's `MaxBytes`, which the rows that fill the journal (R33's eviction leg, R37, R51, R55)
+  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`; `JournalOpenTimes()`, the
+  clock's time at each open of the journal, for R36's 60 s retry; `WithJournalMax(n, segmentCap)`, the
+  journal's `MaxBytes` over a small segment cap, refused below its streams' and spare's footprint, which the rows that fill the journal (R33's eviction leg, R37, R51, R55)
   run with, owned here as the journal's own setting; `WithEngineSettings(s)`, the engine settings a
   row runs with in place of `Settings` (R36's unique 60 s wait, R51's background repack off);
   `ShareOpens(tag) int64`, the journal `Share` opens of a tag by every process, read through the
@@ -766,6 +769,12 @@ subtasks copy it. T12.3, T12.4, T12.5 and T12.6 can then run side by side.
 A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
+
+- **Every row here was reviewed by reading only (the user's rule, 2026-12-14).** Each row lands red
+  behind a refused control, so none of its assertions has run. Whoever turns a row green
+  break-checks it against a wrong engine, breaking the behaviour the row guards and watching the row
+  fail on its assertion, and fixes the row in the same change if it cannot fail on a wrong engine or
+  cannot pass on a right one.
 
 - **The plan's four #5757 test names are not the suite's.** The plan names `TestRFC8A_Clone` and
   `TestRFC8B_SharedJournal` among #5757's entries; `known.yaml` lists

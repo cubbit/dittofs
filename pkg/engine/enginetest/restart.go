@@ -53,10 +53,24 @@ func (f *Fixture) AcknowledgeRange(dir, segment string, off, n int64) error {
 // Restart starts one.
 func (f *Fixture) RestartAnsweringStart(change func()) error {
 	f.t.Helper()
-	if f.compose != nil {
-		f.t.Fatal("fixture: RestartAnsweringStart under WithCompose: a composed service's start is not undone on Start's error")
-	}
-	return f.restartOrErr(change)
+	f.stop(true)
+	change()
+	return f.startOrErr()
+}
+
+// RestartAllAnsweringStart is RestartAnsweringStart with Start handed every
+// share the fixture had bound, as CrashAll's restart is. It refuses by name
+// until the fixture's restart binds every share.
+func (f *Fixture) RestartAllAnsweringStart(change func()) error {
+	return errors.New(refuse("the restart of every bound share answering Start's error"))
+}
+
+// RefuseOpensOn is RefuseOpens for the journal device dir alone, so a row
+// over two devices can refuse one and serve the other. It refuses by name
+// until the fixture runs a second device.
+func (f *Fixture) RefuseOpensOn(dir string, on bool) {
+	f.t.Helper()
+	f.t.Fatal(refuse("a second journal device"))
 }
 
 // CrashAllAfter is CrashAll with change run while no process runs, between
@@ -82,7 +96,8 @@ func (f *Fixture) ReopenOwingReconcile() {
 // walk would visit the file. One hold per file at a time: a second armed on
 // the same file before the first is released is undefined, so a row releases
 // the first before it arms the next. release may be called more than once;
-// only the first call releases. It refuses by name until a file's visit
+// only the first call releases, which the control's own unit test pins when
+// it is built. It refuses by name until a file's visit
 // can be held.
 func (f *Fixture) HoldNextVisit(id entity.FileID) (entered <-chan struct{}, release func()) {
 	f.t.Helper()

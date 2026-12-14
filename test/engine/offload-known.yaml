@@ -410,7 +410,15 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s restart of every bound share after a change, which epic 18 builds with CrashAll, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_nothing
+  message: 'fixture: the restart of every bound share after a change is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg''s twin: with no removal recorded, the second share handed to Start beside the lost device''s share attaches, so the rm-row leg fails for the removal and not for the fixture. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
   issue: '#6315'
 
 - test: TestRFC8A_MetadataReconcile/pieces_below_their_version
@@ -570,7 +578,7 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a failed start transaction makes Start return its error and nothing opens the directory once the check clears. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the failed-start leg: with the first device refused and the served device''s start transaction (step 2, its shard''s incarnation) failing, Start returns that error and, once the check clears, nothing opens the directory. Fails at the fixture''s second journal device (epic 19), then at the restart of every bound share answering Start''s error (epic 18''s T18.10) and the one-device refusal (epic 19''s T19.6); epic 19 turns it green.'
   issue: '#6315'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/an_emptied_directory

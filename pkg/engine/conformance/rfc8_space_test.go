@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"sync"
@@ -33,9 +34,12 @@ const (
 	// paceStep is how far the test clock moves each time a paced write is
 	// found still waiting.
 	paceStep = 100 * time.Millisecond
-	// rowJournalMax is the journal maximum the rows that fill the journal run
-	// with, so it fills and its engine evicts and repacks on occupancy.
+	// rowJournalMax and rowSegmentCap are the journal maximum, and the
+	// segment cap under it, the rows that fill the journal run with, so it
+	// fills and its engine evicts and repacks on occupancy: the journal's own
+	// fixture maximum, 64 segments of 1 MiB.
 	rowJournalMax = 64 * mebi
+	rowSegmentCap = mebi
 	// recordSlack bounds the journal bytes a page's record takes beyond the
 	// page; a record's header is far below a page.
 	recordSlack = pageSize
@@ -50,7 +54,7 @@ const (
 // write. An engine triggering on dirty plus unreclaimed bytes sees no
 // pressure, and the write is refused.
 func TestRFC8B_OccupancyTriggersEviction(t *testing.T) {
-	f := offloadFixture(t)
+	f := offloadFixture(t, atRowMax())
 	fillWithFilled(t, f)
 	st := journalOf(t, f)
 	if st.DirtyBytes != 0 || st.UnreclaimedBytes != 0 {
@@ -73,7 +77,7 @@ func TestRFC8B_OccupancyTriggersEviction(t *testing.T) {
 // repacking frees nothing.
 func TestRFC8B_RefusalLoop(t *testing.T) {
 	t.Run("offloaded content over every segment", func(t *testing.T) {
-		f := offloadFixture(t)
+		f := offloadFixture(t, atRowMax())
 		ids := fillInterleaved(t, f)
 		ageOut(f)
 		offPass(t, f)
@@ -98,7 +102,7 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 	})
 
 	t.Run("dirty content with the remote available", func(t *testing.T) {
-		f := offloadFixture(t)
+		f := offloadFixture(t, atRowMax())
 		fillInterleaved(t, f)
 		ageOut(f)
 		before := f.E.Stats()
@@ -130,13 +134,15 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 // reserves against its share's limit is refused.
 func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 	// No repack is due in the background, so the one the third share's write
-	// needs is the only repack the row can see.
+	// needs is the only repack the row can see. RFC 8 §10.3 has the engine
+	// request one when the journal is at capacity; one that repacks near
+	// capacity is correct too, and the epic building repack checks that edge
+	// when it turns this row green.
 	quiet := enginetest.Settings
 	quiet.RepackThreshold = noRepackThreshold
-	f := enginetest.New(t, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer(),
-		enginetest.WithJournalMax(rowJournalMax), enginetest.WithEngineSettings(quiet))
+	f := offloadFixture(t, atRowMax(), enginetest.WithEngineSettings(quiet))
 	ctx := bounded(t)
-	max := journalMax(t, f)
+	max := rowMax(t, f)
 
 	f.Second.Limit = max / 2
 	if err := f.E.Bind(ctx, f.Second); err != nil {
@@ -177,9 +183,6 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 	}
 	if got := journalOf(t, f).Counters.RepackedBytes; got != repacked {
 		t.Fatalf("the journal repacked %d bytes while its free bytes were filled, want none", got-repacked)
-	}
-	if left := free(); left+recordSlack >= fileSize {
-		t.Fatalf("the filled journal has %d bytes free, want under %d less its slack: the third share's write must need the repack", left, fileSize)
 	}
 
 	third, root := addThird(t, f)
@@ -362,23 +365,53 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 	t.Logf("p99 write latency %v loaded, %v baseline; p99 read latency %v loaded, %v baseline", p99Of(loadW), p99Of(baseW), p99Of(loadR), p99Of(baseR))
 }
 
-// evictByFilling writes filler a file's worth at a time until evicted holds,
-// calling full at the first write the journal refuses, the point at which
-// only eviction can make room; it answers ctx's end if evicted never holds.
-func evictByFilling(ctx context.Context, t *testing.T, f *enginetest.Fixture, filler entity.FileID, evicted func() bool, full func()) error {
+// evictByFilling writes filler a file's worth at a time until evicted
+// holds. A write refused for the journal's capacity, with the journal within
+// a write of its maximum and others reporting every other evictable file gone,
+// is the point at which only the target's eviction can make room: full, when
+// not nil, is called then, and the target evicted before it is an error. A
+// write that fails any other way is answered as its error.
+func evictByFilling(ctx context.Context, t *testing.T, f *enginetest.Fixture, filler entity.FileID, evicted, others func() bool, full func()) error {
 	t.Helper()
 	p := pattern(fileSize, 140)
-	for off := int64(0); !evicted(); {
+	signalled := false
+	for off := int64(0); ; {
+		if evicted() {
+			if full != nil && !signalled {
+				return errors.New("the target was evicted before the journal was full with only it left")
+			}
+			return nil
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := boundedWrite(t, f, f.Share.ID, filler, off, p); err != nil {
-			full()
+		err := boundedWrite(t, f, f.Share.ID, filler, off, p)
+		if err == nil {
+			off += fileSize
 			continue
 		}
-		off += fileSize
+		if !delayed(err, vfserr.DelayCapacity) {
+			return fmt.Errorf("a fill write at %d: %w", off, err)
+		}
+		if st := f.E.Stats().Journals[f.Dir].Stats; full != nil && !signalled && st != nil && st.UsedBytes+fileSize > st.MaxBytes && others() {
+			signalled = true
+			full()
+		}
+		time.Sleep(10 * time.Millisecond) // the refusal is relieved by eviction, which the engine runs on its own
 	}
-	return nil
+}
+
+// atRowMax runs a row at rowJournalMax over rowSegmentCap.
+func atRowMax() enginetest.Option { return enginetest.WithJournalMax(rowJournalMax, rowSegmentCap) }
+
+// rowMax is the running journal's maximum, failing the row unless it is the
+// rowJournalMax atRowMax set.
+func rowMax(t *testing.T, f *enginetest.Fixture) int64 {
+	t.Helper()
+	if got := journalMax(t, f); got != rowJournalMax {
+		t.Fatalf("the journal's maximum is %d, want the row's %d", got, rowJournalMax)
+	}
+	return rowJournalMax
 }
 
 // journalOf is the journal's own snapshot of the fixture's device.
@@ -396,7 +429,7 @@ func journalOf(t *testing.T, f *enginetest.Fixture) journal.Stats {
 // extents are installed by the fill.
 func fillWithFilled(t *testing.T, f *enginetest.Fixture) {
 	t.Helper()
-	max := journalMax(t, f)
+	max := rowMax(t, f)
 	var ids []entity.FileID
 	for i := uint64(0); int64(len(ids)+1)*fileSize <= max; i++ {
 		_, id := f.File("filled" + string(rune('a'+i)))

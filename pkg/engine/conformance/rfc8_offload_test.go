@@ -777,10 +777,11 @@ func TestRFC8A_RestartReoffer(t *testing.T) {
 	}
 }
 
-// offloadFixture is a fixture composing the carver, the chain and the syncer.
-func offloadFixture(t *testing.T) *enginetest.Fixture {
+// offloadFixture is a fixture composing the carver, the chain and the syncer,
+// with opts after them.
+func offloadFixture(t *testing.T, opts ...enginetest.Option) *enginetest.Fixture {
 	t.Helper()
-	return enginetest.New(t, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
+	return enginetest.New(t, append([]enginetest.Option{enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer()}, opts...)...)
 }
 
 // ageOut advances the clock by the offload maximum age, past which a held

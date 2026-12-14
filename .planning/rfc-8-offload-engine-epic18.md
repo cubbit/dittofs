@@ -21,7 +21,7 @@ target, `eviction.repack_threshold` and the index excess row; [RFC 14](../docs/i
 §9.3 and §12's L9; [RFC 17](../docs/internals/rfcs/rfc-17-vfs.md) §6's V20, its offload half; the
 offload plan's epic 18 "Done when", which names issue #5757's four rows.
 **Track:** B.
-**Epic 18 estimate: 9 subtasks, 31 man-days.**
+**Epic 18 estimate: 10 subtasks, 32 man-days.**
 **Depends on:**
 - epic 11's frozen surface: `Settings.EvictionTarget` and `RepackThreshold`, and the `Stats` fields
   `EvictedBytes` and `PacingSeconds` this epic fills;
@@ -1005,11 +1005,7 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     quota, `413` and `403` rules: green over the in-memory journal;
   - **§2.5 clone resumed at a full limit, the remote half** (R27),
     `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, its restart handing `Start` both shares
-    through the fixture's `CrashAll`, made real here: green, as above;
-  - **§2.5 attach after a device loss, the rm-row leg**, `TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_offloaded`:
-    epic 12's `CrashAllAfter(change)`, `CrashAll` with a change made while no process runs, made real
-    with `CrashAll`; the leg then fails on an engine that attaches the share, and its entry's message
-    is rewritten to the lost-journal acknowledgement's refusal, for epic 19;
+    through the fixture's `CrashAll`, T18.10's: green, as above;
   - **V20, the offload half** (R27), `TestV20OffloadHalf`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
     `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`
@@ -1034,6 +1030,29 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` and `TestV20OffloadHalf` removed, or a
   row over the real journal rewritten until S6 if any still fails there; #5757's four keep theirs:
   see T18.9. Rule 9: the deleted and kept markers.
+
+### T18.10 The fixture restart that hands Start every bound share
+
+**Subtask T18.10 estimate: 1 man-day.**
+
+- **Track:** B. **Depends on:** none; consumed by T18.9.
+- **Deliverables:** epic 12's refusing controls in `enginetest` made real: `CrashAll(opts ...)`,
+  a crash whose restart hands `Start` every share the fixture had bound; `CrashAllAfter(change)`, the
+  same with a change made while no process runs; `RestartAllAnsweringStart(change) error`, a clean
+  restart handing every bound share that answers `Start`'s error.
+- **Acceptance criteria:**
+  - A restart through each hands `Start` both of the fixture's shares when both were bound, and
+    only the first when only it was.
+  - `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` resumes its clone in `Start`.
+  - `TestRFC8A_AttachAfterDeviceLossAcknowledged`'s rm-row subtests run past the control: the leg
+    fails on an engine that attaches a share whose rm row reads offloaded, and its twin, without
+    the removal, shows the share attaching; both entries' messages are rewritten to the lost-journal
+    acknowledgement's refusal, for epic 19.
+  - `TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction` runs past
+    `RestartAllAnsweringStart` to `RefuseOpensOn`, epic 19's, its message rewritten to that refusal.
+- **Tests:** a unit test per control over the fixture: the shares `Start` was handed, and for
+  `RestartAllAnsweringStart` a failing start transaction answered as its error.
+- **Rules:** rule 6, the entries rewritten as above.
 
 ## 7. Order of work
 

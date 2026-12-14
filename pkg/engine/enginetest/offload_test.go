@@ -42,18 +42,7 @@ func TestOffloadedReadsTheJournalsBitsAndEvictReleasesThem(t *testing.T) {
 	if err != nil || len(entries) != writes {
 		t.Fatalf("inspect the written file: %v, %d entries, want %d", err, len(entries), writes)
 	}
-	h, ok := f.Handle().(interface {
-		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
-	})
-	if !ok {
-		t.Fatalf("the share's handle %T cannot mark", f.Handle())
-	}
-	mark := func(e journal.IndexEntry) {
-		t.Helper()
-		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(id), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
-			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
-		}
-	}
+	mark := func(e journal.IndexEntry) { t.Helper(); markEntries(t, f, f.Share.Tag, id, e) }
 	// The first and third entries, each under its own version: the gap
 	// between them keeps two extents.
 	mark(entries[0])
@@ -198,7 +187,7 @@ func TestRestartAnsweringStartAnswersStartsError(t *testing.T) {
 		t.Fatal("the change did not run")
 	}
 	if !errors.Is(err, ErrMatchedUpdate) {
-		t.Fatalf("RestartAnsweringStart with every update failing = %v, want the injected %v", err, ErrMatchedUpdate)
+		t.Fatalf("RestartAnsweringStart with the share's version-limit write failing = %v, want the injected %v", err, ErrMatchedUpdate)
 	}
 	if f.E != nil {
 		t.Error("an engine runs after the failed Start")
@@ -231,17 +220,7 @@ func TestEvictOnReleasesThroughTheTagsHandle(t *testing.T) {
 	if err != nil || len(entries) == 0 {
 		t.Fatalf("inspect the written file: %v, %d entries", err, len(entries))
 	}
-	h, ok := f.HandleOf(f.Second.Tag).(interface {
-		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
-	})
-	if !ok {
-		t.Fatal("the second share's handle cannot mark")
-	}
-	for _, e := range entries {
-		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(file.ID), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
-			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
-		}
-	}
+	markEntries(t, f, f.Second.Tag, file.ID, entries...)
 	if len(f.Offloaded(file.ID)) == 0 {
 		t.Fatal("the marked file reports no offloaded extent")
 	}
@@ -253,5 +232,37 @@ func TestEvictOnReleasesThroughTheTagsHandle(t *testing.T) {
 	}
 	if got := f.Offloaded(file.ID); len(got) != 0 {
 		t.Errorf("Offloaded after EvictOn = %v, want the extents released", got)
+	}
+}
+
+// markEntries marks each of entries of file id offloaded through the handle
+// the running engine opened on tag, each under its own version.
+func markEntries(t *testing.T, f *Fixture, tag journal.ShareTag, id entity.FileID, entries ...journal.IndexEntry) {
+	t.Helper()
+	h, ok := f.HandleOf(tag).(interface {
+		MarkOffloaded(ctx context.Context, id journal.FileID, extents []journal.Extent, oldest, newest journal.Version) error
+	})
+	if !ok {
+		t.Fatalf("the handle of tag %d cannot mark", tag)
+	}
+	for _, e := range entries {
+		if err := h.MarkOffloaded(t.Context(), journal.NewFileID(id), []journal.Extent{e.Extent}, e.Version, e.Version); err != nil {
+			t.Fatalf("MarkOffloaded %+v: %v", e.Extent, err)
+		}
+	}
+}
+
+// WithJournalMax runs the journal at its maximum over a small segment cap: a
+// page is accepted, and the journal reports the maximum it was given.
+func TestWithJournalMaxTakesAPage(t *testing.T) {
+	const segmentCap = 1 << 20
+	const maxBytes = 64 * segmentCap // the journal's own fixture maximum at this cap
+	f := New(t, WithJournalMax(maxBytes, segmentCap))
+	if got := f.E.Stats().Journals[f.Dir].Stats.MaxBytes; got != maxBytes {
+		t.Errorf("the journal's maximum = %d, want %d", got, maxBytes)
+	}
+	_, id := f.File("a")
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, make([]byte, 4096), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Errorf("a page under WithJournalMax: %v", err)
 	}
 }
