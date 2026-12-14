@@ -181,13 +181,16 @@ checks the fix, an `objection (blocking)` thread to its objector (`REVIEW.md` §
 thread to a maintainer. The script reads the tags too: it refuses while a person, on any head, has
 a review body or a thread's first comment, the thread resolved or not, naming an
 `issue (blocking)` or `objection (blocking)` that no later approval of theirs follows, a body or
-comment edited after that approval counting from its edit; a re-requested reviewer still counts,
-and a dismissed or approving review does not, its body or a thread it opened. An approval
-counts by time, whatever head it names: the head gate is the writer's approval of the current
-head above. A bot never approves, so its tagged thread holds until someone other than the PR's
-author resolves it; that it is a writer who checked the fix, the check cannot see. Past 100 threads or 100 reviews it never arms, which fails
-closed. Then read every review body and thread yourself, check that a writer's latest review approves the current head and no
-writer's latest review requests changes, and arm with
+comment edited after that approval counting from its edit; a re-requested reviewer still counts.
+Neither a dismissed review nor any thread it opened holds anything. An approving review's body
+holds nothing, and a thread it opened holds only from an edit made after that approval. An
+approval counts by time, whatever head it names: the head gate is the writer's approval of the
+current head above. A bot never approves, so its tagged thread holds until someone other than
+the PR's author resolves it. GitHub lets only the PR's author and writers resolve a thread, so
+that is a writer; whether they checked the fix, the check cannot tell. Past 100 threads or 100
+reviews it never arms, which fails closed. Then read every review body and thread yourself,
+check that a writer's latest review approves the current head and no writer's latest review
+requests changes, and arm with
 `gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
 printed. Taking it from that same answer, not from a later `gh pr view`, keeps a push made while you
 read from being armed unread.

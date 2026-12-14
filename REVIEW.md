@@ -102,7 +102,8 @@ PR's goal in a sentence and why the project does not need it; note whether
 any RFC, plan or issue asks for that goal. The author and the objector settle
 it, live rather than in the thread, bringing in whoever else owns the area.
 If the PR is kept, the objection is withdrawn and the review continues under
-§2. If it is closed, the thread records why.
+§2; the objector's approval, once that review is done, releases the hold. If
+it is closed, the thread records why.
 
 An objection to a goal that an RFC, plan or accepted issue already sets is
 not this: it is a disagreement with that source, and goes to a ruling (§5).
@@ -110,10 +111,10 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
 ## 3. Rounds: review the delta, not the PR again
 
 - Every review you post is a checkpoint: an Approve, a Request changes or a
-  Comment. Your next round covers what changed since, plus your threads
-  still open. The approved SHA is the commit your latest review names on
-  GitHub. Your next round covers only what changed since:
-  `git diff <approved-sha>..<pr-head>`. If the PR was rebased since, use
+  Comment. Your next round covers what changed since, plus your blocking
+  points, resolved or not, and your other threads still open. The approved
+  SHA is the commit your latest review names on GitHub; the change since
+  is `git diff <approved-sha>..<pr-head>`. If the PR was rebased since, use
   `git range-diff <approved-base>..<approved-sha> <base>..<pr-head>`, where
   `<approved-base>` is the commit just below the PR's own commits at the
   approved SHA (`<approved-sha>~<n>` for its `n` commits), not a merge-base,
@@ -125,13 +126,19 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
 - A push after an approval needs a new approval, and a blocking point
   holds the merge until its reviewer approves after raising it, whether it
   stands in a review's body or a thread's first comment, and whether the
-  thread is resolved or not. The author addresses a review, resolves each
-  thread they answered or fixed, an `issue (blocking)` one included, and
-  then asks for the next round; the reviewer resolves none, and raises
-  again in that round a fix they do not accept. Three threads stay with
-  others: a bot's `issue (blocking)` is resolved by a writer other than
-  the author, who checked the fix, since a bot never approves; an
-  `objection (blocking)` by its objector; and a §2 thread by a maintainer.
+  thread is resolved or not. Two exceptions. A dismissed review holds
+  nothing, neither its body nor a thread it opened: dismissing takes write
+  access and a stated reason, and is how a writer lifts a point its
+  reviewer cannot settle. And an approving review settles a point in its
+  own body or threads, unless the comment is edited after it. The author
+  addresses a review, resolves each thread they answered or fixed, an
+  `issue (blocking)` one included, and then asks for the next round; the
+  reviewer resolves none, and raises again in that round a fix or an answer
+  they do not accept. Three threads stay with others: a bot's
+  `issue (blocking)` is resolved by a writer other than the author, who
+  checked the fix, since a bot never approves; an `objection (blocking)` by
+  its objector; and a §2 thread by a maintainer. Resolving one settles the
+  thread, not a person's tag in it, which holds until they approve after it.
   A push whose `git range-diff` shows no change to the PR's own commits, such as a
   rebase, needs no new round: the reviewer re-approves the new head. This
   is a convention: branch protection does not enforce it, so an approval
