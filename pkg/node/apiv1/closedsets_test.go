@@ -33,7 +33,7 @@ func TestClosedSetsAreRFC23s(t *testing.T) {
 			"installation.rotate-signing-key", "installation.resolve-principal",
 			"installation.test-directory", "installation.join-domain",
 			"installation.rotate-machine-password", "installation.leave-domain", "share.delete", "user.delete",
-			"group.delete", "identity.nt-hash-delete",
+			"group.delete", "identity.nt-hash-delete", "node.reload-provisioning",
 		}},
 		{"OpState", strs(opStates), []string{
 			"pending", "running", "succeeded", "failed", "cancelling", "cancelled",

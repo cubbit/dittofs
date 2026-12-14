@@ -84,6 +84,22 @@ func node(ctx context.Context, d Deps, rq request[none]) (apiv1.Node, error) {
 // as GET /nodes/{id} answers a node that never registered.
 var nodeConnections = onlySelf(list(connections))
 
+// reloadProvisioning is POST /nodes/{id}:reload-provisioning: it starts
+// the node's reload of its provisioning file, an operation on the node that
+// its runner drives, and writes nothing else. Any ID but this node's is 404,
+// as a node reloads only its own file, judged inside the write rather than
+// by onlySelf, so the refusal is audited and comes after the write's 428.
+var reloadProvisioning = write(writing[none]{kind: entity.ResourceNode,
+	read: func(entity.ControlPlaneTx, [16]byte, string) (none, uint64, bool, error) {
+		return none{}, 0, false, nil
+	}},
+	nil, func(_ context.Context, rq request[none], _ opStart, _ entity.ControlPlaneTx) (none, [16]byte, error) {
+		if entity.NodeID(rq.ID) != rq.d.Node {
+			return none{}, rq.ID, errNotFound
+		}
+		return none{}, rq.ID, nil
+	})
+
 // onlySelf is a, answering 404 for any ID but this node's.
 func onlySelf(a adapter) adapter {
 	run := a.run

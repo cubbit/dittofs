@@ -25,7 +25,8 @@ func newStartCmd() *cobra.Command {
 		Long: `Start the DittoFS server in the foreground with the specified configuration.
 
 The server runs until it receives SIGINT or SIGTERM, then stops and exits
-zero once every part stopped. A start that fails for its own reason exits
+zero once every part stopped. SIGHUP applies the provisioning file again,
+as dfs start applies it, with the host as actor. A start that fails for its own reason exits
 non-zero, even when a signal arrived while it failed. Run it under a
 process supervisor (systemd, Docker) to keep it in the background.
 
@@ -112,6 +113,19 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	defer unnotify()
 	// Once a signal arrived, a second one ends the process at once.
 	context.AfterFunc(ctx, unnotify)
+	// decision: SIGHUP applies the provisioning file at once, with the host
+	// as actor, outside the operation runner that drives the API's reload:
+	// an operation no call started reads as the schedule, while a signal's
+	// apply is the host's. So it has no operation record to follow, and a
+	// crash during it resumes nothing; its one transaction leaves nothing
+	// half-applied. It shares the API reload's lock. The handler is
+	// installed before the node starts, since Go's default for SIGHUP ends
+	// the process; a signal before Start returns is handled once it has.
+	// Withdraw this, for a host-actor operation, if operators need to follow
+	// a signal's reload as an operation.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
 
 	cfg, err := bootstrap.MustLoad(configPath, hostEnvWithout(env))
 	if err != nil {
@@ -273,7 +287,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	stage(base, stageStart, ctx)
 	startErr := n.Start(ctx)
 	if startErr == nil {
-		<-ctx.Done()
+		reloadOnHangup(ctx, n, cfg.Provisioning.File, hup)
 	}
 	stage(base, stageStartReturned, ctx)
 	signalled := ctx.Err() != nil && base.Err() == nil
@@ -291,6 +305,27 @@ func runStart(cmd *cobra.Command, _ []string) error {
 		slog.Info("dfs: stopped")
 	}
 	return answer(startErr, ended, stopErr)
+}
+
+// reloadOnHangup applies n's provisioning file, file, at each SIGHUP hup
+// delivers, until ctx ends.
+func reloadOnHangup(ctx context.Context, n *node.Node, file string, hup <-chan os.Signal) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hup:
+			if file == "" {
+				slog.Info("dfs: SIGHUP: the bootstrap names no provisioning file to apply")
+				continue
+			}
+			if err := n.ReloadProvisioning(ctx); err != nil {
+				slog.Warn("dfs: SIGHUP: the provisioning file was not applied", "err", err)
+				continue
+			}
+			slog.Info("dfs: SIGHUP: the provisioning file applied")
+		}
+	}
 }
 
 // emptyDirs reports whether every directory in dirs exists and holds nothing.

@@ -22,6 +22,8 @@ func (n *Node) Start(ctx context.Context) error { return nil }
 
 func (n *Node) Stop(ctx context.Context) error { return nil }
 
+func (n *Node) ReloadProvisioning(ctx context.Context) error { return nil }
+
 func (n *Node) helper() {}
 
 func Preflight() {}

@@ -2,17 +2,23 @@ package node
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/node/api"
+	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/health"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metrics"
+	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -38,6 +44,8 @@ type provisioning struct {
 	applied prometheus.Gauge
 	refused *prometheus.CounterVec
 
+	applying sync.Mutex // held by an apply, so one runs at a time on the node
+
 	mu   sync.Mutex
 	last entity.ProvisionSource // the last file applied; zero before any
 	cond *health.Condition      // provisioning_refused, nil when the last apply reported nothing
@@ -62,30 +70,121 @@ func (p *provisioning) register(m *metrics.Metrics) {
 // such users must be provisioned at start, by linking the name once identity
 // serves.
 func (n *Node) provision(ctx context.Context) error {
-	path := n.cfg.Bootstrap.Provisioning.File
-	if path == "" {
+	if n.cfg.Bootstrap.Provisioning.File == "" {
 		return nil
 	}
-	file, err := os.ReadFile(path)
-	if err != nil {
-		err = fmt.Errorf("read the provisioning file: %w", err)
-		n.prov.refuse(reasonInvalid, "provisioning.file", "the provisioning file", err, n.subject())
-		return err
-	}
-	host, _ := os.Hostname()        // an unnamed host is audited as the empty name
-	req, _ := json.Marshal(struct { // strings always encode
-		Command string `json:"command"`
-		Path    string `json:"path"`
-		Host    string `json:"host"`
-	}{"dfs start", path, host})
-	rep, err := n.api.Provision(ctx, file, entity.AuditRecord{
-		ActorName: host, Credential: entity.HostCredential + host, Node: n.cfg.Bootstrap.Node.ID, Request: req,
-	})
-	n.prov.record(rep, err, n.cfg.Clock.Now(), n.subject())
-	if err != nil {
-		return fmt.Errorf("the provisioning file %s: %w", path, err)
+	actor, req := n.hostActor("dfs start")
+	if _, err := n.applyFile(ctx, actor, req); err != nil {
+		return fmt.Errorf("the provisioning file %s: %w", n.cfg.Bootstrap.Provisioning.File, err)
 	}
 	return nil
+}
+
+// ReloadProvisioning applies the bootstrap's provisioning file again, as at
+// start, with the host as actor, its audit request naming the signal; a
+// node whose bootstrap names no file applies nothing. A refusal leaves the
+// running records as they were and raises provisioning_refused, as a refused
+// reload through the API does.
+//
+// ponytail: a node applies its file only at start and on an explicit reload,
+// a signal's or the API's; it does not watch the file. Add a watch when
+// operators edit files in place often enough that a forgotten reload shows up
+// as drift.
+func (n *Node) ReloadProvisioning(ctx context.Context) error {
+	if n.cfg.Bootstrap.Provisioning.File == "" {
+		return nil
+	}
+	actor, req := n.hostActor("SIGHUP")
+	_, err := n.applyFile(ctx, actor, req)
+	return err
+}
+
+// hostActor is an apply's actor when no call started it: the host, its
+// request naming command and the host, as the break-glass reset names it.
+func (n *Node) hostActor(command string) (entity.AuditRecord, map[string]any) {
+	host, _ := os.Hostname() // an unnamed host is audited as the empty name
+	return entity.AuditRecord{ActorName: host, Credential: entity.HostCredential + host},
+		map[string]any{"command": command, "host": host}
+}
+
+// errUnreadable is an apply refused because the file could not be read.
+var errUnreadable = errors.New("read the provisioning file")
+
+// applyFile reads the bootstrap's provisioning file and applies it through
+// the API's apply with actor, its audit request req and the file's path,
+// one apply at a time on the node, and records what the apply did. A file
+// that cannot be read is refused invalid at provisioning.file, an
+// errUnreadable, counted and raised as the apply's refusals are.
+//
+// ponytail: the lock does not watch ctx, so a reload step waiting behind a
+// signal's apply holds the runner's turn, and every other operation with it,
+// until that apply returns. Take the lock under ctx when an apply's length
+// shows in the runner's turns.
+func (n *Node) applyFile(ctx context.Context, actor entity.AuditRecord, req map[string]any) (api.ProvisionReport, error) {
+	n.prov.applying.Lock()
+	defer n.prov.applying.Unlock()
+	path := n.cfg.Bootstrap.Provisioning.File
+	file, err := os.ReadFile(path)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errUnreadable, err)
+		n.prov.refuse(reasonInvalid, "provisioning.file", "the provisioning file", err, n.subject())
+		return api.ProvisionReport{}, err
+	}
+	req["path"] = path
+	actor.Request, _ = json.Marshal(req) // strings always encode
+	actor.Node = n.cfg.Bootstrap.Node.ID
+	rep, err := n.api.Provision(ctx, file, actor)
+	n.prov.record(rep, err, n.cfg.Clock.Now(), n.subject())
+	return rep, err
+}
+
+// reloadStep is the reload operation's one step: it applies the file with
+// the account that started the operation as actor, its audit request naming
+// the operation, and ends succeeded with the source, revision and hash it
+// applied, or failed carrying the refusal as a 409 problem, its code the
+// refusal's reason and its field the item, every record as it was. An error
+// that is no refusal, the store's own, is retried. A rerun after a crash
+// between the apply's commit and the operation's applies the same revision
+// and hash again, which writes nothing.
+//
+// decision: a reload of another node waits, retried, for that node's runner,
+// since only that node holds its file; the route starts one only on the node
+// serving it. Until the runner claims operations, every other node retries it
+// while it is pending, and one whose node is gone never ends. Withdraw this
+// when the runner's claim names the node an operation runs on.
+func (n *Node) reloadStep(ctx context.Context, op entity.Operation) (step.StepResult, error) {
+	switch {
+	case op.Target.Kind != entity.ResourceNode || len(op.Target.ID) != len(entity.NodeID{}):
+		return step.StepResult{}, fmt.Errorf("%w: %s's target %s %x names no node", step.ErrStepFailed, op.Kind, op.Target.Kind, op.Target.ID)
+	case entity.NodeID(op.Target.ID) != n.cfg.Bootstrap.Node.ID:
+		return step.StepResult{}, fmt.Errorf("%s's target %x is not this node", op.Kind, op.Target.ID)
+	case n.cfg.Bootstrap.Provisioning.File == "":
+		return step.StepResult{}, refusedReload(reasonInvalid, "provisioning.file", "the node's bootstrap names no provisioning file")
+	}
+	rep, err := n.applyFile(ctx, entity.AuditRecord{Actor: op.Account},
+		map[string]any{"command": "reload-provisioning", "operation": uuid.UUID(op.ID).String()})
+	reason, item, refused := api.ProvisionRefusal(err)
+	if errors.Is(err, errUnreadable) {
+		reason, item, refused = reasonInvalid, "provisioning.file", true
+	}
+	switch {
+	case refused:
+		return step.StepResult{}, refusedReload(reason, item, err.Error())
+	case err != nil:
+		return step.StepResult{}, err
+	}
+	res, err := json.Marshal(apiv1.Provisioned{Source: rep.Source, Revision: rep.Revision, Hash: hex.EncodeToString(rep.Hash[:])})
+	return step.StepResult{Done: true, Result: res}, err
+}
+
+// refusedReload is the problem a refused reload fails its operation with.
+func refusedReload(reason, field, detail string) *apiv1.Problem {
+	return &apiv1.Problem{Status: http.StatusConflict, Code: apiv1.Code(reason), Title: http.StatusText(http.StatusConflict), Field: field, Detail: detail}
+}
+
+// reloadProgress is a reload's progress: one step, its total unknown.
+func reloadProgress(context.Context, entity.Operation) apiv1.Progress {
+	return apiv1.Progress{Total: -1}
 }
 
 // record keeps what one apply did: an applied file becomes the last, its
