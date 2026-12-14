@@ -26,6 +26,25 @@ fuse_mounted() {
     awk -v p="$1" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo
 }
 
+# The Linux 6.19+ client asks a server for a directory delegation in a directory GETATTR.
+# Ganesha 6.5 answers NFS4ERR_OP_ILLEGAL for that optional operation, which fails the compound
+# and returns EREMOTEIO to every listing. Directory delegations are optional, so the client is
+# told not to ask while Ganesha's v4.1 target runs, and the value found first is put back after,
+# leaving the other NFSv4.1 comparisons on the kernel's default.
+dir_delegations_off() {
+    local p=/sys/module/nfsv4/parameters/directory_delegations
+    test -w "$p" || return 0
+    test -e "$WORK/nfsv4-dir-delegations" || cat "$p" >"$WORK/nfsv4-dir-delegations"
+    echo N >"$p"
+}
+
+dir_delegations_restore() {
+    local p=/sys/module/nfsv4/parameters/directory_delegations f="$WORK/nfsv4-dir-delegations"
+    test -e "$f" || return 0
+    test ! -w "$p" || cat "$f" >"$p"
+    rm -f "$f"
+}
+
 # start_reexport TARGET EXPORT_DIR VERS: the kernel's NFS server over EXPORT_DIR, at NFSv3 or
 # NFSv4.1, loopback alone. Its own mountd pid and export line live in WORK, so stop_competitor
 # takes down exactly this target's server.
@@ -199,6 +218,8 @@ reclaim_competitors() {
         rm -f "$WORK/seaweedfs-$target.pid" "$f"
         rm -rf "${DATA:?}/$target/s3"
     done
+    # A killed run may have left Ganesha's client setting behind; reclaim is where it is put back.
+    dir_delegations_restore
 }
 
 # start_s3 TARGET: one SeaweedFS per S3-backed target, loopback only, its data under the
@@ -227,8 +248,9 @@ start_s3() {
         # VERIFY: the port flags and -ip.bind of the packaged SeaweedFS release.
         # A flush on these mounts rewrites the whole object, so stable small writes make far
         # more garbage than live data; the default sweep only runs every 14 minutes, and the
-        # 200 x 512 MiB cap fills before then. Reclaim every 10 s, with a low threshold, so the
-        # store holds the workload rather than the churn.
+        # 200 x 512 MiB cap fills before then. Sweep every 10 s plus SeaweedFS's own 0-120 s
+        # jitter, with a low threshold, so reclaimable garbage stays under the cap. The sweep
+        # shares the data disk with the measured points.
         setsid weed server -ip=127.0.0.1 -dir="$dir" -master.port="$PORT_S3_MASTER" \
             -volume.port="$PORT_S3_VOLUME" -filer.port="$PORT_S3_FILER" -s3 -s3.port="$PORT_S3" \
             -s3.config="$RUN/s3-identities.json" -master.electionTimeout=1s \
@@ -333,6 +355,12 @@ start_ganesha() {
     mkdir -p "$dir" "$RUN"
     rpcbind_up || return 1
     test "$vers" = 41 && protos=4
+    if test "$vers" = 41; then
+        # Load the client module so its parameter exists, then stop it asking for a delegation
+        # on this target's directories.
+        modprobe nfsv4 2>/dev/null || true
+        dir_delegations_off
+    fi
     cat >"$RUN/ganesha.conf" <<EOF
 NFS_CORE_PARAM {
     Bind_addr = 127.0.0.1;
@@ -395,6 +423,7 @@ stop_competitor() {
             for _ in $(seq 20); do listening "$PORT_GANESHA" || break; sleep 0.2; done
             rm -f "$WORK/ganesha.pid" "$WORK/ganesha-owned"
         fi
+        dir_delegations_restore
         ;;
     juicefs* | rclone* | s3fs*)
         stop_reexport "$target"

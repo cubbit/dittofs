@@ -87,17 +87,19 @@ EOF
     chmod 644 "$CRON"
 }
 
-# The stock fusermount3 profile allows FUSE mounts only under the home directory, /mnt,
-# /media and /tmp. rclone mounts through that setuid helper while s3fs and JuiceFS call
-# mount(2) themselves, so rclone alone is refused under /srv. This local override allows the
-# run's own fuse-* directories, and nothing wider; a marked block keeps an operator's own
-# local/fusermount3 content intact.
+# The stock fusermount3 profile allows FUSE mounts only in a few places, such as the home
+# directory, /mnt, /media and /tmp. rclone mounts through that setuid helper while s3fs and
+# JuiceFS call mount(2) themselves, so rclone alone is refused under /srv. This local override
+# allows the run's own fuse-* directories, and nothing wider; a marked block keeps an
+# operator's own local/fusermount3 content intact.
 apparmor_fuse_mounts() {
     local f=/etc/apparmor.d/local/fusermount3
     test -e /etc/apparmor.d/fusermount3 || return 0
     command -v apparmor_parser >/dev/null || return 0
-    install -d -m 0755 "${f%/*}"
+    command install -d -m 0755 "${f%/*}"
     if ! grep -qx '# dittofs-perf: fuse mounts' "$f" 2>/dev/null; then
+        # Start the block on its own line whatever an existing file ends with.
+        test ! -s "$f" || test -z "$(tail -c1 "$f")" || echo >>"$f"
         cat >>"$f" <<'EOF'
 # dittofs-perf: fuse mounts
 mount fstype=@{fuse_types} options=(nosuid,nodev) options in (ro,rw,noatime,dirsync,nodiratime,noexec,sync) -> /srv/perf/mnt/fuse-*/,
@@ -106,21 +108,6 @@ umount /srv/perf/mnt/fuse-*/,
 EOF
     fi
     apparmor_parser -r /etc/apparmor.d/fusermount3
-}
-
-# Linux 6.19+ clients put GET_DIR_DELEGATION in a READDIR compound; Ganesha 6.5 answers
-# NFS4ERR_OP_ILLEGAL for that unimplemented optional operation, which fails the whole compound
-# and returns EREMOTEIO to every directory listing. Directory delegations are optional, so the
-# client is told not to ask. The modprobe file governs the next load of the module; the sysfs
-# write covers a module already loaded.
-nfsv4_no_dir_delegations() {
-    local f=/etc/modprobe.d/dittofs-perf-nfsv4.conf p=/sys/module/nfsv4/parameters/directory_delegations
-    if test -e "$f" && test "$(cat "$f" 2>/dev/null)" = 'options nfsv4 directory_delegations=N' &&
-        test "$(cat "$p" 2>/dev/null)" = N; then
-        return 0
-    fi
-    printf 'options nfsv4 directory_delegations=N\n' >"$f"
-    test ! -w "$p" || echo N >"$p"
 }
 
 # competitors: the software the competitor comparisons need, separately from a nightly-only
@@ -144,7 +131,6 @@ competitors() {
     install_pinned juicefs "${JUICEFS_URL:-}" "${JUICEFS_SHA256:-}" JUICEFS
     install_pinned weed "${SEAWEEDFS_URL:-}" "${SEAWEEDFS_SHA256:-}" SEAWEEDFS
     apparmor_fuse_mounts
-    nfsv4_no_dir_delegations
 }
 
 # install_pinned NAME URL SHA256: NAME installed from URL only when its checksum matches, both
@@ -189,15 +175,13 @@ remove() {
         flock -n 9 || refuse "a run holds $LOCK; remove when it has ended"
     fi
     rm -f "$CRON"
-    # The host-level changes competitors() made: remove the modprobe file and restore the
-    # module default, then drop the marked AppArmor block and reload the profile.
-    if test -e /etc/modprobe.d/dittofs-perf-nfsv4.conf; then
-        rm -f /etc/modprobe.d/dittofs-perf-nfsv4.conf
-        test ! -w /sys/module/nfsv4/parameters/directory_delegations ||
-            echo Y >/sys/module/nfsv4/parameters/directory_delegations
-    fi
+    # The host change competitors() made: drop the marked AppArmor block and reload the profile.
     if test -e /etc/apparmor.d/local/fusermount3; then
-        sed -i '/^# dittofs-perf: fuse mounts$/,/^# dittofs-perf: end$/d' /etc/apparmor.d/local/fusermount3
+        # Delete the block only when both markers are present, so a half-removed block never
+        # takes an operator's later lines with it.
+        if grep -qx '# dittofs-perf: end' /etc/apparmor.d/local/fusermount3; then
+            sed -i '/^# dittofs-perf: fuse mounts$/,/^# dittofs-perf: end$/d' /etc/apparmor.d/local/fusermount3
+        fi
         test -s /etc/apparmor.d/local/fusermount3 || rm -f /etc/apparmor.d/local/fusermount3
         if command -v apparmor_parser >/dev/null; then
             apparmor_parser -r /etc/apparmor.d/fusermount3 2>/dev/null || true
