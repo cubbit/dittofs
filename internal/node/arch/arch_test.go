@@ -1339,13 +1339,22 @@ var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).Provision"}
 // check, checked none, so it is counted and not recorded.
 var signInCounts = []string{"reserve", "unreserve"}
 
+// dryRuns are the API's functions whose Write always ends with errDryRun, so
+// it commits nothing and records nothing to audit: a namespace create runs
+// its own refusals so, before its keys are made.
+//
+// decision: a dry run is exempt from both the adapter and the audit record,
+// as it changes no record; withdrawn if one ever returns anything but
+// errDryRun from its transaction.
+var dryRuns = []string{"prepareNamespace"}
+
 // writeCalls type-checks the package in dir, as import path path, and
 // returns each way it breaks the write rule: a use of the store's Write
 // other than as the function of a call, a method value that could be handed
 // anywhere; a call of it from a function writeAdapters does not name, unless
 // the package is auth, whose every function may call it; and a call whose
 // WriteMeta is not a literal setting Audit to &x or to a call's result, but
-// auth's signInCounts. A
+// auth's signInCounts; dryRuns break neither rule. A
 // Write is any method so named whose second parameter is entity.WriteMeta.
 func writeCalls(dir, path string) ([]string, error) {
 	_, files, info, err := typeCheck(dir, path)
@@ -1393,6 +1402,8 @@ func writeCalls(dir, path string) ([]string, error) {
 		switch {
 		case c == nil:
 			bad = append(bad, name+" takes Write as a value")
+			continue
+		case !isAuth && slices.Contains(dryRuns, name):
 			continue
 		case !isAuth && !slices.Contains(writeAdapters, name):
 			bad = append(bad, name+" calls Write outside the write adapter")
@@ -1669,7 +1680,7 @@ func setsAudit(e ast.Expr) bool {
 // value; planted packages calling Write from a resource handler or from a
 // method named like the adapter, taking it as a method value, and calling it
 // from auth with no audit record, a nil one or a variable that may be nil
-// are caught; auth's sign-in count, writing none, is not.
+// are caught; auth's sign-in count, writing none, and the API's dryRuns are not.
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
 	var dirs []string
