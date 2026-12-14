@@ -106,7 +106,8 @@ check "reviews past the page never arm" '{"approved":true,"open":0,"blocked":["(
 	'.data.repository.pullRequest.reviews.totalCount = 101'
 
 # The author resolves the threads it answered, so a thread's tag holds as a
-# body's does, resolved or not, until its reviewer approves a later head.
+# body's does, resolved or not, until its reviewer approves after it, on any
+# head.
 TAGGED='"**issue (blocking):** the cap","2026-12-10T09:00:00Z"'
 check "a resolved thread naming a blocking point blocks its reviewer" '{"approved":true,"open":0,"blocked":["simone"]}' \
 	"[$APPROVED]" "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
@@ -143,10 +144,24 @@ check "a bot's tagged thread resolved by nobody blocks" '{"approved":true,"open"
 	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,null]]"
 check "a bot's open tagged thread blocks and counts open" '{"approved":true,"open":1,"blocked":["copilot"]}' \
 	"[$APPROVED]" "[[false,\"copilot\",\"Bot\",$TAGGED,null]]"
+check "a bot's tagged thread the bot resolved blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"copilot\"]]"
+check "a tag in a reply blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","suggestion: a name","2026-12-10T09:00:00Z","author"]]' \
+	'.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes += [{author: {__typename: "User", login: "simone"}, body: "issue (blocking): x", createdAt: "2026-12-10T10:00:00Z"}]'
+
+# GitHub answers a deleted account as the User "ghost".
 check "a deleted account's tagged thread the author resolved blocks, named" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
-	"[$APPROVED]" "[[true,null,null,$TAGGED,\"author\"]]"
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"author\"]]"
+check "a deleted account's tagged thread a writer resolved clears it" "$READY" \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"rif\"]]"
 check "a deleted account's tagged thread blocks when the PR's author is gone too" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
-	"[$APPROVED]" "[[true,null,null,$TAGGED,null]]" '.data.repository.pullRequest.author = null'
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,null]]" '.data.repository.pullRequest.author = {login: "ghost"}'
+check "a thread a deleted account resolved stays held" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"ghost\"]]"
+notblocking "a deleted account's body blocks nothing" '["ghost","User","COMMENTED","issue (blocking): x","2026-12-10T09:00:00Z","'$OLD'"]'
+check "an account answered as null is held the same way" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,null,null,$TAGGED,\"author\"]]"
 
 # An answer that yields no verdict exits 2 and prints nothing.
 for input in "" "not json" '{"data":null}'; do
@@ -160,15 +175,21 @@ for input in "" "not json" '{"data":null}'; do
 	fi
 done
 
-# Nor does an answer without a count, which cannot show that all was fetched.
-for count in reviewThreads reviews; do
-	out=$(answer "[$APPROVED]" '[]' ".data.repository.pullRequest.$count.totalCount = null" | "$SCRIPT" --verdict 2>/dev/null)
+# Nor does an answer without a count, which cannot show that all was fetched,
+# or a thread's first comment without its time, which no approval could follow.
+for missing in "the reviewThreads count" "the reviews count" "a comment's time"; do
+	case "$missing" in
+	"the reviewThreads count") in=$(answer "[$APPROVED]" '[]' '.data.repository.pullRequest.reviewThreads.totalCount = null') ;;
+	"the reviews count") in=$(answer "[$APPROVED]" '[]' '.data.repository.pullRequest.reviews.totalCount = null') ;;
+	*) in=$(answer "[$APPROVED]" '[[true,"simone","User","issue (blocking): x",null,"author"]]') ;;
+	esac
+	out=$(printf '%s' "$in" | "$SCRIPT" --verdict 2>/dev/null)
 	status=$?
 	if [ "$status" -ne 2 ] || [ -n "$out" ]; then
 		FAILURES=$((FAILURES + 1))
-		echo "FAIL: no verdict without the $count count: exit $status, printed $out; want exit 2 and nothing"
+		echo "FAIL: no verdict without $missing: exit $status, printed $out; want exit 2 and nothing"
 	else
-		echo "ok: no verdict without the $count count"
+		echo "ok: no verdict without $missing"
 	fi
 done
 

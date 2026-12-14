@@ -27,24 +27,31 @@ set -euo pipefail
 # approval counts from its edit. A dismissed review blocks nothing, neither its
 # body nor a thread it opened. An approving review's body blocks nothing, and
 # that approval follows a thread it opened, so the thread blocks only from an
-# edit made after it. Past 100 reviews it never arms; a thread past 100 counts
-# as open. The tag's words may be separated by any white space jq's \s
-# matches, a tab or a line break included, and "issue" starts a word.
+# edit made after it. A dismissed approval clears nothing either, so the points
+# it cleared hold again. Past 100 reviews it never arms; a thread past 100
+# counts as open, so it never arms either, though it names no one for a tag
+# there. The tag's words may be separated by any white space jq's \s matches,
+# a tab or a line break included, and "issue" starts a word.
 #
 # decision: a bot never approves, so its tag would hold for ever: its review
 # body is not read, and its tagged thread blocks until someone other than the
-# PR's author resolves it. GitHub lets only the PR's author and writers resolve
-# a thread, so that is a writer; whether they checked the fix, the check cannot
-# tell. A thread whose author's account is gone is held the same way, and named
-# "(a deleted account)", as is the PR's author when theirs is gone, so that a
-# gone account's thread is not taken for the author's own. The approval side
-# does not filter bots: GitHub counts only writers there, and a bot with write
-# access that approves is trusted as a writer. Filter it if a bot ever
-# approves on its own. An answer without its thread or review count yields no
-# verdict, since it cannot show that every thread and review was fetched.
+# PR's author or the bot resolves it. GitHub lets only the PR's author and
+# writers resolve a thread, so that is a writer; whether they checked the fix,
+# the check cannot tell. GitHub answers an account that is gone as the User
+# "ghost", which the check reads as no author: its body and threads are held as
+# a bot's, named "(a deleted account)", as is the PR's author when theirs is
+# gone, so that a gone account's thread is not taken for the author's own, and
+# its resolve settles nothing. The approval side does not filter bots: GitHub
+# counts only writers there, and a bot with write access that approves is
+# trusted as a writer. Filter it if a bot ever approves on its own. An answer
+# without its thread or review count, or a thread's first comment without its
+# time, yields no verdict, since it cannot show that every thread and review
+# was fetched, or what approval follows the comment.
 # shellcheck disable=SC2016 # the $ names are jq's, not the shell's
-verdict='.data.repository.pullRequest | .headRefOid as $h | (.author.login // "(a deleted account)") as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
-    | if [$t.totalCount, .reviews.totalCount] | all(type == "number") then . else error("an answer without its counts") end
+verdict='walk(if type == "object" then (if .author.login? == "ghost" then .author = null end | if .resolvedBy.login? == "ghost" then .resolvedBy = null end) end)
+    | .data.repository.pullRequest | .headRefOid as $h | (.author.login // "(a deleted account)") as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
+    | if ([$t.totalCount, .reviews.totalCount] | all(type == "number")) and ([$t.nodes[] | .comments.nodes[0] // empty | .createdAt] | all(type == "string"))
+      then . else error("an answer without its counts or a comment time") end
     | "\\b(issue|objection)\\s*\\(blocking\\)" as $tag
     | [.reviews.nodes[] | select(.author.__typename == "User" and .author.login != $me and .state != "DISMISSED")
        | .at = ([.submittedAt, .lastEditedAt // empty] | max)] as $v
@@ -52,7 +59,7 @@ verdict='.data.repository.pullRequest | .headRefOid as $h | (.author.login // "(
        | select(.author.login != $me and .pullRequestReview.state != "DISMISSED" and (.body | test($tag; "i")))
        | {who: (.author.login // "(a deleted account)"), bot: (.author.__typename != "User"), at: ([.createdAt, .lastEditedAt // empty] | max),
           own: (if .pullRequestReview.state == "APPROVED" then .pullRequestReview.submittedAt else null end),
-          settled: ($th.isResolved and ($th.resolvedBy.login // $me) != $me)}] as $tt
+          settled: ($th.isResolved and (($th.resolvedBy.login // $me) as $by | $by != $me and $by != .author.login))}] as $tt
     | {head: $h,
        approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
        open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length)),

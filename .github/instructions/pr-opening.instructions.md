@@ -170,7 +170,7 @@ The check counts each writer's latest verdict, so an approval from an account wi
 access does not count, and neither does one followed by a request for changes. It counts any
 thread it did not fetch as open. It is necessary, not sufficient: it matches only the tag, in any
 case and with any white space between its two words, wherever it stands in a body, a quote or a
-code block too, and reads no bot's review body, none of the PR author's own review bodies, no body of an
+code block too, and reads no bot's review body, none of the PR author's own review bodies or threads, no body of an
 `APPROVED` review, of a thread only its first comment, and no Conversation-tab comment, so read
 those for a blocking point before you arm.
 
@@ -186,11 +186,12 @@ Neither a dismissed review nor any thread it opened holds anything. An approving
 holds nothing, and a thread it opened holds only from an edit made after that approval. An
 approval counts by time, whatever head it names: the head gate is the writer's approval of the
 current head above. A bot never approves, so its tagged thread holds until someone other than
-the PR's author resolves it. GitHub lets only the PR's author and writers resolve a thread, so
-that is a writer; whether they checked the fix, the check cannot tell. Past 100 threads or 100
-reviews it never arms, which fails closed. Then read every review body and thread yourself,
-check that a writer's latest review approves the current head and no writer's latest review
-requests changes, and arm with
+the PR's author or the bot resolves it. GitHub lets only the PR's author and writers resolve a
+thread, so that is a writer; whether they checked the fix, the check cannot tell. A deleted
+account, which GitHub answers as `ghost`, is held as a bot is, and its resolve settles nothing.
+Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review body
+and thread yourself, check that a writer's latest review approves the current head and no
+writer's latest review requests changes, and arm with
 `gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
 printed. Taking it from that same answer, not from a later `gh pr view`, keeps a push made while you
 read from being armed unread.
@@ -207,5 +208,7 @@ an approving review, green checks and signed commits, but not resolved threads. 
 armed at open, or before a delta round, merges on a stale approval or with a thread still
 open. Arming on the approved head with no open thread narrows both gaps; a thread opened
 while the PR is armed still merges open, so disarm the PR when one opens. A thread naming a
-security finding's class (`REVIEW.md` §2) stays open, and holds the PR, until a maintainer
-resolves it.
+security finding's class (`REVIEW.md` §2) stays open until a maintainer resolves it, and a
+blocking tag in it holds the PR until its reviewer approves after it; a maintainer's resolve
+settles the thread, not the tag. When the reviewer cannot approve, a writer dismisses that
+review, with its reason.

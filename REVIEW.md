@@ -130,7 +130,7 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   nothing, neither its body nor a thread it opened: dismissing takes write
   access and a stated reason, and is how a writer lifts a point its
   reviewer cannot settle. And an approving review settles a point in its
-  own body or threads, unless the comment is edited after it. The author
+  own body or threads, unless the thread comment is edited after it. The author
   addresses a review, resolves each thread they answered or fixed, an
   `issue (blocking)` one included, and then asks for the next round; the
   reviewer resolves none, and raises again in that round a fix or an answer
@@ -140,7 +140,8 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   its objector; and a §2 thread by a maintainer. Resolving one settles the
   thread, not a person's tag in it, which holds until they approve after it.
   A push whose `git range-diff` shows no change to the PR's own commits, such as a
-  rebase, needs no new round: the reviewer re-approves the new head. This
+  rebase, needs no new round: the reviewer re-approves the new head, if
+  nothing of theirs still blocks. This
   is a convention: branch protection does not enforce it, so an approval
   at an older head still counts and auto-merge can take a pushed head
   before any delta round. So an author disarms auto-merge before any push
