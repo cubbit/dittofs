@@ -2,20 +2,24 @@ package sched
 
 // The throttle limit and the held flow.
 //
-// decision: the throttle limit is the per-store bound. Throttle sets it to
-// half of what the store held before the replies now arriving, its workers
-// plus its entries in backoff, never below one and never above the bound
-// already set, so a burst of replies, each followed by its requeue, lowers it
-// once to half the burst rather than by one per reply down to one, as
-// halving the workers still held after each requeue would, and as a bare
-// "halves on each throttling response" would by halving the bound itself.
-// "Completed without throttling" is a transfer that ended in success with no
-// throttling reply: the caller calls Recover only then. At the cap the limit
-// is inert and only the cap binds, beside another store's waiting work alone,
-// so a lone busy store still holds the whole pool; once lowered below the cap
-// it binds whatever else waits (the bound's rules in caps.go). Revisit the
-// halving's base if a store is seen throttling again at the limit it was
-// lowered to.
+// decision: the throttle limit is the per-store bound. A burst is the
+// throttling replies that come with no dispatch from the store between them.
+// Its first reply sets the limit to half of what the store holds then, never
+// below one and never above the limit already set; the burst's later replies
+// keep that limit. So replies arriving together, each followed by its
+// requeue or by its transfer's end, lower it once to half of what the store
+// held rather than by one per reply down to one, as halving what it still
+// holds at each reply would, and as a bare "halves on each throttling
+// response" would by halving the limit itself; and a reply after the store
+// has dispatched again halves again, so a store sent work at its lowered
+// limit that throttles again is sent half of it. "Completed without
+// throttling" is a transfer that ended in success with no throttling reply:
+// the caller calls Recover only then. At the cap the limit is inert and only
+// the cap binds, beside another store's waiting work alone, so a lone busy
+// store still holds the whole pool; once lowered below the cap it binds
+// whatever else waits (the bound's rules in caps.go). Revisit the burst's
+// edge if a store is seen throttling a dispatch that a burst's reply should
+// have counted.
 //
 // decision: a half of two workers cannot lower its concurrency by
 // throttling: its cap is one, so the halved limit equals the cap and is
@@ -23,23 +27,26 @@ package sched
 // If halves of two workers come into real use, let a limit Throttle set bind
 // even at the cap.
 
-// Throttle lowers st's throttle limit, at a throttling reply, to half the
-// workers st holds plus its entries in backoff, at least one and at most the
-// limit already set, and returns it. A store not registered, or removed, has
-// none: it returns 0. The caller throttles before it requeues, so the
-// throttled transfer's own worker is counted.
-//
-// The limit already set caps the result: after a burst requeued in backoff,
-// new work dispatched up to the lowered limit adds to the workers held while
-// the backoff count still holds the burst, and their sum halved would raise
-// the limit a throttling reply must only lower.
+// Throttle lowers st's throttle limit at a throttling reply, and returns it:
+// the first reply since st last dispatched sets it to half the workers st
+// holds, at least one and at most the limit already set, and a reply with no
+// dispatch since the last one leaves it. A store not registered, or removed,
+// has none: it returns 0. The caller throttles before it requeues or ends
+// the transfer, so the throttled transfer's own worker is counted.
 func (s *Sched) Throttle(st StoreKey) (limit int) {
 	x, ok := s.stores[st]
 	if !ok || x.removed {
 		return 0
 	}
 
-	s.setBound(st, min(x.bound, max(1, (x.held+x.backoff)/2)))
+	if x.dispatched {
+		// The min is defensive: a store dispatches only below its bound, and
+		// at the cap holds at most the pool, twice the cap, so half of what
+		// it holds is never above its bound; it keeps a reply from ever
+		// raising the limit.
+		x.dispatched = false
+		s.setBound(st, min(x.bound, max(1, x.held/2)))
+	}
 
 	return x.bound
 }
@@ -112,8 +119,7 @@ func (s *Sched) Requeue(e *Entry) {
 	at.next.push(&s.ops, &e.n)
 	fc.len++
 	fc.kept++
-	fc.sc.st.backoff++
-	s.wait(fc.f, 1)
+	s.wait(fc.f, 1, true)
 	e.state, e.kept = backoff, true
 	s.rehead(fc)
 	s.uncapFlow(fc.f)
@@ -132,8 +138,13 @@ func (s *Sched) Release(e *Entry) {
 	e.n.unlink(&s.ops)
 	fc.queue.next.push(&s.ops, &e.n)
 	e.state = waiting
-	fc.sc.st.backoff--
 	s.rehead(fc)
+
+	// A flow kept on its ring has a new head, which its deficit and one own
+	// quantum may not cover: judged again, as a correction judges it.
+	if fc.where == onRing && fc.n.next != nil {
+		s.parkIfShort(fc)
+	}
 }
 
 // rehead places fc, its queue not empty, as its head now puts it: out of

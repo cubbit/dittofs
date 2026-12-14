@@ -15,8 +15,9 @@ func cfgRig(t *testing.T, c Config) *rig {
 	return &rig{t: t, s: New(c)}
 }
 
-// checkWaiters recounts, from every open flow's queues, each flow's waiters,
-// the half's, the flows holding any and the list that holds them, and fails
+// checkWaiters recounts, from every open flow's queues, each flow's waiters
+// and requeued entries, the half's waiters, the flows holding any not
+// requeued and the list that holds them, and fails
 // on the first count the scheduler keeps that differs.
 func (r *rig) checkWaiters(when string) {
 	r.t.Helper()
@@ -29,21 +30,22 @@ func (r *rig) checkWaiters(when string) {
 	}
 
 	for _, fl := range r.s.flows {
-		w := 0
+		w, k := 0, 0
 		for c := range fl.fc {
 			w += fl.fc[c].len
+			k += fl.fc[c].kept
 		}
 
-		if fl.waiters != w {
-			r.t.Fatalf("%s: flow %d counts %d waiters, its queues hold %d", when, fl.key, fl.waiters, w)
+		if fl.waiters != w || fl.kept != k {
+			r.t.Fatalf("%s: flow %d counts %d waiters, %d requeued; its queues hold %d, %d", when, fl.key, fl.waiters, fl.kept, w, k)
 		}
 
-		if listed[fl] != (w > 0) {
-			r.t.Fatalf("%s: flow %d with %d waiters listed as holding %v", when, fl.key, w, listed[fl])
+		if listed[fl] != (w > k) {
+			r.t.Fatalf("%s: flow %d with %d waiters, %d requeued, listed as holding %v", when, fl.key, w, k, listed[fl])
 		}
 
 		total += w
-		if w > 0 {
+		if w > k {
 			m++
 		}
 	}

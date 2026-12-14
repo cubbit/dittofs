@@ -35,7 +35,8 @@ func (r *rig) drain() []*Entry {
 
 // A store holding 96 of a pool of 128 throttled once has a limit of 48, and
 // 48 again throttled while it still holds 96; throttled as it holds 48, 24,
-// 12, 6 and 3 it falls to 24, 12, 6, 3 and 1, and stays at 1. Recover raises
+// 12, 6 and 3, each reached by a dispatch after the last reply, it falls to
+// 24, 12, 6, 3 and 1, and stays at 1. Recover raises
 // it one at a time back to the cap of 96 and no further. A limit that halves
 // itself rather than what the store holds stays at 48 for a store holding 8
 // at the cap; this one falls to 4.
@@ -54,13 +55,18 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := bareRig(t, 128, 96)
 			r.store(1, 1)
-			r.add(1, Background, block, tc.steps[0].held)
+			r.add(1, Background, block, 2*tc.steps[0].held)
 			running := r.nexts(tc.steps[0].held)
 
 			for _, st := range tc.steps {
-				for r.held(1) > st.held {
-					r.over(running[0], 0)
-					running = running[1:]
+				if r.held(1) > st.held {
+					// Down to one under, then a dispatch: a new burst.
+					for r.held(1) >= st.held {
+						r.over(running[0], 0)
+						running = running[1:]
+					}
+
+					running = append(running, r.next())
 				}
 
 				if got := r.s.Throttle(1); got != st.want {
@@ -244,13 +250,11 @@ func TestRequeueBehindReleased(t *testing.T) {
 
 // Waiter bound 2, queue length 2. Flow 1 holds a and b running and c and d
 // queued, its queue and the bound both full. Requeuing a and b succeeds and
-// refuses nothing. A call that would displace passes over them, taking c and
-// d; once flow 1 holds only requeued entries, a background call finding
-// nothing else to displace is refused. A displacement that takes a requeued
-// entry as a victim takes b.
+// refuses nothing, and they are waiters beside the bound; flow 2's call
+// displaces d, flow 1's youngest fresh entry.
 func TestRequeueKeepsAdmission(t *testing.T) {
 	r := cfgRig(t, Config{Pool: 4, Cap: 3, QueueLen: 2, Waiters: 2, MaxBlock: block})
-	r.store(1, 1, 2, 3, 4)
+	r.store(1, 1, 2)
 	r.add(1, Background, block, 2)
 	a, b := r.next(), r.next()
 	cd := r.add(1, Background, block, 2)
@@ -273,14 +277,73 @@ func TestRequeueKeepsAdmission(t *testing.T) {
 		t.Fatalf("flow 2's demand displaced %s, want d", named(v, a, b, cd[0], cd[1]))
 	}
 
-	if v := r.victim(3, Demand, Displaced); v != cd[0] {
-		t.Fatalf("flow 3's demand displaced %s, want c", named(v, a, b, cd[0], cd[1]))
+	if a.state != backoff || b.state != backoff {
+		t.Fatalf("requeued entries in states %d and %d, want both in backoff", a.state, b.state)
 	}
+}
 
-	r.refused(4, Background, WaitersFull)
+// Waiter bound 4. Flow 1 holds a and b requeued in background and two fresh
+// demands, at its share. Flow 2's background call finds nothing of its class
+// or lower to displace but a and b, passes over them and is refused. A
+// displacement that takes a requeued entry as a victim takes b.
+func TestDisplacementPassesOverRequeued(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 4, Cap: 3, QueueLen: 2, Waiters: 4, MaxBlock: block})
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 2)
+	a, b := r.next(), r.next()
+	r.s.Requeue(a)
+	r.s.Requeue(b)
+	r.add(1, Demand, block, 2)
+
+	r.refused(2, Background, WaitersFull)
 
 	if a.state != backoff || b.state != backoff {
 		t.Fatalf("requeued entries in states %d and %d, want both in backoff", a.state, b.state)
+	}
+}
+
+// Bound 8: flow A holds 4 requeued entries and nothing fresh, B 4 queued.
+// A's requeued entries are not its share, so A's call is under its share and
+// displaces B's youngest. Counting them refuses A as WaitersFull.
+func TestRequeuedLeaveTheShare(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 4, Cap: 4, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 4)
+
+	for _, e := range r.nexts(4) {
+		r.s.Requeue(e)
+	}
+
+	bs := r.add(2, Background, block, 4)
+
+	if v := r.victim(1, Background, Displaced); v != bs[3] {
+		t.Fatalf("A's call beside B displaced %s, want B's youngest", named(v, bs...))
+	}
+}
+
+// Bound 8: A holds 5 requeued entries and one fresh, B 2 queued. A third
+// flow's call finds no flow at its share, A's one fresh entry and B's two
+// being under it among three flows, and is refused; A's fresh entry stays.
+// Counting requeued entries puts A at its share and displaces it.
+func TestRequeuedMakeNoFlowFullest(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 8, Cap: 8, QueueLen: 4, Waiters: 8, MaxBlock: block})
+	r.store(1, 1, 2, 3)
+	r.add(1, Background, block, 4)
+	first := r.nexts(4)
+	r.add(1, Background, block, 1)
+	first = append(first, r.next())
+
+	for _, e := range first {
+		r.s.Requeue(e)
+	}
+
+	fresh := r.add(1, Background, block, 1)[0]
+	r.add(2, Background, block, 2)
+
+	r.refused(3, Background, WaitersFull)
+
+	if fresh.state != waiting {
+		t.Fatalf("A's fresh entry in state %d, want still queued", fresh.state)
 	}
 }
 
@@ -380,9 +443,8 @@ func TestThrottleBurstHalvesOnce(t *testing.T) {
 
 // After a burst of 96 requeued with the limit at 48, another flow's work
 // fills the 48 workers while the 96 still wait out their backoff; a reply
-// then leaves the limit at 48. Without the limit already set capping it,
-// half of 48 held and 96 in backoff raises it to 72.
-func TestThrottleNeverRaisesTheLimit(t *testing.T) {
+// then halves again, to 24. Counting the burst still in backoff leaves 48.
+func TestThrottleHalvesAgainAfterDispatch(t *testing.T) {
 	r := newRig(t, 128, 96)
 	r.store(1, 1, 2)
 	r.add(1, Background, block, 96)
@@ -398,8 +460,25 @@ func TestThrottleNeverRaisesTheLimit(t *testing.T) {
 		t.Fatalf("flow 2 beside 96 in backoff took %d workers, want the limit of 48", n)
 	}
 
-	if got := r.s.Throttle(1); got != 48 {
-		t.Fatalf("Throttle holding 48 with 96 in backoff = %d, want 48", got)
+	if got := r.s.Throttle(1); got != 24 {
+		t.Fatalf("Throttle holding 48 with 96 in backoff = %d, want 24", got)
+	}
+}
+
+// A burst of 96 replies, each followed by its transfer's end rather than a
+// requeue, as an eighth throttled attempt is reported: the limit stays at 48.
+// Halving what the store holds at each reply falls to 1.
+func TestThrottleBurstEndedByDone(t *testing.T) {
+	r := newRig(t, 128, 96)
+	r.store(1, 1)
+	r.add(1, Background, block, 96)
+
+	for i, e := range r.nexts(96) {
+		if got := r.s.Throttle(1); got != 48 {
+			t.Fatalf("Throttle at reply %d of a burst of 96 ended by Done = %d, want 48", i, got)
+		}
+
+		r.over(e, 0)
 	}
 }
 

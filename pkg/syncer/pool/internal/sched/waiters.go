@@ -2,18 +2,23 @@ package sched
 
 // The queue lengths, the waiter bound, displacement and eviction.
 
-// wait moves fl's and the half's waiter counts by d, and keeps fl in the list
-// of flows holding waiters while it holds any.
-func (s *Sched) wait(fl *flow, d int) {
-	was := fl.waiters
+// wait moves fl's and the half's waiter counts by d, and fl's count of
+// requeued entries too when kept, and keeps fl in the list of flows holding
+// waiters while it holds any not requeued.
+func (s *Sched) wait(fl *flow, d int, kept bool) {
+	was := fl.fresh()
 	fl.waiters += d
 	s.waiters += d
 
-	switch {
-	case was == 0 && fl.waiters > 0:
+	if kept {
+		fl.kept += d
+	}
+
+	switch now := fl.fresh(); {
+	case was == 0 && now > 0:
 		s.holding.push(&s.ops, &fl.wn)
 		s.m++
-	case was > 0 && fl.waiters == 0:
+	case was > 0 && now == 0:
 		fl.wn.unlink(&s.ops)
 		s.m--
 	}
@@ -71,10 +76,20 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 	return nil, why
 }
 
-// holders is the flows holding waiters, with caller's counted though it
-// holds none yet: the m of a share.
+// fresh is fl's waiters that are not requeued: what its share counts.
+//
+// decision: a flow's requeued entries count toward the half's waiter bound,
+// beside which S20 allows them, but not toward the flow's share of it, as
+// they count toward no queue length: they were admitted already, and a flow
+// throttled is not refused, nor displaced from, sooner for them. So the
+// flows' fresh waiters can sum to under a full bound, and no flow need be at
+// its share when a call finds the bound full; that call is then refused.
+func (fl *flow) fresh() int { return fl.waiters - fl.kept }
+
+// holders is the flows holding waiters not requeued, with caller's counted
+// though it holds none yet: the m of a share.
 func (s *Sched) holders(caller *flow) int {
-	if caller.waiters == 0 {
+	if caller.fresh() == 0 {
 		return s.m + 1
 	}
 
@@ -82,9 +97,9 @@ func (s *Sched) holders(caller *flow) int {
 }
 
 // atShare reports whether f holds at least its share of the waiter bound
-// among m flows: w × m ≥ the bound, w its waiters, compared exactly.
+// among m flows: w × m ≥ the bound, w its fresh waiters, compared exactly.
 func (s *Sched) atShare(f *flow, m int) bool {
-	return f.waiters*m >= s.cfg.Waiters
+	return f.fresh()*m >= s.cfg.Waiters
 }
 
 // displaceable returns the entry to refuse in place of a call of class c from
@@ -93,8 +108,8 @@ func (s *Sched) atShare(f *flow, m int) bool {
 //
 // decision: a victim comes only from a flow at or above its share, which the
 // caller's never is, so no flow below its share is ever refused for the bound;
-// the fullest flow is always one, since the caller is below its share and the
-// bound is full. Among them the fullest holding an entry of class c or a lower
+// with no entry requeued the fullest flow is always one, since the caller is
+// below its share and the bound is full. Among them the fullest holding an entry of class c or a lower
 // one is chosen, ties going to the first flow key after the last victim's,
 // wrapping, so no one flow is always displaced first; within it the lowest
 // class first, speculation, then background, then demand, and the youngest
@@ -118,8 +133,8 @@ func (s *Sched) displaceable(caller *flow, c Class, m int) *Entry {
 		// Keys are compared by their distance after the last victim's,
 		// modulo 2^64: the unsigned wrap makes the key just past it the
 		// smallest, and the last victim's own the largest.
-		if best == nil || f.waiters > best.waiters ||
-			f.waiters == best.waiters && f.key-s.lastVictim-1 < best.key-s.lastVictim-1 {
+		if best == nil || f.fresh() > best.fresh() ||
+			f.fresh() == best.fresh() && f.key-s.lastVictim-1 < best.key-s.lastVictim-1 {
 			best = f
 		}
 	}

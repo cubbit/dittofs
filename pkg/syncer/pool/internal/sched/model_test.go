@@ -89,22 +89,24 @@ import (
 //   - Displacement ties go to the first flow key after the last victim's,
 //     wrapping; a demand whose own queue is full evicts too.
 //
-//   - The throttle limit is the per-store bound: a throttling reply lowers it
-//     to half what the store holds plus its entries in backoff, what it held
-//     before the replies now arriving, at least one and at most the bound
-//     already set, and a clean completion raises it by one up to the cap. At
-//     the cap it is inert; below it a store at its bound is off the ring at
-//     its cap whatever else waits, never sits in the store wheel, and does
-//     not count as waiting, so another store may pass its cap beside it.
+//   - The throttle limit is the per-store bound. The first throttling reply
+//     since the store last dispatched lowers it to half what the store holds,
+//     at least one and at most the bound already set; a reply with no
+//     dispatch since the last leaves it. A clean completion raises it by one
+//     up to the cap. At the cap it is inert; below it a store at its bound is
+//     off the ring at its cap whatever else waits, never sits in the store
+//     wheel, and does not count as waiting, so another store may pass its cap
+//     beside it.
 //
 //   - A requeued entry goes back to its flow's head in backoff and keeps its
-//     admission: it is a waiter, never displaced, evicted or refused, not
-//     counted in its flow's queue length for a new call, and
-//     its throttled try's worker-time is not corrected. A released one moves
-//     to the head. A flow whose head is in backoff is held: on no ring, wheel
-//     or capped list, a turn it held cut as a cap cuts one, and back through
-//     runnable once its head can run; a parked flow held loses the credit its
-//     rounds gave it.
+//     admission: it is a waiter, never displaced, evicted or refused, and
+//     counted in neither its flow's queue length for a new call nor its
+//     flow's share of the waiter bound; its throttled try's worker-time is
+//     not corrected. A released one moves to the head, and a flow on its
+//     ring is judged again against its new head. A flow whose head is in
+//     backoff is held: on no ring, wheel or capped list, a turn it held cut
+//     as a cap cuts one, and back through runnable once its head can run; a
+//     parked flow held loses the credit its rounds gave it.
 //
 //   - A turn a cap cuts short keeps its credit only up to one quantum of its
 //     own store, the quantum it parks in (the decision: at cutTurn).
@@ -201,15 +203,16 @@ type mEntry struct {
 }
 
 type mStore struct {
-	key     sched.StoreKey
-	rate    int64
-	est     int64
-	held    int
-	backoff int // requeued entries in backoff
-	bound   int
-	flows   int
-	removed bool
-	sc      [nClasses]*mSC
+	key  sched.StoreKey
+	rate int64
+	est  int64
+	held int
+	// dispatched reports a dispatch since the last throttling reply.
+	dispatched bool
+	bound      int
+	flows      int
+	removed    bool
+	sc         [nClasses]*mSC
 }
 
 type mFlow struct {
@@ -465,7 +468,7 @@ func roundsFor(need, q int64) uint64 {
 // The registry.
 
 func (m *model) addStore(k sched.StoreKey, rate int64) {
-	x := &mStore{key: k, rate: max(rate, 1), bound: m.cfg.Cap}
+	x := &mStore{key: k, rate: max(rate, 1), bound: m.cfg.Cap, dispatched: true}
 	x.est = m.charge(x, m.cfg.MaxBlock)
 
 	for c := range x.sc {
@@ -628,11 +631,21 @@ func (m *model) admit(fl *mFlow, fc *mFC, c sched.Class) (*mEntry, error) {
 	return nil, why
 }
 
-// holders is the flows holding waiters, the caller counted.
+// fresh is f's waiters not requeued, which its share counts.
+func (f *mFlow) fresh() int {
+	n := f.waiters
+	for _, fc := range f.fc {
+		n -= keptOf(fc)
+	}
+
+	return n
+}
+
+// holders is the flows holding waiters not requeued, the caller counted.
 func (m *model) holders(caller *mFlow) int {
 	n := 0
 	for _, f := range m.flows {
-		if f.waiters > 0 || f == caller {
+		if f.fresh() > 0 || f == caller {
 			n++
 		}
 	}
@@ -641,7 +654,7 @@ func (m *model) holders(caller *mFlow) int {
 }
 
 func (m *model) atShare(f *mFlow, holders int) bool {
-	return f.waiters*holders >= m.cfg.Waiters
+	return f.fresh()*holders >= m.cfg.Waiters
 }
 
 // victim is the entry displaced for a call of class c: from the fullest flow
@@ -655,8 +668,8 @@ func (m *model) victim(caller *mFlow, c sched.Class, holders int) *mEntry {
 			continue
 		}
 
-		if best == nil || f.waiters > best.waiters ||
-			f.waiters == best.waiters && f.key-m.lastVictim-1 < best.key-m.lastVictim-1 {
+		if best == nil || f.fresh() > best.fresh() ||
+			f.fresh() == best.fresh() && f.key-m.lastVictim-1 < best.key-m.lastVictim-1 {
 			best = f
 		}
 	}
@@ -701,10 +714,6 @@ func (m *model) enqueue(me *mEntry) {
 }
 
 func (m *model) unqueue(me *mEntry) {
-	if me.state == backoff {
-		me.fc.sc.st.backoff--
-	}
-
 	me.fc.queue = dropFrom(me.fc.queue, me)
 	me.fc.f.waiters--
 	m.waiters--
@@ -875,6 +884,7 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 		fc.f.held++
 		sc.held++
 		sc.st.held++
+		sc.st.dispatched = true
 		m.inflight++
 		m.recount(sc)
 
@@ -1408,7 +1418,12 @@ func (m *model) throttle(k sched.StoreKey) int {
 		return 0
 	}
 
-	m.setBound(x, min(x.bound, max(1, (x.held+x.backoff)/2)))
+	// A burst is the replies with no dispatch between them: its first
+	// halves what the store holds, the rest keep that limit.
+	if x.dispatched {
+		x.dispatched = false
+		m.setBound(x, min(x.bound, max(1, x.held/2)))
+	}
 
 	return x.bound
 }
@@ -1450,7 +1465,6 @@ func (m *model) requeue(e *sched.Entry) {
 	fc.queue = slices.Insert(fc.queue, at, me)
 	fc.f.waiters++
 	m.waiters++
-	fc.sc.st.backoff++
 	me.state, me.kept = backoff, true
 	m.rehead(fc)
 	m.uncapFlow(fc.f)
@@ -1466,8 +1480,12 @@ func (m *model) releaseEntry(e *sched.Entry) {
 	fc := me.fc
 	fc.queue = slices.Insert(dropFrom(fc.queue, me), 0, me)
 	me.state = waiting
-	fc.sc.st.backoff--
 	m.rehead(fc)
+
+	// A flow kept on its ring has a new head: judged again.
+	if fc.where == onRing && fc.sc.ring.has(fc) {
+		m.parkIfShort(fc)
+	}
 }
 
 func (m *model) rehead(fc *mFC) {
@@ -2487,9 +2505,9 @@ func (r *run) admission(e *sched.Entry) admission {
 	a.underShare = !m.atShare(fl, a.holders)
 
 	for _, f := range m.flows {
-		a.waiters[f.key] = f.waiters
+		a.waiters[f.key] = f.fresh()
 		if f != fl && m.atShare(f, a.holders) && lowestOf(f, e.Class) != nil {
-			a.fullest = max(a.fullest, f.waiters)
+			a.fullest = max(a.fullest, f.fresh())
 		}
 	}
 

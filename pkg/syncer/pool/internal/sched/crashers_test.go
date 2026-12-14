@@ -167,3 +167,40 @@ func TestThrottleSeedsReachTheirSteps(t *testing.T) {
 		}
 	}
 }
+
+// A flow on its ring in debt, kept there because it still covers its 0-byte
+// head, has a full-size entry released to its head: it is judged again and
+// parks, in every class. Left on its ring it sits more than a quantum in debt,
+// which the model's S22 placement check catches.
+func TestReleaseRejudgesFlowInDebt(t *testing.T) {
+	for _, c := range []sched.Class{sched.Demand, sched.Background, sched.Speculation} {
+		const size = 3000000
+		cfg := sched.Config{Pool: 8, Cap: 6, QueueLen: 32, Waiters: 64, MaxBlock: size}
+		ops := []op{
+			{opAddStore, 1 << 20, 0, 0},
+			{opAddFlow, 1, 0, 0},
+			{opAdd, 1, int64(c), size},
+			{opAdd, 1, int64(c), 0},
+			{opAdd, 1, int64(c), size},
+			{opNext, 0, 0, 0},
+			{opNext, 0, 0, 0},
+			{opNext, 0, 0, 0},
+			{opRequeue, 2, 0, 0},
+			{opRequeue, 1, 0, 0},
+			{opRelease, 1, 0, 0},
+		}
+
+		r := replay(cfg, ops)
+		if r.err == nil {
+			x := r.entry(0)
+			r.doDone(x, 2*x.charge)
+			r.check()
+			r.doRelease(r.ents[2])
+			r.check()
+		}
+
+		if r.err != nil {
+			t.Errorf("%s: %v", className(c), r.err)
+		}
+	}
+}

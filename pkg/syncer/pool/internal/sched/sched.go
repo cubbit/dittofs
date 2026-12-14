@@ -154,15 +154,17 @@ type Sched struct {
 }
 
 type store struct {
-	key     StoreKey
-	rate    int64 // bytes per second per worker, at least 1
-	est     int64 // the largest block's charge at rate, in nanoseconds
-	held    int   // workers held, across classes
-	backoff int   // requeued entries in backoff, across classes: Throttle's base with held
-	bound   int   // the per-store bound, at most the cap; inert at it
-	flows   int   // open flows
-	removed bool
-	sc      [classes]storeClass
+	key   StoreKey
+	rate  int64 // bytes per second per worker, at least 1
+	est   int64 // the largest block's charge at rate, in nanoseconds
+	held  int   // workers held, across classes
+	bound int   // the per-store bound, at most the cap; inert at it
+	// dispatched reports a dispatch since the last throttling reply: the
+	// next reply starts a burst, and halves the bound.
+	dispatched bool
+	flows      int // open flows
+	removed    bool
+	sc         [classes]storeClass
 }
 
 type flow struct {
@@ -173,6 +175,7 @@ type flow struct {
 	// running counts.
 	held    int
 	waiters int         // queued entries, across classes
+	kept    int         // requeued entries among them, left out of its share
 	wn      node[*flow] // its link in the list of flows holding waiters
 	closed  bool
 	fc      [classes]flowClass
@@ -306,7 +309,7 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 		panic(fmt.Sprintf("sched: store %d added while already registered", st))
 	}
 
-	x := &store{key: st, bound: s.cfg.Cap}
+	x := &store{key: st, bound: s.cfg.Cap, dispatched: true}
 	for c := range x.sc {
 		sc := &x.sc[c]
 		sc.st, sc.c = x, Class(c)
@@ -709,6 +712,7 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 		fc.f.held++
 		sc.held++
 		sc.st.held++
+		sc.st.dispatched = true
 		s.inflight++
 		s.recount(sc)
 
@@ -1257,7 +1261,7 @@ func (s *Sched) drop(fc *flowClass) {
 func (s *Sched) enqueue(e *Entry) {
 	e.fc.queue.push(&s.ops, &e.n)
 	e.fc.len++
-	s.wait(e.fc.f, 1)
+	s.wait(e.fc.f, 1, false)
 
 	if e.Class == Speculation {
 		s.spec.push(&s.ops, &e.sn)
@@ -1267,13 +1271,9 @@ func (s *Sched) enqueue(e *Entry) {
 // unqueue unlinks a queued entry from its flow's queue and the age list, and
 // stops counting it a waiter.
 func (s *Sched) unqueue(e *Entry) {
-	if e.state == backoff {
-		e.fc.sc.st.backoff--
-	}
-
 	e.n.unlink(&s.ops)
 	e.fc.len--
-	s.wait(e.fc.f, -1)
+	s.wait(e.fc.f, -1, e.kept)
 
 	if e.kept {
 		e.fc.kept--
