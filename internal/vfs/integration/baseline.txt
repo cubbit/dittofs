@@ -1,0 +1,35 @@
+# Baseline of B5, B7 and B9 (RFC 8 section 15.4), epic 10 T10.5.
+# 3 runs per benchmark (ENGINE_BENCH_COUNT=3, -benchtime=1x), not the suite's default of 10, to keep the run short.
+# Box: a developer laptop, not the team reference host. Compare only with results from this same box.
+# Left out: B5/append-interval (1 of 3 runs failed its existence bound) and B7 (2 of 3 runs failed: too few bursts were evaluated, because the chmod storm touched fewer than 2 or more than 10 of the writers' files, so the transaction bound went unchecked).
+# Headroom: none set yet. The figures are raw, with only 3 samples.
+# Run: ENGINE_BENCH_COUNT=3 DITTOFS_BENCH_DIR=<a directory on the device under test> dt run engine-bench
+commit: v0.37.0-1856-ga4c05d3a08
+memory: 32563616 kB
+device: /dev/nvme0n1p3
+filesystem: ext4
+mount-options: rw,noatime
+kernel: linux 6.12.10-76061203-generic
+device-raw: write-4KiB-overwrite-flush p50=682.149µs p99=326.50257ms
+goos: linux
+goarch: amd64
+pkg: github.com/cubbit/dittofs/internal/vfs/integration
+cpu: 12th Gen Intel(R) Core(TM) i5-1235U
+BenchmarkB5/append/writers=64-12         	       1	   6736290 fsync-p99-µs	         2.000 marks-txn/burst	         2.000 txn/burst
+BenchmarkB5/append/writers=64-12         	       1	   2662707 fsync-p99-µs	         2.000 marks-txn/burst	         2.000 txn/burst
+BenchmarkB5/append/writers=64-12         	       1	   2360978 fsync-p99-µs	         3.000 marks-txn/burst	         3.000 txn/burst
+BenchmarkB5/overwrite/writers=64-12               	       1	   2532591 fsync-p99-µs	         3.000 txn/burst
+BenchmarkB5/overwrite/writers=64-12               	       1	   2752300 fsync-p99-µs	         2.000 txn/burst
+BenchmarkB5/overwrite/writers=64-12               	       1	   2945694 fsync-p99-µs	         2.000 txn/burst
+BenchmarkB9/stable/writers=64-12                  	       1	         7.000 txn/burst	         0.07500 txn/write	    633802 write-mean-µs	   1175312 write-p99-µs
+BenchmarkB9/stable/writers=64-12                  	       1	         9.000 txn/burst	         0.1146 txn/write	    751353 write-mean-µs	   1462137 write-p99-µs
+BenchmarkB9/stable/writers=64-12                  	       1	         9.000 txn/burst	         0.09896 txn/write	    764222 write-mean-µs	   1230880 write-p99-µs
+BenchmarkB9/unstable/writers=64-12                	       1	         0 txn/burst	         0.004903 txn/write	      1074 write-mean-µs	      2981 write-p99-µs
+BenchmarkB9/unstable/writers=64-12                	       1	         2.000 txn/burst	         0.005029 txn/write	      1755 write-mean-µs	      3136 write-p99-µs
+BenchmarkB9/unstable/writers=64-12                	       1	         2.000 txn/burst	         0.005074 txn/write	      2595 write-mean-µs	      3281 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-12           	       1	        30.00 appends	         0 holds	         0 shared	        12.00 txn/burst	         0.07662 txn/write	     25520 write-mean-µs	    173745 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-12           	       1	        30.00 appends	         0 holds	         0 shared	        12.00 txn/burst	         0.08165 txn/write	     28021 write-mean-µs	    158416 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-12           	       1	        30.00 appends	         0 holds	         0 shared	        17.00 txn/burst	         0.08870 txn/write	     26106 write-mean-µs	    167321 write-p99-µs
+BenchmarkB9/stable-held/writers=64-12             	       1	        31.00 appends	        31.00 holds	        17.00 shared	        11.00 txn/burst	         0.08824 txn/write	    139364 write-mean-µs	    212102 write-p99-µs
+BenchmarkB9/stable-held/writers=64-12             	       1	        32.00 appends	        32.00 holds	        16.00 shared	         9.000 txn/burst	         0.08691 txn/write	    149031 write-mean-µs	    390569 write-p99-µs
+BenchmarkB9/stable-held/writers=64-12             	       1	        32.00 appends	        32.00 holds	        17.00 shared	         8.000 txn/burst	         0.08272 txn/write	    143588 write-mean-µs	    339665 write-p99-µs
