@@ -361,9 +361,11 @@ func TestBoundScaleOfTheScheduler(t *testing.T) {
 			b := openFlow(t, r.s, r.id)
 			const each = 3
 			errs := make(chan error, 2*each)
-			for i := range each {
+			for i := range each { // in order, so the first flow's first upload runs first
 				r.upload(t.Context(), r.f, 2*i, errs)
+				synctest.Wait()
 				r.upload(t.Context(), b, 2*i+1, errs)
+				synctest.Wait()
 			}
 			collect(t, errs, 2*each, "an upload on a pool of one", isNil)
 			if p := r.mem.Load().Peak; p != 1 {
