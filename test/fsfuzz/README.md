@@ -16,7 +16,8 @@ Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutil
 `nfs-common` and `rpcbind`. The NFS fixture starts `rpc.statd` when the host has none and
 leaves it running, as a host service; it stops only the nfsd and mountd it started.
 It must see the host PID namespace: the nfsd kernel threads it records live in `/proc`.
-The mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later. A second
+The NFS mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later; the SMB
+mount does not, so a symlink target is always relative and has no `..` (DESIGN §6.10). A second
 `fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
 `fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
 An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount

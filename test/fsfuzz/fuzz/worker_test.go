@@ -100,7 +100,6 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 		{Step: 6, Op: "readdir", Path: dir},
 		{Step: 7, Op: "open", Path: fifo, Flags: unix.O_RDONLY | unix.O_NONBLOCK, NoBlock: true, Slot2: "ref:alice.h0"},
 		{Step: 8, Op: "close", Slot: "ref:alice.h0"},
-		{Step: 9, Op: "readdir", Path: fifo},
 	}
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
@@ -119,7 +118,7 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 		}
 		reps = append(reps, r)
 	}
-	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0, int(unix.ENOTDIR)} {
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0} {
 		if reps[i].Errno != want {
 			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
 		}
@@ -172,6 +171,35 @@ func TestOpenNoBlockFIFO(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("bounded open of a FIFO without a peer did not return")
+	}
+}
+
+// A readdir on a FIFO returns ENOTDIR without waiting for a peer.
+func TestReaddirOnFIFO(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "p0")
+	if err := unix.Mknod(fifo, 0o644|unix.S_IFIFO, 0); err != nil {
+		t.Fatal(err)
+	}
+	var in, out bytes.Buffer
+	if err := json.NewEncoder(&in).Encode(&Request{Step: 1, Op: "readdir", Path: fifo}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- RunWorker(WorkerConfig{User: "alice", Auth: "local"}, &in, &out) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("readdir on a FIFO did not return")
+	}
+	var rep Reply
+	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Errno != int(unix.ENOTDIR) {
+		t.Fatalf("errno %s, want ENOTDIR", errName(rep.Errno))
 	}
 }
 

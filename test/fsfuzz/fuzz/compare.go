@@ -92,6 +92,19 @@ func (c *comparer) takeDirty(path string) bool {
 	return dirty
 }
 
+// linkTarget returns the path p's link names, matching a case alias too.
+func (c *comparer) linkTarget(p string) (string, bool) {
+	if t, ok := c.symlink[p]; ok {
+		return t, true
+	}
+	for l, t := range c.symlink {
+		if c.sameObject(l, p) {
+			return t, true
+		}
+	}
+	return "", false
+}
+
 // wasWritten reports whether the object path names had its data written this
 // round. Only such a path can show a flush-timing difference; a path that was
 // never written and reports a moved mtime is a server fact.
@@ -111,11 +124,11 @@ func (c *comparer) wasWritten(path string) bool {
 			return true
 		}
 	}
-	if t, ok := c.symlink[path]; ok && c.written[t] {
+	if t, ok := c.linkTarget(path); ok && c.written[t] {
 		return true
 	}
 	for l, t := range c.symlink {
-		if t == path && c.written[l] {
+		if c.sameObject(t, path) && c.written[l] {
 			return true
 		}
 	}
@@ -203,7 +216,7 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			}
 			// A write through a symlink is a write to its target, and a
 			// direct write to a target is seen through its link.
-			if t, ok := c.symlink[p]; ok {
+			if t, ok := c.linkTarget(p); ok {
 				c.dirty[t], c.written[t] = true, true
 				c.markAliases(t)
 				for q := range c.links[c.linkKey(t)] {
@@ -212,7 +225,7 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 				}
 			}
 			for l, t := range c.symlink {
-				if t == p {
+				if c.sameObject(t, p) {
 					c.dirty[l], c.written[l] = true, true
 				}
 			}
@@ -403,19 +416,25 @@ func (c *comparer) forget(paths ...string) {
 		// A stat of a link follows it to the target's inode, so a name that
 		// went away must not leave the other end related to a reused number.
 		for l, t := range c.symlink {
-			if !c.sameObject(l, p) && !c.sameObject(t, p) {
+			if c.sameObject(l, p) {
+				delete(c.symlink, l)
 				continue
 			}
-			delete(c.symlink, l)
-			if c.sameObject(t, p) {
-				// The link's number was the target's, and the target is
-				// gone: a reused number must not be related to the link.
-				for i := range c.ino {
-					delete(c.ino[i], l)
-					for k := range c.prev[i] {
-						if kp, _, _ := strings.Cut(k, "|"); kp == l {
-							delete(c.prev[i], k)
-						}
+			if !c.sameObject(t, p) {
+				continue
+			}
+			// The link still names the path, but its borrowed number was
+			// the target's, and the target is gone: a reused number must
+			// not be related to the link.
+			for i := range c.ino {
+				for k := range c.ino[i] {
+					if c.sameObject(k, l) {
+						delete(c.ino[i], k)
+					}
+				}
+				for k := range c.prev[i] {
+					if kp, _, _ := strings.Cut(k, "|"); c.sameObject(kp, l) {
+						delete(c.prev[i], k)
 					}
 				}
 			}
@@ -549,13 +568,20 @@ func (c *comparer) move(from, to string) {
 	// replaced stops being a link.
 	ns := map[string]string{}
 	for l, t := range symlinks {
-		if l == from {
-			if np, ok := under(l, from, to); ok {
-				ns[np] = t
+		if np, ok := under(l, from, to); ok {
+			// The link moved with its directory: a relative target now
+			// resolves below the new name too.
+			if nt, ok := under(t, from, to); ok {
+				t = nt
 			}
+			ns[np] = t
 			continue
 		}
-		if drop(l) {
+		if l != from && drop(l) {
+			continue
+		}
+		if l == from {
+			ns[to] = t
 			continue
 		}
 		ns[l] = t
@@ -807,7 +833,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// A stat follows a link and an lstat does not, so the two are different
 	// objects and cannot share a remembered time.
 	timePath := path
-	if _, ok := c.symlink[path]; ok && s.Op == "lstat" {
+	if _, ok := c.linkTarget(path); ok && s.Op == "lstat" {
 		timePath += "|lstat"
 	}
 	if dv := c.compareTime(s, timePath, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
@@ -858,7 +884,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 	// A stat follows a symlink, so the link and its target name one inode.
 	// A stat or fstat follows a symlink, so the link and its target name one
 	// inode. An lstat does not: it reports the link's own.
-	if t, ok := c.symlink[path]; ok && s.Op != "lstat" {
+	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" {
 		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {

@@ -81,6 +81,34 @@ func TestSymlinkMapAcrossRename(t *testing.T) {
 	}
 }
 
+// A case alias of a link names the same link; removing the target keeps the
+// path the link names but drops the number it borrowed.
+func TestSymlinkAliasesAndTargetRemoval(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["d0/f1"] = "d0/f0"
+	if got, ok := c.linkTarget("D0/F1"); !ok || got != "d0/f0" {
+		t.Fatalf("case alias not matched: %q %v", got, ok)
+	}
+	c.ino[0]["d0/F1"], c.ino[1]["d0/F1"] = 10, 100
+	c.forget("d0/f0")
+	if _, ok := c.linkTarget("d0/f1"); !ok {
+		t.Fatal("removing the target dropped the link")
+	}
+	if _, ok := c.ino[0]["d0/F1"]; ok {
+		t.Fatal("link kept the removed target's number")
+	}
+}
+
+// A link moved with its directory keeps resolving below the new name.
+func TestSymlinkMovesWithItsDirectory(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["d0/f1"] = "d0/f0"
+	c.move("d0", "d1")
+	if got := c.symlink["d1/f1"]; got != "d1/f0" {
+		t.Fatalf("moved link names %q, want d1/f0", got)
+	}
+}
+
 // stat and lstat of a link are different objects and keep separate times.
 func TestSymlinkStatAndLstatKeepSeparateTimes(t *testing.T) {
 	c := newComparer("smb", "sd", testResolver())

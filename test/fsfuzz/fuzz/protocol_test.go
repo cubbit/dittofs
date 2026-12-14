@@ -78,6 +78,8 @@ func TestParseRefusesUngatedOp(t *testing.T) {
 		{"gen 4 mknod without sfu", "# fsfuzz plan gen=4 round=1 root=open", "01 alice mknod f0 0644 type=fifo", false},
 		{"gen 4 mknod with sfu", "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes", "01 alice mknod f0 0644 type=fifo", true},
 		{"nfs symlink", "# fsfuzz plan proto=nfs gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+		{"empty target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=", false},
+		{"overlong target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=" + strings.Repeat("x", maxSymlinkTarget+1), false},
 	} {
 		_, err := ParsePlan(strings.NewReader(tc.head + "\n" + tc.step + "\n"))
 		if tc.valid && err != nil {
