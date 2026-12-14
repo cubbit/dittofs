@@ -964,7 +964,7 @@ commit's failing file reported through `Stats`. Counters: `engine_write_refusals
 - T7.2 The self-fence, as epic 7's D6 and D7 take it until RFC 8 takes #3654: the
   `Clock.Elapsed` at which any part of the engine last committed a write transaction, and
   the one at which the node last went from none outstanding or failing to one; 30 s after
-  the later of the two with one still outstanding or failing, writes and stability points
+  the later of the two with one still outstanding or failing, writes, truncates up and stability points
   `ErrDelay`, reads continue; cleared by the next commit, or once none is outstanding or
   failing. Failing is D7's, read from the retrying-owner context mark T4.4 or T7.2 builds, whichever lands first, and the
   other owners set: the latest attempt of an owner that retries (the group commit, a
