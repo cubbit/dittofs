@@ -486,59 +486,59 @@
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_takeover
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where Bind during the reconcile''s visit takes over its handle: one handle of the tag, unvisited files still gated, the counter above the imported ref before the share serves, and the reconcile''s release leaving the share served. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where Bind during the reconcile''s visit takes over its handle: one handle of the tag, unvisited files still gated, the counter above the imported ref before the share serves, and the reconcile''s release leaving the share served. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_limit_write_fails_during_the_visit
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the takeover leaves the handle to the reconcile, which closes it after the visit, and a later Forget of the tag succeeds. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the takeover leaves the handle to the reconcile, which closes it after the visit, and a later Forget of the tag succeeds. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_limit_write_fails_after_the_visit
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the share''s visit ended closes the handle at once. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the share''s visit ended closes the handle at once. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/a_failed_Bind_at_the_mark_check
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind failing while the reconcile holds the lock of its mark check sees the visit ended and closes the handle. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind failing while the reconcile holds the lock of its mark check sees the visit ended and closes the handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/Bind_before_the_close
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind while the reconcile is between its release of the lock and its Close waits for that Close and serves through a new handle. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind while the reconcile is between its release of the lock and its Close waits for that Close and serves through a new handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/a_retried_Bind_after_a_failed_Bind
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind retried after a failed Bind whose close is held waits for that Close, is never answered ErrDelay, and serves through a new handle. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind retried after a failed Bind whose close is held waits for that Close, is never answered ErrDelay, and serves through a new handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_BindTakesOverTheReconcilesHandle/Drop_after_a_failed_Bind
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the import of a ref is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Drop after a failed Bind whose close is held waits for that Close, the handle closed once and the whole-tag Forget succeeding. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds with the controls the leg holds the reconcile by, and turns green there.'
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Drop after a failed Bind whose close is held waits for that Close, the handle closed once and the whole-tag Forget succeeding. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
   issue: '#6315'
 
 - test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/start_and_the_cleared_check
@@ -602,8 +602,8 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
-  issue: '#6315'
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the fixture''s second journal device, which epic 19 builds; the acknowledgement it then meets is RFC 28''s plan''s (epic 19''s D9), whose deferral row turns it green.'
+  issue: '#6586'
 
 - test: TestRFC8A_UnreadRangeAtStart/unsuitable_on_the_retry
   message: 'fixture: a second journal device is not built'
@@ -670,11 +670,11 @@
   issue: '#6194'
 
 - test: TestRFC8B_RemovalDuringAReconcile
-  message: 'fixture: a journal owing a reconcile is not built'
+  message: 'fixture: the hold of a file''s visit is not built'
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 2.3 removal during a reconcile: Unbind cancels and waits for the share''s held visit, Drop closes its handle only after it, no DropOlder runs on a closed handle, and the reconcile finishes the other share, calls Reconciled and clears journal_unreconciled. Fails at the fixture''s reopen of a journal owing a reconcile, which epic 19 builds, and turns green there.'
+  reason: 'RFC 8 section 2.3 removal during a reconcile: Unbind cancels and waits for the share''s held visit, Drop closes its handle only after it, no DropOlder runs on a closed handle, and the reconcile finishes the other share, calls Reconciled and clears journal_unreconciled. Fails at the fixture''s hold of a file''s visit, armed before the reopen owing a reconcile; epic 19 builds both, and turns it green.'
   issue: '#6315'
 
 - test: TestRFC8B_NoCrossShareSlowdownColdReads

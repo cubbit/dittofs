@@ -167,12 +167,13 @@ type Fixture struct {
 	// applied version.
 	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
-	startGate atomic.Pointer[gate]
-	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
-	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened
-	sink      atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
-	closes    bool                              // WithCloseReports: the table's Sink records its closes
-	handedIn  atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
+	startGate  atomic.Pointer[gate]
+	handles    sync.Map                          // journal.ShareTag → the handle the running engine opened on it
+	shareOpens sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
+	opened     atomic.Pointer[engine.Journal]    // the journal the running engine opened
+	sink       atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes     bool                              // WithCloseReports: the table's Sink records its closes
+	handedIn   atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
@@ -942,6 +943,19 @@ func (f *Fixture) Restart() {
 	f.start()
 }
 
+// Unstall lifts Stall: existence commits reach the store again.
+func (f *Fixture) Unstall() { f.stalled.Store(false) }
+
+// ShareOpens is how many times an engine of the fixture, in any process it
+// started, opened a handle on tag through the journal's Share.
+func (f *Fixture) ShareOpens(tag journal.ShareTag) int64 {
+	n, ok := f.shareOpens.Load(tag)
+	if !ok {
+		return 0
+	}
+	return n.(*atomic.Int64).Load()
+}
+
 // RefuseOpens makes every Open of the engine, those of a process started
 // later included, answer the refusal a journal gives for a directory the
 // platform profile refuses, naming the rule and the directory (RFC 1 §3), or
@@ -1002,6 +1016,22 @@ func (f *Fixture) Crash(opts ...kit.CrashOption) {
 	if refused := f.CrashOrPlain(opts...); refused != nil {
 		f.t.Fatalf("fixture: crash: %v", refused)
 	}
+}
+
+// CrashAfter is Crash, with change run over the crashed journal directory and
+// the store after the old engine stops and before the new one starts: a
+// device that dies with the process, which a clean stop would have waited on.
+func (f *Fixture) CrashAfter(change func()) {
+	f.t.Helper()
+	f.crashed.Store(true)
+	f.kv.left.Store(-1)
+	f.kv.setting.Store(nil)
+	if err := f.Seam.Crash(); err != nil {
+		f.t.Fatalf("fixture: crash: %v", err)
+	}
+	f.stop(false)
+	change()
+	f.start()
 }
 
 // CrashAll is Crash, except that the restart's Start is handed every share
@@ -1269,7 +1299,11 @@ func (f *Fixture) start() {
 			}
 		}
 
-		opened := func(tag journal.ShareTag, h engine.Handle) { f.handles.Store(tag, h) }
+		opened := func(tag journal.ShareTag, h engine.Handle) {
+			f.handles.Store(tag, h)
+			n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
+			n.(*atomic.Int64).Add(1)
+		}
 		wj := wrapJournal(j, crashed, opened, f.synced)
 		f.opened.Store(&wj)
 		return wj, nil

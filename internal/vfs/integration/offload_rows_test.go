@@ -48,12 +48,18 @@ func TestV20OffloadHalf(t *testing.T) {
 		failPuts(t, c.Remote(), remote.ErrTransient)
 		fillDirty(t, c, h)
 		p := bytes.Repeat([]byte{'g'}, mib)
+		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
 		for i := range 2 {
+			// A pass that fails as transient is what shows the engine the store
+			// is unreachable; the write after it is past the store's deadline.
+			if err := c.RunPass(t.Context(), c.Share.ID); !errors.Is(err, remote.ErrTransient) {
+				t.Fatalf("pass %d with the store unreachable = %v, want it failing as transient", i, err)
+			}
+			c.Clock.Advance(passBound)
 			err := c.writeAtBound(t, g, p)
 			if !errors.Is(err, &vfs.Delay{Cause: vfs.DelayCapacity}) || errors.Is(err, vfs.ErrNoSpace) {
 				t.Errorf("write %d past the limit with the store unreachable = %v, want ErrDelay (DelayCapacity), never ErrNoSpace", i, err)
 			}
-			c.Clock.Advance(passBound)
 		}
 	})
 
@@ -65,8 +71,16 @@ func TestV20OffloadHalf(t *testing.T) {
 		fillDirty(t, c, h)
 		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
 		_ = c.RunPass(t.Context(), c.Share.ID) // denied: its error is the row's input, not its check
+		// A refusal that waits for the share's pass asks the clock for a tenth of
+		// passBound; one answered at once never does.
+		waited := c.Clock.Armed(passBound / 10)
 		if _, err := c.write(t, c.admin, g, 0, bytes.Repeat([]byte{'g'}, mib)); !errors.Is(err, vfs.ErrNoSpace) {
 			t.Errorf("a write past the limit with the store denying puts = %v, want ErrNoSpace at once", err)
+		}
+		select {
+		case <-waited:
+			t.Error("the write refused with the store denying puts waited for the share's pass, want ErrNoSpace at once")
+		default: // the write has answered: a wait it asked for would have closed waited
 		}
 	})
 }

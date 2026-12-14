@@ -37,7 +37,7 @@ func TestRFC14_L9(t *testing.T) {
 
 	fillWithFilled(t, f)
 	_, next := f.File("next")
-	eventually(t, "the held file's extent is evicted", func() bool {
+	settled(t, "the held file's extent is evicted", func() bool {
 		_ = boundedWrite(t, f, f.Share.ID, next, 0, pattern(fileSize, 471))
 		return len(f.Offloaded(id)) == 0
 	})

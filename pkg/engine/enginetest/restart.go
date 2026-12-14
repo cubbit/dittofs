@@ -41,10 +41,18 @@ func (f *Fixture) AcknowledgeLoss(dir string) error {
 // AcknowledgeRange is the operator's acknowledgement that n bytes at off of
 // segment, the name the journal's journal_range_unreadable condition gives,
 // on device dir are lost, so the retried open drops them as lost rather than
-// waiting for them to read. It refuses by name until the fixture records the
-// acknowledgement.
+// waiting for them to read. It refuses by name until RFC 28's plan builds the
+// acknowledgement's trigger, which the engine's AcknowledgeUnreadable waits on.
 func (f *Fixture) AcknowledgeRange(dir, segment string, off, n int64) error {
 	return errors.New(refuse("the unread range's acknowledgement"))
+}
+
+// RestartAnsweringStart is RestartAfter, except that it answers the new
+// process's Start error rather than failing the test on it, so a row can
+// assert a Start that must fail. It refuses by name until the fixture's start
+// hands Start's error back.
+func (f *Fixture) RestartAnsweringStart(change func()) error {
+	return errors.New(refuse("the restart answering Start's error"))
 }
 
 // ReopenOwingReconcile stops the process and starts a new one over a journal
@@ -58,40 +66,42 @@ func (f *Fixture) ReopenOwingReconcile() {
 
 // HoldNextVisit holds the next visit of file id, the metadata reconcile's or
 // the reseed's, once it begins, until release is called; entered is closed
-// once the visit reaches the hold. It refuses as ReopenOwingReconcile does, the
-// control it is built with, so a row arming it first meets the same check.
+// once the visit reaches the hold. A row arms it before the restart whose
+// walk would visit the file. It refuses by name until a file's visit can be
+// held.
 func (f *Fixture) HoldNextVisit(id entity.FileID) (entered <-chan struct{}, release func()) {
 	f.t.Helper()
-	f.t.Fatal(refuse("a journal owing a reconcile"))
+	f.t.Fatal(refuse("the hold of a file's visit"))
 	return nil, nil
 }
 
 // HoldReconcileAfterMarkCheck holds the reconcile at the end of a share's
 // visit, right after it took the lock under which it finds the share's mark
 // set and before it releases it, until release is called; entered is closed
-// once it reaches the hold. It refuses by name until the fixture can reopen
-// a journal owing a reconcile.
+// once it reaches the hold. It refuses by name until the reconcile's end of a
+// share's visit can be held.
 func (f *Fixture) HoldReconcileAfterMarkCheck() (entered <-chan struct{}, release func()) {
 	f.t.Helper()
-	f.t.Fatal(refuse("a journal owing a reconcile"))
+	f.t.Fatal(refuse("the hold after the reconcile's mark check"))
 	return nil, nil
 }
 
 // HoldReconcileBeforeClose holds the reconcile at the end of a share's
 // visit, between its release of the lock and its Close of the share's
 // handle, until release is called; entered is closed once it reaches the
-// hold. It refuses by name until the fixture can reopen a journal owing a
-// reconcile.
+// hold. It refuses by name until the reconcile's end of a share's visit can
+// be held.
 func (f *Fixture) HoldReconcileBeforeClose() (entered <-chan struct{}, release func()) {
 	f.t.Helper()
-	f.t.Fatal(refuse("a journal owing a reconcile"))
+	f.t.Fatal(refuse("the hold before the reconcile's close"))
 	return nil, nil
 }
 
 // ImportRef writes a committed ref for the first chunk of file id in share,
 // at journal version counter version of the share's epoch, as an import of
 // the share's content from elsewhere would, so the ref's version is above any
-// the journal issued. It refuses by name until the fixture composes Refs.
+// the journal issued. It refuses by name until the fixture writes an imported
+// ref beside the reconcile it reopens.
 func (f *Fixture) ImportRef(share entity.ShareID, id entity.FileID, version uint64) {
 	f.t.Helper()
 	f.t.Fatal(refuse("the import of a ref"))

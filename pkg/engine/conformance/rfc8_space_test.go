@@ -94,6 +94,7 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 		ageOut(f)
 		before := f.E.Stats()
 
+		repacked := journalOf(t, f).Counters.RepackedBytes
 		_, id := f.File("new")
 		written := make(chan error, 1)
 		go func() { written <- boundedWrite(t, f, f.Share.ID, id, 0, pattern(fileSize, 320)) }()
@@ -107,6 +108,9 @@ func TestRFC8B_RefusalLoop(t *testing.T) {
 		}
 		if after.EvictedBytes <= before.EvictedBytes {
 			t.Errorf("engine_evicted_bytes_total is %d, want above %d", after.EvictedBytes, before.EvictedBytes)
+		}
+		if got := journalOf(t, f).Counters.RepackedBytes; got <= repacked {
+			t.Errorf("the journal repacked %d bytes, want above %d: eviction alone frees no segment", got, repacked)
 		}
 	})
 }
@@ -144,6 +148,13 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 			t.Fatalf("Evict %v: %v", id, err)
 		}
 	}
+	// The rest of the journal filled with dirty bytes the remote cannot take,
+	// so only a repack of the released segments makes room for the third share.
+	remoteDown(t, f.Remote())
+	_, filler := f.File("filler")
+	if _, err := fillUntilRefused(t, f, f.Share.ID, filler, 0); err == nil {
+		t.Fatal("filling the journal with the remote down was never refused")
+	}
 	repacked := journalOf(t, f).Counters.RepackedBytes
 
 	third, root := addThird(t, f)
@@ -160,7 +171,9 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 // half-way between its soft threshold S, half its limit L, and L, at the
 // measured drain rate r, a write of n bytes is delayed n / 2r within 10 %;
 // below S it is not delayed. The delay is read from engine_pacing_seconds,
-// waited on the fixture's test clock, never slept.
+// which records the delay the law computed, not the time the write waited on
+// the fixture's test clock, so the clock's paceStep advances cannot move it
+// past the tolerance; the write's wait is advanced on that clock, never slept.
 func TestRFC8B_PacingLaw(t *testing.T) {
 	f := offloadFixture(t)
 	ctx := bounded(t)
@@ -204,7 +217,10 @@ func TestRFC8B_PacingLaw(t *testing.T) {
 // over shares S and T and the visit of one of S's files held, removing S
 // has Unbind cancel and wait for S's visit and Drop close S's handle only
 // after it, no DropOlder runs on a closed handle, and the reconcile finishes
-// T's files, calls Reconciled, and journal_unreconciled clears.
+// T's files, calls Reconciled, and journal_unreconciled clears. Drop is called
+// once Unbind has returned, so it cannot close the handle during the visit
+// Unbind waited for; a DropOlder on a closed handle fails its visit, which
+// leaves journal_unreconciled raised, so its clearing is that leg's check.
 func TestRFC8B_RemovalDuringAReconcile(t *testing.T) {
 	f := enginetest.New(t)
 	ctx := bounded(t)
@@ -230,11 +246,7 @@ func TestRFC8B_RemovalDuringAReconcile(t *testing.T) {
 
 	unbound := make(chan error, 1)
 	go func() { unbound <- f.E.Unbind(ctx, f.Share.ID, false) }()
-	select {
-	case err := <-unbound:
-		t.Errorf("Unbind S answered %v while S's visit is held: it did not wait for the visit", err)
-	default:
-	}
+	notAnswered(t, unbound, "Unbind S while S's visit is held")
 	release()
 	if err := recv(t, unbound, "Unbind S"); err != nil {
 		t.Fatalf("Unbind S: %v", err)
@@ -242,7 +254,7 @@ func TestRFC8B_RemovalDuringAReconcile(t *testing.T) {
 	if err := f.E.Drop(ctx, f.Share.ID, f.Share.Tag); err != nil {
 		t.Errorf("Drop S after its visit ended: %v", err)
 	}
-	eventually(t, "journal_unreconciled clears", func() bool { return !raised(f, "journal_unreconciled") })
+	settled(t, "journal_unreconciled clears", func() bool { return !raised(f, "journal_unreconciled") })
 	got := make([]byte, len("on T"))
 	if _, err := f.E.Read(ctx, f.Second.ID, tf, 0, got); err != nil || !bytes.Equal(got, []byte("on T")) {
 		t.Errorf("T's file reads %q, %v after the reconcile, want %q", got, err, "on T")
@@ -282,6 +294,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 	offWrite(t, f, warm, 0, pattern(samples*pageSize, 380))
 
 	baseW, baseR, baseWaits := latencies(t, f, warm)
+	gets := countGets(t, f.Remote())
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	for i, id := range cold {
@@ -296,7 +309,7 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 				default:
 				}
 				// Evicted each round, so every read of the file is cold.
-				if err := f.Evict(id); err != nil {
+				if err := f.EvictOn(f.Second.Tag, id); err != nil {
 					t.Errorf("evict a loaded share's file: %v", err)
 					return
 				}
@@ -315,6 +328,9 @@ func TestRFC8B_NoCrossShareSlowdownColdReads(t *testing.T) {
 	close(stop)
 	wg.Wait()
 
+	if gets.Load() == 0 {
+		t.Error("the loaded share's reads issued no get: they were not cold")
+	}
 	if loadWaits.Count > baseWaits.Count {
 		t.Errorf("file_state lock waits under the other share's writes and cold reads: %d contended takes, want at most the baseline's %d", loadWaits.Count, baseWaits.Count)
 	}

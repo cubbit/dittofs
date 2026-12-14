@@ -110,7 +110,11 @@ func (f *Fixture) offloaded(id entity.FileID) ([]entity.Extent, error) {
 // only while every offloaded bit is covered by a committed ref, the invariant
 // the engine keeps by marking after the commit; a row that breaks it reads
 // Lost bytes, and it waits for nothing the engine's eviction would.
-func (f *Fixture) Evict(id entity.FileID) error {
+func (f *Fixture) Evict(id entity.FileID) error { return f.EvictOn(f.Share.Tag, id) }
+
+// EvictOn is Evict for file id of the share holding tag, released through
+// that share's handle, so a row can evict the second share's files.
+func (f *Fixture) EvictOn(tag journal.ShareTag, id entity.FileID) error {
 	xs, err := f.offloaded(id)
 	if err != nil {
 		return err
@@ -121,9 +125,9 @@ func (f *Fixture) Evict(id entity.FileID) error {
 	}
 
 	// Not Handle, which fails the test: Evict runs off the test goroutine.
-	v, ok := f.handles.Load(f.Share.Tag)
+	v, ok := f.handles.Load(tag)
 	if !ok {
-		return fmt.Errorf("fixture: the engine opened no handle on tag %d", f.Share.Tag)
+		return fmt.Errorf("fixture: the engine opened no handle on tag %d", tag)
 	}
 	h, ok := v.(interface {
 		Release(ctx context.Context, id journal.FileID, extents []journal.Extent) error

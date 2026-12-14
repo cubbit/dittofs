@@ -134,3 +134,48 @@ func TestClosedReportsAreTheRunningTablesSink(t *testing.T) {
 		t.Errorf("ClosedReports after a restart = %v, want none: the new table reported nothing", got)
 	}
 }
+
+// ShareOpens counts each process's open of a tag: one when New starts the
+// engine with the share bound, and one more after a restart.
+func TestShareOpensCountsEveryProcess(t *testing.T) {
+	f := New(t)
+	if got := f.ShareOpens(f.Share.Tag); got != 1 {
+		t.Fatalf("ShareOpens of the share's tag after New = %d, want 1", got)
+	}
+	f.Restart()
+	if got := f.ShareOpens(f.Share.Tag); got != 2 {
+		t.Errorf("ShareOpens of the share's tag after a restart = %d, want 2", got)
+	}
+	if got := f.ShareOpens(f.Second.Tag); got != 0 {
+		t.Errorf("ShareOpens of the unbound second share's tag = %d, want 0", got)
+	}
+}
+
+// CrashAfter runs its change once, between the old engine's stop and the new
+// one's start, without waiting on what a stalled store owes, and the engine
+// after it serves.
+func TestCrashAfterRunsTheChangeWithTheProcessStopped(t *testing.T) {
+	f := New(t)
+	_, id := f.File("a")
+	f.Stall()
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, []byte("owed"), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("write with the store stalled: %v", err)
+	}
+	old, runs := f.E, 0
+	f.CrashAfter(func() {
+		runs++
+		f.Unstall()
+		if f.E != nil {
+			t.Error("the change ran with an engine running, want none between the stop and the start")
+		}
+	})
+	if runs != 1 {
+		t.Fatalf("the change ran %d times, want once", runs)
+	}
+	if f.E == nil || f.E == old {
+		t.Fatal("no new engine started after the change")
+	}
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, []byte("after"), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Errorf("a write after the crash: %v", err)
+	}
+}

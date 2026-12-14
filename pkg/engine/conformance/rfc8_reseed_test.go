@@ -12,8 +12,9 @@ import (
 
 // §2.5 reseed: a restart over a ledger bit no ref justifies reports it as a
 // ledger mismatch and clears it, keeps the extent and offers it again rather
-// than releasing it, and leaves another file's extents evictable as soon as
-// the reseed has visited that file, while the first's visit is still held.
+// than releasing it, and lets the engine's own eviction take another file's
+// extents as soon as the reseed has visited that file, while the first's
+// visit is still held.
 func TestRFC8C_Reseed(t *testing.T) {
 	f := refsFixture(t)
 	const n = 4 * mebi
@@ -32,17 +33,23 @@ func TestRFC8C_Reseed(t *testing.T) {
 	mismatches := f.E.Stats().LedgerMismatches
 	f.DropRefs(a)
 
+	// Armed before the restart, whose walk starts at once.
 	entered, release := f.HoldNextVisit(a)
+	defer release()
 	f.Restart()
 	recv(t, entered, "the reseed's visit of a")
-	eventually(t, "b's extents evictable once the reseed visited it", func() bool {
-		return slices.Equal(f.Offloaded(b), []entity.Extent{{Length: n}})
+	settled(t, "the reseed has visited every file but a", func() bool {
+		return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 1
 	})
-	if err := f.Evict(b); err != nil {
-		t.Errorf("Evict b while the reseed holds a's visit: %v, want b's extents evictable once its visit ended", err)
+	// The engine evicts on occupancy, as TestRFC14_L9 has it do: filling the
+	// journal must take b's visited extents while a's visit is held.
+	_, filler := f.File("filler")
+	_, _ = fillUntilRefused(t, f, f.Share.ID, filler, 0) // the refusal is the row's input: the journal is full
+	if got := f.Offloaded(b); len(got) != 0 {
+		t.Errorf("b's visited extents %v are still held while a's visit is: the engine did not evict them once b's visit ended", got)
 	}
 	release()
-	eventually(t, "the reseed ends", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
+	settled(t, "the reseed ends", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
 
 	if got := f.E.Stats().LedgerMismatches; got <= mismatches {
 		t.Errorf("engine_ledger_mismatches_total is %d after the reseed, want above %d", got, mismatches)
@@ -59,6 +66,6 @@ func TestRFC8C_Reseed(t *testing.T) {
 		t.Error("a reads other than its bytes after its re-offer")
 	}
 	if got := offRead(t, f, b, 0, n); !bytes.Equal(got, pb) {
-		t.Error("b reads other than its bytes after its evict")
+		t.Error("b reads other than its bytes after its eviction")
 	}
 }
