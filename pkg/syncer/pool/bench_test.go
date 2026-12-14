@@ -13,7 +13,6 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/remote"
-	"github.com/cubbit/dittofs/pkg/remote/codec"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
 	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
@@ -123,40 +122,35 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	if err != nil {
 		b.Fatalf("LargestBlock: %v", err)
 	}
-	var nonces atomic.Uint64
-	put := func() (remote.Name, *codec.Put) {
-		var nonce [16]byte
-		binary.BigEndian.PutUint64(nonce[:], nonces.Add(1))
-		return e.newPut(nonce, src)
-	}
+	put := func() syncertest.Put { return e.suitePut(chunksOf(src)) }
 	// call is one put, or one fetch of caller's own block, raw or through
 	// the syncer.
 	call := func(_ int, raw bool) error {
-		name, p := put()
+		p := put()
 		var err error
 		if raw {
 			err = p.Attempt(ctx, remote.Meter{})
 		} else {
-			err = e.f.Upload(ctx, name, size, p.Attempt)
+			err = e.f.Upload(ctx, p.Name, size, p.Attempt)
 		}
 		if err != nil {
 			return err
 		}
-		if errs := e.mem.Delete(ctx, []remote.Name{name}); errs[0] != nil {
+		if errs := e.mem.Delete(ctx, []remote.Name{p.Name}); errs[0] != nil {
 			return errs[0]
 		}
+		e.forget(p.Name)
 		return nil
 	}
 	if half == pool.FetchHalf {
 		// One block per caller, stored before the link is injected.
 		names := make([]remote.Name, l.workers)
 		for i := range names {
-			name, p := put()
+			p := put()
 			if err := p.Attempt(ctx, remote.Meter{}); err != nil {
 				b.Fatalf("storing caller %d's block: %v", i, err)
 			}
-			e.keep(name, p)
-			names[i] = name
+			names[i] = p.Name
 		}
 		call = func(caller int, raw bool) error {
 			var seq iter.Seq2[remote.Chunk, error]
@@ -235,6 +229,29 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	if through {
 		b.ReportMetric(float64(storeStats(b, e.s, e.id, half).Retries.SlowTail-slowTail)/float64(b.N), "slow-tail/op")
 	}
+}
+
+// openEnv is newEnv with its store registered and its flow open, in mode m.
+// ok is false when it cannot select m; it selects the zero Mode only.
+//
+// ponytail: the zero Mode only, since no caller yet asks another. Build the
+// checksum and encrypting chains here when a benchmark reads another mode.
+func openEnv(tb testing.TB, up, fetch int, m syncertest.Mode) (e *env, ok bool) {
+	tb.Helper()
+	if m != (syncertest.Mode{}) {
+		return nil, false
+	}
+	e = newEnv(tb, up, fetch, envMax)
+	e.register(tb)
+	return e, true
+}
+
+// forget drops name's census entry once its block is deleted, so a workload
+// that deletes each block it puts keeps the census, and the heap, flat.
+func (e *env) forget(name remote.Name) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.census, name)
 }
 
 // workload runs n calls of one from callers goroutines, each taking the next
