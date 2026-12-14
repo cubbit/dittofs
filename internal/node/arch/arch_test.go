@@ -1339,14 +1339,53 @@ var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).Provision"}
 // check, checked none, so it is counted and not recorded.
 var signInCounts = []string{"reserve", "unreserve"}
 
-// dryRuns are the API's functions whose Write always ends with errDryRun, so
-// it commits nothing and records nothing to audit: a namespace create runs
-// its own refusals so, before its keys are made.
+// dryRuns are the API's functions, each by its file and name, that may call
+// Write for a dry run: a namespace create runs its own refusals so, before
+// its keys are made.
 //
-// decision: a dry run is exempt from both the adapter and the audit record,
-// as it changes no record; withdrawn if one ever returns anything but
-// errDryRun from its transaction.
-var dryRuns = []string{"prepareNamespace"}
+// decision: a dry run's Write is exempt from both the adapter and the audit
+// record only while every return of its transaction's function is errDryRun
+// or cmp.Or(..., errDryRun) (endsInDryRun), so it commits nothing and has
+// nothing to audit. Withdrawn once the create's keys are made by the node's
+// reconcile, which leaves the create no step before its write.
+var dryRuns = []struct{ file, name string }{
+	{"res_namespaces.go", "prepareNamespace"},
+}
+
+// endsInDryRun reports whether fn, a Write's transaction function, is a
+// function literal each of whose returns, outside the literals nested in it,
+// is errDryRun or a cmp.Or call whose last argument is errDryRun.
+func endsInDryRun(fn ast.Expr) bool {
+	lit, ok := fn.(*ast.FuncLit)
+	if !ok {
+		return false
+	}
+	isDryRun := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && id.Name == "errDryRun"
+	}
+	ends := true
+	ast.Inspect(lit.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(n.Results) != 1 {
+				ends = false
+				return false
+			}
+			r := n.Results[0]
+			if c, ok := r.(*ast.CallExpr); ok && types.ExprString(c.Fun) == "cmp.Or" && len(c.Args) > 0 {
+				r = c.Args[len(c.Args)-1]
+			}
+			if !isDryRun(r) {
+				ends = false
+			}
+		}
+		return true
+	})
+	return ends
+}
 
 // writeCalls type-checks the package in dir, as import path path, and
 // returns each way it breaks the write rule: a use of the store's Write
@@ -1354,7 +1393,8 @@ var dryRuns = []string{"prepareNamespace"}
 // anywhere; a call of it from a function writeAdapters does not name, unless
 // the package is auth, whose every function may call it; and a call whose
 // WriteMeta is not a literal setting Audit to &x or to a call's result, but
-// auth's signInCounts; dryRuns break neither rule. A
+// auth's signInCounts; a dry run of dryRuns whose transaction ends in
+// errDryRun breaks neither rule. A
 // Write is any method so named whose second parameter is entity.WriteMeta.
 func writeCalls(dir, path string) ([]string, error) {
 	_, files, info, err := typeCheck(dir, path)
@@ -1362,9 +1402,12 @@ func writeCalls(dir, path string) ([]string, error) {
 		return nil, err
 	}
 	isAuth := under(path, module+"internal/node/api/auth")
+	fset, _ := exportImporter()
 	calls := map[*ast.Ident]*ast.CallExpr{}
 	var funcs []*ast.FuncDecl
+	fileOf := map[*ast.FuncDecl]string{}
 	for _, f := range files {
+		file := filepath.Base(fset.Position(f.Pos()).Filename)
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
@@ -1373,22 +1416,23 @@ func writeCalls(dir, path string) ([]string, error) {
 				}
 			case *ast.FuncDecl:
 				funcs = append(funcs, n)
+				fileOf[n] = file
 			}
 			return true
 		})
 	}
 	// in names the function declaring the identifier at pos, by its
-	// receiver and name.
-	in := func(pos token.Pos) string {
+	// receiver and name, and the file declaring it.
+	in := func(pos token.Pos) (string, string) {
 		for _, fd := range funcs {
 			if fd.Pos() <= pos && pos < fd.End() {
 				if fd.Recv == nil {
-					return fd.Name.Name
+					return fd.Name.Name, fileOf[fd]
 				}
-				return "(" + types.ExprString(fd.Recv.List[0].Type) + ")." + fd.Name.Name
+				return "(" + types.ExprString(fd.Recv.List[0].Type) + ")." + fd.Name.Name, fileOf[fd]
 			}
 		}
-		return "package scope"
+		return "package scope", ""
 	}
 	var bad []string
 	for id, o := range info.Uses {
@@ -1397,13 +1441,13 @@ func writeCalls(dir, path string) ([]string, error) {
 			fn.Signature().Params().At(1).Type().String() != module+"pkg/metadata/entity.WriteMeta" {
 			continue
 		}
-		name := in(id.Pos())
+		name, file := in(id.Pos())
 		c := calls[id]
 		switch {
 		case c == nil:
 			bad = append(bad, name+" takes Write as a value")
 			continue
-		case !isAuth && slices.Contains(dryRuns, name):
+		case !isAuth && len(c.Args) == 3 && endsInDryRun(c.Args[2]) && slices.Contains(dryRuns, struct{ file, name string }{file, name}):
 			continue
 		case !isAuth && !slices.Contains(writeAdapters, name):
 			bad = append(bad, name+" calls Write outside the write adapter")
@@ -1680,7 +1724,9 @@ func setsAudit(e ast.Expr) bool {
 // value; planted packages calling Write from a resource handler or from a
 // method named like the adapter, taking it as a method value, and calling it
 // from auth with no audit record, a nil one or a variable that may be nil
-// are caught; auth's sign-in count, writing none, and the API's dryRuns are not.
+// are caught, and so is the API's dry run whose transaction may return other
+// than errDryRun; auth's sign-in count, writing none, and a dry run ending
+// in errDryRun are not.
 func TestWritesThroughTheAdapter(t *testing.T) {
 	t.Parallel()
 	var dirs []string
@@ -1709,6 +1755,10 @@ func TestWritesThroughTheAdapter(t *testing.T) {
 			"(shares).write calls Write outside the write adapter",
 			"hand takes Write as a value",
 			"putShare calls Write outside the write adapter",
+		}},
+		{"testdata/arch/write-calls/dryrun", "internal/node/api", []string{
+			"prepareNamespace calls Write outside the write adapter",
+			"prepareNamespace calls Write with no audit record",
 		}},
 		{"testdata/arch/write-calls/auth", "internal/node/api/auth", []string{
 			"drop calls Write with no audit record",
