@@ -432,10 +432,10 @@ linters:
       - path: "(^|/)\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn netip.AddrPortFrom(a, uint16(hi<<octetBits|lo)), true\\E\\s*$"
-      - path: "(^|/)\\Qinternal/statfs/statfs_linux.go\\E$"
+      - path: "(^|/)\\Qinternal/statfs/statfs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(st.Bavail) * blockSize(st)\\E\\s*$"
-      - path: "(^|/)\\Qinternal/statfs/statfs_linux.go\\E$"
+      - path: "(^|/)\\Qinternal/statfs/statfs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn int64(st.Blocks) * blockSize(st)\\E\\s*$"
       - path: "(^|/)\\Qinternal/vfs/attrs.go\\E$"
