@@ -428,7 +428,7 @@ var journalGauges = []gaugeSpec{
 	{"Spares", "spares", "Content spare segments the pool holds, ready for a stream to take.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.Spares) }},
 	{"SparesTarget", "spares_target", "Content spare segments the pool is configured to keep ready.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.SparesTarget) }},
 	{"HeadroomSparesShort", "headroom_spares_short", "Headroom spares an open borrowed for its re-appends and the pool has not made again.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomSparesShort) }},
-	{"HeadroomSparesTarget", "headroom_spares_target", "Headroom spare segments the pool is configured to keep ready.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomSparesTarget) }},
+	{"HeadroomSparesTarget", "headroom_spares_target", "The headroom spare target the pool is running with.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.HeadroomSparesTarget) }},
 	{"UnreclaimedBytes", "unreclaimed_bytes", "Storage in segments not yet unlinked that backs no held or retained extent and no live record: what repack can recover.", func(s *journal.Stats, _ time.Time) float64 { return float64(s.UnreclaimedBytes) }},
 	// decision: UnreclaimedEndedBytes reads zero until Repack seals — the
 	// journal's own ponytail names the unmaintained counter — and a zero

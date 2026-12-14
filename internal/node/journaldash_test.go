@@ -105,14 +105,34 @@ func dashboardSeries(d grafanaDashboard) []string {
 	return out
 }
 
+// seriesDeclared reports whether name is a series the collector declares. A
+// histogram is declared under its bare name but ingested with a _bucket
+// suffix, so the suffix is stripped only when the full name is not itself
+// declared.
+func seriesDeclared(name string) bool {
+	if _, ok := journalDescs[name]; ok {
+		return true
+	}
+	base, found := strings.CutSuffix(name, "_bucket")
+	if !found {
+		return false
+	}
+	_, ok := journalDescs[base]
+	return ok
+}
+
 // TestJournalDashboardsUseExportedSeries fails when a dashboard names a
 // dittofs_journal_* series the node's collector does not declare.
 func TestJournalDashboardsUseExportedSeries(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"journal.json", "journal-traces.json"} {
-		for _, series := range dashboardSeries(readDashboard(t, name)) {
-			if _, ok := journalDescs[series]; !ok {
-				t.Errorf("%s: %s is not a series internal/node/stats.go declares", name, series)
+		series := dashboardSeries(readDashboard(t, name))
+		if name == "journal.json" && len(series) == 0 {
+			t.Errorf("%s: no dittofs_journal_* series found; the dashboard's shape may have drifted", name)
+		}
+		for _, s := range series {
+			if !seriesDeclared(s) {
+				t.Errorf("%s: %s is not a series internal/node/stats.go declares", name, s)
 			}
 		}
 	}
@@ -121,6 +141,15 @@ func TestJournalDashboardsUseExportedSeries(t *testing.T) {
 // fillJournal renders a legendFormat the way Grafana does for one series.
 func fillJournal(s string) string {
 	return strings.ReplaceAll(s, "{{journal}}", journalHex)
+}
+
+func panelHasLegend(p grafanaPanel) bool {
+	for _, target := range p.Targets {
+		if target.LegendFormat != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // overrideProblems returns one line per name matcher of the panel that
@@ -171,11 +200,18 @@ func overrideProblems(p grafanaPanel) []string {
 func TestJournalDashboardOverridesMatchLegends(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"journal.json", "journal-traces.json"} {
+		withLegends := 0
 		walkPanels(readDashboard(t, name).Panels, func(p grafanaPanel) {
+			if panelHasLegend(p) {
+				withLegends++
+			}
 			for _, problem := range overrideProblems(p) {
 				t.Errorf("%s: panel %q: %s", name, p.Title, problem)
 			}
 		})
+		if withLegends == 0 {
+			t.Errorf("%s: no panel carries a legendFormat; the override check would be vacuous", name)
+		}
 	}
 }
 
@@ -186,6 +222,7 @@ func TestJournalDashboardOverridesMatchLegends(t *testing.T) {
 func traceQLStrings(query string) []string {
 	var s scanner.Scanner
 	s.Init(strings.NewReader(query))
+	s.Mode = scanner.ScanStrings | scanner.ScanRawStrings
 	s.Error = func(*scanner.Scanner, string) {}
 	var out []string
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
@@ -200,11 +237,13 @@ func traceQLStrings(query string) []string {
 // string literal Tempo's lexer would reject, such as an invalid escape.
 func TestJournalTracesQueriesHaveValidStrings(t *testing.T) {
 	t.Parallel()
+	queries := 0
 	walkPanels(readDashboard(t, "journal-traces.json").Panels, func(p grafanaPanel) {
 		for _, target := range p.Targets {
 			if target.QueryType != "traceql" {
 				continue
 			}
+			queries++
 			for _, lit := range traceQLStrings(target.Query) {
 				if _, err := strconv.Unquote(lit); err != nil {
 					t.Errorf("panel %q: TraceQL string %s is invalid: %v", p.Title, lit, err)
@@ -212,6 +251,25 @@ func TestJournalTracesQueriesHaveValidStrings(t *testing.T) {
 			}
 		}
 	})
+	if queries == 0 {
+		t.Error("journal-traces.json holds no TraceQL query; the check would be vacuous")
+	}
+}
+
+func TestSeriesDeclared(t *testing.T) {
+	t.Parallel()
+	cases := map[string]bool{
+		"dittofs_journal_spares":                       true,
+		"dittofs_journal_sync_duration_seconds":        true,
+		"dittofs_journal_sync_duration_seconds_bucket": true,
+		"dittofs_journal_nope":                         false,
+		"dittofs_journal_nope_bucket":                  false,
+	}
+	for name, want := range cases {
+		if got := seriesDeclared(name); got != want {
+			t.Errorf("seriesDeclared(%q) = %v, want %v", name, got, want)
+		}
+	}
 }
 
 func TestDashboardSeriesStripsTheBucketSuffix(t *testing.T) {
