@@ -206,6 +206,10 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 			if t, ok := c.symlink[p]; ok {
 				c.dirty[t], c.written[t] = true, true
 				c.markAliases(t)
+				for q := range c.links[c.linkKey(t)] {
+					c.dirty[q], c.written[q] = true, true
+					c.markAliases(q)
+				}
 			}
 			for l, t := range c.symlink {
 				if t == p {
@@ -399,8 +403,21 @@ func (c *comparer) forget(paths ...string) {
 		// A stat of a link follows it to the target's inode, so a name that
 		// went away must not leave the other end related to a reused number.
 		for l, t := range c.symlink {
-			if c.sameObject(l, p) || c.sameObject(t, p) {
-				delete(c.symlink, l)
+			if !c.sameObject(l, p) && !c.sameObject(t, p) {
+				continue
+			}
+			delete(c.symlink, l)
+			if c.sameObject(t, p) {
+				// The link's number was the target's, and the target is
+				// gone: a reused number must not be related to the link.
+				for i := range c.ino {
+					delete(c.ino[i], l)
+					for k := range c.prev[i] {
+						if kp, _, _ := strings.Cut(k, "|"); kp == l {
+							delete(c.prev[i], k)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -527,13 +544,19 @@ func (c *comparer) move(from, to string) {
 		}
 	}
 	c.links = nl
+	// A link names a path, not an object: renaming the target does not
+	// re-point it. Only the link's own name moves, and a name the rename
+	// replaced stops being a link.
 	ns := map[string]string{}
 	for l, t := range symlinks {
-		if np, ok := under(l, from, to); ok {
-			l = np
+		if l == from {
+			if np, ok := under(l, from, to); ok {
+				ns[np] = t
+			}
+			continue
 		}
-		if np, ok := under(t, from, to); ok {
-			t = np
+		if drop(l) {
+			continue
 		}
 		ns[l] = t
 	}
@@ -781,7 +804,13 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		dirty = c.takeDirty(path)
 		written = c.wasWritten(path)
 	}
-	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
+	// A stat follows a link and an lstat does not, so the two are different
+	// objects and cannot share a remembered time.
+	timePath := path
+	if _, ok := c.symlink[path]; ok && s.Op == "lstat" {
+		timePath += "|lstat"
+	}
+	if dv := c.compareTime(s, timePath, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
 		if note, ok := c.cachingNote(s, dv, dirty, written); ok {
 			notes = append(notes, note)
 		} else {
@@ -798,7 +827,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		return div(s, "btime", fmt.Sprint(r.HasBtime), fmt.Sprint(d.HasBtime)), nil
 	}
 	if r.HasBtime {
-		if dv := c.compareTime(s, path, "btime", r.Btime, d.Btime, 100); dv != nil {
+		if dv := c.compareTime(s, timePath, "btime", r.Btime, d.Btime, 100); dv != nil {
 			return dv, nil
 		}
 	}
@@ -827,7 +856,9 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		}
 	}
 	// A stat follows a symlink, so the link and its target name one inode.
-	if t, ok := c.symlink[path]; ok {
+	// A stat or fstat follows a symlink, so the link and its target name one
+	// inode. An lstat does not: it reports the link's own.
+	if t, ok := c.symlink[path]; ok && s.Op != "lstat" {
 		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {

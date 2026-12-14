@@ -35,6 +35,69 @@ func TestReadlinkIsUnchanging(t *testing.T) {
 	}
 }
 
+// A stat relates a link to its target's inode; an lstat does not; and when
+// the target goes, the link's borrowed number goes with it.
+func TestSymlinkInodeRelation(t *testing.T) {
+	stat := func(op, p string, ino uint64) (Step, Reply) {
+		return Step{Op: op, Args: map[string]string{"path": p}},
+			Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: ino}}}
+	}
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	s, r := stat("stat", "f1", 10)
+	d, _ := c.compare(s, r, Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: 100}}})
+	if d != nil {
+		t.Fatal(d)
+	}
+	if c.ino[0]["f0"] != 10 || c.ino[1]["f0"] != 100 {
+		t.Fatalf("target not related: %v %v", c.ino[0], c.ino[1])
+	}
+	c.forget("f0")
+	if _, ok := c.ino[0]["f1"]; ok {
+		t.Fatal("link kept the gone target's number")
+	}
+
+	c = newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	s, r = stat("lstat", "f1", 11)
+	c.compare(s, r, Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}})
+	if _, ok := c.ino[0]["f0"]; ok {
+		t.Fatal("lstat related the target's inode")
+	}
+}
+
+// A link names a path: renaming the target does not re-point it, and a file
+// renamed over the link stops being a link.
+func TestSymlinkMapAcrossRename(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	c.move("f0", "d0/f0")
+	if got := c.symlink["f1"]; got != "f0" {
+		t.Fatalf("target rename re-pointed the link to %q", got)
+	}
+	c.move("f2", "f1")
+	if _, ok := c.symlink["f1"]; ok {
+		t.Fatal("a file renamed over a link kept the link")
+	}
+}
+
+// stat and lstat of a link are different objects and keep separate times.
+func TestSymlinkStatAndLstatKeepSeparateTimes(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	reply := func(mtime int64) Reply {
+		return Reply{Out: &Output{Stat: &StatOut{Type: "file", Mtime: mtime}}}
+	}
+	stat := Step{Op: "stat", Args: map[string]string{"path": "f1"}}
+	lstat := Step{Op: "lstat", Args: map[string]string{"path": "f1"}}
+	if d, _ := c.compare(stat, reply(0), reply(0)); d != nil {
+		t.Fatal(d)
+	}
+	if d, _ := c.compare(lstat, reply(1e12), reply(1e12)); d != nil {
+		t.Fatalf("lstat shared stat's time: %+v", d)
+	}
+}
+
 // A write through a symlink marks the target as written, and a direct write
 // to the target marks the link, so a cached mtime is excused on either name.
 func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
