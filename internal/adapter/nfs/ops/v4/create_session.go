@@ -265,8 +265,8 @@ func clientInfo(stored vfs.ClientRecord) vfs.ClientInfo {
 // as section 3.4 has every back channel re-register, because a first Connect
 // that failed after AddSession left the callbacks unregistered while the
 // stored reply tells the client they are. The Connect names the client ID the
-// session holds, so it creates no record: it writes only when the record does
-// not already name this node with its back channel up, and a client that
+// session holds, so it creates no record: it writes only when it binds a back
+// channel the record does not already show up on this node, and a client that
 // lapsed is expired as its timer would and answered stale. The Connect renews
 // the client's lease, so any caller that names the ID and sequence of a client
 // with no machine protection can renew it. A failed Connect answers its error,
@@ -279,14 +279,9 @@ func clientInfo(stored vfs.ClientRecord) vfs.ClientInfo {
 // and a build has it too. Overturned when the service registers the callbacks
 // of a client it holds a record for without a Connect.
 //
-// decision: a replay of a session with no back channel calls Connect too, and
-// the service's Rebind then clears a lost back channel's mark, as the
-// Connect of a build does, though RFC 8881 section 18.46.3 keeps the mark
-// until a back channel is available. The adapter cannot avoid it: the
-// clearing is unconditional in the service, and skipping Connect would leave
-// the callbacks unregistered. A build of a known client's session with no
-// back channel clears it the same way, in attach. Overturned when the
-// service's Connect leaves the mark for a session with no back channel.
+// A replay of a session with no back channel binds none, so its Connect
+// leaves a lost back channel's mark set, which RFC 8881 section 18.46.3 keeps
+// until a back channel is available.
 func (h *Handlers) reattach(
 	ctx context.Context,
 	r *core.Request,
@@ -677,15 +672,19 @@ func (h *Handlers) attach(
 	}
 
 	info.HeldID = sess.Client
+	info.BackChannel = back
 
 	_, _, err := h.VFS.Connect(ctx, r.Call, info, h.Callbacks(sess.Client, vfs.ProtocolNFSv4, r.Version))
 	if err != nil {
 		return err
 	}
 
-	// The registration cleared the client's back channel lost, which the
-	// status its last renewal kept may still show.
-	h.Sessions.Rebound(sess)
+	// A registration that bound a back channel cleared the client's back
+	// channel lost, which the status its last renewal kept may still show.
+	// One that bound none left the mark set.
+	if back {
+		h.Sessions.Rebound(sess)
+	}
 
 	return nil
 }

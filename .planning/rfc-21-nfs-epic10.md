@@ -74,7 +74,7 @@ router's hand-off of a reply to it;
 the callbacks value's `RecallGrant`, `RecallAny`, `Notify` and `LockWaitOver` for an NFSv4 client and
 `Revoked` for a grant and an administrator's revoke; `OPEN`'s delegation half, `DELEGRETURN`,
 `GET_DIR_DELEGATION` and `WANT_DELEGATION`'s rows; I/O under a delegation stateid; `ChannelDown` in
-`pkg/vfs`, `internal/vfs` and `vfstest`, and `Connect` clearing `Reach.Down`; `SEQUENCE`'s
+`pkg/vfs`, `internal/vfs` and `vfstest`, and a `Connect` that binds a back channel clearing `Reach.Down`; `SEQUENCE`'s
 `SEQ4_STATUS_CB_PATH_DOWN`; an administrator's revoke on `memory.New` for tests; the
 loopback and handler rows named in §3, and the drain test.
 
@@ -216,7 +216,7 @@ so that subtasks and tests can cite them.
 | R30 | A `Connect` that re-registers a back channel clears `Reach.Down` through `Rebind`, on the node that marked it down as on any other, a single node included | MUST | RFC 17 §3.2; RFC 21 §3.4 | T10.5 |
 | R31 | While `Reach.Down` is set, the client's next `SEQUENCE` reply sets `SEQ4_STATUS_CB_PATH_DOWN` | MUST | RFC 21 §3.4, §11.4 | T10.6 |
 | R32 | While the path is down no delegation is offered to the client; once a re-bind clears it, one is offered again | MUST NOT | RFC 21 §3.4, §13 ("§3.4 path down"); RFC 14 §5.4 | T10.6 |
-| R33 | A lost back channel is offered no grant until re-registered, on one node too: after `ChannelDown`, `Record` shows `Reach.Down` and the next open is offered no delegation; the next `Connect` clears it; a `ChannelDown` from a node the record no longer names changes nothing | test row | RFC 17 §6 (§3.2's lost back channel row) | T10.5 |
+| R33 | A lost back channel is offered no grant until re-registered, on one node too: after `ChannelDown`, `Record` shows `Reach.Down` and the next open is offered no delegation; a `Connect` that binds no back channel leaves it set, and the next one that binds one clears it; a `ChannelDown` from a node the record no longer names changes nothing | test row | RFC 17 §6 (§3.2's lost back channel row) | T10.5 |
 | R35 | A closing connection's back-channel cleanup, its release of the back channel and any `ChannelDown` it makes, completes before a back channel of the same client is bound again on this node, so a late `ChannelDown` never marks down the path a rebind has just re-registered | MUST | RFC 20 §3.2 ("Cleanup comes before reconnect"); RFC 17 §3.2 | T10.2, T10.6 |
 
 **Draining**
@@ -819,8 +819,9 @@ internal/adapter/adaptertest/nfsclient/
   - RFC 17 §6's row passes against `internal/vfs` over the memory store.
   - A `ChannelDown` from a record naming another node changes nothing.
 - **Tests:** the suite row, at the service every adapter calls: after `ChannelDown`, `Record` shows
-  `Reach.Down` and an `Open` asking for a read grant gets none; after `Connect`, `Record` shows it
-  clear and the next `Open` gets one (catch a `ChannelDown` that sets nothing, R29, or a `Connect`
+  `Reach.Down` and an `Open` asking for a read grant gets none; after a `Connect` with no back
+  channel it stays set; after a `Connect` that binds one, `Record` shows it clear and the next
+  `Open` gets one (catch a `ChannelDown` that sets nothing, R29, or a `Connect`
   that leaves it set, R30, R33); a record whose `Reach.Callback` names another node, written through
   the memory store, unchanged by `ChannelDown` (catches a report racing a rebind, R29); a
   `ChannelDown` after `Destroy` is `StaleClient` (R29); in open state's tests, a `Rebind` with the reach
