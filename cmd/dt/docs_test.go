@@ -102,7 +102,13 @@ func TestDocs(t *testing.T) {
 
 From [` + "`test/suites.yaml`" + `](../../test/suites.yaml): its suites graded against a known file, and their options.
 Each runs in its tier and the wider ones, ` + "`pr` then `merge` then `nightly`; a `manual` one only when asked.\n" + suitesEnd + "\noutro\n"
-	if got, _ := os.ReadFile(path); !strings.HasPrefix(string(got), want) {
+	// The command reference as the run wrote it: Execute adds cobra's help and
+	// completion commands first.
+	root := newRoot(&bytes.Buffer{})
+	root.InitDefaultHelpCmd()
+	root.InitDefaultCompletionCmd()
+	want += commandsReference(root) + "\n"
+	if got, _ := os.ReadFile(path); string(got) != want {
 		t.Errorf("written doc:\n%s\nwant:\n%s", got, want)
 	}
 
@@ -145,12 +151,15 @@ func TestDocsCommands(t *testing.T) {
 }
 
 // A doc without either block's begin marker, or without its end marker after
-// it, is an error and is left as it is, so a lost marker can't pass the check.
+// it, or with either block twice, is an error and is left as it is, so a lost
+// or duplicated marker can't pass the check.
 func TestDocsNeedsBothMarkers(t *testing.T) {
 	suites := suitesBegin + "\n" + suitesEnd + "\n"
+	commands := commandsBegin + "\n" + commandsEnd + "\n"
 	for _, doc := range []string{
 		"no table\n", suitesEnd + "\n" + suitesBegin + "\nno end after it\n",
 		suites + "no reference\n", suites + commandsEnd + "\n" + commandsBegin + "\nno end after it\n",
+		suites + suites + commands, suites + commands + commands,
 	} {
 		path := docsRepo(t, doc)
 		if _, err := docs("--check"); err == nil {
