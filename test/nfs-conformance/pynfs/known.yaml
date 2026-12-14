@@ -26,6 +26,14 @@
   category: feature
   reason: 'No CB_GETATTR and no open_arguments attribute (RFC 21 §5.3).'
   where: {minor: ["1", "2"]}
+- test: EID5e
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Another principal''s EXCHANGE_ID over a confirmed client holding no state keeps the old client ID until the new owner confirms, where RFC 8881 §18.35.5 case 3 deletes it at the EXCHANGE_ID.'
+  issue: '#8180'
+  where: {minor: ["1", "2"]}
+  message: 'OP_CREATE_SESSION should return NFS4ERR_STALE_CLIENTID, instead got NFS4_OK'
 - test: EID50
   status: skip
   fix: wontfix
