@@ -329,11 +329,13 @@ of §15.4's decision block is R23.
 - **D6, the benchmarks are `testing.B`, reported with `b.ReportMetric`, compared with
   `benchstat`.** One iteration is one run of the scenario's workload, so
   `-benchtime=1x -count=4` gives `benchstat` its samples. Four runs take about 17 minutes on the
-  dedicated host, the length the team chose for a performance run. A wide spread between runs is a
-  reason to raise the count, in the pull request that raises it. Each benchmark reports its p99
-  and its transactions per burst as metrics (as `kvstoretest/bench.go` does with `p99-µs` and
-  `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken, since those
-  counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
+  dedicated host. They show a figure several times off its RFC 8 §15.4 target, but not a
+  regression of about 10% on the noisier benchmarks (B5's fsync p99): `benchstat` still gives a
+  p-value at four samples, but prints no confidence interval below six. A pull request whose
+  comparison needs that interval runs six, about 26 minutes, and says so. Each benchmark reports
+  its p99 and its transactions per burst as metrics (as `kvstoretest/bench.go` does with
+  `p99-µs` and `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken,
+  since those counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
   targets, counts included, is the evidence for the write-intent upgrade, so B9 reports. The
   latency ratios (R19, R21, R22) are reported against the baseline and fail nothing (R24),
   so no test breaks them; they are the release bars of R23. The harness's `metrics:` field
@@ -658,7 +660,8 @@ internal/vfs/integration/
   names in the plan step's select in `.github/workflows/tests.yml`, since a suite runs on the
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
   from a run of four (D6) on the named reference box over the benchmark composition (D12), its
-  header carrying R26's fields. Then
+  header carrying R26's fields; a sample that fails its own check is left out and named in the
+  header with the issue that tracks it, and is not run again to fill the count of four. Then
   the soak's resource constants (D9), each the measured value plus headroom; and the
   replacement of RFC 8 §15.4's proposed figures by the measured ones, through the RFC pull
   request §9 point 2 names.

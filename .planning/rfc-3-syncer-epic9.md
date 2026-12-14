@@ -197,8 +197,8 @@ a schedule, which is RFC 4's (§1.2).
     where everything it creates belongs to the bubble, and a benchmark calls it outside one, where
     that clock is the wall clock. The benchmarks need no clock of their own; E2's `Link` takes the
     same clock as its `Waiter` (E2's D3).
-  - One iteration is a whole workload, at `-benchtime=1x` as `engine-bench` runs, and the
-    syncer's own `-count=10`:
+  - One iteration is a whole workload, at `-benchtime=1x`, as `engine-bench` runs, at
+    `-count=10` (`syncer-bench`'s own):
     B1 moves 1,024 blocks from as many callers as the pool has workers; B3 issues 1,000 of the
     second flow's uploads. So the workers are kept busy, and B3's p99 is of a thousand samples,
     not of the handful `-benchtime=1s` would give at 200 ms a call.

@@ -1150,8 +1150,8 @@ proposed targets: the first real-service run does (§6.1).
   tasks, connections, `inflight_bytes` and queue depth return to idle after each outage. The RFC 3 and
   RFC 4 plans run no soak of their own.
 - B1 to B4, B6 and B8 in the existing `engine-bench` manual cell against LocalStack, clocks stopped at
-  `WaitOffloaded`, stage occupancy reported; baselines taken at `engine-bench`'s count and compared
-  with `benchstat` on the same host.
+  `WaitOffloaded`, stage occupancy reported; baselines taken from a run of four (epic 10's D6) and
+  compared with `benchstat` on the same host.
 - B5, B7 and B9 run again over the composed engine; the first part's baselines compared.
 - RFC 8 §16's questions 1 and 4, and question 2's read-ahead cap, answered from those runs where they
   can be; question 2's yield mechanism is pre-warm's, deferred with it.

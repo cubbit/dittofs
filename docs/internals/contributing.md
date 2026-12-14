@@ -218,9 +218,9 @@ by hand (RFC 29 §4.3).
 [`bench/README.md`](../../bench/README.md) covers how to run `dfsbench` and the components'
 `go test -bench`.
 
-To compare a change, run the same benchmark with `-count=10` before and after it on one machine
-and compare the two with `benchstat`; never against a number from another host. Call
-`b.ReportAllocs()` on hot paths.
+To compare a change, run the same benchmark with `-count=10` (or the count the suite's plan sets)
+before and after it on one machine and compare the two with `benchstat`; never against a number
+from another host. Call `b.ReportAllocs()` on hot paths.
 
 ## Local monitoring stack
 
