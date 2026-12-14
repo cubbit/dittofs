@@ -142,8 +142,7 @@ func (l *ledger) check(t *testing.T) {
 }
 
 // heldFrom is the first name a row holds with holdEach, past every name it
-// uploads unheld: a rule naming blockName(0), the zero Name, would match every
-// put.
+// uploads unheld, so a rule can tell the held names by their index.
 const heldFrom = 1000
 
 // nameIndex is the index blockName put in n.

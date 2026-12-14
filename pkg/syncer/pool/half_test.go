@@ -58,9 +58,12 @@ func newRigOf(t *testing.T, cfg pool.Config) *rig {
 	return r
 }
 
+// blockName is the name of block i, never the zero Name, which a fault
+// rule reads as every name.
 func blockName(i int) remote.Name {
 	var n remote.Name
 	binary.BigEndian.PutUint64(n[:], uint64(i))
+	n[len(n)-1] = 1
 	return n
 }
 
