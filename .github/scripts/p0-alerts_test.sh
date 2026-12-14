@@ -45,9 +45,16 @@ page() {
 # picked ISSUE: pick's numbers for a page holding ISSUE alone.
 picked() { page "$1" | pick | jq -r .number; }
 
-# item NUMBER TITLE: one of pick's lines.
+# closed ISSUE: ISSUE closed, as read_marked's pages hold it.
+closed() { jq -c '.state = "CLOSED"' <<<"$1"; }
+
+# marked ISSUE: ISSUE with the mark added to its labels.
+marked() { jq -c '.labels.nodes += [{name: "p0-posted"}]' <<<"$1"; }
+
+# item NUMBER TITLE [KIND]: one of pick's lines, of KIND, P0 unless given.
 item() {
-	jq -nc --argjson n "$1" --arg t "$2" '{number: $n, title: $t, url: "https://github.com/o/r/issues/\($n)"}'
+	jq -nc --argjson n "$1" --arg t "$2" --arg kind "${3:-P0}" \
+		'{number: $n, title: $t, url: "https://github.com/o/r/issues/\($n)", kind: $kind}'
 }
 
 OTHER=https://github.com/orgs/cubbit/projects/7
@@ -75,8 +82,18 @@ same "pick takes a develop-red issue in another case" "$(picked "$(issue 12 "" "
 same "pick takes a develop-red issue of a lower priority" "$(picked "$(issue 13 P1/High "$BOARD" develop-red)")" 13
 same "pick posts an issue P0 and red once, as P0" "$(page "$(issue 14 P0/Critical "$BOARD" develop-red)" | pick | jq -r '"\(.number) \(.kind)"')" \
 	"14 P0"
-same "pick leaves a develop-red issue already posted" \
-	"$(page "$(issue 15 "" "" develop-red | jq -c '.labels.nodes += [{name: "p0-posted"}]')" | pick)" ""
+same "pick leaves a develop-red issue already posted" "$(page "$(marked "$(issue 15 "" "" develop-red)")" | pick)" ""
+
+# unmark: each closed issue that still carries the mark has it taken off,
+# and nothing else.
+same "unmark takes the mark off a closed issue" "$(page "$(closed "$(marked "$(issue 15 "" "" develop-red)")")" | unmark)" "clear 15"
+same "unmark takes the mark off a closed P0 issue too" "$(page "$(closed "$(issue 2 P0/Critical "$BOARD" p0-posted)")" | unmark)" "clear 2"
+same "unmark takes the mark in another case, as GitHub matches it" "$(page "$(closed "$(issue 3 "" "" P0-Posted)")" | unmark)" "clear 3"
+same "unmark leaves a closed issue with no mark" "$(page "$(closed "$(issue 11 "" "" develop-red)")" | unmark)" ""
+same "unmark leaves an issue not closed" "$(page "$(marked "$(issue 15 "" "" develop-red)")" | unmark)" ""
+same "unmark takes the issues of every page" \
+	"$({ page "$(closed "$(issue 2 "" "" p0-posted)")"; page "$(closed "$(issue 3 "" "" p0-posted)")"; } | unmark | tr '\n' ' ')" "clear 2 clear 3 "
+same "unmark of no page is nothing" "$(unmark <<<"")" ""
 
 # check_board: an issue on the board has a Priority, of a field with a P0
 # option, or the run fails rather than staying green and silent.
@@ -105,14 +122,14 @@ same "message links the issue and names its title" "$(message "$(item 7 "a crash
 same "message escapes &, < and >" "$(message "$(item 7 '<!channel> & <https://x|y>')")" \
 	'P0: <https://github.com/o/r/issues/7|#7> &lt;!channel&gt; &amp; &lt;https://x|y&gt;'
 same "message strips bidi overrides and makes a line separator a space" \
-	"$(message "$(jq -nc '{number: 7, title: "good\u202eevil\u2028end\u2066x\u2069", url: "https://github.com/o/r/issues/7"}')")" \
+	"$(message "$(jq -nc '{number: 7, title: "good\u202eevil\u2028end\u2066x\u2069", url: "https://github.com/o/r/issues/7", kind: "P0"}')")" \
 	'P0: <https://github.com/o/r/issues/7|#7> goodevil endx'
 same "message makes each run of line breaks and tabs one space" \
-	"$(message '{"number": 7, "title": "one\ntwo\r\tthree", "url": "https://github.com/o/r/issues/7"}')" \
+	"$(message '{"number": 7, "title": "one\ntwo\r\tthree", "url": "https://github.com/o/r/issues/7", "kind": "P0"}')" \
 	'P0: <https://github.com/o/r/issues/7|#7> one two three'
-same "message heads a develop-red issue so" "$(message "$(item 7 "a crash on start" | jq -c '.kind = "Develop red"')")" \
+same "message heads a develop-red issue so" "$(message "$(item 7 "a crash on start" "Develop red")")" \
 	"Develop red: <https://github.com/o/r/issues/7|#7> a crash on start"
-same "message keeps every other character" "$(message "$(jq -nc '{number: 7, title: "café ✓ 日本", url: "https://github.com/o/r/issues/7"}')")" \
+same "message keeps every other character" "$(message "$(jq -nc '{number: 7, title: "café ✓ 日本", url: "https://github.com/o/r/issues/7", kind: "P0"}')")" \
 	"$(jq -rn '"P0: <https://github.com/o/r/issues/7|#7> café ✓ 日本"')"
 
 # batch: up to MAX_POSTS post one by one; one more makes the one message.
@@ -132,6 +149,9 @@ same "plan keeps a step a line whatever the title" "$(plan "$(item 1 $'two\nline
 eleven=$(for n in $(seq 11); do item "$n" "t"; done)
 same "plan posts 11 as one message, then labels each" "$(plan "$eleven")" \
 	"$(echo "post - $(batch 11)"; for n in $(seq 11); do echo "label $n"; done)"
+eleven_red=$(for n in $(seq 11); do item "$n" "t" "Develop red"; done)
+same "plan posts 11 red ones as one message too" "$(plan "$eleven_red" | head -1)" "post - $(batch 11)"
+same "plan counts P0 and red together" "$(plan "$(echo "$ten"; item 11 t "Develop red")" | head -1)" "post - $(batch 11)"
 
 # rest: what a step's outcome leaves of the steps after it.
 one_by_one=$(printf '%s\n' 'label 1' 'post 1 P0: one' 'label 12' 'post 12 P0: twelve')
@@ -147,6 +167,7 @@ batched=$(printf '%s\n' 'post - P0: 11 issues' 'label 1' 'label 2')
 same "rest after the batch's post is its labels" "$(rest "$batched" held)" "$(printf '%s\n' 'label 1' 'label 2')"
 same "rest after a refused batch labels nothing" "$(rest "$batched" failed)" ""
 same "rest after a failed label of the batch keeps the others" "$(rest "$(sed 1d <<<"$batched")" failed)" 'label 2'
+same "rest after a failed clear is the steps after it" "$(rest "$(printf '%s\n' 'clear 30' 'clear 31')" failed)" 'clear 31'
 
 # fails FAILING ACTION NUMBER TEXT: a step's outcome given as data, for run:
 # fails when the step is one of FAILING's lines, as plan writes steps, and
@@ -174,17 +195,40 @@ same "11 at once post once, then label each" "$(ran "$(plan "$eleven")" "")" \
 	"$(echo 'post -: held'; for n in $(seq 11); do echo "label $n: held"; done; echo 'exit 0')"
 same "a refused batch labels nothing, and the run fails" "$(ran "$(plan "$eleven")" "post - $(batch 11)")" \
 	"$(printf '%s\n' 'post -: failed' 'exit 1')"
+same "a failed clear fails the run, and the next clear still runs" "$(ran "$(printf '%s\n' 'clear 30' 'clear 31')" 'clear 30')" \
+	"$(printf '%s\n' 'clear 30: failed' 'clear 31: held' 'exit 1')"
 
-# announce: check_board first, then pick's issues through plan and run.
-same "announce runs nothing and fails when check_board does" \
-	"$(announce "$(page "$(issue 7 P0/Critical "$OTHER")")" fails "" 2>/dev/null; echo "exit $?")" 'exit 1'
+# announce: unmark's steps, then pick's issues through plan, through run; a
+# run that fails check_board still posts the red ones.
+same "announce posts the red issues and fails when check_board does" \
+	"$(announce "$(page "$(issue 7 P0/Critical "$OTHER")" "$(issue 11 "" "" develop-red)")" "" fails "" 2>/dev/null; echo "exit $?")" \
+	"$(printf '%s\n' 'label 11: held' 'post 11: held' 'exit 1')"
+same "announce with nothing to do fails when check_board does" \
+	"$(announce "$(page "$(issue 7 P0/Critical "$OTHER")")" "" fails "" 2>/dev/null; echo "exit $?")" 'exit 1'
 same "announce labels and posts the issues pick takes" \
 	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 5 P1/High "$BOARD")" \
-		"$(issue 2 P0/Critical "$BOARD" p0-posted)")" fails ""; echo "exit $?")" \
+		"$(issue 2 P0/Critical "$BOARD" p0-posted)")" "" fails ""; echo "exit $?")" \
 	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'exit 0')"
 same "announce posts a develop-red issue with the P0 ones" \
-	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 11 "" "" develop-red)")" fails ""; echo "exit $?")" \
+	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")" "$(issue 11 "" "" develop-red)")" "" fails ""; echo "exit $?")" \
 	"$(printf '%s\n' 'label 1: held' 'post 1: held' 'label 11: held' 'post 11: held' 'exit 0')"
+same "announce takes the mark off the closed issues, then posts" \
+	"$(announce "$(page "$(issue 1 P0/Critical "$BOARD")")" "$(page "$(closed "$(issue 30 "" "" p0-posted)")")" fails ""; echo "exit $?")" \
+	"$(printf '%s\n' 'clear 30: held' 'label 1: held' 'post 1: held' 'exit 0')"
+eleven_open=$(for n in $(seq 11); do issue "$n" "" "" develop-red; done)
+same "a refused batch still takes the marks off, and the run fails" \
+	"$(announce "$(page "$eleven_open")" "$(page "$(closed "$(issue 30 "" "" p0-posted)")")" fails "post - $(batch 11)" 2>/dev/null; echo "exit $?")" \
+	"$(printf '%s\n' 'clear 30: held' 'post -: failed' 'exit 1')"
+# The develop-status issue: posted, closed when develop is green, reopened
+# when it goes red again. Closed, it has its mark taken off, so reopened it
+# posts again.
+status_issue=$(issue 40 P2/Medium "$BOARD" develop-red)
+same "a red issue closed with its mark loses it, so reopened it posts again" \
+	"$(announce "$(page "$(issue 1 P1/High "$BOARD")")" "$(page "$(closed "$(marked "$status_issue")")")" fails ""
+		announce "$(page "$(issue 1 P1/High "$BOARD")" "$status_issue")" "" fails ""; echo "exit $?")" \
+	"$(printf '%s\n' 'clear 40: held' 'label 40: held' 'post 40: held' 'exit 0')"
+same "an issue reopened still marked, as one closed and reopened between two reads, posts nothing" \
+	"$(announce "$(page "$(issue 1 P1/High "$BOARD")" "$(marked "$status_issue")")" "" fails ""; echo "exit $?")" 'exit 0'
 
 # payload: the text as Slack's JSON, with the link's previews off.
 same "payload carries the text, previews off" "$(payload 'P0: "a" \b')" \
