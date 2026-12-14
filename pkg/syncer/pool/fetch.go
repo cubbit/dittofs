@@ -3,13 +3,16 @@ package pool
 import (
 	"context"
 	"iter"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/syncer/pool/internal/sched"
 )
 
 // Fetch waits in the flow's demand queue of the fetch half, or its background
-// queue on a background flow, then streams one Store.Get of name and want.
+// queue on a background flow, then streams one Store.Get of name and want. A
+// Fetch or Prefetch started inside another fetch's loop body waits for a
+// second worker, since the first holds its own until its loop ends.
 func (f *flow) Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
 	c := sched.Demand
 	if f.background {
@@ -29,17 +32,26 @@ func (f *flow) Prefetch(ctx context.Context, name remote.Name, want []remote.Chu
 // yielding each chunk and error as it comes. The slot is returned when the
 // stream ends or the caller leaves the loop, and the call is counted inside
 // the syncer from the first pull to then, so Close waits for the loop. A
-// refusal, or ctx ending while queued, is yielded once.
+// refusal, or ctx ending while queued, is yielded once. The time in the
+// store, each pull of Get to the chunk it gives, is what the store's rate is
+// folded from; the time in the caller's loop body is not.
 func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error] {
 	return func(yield func(remote.Chunk, error) bool) {
+		clock := f.p.cfg.Clock
+		var inStore time.Duration
 		err := f.transfer(fetchHalf, ctx, c, f.p.fetchSize(want), func(ctx context.Context, m remote.Meter) error {
+			pulled := clock.Elapsed()
 			for ch, err := range f.store.store.Get(ctx, name, want, m) {
-				if !yield(ch, err) {
-					break
+				inStore += clock.Elapsed() - pulled
+				ok := yield(ch, err)
+				pulled = clock.Elapsed()
+				if !ok {
+					return nil
 				}
 			}
+			inStore += clock.Elapsed() - pulled
 			return nil
-		})
+		}, func() time.Duration { return inStore })
 		if err != nil {
 			yield(remote.Chunk{}, err)
 		}
@@ -50,14 +62,18 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 // the largest encoded block when want is empty, and never more than the
 // largest encoded block, so a range named twice charges no more than the
 // whole block. It reads nothing of want but the lengths.
+//
+// The scheduler caps every charge at the largest encoded block too; this cap
+// is kept beside it because the sum itself must not wrap first, so change
+// the two together.
 func (p *pool) fetchSize(want []remote.ChunkRange) int64 {
 	if len(want) == 0 {
 		return p.maxBlock
 	}
 	var n int64
 	for _, w := range want {
-		// A negative length, which the store refuses, adds nothing; the
-		// cap is checked before the sum, so it never wraps.
+		// A length of zero or less adds nothing; the cap is checked before
+		// the sum, so it never wraps.
 		l := max(w.Range.Len, 0)
 		if l >= p.maxBlock-n {
 			return p.maxBlock

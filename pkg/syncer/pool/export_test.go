@@ -48,7 +48,7 @@ const (
 // RunInHalf runs attempt as a transfer of class c of f in half i: Upload's
 // own path, through either half and in any class.
 func RunInHalf(i int, f syncer.Flow, ctx context.Context, c int, size int64, attempt func(context.Context, remote.Meter) error) error {
-	return f.(*flow).transfer(i, ctx, sched.Class(c), size, attempt)
+	return f.(*flow).transfer(i, ctx, sched.Class(c), size, attempt, nil)
 }
 
 // SetWaitHook makes half i run hook in each wait between the caller's ctx
@@ -59,6 +59,12 @@ func SetWaitHook(s syncer.Syncer, i int, hook func()) { s.(*pool).halves[i].wait
 // dispatched, before its wake-up is closed. Call it before any transfer.
 func SetDispatchHook(s syncer.Syncer, i int, hook func()) {
 	s.(*pool).halves[i].dispatchHook = hook
+}
+
+// SetDoneHook makes half i call hook under its lock as each call is done,
+// with the worker-time its flow is corrected by. Call it before any transfer.
+func SetDoneHook(s syncer.Syncer, i int, hook func(held time.Duration)) {
+	s.(*pool).halves[i].doneHook = hook
 }
 
 // LockHalf takes half i's lock and returns the func that releases it.

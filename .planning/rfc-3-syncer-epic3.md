@@ -1024,7 +1024,10 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     ends; an iterator first ranged after `Close` yields one `remote.ErrInvalid` (R10).
 - **Tests:** through `Flow`, over `codec.Store` on the in-memory store (kind 2), in a bubble: a
   block put through the codec and fetched by two non-adjacent ranges and by an empty `want`, the
-  in-memory store's record showing the ranges asked (catches `want` rewritten, R14). With the fetch
+  in-memory store's record showing the ranges asked (catches `want` rewritten, R14). That
+  record keeps each call's op and name but no ranges, so the test checks the chunks yielded
+  instead, in `want`'s order and count, a reversed and a repeated `want` included; its count of
+  gets measures the codec, which reads ranges adjacent in `want` with one request. With the fetch
   pool held full, a background flow's `Fetch` and another flow's `Prefetch` queued, then a demand:
   the demand is dispatched first (R15). The `Entry.Size` handed to the half's `sched`, read
   through `export_test.go`, is the largest encoded block for an empty `want` and the ranges' sum

@@ -43,6 +43,11 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
+	// doneHook, when set, runs under the lock as each call is done, with the
+	// worker-time its flow is corrected by; only tests set it, before any
+	// call.
+	doneHook func(held time.Duration)
+
 	mu      sync.Mutex
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
@@ -243,8 +248,9 @@ func (h *half) closeFlow(f *flow) {
 
 // run runs one transfer of class on flow f, charged at size: it admits and
 // queues the call, waits for a worker, runs attempt once with a meter
-// counting the bytes it moves, and returns attempt's error as it is.
-func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error) error {
+// counting the bytes it moves, and returns attempt's error as it is. inStore
+// is as transfer's.
+func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error, inStore func() time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -263,7 +269,7 @@ func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, atte
 	}
 
 	var moved atomic.Int64
-	defer func() { h.done(cl, moved.Load()) }()
+	defer func() { h.done(cl, moved.Load(), inStore) }()
 	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
 }
 
@@ -331,16 +337,31 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 }
 
 // done returns the call's worker, corrects its flow by the worker-time it
-// held, and folds a transfer that took time and moved bytes into its store's
-// rate.
-func (h *half) done(cl *call, moved int64) {
+// held, and folds a transfer that took time in the store and moved bytes
+// into its store's rate.
+//
+// decision: the flow is corrected by the whole time it held the worker, and
+// the store's rate is folded from the time spent in the store alone, inStore
+// when set. A fetch holds its worker while its caller's loop body runs
+// between chunks; that time is the flow's, so its flow pays for it, but it
+// says nothing of the store's throughput (RFC 3 §2.4, §2.9), so one slow
+// reader does not lower the rate every flow on the store is charged at. An
+// upload's attempt is the store's from dispatch to return, so it passes nil.
+func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
+	if h.doneHook != nil {
+		h.doneHook(held)
+	}
 	h.s.Done(&cl.e, held)
 	cl.sh.busy.Add(-1)
-	if held > 0 && moved > 0 {
-		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, held))
+	store := held
+	if inStore != nil {
+		store = inStore()
+	}
+	if store > 0 && moved > 0 {
+		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, store))
 	}
 	h.dispatch()
 }

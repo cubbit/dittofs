@@ -7,6 +7,7 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"math"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -33,6 +34,7 @@ type codecRig struct {
 	cs     *codec.Store
 	pin    transform.Attempt
 	census map[remote.Name][]transform.Encoded
+	clock  pool.BubbleClock
 	id     syncer.StoreID
 	f      syncer.Flow
 }
@@ -45,12 +47,13 @@ const chunksPerBlock = 4
 func newCodecRig(t *testing.T, fetch int) *codecRig {
 	t.Helper()
 	cfg := validConfig()
-	cfg.FetchWorkers, cfg.Clock = fetch, pool.NewBubbleClock()
+	clock := pool.NewBubbleClock()
+	cfg.FetchWorkers, cfg.Clock = fetch, clock
 	s, err := pool.New(cfg)
 	if err != nil {
 		t.Fatalf("New(%+v) = %v, want nil", cfg, err)
 	}
-	r := &codecRig{s: s, mem: memory.New(time.Now, remote.ChecksumNone), census: map[remote.Name][]transform.Encoded{}}
+	r := &codecRig{s: s, mem: memory.New(time.Now, remote.ChecksumNone), census: map[remote.Name][]transform.Encoded{}, clock: clock}
 	r.w = memory.Wrap(r.mem)
 	r.cs, r.pin = codecOver(t, r.w, r.census)
 	r.id = registerStore(t, s, "a", r.cs)
@@ -190,9 +193,12 @@ func gets(mem *memory.Store) []remote.Name {
 }
 
 // A block put through the codec and fetched through a Flow by two
-// non-adjacent ranges yields exactly those two chunks, in two gets, and by an
-// empty want yields every chunk, in one: want reaches Store.Get as given, by
-// Fetch and by Prefetch.
+// non-adjacent ranges yields exactly those two chunks, in want's order, a
+// range named twice yields its chunk twice, and an empty want yields every
+// chunk: want reaches Store.Get as given, by Fetch and by Prefetch. The
+// in-memory store's record keeps no ranges, so the chunks yielded are what
+// shows want unchanged; the count of gets measures the codec, which reads
+// ranges adjacent in want with one request.
 func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -216,6 +222,8 @@ func TestFetchPassesWantToTheStoreAsGiven(t *testing.T) {
 				nGets int
 			}{
 				{"chunks 0 and 2", []remote.ChunkRange{ranges[0], ranges[2]}, []remote.Chunk{cs[0], cs[2]}, 2},
+				{"chunks 2 and 0", []remote.ChunkRange{ranges[2], ranges[0]}, []remote.Chunk{cs[2], cs[0]}, 2},
+				{"chunk 1 twice", []remote.ChunkRange{ranges[1], ranges[1]}, []remote.Chunk{cs[1], cs[1]}, 2},
 				{"an empty want", nil, cs, 1},
 			} {
 				before := len(gets(r.mem))
@@ -316,8 +324,9 @@ func TestFetchQueuesInItsClassAndDemandGoesFirst(t *testing.T) {
 
 		release()
 		for i, ch := range append([]<-chan result{holder}, done...) {
+			role := []string{"the holder", "the background flow's Fetch", "the Prefetch", "the demand Fetch"}[i]
 			if res := <-ch; len(res.errs) != 0 || len(res.cs) != chunksPerBlock {
-				t.Errorf("fetch %d yielded %d chunks and %v, want %d and no error", i, len(res.cs), res.errs, chunksPerBlock)
+				t.Errorf("%s yielded %d chunks and %v, want %d and no error", role, len(res.cs), res.errs, chunksPerBlock)
 			}
 		}
 		want := []remote.Name{names[0], names[3], names[1], names[2]}
@@ -345,16 +354,23 @@ func TestFetchChargesTheRangesSumCappedAtTheLargestBlock(t *testing.T) {
 
 		huge := remote.ChunkRange{Hash: ranges[0].Hash, Range: remote.Range{Off: 0, Len: largest - 1}}
 		two := []remote.ChunkRange{ranges[0], ranges[2]}
+		negative := remote.ChunkRange{Range: remote.Range{Len: -largest}}
+		past := remote.ChunkRange{Range: remote.Range{Len: math.MaxInt64}}
+		// A flow's queue holds four on a pool of one, so the last two rows
+		// queue on a second flow.
+		other := openFlow(t, r.s, r.id)
 		queued := []<-chan result{
 			fetchAsync(r.f.Fetch(t.Context(), name, nil)),
 			fetchAsync(r.f.Fetch(t.Context(), name, two)),
 			fetchAsync(r.f.Fetch(t.Context(), name, []remote.ChunkRange{huge, huge})),
+			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{ranges[0], negative})),
+			fetchAsync(other.Fetch(t.Context(), name, []remote.ChunkRange{huge, past})),
 		}
 		synctest.Wait()
 
-		want := []int64{ranges[0].Range.Len + ranges[2].Range.Len, largest, largest}
+		want := []int64{ranges[0].Range.Len, ranges[0].Range.Len + ranges[2].Range.Len, largest, largest, largest}
 		if got := pool.QueuedSizes(r.s, pool.FetchHalf); !slices.Equal(got, want) {
-			t.Errorf("queued fetch sizes = %v, want the two ranges' sum and the largest block twice, %v", got, want)
+			t.Errorf("queued fetch sizes = %v, want chunk 0's length beside a negative one, the two ranges' sum, and the largest block for a whole block, a range twice and a length past the largest int, %v", got, want)
 		}
 
 		release()
@@ -410,15 +426,17 @@ func TestFetchLeftAfterOneChunkReturnsItsWorker(t *testing.T) {
 	})
 }
 
-// Close with a fetch whose get is held mid-stream has not returned while
-// the get is held, and returns once it is released and the caller's loop
+// Close with a fetch whose get is held mid-stream, after its first chunk,
+// has not returned while the get is held, and returns once it is released and the caller's loop
 // ends.
 func TestCloseWaitsForAFetchLoopHeldMidStream(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		r := newCodecRig(t, 1)
-		name, _, _ := r.putBlock(t, 1)
-		release := r.holdFirstGet()
+		name, _, ranges := r.putBlock(t, 1)
+		held := make(chan struct{})
+		release := func() { close(held) }
+		r.w.Inject(memory.Rule{Op: "get", Count: 1}, memory.Hold(ranges[1].Range.Off, held))
 		fetch := fetchAsync(r.f.Fetch(t.Context(), name, nil))
 		synctest.Wait()
 
@@ -456,4 +474,73 @@ func registerCodec(t *testing.T, s syncer.Syncer) syncer.StoreID {
 	t.Helper()
 	cs, _ := codecOver(t, memory.Wrap(memory.New(time.Now, remote.ChecksumNone)), map[remote.Name][]transform.Encoded{})
 	return registerStore(t, s, "a", cs)
+}
+
+// A Fetch whose ctx ends while it is queued yields ctx's error once and
+// leaves its queue.
+func TestFetchCancelledWhileQueuedYieldsItsErrorOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		r := newCodecRig(t, 1)
+		name, _, _ := r.putBlock(t, 1)
+		release := r.holdFirstGet()
+		holder := fetchAsync(r.f.Fetch(t.Context(), name, nil))
+		synctest.Wait()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		queued := make(chan error, 1)
+		go func() { queued <- refused(t, r.f.Fetch(ctx, name, nil)) }()
+		synctest.Wait()
+		cancel()
+		if err := <-queued; !errors.Is(err, context.Canceled) {
+			t.Errorf("Fetch cancelled while queued yielded %v, want context.Canceled", err)
+		}
+		if ss := (&rig{s: r.s, id: r.id}).storeStats(t, pool.FetchHalf); ss.QueueDepth.Demand != 0 {
+			t.Errorf("demand queue depth after the cancelled Fetch = %d, want 0", ss.QueueDepth.Demand)
+		}
+		release()
+		<-holder
+	})
+}
+
+// A fetch whose loop body waits long between chunks folds into the store's
+// rate as a fetch with a quick body does, from the time spent in the store,
+// while its flow is corrected by the whole time it held the worker.
+func TestFetchSlowLoopBodyLeavesTheStoresRateAlone(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			perCall = 100 * time.Millisecond // the store's time before its first byte
+			body    = 10 * time.Second       // the slow loop body's wait per chunk
+		)
+		fetch := func(wait time.Duration) (rate int64, held []time.Duration) {
+			r := newCodecRig(t, 1)
+			name, _, _ := r.putBlock(t, 1)
+			r.w.Inject(memory.Rule{Op: "get"}, memory.Link(r.clock, perCall, 0))
+			pool.SetDoneHook(r.s, pool.FetchHalf, func(h time.Duration) { held = append(held, h) })
+			n := 0
+			for _, err := range r.f.Fetch(t.Context(), name, nil) {
+				if err != nil {
+					t.Fatalf("Fetch yielded %v, want no error", err)
+				}
+				n++
+				<-r.clock.After(wait)
+			}
+			if n != chunksPerBlock {
+				t.Fatalf("Fetch yielded %d chunks, want %d", n, chunksPerBlock)
+			}
+			return pool.Rate(r.s, pool.FetchHalf, r.id), held
+		}
+		fast, _ := fetch(0)
+		slow, held := fetch(body)
+		if fast == pool.DefaultRate {
+			t.Fatalf("store rate after a quick fetch = the default %d, want it folded", fast)
+		}
+		if slow != fast {
+			t.Errorf("store rate after a fetch with a slow loop body = %d, want %d, a quick fetch's", slow, fast)
+		}
+		if want := perCall + chunksPerBlock*body; len(held) != 1 || held[0] != want {
+			t.Errorf("worker-time the slow fetch's flow is corrected by = %v, want one of %v", held, want)
+		}
+	})
 }
