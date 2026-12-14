@@ -7,6 +7,10 @@ import (
 	"time"
 )
 
+// backstop bounds every wait on an event, so a row whose event never comes
+// fails naming it rather than hanging.
+const backstop = time.Minute
+
 // settled waits, in real time, for cond to hold, failing the row naming what
 // never did once the backstop passes: the offload rows' eventually, whose
 // waits on a pass, a fetch or a notice may run longer than the

@@ -835,7 +835,9 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   `DestroyCurrent` none, `DestroyCurrent` leaving the provider answering `ErrMaterialDestroyed`;
   `HoldNextUnmark()`, a per-instance hook in the destroy notice. RFC 8 §10.4 asks only that Mark
   check "reported destroyed" under the lock the notice's `Unmark` takes; recording it before the
-  notice waits for anything is this design's decision, so a Mark that runs meanwhile sees it. The
+  notice waits for anything is this design's choice, so a Mark that runs meanwhile sees it, and a
+  `decision:` at the notice itself says so, naming what would overturn it: a notice that must wait
+  for in-flight attempts before it may record the material destroyed. The
   hook sits immediately after that record, before any wait for in-flight attempts and before the
   lock the notice shares with Mark: a hook after that wait would deadlock the commit-to-mark leg on
   a correct engine, its attempt being one the notice waits for. The hook also ends when the

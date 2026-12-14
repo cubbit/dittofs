@@ -1297,6 +1297,9 @@ func (f *Fixture) start() {
 		t.Fatalf("fixture: engine: %v", err)
 	}
 
+	if f.closes && f.compose != nil {
+		t.Fatal("fixture: WithCloseReports and WithCompose: the composed service owns the table's close reports")
+	}
 	var sink openstate.Sink = quietSink{}
 	if f.closes {
 		// A fresh Sink per start, so ClosedReports holds the running engine's.

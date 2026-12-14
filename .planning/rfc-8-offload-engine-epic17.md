@@ -14,7 +14,7 @@ location), §2.2, §2.5, §6.6 and §7.2; [RFC 3](../docs/internals/rfcs/rfc-3-s
 [RFC 4](../docs/internals/rfcs/rfc-4-remote-tier.md) §4.1 (`Name`, `ChunkRange`, `ErrNotFound`);
 [RFC 5](../docs/internals/rfcs/rfc-5-transforms.md) §2.7 (the material errors).
 **Track:** C.
-**Epic 17 estimate: 9 subtasks, 26 man-days.**
+**Epic 17 estimate: 9 subtasks, 27.5 man-days.**
 **Depends on:** sync point **S2, red rows in CI**: epic 12's rows and the fixture's component
 options; **epic 11's frozen surface**: `Settings.FillLowWater`, `ShareSettings`' read-ahead caps and
 speculation budget, the `Stats` fields `Fetches`, `FetchBytes`, `Fills`, `SpeculationBytes`,
@@ -127,7 +127,7 @@ cited by number and title and not copied.
 | rule 8, real dependencies for properties of those dependencies | T17.1, T17.5, T17.6, T17.9 | the location join is tested in `kvstore` over each backend RFC 6's suite runs; the in-memory journal's `Fill` and `Extents` are held to the real journal by the fixture's agreement tests; T17.9's rows run over the real journal |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T17.2, T17.4, T17.8 | `read.go`'s carved-run `decision:` deleted, its read-class `decision:` reworded for D13, and `allocation.go`'s `ponytail:` on `paint` deleted once carved pieces are clipped (T17.2); §7.8's quarter `decision:` at the choice (T17.4); §9.1's clone-copies `decision:` kept and reworded for the narrowed copies (T17.8); each §4 decision leaves the marker it names |
 | rule 10, a test must be able to fail | all | each test names the break it catches; none asserts a stub's answer |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` and `Span.Loc`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; `fill` and the speculator are unexported |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T17.1, T17.5, T17.6, T17.8, T17.9 | the only exported additions are RFC 6's `Location` and `Span.Loc`, `kvstore`'s `Content.WithLogger`, the in-memory journal's `Fill` and `Extents`, and epic 12's proposed fixture controls, `FailNextFill` among them; the clone-hold contract's widened signatures, `CloneHold.Release` and open state's `CloneClose` (RFC 14's frozen surface, which grows here); `fill` and the speculator are unexported |
 | rule 12, each subtask creates only what it declares | all | `Handle.Fill` joins `Deps` with T17.5 and `Handle.Extents` with T17.6, each with its first caller; each fixture control lands with its first test; the read state lands with T17.4, its first reader |
 
 ## 3. Requirements and invariants
@@ -398,6 +398,9 @@ On `feat/storage-v2`.
 pkg/metadata/entity/content.go      T17.1  Location, Span.Loc
 pkg/metadata/kvstore/covering.go    T17.1  the location join in Content.Covering
 pkg/metadata/kvstore/clone.go       T17.8  the backstop's log; Content.WithLogger
+pkg/metadata/clone.go               T17.9  dropCloneHold returns the Orphaned its drop leaves
+pkg/openstate/durable.go            T17.9  CloneClose takes the Orphaned and reports it; its decision:
+internal/node/content/holds.go      T17.9  the adapter passes the Orphaned to CloneClose
 pkg/engine/
   read.go                           T17.2  the carved row's reply in file order, the remote class (D13)
   allocation.go                     T17.2  carved pieces clipped; paint's ponytail deleted
@@ -407,7 +410,7 @@ pkg/engine/
   fill.go (new)                     T17.5  the per-share fill hand-off beside the reply
   policy.go                         T17.5  fill (epic 15's file, or created here if this lands first)
   speculate.go (new)                T17.6  the speculator, windows, hints; T17.7 budget, cancellation, counters
-  deps.go                           T17.5  Handle.Fill; T17.6 Handle.Extents
+  deps.go                           T17.5  Handle.Fill; T17.6 Handle.Extents; T17.9 CloneHold.Release takes the Orphaned
   capacity.go                       T17.7  the refusal path's cancelQueued
   clone.go                          T17.8  copies narrowed to runs no live chunk covers
   types.go, health.go               T17.2 to T17.7  the Stats fields filled
@@ -857,7 +860,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 
 ### T17.9 The conformance rows
 
-**Subtask T17.9 estimate: 2.5 man-days.**
+**Subtask T17.9 estimate: 4 man-days.**
 
 - **Track:** C. **Depends on:** T17.2, T17.3, T17.5, T17.7, T17.8. Also epic 16's T16.6
   (`Deps.Gates`, `Ungated()`).
@@ -877,11 +880,23 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   at the traced `removal_batch` span as `HoldBatches` is, with no engine work; `ChunkAt(id
   entity.FileID, off int64) (block remote.Name, at int64)`, read from the chunk record; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
   journal until S6. Open state's orphan report for a clone source unlinked before the clone's hold
-  is taken: the unlink, finding no hold in the table, sets nothing the hold's later entry keeps, so
-  `CloneClose` reports no orphan; `CloneClose` reports one when the hold closes and the store shows
-  the source has no name left, the upgrade its own `decision:` names (or `CloneOpen` sets the
-  entry's unlinked mark from the store's records, if smaller), which the stalled-release leg of
-  `TestRFC8A_OneSourceState` asserts. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
+  is taken, which the stalled-release leg of `TestRFC8A_OneSourceState` asserts. The gap:
+  `CloneClose`'s `decision:` says an unlink this process saw is reported an orphan, but in this
+  window the unlink finds no hold in the table and marks an entry with no state, which is deleted
+  when its last step ends, so the hold's later entry is not unlinked and `CloneClose` reports
+  none. The fix is the one that `decision:` names, the clone's last batch reporting the orphan,
+  through three named contract changes:
+  - the store's clone-hold drop, `dropCloneHold` in `pkg/metadata`'s `clone.go`, works out the
+    `Orphaned` that dropping the source's last open leaves, as `Opens.Delete` does, and returns
+    it to the last batch's caller rather than dropping it;
+  - the engine's `CloneHold.Release` (`pkg/engine/deps.go`) takes that `Orphaned`, and its root
+    adapter in `internal/node/content` passes it on;
+  - open state's `CloneClose` takes it as input and reports `Orphan` from it.
+  `pkg/openstate` is RFC 14's package, and its frozen surface grows here by `CloneClose`'s input;
+  the change names RFC 14 §9.2 in its pull request. A `decision:` at `CloneClose` records that a
+  second orphan report for a file already released is harmless: the engine refuses the second
+  release, which the stalled-release leg asserts, so no report is suppressed; a release that is
+  not idempotent would overturn it. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
   into `TestRFC8A_ReresolutionRelocation`, in an `engine_offload` file, with its own
   `offload-known.yaml` entry (D2), whose `issue:`
   names RFC 9's relocation issue, not epic 22's, so epic 22's burn-down never takes it as its own. "§7.1 the join"'s carved and stale rows
@@ -901,7 +916,7 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
   switch, R63). The thirteen rows, in `engine-offload` (epic 12's D9). Doubles: RFC 4's in-memory store, kind 2,
   under its fault wrapper, kind 3; the fixture's fault `kv.KV`, kind 3. "§7.1 the order" is also run
   once over a build with the two steps swapped, which must fail it (R51). A `pkg/openstate` unit
-  test of the window below: a source unlinked before a clone's hold is taken, then the hold taken
+  test of the window above: a source unlinked before a clone's hold is taken, then the hold taken
   and closed, reported an orphan by `CloneClose`.
 - **Rules:** rule 6, the entries; rule 8, the rows run over the real journal on a real directory.
 
