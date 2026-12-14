@@ -1875,20 +1875,28 @@ func TestWriteAt_ACoveredClaimSurvivesASpareHoldingWriter(t *testing.T) {
 			t.Fatalf("the claimer leaves %d of room %d, want a partly covered thief", thiefLeft, room)
 		}
 		return claimAsk, thiefLeft + 120
-	})
+	}, plainThiefFor)
 }
+
+// thiefWrite runs the displacing write of a staged window.
+type thiefWrite func(ctx context.Context, c *Core, s *Share, f core.FileID, payload int64) error
+
+func plainThief(ctx context.Context, c *Core, s *Share, f core.FileID, payload int64) error {
+	_, err := c.WriteAt(ctx, s, f, 0, make([]byte, payload), 1)
+	return err
+}
+
+func plainThiefFor(*Core, *Share, int64) thiefWrite { return plainThief }
 
 // checkCoveredClaimSurvivesSpareHolder stages the covered claim's window:
 // the claimer parks before its first piece, the spare-holding writer lands
 // its first piece in the claimed window and parks with its grant open, the
 // free ready set is drained, and the claimer must still answer whole.
-func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (claimAsk, thiefAsk int64)) {
+func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (claimAsk, thiefAsk int64), thiefFor func(*Core, *Share, int64) thiefWrite) {
 	t.Helper()
 	var armed, claimerSeen, thiefSeen atomic.Bool
 	claimerParked, thiefParked := make(chan struct{}), make(chan struct{})
 	claimGo, thiefGo := make(chan struct{}), make(chan struct{})
-	letClaim := releaser(t, claimGo)
-	letThief := releaser(t, thiefGo)
 
 	c, seam := newTestCore(t, func(o *coreOptions) {
 		o.beforeAppend = func() {
@@ -1904,6 +1912,10 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 			}
 		}
 	})
+	// Registered after the core's own cleanup, so the parked writes are
+	// released before the core waits for them.
+	letClaim := releaser(t, claimGo)
+	letThief := releaser(t, thiefGo)
 	s := mustShare(t, c, 1)
 	warm, claimer, thief := testFile(1), testFile(3), testFile(5)
 	for _, f := range []core.FileID{warm, claimer, thief} {
@@ -1926,6 +1938,7 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 	}
 
 	claimAsk, thiefAsk := asks(room)
+	thiefWrite := thiefFor(c, s, thiefAsk)
 
 	armed.Store(true)
 	claimerErr := make(chan error, 1)
@@ -1936,8 +1949,7 @@ func checkCoveredClaimSurvivesSpareHolder(t *testing.T, asks func(room int64) (c
 	within(t, claimerParked, "the claimer reaching its append")
 	thiefErr := make(chan error, 1)
 	go func() {
-		_, err := c.WriteAt(ctx, s, thief, 0, make([]byte, thiefAsk), 1)
-		thiefErr <- err
+		thiefErr <- thiefWrite(ctx, c, s, thief, thiefAsk)
 	}()
 	within(t, thiefParked, "the spare-holding writer landing its first piece")
 
@@ -1992,5 +2004,30 @@ func TestWriteAt_ARoomlessWriterRollingIntoAFreshClaim(t *testing.T) {
 			t.Fatalf("the claimer claims %d of room %d, want the whole room", claim, room)
 		}
 		return claimAsk, emptyRoomOf(testSegmentCap) - 1000
+	}, plainThiefFor)
+}
+
+// TestWriteAt_AReservationDrawCannotSpendACoveredClaim pins the reserved
+// writer's half of the guarantee: a grant drawn from a reservation carries
+// the reservation's hold and no room claim, so it can spend a covered
+// claim exactly as a partly covered plain write can. Cover protects the
+// covered grant on the drawn write's stream.
+func TestWriteAt_AReservationDrawCannotSpendACoveredClaim(t *testing.T) {
+	checkCoveredClaimSurvivesSpareHolder(t, func(room int64) (int64, int64) {
+		claimAsk := room - 512
+		claim := recordBytes(claimAsk) + format.CatalogEntrySize
+		thiefLeft := room - claim
+		if thiefLeft <= 0 || thiefLeft >= room {
+			t.Fatalf("the claimer leaves %d of room %d, want a partly covered thief", thiefLeft, room)
+		}
+		return claimAsk, thiefLeft + 120
+	}, func(c *Core, s *Share, payload int64) thiefWrite {
+		r := reserve(t, c, s, capacity.WriteCharge(payload, testSegmentCap), 1)
+		t.Cleanup(r.Release)
+		return func(ctx context.Context, c *Core, s *Share, f core.FileID, payload int64) error {
+			_, err := c.WriteReserved(ctx, s, r, f, 0, make([]byte, payload), 1)
+			r.Release()
+			return err
+		}
 	})
 }

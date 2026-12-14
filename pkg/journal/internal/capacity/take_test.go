@@ -2221,3 +2221,39 @@ func TestTake_ACoveredGrantReleasedBeforeTheTopUpIsNotProtected(t *testing.T) {
 		t.Fatalf("the pool holds %d after both grants released, want 0", pc.Held)
 	}
 }
+
+// TestCover_AReservationDrawProtectsTheCoveredGrants checks the other
+// spare-holding writer: a grant drawn from a reservation carries the
+// reservation's hold and no room claim, so it can spend a covered claim
+// exactly as a partly covered plain write can. Cover protects the covered
+// grants open on its stream, and a covered take that arrives while the
+// drawn write is in flight protects itself.
+func TestCover_AReservationDrawProtectsTheCoveredGrants(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	r.c.Cover(drawn, 1)
+	if !covered.protected || covered.Hold().Left() != 1 {
+		t.Fatalf("the covered grant: protected=%v hold=%d, want true and 1", covered.protected, covered.Hold().Left())
+	}
+	after := r.grant(t, req())
+	if !after.protected {
+		t.Fatal("a covered take behind an open reservation draw was not protected")
+	}
+	drawn.Release()
+	rs.Release()
+	covered.Release()
+	after.Release()
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d after every grant released, want 0", pc.Held)
+	}
+}

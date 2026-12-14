@@ -147,6 +147,12 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 		grant = g
 	}
 	defer grant.Release()
+	if res != nil {
+		// A reservation's write draws on the reservation's hold, so it can
+		// spend a covered claim just as a plain spare-holder can: protect
+		// the covered grants open on its stream.
+		c.cap.Cover(grant, c.streams.IndexFor(id))
+	}
 	// The version the write carries: the one the admission drew in its own
 	// section, where its check and draw were one step, or the one a
 	// reservation drew for its write here — never a draw outside the domain,

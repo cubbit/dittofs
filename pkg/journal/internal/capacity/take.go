@@ -668,12 +668,13 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// exceed the pieces sized here.
 	roomLeft := roomNow - ln.room.Load()
 	var (
-		roomPart    int64 // the room bytes this grant covers
-		sparesN     int   // the spares the pieces beyond the room need, slack included
-		slack       int   // the spares of them beyond the split: held, never seated against the maximum
-		covered     bool  // the whole write sits in the room: a spare-holder can displace it
-		spareHolder bool  // the grant holds spares: it can displace a covered claim
-		victims     []*Grant
+		roomPart     int64 // the room bytes this grant covers
+		sparesN      int   // the spares the pieces beyond the room need, slack included
+		slack        int   // the spares of them beyond the split: held, never seated against the maximum
+		covered      bool  // the whole write sits in the room: a spare-holder can displace it
+		spareHolder  bool  // the grant holds spares: it can displace a covered claim
+		victims      []*Grant
+		protectCover int // the pool's free spares the protection may draw, snapshotted in the section
 	)
 	switch {
 	case r.Payload <= roomLeft:
@@ -1001,19 +1002,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		for v := range ln.covered {
 			victims = append(victims, v)
 		}
-		if len(victims) > 0 {
-			// decision: the victims' spares ride the hold only while the
-			// pool's snapshot can serve the whole of it. A tight pool
-			// waives the protection and the thief takes exactly as
-			// before; the covered grants it could displace keep the
-			// window the covered case names. Withdrawn when an admission
-			// may take the protection from holds ahead of an unreserved
-			// take instead.
-			cover := max(readySnap-c.pendingSeats, 0)
-			if readySpares(cover, sparesN+len(victims)) < sparesN+len(victims) {
-				victims = nil
-			}
-		}
+		protectCover = max(readySnap-c.pendingSeats, 0)
 	}
 	ln.room.Add(roomPart)
 	c.reserved.Add(bytes)
@@ -1031,6 +1020,19 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	c.topUp(ln, r.Tag)
 	ln.mu.Unlock()
 	c.mu.Unlock()
+
+	if spareHolder {
+		victims = unprotected(victims)
+		// decision: the victims' spares ride the hold only while the
+		// pool's snapshot can serve the whole of it. A tight pool waives
+		// the protection and the thief takes exactly as before; the
+		// covered grants it could displace keep the window the covered
+		// case names. Withdrawn when an admission may take the
+		// protection from holds ahead of an unreserved take instead.
+		if readySpares(protectCover, sparesN+len(victims)) < sparesN+len(victims) {
+			victims = nil
+		}
+	}
 
 	// The spares the bytes need, held after the section released. A granted
 	// hold carries real spares in the grant: the footprint already counts
@@ -1139,6 +1141,58 @@ func (c *Capacity) selfProtect(g *Grant) {
 	if old != nil {
 		old.Close()
 	}
+}
+
+// unprotected returns the grants a spare-holding take can still protect:
+// open and not already carrying a transferred spare.
+func unprotected(victims []*Grant) []*Grant {
+	open := victims[:0]
+	for _, v := range victims {
+		v.holdMu.Lock()
+		if !v.released && !v.protected {
+			open = append(open, v)
+		}
+		v.holdMu.Unlock()
+	}
+	return open
+}
+
+// Cover makes g, a grant drawn from a reservation, a spare-holder on its
+// stream's lane: it protects the covered grants open there, and counts as
+// a spare-holder until its Release, so a covered take that arrives while
+// it is in flight protects itself. The protection is waived when the
+// pool cannot serve it.
+func (c *Capacity) Cover(g *Grant, stream int) {
+	c.mu.Lock()
+	ln := c.ensureLane(stream)
+	c.mu.Unlock()
+	ln.mu.Lock()
+	ln.spareHolders++
+	victims := make([]*Grant, 0, len(ln.covered))
+	for v := range ln.covered {
+		victims = append(victims, v)
+	}
+	ln.mu.Unlock()
+	g.lane = ln
+	g.spareHolder = true
+	victims = unprotected(victims)
+	if len(victims) == 0 {
+		return
+	}
+	h, err := c.cfg.Hold(len(victims), len(victims))
+	if err != nil {
+		return
+	}
+	for _, v := range victims {
+		v.holdMu.Lock()
+		if !v.released && !v.protected && v.hold != nil && c.cfg.TransferSlack != nil {
+			if c.cfg.TransferSlack(h, v.hold) {
+				v.protected = true
+			}
+		}
+		v.holdMu.Unlock()
+	}
+	h.Close()
 }
 
 // seedFor seeds tag's own record-byte figure from the set's pair once per
@@ -1399,10 +1453,6 @@ func (g *Grant) Release() {
 	}
 	g.released = true
 	g.holdMu.Unlock()
-	if g.reservation != nil {
-		g.releaseDrawn()
-		return
-	}
 	if g.lane != nil {
 		g.lane.mu.Lock()
 		if g.spareHolder {
@@ -1411,6 +1461,10 @@ func (g *Grant) Release() {
 			delete(g.lane.covered, g)
 		}
 		g.lane.mu.Unlock()
+	}
+	if g.reservation != nil {
+		g.releaseDrawn()
+		return
 	}
 	g.c.releaseReservation(g.lane, g.tag, g.roomPart, g.left, g.limited)
 	g.holdMu.Lock()
