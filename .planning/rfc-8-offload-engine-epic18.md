@@ -79,7 +79,7 @@ refuses under it, and an extent committed or filled before it is made dirty agai
 - the refusal table answers dirty bytes behind a put-healthy store, a store unhealthy with
   `ErrTransient`, and offloaded bytes whose eviction a gate holds as `ErrDelay`, and a store denying
   puts for quota, access or size, with nothing else left to free, as `ErrNoSpace` at once; #5757's
-  four rows are green and the pull request that turns them green closes #5757;
+  four rows: see T18.9;
 - every write is paced by RFC 8 §10.2.1's law and the journal's pressure follows its band;
 - an offload commit refuses a block whose `encodings` name a key record marked destroyed, and
   repoints a chunk it would adopt from a block under destroyed material, and replaces a ref it would
@@ -781,7 +781,7 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - A commit at a kept ref's own `newest`, over a ref whose block is under destroyed material or
     names a missing key record, replaces that ref with its own; one below that `newest` is refused
     for that ref and reports nothing over it.
-  - Every green `engine-conformance` row stays green with the reads in place.
+  - Every green `engine-offload` row stays green with the reads in place (epic 12's D9).
 - **Tests:** in `kvstore`, over the in-memory `kv.KV`, Badger, and FoundationDB where `fdbkvtest`
   runs (rule 8):
   - a record marked destroyed, then a commit naming it: refused, `Block(name)` absent (catches R42);
@@ -993,8 +993,14 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
     through the fixture's `CrashAll`, made real here: green, as above;
   - **V20, the offload half** (R27), `TestV20OffloadHalf`: green;
   - #5757's four rows, `TestRFC8A_RetryLaterAtTheShareLimit`, `TestRFC8A_CloneResumedAtAFullLimit`,
-    `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`:
-    green, their entries removed, and the pull request closing #5757;
+    `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`
+    (the rule every other mention points to): this subtask proves them with offload composed by
+    fixture option, in a test of its own in an `engine_offload` file, run in `engine-offload`, which
+    drives each row's scenario with the carver, chain, syncer and refs options and passes. The four
+    v1.0 tests are not changed, and their entries stay in `test/engine/known.yaml` until the two
+    suites fold after v1.0, since `engine-conformance` never composes offload. #5757 closes in epic
+    21: T21.9's `engine-offload/v1rows` option names the four, runs them over the fixture its tag
+    switch composes, and its pull request carries `Closes #5757`;
   - a table over `settled`: each cause; a denied store with unreclaimed bytes left; offloaded bytes
     held by D9's gate with the notice failing; dirty bytes in a suspect segment only; the
     index-bound row with all held extents dirty and the store denied (catches R23, R24, a cause read
@@ -1005,12 +1011,10 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   - a writer retrying with the store's fault switched from outage to quota mid-way: the next retry
     answers `ErrNoSpace` (R25).
   Doubles: `Remote()`, RFC 4's in-memory store under its fault wrapper, with `memory` rules (kind 3; epic 12's D2 amendment).
-- **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheShareLimit`,
-  `TestRFC8A_RetryLaterAtTheStore`, `TestRFC8A_CloneResumedAtAFullLimit`,
-  `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown`, `TestRFC8A_CloneRetryLaterAtTheDestinationLimit`,
-  `TestRFC8B_SharedJournalRetryLaterAtTheLimit` and `TestV20OffloadHalf` removed, or a row over
-  the real journal rewritten until S6 if any still fails there; rule 9: the deleted and kept
-  markers.
+- **Rules:** rule 6: the entries of `TestRFC8A_RetryLaterAtTheStore`,
+  `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` and `TestV20OffloadHalf` removed, or a
+  row over the real journal rewritten until S6 if any still fails there; #5757's four keep theirs:
+  see T18.9. Rule 9: the deleted and kept markers.
 
 ## 7. Order of work
 
@@ -1034,7 +1038,7 @@ flowchart TD
   EPIC16 --> T18_8 & T18_9
   T18_3 --> C1(["after T18.3: epic 19 can call startEviction"]):::sync
   T18_4 --> C2(["after T18.4: epic 19's reseed has Materials and unmarkCovered"]):::sync
-  T18_9 --> C3(["after T18.9: #5757 closed"]):::sync
+  T18_9 --> C3(["after T18.9: #5757's four pass with offload composed by option"]):::sync
   classDef sync stroke:#2c5aa0,stroke-width:3px,stroke-dasharray:4 2
 ```
 
@@ -1050,7 +1054,7 @@ and runs beside the material path.
 | 1 | T18.1, T18.2, T18.3 | 7.5 | — | the eviction loop whole, with the journal calls it is the first caller of |
 | 2 | T18.5, T18.4, T18.6 | 11 | PR 1 | destroyed material on both sides of the commit and its row |
 | 3 | T18.7 | 4 | PR 1 | pacing and the pressure band; can be open beside PR 2 |
-| 4 | T18.8, T18.9 | 7 | PR 2, PR 3 | the refusal table's steps 2 and 3 and its causes, closing #5757 |
+| 4 | T18.8, T18.9 | 7 | PR 2, PR 3 | the refusal table's steps 2 and 3 and its causes; #5757's four rows: see T18.9 |
 
 A suggestion only: one pull request per subtask works as well. T18.5 can also ship on its own
 beside PR 1.

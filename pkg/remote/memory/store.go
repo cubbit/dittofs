@@ -245,8 +245,8 @@ func emptyRange(r remote.Range) bool {
 	return r != (remote.Range{}) && (r.Off < 0 || r.Len <= 0)
 }
 
-// Close marks the store closed: every later call but Close is refused with
-// remote.ErrInvalid. Its objects are dropped by no call.
+// Close marks the store closed: every later call that returns an error, but
+// Close, is refused with remote.ErrInvalid. Its objects are dropped by no call.
 func (s *Store) Close() error {
 	s.closed.Store(true)
 	return nil

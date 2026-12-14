@@ -217,8 +217,7 @@ var services = map[string]struct {
 	// neither 127.0.0.1 nor localhost when it downloaded its certificate.
 	// It is its own need, so only a suite that reads it needs that name to
 	// resolve, and each endpoint is named whole, so no other LOCALSTACK_
-	// variable is passed on; Environ withholds LocalStack's own credentials
-	// from every process a cell starts.
+	// variable is passed on.
 	"localstack-https": {prefixes: []string{"LOCALSTACK_HTTPS_ENDPOINT="}, address: "LOCALSTACK_HTTPS_ENDPOINT",
 		local: []string{"LOCALSTACK_HTTPS_ENDPOINT=https://localhost.localstack.cloud:4566"}, parse: urlAddress},
 	"kmip": {prefixes: []string{"DITTOFS_TEST_KMIP"}, address: "DITTOFS_TEST_KMIP_ENDPOINT", enabled: "DITTOFS_TEST_KMIP",
@@ -425,18 +424,21 @@ func probe(name string, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-// withheld are the variables Environ leaves out: the credentials only dt's
-// services read, which no test or fixture reads.
+// withheld are the variables Environ leaves out: service credentials, which no
+// test or fixture reads, and which no process dt starts receives, env.sh among
+// them, so not even the script that starts LocalStack sees a token.
 //
 // decision: the list is exhaustive for the services dt starts, and LocalStack
 // is the only one with a credential: KMIP's variables carry an address and a
-// switch, never a secret. A name is matched in any case, since Windows treats
+// switch, never a secret. It holds while the pinned LocalStack image needs no
+// token; an image that needs one needs an explicit carve-out that passes the
+// token to env.sh alone. A name is matched in any case, since Windows treats
 // environment names so. Add a name here when a service, or LocalStack under a
 // new name, reads another credential; nothing detects that on its own.
 var withheld = []string{"LOCALSTACK_AUTH_TOKEN", "LOCALSTACK_API_KEY"}
 
-// Environ is dt's environment, as NAME=value, as every process a cell or dt
-// itself starts inherits it: without the withheld credentials.
+// Environ is dt's environment, as NAME=value, less the names withheld lists,
+// as every process a cell or dt itself starts inherits it.
 func Environ() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
@@ -446,7 +448,7 @@ func Environ() []string {
 
 // Command is the process argv names, under ctx, with Environ as its
 // environment. Every process dt or a fixture starts goes through Command, or
-// sets its Env from Environ, so no withheld credential reaches it.
+// sets its Env from Environ, which is what withheld's claim rests on.
 //
 // decision: no check enforces the rule; a bare exec.Command inherits dt's
 // whole environment, credentials included, and only review catches it. Add a

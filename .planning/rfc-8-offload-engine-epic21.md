@@ -146,7 +146,7 @@ cited by number and title and not copied.
 | rule 3, **Observability follows RFC 25** | T21.6, T21.7 | the components' series registered on the node's registry, per-flow queue gauges by share under §2.5's worst-n rule through `shareGaugeSpec`, `health_conditions` exported, alerts on conditions (§7); no new engine series |
 | rule 4, **Profiling** | all | every node test runs under `internal/prof`'s goroutine and descriptor checks; T21.5's stop test fails on a client, flow or provider loop left open; no allocation assertion, since nothing here is per operation |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each value is asserted where it is consumed: a setting at the component's `Apply` or its built config, a client's limit in the `ClientConfig` the client is built from, a condition at the evaluator's `Conditions`, a series in a scrape of the node's registry, an alert's names in that same scrape |
-| rule 6, **Known failures shrink** | T21.8 to T21.12 | `integration` and `e2e` keep no known list, so their rows land green; T21.9's engine rows are green already and gain a second run |
+| rule 6, **Known failures shrink** | T21.8 to T21.12 | `integration` and `e2e` keep no known list, so their rows land green; T21.9's option names v1.0 rows that are green already, which gain a second run, and #5757's four, which must pass there (none is listed in its known file) |
 | rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** ([RFC 0 §1.2](../docs/internals/rfcs/rfc-0-data-lifecycle.md)) | T21.2, T21.3, T21.4 | implementations (`pkg/remote/s3`, `pkg/remote/codec`, `pkg/syncer/pool`, `pkg/transform/chain`, `keys/provider`) are imported by `internal/node` and `internal/node/content` only; `internal/node`'s arch test gains a planted fixture refusing `pkg/remote/memory` in production code; no engine package changes its imports |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T21.3, T21.8, T21.10, T21.11, T21.12 | LocalStack over HTTPS for remote semantics (`LOCALSTACK_HTTPS_ENDPOINT`, a skip naming it otherwise, never counted), `s3fault` on the client's transport in-process, the LocalStack container paused for an outage under a real `dfs`; `kvstore` over Badger under `t.TempDir()`, the memory KV and FoundationDB where it runs for the key records; the real journal on a real directory for the system scenarios |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T21.1, T21.2, T21.4, T21.6 | RFC 24 §6.2's two `decision:`s and two `ponytail:`s at the token (T21.4); this epic's own markers, each named in §4; epic 16's D8 `ponytail:` on `uploadWorkers` withdrawn with the constant, and its D7 `decision:` on `Target`'s default withdrawn when `Target`'s section registers (T21.1); the RFC 23 plan's `ponytail:` on every share naming the in-memory store withdrawn (T21.2) |
@@ -402,9 +402,12 @@ internal/node/content/
   scenarios_test.go              T21.10  R30, the filesystem over the composed engine, tag integration
   syncer_s3_test.go              T21.8   syncertest Group A and lifecycle over S3, tag integration
 pkg/engine/types.go              T21.6   ShareStats.Flow (D8)
-pkg/engine/enginetest/           T21.4   WithSyncer deleted (D11); T21.9 the read and write rows under both chains
+pkg/engine/enginetest/           T21.4   WithSyncer deleted (D11)
+  offload_on.go, offload_off.go  T21.9   engine_offload || engine_ungated, and its negation: offloadDefaults
 test/e2e/                        T21.11  the system scenarios; T21.12 the outage rows
 test/suites.yaml                 T21.8   the integration cell's package list gains internal/node/content
+                                 T21.9   engine-offload's option v1rows (both tags, an anchored -run); engine-offload's own cmd unchanged
+test/engine/ungated-known.yaml   T21.9   #5757's entries removed, or re-pointed if still red
 docs/guide/configuration.md      T21.1   the engine's keys and their classes
 docs/internals/rfcs/rfc-23-control-plane.md  T21.2's pull request: Config.Remote (D2)
 docs/internals/rfcs/rfc-25-observability.md  T21.4's: namespace_restart_needed (D6); T21.6's: §2.4 (D9); T21.7's: §7 (D7)
@@ -729,13 +732,48 @@ docs/internals/rfcs/rfc-0-data-lifecycle.md  T21.4's pull request: §10.2's rest
 
 - **Track:** the team. **Depends on:** T21.4.
 - **Covers:** R28.
-- **Deliverables:** `engine-conformance`'s read and write rows run twice, once with the empty chain
-  and once with compression and encryption over `keystest`'s provider, through the fixture's chain
-  option. Consumed by the offload plan's epic 22.
-- **Acceptance criteria:** every read and write row passes under both chains, and the encrypted run's
+- **Deliverables:**
+  - The tag switch: a file pair in `pkg/engine/enginetest`, `offload_on.go` under
+    `//go:build engine_offload || engine_ungated` and `offload_off.go` under its negation, each
+    declaring `offloadDefaults`: the carver, the chain and the refs under the tags (epic 16's D9 and
+    this epic's D11 compose the syncer on every engine already), and
+    nothing without them. `New` applies it with epic 16's `ungatedDefaults` before a test's own
+    options; `offloadDefaults` never sets `Gates`, so applied after `ungatedDefaults` it cannot undo
+    `WithoutGates()`. No v1.0 file or build tag changes, and the `engine-conformance` cell runs as it
+    does today. From here `engine-offload/ungated` (epic 16's T16.6) composes offload too, so R42 is
+    fully proven from this subtask on.
+  - `engine-offload`'s own `cmd` stays as epic 12 defines it, `-tags=engine_offload` over
+    `./pkg/engine/conformance/...` and `./internal/vfs/integration/...` with no `-run`, so every
+    offload row still runs there. T21.9 adds an option of that suite in `test/suites.yaml`,
+    `engine-offload/v1rows`, with its own `cmd`:
+    `go test -race -tags=engine_conformance,engine_offload -run='^(TestSuite|TestSuiteOnFile|TestContentSuiteOverTheJournal|TestRFC8A_StableWriteLazyExistence|TestRFC8A_SyncBeforeExistence|TestRFC8A_OverwriteWaitsForExistence|TestRFC8A_GroupCommit|TestRFC8_WriteStagesTheClocksTime|TestRFC8A_RetryLaterAtTheShareLimit|TestRFC8A_CloneRetryLaterAtTheDestinationLimit|TestRFC8A_CloneResumedAtAFullLimit|TestRFC8B_SharedJournalRetryLaterAtTheLimit)$'
+    -skip='^TestContentSuiteOverTheJournal$/^ACopyAnswersTheVerifierFromBeforeItsFirstChunk$'
+    -timeout=30m ./pkg/engine/conformance/... ./internal/vfs/integration/...`. Those are v1.0's read
+    and write rows (the filesystem's suites over the engine, `TestSuite` and `TestSuiteOnFile`, the
+    Content suite over the real journal, and the write and commit rows of `rfc8_a_test.go`,
+    `rfc8_commit_test.go` and `rfc8_write_test.go`) and #5757's four. The `-skip` leaves out
+    `known.yaml`'s `wontfix` skip, which would otherwise be graded an unexpected skip. An option keeps
+    the suite's `known:` (the registry fills an option's unset fields from its suite), so it grades
+    against `offload-known.yaml`, none of whose entries names a test it runs: every row it names must
+    pass. It runs v1.0's read and write rows a second time, with compression and encryption over
+    `keystest`'s provider (epic 12's D9). A renamed row would drop out of the `-run` silently, so
+    T21.9's pull request checks that each listed name exists (`go test -list` over both packages
+    under the option's tags).
+  - `test/engine/ungated-known.yaml`, from epic 16's T16.6: its #5757 entries removed in the change
+    that turns them green under `engine-offload/ungated`, or their messages re-pointed if still red.
+  - #5757's four rows pass in `engine-offload/v1rows` (T18.9's rule); the pull request that lands
+    T21.9 carries `Closes #5757`. Consumed by the offload plan's epic 22.
+- **Acceptance criteria:** every row `engine-offload/v1rows` names passes, #5757's four among them,
+  and `engine-offload` itself is unchanged and as green as before; `engine-offload/ungated` green,
+  `ungated-known.yaml`'s #5757 entries removed (or re-pointed if still red); the encrypted run's
   stored bodies differ from the plain run's.
-- **Tests:** the rows themselves; the stored bodies of one block compared across the two runs
-  (catches a second run that never encodes).
+- **Tests:** the rows themselves, in `engine-offload/v1rows`; one `engine_offload` test, run by the
+  plain `engine-offload` cell, that composes the fixture twice in one process, once with the empty
+  chain and once with compression and encryption, offloads the same block in each, and asserts the
+  stored bodies differ (catches a chain that never encodes). Epic 16's canary,
+  `TestRFC8A_DefaultFixtureIsUngated`, runs in `engine-offload/ungated` over this build too, where
+  it checks that both defaults apply together; a second break check makes `offloadDefaults` reset
+  `Gates`, and the canary must fail on its assertion, then the change is restored.
 
 ### T21.10 System scenarios at the integration tier, and one clock at the node
 
