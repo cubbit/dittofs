@@ -519,7 +519,8 @@ internal/node/provision_test.go    RFC 13 §9's rows through the API            
 - **Deliverables:** in the apply, over `ManagedBy`: a record the source marks and the file no longer
   declares loses its mark (R26), or with `prune: true` is deleted through its kind's delete core, a
   share through `DeleteShare` with `prune_snapshots`'s disposition, a user or group through its
-  deletion's mark, each deleting the secrets it owns (R27, D13); only the applying node's
+  deletion's mark, its secrets' sealed versions kept as the API's delete keeps them (R27, D13;
+`ponytail:` at `removeUndeclared`); only the applying node's
   node-scoped records are touched (D14); a share `being removed` or `retired` counts as deleted; a
   prune the API refuses leaves the record managed and is reported (R28).
 - **Acceptance criteria:**
