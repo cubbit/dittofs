@@ -141,7 +141,7 @@ var errDryRun = errors.New("api: a namespace create's refusals passed")
 // no namespace record, so the keys exist before the record commits. The
 // request is held open while the bucket refuses the keys object's put, the
 // provider retrying until the request's context ends or its default write
-// retries run out, twelve failed steps of backoff, about 25 minutes. Withdrawn once the
+// retries run out. Withdrawn once the
 // node's reconcile makes a namespace's keys from its committed record.
 //
 // decision: the dry run is createNamespace itself, run a second time in a
@@ -179,6 +179,8 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 	// The dry run refuses a store ID that does not parse and an encrypts that
 	// is not true or false before any key is made; CreateKeys runs it first.
 	st, _ := entity.ParseShareID(spec.Store)
+	// refused is the dry run's own refusal, answered as the write would.
+	var refused error
 	refusals := func() error {
 		err := rq.d.Store.Write(ctx, entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
 			_, _, err := createNamespace(ctx, tx, writeIn[namespaceDoc, namespaceStep]{Body: rq.Body, Step: step, d: rq.d})
@@ -187,6 +189,7 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 		if errors.Is(err, errDryRun) {
 			return nil
 		}
+		refused = err
 		return err
 	}
 	// The dry run refuses a prefix that is absent or no string too.
@@ -197,7 +200,10 @@ func prepareNamespace(ctx context.Context, rq request[namespaceDoc]) (namespaceS
 			// Its text names the master key by ID, never a byte of it.
 			return step, &componentError{field: storeMaterials, detail: err.Error(), err: err}
 		}
-		return step, err
+		if refused != nil {
+			return step, err
+		}
+		return step, materialsRefusal(err)
 	}
 	step.keys = rq.d.Keys
 	return step, nil

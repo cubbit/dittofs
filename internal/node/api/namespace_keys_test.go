@@ -358,6 +358,24 @@ func TestNamespaceEncryptsMismatchMakesNoKeys(t *testing.T) {
 	}
 }
 
+// A create on a key-file store while the node holds no passphrase is refused
+// 400 naming remote.materials.key_file and the variable to set, its keys
+// unmade; a create whose own refusal comes first is answered by that refusal,
+// never as the materials'.
+func TestNamespaceCreateWithNoPassphraseIsRefusedNamingIt(t *testing.T) {
+	s, k, _, _, _ := keysServe(t)
+	path, _ := writeKeyFile(t, t.TempDir(), "plain.key", keyPass)
+	plain := s.createStore(t, storeBody(`"remote.materials":{"key_file":"`+path+`"}`))
+	k.Passphrase = ""
+	refusedAs(t, "a create with no passphrase", createNS(s, t, plain, `{"remote.prefix":"a/","encrypts":false}`),
+		http.StatusBadRequest, "invalid", "remote.materials.key_file", "DITTOFS_ENCRYPTION_PASSPHRASE")
+	refusedAs(t, "a prefix the settings table refuses, with no passphrase", createNS(s, t, plain, `{"remote.prefix":"b","encrypts":false}`),
+		http.StatusBadRequest, "invalid", "remote.prefix")
+	if nss := keyed(t, s, plain); len(nss) != 0 {
+		t.Errorf("namespaces holding key records after the refused creates: %v, want none", nss)
+	}
+}
+
 // A create whose transaction conflicts once runs again under the same ID and
 // keys: one namespace, holding the one set of keys, and no other.
 func TestNamespaceCreateRetryKeepsItsKeys(t *testing.T) {

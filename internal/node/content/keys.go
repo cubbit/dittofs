@@ -55,7 +55,8 @@ type Keys struct {
 	// tries of a keys object's put; nil, a timer of the real clock.
 	After func(d time.Duration) <-chan struct{}
 
-	// slot holds one escrow check or CreateKeys provider at a time; once makes it.
+	// slot holds one escrow check, or one CreateKeys opening its provider, at
+	// a time; once makes it.
 	once sync.Once
 	slot chan struct{}
 
@@ -147,8 +148,8 @@ func decodeMaterials(row []byte) (materialsSetting, error) {
 // keys.ErrMaterialUnavailable, which may pass on a retry. A store whose
 // master key no key file holds, a key file that is corrupt or does not open
 // under the passphrase, and one holding a storage key are
-// settings.ErrInvalid, which no retry passes. An unset passphrase is a plain
-// error naming its variable.
+// settings.ErrInvalid, which no retry passes, and so is an unset
+// passphrase, errNoPassphrase, naming its variable.
 //
 // ponytail: builds a provider over the store's committed remote.materials
 // for each call, as the node composes none yet: one KDF for the key file and
@@ -164,9 +165,6 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 	}
 	if cfg.KeyFile == "" {
 		return nil, nil, nil, fmt.Errorf("%w: the store's master key is held by no key file, so it has no escrow to check", settings.ErrInvalid)
-	}
-	if k.Passphrase == "" {
-		return nil, nil, nil, errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
 	}
 	for i, f := range append([]string{cfg.KeyFile}, cfg.RetiredKeyFiles...) {
 		field := "key_file"
@@ -186,13 +184,11 @@ func (k *Keys) VerifyEscrow(ctx context.Context, store [16]byte, copy []byte) (m
 		held = append(held, uuid.UUID(id).String())
 	}
 
-	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
-	select {
-	case k.slot <- struct{}{}:
-		defer func() { <-k.slot }()
-	case <-ctx.Done():
-		return nil, nil, nil, ctx.Err()
+	release, err := k.take(ctx, cfg)
+	if err != nil {
+		return nil, nil, nil, err
 	}
+	defer release()
 	p, err := provider.New(ctx, cfg, k.deps(store, func(context.Context, entity.NamespaceID) (provider.ControlStore, error) {
 		return nil, errors.New("content: an escrow check writes no keys object")
 	}))
@@ -236,6 +232,26 @@ func openFailed(field, path string, err error) error {
 	// The rest is the records' walk, or a provider refusal no read
 	// repairs, such as a storage key matched by fingerprint alone.
 	return fmt.Errorf("content: open the store's key files: %w: %w", keys.ErrMaterialUnavailable, err)
+}
+
+// errNoPassphrase refuses a key-file store on a node holding no passphrase:
+// no retry gives the node one, so it is invalid material, never unavailable.
+var errNoPassphrase = fmt.Errorf("%w: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE", settings.ErrInvalid)
+
+// take refuses cfg's key file with errNoPassphrase while the node holds no
+// passphrase, then waits for the slot, giving up with ctx; the caller calls
+// release once its key files are open.
+func (k *Keys) take(ctx context.Context, cfg provider.Config) (release func(), err error) {
+	if cfg.KeyFile != "" && k.Passphrase == "" {
+		return nil, errNoPassphrase
+	}
+	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
+	select {
+	case k.slot <- struct{}{}:
+		return func() { <-k.slot }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // invalidFile is a settings.ErrInvalid refusal of a key file, naming the
@@ -283,8 +299,8 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 // over store's committed remote section. check runs first, and its error
 // refuses the call before anything is registered or made. It returns once the
 // namespace's keys object holds the keys, the provider retrying a bucket that
-// refuses its put until ctx ends or, at the latest, after twelve failed steps
-// of backoff, about 25 minutes, the provider's default write retries. An encrypting namespace on a key-file master
+// refuses its put until ctx ends or the provider's default write retries run
+// out. An encrypting namespace on a key-file master
 // key with no committed escrow pass is keys.ErrNotEscrowed, naming the key,
 // before any key is made. It first registers ns at store and prefix, the
 // create's remote.prefix, refusing it with entity.ErrRecordChanged, a
@@ -311,8 +327,8 @@ func (k *Keys) deps(store [16]byte, objects func(context.Context, entity.Namespa
 //
 // ponytail: builds a provider for each call, as VerifyEscrow does: one KDF per
 // key file of the store and a walk of every namespace's key records, one
-// call at a time in the escrow checks' slot. Ask the store's running provider
-// once the node holds one.
+// open at a time in the escrow checks' slot, released before the keys
+// object's put. Ask the store's running provider once the node holds one.
 func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns entity.NamespaceID, encrypts bool, check func() error) error {
 	if !k.MakesKeys() {
 		return nil
@@ -353,18 +369,14 @@ func (k *Keys) CreateKeys(ctx context.Context, store [16]byte, prefix string, ns
 	if err != nil {
 		return err
 	}
-	// No retry gives the node a passphrase, so this is no unavailable key file.
-	if cfg.KeyFile != "" && k.Passphrase == "" {
-		return errors.New("content: the node holds no key-file passphrase: set DITTOFS_ENCRYPTION_PASSPHRASE")
+	release, err := k.take(ctx, cfg)
+	if err != nil {
+		return err
 	}
-	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
-	select {
-	case k.slot <- struct{}{}:
-		defer func() { <-k.slot }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	// The slot covers the provider's open alone: the put below may wait out
+	// a refusing bucket, which must hold no other create or check.
 	p, err := provider.New(ctx, cfg, k.deps(store, k.objectsOf))
+	release()
 	if err != nil {
 		return openFailed("", "", err)
 	}

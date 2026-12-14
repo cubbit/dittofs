@@ -20,6 +20,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/settings"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/transform/keys/provider"
 )
@@ -512,14 +513,113 @@ func TestRotationRewrapsDeletedAndOrphanedNamespaces(t *testing.T) {
 }
 
 // A CreateKeys on a key-file store with no passphrase is refused naming its
-// variable, never as unavailable material a retry could make available.
+// variable, as invalid material no retry repairs, never as unavailable
+// material; a key-service store needs no passphrase, so its failure names
+// none.
 func TestCreateKeysRefusesAnUnsetPassphrase(t *testing.T) {
 	k, store, _ := keysOver(t)
 	k.KeysObjects = (&placed{}).at
 	k.Passphrase = ""
-	err := k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, func() error { return nil })
-	if err == nil || errors.Is(err, keys.ErrMaterialUnavailable) || !strings.Contains(err.Error(), "DITTOFS_ENCRYPTION_PASSPHRASE") {
-		t.Errorf("CreateKeys with no passphrase: %v, want an error naming DITTOFS_ENCRYPTION_PASSPHRASE and not ErrMaterialUnavailable", err)
+	none := func() error { return nil }
+	err := k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, none)
+	if !errors.Is(err, errNoPassphrase) || !errors.Is(err, settings.ErrInvalid) || errors.Is(err, keys.ErrMaterialUnavailable) {
+		t.Errorf("CreateKeys on a key-file store with no passphrase: %v, want errNoPassphrase, settings.ErrInvalid and not ErrMaterialUnavailable", err)
+	}
+
+	kmip := [16]byte(uuid.New())
+	row := entity.Setting{Scope: entity.SettingScope{Kind: entity.ScopeRemote, ID: kmip}, Key: keyMaterials,
+		Value: []byte(`{"kmip":{"endpoint":"kms:5696","key":"master","client_cert":"/c","server_ca":"/ca"}}`)}
+	if _, err := k.Settings.(metadata.ControlPlane).PutSetting(t.Context(), row, 0); err != nil {
+		t.Fatal(err)
+	}
+	err = k.CreateKeys(t.Context(), kmip, "p/", entity.NewNamespaceID(), false, none)
+	if err == nil || errors.Is(err, errNoPassphrase) || strings.Contains(err.Error(), "DITTOFS_ENCRYPTION_PASSPHRASE") {
+		t.Errorf("CreateKeys on a key-service store with no passphrase: %v, want a failure naming no passphrase", err)
+	}
+}
+
+// A CreateKeys waiting for the slot another check holds gives up with its
+// caller's context, and makes no keys.
+func TestCreateKeysGivesUpWaitingForTheSlotWhenItsContextEnds(t *testing.T) {
+	k, store, _ := keysOver(t)
+	places := &placed{}
+	k.KeysObjects = places.at
+
+	// Another check holds the slot for the whole test.
+	k.once.Do(func() { k.slot = make(chan struct{}, 1) })
+	k.slot <- struct{}{}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- k.CreateKeys(ctx, store, "p/", entity.NewNamespaceID(), false, func() error { return nil })
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("CreateKeys waiting for a held slot, its context cancelled: %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second): // backstop: a waiter that ignores its context never returns
+		t.Fatal("CreateKeys waiting for a held slot did not return once its context was cancelled")
+	}
+	if b := places.object(t, store, "p/"); b != nil || k.registrations() != 0 {
+		t.Errorf("after giving up: keys object of %d bytes and %d registrations, want none and 0", len(b), k.registrations())
+	}
+}
+
+// heldPut is a keys object's store, a fault holding every put until free is
+// closed, after telling put it was reached.
+type heldPut struct {
+	*memory.Store
+	put, free chan struct{}
+}
+
+func (h heldPut) PutControl(ctx context.Context, role remote.Role, body []byte) error {
+	select {
+	case h.put <- struct{}{}:
+	default:
+	}
+	select {
+	case <-h.free:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return h.Store.PutControl(ctx, role, body)
+}
+
+// A CreateKeys held in its keys object's put holds no slot: an escrow check
+// runs to its answer meanwhile, and the create ends once the put is freed.
+func TestCreateKeysReleasesTheSlotBeforeItsPut(t *testing.T) {
+	k, store, raw := keysOver(t)
+	held := heldPut{Store: memory.New(time.Now, remote.ChecksumNone), put: make(chan struct{}, 1), free: make(chan struct{})}
+	k.KeysObjects = func(context.Context, [16]byte, string) (provider.ControlStore, error) { return held, nil }
+
+	done := make(chan error, 1)
+	go func() {
+		done <- k.CreateKeys(t.Context(), store, "p/", entity.NewNamespaceID(), false, func() error { return nil })
+	}()
+	select {
+	case <-held.put:
+	case <-time.After(10 * time.Second): // backstop
+		t.Fatal("CreateKeys never reached its keys object's put")
+	}
+	checked := make(chan error, 1)
+	go func() {
+		_, _, _, err := k.VerifyEscrow(t.Context(), store, raw)
+		checked <- err
+	}()
+	select {
+	case err := <-checked:
+		if err != nil {
+			t.Errorf("VerifyEscrow while a create is held in its put: %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second): // backstop: a create holding the slot through its put blocks the check
+		t.Error("VerifyEscrow did not answer while a create was held in its put")
+	}
+	close(held.free)
+	if err := <-done; err != nil {
+		t.Errorf("CreateKeys once its put was freed: %v, want nil", err)
 	}
 }
 
