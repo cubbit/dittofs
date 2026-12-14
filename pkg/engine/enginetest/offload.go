@@ -7,6 +7,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/remote"
 )
 
@@ -234,4 +235,23 @@ func (f *Fixture) ChunkAt(id entity.FileID, off int64) (block remote.Name, at in
 	f.t.Helper()
 	f.t.Fatal(refuse("the chunk record's lookup"))
 	return remote.Name{}, 0
+}
+
+// UnlinkThroughOpens unlinks name from the share's root with file id's
+// durable opens taken from open state's table, as the service does, and
+// tells the table whether the unlink took the file's last name, so it knows
+// the file has no entry and can report it an orphan. It returns the first
+// error and never fails the test itself.
+func (f *Fixture) UnlinkThroughOpens(ctx context.Context, name string, id entity.FileID) error {
+	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
+	recs, commit, err := f.Opens.Opens().Durable(ctx, key)
+	if err != nil {
+		return fmt.Errorf("fixture: the durable opens of %s: %w", name, err)
+	}
+	orphan, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte(name), recs...)
+	commit(err == nil && !orphan.File.IsZero())
+	if err != nil {
+		return fmt.Errorf("fixture: unlink %s: %w", name, err)
+	}
+	return nil
 }

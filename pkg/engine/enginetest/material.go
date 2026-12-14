@@ -94,3 +94,13 @@ func (f *Fixture) HoldNextUnmark() (entered <-chan struct{}, release func()) {
 	f.t.Fatal(refuse("the hold of a destroy notice's unmark"))
 	return nil, nil
 }
+
+// MaterialDestroyed reports whether err is the key provider's refusal of
+// destroyed material, keys.ErrMaterialDestroyed, which the conformance rows
+// may not import. It refuses by name until the fixture composes the chain's
+// key provider.
+func (f *Fixture) MaterialDestroyed(err error) bool {
+	f.t.Helper()
+	f.t.Fatal(refuse("the key provider's destroyed-material check"))
+	return false
+}

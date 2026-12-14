@@ -10,7 +10,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -144,8 +143,8 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		offWrite(t, f, id, 0, p)
 		ageOut(f)
 		f.DestroyCurrent(f.Share.Namespace)
-		if err := f.RunPass(bounded(t), f.Share.ID); !errors.Is(err, keys.ErrMaterialDestroyed) {
-			t.Errorf("the pass with no current material = %v, want it refused at Intent with %v", err, keys.ErrMaterialDestroyed)
+		if err := f.RunPass(bounded(t), f.Share.ID); !f.MaterialDestroyed(err) {
+			t.Errorf("the pass with no current material = %v, want it refused at Intent with the provider's material-destroyed error", err)
 		}
 		if objs := stored(t, f.Remote()); len(objs) != 0 {
 			t.Errorf("the refused pass stored %v, want nothing put", objs)

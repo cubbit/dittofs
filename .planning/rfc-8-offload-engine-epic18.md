@@ -832,7 +832,9 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
   fixture's provider and pipeline: `DestroyDataKey`, `DestroyMasterKey`, `MarkRecordDestroyed`,
   `DestroyCurrent`, and the two holds through the pipeline's per-instance hooks; `DestroyDataKey`
   and `MarkRecordDestroyed` install a fresh current data key, `DestroyMasterKey` and
-  `DestroyCurrent` none, `DestroyCurrent` leaving the provider answering `ErrMaterialDestroyed`;
+  `DestroyCurrent` none, `DestroyCurrent` leaving the provider answering `ErrMaterialDestroyed`,
+  which the rows test through `MaterialDestroyed(err) bool`, since the conformance package may
+  not import `pkg/transform/keys` (the engine's import rule);
   `HoldNextUnmark()`, a per-instance hook in the destroy notice. RFC 8 §10.4 asks only that Mark
   check "reported destroyed" under the lock the notice's `Unmark` takes; recording it before the
   notice waits for anything is this design's choice, so a Mark that runs meanwhile sees it, and a

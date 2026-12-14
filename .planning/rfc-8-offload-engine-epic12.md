@@ -467,7 +467,10 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   relocation or a truncate meanwhile leaves the get an absent block; `HoldNextRelease() (entered
   <-chan struct{}, release func())` on a clone's `CloneHold.Release`, open state's `CloneClose`;
   `ClosedReports() []Closed`, every close open state's table reported to its Sink, an orphan's
-  included, where "open state reports the source an orphan" is read, real from the start under
+  included, where "open state reports the source an orphan" is read, and
+  `UnlinkThroughOpens(ctx, name, id) error`, an unlink with the file's durable opens taken from
+  open state's table, as the service does, both real from the start (the rows may not import
+  `pkg/openstate`), `ClosedReports` under
   the opt-in `WithCloseReports()`, which makes the table's Sink the fixture's recording `Sink`;
   without it the Sink records nothing, so the first part's rows run as before; `HoldBetweenBatches()
   (entered <-chan struct{}, release func())`, in `fixture.go` beside `HoldBatches`, the removal loop
@@ -558,7 +561,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   Option`, frozen, refusing with `fixture: the gates' switch is not built` until epic 16; proposed,
   made real by epic 18: `DestroyDataKey(ns entity.NamespaceID)`, `DestroyMasterKey()`,
   `MarkRecordDestroyed(ns entity.NamespaceID)`, `DestroyCurrent(ns entity.NamespaceID)`,
-  `HoldBetweenPinAndCommit()`, `HoldBetweenCommitAndMark()`; `DestroyDataKey` and
+  `HoldBetweenPinAndCommit()`, `HoldBetweenCommitAndMark()`, `MarkRecordDestroyed`'s sibling
+  `MaterialDestroyed(err error) bool`, the provider's destroyed-material error checked in the
+  fixture, as the rows may not import `pkg/transform/keys`; `DestroyDataKey` and
   `MarkRecordDestroyed` install a fresh current data key, `DestroyCurrent` none, and
   `DestroyDataKey` waits for nothing, so the data-key leg waits for the notice's `Unmark` through
   the journal's bits and a destroy made under `HoldBetweenCommitAndMark` cannot deadlock on it;

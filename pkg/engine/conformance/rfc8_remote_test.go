@@ -12,7 +12,6 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -139,24 +138,6 @@ func cloneCursor(t *testing.T, f *enginetest.Fixture, id entity.FileID) int64 {
 // orphaned reports whether open state's table reported file id an orphan.
 func orphaned(f *enginetest.Fixture, id entity.FileID) bool {
 	return slices.ContainsFunc(f.ClosedReports(), func(c enginetest.Closed) bool { return c.File == id && c.Result.Orphan })
-}
-
-// unlinkThroughOpens unlinks name from the share's root with the file's
-// durable opens taken from open state's table, as the service does, so the
-// table knows the file has no entry and can report it an orphan. Both calls
-// run under the backstop, since a row calls it while a clone is held.
-func unlinkThroughOpens(t *testing.T, f *enginetest.Fixture, name string, id entity.FileID) {
-	t.Helper()
-	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
-	recs, commit, err := f.Opens.Opens().Durable(bounded(t), key)
-	if err != nil {
-		t.Fatalf("the durable opens of %s: %v", name, err)
-	}
-	orphan, err := f.FS.Store.Namespace().Unlink(bounded(t), f.FS.Admin, f.FS.Root, []byte(name), recs...)
-	commit(err == nil && !orphan.File.IsZero())
-	if err != nil {
-		t.Fatalf("unlink %s: %v", name, err)
-	}
 }
 
 // Offload [0, 4 MiB), overwrite [1, 2 MiB) and Commit, then drop the
@@ -641,7 +622,9 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
 		}()
 		recv(t, entered, "the clone's phase 1")
-		unlinkThroughOpens(t, f, "src", src)
+		if err := f.UnlinkThroughOpens(bounded(t), "src", src); err != nil {
+			t.Fatalf("unlink the source through open state: %v", err)
+		}
 		stalled, releaseRelease := f.HoldNextRelease()
 		retry, err := f.E.Delete(bounded(t), f.Share.ID, src)
 		if err != nil || retry == nil {
