@@ -122,16 +122,17 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   still block: a break (§2.2), and a contradiction the delta creates,
   wherever its other side lives. Any other point outside the delta is a
   follow-up issue.
-- A push after an approval needs a new approval, and an open
-  `issue (blocking)` thread holds the merge. The author addresses a
-  review, resolves each thread it answered or fixed, an `issue (blocking)`
-  one included, and then asks for the next round; the reviewer resolves
-  none. Resolving does not settle a blocking point: it holds until its
-  reviewer approves a later head, and a fix the reviewer does not accept
-  is raised again in the next round. Two threads stay with others: an
-  `objection (blocking)` is resolved by its objector, and a §2 thread by a
-  maintainer. A push whose
-  `git range-diff` shows no change to the PR's own commits, such as a
+- A push after an approval needs a new approval, and a blocking point
+  holds the merge until its reviewer approves a later head, whether it
+  stands in a review's body or a thread's first comment, and whether the
+  thread is resolved or not. The author addresses a review, resolves each
+  thread they answered or fixed, an `issue (blocking)` one included, and
+  then asks for the next round; the reviewer resolves none, and raises
+  again in that round a fix they do not accept. Three threads stay with
+  others: a bot's `issue (blocking)` is resolved by a writer other than
+  the author, who checked the fix, since a bot never approves; an
+  `objection (blocking)` by its objector; and a §2 thread by a maintainer.
+  A push whose `git range-diff` shows no change to the PR's own commits, such as a
   rebase, needs no new round: the reviewer re-approves the new head. This
   is a convention: branch protection does not enforce it, so an approval
   at an older head still counts and auto-merge can take a pushed head

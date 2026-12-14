@@ -16,8 +16,9 @@ OLD=0ld
 # HEAD. REVIEWS is a JSON array of [login, type, state, body, at, commit] with
 # an optional seventh element, the body's last edit. The writers' latest
 # verdicts are each User's last non-comment review, as GitHub's
-# latestOpinionatedReviews gives them. THREADS is a JSON array of isResolved
-# values. EXTRA is a jq update applied last.
+# latestOpinionatedReviews gives them. THREADS is a JSON array of threads, each
+# an isResolved value, or [isResolved, login, type, first comment, at,
+# resolved by]. EXTRA is a jq update applied last.
 answer() {
 	jq -n --arg h "$HEAD" --argjson rv "$1" --argjson th "$2" '
 		[$rv[] | {author: {__typename: .[1], login: .[0]}, state: .[2], body: .[3], submittedAt: .[4], lastEditedAt: .[6], commit: {oid: .[5]}}] as $all
@@ -26,7 +27,9 @@ answer() {
 			latestOpinionatedReviews: {nodes: [$all | map(select(.author.__typename == "User" and .state != "COMMENTED"))
 				| group_by(.author.login)[] | max_by(.submittedAt) | {state, commit}]},
 			reviews: {totalCount: ($all | length), nodes: [$all[] | del(.commit)]},
-			reviewThreads: {totalCount: ($th | length), nodes: [$th[] | {isResolved: .}]}}}}}
+			reviewThreads: {totalCount: ($th | length), nodes: [$th[] | if type == "boolean" then {isResolved: .} else
+				{isResolved: .[0], resolvedBy: (if .[5] then {login: .[5]} else null end),
+				 comments: {nodes: [{author: {__typename: .[2], login: .[1]}, body: .[3], createdAt: .[4]}]}} end]}}}}}
 		| '"${3:-.}"
 }
 
@@ -96,6 +99,26 @@ check "a body edited to block after the approval blocks" '{"approved":true,"open
 	'[["simone","User","COMMENTED","issue (blocking): x","2026-12-10T09:00:00Z","'$OLD'","2026-12-10T13:00:00Z"],["simone","User","APPROVED","","2026-12-10T12:00:00Z","'$HEAD'"],'"$APPROVED"']' '[]'
 check "reviews past the page never arm" '{"approved":true,"open":0,"blocked":["(reviews not fetched)"]}' "[$APPROVED]" '[]' \
 	'.data.repository.pullRequest.reviews.totalCount = 101'
+
+# The author resolves the threads it answered, so a thread's tag holds as a
+# body's does, resolved or not, until its reviewer approves a later head.
+TAGGED='"**issue (blocking):** the cap","2026-12-10T09:00:00Z"'
+check "a resolved thread naming a blocking point blocks its reviewer" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED]" "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "an open thread naming a blocking point blocks and counts open" '{"approved":true,"open":1,"blocked":["simone"]}' \
+	"[$APPROVED]" "[[false,\"simone\",\"User\",$TAGGED,null]]"
+check "an objection (blocking) in a thread blocks" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED]" '[[true,"simone","User","objection (blocking): the goal","2026-12-10T09:00:00Z","author"]]'
+check "the thread's reviewer approving later clears it" "$READY" \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$HEAD'"]]' "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "an untagged resolved thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","suggestion: a name","2026-12-10T09:00:00Z","author"]]'
+check "the author's own tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"author","User","issue (blocking): quoting the reviewer","2026-12-10T09:00:00Z","author"]]'
+check "a bot's tagged thread the author resolved blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"author\"]]"
+check "a bot's tagged thread another writer resolved clears it" "$READY" \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"rif\"]]"
 
 # An answer that yields no verdict exits 2 and prints nothing.
 for input in "" "not json" '{"data":null}'; do

@@ -18,30 +18,40 @@ set -euo pipefail
 # write access does not, and neither does one followed by a request for
 # changes. A thread the query did not fetch counts as open.
 #
-# A review body is no thread, so the body read covers what the thread count
-# cannot: a person (not a bot, not the PR's author) blocks while any review of
-# theirs, on any head, names an issue or objection (blocking) in its body and
-# no later review of theirs approves. A body edited after that approval counts
-# from its edit. A dismissed review blocks nothing. Past 100 reviews it never
-# arms. The tag's words may be separated by any white space jq's \s matches, a
-# tab or a line break included, and "issue" starts a word.
+# The author resolves the threads it answered, so a resolved thread is no sign
+# that its point is settled: the tags are read instead. A person (not a bot,
+# not the PR's author) blocks while any review body of theirs, on any head, or
+# the first comment of any thread they opened, resolved or not, names an issue
+# or objection (blocking) and no later review of theirs approves. A body or
+# comment edited after that approval counts from its edit. A dismissed review
+# blocks nothing. Past 100 reviews it never arms; a thread past 100 counts as
+# open. The tag's
+# words may be separated by any white space jq's \s matches, a tab or a line
+# break included, and "issue" starts a word.
 #
-# decision: a bot's body is not read, since a bot never approves and its tag
-# would hold for ever; its blocking points reach the check as threads instead.
-# The approval side does not filter bots: GitHub counts only writers there,
-# and a bot with write access that approves is trusted as a writer. Filter it
-# if a bot ever approves on its own.
+# decision: a bot never approves, so its tag would hold for ever: its review
+# body is not read, and its tagged thread blocks until a writer other than the
+# PR's author resolves it, having checked the fix. The approval side does not
+# filter bots: GitHub counts only writers there, and a bot with write access
+# that approves is trusted as a writer. Filter it if a bot ever approves on its
+# own.
 # shellcheck disable=SC2016 # the $ names are jq's, not the shell's
 verdict='.data.repository.pullRequest | .headRefOid as $h | .author.login as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
+    | "\\b(issue|objection)\\s*\\(blocking\\)" as $tag
     | [.reviews.nodes[] | select(.author.__typename == "User" and .author.login != $me and .state != "DISMISSED")
        | .at = ([.submittedAt, .lastEditedAt // empty] | max)] as $v
+    | [$t.nodes[] | . as $th | (.comments.nodes[0] // empty) | select(.author.login != $me and (.body | test($tag; "i")))
+       | {who: .author.login, bot: (.author.__typename != "User"), at: ([.createdAt, .lastEditedAt // empty] | max),
+          settled: ($th.isResolved and ($th.resolvedBy.login // $me) != $me)}] as $tt
     | {head: $h,
        approved: (any($r[]; .state == "APPROVED" and .commit.oid == $h) and all($r[]; .state != "CHANGES_REQUESTED")),
        open: (([$t.nodes[] | select(.isResolved | not)] | length) + $t.totalCount - ($t.nodes | length)),
-       blocked: (([$v[] | select(.state != "APPROVED" and (.body | test("\\b(issue|objection)\\s*\\(blocking\\)"; "i"))) as $b
-                  | select(any($v[]; .author.login == $b.author.login and .state == "APPROVED" and .submittedAt > $b.at) | not)
-                  | $b.author.login] | unique)
-               + (if .reviews.totalCount > (.reviews.nodes | length) then ["(reviews not fetched)"] else [] end))}'
+       blocked: (((([$v[] | select(.state != "APPROVED" and (.body | test($tag; "i"))) | {who: .author.login, at}]
+                       + [$tt[] | select(.bot | not) | {who, at}])
+                      | map(. as $b | select(any($v[]; .author.login == $b.who and .state == "APPROVED" and .submittedAt > $b.at) | not) | $b.who))
+                     + [$tt[] | select(.bot and (.settled | not)) | .who]
+                     | unique)
+                 + (if .reviews.totalCount > (.reviews.nodes | length) then ["(reviews not fetched)"] else [] end))}'
 
 # judge reads the query's answer on stdin and prints its verdict; it fails
 # when the answer yields no verdict, and answers 1 when the verdict is not
@@ -51,7 +61,7 @@ judge() {
 	v=$(jq -ce "$verdict") || return 2
 	echo "$v"
 	if [ "$(jq -r '.approved and .open == 0 and (.blocked | length) == 0' <<<"$v")" != true ]; then
-		echo "arm-pr: not ready: it needs an approved head, no open thread, and no review body naming a blocking point" >&2
+		echo "arm-pr: not ready: it needs an approved head, no open thread, and no review or thread naming a blocking point" >&2
 		return 1
 	fi
 }
@@ -74,7 +84,8 @@ answer=$(gh api graphql -F n="$pr" -F owner='{owner}' -F name='{repo}' -f query=
   repository(owner:$owner,name:$name){pullRequest(number:$n){headRefOid author{login}
   latestOpinionatedReviews(first:100,writersOnly:true){nodes{state commit{oid}}}
   reviews(last:100){totalCount nodes{author{__typename login} state body submittedAt lastEditedAt}}
-  reviewThreads(last:100){totalCount nodes{isResolved}}}}}') || {
+  reviewThreads(last:100){totalCount nodes{isResolved resolvedBy{login}
+    comments(first:1){nodes{author{__typename login} body createdAt lastEditedAt}}}}}}}') || {
 	echo "arm-pr: the query for #$pr failed" >&2
 	exit 2
 }

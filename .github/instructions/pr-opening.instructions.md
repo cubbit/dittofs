@@ -171,16 +171,20 @@ access does not count, and neither does one followed by a request for changes. I
 thread it did not fetch as open. It is necessary, not sufficient: it matches only the tag, in any
 case and with any white space between its two words, wherever it stands in a body, a quote or a
 code block too, and reads no bot's review body, none of the PR author's own review bodies, no body of an
-`APPROVED` review and no Conversation-tab comment, so read those for a blocking point before you
-arm. After you address a review, resolve each thread you answered or fixed, an `issue (blocking)`
+`APPROVED` review, of a thread only its first comment, and no Conversation-tab comment, so read
+those for a blocking point before you arm.
+
+After you address a review, resolve each thread you answered or fixed, an `issue (blocking)`
 one included, outdated or not, then ask for the next round, as [`REVIEW.md`](../../REVIEW.md) §3
-says: the reviewer resolves none. Leave an `objection (blocking)` thread to its objector
-(`REVIEW.md` §2a) and a §2 thread to a maintainer. The script reads the bodies too: it refuses while
-a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
-no later approval of theirs follows, a body edited after that approval counting from its edit; a
-re-requested reviewer still counts, and a dismissed review does not. A bot never approves, so its blocking points reach the check as threads
-instead. Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review
-body and thread yourself, check that a writer's latest review approves the current head and no
+says: the reviewer resolves none. Leave a bot's `issue (blocking)` thread to another writer, who
+checks the fix, an `objection (blocking)` thread to its objector (`REVIEW.md` §2a), and a §2
+thread to a maintainer. The script reads the tags too: it refuses while a person, on any head, has
+a review body or a thread's first comment, the thread resolved or not, naming an
+`issue (blocking)` or `objection (blocking)` that no later approval of theirs follows, a body or
+comment edited after that approval counting from its edit; a re-requested reviewer still counts,
+and a dismissed review does not. A bot never approves, so its tagged thread holds until a writer
+other than the PR's author resolves it. Past 100 threads or 100 reviews it never arms, which fails
+closed. Then read every review body and thread yourself, check that a writer's latest review approves the current head and no
 writer's latest review requests changes, and arm with
 `gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
 printed. Taking it from that same answer, not from a later `gh pr view`, keeps a push made while you
