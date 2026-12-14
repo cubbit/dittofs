@@ -131,6 +131,15 @@ type model struct {
 	event  func(fc *mFC, before int64, released bool)
 	grant  func(me *mEntry)
 	credit func(fc *mFC, d int64)
+	// lost receives what each release's cap took, and keep, the release's
+	// allowance past one quantum: a head's charge at its turn, none at its
+	// cap.
+	lost func(fc *mFC, loss, keep int64)
+
+	// owes counts the parks that owe a flow its release round, paidSkips the
+	// turns that took no quantum in a round already credited: the reach of
+	// those rules, read by the rows that check it.
+	owes, paidSkips int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -250,6 +259,7 @@ type mFC struct {
 	cumBase         uint64
 	cumQ            int64
 	cumGot, cumLost int64
+	cumCapLost      int64 // what releases at its cap took this stay
 	cumOn           bool
 	paid            uint64 // its store's flow round it was last credited in, plus one
 	owe             bool   // parked before its turn in its park round
@@ -441,6 +451,14 @@ func (m *model) setRate(k sched.StoreKey, rate int64) {
 	was := x.est
 	x.rate = max(rate, 1)
 	x.est = m.charge(x, m.cfg.MaxBlock)
+
+	for _, fl := range m.flows {
+		if fl.st == x && x.rate != rate {
+			for _, fc := range fl.fc {
+				fc.cumOn = false // its heads' charges moved under the rounds it parked for
+			}
+		}
+	}
 
 	for _, sc := range x.sc {
 		m.settle(sc)
@@ -781,6 +799,8 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 			m.release(fc, q, m.charge(sc.st, fc.queue[0].e.Size))
 		case fc.paid != sc.round+1:
 			fc.deficit = satAdd(fc.deficit, q)
+		default:
+			m.paidSkips++
 		}
 
 		fc.paid = sc.round + 1
@@ -838,6 +858,9 @@ func (m *model) release(fc *mFC, q, keep int64) {
 	limit := uint64(max(-fc.deficit, 0)) + uint64(q) + uint64(keep)
 	if given > limit {
 		fc.cumLost += int64(given - limit)
+		if m.lost != nil {
+			m.lost(fc, int64(given-limit), keep)
+		}
 	}
 
 	fc.deficit = satAdd(fc.deficit, int64(min(given, limit)))
@@ -907,12 +930,7 @@ func (m *model) spliceStores(k *mClass) {
 }
 
 func (m *model) flowRound(sc *mSC) {
-	for _, fl := range m.flows {
-		if fc := fl.fc[sc.c]; fc.sc == sc && fc.cumQ != m.quantum(m.cls[sc.c]) {
-			fc.cumOn = false // a round at another quantum than its turns had
-		}
-	}
-
+	m.offQuantum(sc, uint64(m.quantum(m.cls[sc.c])), 1)
 	sc.round++
 	sc.qsum += uint64(m.quantum(m.cls[sc.c]))
 	m.spliceFlows(sc)
@@ -956,32 +974,47 @@ func (m *model) settle(sc *mSC) {
 
 func (m *model) catchUp(sc *mSC) {
 	k := m.cls[sc.c]
+	m.offQuantum(sc, k.qsum-sc.recSum, k.round-sc.rec)
 	sc.round += k.round - sc.rec
 	sc.qsum += k.qsum - sc.recSum
 	sc.rec, sc.recSum = k.round, k.qsum
 }
 
+// offQuantum exempts from the cumulative check each flow of sc whose store's
+// rounds, n of them, gave gave: unless at the quantum its refill had, which
+// is also its store's own, a ring flow's turns and a parked flow's rounds
+// read different quanta.
+func (m *model) offQuantum(sc *mSC, gave, n uint64) {
+	for _, fl := range m.flows {
+		if fc := fl.fc[sc.c]; fc.sc == sc && fc.cumOn && (gave != n*uint64(fc.cumQ) || own(sc.st) != fc.cumQ) {
+			fc.cumOn = false
+		}
+	}
+}
+
 func (m *model) runnable(fc *mFC) {
-	m.settle(fc.sc)
-	fc.cumQ, fc.cumGot, fc.cumLost, fc.cumOn = m.quantum(m.cls[fc.sc.c]), 0, 0, true
+	sc := fc.sc
+	m.settle(sc)
+	fc.cumQ, fc.cumGot, fc.cumLost, fc.cumCapLost, fc.cumOn = m.quantum(m.cls[sc.c]), 0, 0, 0, true
+
+	// Joined behind the cursor, past this round's last turn: its first turn
+	// is the next round's, so this round is not owed it, on its ring or
+	// parked.
+	behind := !sc.ring.empty() && sc.ring.cur == len(sc.ring.items)
+	if behind {
+		fc.paid = sc.round + 1
+	}
 
 	// The check counts from the store's sum once it has caught up: rounds
 	// its store sat out before the refill are not owed the flow.
-	if fc.running > 0 && m.parkIfShort(fc) {
-		fc.cumBase = fc.sc.qsum
-
-		return
+	if fc.running == 0 || !m.parkIfShort(fc) {
+		fc.where = onRing
+		m.ringFlow(fc)
 	}
 
-	fc.where = onRing
-	m.ringFlow(fc)
-	fc.cumBase = fc.sc.qsum
-
-	// Joined behind the cursor, past this round's last turn: its first turn
-	// is the next round's, so this round is not owed it.
-	if slices.Index(fc.sc.ring.items, fc) < fc.sc.ring.cur {
+	fc.cumBase = sc.qsum
+	if behind {
 		fc.cumBase += uint64(fc.cumQ)
-		fc.paid = fc.sc.round + 1
 	}
 }
 
@@ -1076,7 +1109,12 @@ func (m *model) park(fc *mFC, need int64) {
 		m.catchUp(sc)
 	}
 
-	m.mark(fc)
+	fc.recSum, fc.owe = sc.qsum, fc.paid != sc.round+1
+	if fc.owe {
+		need = max(need-m.quantum(m.cls[sc.c]), 1)
+		m.owes++
+	}
+
 	m.wheelFlow(fc, sc.round+roundsFor(need, own(sc.st)))
 
 	switch sc.where {
@@ -1087,13 +1125,6 @@ func (m *model) park(fc *mFC, need int64) {
 	case inWheel:
 		m.resit(sc)
 	}
-}
-
-// mark records the quantum sum fc, parking, is credited from, and whether it
-// is owed its release round too: when not yet credited in its park round.
-func (m *model) mark(fc *mFC) {
-	sc := fc.sc
-	fc.recSum, fc.owe = sc.qsum, fc.paid != sc.round+1
 }
 
 func (m *model) given(fc *mFC, q int64) uint64 {
@@ -1549,7 +1580,10 @@ type run struct {
 	ents []*sched.Entry   // every entry added, in order
 	live []sched.StoreKey // stores registered and not removed
 	pre  dispatch         // the model's state at its last grant
-	ops  []op             // the steps applied, for replay
+	// compares counts the turns cumulative compared, so a test can show the
+	// check was reached.
+	compares int
+	ops      []op // the steps applied, for replay
 	// endOnly reports that a turn started that only endQ let through the
 	// carried-credit bound: its replay row asserts its case happened.
 	endOnly bool
@@ -1606,6 +1640,7 @@ func (r *run) attach(cfg sched.Config) {
 		me.fc.ledger -= r.m.charge(me.fc.sc.st, me.e.Size)
 	}
 	r.m.credit = func(fc *mFC, d int64) { fc.ledger += d; fc.cumGot += d }
+	r.m.lost = r.lostAt
 	r.logf("config %+v", cfg)
 }
 
@@ -2282,22 +2317,49 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 // cumulative is S22 over a flow's whole stay with work, not one turn: from
 // its queue's refill to each of its turns, the credit given it, with what a
 // release's cap took, is the quanta its store's rounds gave meanwhile, this
-// round's at the quantum now. Each round a flow waits with work credits it
-// once, on its ring or parked. A flow its cap has touched, whose turn a cap
-// cut, that was forgiven, or that waited a round at another quantum than its
-// refill's is exempt until it refills: those rules take or give credit by
-// name, and a quantum that moves under a ring flow is the quantum used.
+// round's at the quantum now. It guards over-credit, a round credited twice
+// or one the flow could not take; lostAt guards under-credit, the cap taking
+// what the rounds gave. Each round a flow waits with work credits it once, on
+// its ring or parked. A flow its cap has touched, whose turn a cap cut, that
+// was forgiven, that waited a round at another quantum than its refill's, or
+// whose store's own quantum is not the class's is exempt until it refills:
+// those rules take or give credit by name, a quantum that moves under a ring
+// flow is the quantum used, and a flow parks in its own store's quanta while
+// its rounds give the class's.
 func (r *run) cumulative(fc *mFC) {
 	m := r.m
 	q := m.quantum(m.cls[fc.sc.c])
-	if !fc.cumOn || q != fc.cumQ {
+	if !fc.cumOn || q != fc.cumQ || own(fc.sc.st) != q {
 		fc.cumOn = false
 
 		return
 	}
 
+	r.compares++
+
 	if owed := int64(fc.sc.qsum-fc.cumBase) + q; fc.cumGot+fc.cumLost != owed {
 		r.failf("S22: flow %d was credited %d ns, and a release's cap took %d, since its queue refilled; its store's rounds gave %d", fc.f.key, fc.cumGot, fc.cumLost, owed)
+	}
+}
+
+// lostAt is under-credit's check. A release at a clean flow's turn takes
+// less than a quantum: the flow parks for no more rounds than its debt and
+// head need, and what its cap can take is only the rounds it waited past that
+// for its turn, after a Done paid its debt or its store sat out, which D3's
+// parking in its own quanta leaves it (the decision: at release). Releases
+// at its cap take, over one stay, at most one head's charge.
+func (r *run) lostAt(fc *mFC, loss, keep int64) {
+	if keep > 0 {
+		if q := r.m.quantum(r.m.cls[fc.sc.c]); fc.cumOn && fc.cumQ == q && own(fc.sc.st) == q && loss >= q {
+			r.failf("S22: a release at flow %d's turn dropped %d ns its store's rounds gave, a quantum %d or more", fc.f.key, loss, q)
+		}
+
+		return
+	}
+
+	fc.cumCapLost += loss
+	if ch := r.m.charge(fc.sc.st, fc.queue[0].e.Size); fc.cumCapLost > ch {
+		r.failf("S22: releases at flow %d's cap dropped %d ns this stay, past one head's charge %d", fc.f.key, fc.cumCapLost, ch)
 	}
 }
 
@@ -2501,10 +2563,26 @@ func TestSchedMatchesModel(t *testing.T) {
 		n = shortSeeds
 	}
 
+	ran, compares, owes, skips := 0, 0, 0, 0
 	for seed := range uint64(n) {
-		runSeed(t, seed)
+		if r := runSeed(t, seed); r != nil { // nil: filtered out by -run
+			ran, compares, owes, skips = ran+1, compares+r.compares, owes+r.m.owes, skips+r.m.paidSkips
+		}
 	}
+
+	// The cumulative check and the credit rules it guards are reached, not
+	// skipped by their exemptions: at least one compare, owed park and paid
+	// re-ring in twenty seeds.
+	if floor := ran / reachPer; compares < floor || owes < floor || skips < floor {
+		t.Errorf("over %d seeds: cumulative compared %d times, %d parks owed a round, %d turns took no second quantum; want each at least %d",
+			ran, compares, owes, skips, floor)
+	}
+	t.Logf("over %d seeds: %d compares, %d owed parks, %d paid re-rings", ran, compares, owes, skips)
 }
+
+// reachPer is the seeds per reach the property test requires of each credit
+// rule.
+const reachPer = 20
 
 // A flow's turn holds nearly two quanta when the pool fills, its store's rate
 // falls so its head no longer fits and the turn ends, then the rate rises
@@ -2722,13 +2800,18 @@ func seedSource(seed uint64) randSource {
 	return randSource{rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))}
 }
 
-func runSeed(t *testing.T, seed uint64) {
+func runSeed(t *testing.T, seed uint64) *run {
+	var r *run
+
 	t.Run(fmt.Sprint(seed), func(t *testing.T) {
 		src := seedSource(seed)
 		steps := 1 + src.intn(seqSteps)
 
-		if err := newRun(src).steps(steps, func() bool { return false }); err != nil {
+		r = newRun(src)
+		if err := r.steps(steps, func() bool { return false }); err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
 	})
+
+	return r
 }

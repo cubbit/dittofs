@@ -356,15 +356,15 @@ func TestBoundScaleOfTheScheduler(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			clock := pool.NewBubbleClock()
 			r := newRig(t, 1, 1, clock)
-			l := watch(r.s, pool.UploadHalf)
-			r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+			l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+			r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 			b := openFlow(t, r.s, r.id)
 			const each = 3
 			errs := make(chan error, 2*each)
 			for i := range each { // in order, so the first flow's first upload runs first
-				r.upload(t.Context(), r.f, 2*i, errs)
+				r.sized(t.Context(), r.w, r.f, 2*i, errs)
 				synctest.Wait()
-				r.upload(t.Context(), b, 2*i+1, errs)
+				r.sized(t.Context(), r.w, b, 2*i+1, errs)
 				synctest.Wait()
 			}
 			collect(t, errs, 2*each, "an upload on a pool of one", isNil)
@@ -390,7 +390,7 @@ func TestBoundScaleOfTheScheduler(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			clock := pool.NewBubbleClock()
 			r := newRig(t, uploadPool, 1, clock)
-			l := watch(r.s, pool.UploadHalf)
+			l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 			r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
 			for range thousand - 1 {
 				openFlow(t, r.s, r.id)
@@ -414,7 +414,7 @@ func TestBoundScaleOfTheScheduler(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			clock := pool.NewBubbleClock()
 			r := newRig(t, uploadPool, 1, clock)
-			l := watch(r.s, pool.UploadHalf)
+			l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 			r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
 			idle := openFlow(t, r.s, r.id)
 			if err := idle.Close(); err != nil {

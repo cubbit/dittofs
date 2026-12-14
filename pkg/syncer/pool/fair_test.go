@@ -3,7 +3,6 @@ package pool_test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -27,8 +26,34 @@ const (
 )
 
 // slowCall is how long a slow store's put or get takes, after its last body
-// byte or before its first.
+// byte or before its first, in rows whose debt binds no cap they check.
 const slowCall = 2 * time.Second
+
+// xferBytes is a debt-free upload's size, and xferPerByte its link: a little
+// faster than a store's default rate, about 47.7 ns a byte, so every transfer
+// ends inside its charge and no flow parks in debt; xferTime is one upload's
+// time on it.
+const (
+	xferBytes   = 1 << 20
+	xferPerByte = 47 * time.Nanosecond
+	xferTime    = xferBytes * xferPerByte
+)
+
+// xferBody is a debt-free upload's body, read only.
+var xferBody = make([]byte, xferBytes)
+
+// sized starts an upload of xferBody under name i on f, through w, and sends
+// its error to errs.
+func (r *rig) sized(ctx context.Context, w *memory.Wrapper, f syncer.Flow, i int, errs chan<- error) {
+	go func() { errs <- f.Upload(ctx, blockName(i), xferBytes, put(w, blockName(i), xferBody)) }()
+}
+
+// remoteStore is a second store's own in-memory store, so each store's calls
+// in flight are counted apart.
+func remoteStore() (*memory.Store, *memory.Wrapper) {
+	mem := memory.New(time.Now, remote.ChecksumNone)
+	return mem, memory.Wrap(mem)
+}
 
 // change is one entry of a ledger: a change in the half's workers, when it
 // came, and the workers its flow and store held after it.
@@ -38,12 +63,17 @@ type change struct {
 	flowAt, storeAt int
 }
 
-// ledger keeps, from one half's held hook, the workers each flow and store
-// holds, every change in order, and each dispatch that took a flow or a
-// store past the cap while another flow on its store, or another store, had
-// work waiting in its class (RFC 3 §2.9, D13). Work waiting is as the
-// scheduler reckons it for the caps: a flow parked in debt from a correction,
-// or a store sitting out, binds no cap.
+// ledger keeps, from one half's held hook, the workers each flow holds,
+// every change in order, and each dispatch that took a flow or a store past
+// the cap while another flow on its store, or another store, had work queued
+// in its class (RFC 3 §2.9). What is waiting is read from the half's queues,
+// not from the scheduler. A store's count is the larger of the workers its
+// calls hold, from the hook, and its in-memory store's calls in flight, where
+// a call that outlives its worker still counts: calls that end at one instant
+// leave the store before their workers come back, so neither alone sees every
+// dispatch past the cap. A
+// flow a row put in debt on purpose, parked and so binding no cap, is exempt
+// by the row's own mark.
 type ledger struct {
 	cap   int
 	start time.Time
@@ -51,19 +81,29 @@ type ledger struct {
 	mu     sync.Mutex
 	flows  map[syncer.FlowID]int
 	stores map[syncer.StoreID]int
+	mems   map[syncer.StoreID]*memory.Store
+	exempt map[syncer.FlowID]bool
 	log    []change
 	past   []string
 }
 
-// watch starts a ledger on half i of s. Inside a bubble, call it there.
-func watch(s syncer.Syncer, i int) *ledger {
+// watch starts a ledger on half i of s, its stores' calls read from mems.
+// Inside a bubble, call it there.
+func watch(s syncer.Syncer, i int, mems map[syncer.StoreID]*memory.Store) *ledger {
 	n := s.Stats().Upload.Workers
 	if i == pool.FetchHalf {
 		n = s.Stats().Fetch.Workers
 	}
-	l := &ledger{cap: pool.WorkerCap(n), start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}}
+	l := &ledger{cap: pool.WorkerCap(n), start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, mems: mems, exempt: map[syncer.FlowID]bool{}}
 	pool.SetHeldHook(s, i, l.record)
 	return l
+}
+
+// excuse exempts flow f, which the row put in debt, from binding a cap.
+func (l *ledger) excuse(f syncer.Flow) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.exempt[f.ID()] = true
 }
 
 func (l *ledger) record(h pool.Held) {
@@ -72,20 +112,24 @@ func (l *ledger) record(h pool.Held) {
 	l.flows[h.Flow] += h.Delta
 	l.stores[h.Store] += h.Delta
 	c := change{Held: h, at: time.Since(l.start), flowAt: l.flows[h.Flow], storeAt: l.stores[h.Store]}
+	if mem := l.mems[h.Store]; mem != nil {
+		// The call dispatched now has not reached its store yet.
+		c.storeAt = max(c.storeAt, mem.Load().InFlight+h.Delta)
+	}
 	l.log = append(l.log, c)
 	if h.Delta < 0 {
 		return
 	}
 	for g, q := range h.Queued {
-		if g == h.Flow || q.N[h.Class] == 0 {
+		if g == h.Flow || q.N[h.Class] == 0 || l.exempt[g] {
 			continue
 		}
 		switch {
-		case q.Store != h.Store && q.StoreWaiting[h.Class] && c.storeAt > l.cap:
-			l.past = append(l.past, fmt.Sprintf("at %v store %d took its worker %d, past the cap %d, while flow %d on store %d had class %d waiting",
+		case q.Store != h.Store && c.storeAt > l.cap:
+			l.past = append(l.past, fmt.Sprintf("at %v store %d took its worker %d, past the cap %d, while flow %d on store %d had class %d queued",
 				c.at, h.Store, c.storeAt, l.cap, g, q.Store, h.Class))
-		case q.Store == h.Store && q.FlowWaiting[h.Class] && c.flowAt > l.cap:
-			l.past = append(l.past, fmt.Sprintf("at %v flow %d took its worker %d, past the cap %d, while flow %d on its store had class %d waiting",
+		case q.Store == h.Store && c.flowAt > l.cap:
+			l.past = append(l.past, fmt.Sprintf("at %v flow %d took its worker %d, past the cap %d, while flow %d on its store had class %d queued",
 				c.at, h.Flow, c.flowAt, l.cap, g, h.Class))
 		}
 	}
@@ -96,13 +140,6 @@ func (l *ledger) held(f syncer.Flow) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.flows[f.ID()]
-}
-
-// storeHeld is the workers store st holds.
-func (l *ledger) storeHeld(st syncer.StoreID) int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.stores[st]
 }
 
 // mark is the ledger's length, for next.
@@ -142,11 +179,8 @@ func (l *ledger) check(t *testing.T) {
 }
 
 // heldFrom is the first name a row holds with holdEach, past every name it
-// uploads unheld, so a rule can tell the held names by their index.
+// uploads unheld.
 const heldFrom = 1000
-
-// nameIndex is the index blockName put in n.
-func nameIndex(n remote.Name) int { return int(binary.BigEndian.Uint64(n[:])) }
 
 // get is an attempt that reads the whole block under name through w,
 // metering each byte it yields.
@@ -177,14 +211,14 @@ func TestFairNoStarvationInOneHalf(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
-		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 		b := openFlow(t, r.s, r.id)
 
 		const uploads = 2 * pool8
 		errs := make(chan error, uploads+1)
 		for i := range uploads {
-			r.upload(t.Context(), r.f, i, errs)
+			r.sized(t.Context(), r.w, r.f, i, errs)
 		}
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8 {
@@ -192,7 +226,7 @@ func TestFairNoStarvationInOneHalf(t *testing.T) {
 		}
 
 		mark := l.mark()
-		r.upload(t.Context(), b, uploads, errs)
+		r.sized(t.Context(), r.w, b, uploads, errs)
 		collect(t, errs, uploads+1, "an upload", isNil)
 		if c, ok := l.next(mark); !ok || c.Flow != b.ID() {
 			t.Errorf("the first worker taken after flow B's upload queued went to flow %d, want flow B, %d", c.Flow, b.ID())
@@ -214,7 +248,7 @@ func TestFairNoStarvationAcrossHalves(t *testing.T) {
 		}
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
 		r.w.Inject(memory.Rule{Op: "get"}, memory.Link(clock, slowCall, 0))
-		l := watch(r.s, pool.UploadHalf)
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		b := openFlow(t, r.s, r.id)
 
 		const uploads = 2 * pool8
@@ -250,13 +284,13 @@ func TestFairLoneFlowHoldsThePool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
-		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 
 		const uploads = 3 * pool8
 		errs := make(chan error, uploads+pool8)
 		for i := range uploads {
-			r.upload(t.Context(), r.f, i, errs)
+			r.sized(t.Context(), r.w, r.f, i, errs)
 		}
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8 {
@@ -264,7 +298,7 @@ func TestFairLoneFlowHoldsThePool(t *testing.T) {
 		}
 
 		b := openFlow(t, r.s, r.id)
-		time.Sleep(slowCall) // the first eight end, and the next eight start
+		time.Sleep(xferTime) // the first eight end, and the next eight start
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8 {
 			t.Errorf("the busy flow beside an idle one holds %d workers, want the whole pool, %d", got, pool8)
@@ -272,7 +306,7 @@ func TestFairLoneFlowHoldsThePool(t *testing.T) {
 
 		mark := l.mark()
 		for i := range pool8 {
-			r.upload(t.Context(), b, uploads+i, errs)
+			r.sized(t.Context(), r.w, b, uploads+i, errs)
 		}
 		collect(t, errs, uploads+pool8, "an upload", isNil)
 		if c, ok := l.next(mark); !ok || c.Flow != b.ID() {
@@ -290,20 +324,24 @@ func TestFairLoneFlowBesideAnIdleStore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
-		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
-		other := openFlow(t, r.s, register(t, r.s, "idle"))
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
+		otherID := register(t, r.s, "idle")
+		other := openFlow(t, r.s, otherID)
+		omem, ow := remoteStore()
+		ow.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
+		l.mems[otherID] = omem
 
 		const uploads = 3 * pool8
 		errs := make(chan error, uploads+pool8)
 		for i := range uploads {
-			r.upload(t.Context(), r.f, i, errs)
+			r.sized(t.Context(), r.w, r.f, i, errs)
 		}
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8 {
 			t.Fatalf("the busy store beside a configured, idle one holds %d workers, want the whole pool, %d", got, pool8)
 		}
-		time.Sleep(slowCall)
+		time.Sleep(xferTime)
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8 {
 			t.Errorf("the busy store beside an idle one, after a round of ends, holds %d workers, want the whole pool, %d", got, pool8)
@@ -311,7 +349,7 @@ func TestFairLoneFlowBesideAnIdleStore(t *testing.T) {
 
 		mark := l.mark()
 		for i := range pool8 {
-			r.upload(t.Context(), other, uploads+i, errs)
+			r.sized(t.Context(), ow, other, uploads+i, errs)
 		}
 		collect(t, errs, uploads+pool8, "an upload", isNil)
 		if c, ok := l.next(mark); !ok || c.Flow != other.ID() {
@@ -330,19 +368,22 @@ func TestFairLoneFlowBesideAStoreHoldingOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		otherID := register(t, r.s, "other")
 		other := openFlow(t, r.s, otherID)
-		long := holdEach(r.w, heldFrom, heldFrom+1)
-		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		omem, ow := remoteStore()
+		l.mems[otherID] = omem
+		long := holdEach(ow, heldFrom, heldFrom+1)
+		ow.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 
 		errs := make(chan error, 4*pool8)
-		r.upload(t.Context(), other, heldFrom, errs) // the long transfer, held
+		r.sized(t.Context(), ow, other, heldFrom, errs) // the long transfer, held
 		synctest.Wait()
 
 		const uploads = 3 * pool8
 		for i := 1; i <= uploads; i++ {
-			r.upload(t.Context(), r.f, i, errs)
+			r.sized(t.Context(), r.w, r.f, i, errs)
 		}
 		synctest.Wait()
 		if got := l.held(r.f); got != pool8-1 {
@@ -351,13 +392,14 @@ func TestFairLoneFlowBesideAStoreHoldingOne(t *testing.T) {
 
 		mark := l.mark()
 		for i := range pool8 {
-			r.upload(t.Context(), other, uploads+1+i, errs)
+			r.sized(t.Context(), ow, other, uploads+1+i, errs)
 		}
-		time.Sleep(slowCall) // the busy store's uploads end, freeing workers
+		time.Sleep(xferTime) // the busy store's uploads end, freeing workers
 		synctest.Wait()
 		if c, ok := l.next(mark); !ok || c.Flow != other.ID() {
 			t.Errorf("the first worker taken after the second store queued went to flow %d, want the second store's, %d", c.Flow, other.ID())
 		}
+		l.excuse(other) // the long transfer's end leaves its flow in debt, parked
 		close(long[heldFrom])
 		collect(t, errs, 1+uploads+pool8, "an upload", isNil)
 		l.check(t)
@@ -379,34 +421,34 @@ func TestFairStoreLevel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
-		healthy := openFlow(t, r.s, register(t, r.s, "healthy"))
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+		healthyID := register(t, r.s, "healthy")
+		healthy := openFlow(t, r.s, healthyID)
+		hmem, hw := remoteStore()
+		l.mems[healthyID] = hmem
 		slow := []syncer.Flow{r.f}
 		for len(slow) < slowFlows {
 			slow = append(slow, openFlow(t, r.s, r.id))
 		}
-		const healthyFrom = slowFlows * perFlow // the healthy store's first name
-		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) < healthyFrom }},
-			memory.Link(clock, slowCall, 0))
-		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) >= healthyFrom }},
-			memory.Link(clock, slowCall/slowFlows, 0))
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
+		hw.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte/slowFlows))
 
 		errs := make(chan error, slowFlows*perFlow+perFlow)
 		name := 0
 		for range perFlow {
 			for _, f := range slow {
-				r.upload(t.Context(), f, name, errs)
+				r.sized(t.Context(), r.w, f, name, errs)
 				name++
 			}
 		}
 		synctest.Wait()
-		if got := l.storeHeld(r.id); got != pool8 {
+		if got := r.mem.Load().InFlight; got != pool8 {
 			t.Fatalf("the slow store alone holds %d workers, want the whole pool, %d", got, pool8)
 		}
 
 		mark := l.mark()
 		for range perFlow {
-			r.upload(t.Context(), healthy, name, errs)
+			r.sized(t.Context(), hw, healthy, name, errs)
 			name++
 		}
 		collect(t, errs, slowFlows*perFlow+perFlow, "an upload", isNil)
@@ -422,37 +464,43 @@ func TestFairStoreLevel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf)
-		healthy := openFlow(t, r.s, register(t, r.s, "healthy"))
-		third := openFlow(t, r.s, register(t, r.s, "third"))
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+		healthyID := register(t, r.s, "healthy")
+		healthy := openFlow(t, r.s, healthyID)
+		hmem, hw := remoteStore()
+		l.mems[healthyID] = hmem
+		thirdID := register(t, r.s, "third")
+		third := openFlow(t, r.s, thirdID)
+		tmem, tw := remoteStore()
+		l.mems[thirdID] = tmem
+		hw.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 		slow := []syncer.Flow{r.f}
 		for len(slow) < slowFlows {
 			slow = append(slow, openFlow(t, r.s, r.id))
 		}
 		// The third store's puts are held, not slowed, so the first to be
 		// released frees its worker at once.
-		holds := holdEach(r.w, heldFrom, heldFrom+pool8-cap8)
-		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) < heldFrom }},
-			memory.Link(clock, slowCall, 0))
+		holds := holdEach(tw, heldFrom, heldFrom+pool8-cap8)
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 
 		errs := make(chan error, pool8-cap8+slowFlows*perFlow+1)
 		for i := range pool8 - cap8 {
-			r.upload(t.Context(), third, heldFrom+i, errs)
+			r.sized(t.Context(), tw, third, heldFrom+i, errs)
 		}
 		name := 0
 		synctest.Wait()
 		for range perFlow {
 			for _, f := range slow {
-				r.upload(t.Context(), f, name, errs)
+				r.sized(t.Context(), r.w, f, name, errs)
 				name++
 			}
 		}
 		synctest.Wait()
-		if got := l.storeHeld(r.id); got != cap8 {
+		if got := r.mem.Load().InFlight; got != cap8 {
 			t.Fatalf("the slow store beside the third store's held transfers holds %d workers, want its cap, %d", got, cap8)
 		}
 
-		r.upload(t.Context(), healthy, name, errs)
+		r.sized(t.Context(), hw, healthy, name, errs)
 		synctest.Wait()
 		mark := l.mark()
 		close(holds[heldFrom])
@@ -484,7 +532,7 @@ func TestFairClassesInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, 1, fetchPool, clock)
-		l := watch(r.s, pool.FetchHalf)
+		l := watch(r.s, pool.FetchHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		block := []byte("block")
 		if err := r.mem.Put(t.Context(), blockName(-1), bytes.NewReader(block), int64(len(block)), nil); err != nil {
 			t.Fatalf("Put of the block to fetch = %v, want nil", err)
