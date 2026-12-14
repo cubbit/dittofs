@@ -330,6 +330,7 @@ func corruptLoss(c corruptRecord) durability.Loss {
 		Reason:  core.LossCorrupt,
 		Synced:  c.Drop.Synced,
 		AtOpen:  true,
+		Seg:     c.Segment,
 	}
 	if c.Drop.Entry.RecordOffset != 0 {
 		h := headerFromEntry(c.Segment, c.Drop.Entry)
@@ -409,17 +410,6 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// ledger instead of counting its own reserve.
 	plan, past := planOpenLosses(*st, d.Named, d.PlacedUnsynced, d.DeferredLoss, capacity.OpenReserveRecords(headroomRecords))
 	st.Kinds.PastReserve = past
-	// A synced loss the reserve could not hold is deferred: its record is
-	// the retiring copy's to write, so this open's debt is not accounted
-	// for until that copy lands. The reconcile record the open appends for
-	// it keeps the debt across the segment's retirement.
-	for _, l := range plan {
-		if l.Deferred && l.Synced {
-			st.Unaccounted = true
-			st.UnnamedDebt = true
-		}
-	}
-
 	// appends wait for the pool's settle before the first record: asked here
 	// rather than ahead of the pass, for the placement above is what names
 	// the pieces the found records hold — the first open of a process knows
@@ -439,16 +429,51 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	// A deferred Lose appends nothing and draws no spare, so only the
 	// appending losses count their streams, and a plan of deferrals alone
 	// waits on nothing.
-	streams := map[int]struct{}{}
-	for _, l := range plan {
-		if !l.Deferred {
-			streams[d.StreamIndex(l.File)] = struct{}{}
-			st.Kinds.ReserveDrawn++
+	streams := func() map[int]struct{} {
+		m := map[int]struct{}{}
+		for _, l := range plan {
+			if !l.Deferred {
+				m[d.StreamIndex(l.File)] = struct{}{}
+			}
+		}
+		return m
+	}
+	if waitForSpares != nil {
+		if s := streams(); len(s) > 0 {
+			if err := waitForSpares(len(s)); err != nil {
+				var ns *core.NoSpaceError
+				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+					return err
+				}
+				// At the maximum the open adopts the same spares on every
+				// retry, so a spare the pool cannot ready now never comes.
+				// The corrupt drops defer: the copy that retires each
+				// dropped record's segment writes its loss record. The
+				// failed leg's records never defer.
+				for i := range plan {
+					if !plan[i].Deferred && plan[i].Reason == core.LossCorrupt {
+						plan[i].Deferred = true
+					}
+				}
+				if s := streams(); len(s) > 0 {
+					if err := waitForSpares(len(s)); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
-	if len(streams) > 0 && waitForSpares != nil {
-		if err := waitForSpares(len(streams)); err != nil {
-			return err
+	// A synced loss the reserve could not hold is deferred: its record is
+	// the retiring copy's to write, so this open's debt is not accounted
+	// for until that copy lands. The reconcile record the open appends for
+	// it keeps the debt across the segment's retirement.
+	for _, l := range plan {
+		if l.Deferred && l.Synced {
+			st.Unaccounted = true
+			st.UnnamedDebt = true
+		}
+		if !l.Deferred {
+			st.Kinds.ReserveDrawn++
 		}
 	}
 
