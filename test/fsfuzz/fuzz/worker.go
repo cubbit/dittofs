@@ -437,10 +437,13 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		}
 		return nil, nil
 	case "readdir":
-		f, err := os.Open(r.Path)
+		// Bounded and directory-only: a FIFO a plan made must fail with
+		// ENOTDIR rather than wait for a peer.
+		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return nil, err
 		}
+		f := os.NewFile(uintptr(fd), r.Path)
 		defer func() { _ = f.Close() }() // a directory read: a failed close loses nothing
 		ents, err := f.ReadDir(-1)
 		if err != nil {

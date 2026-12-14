@@ -115,6 +115,30 @@ func TestMountOptionShrinksKeepGatedOps(t *testing.T) {
 	}
 }
 
+// Under sfu every open is bounded: an SFU FIFO is a SYSTEM file, so a
+// blocking open could wait for a peer the plan never supplies.
+func TestResolveBoundsOpensUnderSFU(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"sfu": "yes"})
+	req, err := r.resolve(1, "r1", SideRef, 1, Step{Op: "open", Args: map[string]string{
+		"path": "f0", "flags": "O_RDONLY", "mode": "0644"}, Out: "alice.h0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.NoBlock {
+		t.Error("open under sfu is not bounded")
+	}
+	r.mount.done(map[string]string{"sfu": "no"})
+	req, err = r.resolve(1, "r1", SideRef, 1, Step{Op: "open", Args: map[string]string{
+		"path": "f0", "flags": "O_RDONLY", "mode": "0644"}, Out: "alice.h0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.NoBlock {
+		t.Error("open without sfu is bounded")
+	}
+}
+
 func TestParseRefusesUnknownProtocol(t *testing.T) {
 	_, err := ParsePlan(strings.NewReader("# fsfuzz plan proto=nope gen=1 round=1 root=open\n"))
 	if err == nil || !strings.Contains(err.Error(), `unknown protocol "nope"`) {

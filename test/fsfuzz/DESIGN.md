@@ -338,9 +338,10 @@ uses (§7.2) — is admin's.
 
 **Generator version 2 draws deviations from this set; version 3 adds the SMB dialect, and
 version 4 the client-side symlink and special-file encodings.** A round may change up to
-three of the options above whose only effect is on the client's transport, caching or
-negotiated dialect — `cache`, `actimeo`, `nolease`, `nohandlecache`, `rsize`, `wsize`, `seal`
-for SMB, with `vers` from version 3 and `mfsymlinks`/`sfu` from version 4; `ac`,
+three of the options above whose effect is on the client's transport, caching, negotiated
+dialect, or the encoding in which it stores a symlink or special file — `cache`, `actimeo`,
+`nolease`, `nohandlecache`, `rsize`, `wsize`, `seal` for SMB, with `vers` from version 3 and
+`mfsymlinks`/`sfu` from version 4; `ac`,
 `lookupcache`, `sync`, `rsize`, `wsize`, `timeo`, `nconnect`, `cto` for NFS — and the plan's
 header prints
 them (`mount-options=...`). Both shares **MUST** still mount with the same set, so a
@@ -365,7 +366,7 @@ so it is not drawn with 2.1: when a set drew `seal` before `vers=2.1`, the re-ch
 `seal`, so the set can hold fewer than three deviations. 2.0.2 is not drawn because the
 reference and RFC 22 both refuse it. Not drawable:
 
-- SMB `unix`/`posix` and `nounix`: RFC 22 §12.2 has the node refuse the SMB 3.1.1 POSIX
+- SMB `unix`/`posix` and `nounix`: RFC 22 §12.2 has the node not offer the SMB 3.1.1 POSIX
   extensions, so a `unix` mount is refused at mount time (and RFC 29 R10 grades such an
   epoch not run); `nounix` is the SMB2+ default and changes nothing.
 - SMB `nobrl`, NFS `nolock` and `local_lock`: a mount that locks locally compares two local
@@ -825,9 +826,10 @@ names the pool may hold; `nx` is in no pool entry, so the link dangles. A target
 resolving it cannot leave the round directory. This matters beyond tidiness: the SMB mount
 does not carry `nosymfollow`, so an absolute target would be followed on the client host.
 
-A node type is `fifo`. A socket is refused by the client's SFU encoding; a character or block
-device needs `CAP_MKNOD`, which the workers do not have, and the SMB mount does not carry
-`nodev`, so opening one would touch a real local device.
+A node type is `fifo`. A socket is left out because the client's SFU mknod path has varied
+between kernels; a character or block device needs `CAP_MKNOD`, which the workers do not
+have, and the SMB mount does not carry `nodev`, so opening one would touch a real local
+device.
 
 ## 7. Operations
 
@@ -935,6 +937,10 @@ file rather than a native reparse point) and `sfu` for the FIFO (a SYSTEM file w
 `LnxFIFO` header). Without those options the operation would either diverge by design or test
 a client path the reference does not serve, so a plan that contains one without its option is
 refused. `RENAME_EXCHANGE` is still not drawn: the client refuses it.
+
+Gating the link operations on `mfsymlinks` means the server sees the XSym file, not a native
+`IO_REPARSE_TAG_SYMLINK` request (RFC 22 §12.4). That reparse path has no coverage from this
+generator; a round without `mfsymlinks` would send it, but the reference does not serve it.
 
 ### 7.4 Attributes
 

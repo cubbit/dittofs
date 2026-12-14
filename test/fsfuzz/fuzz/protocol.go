@@ -138,7 +138,7 @@ func (p *Protocol) StepAllowed(op string, gen int, opts map[string]string) bool 
 // decision: mfsymlinks and sfu are drawn from generator 4 because the plans
 // of that version create symlinks and FIFOs, which only those client
 // encodings send. decision: unix (posix) is not drawable: RFC 22 §12.2 has
-// the node refuse the SMB 3.1.1 POSIX extensions, so a unix mount fails at
+// the node not offer the SMB 3.1.1 POSIX extensions, so a unix mount fails at
 // mount time, and RFC 29 R10 would then grade every such epoch not run;
 // nounix is the SMB2+ default and drawing it changes nothing.
 var smbMountOptions = []MountOption{

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -99,6 +100,7 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 		{Step: 6, Op: "readdir", Path: dir},
 		{Step: 7, Op: "open", Path: fifo, Flags: unix.O_RDONLY | unix.O_NONBLOCK, NoBlock: true, Slot2: "ref:alice.h0"},
 		{Step: 8, Op: "close", Slot: "ref:alice.h0"},
+		{Step: 9, Op: "readdir", Path: fifo},
 	}
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
@@ -117,7 +119,7 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 		}
 		reps = append(reps, r)
 	}
-	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0} {
+	for i, want := range []int{0, 0, 0, 0, 0, 0, 0, 0, int(unix.ENOTDIR)} {
 		if reps[i].Errno != want {
 			t.Errorf("step %d: errno %s, want %s", i+1, errName(reps[i].Errno), errName(want))
 		}
@@ -134,6 +136,42 @@ func TestWorkerLocalLinksAndNodes(t *testing.T) {
 	wantDir := []DirEnt{{"f1", "symlink"}, {"p0", "fifo"}}
 	if got := reps[5].Out.Dir; len(got) != 2 || got[0] != wantDir[0] || got[1] != wantDir[1] {
 		t.Errorf("readdir = %+v, want %+v", got, wantDir)
+	}
+}
+
+// A bounded open of a FIFO returns without a peer even when the step asked
+// for a blocking open; the FIFO keeps O_NONBLOCK.
+func TestOpenNoBlockFIFO(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "p0")
+	if err := unix.Mknod(fifo, 0o644|unix.S_IFIFO, 0); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct {
+		fd  int
+		err error
+	}, 1)
+	go func() {
+		fd, err := openRequest(&Request{Path: fifo, Flags: unix.O_RDONLY, NoBlock: true})
+		done <- struct {
+			fd  int
+			err error
+		}{fd, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("open: %v", got.err)
+		}
+		defer func() { _ = unix.Close(got.fd) }()
+		fl, err := unix.FcntlInt(uintptr(got.fd), unix.F_GETFL, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fl&unix.O_NONBLOCK == 0 {
+			t.Errorf("FIFO lost O_NONBLOCK (flags %#x)", fl)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("bounded open of a FIFO without a peer did not return")
 	}
 }
 
