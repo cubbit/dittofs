@@ -3,8 +3,17 @@
 # The global, otlp and storage blocks mirror grafana/otel-lgtm:0.41.1's
 # /otel-lgtm/prometheus.yaml verbatim, so OTLP metrics keep working when
 # RFC 25's DittoFS exporters land. A tag bump must re-diff them against the
-# image's own copy. scripts/monitoring.sh renders @NODE_EXPORTER_TARGET@ and
-# @HOSTNAME@ into the state directory before starting the stack.
+# image's own copy. scripts/monitoring.sh renders the node-exporter targets
+# from MONITORING_NODE_EXPORTER_TARGETS into the state directory before
+# starting the stack: one static_configs entry per target, each with its own
+# instance label.
+#
+# rule_files names the recording rules that give the node-exporter /proc
+# counters a _total suffix, which Grafana's "may not be a counter" heuristic
+# reads. See prometheus-rules.yaml.
+
+rule_files:
+  - /otel-lgtm/dittofs-prometheus-rules.yaml
 
 global:
   scrape_native_histograms: true
@@ -50,6 +59,4 @@ scrape_configs:
   - job_name: node
     scrape_interval: 5s
     static_configs:
-      - targets: ['@NODE_EXPORTER_TARGET@']
-        labels:
-          instance: '@HOSTNAME@'
+      @NODE_EXPORTER_TARGETS_BLOCK@

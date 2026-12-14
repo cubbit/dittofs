@@ -3,8 +3,12 @@
 # It runs in the host's network namespace, scrapes the node's loopback
 # Prometheus listener and exports OTLP metrics to the LGTM container's
 # loopback OTLP/HTTP receiver. It has no inbound listener and publishes no
-# port. scripts/monitoring.sh renders @NODE_METRICS_PORT@,
-# @OTLP_HTTP_PORT@ and @HOSTNAME@ before starting it.
+# port. scripts/monitoring.sh renders the scrape targets from
+# MONITORING_NODE_METRICS_TARGETS and the OTLP receiver port into the state
+# directory before starting it: one static_configs entry per target, each
+# with its own instance label. One target is a node on this host
+# (127.0.0.1 by default); more make the stack serve several nodes, which the
+# dashboards' Instance selector lists.
 
 receivers:
   prometheus:
@@ -16,9 +20,7 @@ receivers:
           body_size_limit: 16MB
           sample_limit: 200000
           static_configs:
-            - targets: ['127.0.0.1:@NODE_METRICS_PORT@']
-              labels:
-                instance: '@HOSTNAME@'
+            @NODE_METRICS_TARGETS_BLOCK@
 
 exporters:
   otlp_http:

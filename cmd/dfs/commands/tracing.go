@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	sdkresource "go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -54,8 +55,7 @@ func devTracing() (trace.Tracer, func(context.Context) error, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("an OTLP trace exporter for DITTOFS_OTLP_ENDPOINT: %w", err)
 	}
-	res, err := sdkresource.Merge(sdkresource.Default(),
-		sdkresource.NewSchemaless(semconv.ServiceName("dittofs")))
+	res, err := tracingResource()
 	if err != nil {
 		return nil, nil, fmt.Errorf("the tracing resource: %w", err)
 	}
@@ -68,4 +68,16 @@ func devTracing() (trace.Tracer, func(context.Context) error, error) {
 		defer cancel()
 		return tp.Shutdown(ctx)
 	}, nil
+}
+
+// tracingResource is the resource every span carries: service "dittofs" and the
+// host name as service.instance.id. The metrics scrape labels each instance
+// with its host name too, so a dashboard selects a trace and its series by the
+// same value.
+func tracingResource() (*sdkresource.Resource, error) {
+	attrs := []attribute.KeyValue{semconv.ServiceName("dittofs")}
+	if host, err := os.Hostname(); err == nil && host != "" {
+		attrs = append(attrs, semconv.ServiceInstanceID(host))
+	}
+	return sdkresource.Merge(sdkresource.Default(), sdkresource.NewSchemaless(attrs...))
 }
