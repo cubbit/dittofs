@@ -380,6 +380,11 @@ func TestJournalSeriesReadTheirFields(t *testing.T) {
 		"dittofs_journal_last_sync_error":           1,
 		"dittofs_journal_read_only":                 1,
 		"dittofs_journal_recovery_duration_seconds": 129,
+		"dittofs_journal_spares_target":             303,
+		"dittofs_journal_headroom_spares_target":    304,
+		"dittofs_journal_reconcile_spares_target":   305,
+		"dittofs_journal_version_limit":             306,
+		"dittofs_journal_next_version":              307,
 	}
 	for series, v := range want {
 		vals, ok := scr[series]

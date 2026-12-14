@@ -85,7 +85,7 @@ func templatingQuery(raw json.RawMessage) string {
 }
 
 // dashboardSeries returns every dittofs_journal_* name the dashboard's panel
-// and variable queries use, with a histogram's _bucket suffix removed.
+// and variable queries use.
 func dashboardSeries(d grafanaDashboard) []string {
 	var queries []string
 	walkPanels(d.Panels, func(p grafanaPanel) {
@@ -98,27 +98,32 @@ func dashboardSeries(d grafanaDashboard) []string {
 	}
 	var out []string
 	for _, q := range queries {
-		for _, name := range journalSeriesName.FindAllString(q, -1) {
-			out = append(out, strings.TrimSuffix(name, "_bucket"))
-		}
+		out = append(out, journalSeriesName.FindAllString(q, -1)...)
 	}
 	return out
 }
 
+// histogramBases are the series journalDeps declares as histograms; only
+// these are ingested under a _bucket, _sum or _count suffix. Keep in sync
+// with the histograms journalDeps declares.
+var histogramBases = map[string]bool{
+	"dittofs_journal_sync_duration_seconds": true,
+}
+
 // seriesDeclared reports whether name is a series the collector declares. A
-// histogram is declared under its bare name but ingested with a _bucket
-// suffix, so the suffix is stripped only when the full name is not itself
-// declared.
+// histogram is declared under its bare name but ingested with a _bucket, _sum
+// or _count suffix, so those suffixes are stripped only for a declared
+// histogram; a gauge's name carrying one is drift.
 func seriesDeclared(name string) bool {
 	if _, ok := journalDescs[name]; ok {
 		return true
 	}
-	base, found := strings.CutSuffix(name, "_bucket")
-	if !found {
-		return false
+	for _, suffix := range []string{"_bucket", "_sum", "_count"} {
+		if base, found := strings.CutSuffix(name, suffix); found {
+			return histogramBases[base]
+		}
 	}
-	_, ok := journalDescs[base]
-	return ok
+	return false
 }
 
 // TestJournalDashboardsUseExportedSeries fails when a dashboard names a
@@ -138,9 +143,13 @@ func TestJournalDashboardsUseExportedSeries(t *testing.T) {
 	}
 }
 
+// renderedJournal is the journal label the dashboards show: "journal " and
+// the first eight hex digits, as their label_replace rules render it.
+var renderedJournal = "journal " + journalHex[:8]
+
 // fillJournal renders a legendFormat the way Grafana does for one series.
 func fillJournal(s string) string {
-	return strings.ReplaceAll(s, "{{journal}}", journalHex)
+	return strings.ReplaceAll(s, "{{journal}}", renderedJournal)
 }
 
 func panelHasLegend(p grafanaPanel) bool {
@@ -260,8 +269,11 @@ func TestSeriesDeclared(t *testing.T) {
 	t.Parallel()
 	cases := map[string]bool{
 		"dittofs_journal_spares":                       true,
+		"dittofs_journal_spares_bucket":                false,
 		"dittofs_journal_sync_duration_seconds":        true,
 		"dittofs_journal_sync_duration_seconds_bucket": true,
+		"dittofs_journal_sync_duration_seconds_sum":    true,
+		"dittofs_journal_sync_duration_seconds_count":  true,
 		"dittofs_journal_nope":                         false,
 		"dittofs_journal_nope_bucket":                  false,
 	}
@@ -272,14 +284,14 @@ func TestSeriesDeclared(t *testing.T) {
 	}
 }
 
-func TestDashboardSeriesStripsTheBucketSuffix(t *testing.T) {
+func TestDashboardSeriesKeepsTheBucketSuffix(t *testing.T) {
 	t.Parallel()
 	d := grafanaDashboard{Panels: []grafanaPanel{{Targets: []grafanaTarget{
 		{Expr: "rate(dittofs_journal_sync_duration_seconds_bucket[$__rate_interval])"},
 	}}}}
 	got := dashboardSeries(d)
-	if len(got) != 1 || got[0] != "dittofs_journal_sync_duration_seconds" {
-		t.Errorf("dashboardSeries = %v, want [dittofs_journal_sync_duration_seconds]", got)
+	if len(got) != 1 || got[0] != "dittofs_journal_sync_duration_seconds_bucket" {
+		t.Errorf("dashboardSeries = %v, want [dittofs_journal_sync_duration_seconds_bucket]", got)
 	}
 }
 
@@ -302,7 +314,7 @@ func TestOverrideProblems(t *testing.T) {
 		p    grafanaPanel
 		want int
 	}{
-		{"byName matches the filled legend", panel("{{journal}} used", struct{ id, options string }{"byName", journalHex + " used"}), 0},
+		{"byName matches the filled legend", panel("{{journal}} used", struct{ id, options string }{"byName", renderedJournal + " used"}), 0},
 		{"byName with an unfilled variable is the drift", panel("{{journal}} used", struct{ id, options string }{"byName", "{{journal}} used"}), 1},
 		{"byRegexp matches the filled legend", panel("{{journal}} loss generation", struct{ id, options string }{"byRegexp", ".* loss generation"}), 0},
 		{"byType is not a name matcher", panel("{{journal}} used", struct{ id, options string }{"byType", "number"}), 0},
