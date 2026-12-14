@@ -794,13 +794,14 @@ func TestWriteAt_ThirdPieceFailsReturnsGrant(t *testing.T) {
 			// The second piece sits in the segment the first rolled to;
 			// the third rolls to the next one. Fault from the segment
 			// after the piece we faulted on: the third piece's write.
-			// The seal a roll leaves behind writes the successor's header
-			// through the same seam: fault the record writes alone, or the
-			// seal's header fails too and the stream stops on a second
-			// segment in a row, which takes the journal read-only.
+			// A roll writes the successor's header through the same seam, and a
+			// roll that leaves an already-sealed segment writes it inside
+			// AppendRoll itself: match the record's vectored write alone, or
+			// the header fails too and the stream stops on a second segment
+			// in a row, which takes the journal read-only.
 			for id := seg + 1; id <= seg+8; id++ {
 				rule := kit.Failing(kit.OpWrite, format.SegmentName(id), 0, boom)
-				rule.Caller = "*AppendRoll*"
+				rule.Caller = "*WritevAt*"
 				rules = append(rules, rule)
 			}
 			if err := seam.Schedule(rules...); err != nil {

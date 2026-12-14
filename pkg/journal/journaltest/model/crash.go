@@ -236,6 +236,7 @@ const (
 // the segment boundaries, which only a test placing the write knows. Hold the
 // model to whole pieces if the journal ever reports where a write was split.
 func decide(f *file, o *observation) (settled, shownLost map[*record]bool) {
+	idx := indexCrash(f)
 	settled, shownLost = map[*record]bool{}, map[*record]bool{}
 	var recs []*record
 	for _, r := range f.recs {
@@ -243,11 +244,11 @@ func decide(f *file, o *observation) (settled, shownLost map[*record]bool) {
 			recs = append(recs, r)
 			continue
 		}
-		start, ev := 0, classify(f, r, o, 0)
+		start, ev := 0, classify(idx, r, o, 0)
 		for i := 1; i <= len(r.data); i++ {
 			var next evidence
 			if i < len(r.data) {
-				next = classify(f, r, o, i)
+				next = classify(idx, r, o, i)
 				if next == ev {
 					continue
 				}
@@ -270,25 +271,48 @@ func decide(f *file, o *observation) (settled, shownLost map[*record]bool) {
 	return settled, shownLost
 }
 
+// crashIndex is the records of a file a crash's byte decisions ask about,
+// indexed once per decide: the content records by version, and the releases,
+// removals and superseded cuts that can outrank one. A byte's classification
+// asks only about records of its own version and the removals, so a scan of
+// every record of the file per byte is a scan of the index instead.
+type crashIndex struct {
+	byVersion map[version][]*record
+	removals  []*record
+}
+
+func indexCrash(f *file) crashIndex {
+	idx := crashIndex{byVersion: map[version][]*record{}}
+	for _, q := range f.recs {
+		if q.data != nil {
+			idx.byVersion[q.ver] = append(idx.byVersion[q.ver], q)
+		}
+		if q.kind == kindRelease || q.kind.removal() || q.kind == kindSuperseded {
+			idx.removals = append(idx.removals, q)
+		}
+	}
+	return idx
+}
+
 // classify returns what the journal shows of byte i of r. It reads the file's
 // records as they were before decide split any of them.
-func classify(f *file, r *record, o *observation, i int) evidence {
+func classify(idx crashIndex, r *record, o *observation, i int) evidence {
 	off := r.ext.Off + int64(i)
 	got, held := o.heldAt(off)
 	switch {
-	case held && got.ver == r.ver && got.b == r.data[i] && !servedByAnother(f, r, off):
+	case held && got.ver == r.ver && got.b == r.data[i] && !servedByAnother(idx, r, off):
 		return kept
 	case held && got.ver.Compare(r.ver) < 0:
 		return lost
 	case held && got.ver.Compare(r.ver) > 0:
 		return hidden
 	case held && got.b != r.data[i]:
-		if servedLater(f, r, off) {
+		if servedLater(idx, r, off) {
 			return hidden
 		}
 		return lost
 	case !held && o.missingAt(off):
-		if removedAbove(f, r, off) {
+		if removedAbove(idx, r, off) {
 			return hidden
 		}
 		return lost
@@ -347,9 +371,9 @@ func prefixBroken(f *file, settled, shownLost map[*record]bool, kind CrashKind) 
 
 // servedLater reports whether a record of r's version appended after it covers
 // off: had both survived, that record would serve the byte.
-func servedLater(f *file, r *record, off int64) bool {
-	for _, q := range f.recs {
-		if q.seq > r.seq && q.data != nil && q.ver == r.ver && covers(q.ext, off) {
+func servedLater(idx crashIndex, r *record, off int64) bool {
+	for _, q := range idx.byVersion[r.ver] {
+		if q.seq > r.seq && covers(q.ext, off) {
 			return true
 		}
 	}
@@ -358,16 +382,21 @@ func servedLater(f *file, r *record, off int64) bool {
 
 // removedAbove reports whether a release or removal outranking r covers off:
 // it makes the byte absent whether or not r survived.
-func removedAbove(f *file, r *record, off int64) bool {
-	for _, q := range f.recs {
-		if (q.kind == kindRelease || q.kind.removal()) && covers(q.ext, off) &&
-			(q.ver.Compare(r.ver) > 0 || q.ver == r.ver && q.seq > r.seq) {
-			return true
+func removedAbove(idx crashIndex, r *record, off int64) bool {
+	for _, q := range idx.removals {
+		if !covers(q.ext, off) {
+			continue
 		}
 		// A superseded drop cuts only content strictly below it, so it
 		// never takes a byte of its own version, whatever the order the
 		// two records appended in (RFC 1 section 3.3).
-		if q.kind == kindSuperseded && covers(q.ext, off) && q.ver.Compare(r.ver) > 0 {
+		if q.kind == kindSuperseded {
+			if q.ver.Compare(r.ver) > 0 {
+				return true
+			}
+			continue
+		}
+		if q.ver.Compare(r.ver) > 0 || q.ver == r.ver && q.seq > r.seq {
 			return true
 		}
 	}
@@ -384,9 +413,9 @@ func (r *record) piece(i, j int) *record {
 	return &p
 }
 
-func servedByAnother(f *file, r *record, off int64) bool {
-	for _, q := range f.recs {
-		if q != r && q.data != nil && q.ver == r.ver && covers(q.ext, off) {
+func servedByAnother(idx crashIndex, r *record, off int64) bool {
+	for _, q := range idx.byVersion[r.ver] {
+		if q != r && covers(q.ext, off) {
 			return true
 		}
 	}

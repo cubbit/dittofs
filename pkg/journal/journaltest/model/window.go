@@ -16,12 +16,13 @@ import (
 //
 // The model cannot see which records share a segment, so which of its
 // unsynced writes and fills a window held is the journal's to say, through
-// these events. What it checks is what the contract holds the journal to:
-// a record that a Sync returned for is never lost, an event names bytes an
-// unsynced record of that version holds, and no byte is lost twice. What the
-// journal then serves is checked by Compare, byte by byte, so a record the
-// journal dropped without an event, or an event for one it still serves, is
-// seen there.
+// these events. Offloaded is checked against the offloaded bits the model
+// holds. What it checks is what the contract holds the journal to: a record
+// that a Sync returned for is never lost, an event names bytes an unsynced
+// record of that version holds, and no byte is lost twice. What the journal
+// then serves is checked by Compare, byte by byte, so a record the journal
+// dropped without an event, or an event for one it still serves, is seen
+// there.
 //
 // A dropped record still counts in the file's change version, which a read
 // reports and a stale fill is refused against: the journal does not lower it.
@@ -76,9 +77,14 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 	case ev.Share != f.tag:
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost under share %d, the file's share is %d", fmtExtent(ev.Extent), ev.Version, ev.Share, f.tag)
 	}
+	if ev.Offloaded && !coveredBy(ev.Extent, m.current(ev.File).offloaded) {
+		return m.mismatch(op, ev.File, "the journal reports %s lost as offloaded, but the model holds those bytes dirty", fmtExtent(ev.Extent))
+	}
 
 	var recs []*record
 	var covered []extent
+	var durable *record
+	var durableExtent extent
 	for _, r := range f.recs {
 		x, hit := intersect(r.ext, ev.Extent)
 		if r.dropped || (r.kind != kindWrite && r.kind != kindFill) || len(r.data) == 0 || r.ver != ev.Version || !hit {
@@ -86,7 +92,16 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 			continue
 		}
 		if r.durable {
-			return m.mismatch(op, ev.File, "the journal reports %s lost of a %s at %v that a Sync returned for: a window loses only what was not synced", fmtExtent(x), r.kind, ev.Version)
+			// A failed window drops unsynced records, whether their bytes are
+			// also in the remote tier or not. A durable record at the same
+			// extent and version is not the one the event names: a fill may have
+			// re-placed the bytes there as a new unsynced record. Leave the
+			// durable one and keep looking.
+			if durable == nil {
+				durable, durableExtent = r, x
+			}
+			recs = append(recs, r)
+			continue
 		}
 		lo, hi := int(x.Off-r.ext.Off), int(end(x)-r.ext.Off)
 		if lo > 0 {
@@ -99,6 +114,9 @@ func (m *Model) Lose(ev journal.LossEvent) error {
 			recs = append(recs, r.piece(hi, len(r.data)))
 		}
 		covered = append(covered, x)
+	}
+	if len(covered) == 0 && durable != nil {
+		return m.mismatch(op, ev.File, "the journal reports %s lost of a %s at %v that a Sync returned for: a window loses only what was not synced", fmtExtent(durableExtent), durable.kind, ev.Version)
 	}
 	if got := merge(covered); len(got) != 1 || got[0] != ev.Extent {
 		return m.mismatch(op, ev.File, "the journal reports %s at %v lost, but the model holds an unsynced write or fill at that version only over %v: a byte is lost once, and only from a record that holds it", ev.Extent, ev.Version, got)
