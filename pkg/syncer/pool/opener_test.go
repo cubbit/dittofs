@@ -173,6 +173,14 @@ func (e *env) censusOf(_ context.Context, name remote.Name) ([]transform.Encoded
 	return nil, remote.ErrNotFound
 }
 
+// forget drops name's census entry once its block is deleted, so a workload
+// that deletes each block it puts keeps the census, and the heap, flat.
+func (e *env) forget(name remote.Name) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.census, name)
+}
+
 // suite is e as the Group A suite's Env: every fault the wrapper gives, Drop
 // left nil since the wrapper cannot close a connection it does not have.
 func (e *env) suite(tb testing.TB) syncertest.Env {
@@ -192,7 +200,7 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 // suitePut is Env.NewPut: the put of src's block under a name minted from a
 // fresh nonce, the chain and src's chunk IDs, which ranging src once gives.
 // Its Attempt records the block's census once it stores it, so a Get of the
-// name decodes; the env keeps one entry per block put for its whole life.
+// name decodes; the entry stays until forget drops it.
 func (e *env) suitePut(src iter.Seq2[remote.Chunk, error]) syncertest.Put {
 	var ids [][32]byte
 	for c, err := range src {

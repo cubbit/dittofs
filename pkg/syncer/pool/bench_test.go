@@ -15,7 +15,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/memory"
 	"github.com/cubbit/dittofs/pkg/syncer/pool"
-	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
 )
 
 // A benchmark block: the default 4 MiB target in chunks of 256 KiB, and the
@@ -108,25 +107,23 @@ func benchSource() []remote.Chunk {
 // in-memory store the heap also holds the stored bodies and the load record's
 // calls, so the raw twin's peak is the floor and the difference is what the
 // syncer adds; the benchmark over the S3 store, whose bodies live outside the
-// process, is the run read against the bound.
+// process, is the run read against the bound. The harness's census work runs
+// in both twins, so it cancels out of the difference.
 func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.Chunk) {
 	ctx := b.Context()
 	base, stop := prof.PeakLiveHeap()
 	b.Cleanup(func() { stop() }) // a b.Fatalf below must not leave the watch armed
 
-	e, ok := openEnv(b, l.workers, l.workers, syncertest.Mode{})
-	if !ok {
-		b.Fatal("openEnv refused the zero Mode")
-	}
+	e := newEnv(b, l.workers, l.workers, envMax)
+	e.register(b)
 	size, err := pool.LargestBlock(e.cfg)
 	if err != nil {
 		b.Fatalf("LargestBlock: %v", err)
 	}
-	put := func() syncertest.Put { return e.suitePut(chunksOf(src)) }
 	// call is one put, or one fetch of caller's own block, raw or through
 	// the syncer.
 	call := func(_ int, raw bool) error {
-		p := put()
+		p := e.suitePut(chunksOf(src))
 		var err error
 		if raw {
 			err = p.Attempt(ctx, remote.Meter{})
@@ -146,7 +143,7 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 		// One block per caller, stored before the link is injected.
 		names := make([]remote.Name, l.workers)
 		for i := range names {
-			p := put()
+			p := e.suitePut(chunksOf(src))
 			if err := p.Attempt(ctx, remote.Meter{}); err != nil {
 				b.Fatalf("storing caller %d's block: %v", i, err)
 			}
@@ -208,6 +205,19 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	}
 	b.StopTimer()
 
+	// The upload half forgets each block it deletes; the fetch half keeps one
+	// per caller.
+	want := 0
+	if half == pool.FetchHalf {
+		want = l.workers
+	}
+	e.mu.Lock()
+	n := len(e.census)
+	e.mu.Unlock()
+	if n != want {
+		b.Fatalf("census entries after the %s workloads = %d, want %d", halfNames[half], n, want)
+	}
+
 	peak := stop()
 	if peak > base {
 		peak -= base
@@ -229,29 +239,6 @@ func benchHalf(b *testing.B, l benchLink, half int, through bool, src []remote.C
 	if through {
 		b.ReportMetric(float64(storeStats(b, e.s, e.id, half).Retries.SlowTail-slowTail)/float64(b.N), "slow-tail/op")
 	}
-}
-
-// openEnv is newEnv with its store registered and its flow open, in mode m.
-// ok is false when it cannot select m; it selects the zero Mode only.
-//
-// ponytail: the zero Mode only, since no caller yet asks another. Build the
-// checksum and encrypting chains here when a benchmark reads another mode.
-func openEnv(tb testing.TB, up, fetch int, m syncertest.Mode) (e *env, ok bool) {
-	tb.Helper()
-	if m != (syncertest.Mode{}) {
-		return nil, false
-	}
-	e = newEnv(tb, up, fetch, envMax)
-	e.register(tb)
-	return e, true
-}
-
-// forget drops name's census entry once its block is deleted, so a workload
-// that deletes each block it puts keeps the census, and the heap, flat.
-func (e *env) forget(name remote.Name) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delete(e.census, name)
 }
 
 // workload runs n calls of one from callers goroutines, each taking the next
