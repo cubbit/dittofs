@@ -82,6 +82,11 @@ func (r recordsDurable) Unwrap() error { return r.err }
 // synced panics before any I/O. A caller with no stream, recovery, passes the
 // function that records what is durable.
 //
+// notify, when non-nil, is called with the segment's id once its marker,
+// footer and trailer are durable, before the ledger's Seal makes the segment
+// Sealed: the caller that accounts the seal — the headroom's draw — runs
+// before a reader can observe the seal without it.
+//
 // decision: no footer is ever written for a segment sealed by a previous
 // process, though the format permits it, because a segment sealed before this
 // process began is scanned instead on the next open — a footer written here
@@ -89,7 +94,8 @@ func (r recordsDurable) Unwrap() error { return r.err }
 // spare. The exemption holds while scanning such a tail is cheap; a time to
 // first read dominated by those scans overturns it.
 func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
-	marker int64, entries []format.CatalogEntry, early bool, synced func(core.SegmentID, int64)) (SealResult, error) {
+	marker int64, entries []format.CatalogEntry, early bool, synced func(core.SegmentID, int64),
+	notify func(core.SegmentID)) (SealResult, error) {
 
 	if synced == nil {
 		panic("segment: WriteSeal needs the function that reports its syncs")
@@ -157,6 +163,12 @@ func WriteSeal(set *Set, ref Ref, identity core.JournalID, id core.SegmentID,
 		trailerEnd = earlyEnd
 	}
 	synced(id, trailerEnd)
+
+	// The marker, footer and trailer are durable: account the seal before
+	// the ledger's Sealed counter makes it visible.
+	if notify != nil {
+		notify(id)
+	}
 
 	// The seal is complete: the segment is sealed in the ledger from here,
 	// and the steps below are already refusals a second seal would answer.

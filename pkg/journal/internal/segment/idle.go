@@ -298,7 +298,7 @@ func (w *IdleSealer) pass() time.Duration {
 			}
 		}
 
-		sealed, res, err := s.sealIdle(now, w.threshold)
+		sealed, res, err := s.sealIdle(now, w.threshold, nil)
 		switch {
 		case !sealed && err == nil:
 			// The re-check under the seal's own hold refused: an append

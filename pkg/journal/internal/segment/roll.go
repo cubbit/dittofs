@@ -143,6 +143,15 @@ func (ss *Streams) OnStop(fn func(error)) {
 	}
 }
 
+// OnRollSeal registers fn as the consumer of every stream's roll seal, as
+// Stream.OnRollSeal does: fn can see the predecessor seal of any stream. It
+// must be called before the first append of any stream, and panics past one.
+func (ss *Streams) OnRollSeal(fn func(core.SegmentID)) {
+	for _, s := range ss.s {
+		s.OnRollSeal(fn)
+	}
+}
+
 // Close closes every stream. It answers nil today, for a stream's close has no
 // failure of its own; the error stays in the signature for the group's close
 // to join.

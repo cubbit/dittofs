@@ -455,6 +455,10 @@ type Stream struct {
 	// onStop is the consumer of the stream's stop, fired once with the
 	// stop's wrapped cause.
 	onStop func(error)
+	// onRollSeal is the consumer of a roll's predecessor seal, called with
+	// the sealed segment once its seal is durable. It is registered before
+	// the first append, as onEnd and onStop are.
+	onRollSeal func(core.SegmentID)
 	// opened says the stream has installed its first content segment, so its
 	// rolls no longer ask the pool for the opening spare.
 	opened bool
@@ -497,6 +501,10 @@ type sealJob struct {
 	// segment's seal does.
 	header  []byte
 	succRef Ref
+	// notify is the roll's accounting of this seal, called by WriteSeal
+	// once the marker, footer and trailer are durable. Nil for every seal
+	// but a roll's predecessor.
+	notify func(core.SegmentID)
 }
 
 // sealState is where a stream's seal stands: open, closing, closed for good,
@@ -1430,6 +1438,7 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		j, drained, _, serr := s.sealDrainLocked(false)
 		if drained {
 			job, pred = &j, old
+			job.notify = s.onRollSeal
 			oldRef = Ref{} // the job's own, released by whichever seal finishes it
 			break
 		}
@@ -2037,7 +2046,7 @@ func (s *Stream) SyncAt(loc Location) error {
 func (s *Stream) Seal(early bool) (SealResult, error) {
 	s.appendMu.Lock()
 	s.awaitBehindLocked() // a seal's first step is a sync of the segment
-	return s.sealLocked(early)
+	return s.sealLocked(early, nil)
 }
 
 // ErrNotOpenSegment is the refusal of SealOpen when the segment named is not
@@ -2057,7 +2066,7 @@ func (s *Stream) SealOpen(id core.SegmentID, early bool) (SealResult, error) {
 		s.appendMu.Unlock()
 		return SealResult{}, ErrNotOpenSegment
 	}
-	return s.sealLocked(early)
+	return s.sealLocked(early, nil)
 }
 
 // sealLocked is Seal under the append lock: the caller enters holding
@@ -2065,11 +2074,12 @@ func (s *Stream) SealOpen(id core.SegmentID, early bool) (SealResult, error) {
 // so a caller that has the lock — the idle seal's check-and-take below —
 // can run the whole seal without releasing it between deciding and acting.
 // Behaviour, error values and comments are Seal's own.
-func (s *Stream) sealLocked(early bool) (SealResult, error) {
+func (s *Stream) sealLocked(early bool, notify func(core.SegmentID)) (SealResult, error) {
 	job, ok, res, err := s.sealDrainLocked(early)
 	if !ok {
 		return res, err
 	}
+	job.notify = notify
 	return s.sealWrite(job)
 }
 
@@ -2223,7 +2233,7 @@ func (s *Stream) sealDrainLocked(early bool) (job sealJob, ok bool, res SealResu
 func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
 	defer s.inflight.Done()
 	sealedID, sealedRef := job.id, job.ref
-	res, err := WriteSeal(s.set, sealedRef, s.identity, sealedID, job.marker, job.entries, job.early, s.sink.Synced)
+	res, err := WriteSeal(s.set, sealedRef, s.identity, sealedID, job.marker, job.entries, job.early, s.sink.Synced, job.notify)
 
 	s.appendMu.Lock()
 	if err != nil {
@@ -2329,7 +2339,7 @@ func (s *Stream) sealWrite(job sealJob) (SealResult, error) {
 // in a row. Withdrawn with the detached seal.
 func (s *Stream) sealBehind(job *sealJob) {
 	defer s.inflight.Done()
-	_, err := WriteSeal(s.set, job.ref, s.identity, job.id, job.marker, job.entries, job.early, s.sink.Synced)
+	_, err := WriteSeal(s.set, job.ref, s.identity, job.id, job.marker, job.entries, job.early, s.sink.Synced, job.notify)
 	if err == nil || errors.Is(err, ErrLedgerDisagrees) {
 		// The seal is durable: the successor's header, naming this segment,
 		// is written now, before any sync of the successor can start. A
@@ -2530,7 +2540,8 @@ func (s *Stream) idleDue(now time.Duration, threshold int64) (due bool, wait tim
 }
 
 // sealIdle seals the stream's active segment early when it is still due at
-// now, re-checked under the same hold the seal takes: an append that
+// now, re-checked under the same hold the seal takes, handing the seal the
+// notify callback that accounts it: an append that
 // reserved since the sealer's peek wins here and the segment stays open, for
 // the reservation and the seal's move to sealSealing happen under one hold
 // of appendMu, so no check ever acts on a state a later append moved. An
@@ -2538,14 +2549,14 @@ func (s *Stream) idleDue(now time.Duration, threshold int64) (due bool, wait tim
 // rolls, exactly as for an explicit seal (R85). Not due any more — an append
 // landed, another seal ran, the stream closed — the stream is left exactly
 // as the peek's caller found it and nothing is written.
-func (s *Stream) sealIdle(now time.Duration, threshold int64) (sealed bool, res SealResult, err error) {
+func (s *Stream) sealIdle(now time.Duration, threshold int64, notify func(core.SegmentID)) (sealed bool, res SealResult, err error) {
 	s.appendMu.Lock()
 	s.awaitBehindLocked() // a seal's first step is a sync of the segment
 	if due, _ := s.idleDueLocked(now, threshold); !due {
 		s.appendMu.Unlock()
 		return false, SealResult{}, nil
 	}
-	res, err = s.sealLocked(true)
+	res, err = s.sealLocked(true, notify)
 	return true, res, err
 }
 

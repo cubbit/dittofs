@@ -284,7 +284,7 @@ func TestStreamAnAppendThatReservedAfterThePeekKeepsTheSegmentOpen(t *testing.T)
 	// the clock's own now as its arrival.
 	idleAppend(t, s, 64, 64)
 
-	sealed, res, err := s.sealIdle(c.Elapsed(), threshold)
+	sealed, res, err := s.sealIdle(c.Elapsed(), threshold, nil)
 	if sealed || err != nil || res != (SealResult{}) {
 		t.Fatalf("sealIdle after the winning append = (%v, %+v, %v), want (false, {}, nil)", sealed, res, err)
 	}
@@ -309,7 +309,7 @@ func TestStreamSealIdleSealsADueSegmentEarly(t *testing.T) {
 	w := idleAppend(t, s, 64, 0)
 	c.Advance(2 * core.IdleSealAge)
 
-	sealed, res, err := s.sealIdle(c.Elapsed(), w.Loc.Len-8)
+	sealed, res, err := s.sealIdle(c.Elapsed(), w.Loc.Len-8, nil)
 	if !sealed || err != nil {
 		t.Fatalf("sealIdle on a due stream = (%v, %v), want (true, nil)", sealed, err)
 	}
@@ -359,7 +359,7 @@ func TestStreamSealIdleRefusesAStreamSomeoneElseSealed(t *testing.T) {
 		t.Fatalf("the explicit Seal: %v", err)
 	}
 	c.Advance(2 * core.IdleSealAge)
-	sealed, res, err := s.sealIdle(c.Elapsed(), w.Loc.Len-8)
+	sealed, res, err := s.sealIdle(c.Elapsed(), w.Loc.Len-8, nil)
 	if sealed || err != nil || res != (SealResult{}) {
 		t.Fatalf("sealIdle after an explicit seal = (%v, %+v, %v), want (false, {}, nil)", sealed, res, err)
 	}

@@ -550,7 +550,7 @@ func TestSinkSealSyncs(t *testing.T) {
 		var got []syncedEvent
 		_, err = segment.WriteSeal(e.set, ref, streamIdentity, 1, marker, entries, false, func(id core.SegmentID, through int64) {
 			got = append(got, syncedEvent{id, through})
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("WriteSeal: %v", err)
 		}
@@ -576,7 +576,7 @@ func TestSinkSealSyncs(t *testing.T) {
 				t.Fatalf("WriteSeal with a nil synced function panicked with %q, want the guard's own message", msg)
 			}
 		}()
-		_, _ = segment.WriteSeal(e.set, ref, streamIdentity, 1, marker, entries, false, nil)
+		_, _ = segment.WriteSeal(e.set, ref, streamIdentity, 1, marker, entries, false, nil, nil)
 	})
 }
 
