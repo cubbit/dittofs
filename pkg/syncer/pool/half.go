@@ -43,6 +43,10 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
+	// heldHook, when set, runs under the lock at each worker a call takes,
+	// +1, or gives back, -1; only tests set it, before any call.
+	heldHook func(cl *call, delta int64)
+
 	mu      sync.Mutex
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
@@ -317,7 +321,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 			// Dispatched before the lock was taken: no attempt runs, so
 			// the worker goes back uncharged.
 			h.s.Done(&cl.e, 0)
-			cl.sh.busy.Add(-1)
+			h.hold(cl, -1)
 		default:
 			return cl.e.Refused
 		}
@@ -350,7 +354,7 @@ func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
 	h.s.Done(&cl.e, held)
-	cl.sh.busy.Add(-1)
+	h.hold(cl, -1)
 	store := held
 	if inStore != nil {
 		store = inStore()
@@ -368,12 +372,21 @@ func (h *half) dispatch() {
 		cl := h.waiting[e]
 		h.unqueue(cl)
 		cl.start = h.clock.Elapsed()
-		cl.sh.busy.Add(1)
+		h.hold(cl, 1)
 		cl.sh.wait[e.Class].observe(cl.start - cl.since)
 		if h.dispatchHook != nil {
 			h.dispatchHook()
 		}
 		close(cl.wake)
+	}
+}
+
+// hold moves the call's store's busy count by delta, a worker taken or given
+// back. The caller holds the lock.
+func (h *half) hold(cl *call, delta int64) {
+	cl.sh.busy.Add(delta)
+	if h.heldHook != nil {
+		h.heldHook(cl, delta)
 	}
 }
 

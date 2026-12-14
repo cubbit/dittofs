@@ -124,3 +124,41 @@ func QueuedSizes(s syncer.Syncer, i int) []int64 {
 	slices.Sort(out)
 	return out
 }
+
+// Held is one change in a half's workers, seen under its lock: the call's
+// flow, store, class and size, Delta +1 as it takes a worker and -1 as it
+// gives one back, and the flows with calls still queued then.
+type Held struct {
+	Flow   syncer.FlowID
+	Store  syncer.StoreID
+	Class  int
+	Size   int64
+	Delta  int
+	Queued map[syncer.FlowID]Queued
+}
+
+// Queued is one flow's calls queued in a half, by class, its store, and by
+// class whether the flow, and its store, are work waiting as the scheduler's
+// caps read it: on their rings, not parked in debt nor off at a cap.
+type Queued struct {
+	Store                     syncer.StoreID
+	N                         [classes]int
+	FlowWaiting, StoreWaiting [classes]bool
+}
+
+// SetHeldHook makes half i run hook under its lock at each worker a call
+// takes or gives back. Call it before any transfer.
+func SetHeldHook(s syncer.Syncer, i int, hook func(Held)) {
+	h := s.(*pool).halves[i]
+	h.heldHook = func(cl *call, delta int64) {
+		q := map[syncer.FlowID]Queued{}
+		for _, w := range h.waiting {
+			n := q[w.f.id]
+			n.Store = w.f.store.id
+			n.N[w.e.Class]++
+			n.FlowWaiting[w.e.Class], n.StoreWaiting[w.e.Class] = h.s.Waiting(w.e.Flow, w.e.Class)
+			q[w.f.id] = n
+		}
+		hook(Held{Flow: cl.f.id, Store: cl.f.store.id, Class: int(cl.e.Class), Size: cl.e.Size, Delta: int(delta), Queued: q})
+	}
+}

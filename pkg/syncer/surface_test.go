@@ -73,6 +73,7 @@ var frozen = map[string][]string{
 		"func (*Sched).Remove(e *Entry) (queued bool)",
 		"func (*Sched).RemoveStore(st StoreKey)",
 		"func (*Sched).SetRate(st StoreKey, rate int64)",
+		"func (*Sched).Waiting(f FlowKey, c Class) (flow bool, store bool)",
 		"func (Reason).Error() string",
 		"func New(c Config) *Sched",
 		"type Class uint8",

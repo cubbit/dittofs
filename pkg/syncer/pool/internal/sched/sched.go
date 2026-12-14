@@ -322,6 +322,38 @@ func (s *Sched) Has(st StoreKey) bool {
 	return ok
 }
 
+// Waiting reports whether flow f has work waiting in class c as the caps read
+// it: the flow on its store's ring of c, and its store on c's ring. A flow
+// parked in debt, or a store sitting out or off the ring at its cap, is not
+// work waiting.
+//
+// decision: only pool's tests call it, to judge each dispatch against the
+// caps as the scheduler reckons work waiting; pool itself never asks. It walks
+// both rings, so it costs O(flows + stores); drop it if those tests read it
+// another way.
+func (s *Sched) Waiting(f FlowKey, c Class) (flow, store bool) {
+	fl, ok := s.flows[f]
+	if !ok {
+		return false, false
+	}
+
+	fc := &fl.fc[c]
+	for n := fc.sc.ring.next; n != &fc.sc.ring; n = n.next {
+		if n == &fc.n {
+			flow = true
+		}
+	}
+
+	k := &s.cls[c]
+	for n := k.ring.next; n != &k.ring; n = n.next {
+		if n == &fc.sc.n {
+			store = true
+		}
+	}
+
+	return flow, store
+}
+
 // RemoveStore drops st, whose flows are all closed: at once when it holds no
 // worker, else at the Done that returns its last.
 func (s *Sched) RemoveStore(st StoreKey) {

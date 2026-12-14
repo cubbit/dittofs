@@ -1,0 +1,552 @@
+package pool_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+)
+
+// pool8 is the pool the fairness rows run on, and cap8 its cap: three
+// quarters of it.
+const (
+	pool8 = 8
+	cap8  = 6
+)
+
+// slowCall is how long a slow store's put or get takes, after its last body
+// byte or before its first.
+const slowCall = 2 * time.Second
+
+// change is one entry of a ledger: a change in the half's workers, when it
+// came, and the workers its flow and store held after it.
+type change struct {
+	pool.Held
+	at              time.Duration
+	flowAt, storeAt int
+}
+
+// ledger keeps, from one half's held hook, the workers each flow and store
+// holds, every change in order, and each dispatch that took a flow or a
+// store past the cap while another flow on its store, or another store, had
+// work waiting in its class (RFC 3 §2.9, D13). Work waiting is as the
+// scheduler reckons it for the caps: a flow parked in debt from a correction,
+// or a store sitting out, binds no cap.
+type ledger struct {
+	cap   int
+	start time.Time
+
+	mu     sync.Mutex
+	flows  map[syncer.FlowID]int
+	stores map[syncer.StoreID]int
+	log    []change
+	past   []string
+}
+
+// watch starts a ledger on half i of s. Inside a bubble, call it there.
+func watch(s syncer.Syncer, i int) *ledger {
+	n := s.Stats().Upload.Workers
+	if i == pool.FetchHalf {
+		n = s.Stats().Fetch.Workers
+	}
+	l := &ledger{cap: pool.WorkerCap(n), start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}}
+	pool.SetHeldHook(s, i, l.record)
+	return l
+}
+
+func (l *ledger) record(h pool.Held) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.flows[h.Flow] += h.Delta
+	l.stores[h.Store] += h.Delta
+	c := change{Held: h, at: time.Since(l.start), flowAt: l.flows[h.Flow], storeAt: l.stores[h.Store]}
+	l.log = append(l.log, c)
+	if h.Delta < 0 {
+		return
+	}
+	for g, q := range h.Queued {
+		if g == h.Flow || q.N[h.Class] == 0 {
+			continue
+		}
+		switch {
+		case q.Store != h.Store && q.StoreWaiting[h.Class] && c.storeAt > l.cap:
+			l.past = append(l.past, fmt.Sprintf("at %v store %d took its worker %d, past the cap %d, while flow %d on store %d had class %d waiting",
+				c.at, h.Store, c.storeAt, l.cap, g, q.Store, h.Class))
+		case q.Store == h.Store && q.FlowWaiting[h.Class] && c.flowAt > l.cap:
+			l.past = append(l.past, fmt.Sprintf("at %v flow %d took its worker %d, past the cap %d, while flow %d on its store had class %d waiting",
+				c.at, h.Flow, c.flowAt, l.cap, g, h.Class))
+		}
+	}
+}
+
+// held is the workers flow f holds.
+func (l *ledger) held(f syncer.Flow) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.flows[f.ID()]
+}
+
+// storeHeld is the workers store st holds.
+func (l *ledger) storeHeld(st syncer.StoreID) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.stores[st]
+}
+
+// mark is the ledger's length, for next.
+func (l *ledger) mark() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.log)
+}
+
+// next is the first worker taken after mark, and false if none was.
+func (l *ledger) next(mark int) (change, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.log[mark:] {
+		if c.Delta > 0 {
+			return c, true
+		}
+	}
+	return change{}, false
+}
+
+// changes is a copy of the ledger's changes.
+func (l *ledger) changes() []change {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]change(nil), l.log...)
+}
+
+// check fails t for each dispatch the ledger saw past the cap.
+func (l *ledger) check(t *testing.T) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, p := range l.past {
+		t.Error(p)
+	}
+}
+
+// heldFrom is the first name a row holds with holdEach, past every name it
+// uploads unheld: a rule naming blockName(0), the zero Name, would match every
+// put.
+const heldFrom = 1000
+
+// nameIndex is the index blockName put in n.
+func nameIndex(n remote.Name) int { return int(binary.BigEndian.Uint64(n[:])) }
+
+// get is an attempt that reads the whole block under name through w,
+// metering each byte it yields.
+func get(w *memory.Wrapper, name remote.Name) func(context.Context, remote.Meter) error {
+	return func(ctx context.Context, m remote.Meter) error {
+		body, _, err := w.Get(ctx, name, remote.Range{})
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(io.Discard, &metered{r: body, m: m})
+		return errors.Join(err, body.Close())
+	}
+}
+
+// run starts attempt as a transfer of class c and size on f in half i and
+// sends its error to errs.
+func run(f syncer.Flow, i, c int, size int64, attempt func(context.Context, remote.Meter) error, errs chan<- error) {
+	ctx := context.Background()
+	go func() { errs <- pool.RunInHalf(i, f, ctx, c, size, attempt) }()
+}
+
+// "§2.9 no starvation", in its one-half form: flow A alone saturates the
+// upload half and holds the whole pool; flow B's one upload starts on the
+// next free worker, and while it waits no dispatch takes A past its cap. A
+// global arrival queue starts B behind every upload A queued first.
+func TestFairNoStarvationInOneHalf(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		b := openFlow(t, r.s, r.id)
+
+		const uploads = 2 * pool8
+		errs := make(chan error, uploads+1)
+		for i := range uploads {
+			r.upload(t.Context(), r.f, i, errs)
+		}
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8 {
+			t.Fatalf("flow A alone with %d uploads holds %d workers, want the whole pool, %d", uploads, got, pool8)
+		}
+
+		mark := l.mark()
+		r.upload(t.Context(), b, uploads, errs)
+		collect(t, errs, uploads+1, "an upload", isNil)
+		if c, ok := l.next(mark); !ok || c.Flow != b.ID() {
+			t.Errorf("the first worker taken after flow B's upload queued went to flow %d, want flow B, %d", c.Flow, b.ID())
+		}
+		l.check(t)
+	})
+}
+
+// "§2.9 no starvation", as RFC 3 states it: flow A saturates the upload half,
+// and flow B's fetch, in the other half, starts at once.
+func TestFairNoStarvationAcrossHalves(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, pool8, clock)
+		block := []byte("block")
+		if err := r.mem.Put(t.Context(), blockName(-1), bytes.NewReader(block), int64(len(block)), nil); err != nil {
+			t.Fatalf("Put of the block to fetch = %v, want nil", err)
+		}
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		r.w.Inject(memory.Rule{Op: "get"}, memory.Link(clock, slowCall, 0))
+		l := watch(r.s, pool.UploadHalf)
+		b := openFlow(t, r.s, r.id)
+
+		const uploads = 2 * pool8
+		errs := make(chan error, uploads)
+		for i := range uploads {
+			r.upload(t.Context(), r.f, i, errs)
+		}
+		synctest.Wait()
+
+		start := time.Now()
+		var began time.Duration
+		held := -1
+		err := pool.RunInHalf(pool.FetchHalf, b, t.Context(), pool.Demand, int64(len(block)), func(ctx context.Context, m remote.Meter) error {
+			began, held = time.Since(start), l.held(r.f)
+			return get(r.w, blockName(-1))(ctx, m)
+		})
+		if err != nil {
+			t.Fatalf("flow B's fetch = %v, want nil", err)
+		}
+		if began != 0 || held != pool8 {
+			t.Errorf("flow B's fetch began after %v with flow A holding %d upload workers; want at once, beside the whole pool, %d", began, held, pool8)
+		}
+		collect(t, errs, uploads, "an upload", isNil)
+	})
+}
+
+// "§2.9 lone flow", step by step on one store: one flow saturating holds the
+// whole pool, and still does beside a second, idle flow; given work, the
+// second starts on the next free worker, and while either has work waiting
+// no dispatch takes the other past its cap.
+func TestFairLoneFlowHoldsThePool(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+
+		const uploads = 3 * pool8
+		errs := make(chan error, uploads+pool8)
+		for i := range uploads {
+			r.upload(t.Context(), r.f, i, errs)
+		}
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8 {
+			t.Fatalf("a lone flow with %d uploads holds %d workers, want the whole pool, %d", uploads, got, pool8)
+		}
+
+		b := openFlow(t, r.s, r.id)
+		time.Sleep(slowCall) // the first eight end, and the next eight start
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8 {
+			t.Errorf("the busy flow beside an idle one holds %d workers, want the whole pool, %d", got, pool8)
+		}
+
+		mark := l.mark()
+		for i := range pool8 {
+			r.upload(t.Context(), b, uploads+i, errs)
+		}
+		collect(t, errs, uploads+pool8, "an upload", isNil)
+		if c, ok := l.next(mark); !ok || c.Flow != b.ID() {
+			t.Errorf("the first worker taken after the second flow queued went to flow %d, want the second flow, %d", c.Flow, b.ID())
+		}
+		l.check(t)
+	})
+}
+
+// "§2.9 lone flow" beside a second store: configured and idle, it leaves the
+// busy store the whole pool until it has work, and then takes the next free
+// worker. A cap keyed on configured stores leaves a quarter of the pool idle.
+func TestFairLoneFlowBesideAnIdleStore(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		other := openFlow(t, r.s, register(t, r.s, "idle"))
+
+		const uploads = 3 * pool8
+		errs := make(chan error, uploads+pool8)
+		for i := range uploads {
+			r.upload(t.Context(), r.f, i, errs)
+		}
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8 {
+			t.Fatalf("the busy store beside a configured, idle one holds %d workers, want the whole pool, %d", got, pool8)
+		}
+		time.Sleep(slowCall)
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8 {
+			t.Errorf("the busy store beside an idle one, after a round of ends, holds %d workers, want the whole pool, %d", got, pool8)
+		}
+
+		mark := l.mark()
+		for i := range pool8 {
+			r.upload(t.Context(), other, uploads+i, errs)
+		}
+		collect(t, errs, uploads+pool8, "an upload", isNil)
+		if c, ok := l.next(mark); !ok || c.Flow != other.ID() {
+			t.Errorf("the first worker taken after the second store queued went to flow %d, want the second store's, %d", c.Flow, other.ID())
+		}
+		l.check(t)
+	})
+}
+
+// "§2.9 lone flow" beside a second store holding one long transfer with
+// nothing queued: the busy store holds every other worker, and once the
+// second store queues it takes the next free worker. A cap keyed on stores
+// merely holding a worker leaves the busy store at its cap, a worker idle.
+func TestFairLoneFlowBesideAStoreHoldingOne(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		otherID := register(t, r.s, "other")
+		other := openFlow(t, r.s, otherID)
+		long := holdEach(r.w, heldFrom, heldFrom+1)
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+
+		errs := make(chan error, 4*pool8)
+		r.upload(t.Context(), other, heldFrom, errs) // the long transfer, held
+		synctest.Wait()
+
+		const uploads = 3 * pool8
+		for i := 1; i <= uploads; i++ {
+			r.upload(t.Context(), r.f, i, errs)
+		}
+		synctest.Wait()
+		if got := l.held(r.f); got != pool8-1 {
+			t.Fatalf("the busy store beside one holding a long transfer holds %d workers, want every other worker, %d", got, pool8-1)
+		}
+
+		mark := l.mark()
+		for i := range pool8 {
+			r.upload(t.Context(), other, uploads+1+i, errs)
+		}
+		time.Sleep(slowCall) // the busy store's uploads end, freeing workers
+		synctest.Wait()
+		if c, ok := l.next(mark); !ok || c.Flow != other.ID() {
+			t.Errorf("the first worker taken after the second store queued went to flow %d, want the second store's, %d", c.Flow, other.ID())
+		}
+		close(long[heldFrom])
+		collect(t, errs, 1+uploads+pool8, "an upload", isNil)
+		l.check(t)
+	})
+}
+
+// "§2.9 store level": eight flows on a slow store and one on a healthy one.
+// The healthy store's flow starts within one round, which here is the next
+// free worker, and while it has work waiting no dispatch takes the slow store
+// past its cap. With the slow store at its cap and the healthy one holding
+// none, the next free worker goes to the healthy store. With no store level,
+// the healthy flow waits its turn among nine.
+func TestFairStoreLevel(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const (
+		slowFlows = 8
+		perFlow   = 4
+	)
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		healthy := openFlow(t, r.s, register(t, r.s, "healthy"))
+		slow := []syncer.Flow{r.f}
+		for len(slow) < slowFlows {
+			slow = append(slow, openFlow(t, r.s, r.id))
+		}
+		const healthyFrom = slowFlows * perFlow // the healthy store's first name
+		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) < healthyFrom }},
+			memory.Link(clock, slowCall, 0))
+		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) >= healthyFrom }},
+			memory.Link(clock, slowCall/slowFlows, 0))
+
+		errs := make(chan error, slowFlows*perFlow+perFlow)
+		name := 0
+		for range perFlow {
+			for _, f := range slow {
+				r.upload(t.Context(), f, name, errs)
+				name++
+			}
+		}
+		synctest.Wait()
+		if got := l.storeHeld(r.id); got != pool8 {
+			t.Fatalf("the slow store alone holds %d workers, want the whole pool, %d", got, pool8)
+		}
+
+		mark := l.mark()
+		for range perFlow {
+			r.upload(t.Context(), healthy, name, errs)
+			name++
+		}
+		collect(t, errs, slowFlows*perFlow+perFlow, "an upload", isNil)
+		if c, ok := l.next(mark); !ok || c.Flow != healthy.ID() {
+			t.Errorf("the first worker taken after the healthy store queued went to flow %d, want the healthy store's, %d", c.Flow, healthy.ID())
+		}
+		l.check(t)
+	})
+
+	// The slow store at its cap, the healthy store holding none: a third
+	// store's held transfers fill the rest of the pool, and the first of them
+	// to end frees the worker.
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, pool8, 1, clock)
+		l := watch(r.s, pool.UploadHalf)
+		healthy := openFlow(t, r.s, register(t, r.s, "healthy"))
+		third := openFlow(t, r.s, register(t, r.s, "third"))
+		slow := []syncer.Flow{r.f}
+		for len(slow) < slowFlows {
+			slow = append(slow, openFlow(t, r.s, r.id))
+		}
+		// The third store's puts are held, not slowed, so the first to be
+		// released frees its worker at once.
+		holds := holdEach(r.w, heldFrom, heldFrom+pool8-cap8)
+		r.w.Inject(memory.Rule{Op: "put", When: func(m memory.Match) bool { return nameIndex(m.Name) < heldFrom }},
+			memory.Link(clock, slowCall, 0))
+
+		errs := make(chan error, pool8-cap8+slowFlows*perFlow+1)
+		for i := range pool8 - cap8 {
+			r.upload(t.Context(), third, heldFrom+i, errs)
+		}
+		name := 0
+		synctest.Wait()
+		for range perFlow {
+			for _, f := range slow {
+				r.upload(t.Context(), f, name, errs)
+				name++
+			}
+		}
+		synctest.Wait()
+		if got := l.storeHeld(r.id); got != cap8 {
+			t.Fatalf("the slow store beside the third store's held transfers holds %d workers, want its cap, %d", got, cap8)
+		}
+
+		r.upload(t.Context(), healthy, name, errs)
+		synctest.Wait()
+		mark := l.mark()
+		close(holds[heldFrom])
+		synctest.Wait()
+		if c, ok := l.next(mark); !ok || c.Flow != healthy.ID() {
+			t.Errorf("the worker freed with the slow store at its cap went to flow %d, want the healthy store's, %d", c.Flow, healthy.ID())
+		}
+		for i := 1; i < pool8-cap8; i++ {
+			close(holds[heldFrom+i])
+		}
+		collect(t, errs, pool8-cap8+slowFlows*perFlow+1, "an upload", isNil)
+		l.check(t)
+	})
+}
+
+// "§2.9 classes", in the fetch half: with the pool held, background fetches
+// on a background flow and speculation on many flows queue, then one demand
+// on another flow; as workers free, the demand is dispatched first, and
+// every background fetch before any speculation. Uploads queued in the other
+// half change nothing.
+func TestFairClassesInOrder(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	const (
+		fetchPool   = 2
+		background  = 3
+		specFlows   = 4
+		perSpecFlow = 2
+	)
+	synctest.Test(t, func(t *testing.T) {
+		clock := pool.NewBubbleClock()
+		r := newRig(t, 1, fetchPool, clock)
+		l := watch(r.s, pool.FetchHalf)
+		block := []byte("block")
+		if err := r.mem.Put(t.Context(), blockName(-1), bytes.NewReader(block), int64(len(block)), nil); err != nil {
+			t.Fatalf("Put of the block to fetch = %v, want nil", err)
+		}
+		release := make(chan struct{})
+		r.w.Inject(memory.Rule{Op: "get", From: 1, Count: fetchPool}, memory.Hold(0, release))
+		r.w.Inject(memory.Rule{Op: "get"}, memory.Link(clock, slowCall, 0))
+		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, slowCall, 0))
+		size := int64(len(block))
+		fetch := get(r.w, blockName(-1))
+
+		errs := make(chan error, 64)
+		total := 0
+		for range fetchPool {
+			run(r.f, pool.FetchHalf, pool.Demand, size, fetch, errs)
+			total++
+		}
+		synctest.Wait()
+		for i := range 2 {
+			r.upload(t.Context(), r.f, i, errs)
+			total++
+		}
+		bg := openFlow(t, r.s, r.id)
+		for range background {
+			run(bg, pool.FetchHalf, pool.Background, size, fetch, errs)
+			total++
+		}
+		for range specFlows {
+			f := openFlow(t, r.s, r.id)
+			for range perSpecFlow {
+				run(f, pool.FetchHalf, pool.Speculation, size, fetch, errs)
+				total++
+			}
+		}
+		synctest.Wait()
+		mark := l.mark()
+		demand := openFlow(t, r.s, r.id)
+		run(demand, pool.FetchHalf, pool.Demand, size, fetch, errs)
+		total++
+		synctest.Wait()
+		close(release)
+		collect(t, errs, total, "a transfer", isNil)
+
+		var order []int
+		for _, c := range l.changes()[mark:] {
+			if c.Delta > 0 {
+				order = append(order, c.Class)
+			}
+		}
+		want := []int{pool.Demand}
+		for range background {
+			want = append(want, pool.Background)
+		}
+		for range specFlows * perSpecFlow {
+			want = append(want, pool.Speculation)
+		}
+		if fmt.Sprint(order) != fmt.Sprint(want) {
+			t.Errorf("classes dispatched once the pool freed = %v, want %v: demand, then background, then speculation", order, want)
+		}
+		if c, ok := l.next(mark); !ok || c.Flow != demand.ID() {
+			t.Errorf("the first fetch dispatched once the pool freed was flow %d's, want the demand's, %d", c.Flow, demand.ID())
+		}
+	})
+}
