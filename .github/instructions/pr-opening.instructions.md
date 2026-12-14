@@ -172,11 +172,10 @@ thread it did not fetch as open. It is necessary, not sufficient: it matches onl
 case and with any white space between its two words, wherever it stands in a body, a quote or a
 code block too, and reads no bot's review body, none of the PR author's own review bodies, no body of an
 `APPROVED` review and no Conversation-tab comment, so read those for a blocking point before you
-arm. Resolve each answered thread that is not an
-`issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
-the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
-writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. An `objection (blocking)` thread is
-resolved by its objector (`REVIEW.md` §2a). The script reads the bodies too: it refuses while
+arm. After you address a review, resolve each thread you answered or fixed, an `issue (blocking)`
+one included, outdated or not, then ask for the next round, as [`REVIEW.md`](../../REVIEW.md) §3
+says: the reviewer resolves none. Leave an `objection (blocking)` thread to its objector
+(`REVIEW.md` §2a) and a §2 thread to a maintainer. The script reads the bodies too: it refuses while
 a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
 no later approval of theirs follows, a body edited after that approval counting from its edit; a
 re-requested reviewer still counts, and a dismissed review does not. A bot never approves, so its blocking points reach the check as threads
