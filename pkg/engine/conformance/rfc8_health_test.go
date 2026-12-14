@@ -470,6 +470,11 @@ func TestRFC8B_RemovalWedgeUndecodableRef(t *testing.T) {
 		cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: healthFile})
 	}()
 
+	// With no removal source registered on the scheduler no figure can ever
+	// show the retry, so the row fails at once rather than at the backstop.
+	if _, ok := f.E.Stats().Journals[f.Dir].WorkLimits[removalSource]; !ok {
+		t.Fatalf("the removal source reports no retry of the wedged file: no %q source is registered on the work scheduler", removalSource)
+	}
 	eventually(t, "the removal source reports no retry of the wedged file", func() bool {
 		f.Clock.Advance(removalBackoff)
 		return shardWork(f, shard).Backoff > 0
