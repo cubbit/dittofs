@@ -435,7 +435,7 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 	items, err := s.planProvisioning(ctx, tx, f, seals)
 	var out []PlanItem
 	for _, it := range items {
-		out = append(out, PlanItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
+		out = append(out, PlanItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
 	}
 	return out, err
 }

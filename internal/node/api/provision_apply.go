@@ -39,14 +39,19 @@ type provisionReport struct {
 
 // provisionedItem is one item of an apply: its kind, its declaring name,
 // what the apply did to it (create, replace, unchanged or
-// create-only-differs), its record's reference, and the fields set at the
-// record's creation that the file states otherwise.
+// create-only-differs; for a record the file no longer declares, released,
+// pruned or prune-refused), its record's reference, the fields set at the
+// record's creation that the file states otherwise, a refused prune's
+// refusal, a *planRefusal: a case the caller reports rather than refuses,
+// and the ID of the operation a prune started, empty for none.
 type provisionedItem struct {
 	Kind       entity.ResourceKind
 	Name       string
 	Action     string
 	Ref        []byte
 	CreateOnly []string
+	Refusal    error
+	Operation  string
 }
 
 // opener opens a secret's current version, as its holder reads it: what an
@@ -76,6 +81,10 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // the transaction, after the source is judged, each only when its value
 // differs from the version held, and once: a retried attempt takes the
 // version the first sealed.
+// Every record the source marks that the file no longer declares is then
+// released or, with prune, deleted (removeUndeclared); a prune the API
+// refuses abandons the attempt, which runs again with that record left
+// managed and reported, so a refused prune never refuses the file.
 // The recorded revision and hash applied again is no refusal: its plan
 // writes only what an API call changed, which managed records refuse, so
 // nothing. It never waits for the node to apply what it committed, since at
@@ -127,7 +136,11 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 	var rep provisionReport
 	var first entity.AuditRecord
 	var more []entity.AuditRecord
-	err = s.d.Store.Write(ctx, entity.WriteMeta{Audit: &first, More: &more}, func(tx entity.ControlPlaneTx) error {
+	// pruneRefused holds each prune an attempt found refused: the attempt
+	// is abandoned and the apply runs again, that record left managed, so
+	// each run adds one and the runs end.
+	pruneRefused := map[string]error{}
+	attempt := func(tx entity.ControlPlaneTx) error {
 		rep = provisionReport{Source: f.Source, Revision: f.Revision, Hash: hash}
 		src, found, err := judgeSource(tx, f, hash)
 		if err != nil {
@@ -164,7 +177,7 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 			if err != nil {
 				return err
 			}
-			rep.Items = append(rep.Items, provisionedItem{it.ref.Kind, it.name, it.action.String(), it.ref.ID, it.createOnly})
+			rep.Items = append(rep.Items, provisionedItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
 			// A store has no record of its own: a new one's settings' items
 			// audit it, and a replaced one is audited too, as its PATCH is,
 			// since its patch also removes the settings the file dropped,
@@ -173,12 +186,43 @@ func (s *Server) provision(ctx context.Context, file []byte, actor entity.AuditR
 				recs = append(recs, provisionAudit(actor, f, it.ref, it.name, it.action.String()))
 			}
 		}
+		removed, err := s.removeUndeclared(ctx, sourceGuard{tx, f.Source}, f, items, pruneRefused)
+		if err != nil {
+			return err
+		}
+		for _, it := range removed {
+			rep.Items = append(rep.Items, it)
+			if it.Action != actionPruneRefused {
+				a := provisionAudit(actor, f, entity.ResourceRef{Kind: it.Kind, ID: it.Ref}, it.Name, it.Action)
+				if it.Operation != "" {
+					a.Outcome = []byte(it.Operation) // as the API's delete names the removal it started
+				}
+				recs = append(recs, a)
+			}
+		}
 		if len(recs) == 0 {
 			return errNothingWritten
 		}
 		first, more = recs[0], recs[1:]
 		return nil
-	})
+	}
+	// ponytail: each refused prune costs a whole attempt more, the plan and
+	// its judging run again, since a delete core may write before it
+	// refuses and a transaction cannot undo part of itself. Judge every
+	// prune in one probing attempt first, or take a savepoint per prune,
+	// once a file pruning many records the API refuses shows the cost.
+	for {
+		err = s.d.Store.Write(ctx, entity.WriteMeta{Audit: &first, More: &more}, attempt)
+		var pr *pruneRefusal
+		if !errors.As(err, &pr) {
+			break
+		}
+		if _, again := pruneRefused[pr.key]; again {
+			err = fmt.Errorf("api: a prune refused twice: %w", pr.err)
+			break
+		}
+		pruneRefused[pr.key] = pr.err
+	}
 	switch {
 	case errors.Is(err, errNothingWritten):
 		err = nil
@@ -252,11 +296,14 @@ func otherSourced(err error) error {
 // of the write: the cores build some records anew, keeping no mark, so the
 // mark is read here before a core can drop it.
 //
-// decision: only the puts are guarded, and the one delete a plan makes, of a
-// setting a store or namespace no longer states. A plan deletes no other
-// record, and every record it names is marked after, where markItem refuses
-// one another source holds, so a write the guard lets through cannot commit
-// over another source's record. Guard the deletes too once the apply prunes.
+// decision: only the puts are guarded, and the setting deletes, a plan's of
+// a setting a store or namespace no longer states and a prune's. Every
+// record a plan names is marked after, where markItem refuses one another
+// source holds, and a prune deletes only a record whose mark it read as its
+// own source's, a store's or namespace's settings with it, a scope only the
+// source that marks the record can name. So a write the guard lets through
+// cannot commit over another source's record. Guard the other deletes too
+// if a prune ever deletes a record it did not read the mark of.
 type sourceGuard struct {
 	entity.ControlPlaneTx
 	source string
@@ -350,72 +397,83 @@ func audited(it planItem, marked bool) bool {
 // being items of their own, and a quota that limits nothing has none; an
 // item whose record the plan left absent is not marked.
 func markItem(tx entity.ControlPlaneTx, it planItem, m entity.Managed) (bool, error) {
-	claim := func(cur entity.Managed) (bool, error) {
-		switch {
-		case cur == m:
-			return false, nil
-		case cur.Source != "" && cur.Source != m.Source:
-			return false, &planRefusal{reason: reasonOtherSource, item: it.item, err: managedRefusal(cur)}
-		}
-		return true, nil
-	}
-	id := [16]byte{}
-	copy(id[:], it.ref.ID)
-	var write func() error
-	var cur entity.Managed
-	switch it.ref.Kind {
-	case entity.ResourceRemoteStore:
+	if it.ref.Kind == entity.ResourceRemoteStore {
 		return false, nil
-	case entity.ResourceNamespace:
-		n, ok, err := tx.Namespace(entity.NamespaceID(id))
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = n.Managed, func() error { n.Managed = m; _, err := tx.PutNamespace(n, n.Generation); return err }
-	case entity.ResourceUser:
-		u, ok, err := tx.User(userAt(id))
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = u.Managed, func() error { u.Managed = m; _, err := tx.PutUser(u, u.Generation, entity.Alloc{}); return err }
-	case entity.ResourceGroup:
-		g, ok, err := tx.Group(groupAt(id))
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = g.Managed, func() error { g.Managed = m; _, err := tx.PutGroup(g, g.Generation, entity.Alloc{}); return err }
-	case entity.ResourceShare:
-		sh, ok, err := tx.Share(entity.ShareID(id))
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = sh.Managed, func() error { sh.Managed = m; _, err := tx.PutShare(sh, sh.Generation); return err }
-	case entity.ResourceGrant:
-		g, ok, err := tx.Grant(entity.ShareID(id), it.principal)
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = g.Managed, func() error { g.Managed = m; _, err := tx.SetGrant(g, g.Version); return err }
-	case entity.ResourceQuota:
-		q, ok, err := tx.Quota(entity.ShareID(id), it.principal)
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = q.Managed, func() error { q.Managed = m; _, err := tx.SetQuota(q.Share, q, q.Version); return err }
-	case entity.ResourceSetting:
-		scope, key, _ := settingRefAt(it.ref)
-		st, ok, err := tx.Setting(scope, key)
-		if err != nil || !ok {
-			return false, err
-		}
-		cur, write = st.Managed, func() error { st.Managed = m; _, err := tx.PutSetting(st, st.Generation); return err }
-	default:
-		return false, fmt.Errorf("api: %s: a provisioning mark on a %s", it.name, it.ref.Kind)
 	}
-	if ok, err := claim(cur); !ok || err != nil {
+	r, ok, err := recordMark(tx, it.ref, it.principal)
+	switch {
+	case err != nil || !ok:
 		return false, err
+	case r.mark == m:
+		return false, nil
+	case r.mark.Source != "" && r.mark.Source != m.Source:
+		return false, &planRefusal{reason: reasonOtherSource, item: it.item, err: managedRefusal(r.mark)}
 	}
-	return true, write()
+	return true, r.put(m)
+}
+
+// markedRecord is a record's provisioning mark as read in a transaction,
+// its generation or version, which a delete of it expects, and put, which
+// writes it again holding another mark.
+type markedRecord struct {
+	mark entity.Managed
+	gen  uint64
+	put  func(entity.Managed) error
+}
+
+// recordMark reads, in tx, the record ref names, a grant's or a quota's
+// with principal; false when it is gone.
+func recordMark(tx entity.ControlPlaneTx, ref entity.ResourceRef, principal entity.Principal) (markedRecord, bool, error) {
+	id := [16]byte{}
+	copy(id[:], ref.ID)
+	var r markedRecord
+	var ok bool
+	var err error
+	switch ref.Kind {
+	case entity.ResourceNamespace:
+		var n entity.Namespace
+		n, ok, err = tx.Namespace(entity.NamespaceID(id))
+		r = markedRecord{n.Managed, n.Generation, func(m entity.Managed) error { n.Managed = m; _, err := tx.PutNamespace(n, n.Generation); return err }}
+	case entity.ResourceUser:
+		var u entity.User
+		u, ok, err = tx.User(userAt(id))
+		r = markedRecord{u.Managed, u.Generation, func(m entity.Managed) error {
+			u.Managed = m
+			_, err := tx.PutUser(u, u.Generation, entity.Alloc{})
+			return err
+		}}
+	case entity.ResourceGroup:
+		var g entity.Group
+		g, ok, err = tx.Group(groupAt(id))
+		r = markedRecord{g.Managed, g.Generation, func(m entity.Managed) error {
+			g.Managed = m
+			_, err := tx.PutGroup(g, g.Generation, entity.Alloc{})
+			return err
+		}}
+	case entity.ResourceShare:
+		var sh entity.Share
+		sh, ok, err = tx.Share(entity.ShareID(id))
+		r = markedRecord{sh.Managed, sh.Generation, func(m entity.Managed) error { sh.Managed = m; _, err := tx.PutShare(sh, sh.Generation); return err }}
+	case entity.ResourceGrant:
+		var g entity.ShareGrant
+		g, ok, err = tx.Grant(entity.ShareID(id), principal)
+		r = markedRecord{g.Managed, g.Version, func(m entity.Managed) error { g.Managed = m; _, err := tx.SetGrant(g, g.Version); return err }}
+	case entity.ResourceQuota:
+		var q entity.Quota
+		q, ok, err = tx.Quota(entity.ShareID(id), principal)
+		r = markedRecord{q.Managed, q.Version, func(m entity.Managed) error { q.Managed = m; _, err := tx.SetQuota(q.Share, q, q.Version); return err }}
+	case entity.ResourceSetting:
+		scope, key, _ := settingRefAt(ref)
+		var st entity.Setting
+		st, ok, err = tx.Setting(scope, key)
+		r = markedRecord{st.Managed, st.Generation, func(m entity.Managed) error { st.Managed = m; _, err := tx.PutSetting(st, st.Generation); return err }}
+	default:
+		return markedRecord{}, false, fmt.Errorf("api: a provisioning mark on a %s", ref.Kind)
+	}
+	if !ok || err != nil {
+		return markedRecord{}, false, err
+	}
+	return r, true, nil
 }
 
 // sealTarget is one secret a file names by reference: the declaring name of
@@ -651,4 +709,232 @@ func referenced(r secretReference) ([]byte, error) {
 		return nil, errors.New("the reference names an empty value")
 	}
 	return v, nil
+}
+
+// The actions an apply reports for a record its source marks and the file
+// no longer declares.
+const (
+	actionReleased     = "released"      // left in place, its mark dropped
+	actionPruned       = "pruned"        // deleted as the API deletes it
+	actionPruneRefused = "prune-refused" // its delete refused, the record left managed
+)
+
+// pruneRefusal ends an attempt of an apply whose prune of the record key
+// names the API refused, err the refusal: the apply runs again leaving that
+// record managed, since a delete core may write before it refuses, and
+// every write of the attempt goes with it.
+type pruneRefusal struct {
+	key string
+	err error
+}
+
+func (e *pruneRefusal) Error() string { return e.err.Error() }
+
+// refKey is ref as a map key.
+func refKey(ref entity.ResourceRef) string { return ref.Kind.String() + string(ref.ID) }
+
+// removalOrder is the order an apply removes records in: shares first, so
+// the grants, quotas and settings of a share whose removal the prune starts
+// count as deleted; grants and quotas before the users and groups they
+// name, whose deletion leaves their principal unread; namespaces after
+// them, and stores, which their settings stand for, last, after the
+// namespaces on them.
+var removalOrder = []entity.ResourceKind{
+	entity.ResourceShare, entity.ResourceGrant, entity.ResourceQuota, entity.ResourceUser,
+	entity.ResourceGroup, entity.ResourceNamespace, entity.ResourceSetting,
+}
+
+// removeUndeclared handles, in tx, every record f's source marks that items,
+// the file's plan, does not name: without f.Prune it drops the record's
+// mark, leaving the record as it is; with it, it deletes the record as the
+// API's delete of it does, a share through DeleteShare with f's snapshot
+// disposition, its removal's operation started, and a user or group through
+// its deletion's mark, its operation started. A store or a namespace no
+// longer declared is pruned whole, its settings with it. A record whose
+// prune refused names in refused, an earlier attempt's, is left managed and
+// reported with its refusal. A node-scoped setting of another node is left
+// to that node's apply, and a grant, quota or setting of a share being
+// removed or retired is left to that removal, as deleted already.
+//
+// It returns one item per record it handled, named by the declaring name
+// its mark held, or by the store's for a store pruned whole.
+//
+// decision: the removals run after the plan, in its transaction, so a file
+// that drops a record and declares another under its name or path in one
+// revision is refused by the plan, the name still held; and a namespace
+// pruned with its last share is refused, reported, while that share's
+// removal runs, since the share names it until the removal ends; the next
+// reload after it prunes the namespace, and its store after. Withdraw this
+// if operators need either in one reload: run the removals first, and prune
+// a namespace as a follow-on of its shares' removals.
+//
+// ponytail: a pruned record's sealed secret versions outlive it, as they
+// outlive the API's own delete of a setting or a store, since the secret
+// provider's Delete takes no transaction. Delete them here when those
+// deletes do.
+func (s *Server) removeUndeclared(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, items []planItem, refused map[string]error) ([]provisionedItem, error) {
+	declared := map[string]bool{}
+	for _, it := range items {
+		declared[refKey(it.ref)] = true
+	}
+	refs, err := tx.ManagedBy(f.Source)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(refs, func(a, b entity.ResourceRef) int {
+		return slices.Index(removalOrder, a.Kind) - slices.Index(removalOrder, b.Kind)
+	})
+	marked := map[string]bool{}
+	for _, ref := range refs {
+		marked[refKey(ref)] = true
+	}
+	ctx = adminOf(ctx)
+	var out []provisionedItem
+	whole := map[string]bool{} // the stores pruned whole, by key
+	for _, ref := range refs {
+		if declared[refKey(ref)] {
+			continue
+		}
+		var scope entity.SettingScope
+		var key string
+		var principal entity.Principal
+		share, child := entity.ShareID{}, false
+		switch ref.Kind {
+		case entity.ResourceSetting:
+			scope, key, _ = settingRefAt(ref)
+			if scope.Kind == entity.ScopeNode && entity.NodeID(scope.ID) != s.d.Node {
+				continue
+			}
+			share, child = entity.ShareID(scope.ID), scope.Kind == entity.ScopeShare
+		case entity.ResourceGrant, entity.ResourceQuota:
+			copy(share[:], ref.ID)
+			if len(ref.ID) > len(share) {
+				// A quota's key needs its principal's kind, which the
+				// reference lacks.
+				//
+				// decision: a grant or quota whose principal is gone is
+				// left, released or not, since the principal's deletion
+				// drops its grants and quotas and ManagedBy then drops their
+				// rows. Withdraw this if a principal's deletion ever keeps
+				// them.
+				p, ok, err := principalIn(tx, entity.PrincipalID(ref.ID[len(share):]))
+				if err != nil {
+					return nil, err
+				}
+				if !ok {
+					continue
+				}
+				principal = p
+			}
+			child = true
+		}
+		if child {
+			sh, ok, err := tx.Share(share)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || sh.State == entity.ShareRemoving || sh.State == entity.ShareRetired {
+				continue
+			}
+		}
+		r, ok, err := recordMark(tx, ref, principal)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || r.mark.Source != f.Source {
+			continue
+		}
+		target, name := ref, r.mark.Name
+		if f.Prune && ref.Kind == entity.ResourceSetting {
+			// A store's and a namespace's settings are its spec: each goes
+			// with its record's prune, once, when the source marks that
+			// record and the file no longer declares it.
+			ns, store := refKey(recordRef(entity.ResourceNamespace, scope.ID)), recordRef(entity.ResourceRemoteStore, scope.ID)
+			switch storeName, ok := storeOfMark(name, key); {
+			case scope.Kind == entity.ScopeNamespace && marked[ns] && !declared[ns]:
+				continue
+			case scope.Kind == entity.ScopeRemote && ok && !declared[refKey(store)]:
+				if whole[refKey(store)] {
+					continue
+				}
+				whole[refKey(store)] = true
+				target, name = store, storeName
+			}
+		}
+		it := provisionedItem{Kind: target.Kind, Name: name, Ref: target.ID}
+		switch rerr, was := refused[refKey(target)]; {
+		case !f.Prune:
+			if err := r.put(entity.Managed{}); err != nil {
+				return nil, err
+			}
+			it.Action = actionReleased
+		case was:
+			it.Action, it.Refusal = actionPruneRefused, rerr
+		default:
+			if it.Operation, err = s.prune(ctx, tx, f, target, r.gen, name); err != nil {
+				var pr *planRefusal
+				if errors.As(err, &pr) {
+					return nil, &pruneRefusal{key: refKey(target), err: err}
+				}
+				return nil, err
+			}
+			it.Action = actionPruned
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// prune deletes the record ref names, at generation gen, through its kind's
+// delete core, starting the operation the API's delete starts, whose ID it
+// returns; a quota through its write, to no limit, since the API deletes
+// one so. A refusal is a *planRefusal naming name.
+func (s *Server) prune(ctx context.Context, tx entity.ControlPlaneTx, f provisioningFile, ref entity.ResourceRef, gen uint64, name string) (string, error) {
+	id := [16]byte{}
+	copy(id[:], ref.ID)
+	rq := request[none]{ID: id, Expect: gen, d: s.d}
+	var op apiv1.OpKind
+	var err error
+	switch ref.Kind {
+	case entity.ResourceShare:
+		// deleteShare's own work is this call, fed the disposition its
+		// query names.
+		err = tx.DeleteShare(entity.ShareID(id), f.PruneSnapshots, gen)
+		op = apiv1.OpShareDelete
+	case entity.ResourceUser:
+		_, _, err = deleteUser(ctx, rq, struct{}{}, tx)
+		op = apiv1.OpUserDelete
+	case entity.ResourceGroup:
+		_, _, err = deleteGroup(ctx, rq, struct{}{}, tx)
+		op = apiv1.OpGroupDelete
+	case entity.ResourceGrant:
+		rq.Sub = idString([16]byte(ref.ID[len(id):]))
+		_, _, err = deleteGrant(ctx, rq, struct{}{}, tx)
+	case entity.ResourceQuota:
+		in := writeIn[quotaDoc, struct{}]{ID: id, Expect: gen, d: s.d}
+		if len(ref.ID) > len(id) {
+			in.Sub = idString([16]byte(ref.ID[len(id):]))
+		}
+		_, _, err = putQuota(ctx, tx, in)
+	case entity.ResourceNamespace:
+		var keys []string
+		if keys, err = settingKeys(namespaceScope)(ctx, rq); err == nil {
+			_, _, err = deleteNamespace(ctx, rq, keys, tx)
+		}
+	case entity.ResourceRemoteStore:
+		var keys []string
+		if keys, err = settingKeys(storeScope)(ctx, rq); err == nil {
+			_, _, err = deleteStore(ctx, rq, keys, tx)
+		}
+	case entity.ResourceSetting:
+		scope, key, _ := settingRefAt(ref)
+		err = deleteSettings(ctx, s.d, tx, scope, []string{key})
+	default:
+		return "", fmt.Errorf("api: %s: a prune of a %s", name, ref.Kind)
+	}
+	var started apiv1.Operation
+	if err == nil && op != "" {
+		started, err = start(ctx, tx, op, ref, opStart{})
+	}
+	return started.ID, judged(name, err)
 }
