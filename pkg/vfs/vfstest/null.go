@@ -5,9 +5,11 @@
 // it passes them through; and Callbacks and CallbackFaults, the client side
 // of the callbacks and its fault wrapper. Each implements every method
 // explicitly, so a method added to the interface fails to compile here until
-// it is handled. The filesystem over memory, the Service a handler is tested
-// against, is in package memory below, as this package is one the
-// filesystem's own tests import.
+// it is handled. Beside the doubles it holds the fixture data a test shares,
+// such as UnclaimedUID's allocation of uids for the users it makes. The
+// filesystem over memory, the Service a handler is tested against, is in
+// package memory below, as this package is one the filesystem's own tests
+// import.
 package vfstest
 
 import (
