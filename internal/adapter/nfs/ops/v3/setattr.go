@@ -2,6 +2,7 @@ package v3
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cubbit/dittofs/internal/adapter/core"
 	"github.com/cubbit/dittofs/internal/adapter/translate"
@@ -24,7 +25,8 @@ type setattr3Res struct {
 
 // setattr answers SETATTR: the sattr3 translated, its uid and gid found, then
 // one SetAttr of the handle with the guard as AttrChange.Guard, its WCC as
-// wcc_data. A failed guard is ErrGuardFailed, NFS3ERR_NOT_SYNC. A failure
+// wcc_data. A failed guard is ErrGuardFailed, NFS3ERR_NOT_SYNC; an owner or
+// group change refused ErrAccess is ErrPerm, NFS3ERR_PERM. A failure
 // carries no attributes: the service answers none beside its error.
 func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattr3Args) (setattr3Res, error) {
 	attrs, err := h.attrChange(ctx, r.Call, a.NewAttributes)
@@ -42,6 +44,12 @@ func (h *Handlers) setattr(ctx context.Context, r *core.Request, a setattr3Args)
 	fh, _ := a.Object.handle()
 	w, err := h.VFS.SetAttr(ctx, r.Call, vfs.Target{H: fh}, ch)
 	if err != nil {
+		// An owner or group change the caller may not make is NFS3ERR_PERM,
+		// as chown(2) answers EPERM, whatever right the service's walk found
+		// missing.
+		if errors.Is(err, vfs.ErrAccess) && attrs.Mask&(vfs.AttrOwner|vfs.AttrGroup) != 0 {
+			err = vfs.ErrPerm
+		}
 		return setattr3Res{}, err
 	}
 	d, err := h.wcc(ctx, w)

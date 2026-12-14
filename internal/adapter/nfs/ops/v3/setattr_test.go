@@ -197,9 +197,9 @@ func TestSetattrFaults(t *testing.T) {
 	}
 }
 
-// A change only the file's owner may make, a mode or a time the client
-// gives, by another user is NFS3ERR_PERM whether or not that user may write
-// the file, as chmod(2) and utimensat(2) answer EPERM; both times set to the
+// A change only the file's owner may make, a mode, a time the client gives,
+// a uid or a gid, by another user is NFS3ERR_PERM whether or not that user
+// may write the file, as chmod(2), utimensat(2) and chown(2) answer EPERM; both times set to the
 // server's are NFS3ERR_ACCES for a user who may not write the file and made
 // for one who may (RFC 1813 section 3.3.2).
 func TestSetattrByAnotherUser(t *testing.T) {
@@ -210,6 +210,8 @@ func TestSetattrByAnotherUser(t *testing.T) {
 	mode := sattr3{Mode: &setUint32{Value: 0o600}}
 	client := sattr3{Mtime: setTime{How: setToClientTime, Time: time3Of(past)}}
 	server := sattr3{Atime: setTime{How: setToServerTime}, Mtime: setTime{How: setToServerTime}}
+	uid := sattr3{UID: &setUint32{Value: 65534}}
+	gid := sattr3{GID: &setUint32{Value: 65534}}
 	for _, c := range []struct {
 		name string
 		file uint32
@@ -219,9 +221,13 @@ func TestSetattrByAnotherUser(t *testing.T) {
 		{"a mode", 0o644, mode, 1},                         // NFS3ERR_PERM
 		{"a client time", 0o644, client, 1},                // NFS3ERR_PERM
 		{"the server's times", 0o644, server, 13},          // NFS3ERR_ACCES
+		{"a uid", 0o644, uid, 1},                           // NFS3ERR_PERM
+		{"a gid", 0o644, gid, 1},                           // NFS3ERR_PERM
 		{"a mode, writable", 0o666, mode, 1},               // NFS3ERR_PERM
 		{"a client time, writable", 0o666, client, 1},      // NFS3ERR_PERM
 		{"the server's times, writable", 0o666, server, 0}, // NFS3_OK
+		{"a uid, writable", 0o666, uid, 1},                 // NFS3ERR_PERM
+		{"a gid, writable", 0o666, gid, 1},                 // NFS3ERR_PERM
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := g.rn.Mem.SetAttr(t.Context(), g.admin, vfs.Target{H: h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(c.file)}); err != nil {
