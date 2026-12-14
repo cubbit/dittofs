@@ -136,11 +136,10 @@ runs:
         nix copy --to "file://$STAGE?secret-key=$KEY" $NIX_CACHE_PATHS
 
         # The flake's git inputs come from git.linux-nfs.org, a cgit host with
-        # outages whose dumb http only Determinate Nix can fetch from. Nix
-        # substitutes a locked input by its narHash before fetching it, so
-        # publishing their sources lets every reader of this cache, CI or a
-        # host on upstream Nix, evaluate the flake without that host. The
-        # path follows from the lock's narHash. A job that evaluated no
+        # outages. Nix substitutes a locked input by its narHash before
+        # fetching it, so publishing their sources lets every reader of this
+        # cache, CI or a host on upstream Nix, evaluate the flake without that
+        # host. The path follows from the lock's narHash. A job that evaluated no
         # installable using an input does not hold it, so every input is
         # fetched here first, or no cell would ever publish the source of a
         # suite develop's pushes do not run; one the host fails to serve is

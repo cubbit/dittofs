@@ -19,18 +19,17 @@
     # Connectathon and NetApp's nfstest: what a kernel client sees through an
     # untuned mount, from git.linux-nfs.org over https (its cgit path).
     # cgit serves only git's dumb http protocol, which cannot fetch shallow,
-    # and Nix fetches a locked git input shallow when the lock records its
-    # revCount. So their flake.lock entries carry no revCount: drop it again
-    # after `nix flake update` writes one back. Upstream Nix fetches a locked
-    # git input shallow even then, so only Determinate Nix fetches these; any
-    # Nix substitutes them by narHash from the CI binary cache, which holds
-    # their sources (.github/actions/nix-cache, docs/internals/testing.md).
+    # and Nix fetches a locked git input shallow unless told not to: shallow=0
+    # makes any Nix fetch them whole. Nix also substitutes them by narHash
+    # from the CI binary cache, which holds their sources, so an outage of
+    # their host does not stop an evaluation (.github/actions/nix-cache,
+    # docs/internals/testing.md).
     cthon04-src = {
-      url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git";
+      url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git?shallow=0";
       flake = false;
     };
     nfstest-src = {
-      url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git";
+      url = "git+https://git.linux-nfs.org/cgit/mora/nfstest.git?shallow=0";
       flake = false;
     };
   };
@@ -49,7 +48,9 @@
       # Version configuration - update this for releases
       version = "0.37.0";
     in
-    flake-utils.lib.eachDefaultSystem (
+    # The default systems less x86_64-darwin, which the pinned nixpkgs no longer
+    # supports: such a machine works in dtc instead.
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
