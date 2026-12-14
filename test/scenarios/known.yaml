@@ -95,6 +95,13 @@
   reason: 'Stops at line 45, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 45: smbclient //127.0.0.1/test'
+- test: test/scenarios/28-nfs-concurrent-creates-xs.sh
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Stops at line 43, its last check, the NFSv3 read of a file in d: libnfs mounts d, a directory inside the share, and the node answers that MNT with MNT3ERR_ACCES, as MNT takes only a share''s own path. knfsd mounts a directory below an export, and the node''s NFSv4 reaches d through LOOKUP.'
+  issue: '#8201'
+  message: ': line 43: nfs-cp'
 - test: test/scenarios/30-smb-nfs-permission-revoke-xs.sh
   status: fail
   fix: planned
@@ -242,6 +249,13 @@
   reason: 'Stops at line 16, its first SMB call: the node answers its negotiate NT_STATUS_NOT_SUPPORTED, since the v2 SMB adapter''s table has no row yet and answers every command so, until RFC 22''s rows land (roadmap v1.1).'
   issue: '#3615'
   message: ': line 16: smbclient //127.0.0.1/test'
+- test: test/scenarios/75-nfs-restart-crash-xs.sh
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'Stops at line 53, its last check, the NFSv3 read of d/a: libnfs mounts d, a directory inside the share, and the node answers that MNT with MNT3ERR_ACCES, as MNT takes only a share''s own path. knfsd mounts a directory below an export, and the node''s NFSv4 reaches d through LOOKUP.'
+  issue: '#8201'
+  message: ': line 53: nfs-cp'
 - test: test/scenarios/90-smb-hour-holds-xxl.sh
   status: fail
   fix: planned

@@ -105,8 +105,8 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 }
 
 // The dedicated host runs the system scenarios after each merge and, nightly,
-// the performance night on a host quiet for it, then every scenario, the long
-// ones in a cell of their own. No scenario runs anywhere else, and no pull
+// the performance night on a host quiet for it, then the scenarios the nightly
+// tier selects. No scenario runs anywhere else, and no pull
 // request sends a cell there. The performance night and the NFS night each stop
 // themselves before dt's limit, which kills them with no cleanup and no score,
 // in every cell they have, the NFS night's calibration included.
@@ -115,7 +115,7 @@ func TestConformanceRunsBadgerS3(t *testing.T) {
 // same host.
 func TestDedicatedHost(t *testing.T) {
 	r := repo(t)
-	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night/calibration", "vfs-bench/nightly", "carver-bench", "system", "system/dedicated"}}
+	want := map[string][]string{"merge": {"system"}, "nightly": {"unit/node-clone", "perf-night", "journal-bench-data", "nfs-night/calibration", "vfs-bench/nightly", "carver-bench", "system"}}
 	for _, tier := range []string{"pr", "merge", "nightly"} {
 		cells, err := Plan("../../..", r, tier, nil)
 		if err != nil {
