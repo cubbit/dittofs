@@ -589,16 +589,6 @@ type Roll struct {
 	// record is placed whole in the next segment, never split. A payload
 	// larger than an empty segment's room is refused with ErrSegmentFull.
 	Whole bool
-	// Bounded turns HeldRoom on: the payload bytes this record may place
-	// into the segment the stream already holds. A grant sets it so its
-	// first piece stops at its claim; the zero value leaves placement
-	// unbounded, as every grant-less caller needs.
-	Bounded bool
-	// HeldRoom is the payload bytes the record may place into the segment
-	// held when the call begins. Zero with Bounded set means none: the
-	// record rolls before placing. It never applies to a segment the call
-	// itself installs.
-	HeldRoom int64
 	// Pin, when set, is told of the segment each record of the append lands
 	// in before the append leaves it, under the stream's append lock: the
 	// seal drains every appender before it completes, so the pin is raised
@@ -1022,21 +1012,6 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 			// The record cannot land where the stream left it, so the call
 			// rolls at least once whatever the record's own width.
 			rolled = true
-		}
-		if !roll && r.Bounded && !rolled && hasPayload {
-			// The grant's claim cuts the record short of the physical
-			// room: place at most the claim in the segment this call
-			// began on, and let the caller's next call roll the rest.
-			place := min(int64(len(body.Payload)), max(r.HeldRoom, 0))
-			if place < placed {
-				if place < 1 || r.Whole {
-					roll = true
-					rolled = true
-				} else {
-					h.Extent.Len = place
-					size, placed = h.Size(), place
-				}
-			}
 		}
 		if !roll {
 			// The seal's reserve bounds the room (R11): a record fits when
