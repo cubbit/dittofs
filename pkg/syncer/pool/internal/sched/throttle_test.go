@@ -2,14 +2,26 @@ package sched
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/internal/prof"
 )
 
-// finish ends e at its charge, correcting nothing.
-func (r *rig) finish(e *Entry) { r.s.Done(e, time.Duration(e.charge)) }
+// named names e by its place in es, as the letters a, b, c and on, or by
+// its flow and state when it is not in es.
+func named(e *Entry, es ...*Entry) string {
+	if i := slices.Index(es, e); i >= 0 {
+		return string(rune('a' + i))
+	}
+
+	if e == nil {
+		return "nil"
+	}
+
+	return fmt.Sprintf("an entry of flow %d in state %d", e.Flow, e.state)
+}
 
 // drain dispatches until Next returns nil and returns what it dispatched.
 func (r *rig) drain() []*Entry {
@@ -47,7 +59,7 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 
 			for _, st := range tc.steps {
 				for r.held(1) > st.held {
-					r.finish(running[0])
+					r.over(running[0], 0)
 					running = running[1:]
 				}
 
@@ -114,7 +126,7 @@ func TestThrottleLimitInertAtCap(t *testing.T) {
 			}
 
 			for _, e := range run {
-				r.finish(e)
+				r.over(e, 0)
 			}
 
 			if tc.other {
@@ -145,7 +157,7 @@ func TestHeldFlow(t *testing.T) {
 	a, b := r.next(), r.next()
 
 	if a != one[0] || b != one[1] {
-		t.Fatal("lone flow 1 did not dispatch its first two entries")
+		t.Fatalf("lone flow 1 dispatched %s and %s, want a and b", named(a, one...), named(b, one...))
 	}
 
 	r.add(2, Background, block, 20)
@@ -167,7 +179,7 @@ func TestHeldFlow(t *testing.T) {
 			t.Fatalf("store at its limit of 1, Next %d = flow %d's entry, want nil", i, x.Flow)
 		}
 
-		r.finish(e)
+		r.over(e, 0)
 	}
 
 	r.s.Release(a)
@@ -175,7 +187,7 @@ func TestHeldFlow(t *testing.T) {
 	// Within one round of the store's two flows.
 	for i := 0; ; i++ {
 		e := r.next()
-		r.finish(e)
+		r.over(e, 0)
 
 		if e == a {
 			break
@@ -192,7 +204,7 @@ func TestHeldFlow(t *testing.T) {
 			t.Fatalf("flow 1 held by b, Next %d = %v, want flow 2's entry", i, e)
 		}
 
-		r.finish(e)
+		r.over(e, 0)
 	}
 
 	r.s.Release(b)
@@ -204,11 +216,11 @@ func TestHeldFlow(t *testing.T) {
 			got = append(got, e)
 		}
 
-		r.finish(e)
+		r.over(e, 0)
 	}
 
 	if got[0] != b || got[1] != one[2] || got[2] != one[3] {
-		t.Fatal("flow 1 released dispatched its entries out of order, want b, then c and d")
+		t.Fatalf("flow 1 released dispatched %s, %s and %s, want b, c and d", named(got[0], one...), named(got[1], one...), named(got[2], one...))
 	}
 }
 
@@ -226,7 +238,7 @@ func TestRequeueBehindReleased(t *testing.T) {
 	r.s.Requeue(b)
 
 	if e := r.s.Next(); e != a {
-		t.Fatalf("a released, then b requeued: Next = %v, want a", e)
+		t.Fatalf("a released, then b requeued: Next = %s, want a", named(e, a, b))
 	}
 }
 
@@ -258,11 +270,11 @@ func TestRequeueKeepsAdmission(t *testing.T) {
 	}
 
 	if v := r.victim(2, Demand, Displaced); v != cd[1] {
-		t.Fatal("flow 2's demand displaced a requeued entry, want d")
+		t.Fatalf("flow 2's demand displaced %s, want d", named(v, a, b, cd[0], cd[1]))
 	}
 
 	if v := r.victim(3, Demand, Displaced); v != cd[0] {
-		t.Fatal("flow 3's demand displaced a requeued entry, want c")
+		t.Fatalf("flow 3's demand displaced %s, want c", named(v, a, b, cd[0], cd[1]))
 	}
 
 	r.refused(4, Background, WaitersFull)
@@ -286,7 +298,7 @@ func TestDemandEvictsNoRequeuedSpeculation(t *testing.T) {
 	if e, v, err := r.try(2, Demand); !errors.Is(err, WaitersFull) || v != nil {
 		t.Fatalf("demand beside only requeued speculation = %v, %v; want refused as %v", v, err, WaitersFull)
 	} else if e.state != idle {
-		t.Fatal("refused demand is queued")
+		t.Fatalf("refused demand is in state %d, want idle", e.state)
 	}
 
 	if s1.state != backoff || s2.state != backoff {
@@ -345,5 +357,129 @@ func TestThrottledWaitersWithinBoundPlusPool(t *testing.T) {
 		if len(live) > bound+pool {
 			t.Fatalf("step %d: %d entries admitted and not refused, %d in backoff, over the bound %d plus the pool %d", i, len(live), len(inBackoff), bound, pool)
 		}
+	}
+}
+
+// A burst: a store holding 96 of a pool of 128 gets a throttling reply for
+// every transfer, each throttled then requeued. Every reply leaves the limit
+// at 48, half what the store held before the burst. Halving what it still
+// holds after each requeue falls by one a reply, to 1.
+func TestThrottleBurstHalvesOnce(t *testing.T) {
+	r := newRig(t, 128, 96)
+	r.store(1, 1)
+	r.add(1, Background, block, 96)
+
+	for i, e := range r.nexts(96) {
+		if got := r.s.Throttle(1); got != 48 {
+			t.Fatalf("Throttle at reply %d of a burst of 96 = %d, want 48", i, got)
+		}
+
+		r.s.Requeue(e)
+	}
+}
+
+// After a burst of 96 requeued with the limit at 48, another flow's work
+// fills the 48 workers while the 96 still wait out their backoff; a reply
+// then leaves the limit at 48. Without the limit already set capping it,
+// half of 48 held and 96 in backoff raises it to 72.
+func TestThrottleNeverRaisesTheLimit(t *testing.T) {
+	r := newRig(t, 128, 96)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 96)
+
+	for _, e := range r.nexts(96) {
+		r.s.Throttle(1)
+		r.s.Requeue(e)
+	}
+
+	r.add(2, Background, block, 100)
+
+	if n := len(r.drain()); n != 48 {
+		t.Fatalf("flow 2 beside 96 in backoff took %d workers, want the limit of 48", n)
+	}
+
+	if got := r.s.Throttle(1); got != 48 {
+		t.Fatalf("Throttle holding 48 with 96 in backoff = %d, want 48", got)
+	}
+}
+
+// A half of two workers has a cap of one: Throttle leaves the limit at the
+// cap, inert, and a lone store still takes both workers.
+func TestThrottleInertInPoolOfTwo(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1)
+	r.add(1, Background, block, 4)
+	run := r.drain()
+
+	if got := r.s.Throttle(1); got != 1 {
+		t.Fatalf("Throttle holding 2 of a pool of 2 = %d, want the cap of 1", got)
+	}
+
+	for _, e := range run {
+		r.over(e, 0)
+	}
+
+	if n := len(r.drain()); n != 2 {
+		t.Fatalf("lone store throttled in a pool of 2 took %d workers, want 2", n)
+	}
+}
+
+// Queue length 2: a flow with two entries requeued still queues two new
+// calls, since its requeued entries do not count toward its queue length,
+// and refuses a third as a full queue. Counting them refuses the first.
+func TestRequeuedEntriesLeaveTheQueueLength(t *testing.T) {
+	r := cfgRig(t, Config{Pool: 4, Cap: 3, QueueLen: 2, Waiters: 1 << 10, MaxBlock: block})
+	r.store(1, 1)
+	r.add(1, Background, block, 2)
+	a, b := r.next(), r.next()
+	r.s.Requeue(a)
+	r.s.Requeue(b)
+
+	for i := range 2 {
+		if e, v, err := r.try(1, Background); err != nil || v != nil {
+			t.Fatalf("call %d on a flow with two requeued = %v, %v; want queued", i, v, err)
+		} else if e.state != waiting {
+			t.Fatalf("call %d queued in state %d, want waiting", i, e.state)
+		}
+	}
+
+	r.refused(1, Background, QueueFull)
+}
+
+// Requeue on a closed flow, or on a removed store, refuses the entry as
+// Closed and returns its worker: nothing is queued, and a removed store is
+// dropped at its last worker.
+func TestRequeueClosed(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, tc := range []struct {
+		name   string
+		remove bool
+	}{{"flow closed", false}, {"store removed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := bareRig(t, 4, 3)
+			r.store(1, 1)
+			r.add(1, Background, block, 1)
+			e := r.next()
+			r.s.CloseFlow(1)
+
+			if tc.remove {
+				r.s.RemoveStore(1)
+			}
+
+			r.s.Requeue(e)
+
+			if e.Refused != Closed || e.state != idle {
+				t.Fatalf("Requeue: entry refused as %v in state %d, want %v and idle", e.Refused, e.state, Closed)
+			}
+
+			if r.s.inflight != 0 || r.s.waiters != 0 {
+				t.Fatalf("Requeue: %d in flight and %d waiters, want 0 and 0", r.s.inflight, r.s.waiters)
+			}
+
+			if got := r.s.Has(1); got == tc.remove {
+				t.Fatalf("Requeue: store held = %v, want %v", got, !tc.remove)
+			}
+		})
 	}
 }

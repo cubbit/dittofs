@@ -2072,7 +2072,7 @@ half-complete. A backend that always succeeds asserts nothing about any of them.
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) lone flow | With one store configured and one flow open, saturate uploads; assert the flow holds the whole pool. Open a second, idle flow; assert the first still holds the whole pool. Give the second flow work; assert it starts on the next free worker and that, while the other flow has work waiting, no dispatch takes either flow past its cap. Repeat with a second store configured and idle; assert the busy store still holds the whole pool until the second store has work. Repeat with the second store holding one long transfer and nothing queued: the busy store holds every other worker, and when the second store queues work it gets the next free worker. A cap keyed on configured stores, or on stores merely holding a worker, leaves a quarter of the pool idle. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) classes | Queue uploads, relocation fetches on a background flow and prefetches on many flows, then one demand on another flow; assert the demand is dispatched first, background before any speculation. |
 | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) eviction | Fill a flow's queue, and then the waiter bound, with speculation; issue a demand; assert it is accepted, the youngest speculative entry is refused with `evicted`, and with no speculation queued a demand is refused. |
-| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) waiter bound | Open a thousand flows and queue on all of them; assert waiters never exceed the bound. |
+| [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) waiter bound | Open a thousand flows and queue on all of them, with no throttling; assert waiters never exceed the bound. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) throttling | Answer puts with `ErrThrottled`; assert the flow is held for the backoff, the transfer retries, other flows are dispatched meanwhile, and the store's health is unchanged. |
 | [§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports) retry budget | Fail every call on one store; assert retries on it stay within its budget, no transfer makes more than four attempts, exhausted attempts are reported with the last error, and the backoffs of transfers that failed together are spread. |
 | [§1.3](#1.3%20Interface) partial prefetch | `Prefetch` two non-adjacent chunks of a block; assert the store is asked for those ranges only, and that an empty `want` asks for the whole block. |
@@ -2227,7 +2227,7 @@ benchmark:
 - **peak in flight** never above the pool size (S1);
 - **retries** on a store in a scripted all-failing run never above its budget, and never more than four attempts per transfer (S21);
 - **waiters displaced** rather than refused for a flow below its share (S20);
-- **waiters** never above the waiter bound (S20).
+- **waiters** never above the waiter bound beside one requeued throttled transfer per worker (S20).
 
 ### 8.5 Performance targets
 

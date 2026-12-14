@@ -271,7 +271,9 @@ field (E1's R18).
     waiters and running transfers together never exceed the bound plus the pool. Counting the
     entry only once its backoff ended would not hold that: each returned slot takes another
     flow's entry, which can be throttled in turn, so a pool of 4 can leave dozens in backoff, all
-    rejoining past a full bound. A `decision:` marker says so. The user decided 2026-11-26 that
+    rejoining past a full bound. A new call's queue length counts only its flow's entries that
+    are not requeued, so a throttled flow is not refused sooner for the entries it requeued.
+    A `decision:` marker says so. The user decided 2026-11-26 that
     RFC 3 S20 reads "…never exceed the waiter bound, beside at most one requeued throttled
     transfer per worker, whatever the number of flows"; the amendment lands with T4.5's pull
     request.
@@ -359,10 +361,15 @@ field (E1's R18).
   limit at the cap, and RFC 3 §2.9 lets a lone busy store hold the whole pool. So while a store's
   limit is at its cap it adds nothing to the cap, which binds only while another store has work
   waiting in the class being served, and once lowered below the cap it binds always: E3's T3.3
-  per-store bound, which `Throttle` lowers. "Halves to half of what it holds" reads the store's
-  held workers from `sched`, and the bound becomes the smaller of itself and that, so replies
-  arriving together lower it toward what the store holds rather than collapsing it to one, as RFC 3
-  §2.10's bare "halves on each throttling response" would. "Completed without throttling" is a
+  per-store bound, which `Throttle` lowers. "Halves to half of what it holds" reads, from
+  `sched`, the store's held workers plus its entries in backoff, what it held before the replies
+  now arriving, and the bound becomes the smaller of itself and that, so replies arriving
+  together, each followed by its requeue, lower it once to half the burst rather than collapsing
+  it to one, as halving the workers still held after each requeue, or RFC 3 §2.10's bare "halves
+  on each throttling response", would. A half of two workers cannot lower its concurrency by
+  throttling: its cap is one, so the halved limit equals the cap and is inert. That holds because
+  only an explicit setting makes a pool that small; if halves of two workers come into real use,
+  a limit `Throttle` set binds even at the cap. "Completed without throttling" is a
   transfer that ended in success without a throttling reply. Both live in `sched` (T4.5), so the model checks RFC 3 S17's throttle clause.
   A `decision:` marker names both readings. Prior art: TCP's congestion window, halved on loss and
   grown by one per round trip (RFC 5681, from memory).
@@ -682,6 +689,8 @@ pkg/syncer/
   - A `src` failing mid-stream: the error as it is, one call of `attempt`.
   - No timer or goroutine of the loop outlives `Upload`, and the watchdog stops with the half
     idle.
+  - A store holding 96 answers a real try throttled: its limit is 48, with `Throttle` called
+    before `Requeue`.
 - **Tests:** at `Upload` and at the in-memory store's record, through `export_test.go`'s half,
   each `attempt` from `codec.Store.NewPut` over the in-memory store under E2's `Lose`, `Fail`,
   `Cut`, `Hold` and `Link` (kind 2 under kind 3), in E3's bubble (kind 1) (D13). Throttled and

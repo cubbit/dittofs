@@ -23,10 +23,11 @@ func (s *Sched) wait(fl *flow, d int) {
 // queued: a nil error to queue it, with the entry refused in its place if
 // any, or the call's own refusal.
 //
-// decision: a call that finds its own queue full is refused as QueueFull, and
-// one that finds the half at its waiter bound is refused as WaitersFull when
-// its flow holds its share of the bound, or when no flow at or above its share
-// holds an entry of its class or a lower one to displace. Above both, a demand
+// decision: a call that finds its own queue full, its requeued entries not
+// counted, is refused as QueueFull, and one that finds the half at its waiter
+// bound is refused as WaitersFull when its flow holds its share of the bound,
+// or when no flow at or above its share holds an entry of its class or a
+// lower one to displace. Above both, a demand
 // that would be refused evicts the youngest queued speculation of any flow,
 // its own included, and takes its slot: a demand whose own queue is full
 // evicts too, so its queue can pass the queue length by the entries it
@@ -44,7 +45,7 @@ func (s *Sched) admit(fl *flow, fc *flowClass, c Class) (*Entry, error) {
 	var why Reason
 
 	switch {
-	case fc.len >= s.cfg.QueueLen:
+	case fc.len-fc.kept >= s.cfg.QueueLen:
 		why = QueueFull
 	case s.waiters < s.cfg.Waiters:
 		return nil, nil

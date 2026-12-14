@@ -158,6 +158,7 @@ type store struct {
 	rate    int64 // bytes per second per worker, at least 1
 	est     int64 // the largest block's charge at rate, in nanoseconds
 	held    int   // workers held, across classes
+	backoff int   // requeued entries in backoff, across classes: Throttle's base with held
 	bound   int   // the per-store bound, at most the cap; inert at it
 	flows   int   // open flows
 	removed bool
@@ -250,14 +251,16 @@ type storeClass struct {
 
 // flowClass is one flow's queue, deficit and parking in one class.
 type flowClass struct {
-	f       *flow
-	sc      *storeClass
-	n       node[*flowClass]
-	queue   node[*Entry] // sentinel
-	len     int
-	kept    int    // requeued entries queued, all ahead of every other entry
-	last    *Entry // the last released entry queued, nil when none: released entries lead the queue
-	deficit int64  // nanoseconds, negative in debt
+	f     *flow
+	sc    *storeClass
+	n     node[*flowClass]
+	queue node[*Entry] // sentinel
+	len   int
+	// kept is the requeued entries queued, all ahead of every other entry,
+	// released ones first; admit and lowest read it, so neither the queue
+	// length nor displacement counts them.
+	kept    int
+	deficit int64 // nanoseconds, negative in debt
 	running int
 	turn    bool // it holds the flow cursor mid-turn
 	where   uint8
@@ -530,6 +533,20 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 		return
 	}
 
+	if !s.free(e) {
+		return
+	}
+
+	fc := e.fc
+	s.settle(fc.sc)
+	s.correct(e, held)
+	s.uncapFlow(fc.f)
+}
+
+// free returns the worker of e, which holds one, and regates its store. It
+// reports whether e's flow is still open on a store still registered: a
+// removed store is dropped once its last worker returns.
+func (s *Sched) free(e *Entry) (alive bool) {
 	e.state = idle
 	fc := e.fc
 	sc := fc.sc
@@ -547,18 +564,12 @@ func (s *Sched) Done(e *Entry, held time.Duration) {
 			delete(s.stores, x.key)
 		}
 
-		return
+		return false
 	}
 
 	s.regate(x)
 
-	if fc.f.closed {
-		return
-	}
-
-	s.settle(sc)
-	s.correct(e, held)
-	s.uncapFlow(fc.f)
+	return !fc.f.closed
 }
 
 // correct moves e's flow's deficit by the difference between held and e's
@@ -1256,14 +1267,8 @@ func (s *Sched) enqueue(e *Entry) {
 // unqueue unlinks a queued entry from its flow's queue and the age list, and
 // stops counting it a waiter.
 func (s *Sched) unqueue(e *Entry) {
-	if e == e.fc.last {
-		// Released entries lead the queue, so the one before it is released
-		// too, or the sentinel.
-		if p := e.n.prev; p == &e.fc.queue {
-			e.fc.last = nil
-		} else {
-			e.fc.last = p.v
-		}
+	if e.state == backoff {
+		e.fc.sc.st.backoff--
 	}
 
 	e.n.unlink(&s.ops)

@@ -90,14 +90,16 @@ import (
 //     wrapping; a demand whose own queue is full evicts too.
 //
 //   - The throttle limit is the per-store bound: a throttling reply lowers it
-//     to half what the store holds, at least one and at most the bound
+//     to half what the store holds plus its entries in backoff, what it held
+//     before the replies now arriving, at least one and at most the bound
 //     already set, and a clean completion raises it by one up to the cap. At
 //     the cap it is inert; below it a store at its bound is off the ring at
 //     its cap whatever else waits, never sits in the store wheel, and does
 //     not count as waiting, so another store may pass its cap beside it.
 //
 //   - A requeued entry goes back to its flow's head in backoff and keeps its
-//     admission: it is a waiter, never displaced, evicted or refused, and
+//     admission: it is a waiter, never displaced, evicted or refused, not
+//     counted in its flow's queue length for a new call, and
 //     its throttled try's worker-time is not corrected. A released one moves
 //     to the head. A flow whose head is in backoff is held: on no ring, wheel
 //     or capped list, a turn it held cut as a cap cuts one, and back through
@@ -203,6 +205,7 @@ type mStore struct {
 	rate    int64
 	est     int64
 	held    int
+	backoff int // requeued entries in backoff
 	bound   int
 	flows   int
 	removed bool
@@ -598,7 +601,7 @@ func (m *model) admit(fl *mFlow, fc *mFC, c sched.Class) (*mEntry, error) {
 	var why sched.Reason
 
 	switch {
-	case len(fc.queue) >= m.cfg.QueueLen:
+	case len(fc.queue)-keptOf(fc) >= m.cfg.QueueLen:
 		why = sched.QueueFull
 	case m.waiters < m.cfg.Waiters:
 		return nil, nil
@@ -698,6 +701,10 @@ func (m *model) enqueue(me *mEntry) {
 }
 
 func (m *model) unqueue(me *mEntry) {
+	if me.state == backoff {
+		me.fc.sc.st.backoff--
+	}
+
 	me.fc.queue = dropFrom(me.fc.queue, me)
 	me.fc.f.waiters--
 	m.waiters--
@@ -1352,6 +1359,18 @@ func (m *model) done(e *sched.Entry, held time.Duration) {
 		return
 	}
 
+	if !m.free(me) {
+		return
+	}
+
+	m.settle(me.fc.sc)
+	m.correct(me, held)
+	m.uncapFlow(me.fc.f)
+}
+
+// free returns me's worker and regates its store; it reports whether its
+// flow is open on a store not removed.
+func (m *model) free(me *mEntry) bool {
 	me.state = idle
 	fc := me.fc
 	sc := fc.sc
@@ -1368,18 +1387,12 @@ func (m *model) done(e *sched.Entry, held time.Duration) {
 			delete(m.stores, x.key)
 		}
 
-		return
+		return false
 	}
 
 	m.regate(x)
 
-	if fc.f.closed {
-		return
-	}
-
-	m.settle(sc)
-	m.correct(me, held)
-	m.uncapFlow(fc.f)
+	return !fc.f.closed
 }
 
 // The throttle limit and the held flow.
@@ -1395,7 +1408,7 @@ func (m *model) throttle(k sched.StoreKey) int {
 		return 0
 	}
 
-	m.setBound(x, min(x.bound, max(1, x.held/2)))
+	m.setBound(x, min(x.bound, max(1, (x.held+x.backoff)/2)))
 
 	return x.bound
 }
@@ -1420,36 +1433,14 @@ func (m *model) requeue(e *sched.Entry) {
 		return
 	}
 
-	me.state = idle
+	if !m.free(me) {
+		e.Refused = sched.Closed
+
+		return
+	}
+
 	fc := me.fc
-	sc := fc.sc
-	x := sc.st
-	m.inflight--
-	x.held--
-	sc.held--
-	fc.running--
-	fc.f.held--
-	m.recount(sc)
-
-	if x.removed {
-		if x.held == 0 {
-			delete(m.stores, x.key)
-		}
-
-		e.Refused = sched.Closed
-
-		return
-	}
-
-	m.regate(x)
-
-	if fc.f.closed {
-		e.Refused = sched.Closed
-
-		return
-	}
-
-	m.settle(sc)
+	m.settle(fc.sc)
 
 	at := 0
 	for at < len(fc.queue) && fc.queue[at].kept && fc.queue[at].state == waiting {
@@ -1459,6 +1450,7 @@ func (m *model) requeue(e *sched.Entry) {
 	fc.queue = slices.Insert(fc.queue, at, me)
 	fc.f.waiters++
 	m.waiters++
+	fc.sc.st.backoff++
 	me.state, me.kept = backoff, true
 	m.rehead(fc)
 	m.uncapFlow(fc.f)
@@ -1474,6 +1466,7 @@ func (m *model) releaseEntry(e *sched.Entry) {
 	fc := me.fc
 	fc.queue = slices.Insert(dropFrom(fc.queue, me), 0, me)
 	me.state = waiting
+	fc.sc.st.backoff--
 	m.rehead(fc)
 }
 
@@ -2046,6 +2039,7 @@ func (r *run) doRequeue(e *sched.Entry) {
 	r.logf("Requeue(%s)", r.name(e))
 	r.s.Requeue(e)
 	got := e.Refused
+	e.Refused = sched.None
 	r.m.requeue(e)
 
 	if got != e.Refused {
@@ -2488,7 +2482,7 @@ func (r *run) admission(e *sched.Entry) admission {
 		return a
 	}
 
-	a.full = len(fl.fc[e.Class].queue) >= m.cfg.QueueLen
+	a.full = len(fl.fc[e.Class].queue)-keptOf(fl.fc[e.Class]) >= m.cfg.QueueLen
 	a.holders = m.holders(fl)
 	a.underShare = !m.atShare(fl, a.holders)
 
@@ -2564,6 +2558,9 @@ type dispatch struct {
 	stores    map[sched.StoreKey][nClasses]bool // work that can run, per class
 	flows     map[sched.FlowKey][nClasses]bool
 	bound     map[sched.StoreKey]int // the throttle limit
+	// held is the flows' queues of a class whose head is in backoff, read
+	// from the queues alone, not from where the model placed the flow.
+	held map[*mFC]bool
 	// n is the fair share's divisor per class, and lag marks the stores
 	// spliced back from the store wheel and not yet visited: the scheduler
 	// counts neither them nor their work until their visit, within a round.
@@ -2580,6 +2577,7 @@ func (r *run) dispatchState() dispatch {
 		flows:     map[sched.FlowKey][nClasses]bool{},
 		lag:       map[sched.StoreKey][nClasses]bool{},
 		bound:     map[sched.StoreKey]int{},
+		held:      map[*mFC]bool{},
 	}
 
 	for _, fl := range m.flows {
@@ -2595,6 +2593,12 @@ func (r *run) dispatchState() dispatch {
 		}
 
 		d.flows[fl.key] = w
+
+		for _, fc := range fl.fc {
+			if len(fc.queue) > 0 && fc.queue[0].state == backoff {
+				d.held[fc] = true
+			}
+		}
 	}
 
 	for _, x := range m.stores {
@@ -2652,6 +2656,10 @@ func (r *run) checkDispatch(e *sched.Entry, d dispatch) {
 		if f != fl.key && w[c] && m.flows[f].st == x {
 			siblings = true
 		}
+	}
+
+	if d.held[me.fc] {
+		r.failf("R26: %s dispatched from flow %d's %s queue, whose head was in backoff", r.name(e), fl.key, className(c))
 	}
 
 	if b := d.bound[x.key]; b < m.cfg.Cap && d.storeHeld[x.key] >= b {

@@ -2,34 +2,44 @@ package sched
 
 // The throttle limit and the held flow.
 //
-// decision: the throttle limit is the per-store bound, and Throttle sets it
-// to half of what the store holds, never below one and never above the
-// bound already set: replies arriving together lower it toward what the
-// store holds rather than halving it once each down to one, as a bare
-// "halves on each throttling response" would. At the cap it is inert and only
-// the cap binds, beside another store's waiting work alone, so a lone busy
-// store still holds the whole pool; once lowered below the cap it binds
-// whatever else waits (the bound's rules in caps.go). Recover raises it by
-// one per transfer completed without throttling, up to the cap. Revisit the
+// decision: the throttle limit is the per-store bound. Throttle sets it to
+// half of what the store held before the replies now arriving, its workers
+// plus its entries in backoff, never below one and never above the bound
+// already set, so a burst of replies, each followed by its requeue, lowers it
+// once to half the burst rather than by one per reply down to one, as
+// halving the workers still held after each requeue would, and as a bare
+// "halves on each throttling response" would by halving the bound itself.
+// "Completed without throttling" is a transfer that ended in success with no
+// throttling reply: the caller calls Recover only then. At the cap the limit
+// is inert and only the cap binds, beside another store's waiting work alone,
+// so a lone busy store still holds the whole pool; once lowered below the cap
+// it binds whatever else waits (the bound's rules in caps.go). Revisit the
 // halving's base if a store is seen throttling again at the limit it was
 // lowered to.
-
-// halving is the factor a throttling reply divides the workers a store holds
-// by to give its throttle limit.
-const halving = 2
+//
+// decision: a half of two workers cannot lower its concurrency by
+// throttling: its cap is one, so the halved limit equals the cap and is
+// inert. It holds because only an explicit setting makes a pool that small.
+// If halves of two workers come into real use, let a limit Throttle set bind
+// even at the cap.
 
 // Throttle lowers st's throttle limit, at a throttling reply, to half the
-// workers st holds, at least one and at most the limit already set, and
-// returns it. A store not registered, or removed, has none: it returns 0.
-// The caller throttles before it requeues, so the throttled transfer's own
-// worker is counted.
+// workers st holds plus its entries in backoff, at least one and at most the
+// limit already set, and returns it. A store not registered, or removed, has
+// none: it returns 0. The caller throttles before it requeues, so the
+// throttled transfer's own worker is counted.
+//
+// The limit already set caps the result: after a burst requeued in backoff,
+// new work dispatched up to the lowered limit adds to the workers held while
+// the backoff count still holds the burst, and their sum halved would raise
+// the limit a throttling reply must only lower.
 func (s *Sched) Throttle(st StoreKey) (limit int) {
 	x, ok := s.stores[st]
 	if !ok || x.removed {
 		return 0
 	}
 
-	s.setBound(st, min(x.bound, max(1, x.held/halving)))
+	s.setBound(st, min(x.bound, max(1, (x.held+x.backoff)/2)))
 
 	return x.bound
 }
@@ -50,16 +60,18 @@ func (s *Sched) Recover(st StoreKey) (limit int) {
 
 // Requeue returns the worker of e, dispatched and throttled, and puts e back
 // at its flow's head in its class, behind only the requeued entries already
-// released, in backoff: not dispatchable until
-// Release. Its flow dispatches nothing new while any entry of it is in
-// backoff. e is never refused, displaced or evicted for the queue length or
-// the waiter bound, then or later, until it is dispatched again; on a closed
-// flow, or a removed store, e is refused as Closed instead and its worker
-// returned as Done would. It does nothing for an entry not holding a worker.
+// released, in backoff: not dispatchable until Release. Its flow dispatches
+// nothing new while any entry of it is in backoff. e is never refused,
+// displaced or evicted for the queue length or the waiter bound, then or
+// later, until it is dispatched again; on a closed flow, or a removed store,
+// e is refused as Closed instead and its worker returned as Done would, so
+// the caller reads e.Refused after the call. It does nothing for an entry
+// not holding a worker.
 //
 // decision: a requeued entry is a waiter from the throttling reply on,
 // backoff included, and keeps the admission it was given: it is checked
-// against neither the queue length nor the waiter bound and never displaces.
+// against neither the queue length nor the waiter bound and never displaces,
+// and a new call's queue length counts only its flow's entries not requeued.
 // Only a throttling reply adds a waiter past the bound, and it moves a
 // transfer from a worker to a queue, while a new call is admitted only below
 // the bound or in a refused entry's place: so waiters and running transfers
@@ -79,47 +91,28 @@ func (s *Sched) Requeue(e *Entry) {
 		return
 	}
 
+	if !s.free(e) {
+		e.Refused = Closed
+
+		return
+	}
+
 	fc := e.fc
-	sc := fc.sc
-	x := sc.st
-	e.state = idle
-	s.inflight--
-	x.held--
-	sc.held--
-	fc.running--
-	fc.f.held--
-	s.recount(sc)
-
-	if x.removed {
-		if x.held == 0 {
-			delete(s.stores, x.key)
-		}
-
-		e.Refused = Closed
-
-		return
-	}
-
-	s.regate(x)
-
-	if fc.f.closed {
-		e.Refused = Closed
-
-		return
-	}
-
-	s.settle(sc)
+	s.settle(fc.sc)
 
 	// Behind the released entries, ahead of the rest: a released entry still
-	// dispatches before this one's backoff has run.
+	// dispatches before this one's backoff has run. The walk passes only
+	// released entries, at most one per worker, and never runs on Next.
 	at := &fc.queue
-	if fc.last != nil {
-		at = &fc.last.n
+	for n := at.next; n != &fc.queue && n.v.kept && n.v.state == waiting; n = n.next {
+		s.ops++
+		at = n
 	}
 
 	at.next.push(&s.ops, &e.n)
 	fc.len++
 	fc.kept++
+	fc.sc.st.backoff++
 	s.wait(fc.f, 1)
 	e.state, e.kept = backoff, true
 	s.rehead(fc)
@@ -139,11 +132,7 @@ func (s *Sched) Release(e *Entry) {
 	e.n.unlink(&s.ops)
 	fc.queue.next.push(&s.ops, &e.n)
 	e.state = waiting
-
-	if fc.last == nil {
-		fc.last = e
-	}
-
+	fc.sc.st.backoff--
 	s.rehead(fc)
 }
 
