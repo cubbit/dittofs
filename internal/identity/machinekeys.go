@@ -1,8 +1,10 @@
 package identity
 
 import (
+	"bytes"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,21 +75,30 @@ func stringToKey(etype int32, password []byte, salt string, iterations uint32) (
 // their key. Overturned if no deployment registers a service name on the
 // computer account, which leaves derivation without a user.
 //
-// ponytail: every Apply derives each version's keys again, two PBKDF2 runs of
-// 4096 iterations per version, even when Machine and Join are unchanged.
-// Reuse the current State's ring when they are equal once Apply's rate makes
-// the derivation show up in a profile.
-func buildMachineRing(st *State, log *slog.Logger) machineRing {
+// prev is the State st replaces, nil for none: when its ring was derived
+// from the same realm, account, names and live versions, st takes that ring
+// rather than running PBKDF2 again, so a reconcile that changed none of them
+// derives nothing.
+//
+// ponytail: any change to the live versions derives every version again, two
+// PBKDF2 runs of 4096 iterations each, though only the added or dropped one
+// changed. Reuse each unchanged version's keys once rotations come often
+// enough for the derivation to show up in a profile.
+func buildMachineRing(st, prev *State, log *slog.Logger) machineRing {
 	j := &st.Join
 	if !j.Joined || st.Directory == nil || len(j.Names) == 0 {
 		return machineRing{}
+	}
+	versions := machineVersions(st)
+	if prev != nil && sameMachineInputs(st, prev, versions) {
+		return prev.machine
 	}
 	m := machineRing{realm: st.Directory.Realm, names: map[string]bool{}, keys: map[int32][]machineKey{}}
 	for _, n := range j.Names {
 		m.names[foldASCII(n)] = true
 	}
 	salt := machineSalt(m.realm, j.Account)
-	for _, v := range machineVersions(st) {
+	for _, v := range versions {
 		for _, et := range machineEtypes {
 			k, err := stringToKey(et, v.Value, salt, s2kIterations)
 			if err != nil { // only an unknown etype fails, and machineEtypes are known
@@ -98,6 +109,17 @@ func buildMachineRing(st *State, log *slog.Logger) machineRing {
 		}
 	}
 	return m
+}
+
+// sameMachineInputs reports whether prev's ring was derived from what st's
+// is derived from: a joined State with a directory in the same realm, the
+// same account and names, and versions, st's live versions, equal to prev's.
+func sameMachineInputs(st, prev *State, versions []liveVersion) bool {
+	return prev.Join.Joined && prev.Directory != nil && prev.Directory.Realm == st.Directory.Realm &&
+		prev.Join.Account == st.Join.Account && slices.Equal(prev.Join.Names, st.Join.Names) &&
+		slices.EqualFunc(machineVersions(prev), versions, func(a, b liveVersion) bool {
+			return a.Number == b.Number && a.Meta == b.Meta && bytes.Equal(a.Value, b.Value) && a.notAfter.Equal(b.notAfter)
+		})
 }
 
 // liveVersion is a machine password version that may sign in, with the time

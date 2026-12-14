@@ -67,11 +67,18 @@ var mt0 = time.Date(2031, 3, 4, 12, 0, 0, 0, time.UTC)
 // default iteration count, RFC 3962's 4096.
 func machineKey(t *testing.T, password string) []byte {
 	t.Helper()
+	return machineKeyUnder(t, password, machineSalt)
+}
+
+// machineKeyUnder is gokrb5's AES256 key for password under salt, at its
+// default iteration count, RFC 3962's 4096.
+func machineKeyUnder(t *testing.T, password, salt string) []byte {
+	t.Helper()
 	et, err := crypto.GetEtype(etypeID.AES256_CTS_HMAC_SHA1_96)
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := et.StringToKey(password, machineSalt, et.GetDefaultStringToKeyParams())
+	k, err := et.StringToKey(password, salt, et.GetDefaultStringToKeyParams())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +126,12 @@ func newMachineServer(t *testing.T) (*identity.Server, *sim.TestClock) {
 // at clock's now to a machine client, minted on its first sign-in, and
 // returns the outcome SignIn reports.
 func ticketSignIn(s *identity.Server, clock *sim.TestClock, svc string, kvno int, key []byte) (string, error) {
-	r := identitytest.NewRealm(machineRealm)
+	return realmTicketSignIn(s, clock, machineRealm, svc, kvno, key)
+}
+
+// realmTicketSignIn is ticketSignIn with the ticket issued in realm.
+func realmTicketSignIn(s *identity.Server, clock *sim.TestClock, realm, svc string, kvno int, key []byte) (string, error) {
+	r := identitytest.NewRealm(realm)
 	b := r.Ticket(identitytest.TicketOpts{Client: "host/client.corp.example", Service: svc, KVNO: kvno, Key: key, Now: clock.Now()})
 	_, oc, err := s.SignInOutcome(context.Background(), pkgid.SignInStep{Kerberos: b, Service: pkgid.ServiceCIFS, Transport: pkgid.TransportSMB, Client: netip.MustParseAddr("192.0.2.1")})
 	return oc, err
@@ -258,6 +270,82 @@ func TestMachineKeys(t *testing.T) {
 				oc, err := ticketSignIn(s, clock, c.svc, c.kvno, c.key(t))
 				wantSignIn(t, c.name, oc, err, c.want)
 			}
+		})
+	}
+}
+
+// An Apply that changes any of what the machine keys derive from derives them
+// again rather than keeping the ring of the State it replaces: each case
+// applies the base State, then one changed in a single input, and signs in
+// under the key only the changed input derives.
+func TestMachineKeysFollowEachInput(t *testing.T) {
+	base := func() identity.State {
+		return joinedState(2, ver(2, 7, "pw7", false), ver(1, 6, "pw6", false))
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(st *identity.State)
+		after  time.Duration // the clock's advance before the sign-in
+		realm  string
+		svc    string
+		kvno   int
+		key    func(t *testing.T) []byte
+	}{
+		{
+			name:   "the password of a version, its number and tag kept",
+			change: func(st *identity.State) { st.Machine[0].Value = []byte("pw7b") },
+			realm:  machineRealm, svc: machineSvc, kvno: 7,
+			key: func(t *testing.T) []byte { return machineKey(t, "pw7b") },
+		},
+		{
+			name: "the tags of the versions, swapped",
+			change: func(st *identity.State) {
+				st.Machine[0].Meta.KeyVersion, st.Machine[1].Meta.KeyVersion = 6, 7
+			},
+			realm: machineRealm, svc: machineSvc, kvno: 7,
+			key: func(t *testing.T) []byte { return machineKey(t, "pw6") },
+		},
+		{
+			name:   "the account",
+			change: func(st *identity.State) { st.Join.Account = "NAS2$" },
+			realm:  machineRealm, svc: machineSvc, kvno: 7,
+			key: func(t *testing.T) []byte { return machineKeyUnder(t, "pw7", "CORP.EXAMPLEhostnas2.corp.example") },
+		},
+		{
+			name:   "the names",
+			change: func(st *identity.State) { st.Join.Names = []string{"cifs/other.corp.example"} },
+			realm:  machineRealm, svc: "cifs/other.corp.example", kvno: 7,
+			key: func(t *testing.T) []byte { return machineKey(t, "pw7") },
+		},
+		{
+			name:   "the directory's realm",
+			change: func(st *identity.State) { st.Directory.Realm = "OTHER.EXAMPLE" },
+			realm:  "OTHER.EXAMPLE", svc: machineSvc, kvno: 7,
+			key: func(t *testing.T) []byte { return machineKeyUnder(t, "pw7", "OTHER.EXAMPLEhostnas.other.example") },
+		},
+		{
+			// Past the base's retention, the previous version is accepted only
+			// under the later confirm's.
+			name:   "the last confirm",
+			change: func(st *identity.State) { st.Join.LastRotation.Confirmed = mt0.Add(time.Hour) },
+			after:  10*time.Hour + 30*time.Minute,
+			realm:  machineRealm, svc: machineSvc, kvno: 6,
+			key: func(t *testing.T) []byte { return machineKey(t, "pw6") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, clock := newMachineServer(t)
+			if err := s.Apply(base()); err != nil {
+				t.Fatalf("Apply the base State: %v", err)
+			}
+			st := base()
+			tc.change(&st)
+			if err := s.Apply(st); err != nil {
+				t.Fatalf("Apply the changed State: %v", err)
+			}
+			clock.Advance(tc.after)
+			oc, err := realmTicketSignIn(s, clock, tc.realm, tc.svc, tc.kvno, tc.key(t))
+			wantSignIn(t, "under the key the changed input derives", oc, err, "ok")
 		})
 	}
 }

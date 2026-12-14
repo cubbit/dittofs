@@ -344,7 +344,7 @@ func (s *Server) Apply(st State) error {
 	}
 	st.keys, st.keytabNames = buildRing(st.Keytab, s.logger)
 	st.domain = nfs4Domain(st.Settings.NFS4Domain, st.Keytab)
-	st.machine = buildMachineRing(&st, s.logger)
+	st.machine = buildMachineRing(&st, s.state.Load(), s.logger)
 	st.dropped = st.keys.dropMachineNames(&st.machine)
 	s.mu.Lock()
 	defer s.mu.Unlock()
