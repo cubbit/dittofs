@@ -209,7 +209,7 @@ cite them. Sections are RFC 3's unless named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R31 | `Stats` makes observable, by half and store, `syncer_fetch_joined_total`, `syncer_fetch_detached_total` by `reason` (`behind`, `flow_closed`), `syncer_fetch_rehomed_total` and `syncer_speculation_preempted_total`; by half, `syncer_detached_buffers` (E1's D3); the joined callers in `syncer_waiters` per flow and class and summed, and `syncer_retries_total`'s `verify` reason | MUST | §2.12 | T6.4, T6.5, T6.7 |
-| R32 | Reading these counters takes no lock a dispatch needs, and costs nothing per transfer in flight; the consistent snapshot across them is E7's | MUST NOT | §2.12 | T6.4 |
+| R32 | Reading these counters takes no lock a dispatch needs, and costs nothing per transfer in flight; the lock-free `Stats` over them is E7's | MUST NOT | §2.12 | T6.4 |
 | R33 | A get's bounds and `syncer_bytes_total` count the encoded bytes the codec reports to the `Meter`, never decoded ones: a compressible block's bytes are what the store sent, and a get trickling encoded bytes below the floor fails on it while its chunks decode to more | invariant | §2.4; §7.2, "§2.4 wire bytes" | T6.7 |
 
 **The checks**

@@ -79,7 +79,7 @@ lifecycle rows (T3.7); the §7.2 pool rows (T3.9, T3.10).
 - Fetch resume, the verification re-get, single flight, joining (in the pool, in `sched` and in
   the model), re-homing, detaching, the stream rules: E6. Joined callers enter T3.4's waiter count
   there.
-- `syncer_inflight_bytes`, the consistent snapshot behind `Stats` and the memory bound: E7.
+- `syncer_inflight_bytes`, the lock-free `Stats` and the memory bound: E7.
   `syncer_detached_buffers` and the joined callers in `syncer_waiters`: E6. `syncer_workers` is
   E1's.
 - RFC 3 §2.10's values other than the quantum, the caps, the queue length, the waiter bound and the
@@ -209,7 +209,7 @@ them.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R38 | `Stats` makes observable, by half and store, `syncer_workers_busy`; `syncer_queue_depth` and `syncer_waiters` by class, per flow and summed; `syncer_queue_wait_seconds` by class; and `syncer_refused_total` with `reason` `queue_full`, `waiters_full`, `displaced`, `evicted` and `closed`, and no class label (the user's decision, 2026-11-26). `syncer_workers` is E1's, `unhealthy` E5's, the joined callers in `syncer_waiters` E6's, `syncer_inflight_bytes` E7's | MUST | §2.12 | T3.5 |
-| R39 | Reading the counters takes no lock a dispatch needs, and costs nothing per transfer in flight. E3's counters are kept so; the consistent snapshot across them is E7's | MUST NOT | §2.12 | T3.5 |
+| R39 | Reading the counters takes no lock a dispatch needs, and costs nothing per transfer in flight. E3's counters are kept so, each read atomically; the lock-free `Stats` over them is E7's | MUST NOT | §2.12 | T3.5 |
 
 RFC 3 §1.3's other obligations belong to E4 (`Upload`'s tries, the error table), E5
 (`Healthy`, `Health`, probe groups) and E6 (`Fetch`'s stream rules); §2.9's "a transfer to an

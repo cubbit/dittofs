@@ -338,7 +338,7 @@ entries, so it binds nothing here.
 | 4 | **Termination, retries and the uploader** ⛔ | both halves' attempt loop, the wire-byte meter, the retry budget, throttling, the floor, the first-byte bound, slow tail, unknown outcomes; `Upload` complete | 7 | 23 | B | 5, 6, 7 |
 | 5 | **Store health** | the step function and its one backoff, probe loops, the failure window, causes, refusal, the two log lines, the `health.Source` | 5 | 13 | C | 7, RFC 8 offload plan epic 21 |
 | 6 | **The fetcher** | fetch resume, the verification re-get, single flight, join, re-home, detach | 9 | 30 | A | 7 |
-| 7 | **Memory bound, `Stats` and the fault sweep** | the per-worker bound, the fit to the transfers pool, the consistent snapshot, the held-pool heap check, the systematic sweep and the store changes, `unit/syncer-allocs` | 4 | 11.5 | B | 9 |
+| 7 | **Memory bound, `Stats` and the fault sweep** | the per-worker bound, the fit to the transfers pool, the lock-free snapshot, the held-pool heap check, the systematic sweep and the store changes, `unit/syncer-allocs` | 4 | 11.5 | B | 9 |
 | 8 | **Integration: the syncer's own** | the two settings; the collector in `internal/node/content` | 2 | 5 | C | RFC 8 offload plan epic 21 |
 | 9 | **E2E green** | B1 to B5 in `syncer-bench`, RFC 3 §8.5's targets recorded | 4 | 10 | team | — |
 | | **Total** | | **49** | **141** | | |
@@ -452,7 +452,7 @@ pkg/syncer/                       RFC 3's contract: Syncer and Flow interfaces, 
                                   StoreID, ErrDrift, Stats                                    (E1)
   imports_test.go                 rule 7's import test                                        (E1)
   pool/                           the implementation: New, Config, Clock                      (E1)
-    stats.go                      the consistent snapshot                                     (E7)
+    stats.go                      the lock-free snapshot                                      (E7)
     flow.go, pool.go              registry, flows, lifecycle, the halves' workers             (E3)
     attempt.go                    attempt loop, wire-byte meter, retry budget, throttle
                                   limit, floor, first byte, slow tail (unexported)           (E4)
@@ -858,7 +858,7 @@ user's decision of 2026-11-26), by §6.1's row "RFC 24's transfers size".
 
 **Expected content:**
 - The per-worker figure (D6's fit deferred).
-- The consistent snapshot behind `Stats`.
+- The lock-free snapshot behind `Stats`.
 - The held-pool heap check.
 - The sweep and the store-change rows.
 - The `unit/syncer-allocs` option (`tier: pr`) in `test/suites.yaml`.

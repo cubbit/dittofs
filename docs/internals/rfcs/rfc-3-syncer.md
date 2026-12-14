@@ -367,7 +367,7 @@ type Syncer interface {
     // backups and re-homes open one.
     OpenFlow(store StoreID, background bool) (Flow, error)
     Close() error // the syncer's own
-    Stats() Stats // a consistent snapshot of the counters of §2.12
+    Stats() Stats // the counters of §2.12, each read atomically
 }
 
 type Flow interface {
@@ -1679,8 +1679,11 @@ the pool is larger than the process can use, and only memory is wasted.
 
 ### 2.12 What the syncer makes observable
 
-The syncer keeps counters, as [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)'s log lines already require, and returns a
-consistent snapshot of them from a `Stats` call on the syncer. It depends on no
+The syncer keeps counters, as [§2.8](#2.8%20An%20unhealthy%20store%20refuses%20work)'s log lines already require, and returns
+them from a `Stats` call on the syncer. Each counter **MUST** be read atomically; the counters are
+not read together, so across fields they can disagree while calls move: a call being dispatched
+may show in neither a store's busy count nor its queue depth. A reader that needs two counters to
+agree reads them where the syncer moves them together, not from one `Stats` call. It depends on no
 metrics library ([§1.4](#1.4%20It%20is%20testable%20on%20its%20own)); the engine exports the snapshot. Taking a snapshot **MUST NOT** take a lock a dispatch
 needs, and its cost **MUST NOT** grow with the number of transfers in flight.
 
