@@ -5,6 +5,8 @@ package fuzz
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // narrowProtocol is a protocol table that expresses only stat, so the
@@ -120,6 +122,24 @@ func TestResolveRefusesGatedOpWithoutOption(t *testing.T) {
 		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
 			t.Errorf("%s resolved without its option, want it refused", s.Op)
 		}
+	}
+}
+
+// A gated operation resolves with its option mounted, and mknod carries the
+// FIFO type bits.
+func TestResolveGatedOpsWithOption(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"mfsymlinks": "yes", "sfu": "yes"})
+	req, err := r.resolve(1, "r1", SideRef, 1, Step{Op: "symlink", Args: map[string]string{"path": "f1", "target": "f0"}})
+	if err != nil || req.Target != "f0" {
+		t.Fatalf("symlink: %+v, %v", req, err)
+	}
+	req, err = r.resolve(1, "r1", SideRef, 1, Step{Op: "mknod", Args: map[string]string{"path": "p0", "mode": "0644", "type": "fifo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Mode&unix.S_IFIFO == 0 || req.Mode&0o777 != 0o644 {
+		t.Fatalf("mknod mode %#o, want 0644|S_IFIFO", req.Mode)
 	}
 }
 

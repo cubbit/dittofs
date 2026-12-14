@@ -396,6 +396,13 @@ func (c *comparer) forget(paths ...string) {
 				}
 			}
 		}
+		// A stat of a link follows it to the target's inode, so a name that
+		// went away must not leave the other end related to a reused number.
+		for l, t := range c.symlink {
+			if c.sameObject(l, p) || c.sameObject(t, p) {
+				delete(c.symlink, l)
+			}
+		}
 	}
 }
 
@@ -430,6 +437,7 @@ func (c *comparer) move(from, to string) {
 	// source's case aliases (so a rename does not leave a stale inode
 	// relation), but a write before the rename is still a write after it.
 	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
+	symlinks := maps.Clone(c.symlink)
 	// Only the source's state survives. The replaced target's marks and
 	// groups must not be carried onto the new name, and a case alias of the
 	// source that is not the source itself is dropped like forget does.
@@ -519,6 +527,17 @@ func (c *comparer) move(from, to string) {
 		}
 	}
 	c.links = nl
+	ns := map[string]string{}
+	for l, t := range symlinks {
+		if np, ok := under(l, from, to); ok {
+			l = np
+		}
+		if np, ok := under(t, from, to); ok {
+			t = np
+		}
+		ns[l] = t
+	}
+	c.symlink = ns
 }
 
 // cloneLinks copies a link-group map for a move to rebuild.
@@ -806,6 +825,10 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 			return div(s, "inode", fmt.Sprintf("same as %s: %v", other, ri == r.Ino),
 				fmt.Sprintf("same as %s: %v", other, di == d.Ino)), nil
 		}
+	}
+	// A stat follows a symlink, so the link and its target name one inode.
+	if t, ok := c.symlink[path]; ok {
+		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
 		notes = append(notes, fmt.Sprintf("blocks: ref %d, dut %d (allocation-dependent)", r.Blocks, d.Blocks))
