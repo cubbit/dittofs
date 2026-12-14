@@ -7,9 +7,11 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -18,9 +20,10 @@ import (
 // fixture of its own, since a destroy outlives it.
 func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	// A data key destroyed while the journal holds chunks its blocks cover:
-	// those extents lose their bit, are not evicted, are offloaded again under
-	// current material and read back; a remote-only chunk it covered reads
-	// Lost, not corrupt.
+	// once the destroy notice's Unmark has run those extents carry no bit,
+	// still read from the journal with no get, are offloaded again under the
+	// fresh current material and read back; a remote-only chunk it covered
+	// reads Lost, not corrupt.
 	t.Run("data-key", func(t *testing.T) {
 		f := offloadFixture(t)
 		_, held := f.File("held")
@@ -34,12 +37,10 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		}
 
 		f.DestroyDataKey(f.Share.Namespace)
-		if got := f.Offloaded(held); len(got) != 0 {
-			t.Errorf("after the destroy the journal marks %v of the held file, want none", got)
-		}
+		unmarked(t, f, held)
 		gets, stop := refuseGets(t, f.Remote())
 		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
-			t.Error("after the destroy the held file reads other than its bytes: it was evicted")
+			t.Error("after the destroy the held file reads other than its bytes: they left the journal")
 		}
 		noGet(t, gets, "the read of the held file after the destroy")
 		stop()
@@ -139,8 +140,8 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		offWrite(t, f, id, 0, p)
 		ageOut(f)
 		f.DestroyCurrent(f.Share.Namespace)
-		if err := f.RunPass(t.Context(), f.Share.ID); err == nil {
-			t.Error("the pass with no current material returned nil, want it refused at Intent")
+		if err := f.RunPass(bounded(t), f.Share.ID); !errors.Is(err, keys.ErrMaterialDestroyed) {
+			t.Errorf("the pass with no current material = %v, want it refused at Intent with %v", err, keys.ErrMaterialDestroyed)
 		}
 		if objs := stored(t, f.Remote()); len(objs) != 0 {
 			t.Errorf("the refused pass stored %v, want nothing put", objs)
@@ -154,9 +155,10 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	})
 }
 
-// A crash after a data key's destroy and before the engine's Unmark of the
-// extents it covered: the reseed clears the bits before any of those extents
-// is evicted, and the content is offered again under current material.
+// A crash after a data key's destroy and before the destroy notice's Unmark
+// of the extents it covered, the Unmark held: the reseed clears the bits
+// before any of those extents is evicted, and the content is offered again
+// under current material.
 func TestRFC8A_DestroyedMaterialCrashBeforeUnmark(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer(), enginetest.WithRefs())
 	_, id := f.File("a")
@@ -164,11 +166,14 @@ func TestRFC8A_DestroyedMaterialCrashBeforeUnmark(t *testing.T) {
 	offWrite(t, f, id, 0, p)
 	ageOut(f)
 	offPass(t, f)
+	entered, release := f.HoldNextUnmark()
 	f.DestroyDataKey(f.Share.Namespace)
+	recv(t, entered, "the destroy notice's Unmark")
 	if got := f.Offloaded(id); len(got) == 0 {
 		t.Fatal("the bits were cleared before the crash, so no crash before Unmark is checked")
 	}
 	f.Crash()
+	release() // the dead process's Unmark, which reaches nothing after the crash
 
 	if got := f.Offloaded(id); len(got) != 0 {
 		t.Errorf("after the restart the journal marks %v, want the reseed to have cleared the destroyed material's bits", got)
@@ -189,13 +194,31 @@ func TestRFC8A_DestroyedMaterialCrashBeforeUnmark(t *testing.T) {
 // §3.2 no gate is safety: with suspension, pins and health gating off and
 // eviction as eager as it can be, every other Group A check passes. The
 // rerun of every TestRFC8A_* row under WithoutGates, each a subtest of this
-// one, is the gates' switch's to build; until then the row is one round trip
-// through the offload path under it.
+// one, is the gates' switch's to build; until it exists the row ends in a
+// failure naming it, so the row stays red after the switch lands, whatever
+// its round trip shows.
 func TestRFC8A_NoGateIsSafety(t *testing.T) {
 	f := enginetest.New(t, enginetest.WithoutGates(), enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
 	p := pattern(mebi, 97)
 	id := cold(t, f, "a", p)
 	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
 		t.Error("with no gate the offloaded and evicted file reads other than its bytes")
+	}
+	t.Error("the Group A rerun under no gates is not built")
+}
+
+// unmarked waits until the journal marks no extent of file id, as a destroy
+// notice's Unmark leaves it. Polling the journal's bits is waiting on that
+// condition; the row fails naming the bits left once the backstop passes.
+func unmarked(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
+	t.Helper()
+	for deadline := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
+		got := f.Offloaded(id)
+		if len(got) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the journal still marks %v of file %v %v after the destroy, want the notice's Unmark to clear them", got, id, backstop)
+		}
 	}
 }

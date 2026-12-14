@@ -11,6 +11,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -18,17 +19,20 @@ import (
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
-// The remote halves of two first-part rows, each a test of its own beside
-// the first part's, whose known failures stay theirs: a red subtest of
-// either would excuse any failure of its body.
+// The remote halves of TestRFC8A_CloneResumedAtAFullLimit and
+// TestRFC8A_RetryLaterAtTheShareLimit, each a test of its own beside them,
+// whose known failures stay theirs: a red subtest of either would excuse any
+// failure of its body.
 
-// journalMax is the fixture journal's maximum, as the fixture sets it.
-const journalMax = 64 * mebi
-
-// capacityDelay reports whether err is the retry-later of capacity.
-func capacityDelay(err error) bool {
-	var d *vfserr.Delay
-	return errors.As(err, &d) && d.Cause == vfserr.DelayCapacity
+// journalMax is the running journal's configured capacity, read from the
+// engine's Stats; the row fails if the journal reports none.
+func journalMax(t *testing.T, f *enginetest.Fixture) int64 {
+	t.Helper()
+	m := f.E.Stats().Journals[f.Dir].Stats.MaxBytes
+	if m == 0 {
+		t.Fatal("the journal reports a capacity of 0 bytes, so no fill is bounded")
+	}
+	return m
 }
 
 // remoteDown fails every put and every probe of the remote store as
@@ -59,12 +63,13 @@ func tryWrite(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.F
 func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64) (int64, error) {
 	t.Helper()
 	p := pattern(pageSize, 80)
-	for ; off < 2*journalMax; off += pageSize {
+	limit := 2 * journalMax(t, f)
+	for ; off < limit; off += pageSize {
 		if err := tryWrite(t, f, s, id, off, p); err != nil {
 			return off, err
 		}
 	}
-	t.Fatalf("no write was refused within %d bytes", 2*journalMax)
+	t.Fatalf("no write was refused within %d bytes", limit)
 	return 0, nil
 }
 
@@ -111,21 +116,37 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	}
 	up := remoteDown(t, f.Remote())
 
+	// The pool refills the content spares those writes' rolls took in real
+	// time, and the clone's sizing takes one at once: started before the
+	// refill lands, it is parked on a backoff no clock here advances. The
+	// pool works in real time and no clock can be injected there, so the
+	// wait polls the real condition.
+	for deadline := time.Now().Add(backstop); f.E.Stats().Journals[f.Dir].Stats.Spares < 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the pool held no content spare for the clone within %v", backstop)
+		}
+	}
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
 	go func() { cloned <- f.E.Clone(ctx, f.Second.ID, src, f.Second.ID, dst, vfserr.Extent{Len: n}) }()
 	recv(t, entered, "the clone's phase 1")
-	if _, err := fillUntilRefused(t, f, f.Second.ID, filler, 0); !capacityDelay(err) {
+	if _, err := fillUntilRefused(t, f, f.Second.ID, filler, 0); !delayed(err, vfserr.DelayCapacity) {
 		t.Fatalf("filling the share with the remote down: %v, want only the capacity delay", err)
 	}
-	// The crash drops what is not durable: the files read after it are
-	// committed first, so the share stays at its limit through the restart.
+	// The crash drops what is not durable, so the files the row reads after
+	// it are synced first, under the backstop since the clone is held; used
+	// is read once the filler is durable, and the share stays at its limit
+	// through the restart.
+	h := f.HandleOf(f.Second.Tag)
 	for _, id := range []entity.FileID{src, other, filler} {
-		if _, _, err := f.E.Commit(ctx, f.Second.ID, id, 0, 2*journalMax); err != nil {
-			t.Fatalf("Commit: %v", err)
+		if _, err := h.Sync(bounded(t), journal.NewFileID(id)); err != nil {
+			t.Fatalf("Sync: %v", err)
 		}
 	}
 	used := f.E.Stats().Journals[f.Dir].Stats.Shares[f.Second.Tag].UsedBytes
+	if used == 0 {
+		t.Fatal("the second share's journal bytes read 0: its stats are missing, so no re-copy could show")
+	}
 	f.CrashAll()
 	release()
 
@@ -140,7 +161,7 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 		what string
 		id   entity.FileID
 	}{{"an open of the destination", dst}, {"a write into the source extent", src}} {
-		if err := tryWrite(t, f, f.Second.ID, w.id, 0, o); !capacityDelay(err) {
+		if err := tryWrite(t, f, f.Second.ID, w.id, 0, o); !delayed(err, vfserr.DelayCapacity) {
 			t.Errorf("%s while the resumed clone waits = %v, want ErrDelay(DelayCapacity), never DelayClone", w.what, err)
 		}
 	}
@@ -170,7 +191,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
 		at, err := fillUntilRefused(t, f, f.Share.ID, id, 0)
-		if !capacityDelay(err) || errors.Is(err, vfserr.ErrNoSpace) {
+		if !delayed(err, vfserr.DelayCapacity) || errors.Is(err, vfserr.ErrNoSpace) {
 			t.Fatalf("the write into a journal full of dirty bytes = %v, want ErrDelay(DelayCapacity), never ErrNoSpace", err)
 		}
 		ageOut(f)
@@ -187,7 +208,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 		up := remoteDown(t, f.Remote())
 		_, id := f.File("a")
 		at, err := fillUntilRefused(t, f, f.Share.ID, id, 0)
-		if !capacityDelay(err) || errors.Is(err, vfserr.ErrNoSpace) {
+		if !delayed(err, vfserr.DelayCapacity) || errors.Is(err, vfserr.ErrNoSpace) {
 			t.Fatalf("the write into a full journal with the remote down = %v, want ErrDelay(DelayCapacity), never ErrNoSpace", err)
 		}
 		// A write whose deadline, on the fixture's clock, passes with the
@@ -200,7 +221,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 			answered <- err
 		}()
 		f.Clock.Advance(deadline)
-		if err := recv(t, answered, "the write past its deadline"); !capacityDelay(err) || errors.Is(err, vfserr.ErrNoSpace) {
+		if err := recv(t, answered, "the write past its deadline"); !delayed(err, vfserr.DelayCapacity) || errors.Is(err, vfserr.ErrNoSpace) {
 			t.Errorf("the write past its deadline with the remote down = %v, want ErrDelay(DelayCapacity), never ErrNoSpace", err)
 		}
 		up()
@@ -212,10 +233,16 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 	})
 
 	// A put refused for quota, for its size (413) or for the credential
-	// (403): the pass meets the store's ErrDenied, never ErrInvalid, and a
-	// write into the full journal answers ErrNoSpace at once: a write that
-	// waited would end at tryWrite's bound. Once the size limit is lifted or
-	// the credential restored, the write succeeds.
+	// (403): the pass meets the store's ErrDenied with the refusal's own
+	// cause, and a write into the full journal answers ErrNoSpace at once: a
+	// write that waited would end at tryWrite's bound. Once the size limit is
+	// lifted or the credential restored, the write succeeds.
+	//
+	// decision: the wrapper answers the put with the DeniedError a store
+	// returns, already classified; reading a service's raw reply as ErrDenied
+	// rather than ErrInvalid is the S3 store's classifier, which RFC 4's suite
+	// holds, and no engine row can reach it. What this row checks is that the
+	// engine carries the refusal and its cause through unchanged.
 	for _, leg := range []struct {
 		name     string
 		cause    remote.Cause
@@ -233,8 +260,9 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 			_, id := f.File("a")
 			offWrite(t, f, id, 0, pattern(mebi, 86))
 			ageOut(f)
-			if err := f.RunPass(t.Context(), f.Share.ID); !errors.Is(err, remote.ErrDenied) || errors.Is(err, remote.ErrInvalid) {
-				t.Errorf("the pass whose puts the store refused for %s = %v, want ErrDenied, not ErrInvalid", leg.cause, err)
+			var denied *remote.DeniedError
+			if err := f.RunPass(bounded(t), f.Share.ID); !errors.As(err, &denied) || denied.Cause != leg.cause || errors.Is(err, remote.ErrInvalid) {
+				t.Errorf("the pass whose puts the store refused for %s = %v, want ErrDenied of cause %s, not ErrInvalid", leg.cause, err, leg.cause)
 			}
 			at, err := fillUntilRefused(t, f, f.Share.ID, id, mebi)
 			if !errors.Is(err, vfserr.ErrNoSpace) {

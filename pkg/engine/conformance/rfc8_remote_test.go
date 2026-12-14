@@ -8,7 +8,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/cubbit/dittofs/pkg/engine"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -21,9 +20,26 @@ import (
 // a fetch is held with a Hold rule on Remote, a chunk corrupted with a Flip.
 // A file evicted after its offload is read from the remote store alone.
 
-// smallK is the store transaction's key budget the one-source-state rows
-// force, so a clone's phase 2 takes many batches.
-const smallK = 8
+// smallBatchEntries is the store transaction's entry limit the clone rows
+// force: less the five records every batch writes, it leaves the store's key
+// budget K at nine, the least above the seven one item needs, so each phase-2
+// batch takes one item of each kind and a clone of n carved chunks takes at
+// least n batches.
+const smallBatchEntries = 14
+
+// bounded is a context that ends at the backstop, so a call that deadlocks
+// against a hold fails the row naming its deadline rather than hanging it.
+func bounded(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), backstop)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// delayed reports whether err is ErrDelay for cause.
+func delayed(err error, cause vfserr.DelayCause) bool {
+	var d *vfserr.Delay
+	return errors.As(err, &d) && d.Cause == cause
+}
 
 // cold writes p at 0 of a new file named name, offloads it whole and evicts
 // it, so a read of it reaches the remote store.
@@ -37,11 +53,30 @@ func cold(t *testing.T, f *enginetest.Fixture, name string, p []byte) entity.Fil
 	return id
 }
 
-// readInto reads into dst from off of file id and answers the bytes read and
-// the error, failing nothing.
+// readInto reads into dst from off of file id under the backstop and answers
+// the bytes read and the error, failing nothing, so a row may call it from a
+// goroutine.
 func readInto(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64, dst []byte) (int, error) {
-	t.Helper()
-	return f.E.Read(t.Context(), f.Share.ID, id, off, dst)
+	return f.E.Read(bounded(t), f.Share.ID, id, off, dst)
+}
+
+// goRead reads into dst from off of file id on its own goroutine, answering
+// the read's error on the channel.
+func goRead(t *testing.T, f *enginetest.Fixture, id entity.FileID, off int64, dst []byte) <-chan error {
+	read := make(chan error, 1)
+	go func() {
+		_, err := readInto(t, f, id, off, dst)
+		read <- err
+	}()
+	return read
+}
+
+// goPass runs one pass over f's share on its own goroutine, answering its
+// error on the channel.
+func goPass(t *testing.T, f *enginetest.Fixture) <-chan error {
+	passed := make(chan error, 1)
+	go func() { passed <- f.RunPass(bounded(t), f.Share.ID) }()
+	return passed
 }
 
 // refuseGets fails every get of the remote store from now on, announcing
@@ -65,6 +100,40 @@ func noGet(t *testing.T, gets <-chan remote.Name, what string) {
 		t.Errorf("%s issued a get of %v, want none", what, name)
 	default:
 	}
+}
+
+// cloneCursor is how far the running clone onto file id has got through its
+// phase 2: the cursor of the file's unfinished removal of kind clone, read
+// from the store, below which every batch has committed.
+func cloneCursor(t *testing.T, f *enginetest.Fixture, id entity.FileID) int64 {
+	t.Helper()
+	for u, err := range f.FS.Store.Content().UnfinishedRemovals(t.Context(), f.Share.ID, uint64(f.Share.Shard)) {
+		if err != nil {
+			t.Fatalf("read the unfinished removals: %v", err)
+		}
+		if u.File == id && u.Removal.Kind == entity.RemoveClone && !u.Removal.Done {
+			return u.Removal.Cursor
+		}
+	}
+	t.Fatalf("the store holds no unfinished clone onto file %v", id)
+	return 0
+}
+
+// cloneOpens is how many opens of file id open state records with no client:
+// the hold a clone takes on its source.
+func cloneOpens(t *testing.T, f *enginetest.Fixture, id entity.FileID) int {
+	t.Helper()
+	recs, err := f.FS.Store.Opens().Of(t.Context(), f.Share.ID, id)
+	if err != nil {
+		t.Fatalf("read the opens of file %v: %v", id, err)
+	}
+	n := 0
+	for _, r := range recs {
+		if r.Client == 0 {
+			n++
+		}
+	}
+	return n
 }
 
 // Offload [0, 4 MiB), overwrite [1, 2 MiB) and Commit, then drop the
@@ -111,13 +180,11 @@ func TestRFC8A_TheOrderOfAReadsSteps(t *testing.T) {
 
 	entered, release := f.HoldBetweenReadSteps()
 	got := make([]byte, len(p))
-	read := make(chan error, 1)
-	go func() {
-		_, err := f.E.Read(t.Context(), f.Share.ID, id, 0, got)
-		read <- err
-	}()
+	read := goRead(t, f, id, 0, got)
 	recv(t, entered, "the read between its journal step and its metadata step")
-	offPass(t, f)
+	if err := f.RunPass(bounded(t), f.Share.ID); err != nil {
+		t.Fatalf("the pass while a read is between its steps: %v", err)
+	}
 	evictMarked(t, f, id, int64(len(p)))
 	release()
 	if err := recv(t, read, "the held read"); err != nil {
@@ -166,10 +233,11 @@ func TestRFC8A_FillCannotFailARead(t *testing.T) {
 	f := offloadFixture(t)
 	p := pattern(mebi, 54)
 	id := cold(t, f, "a", p)
-	f.FailNextFill(errors.New("fixture: the fill failed"))
+	fired := f.FailNextFill(errors.New("fixture: the fill failed"))
 	if got := offRead(t, f, id, 0, mebi); !bytes.Equal(got, p) {
 		t.Error("the read whose fill failed returned other than the fetched bytes")
 	}
+	recv(t, fired, "the failing fill") // else the read was served with no fill to fail
 }
 
 // A write landing while a cold read's fetch is stalled survives the fill
@@ -180,14 +248,12 @@ func TestRFC8A_FillLosesToAWrite(t *testing.T) {
 	id := cold(t, f, "a", p)
 
 	entered, release := holdCalls(t, f.Remote(), "get", 0)
-	read := make(chan error, 1)
-	go func() {
-		_, err := f.E.Read(t.Context(), f.Share.ID, id, 0, make([]byte, mebi))
-		read <- err
-	}()
+	read := goRead(t, f, id, 0, make([]byte, mebi))
 	recv(t, entered, "the cold read's fetch")
 	w := pattern(pageSize, 56)
-	offWrite(t, f, id, 0, w)
+	if err := tryWrite(t, f, f.Share.ID, id, 0, w); err != nil {
+		t.Fatalf("the write while a fetch is stalled: %v", err)
+	}
 	release()
 	if err := recv(t, read, "the read whose fetch was stalled"); err != nil {
 		t.Fatalf("the read whose fetch was stalled: %v", err)
@@ -201,47 +267,51 @@ func TestRFC8A_FillLosesToAWrite(t *testing.T) {
 }
 
 // A chunk relocated twice between a reader's resolution and its get, each
-// old block swept, reads; a truncate between resolution and get reads past
-// end of file, not Lost; a ranged read failing verification is corrupt and
-// not re-resolved.
+// old block swept, reads; a truncate between resolution and get, the block
+// then gone from the store, reads past end of file, not Lost; a ranged read
+// failing verification is corrupt and not re-resolved. The read is held
+// after its resolution and before its get reaches the store, so the get
+// meets the block the relocations or the truncate left absent.
 func TestRFC8A_Reresolution(t *testing.T) {
 	f := offloadFixture(t)
 	r := f.Remote()
 
 	p := pattern(mebi, 57)
 	a := cold(t, f, "a", p)
-	entered, release := holdCalls(t, r, "get", 0)
+	entered, release := f.HoldAfterResolution()
 	got := make([]byte, mebi)
-	read := make(chan error, 1)
-	go func() {
-		_, err := f.E.Read(t.Context(), f.Share.ID, a, 0, got)
-		read <- err
-	}()
-	recv(t, entered, "the read's get after its resolution")
-	f.Relocate(a, 0)
-	f.Relocate(a, 0)
+	read := goRead(t, f, a, 0, got)
+	recv(t, entered, "the read between its resolution and its get")
+	for range 2 {
+		if err := f.Relocate(bounded(t), a, 0); err != nil {
+			t.Fatalf("relocate the read's chunk: %v", err)
+		}
+	}
 	release()
 	if err := recv(t, read, "the read across two relocations"); err != nil || !bytes.Equal(got, p) {
 		t.Errorf("the read across two relocations = %v, or other bytes; want the file's bytes", err)
 	}
 
 	b := cold(t, f, "b", pattern(mebi, 58))
-	entered, release = holdCalls(t, r, "get", 0)
+	block, _ := f.ChunkAt(b, mebi/2)
+	entered, release = f.HoldAfterResolution()
 	answered := make(chan int, 1)
+	failed := make(chan error, 1)
 	go func() {
-		n, err := f.E.Read(t.Context(), f.Share.ID, b, mebi/2, make([]byte, pageSize))
-		if err != nil {
-			n = -1 // a failure, which the row reports below
-		}
+		n, err := readInto(t, f, b, mebi/2, make([]byte, pageSize))
 		answered <- n
+		failed <- err
 	}()
-	recv(t, entered, "the read's get after its resolution")
-	if err := f.E.Truncate(t.Context(), f.Share.ID, b, 0); err != nil {
+	recv(t, entered, "the read between its resolution and its get")
+	if err := f.E.Truncate(bounded(t), f.Share.ID, b, 0); err != nil {
 		t.Fatalf("Truncate between resolution and get: %v", err)
 	}
+	if errs := r.Delete(bounded(t), []remote.Name{block}); errors.Join(errs...) != nil {
+		t.Fatalf("delete the truncated file's block %v: %v", block, errors.Join(errs...))
+	}
 	release()
-	if n := recv(t, answered, "the read across a truncate"); n != 0 {
-		t.Errorf("the read across a truncate answered %d bytes (-1 for an error), want 0: past end of file, not Lost", n)
+	if n, err := recv(t, answered, "the read across a truncate"), <-failed; n != 0 || err != nil {
+		t.Errorf("the read across a truncate = %d bytes, %v; want 0 bytes and no error: past end of file, not Lost", n, err)
 	}
 
 	c := cold(t, f, "c", pattern(mebi, 59))
@@ -279,35 +349,35 @@ func TestRFC8A_ZeroRefUnderAnOverwrite(t *testing.T) {
 	}
 }
 
-// A clone onto F while F is written outside the cloned extent, at a stall
-// before its phase 1 and one between its phases: every acknowledged write
-// outside the extent reads back from the journal, and again after F is
-// offloaded and evicted.
-//
-// ponytail: the fixture's batch hold stops the first batch before it runs and
-// releases every batch at once, so the stall between two batches is the
-// stall before the first; hold between batches once the fixture can.
+// A clone onto a cold F while F is written outside the cloned extent, at a
+// stall before its phase 1, one between its phases and one between two of
+// its phase-2 batches: every acknowledged write outside the extent reads back
+// from the journal, and again after F is offloaded and evicted. F is cold
+// before the clone, so it holds refs outside the extent, which a clone that
+// drops refs by file rather than by extent loses.
 func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
-	f := enginetest.NewWithSmallBatches(t, smallK, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
-	const n = mebi
+	f := enginetest.NewWithSmallBatches(t, smallBatchEntries, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
+	const n = 4 * mebi // at least four carved chunks, so phase 2 takes several batches
 	s := pattern(n, 61)
-	src := cold(t, f, "src", s) // carved, so phase 2 adopts its refs in batches
-	_, dst := f.File("dst")
+	src := cold(t, f, "src", s)
 	want := pattern(3*n, 62)
-	offWrite(t, f, dst, 0, want)
+	dst := cold(t, f, "dst", want)
 	copy(want[n:2*n], s)
 
 	outside := func(off int64, seed uint64) {
 		t.Helper()
 		p := pattern(pageSize, seed)
-		offWrite(t, f, dst, off, p)
+		if err := tryWrite(t, f, f.Share.ID, dst, off, p); err != nil {
+			t.Fatalf("the write at %d outside the cloned extent: %v", off, err)
+		}
 		copy(want[off:], p)
 	}
 	entered, release := f.HoldNextClone()
 	f.HoldBatches()
+	between, next := f.HoldBetweenBatches()
 	cloned := make(chan error, 1)
 	go func() {
-		cloned <- f.E.Clone(t.Context(), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{DstOff: n, Len: n})
+		cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{DstOff: n, Len: n})
 	}()
 	recv(t, entered, "the clone's phase 1")
 	outside(0, 63)
@@ -315,6 +385,9 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	f.WaitHeldBatch()
 	outside(2*n, 64)
 	f.ReleaseBatches()
+	recv(t, between, "the clone between two batches")
+	outside(3*n-pageSize, 65)
+	next()
 	if err := recv(t, cloned, "the clone"); err != nil {
 		t.Fatalf("Clone: %v", err)
 	}
@@ -336,21 +409,14 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 func TestRFC8A_NoPreCloneFill(t *testing.T) {
 	f := offloadFixture(t)
 	_, src := f.File("src")
-	s := pattern(mebi, 65)
+	s := pattern(mebi, 66)
 	offWrite(t, f, src, 0, s)
-	dst := cold(t, f, "dst", pattern(mebi, 66))
+	dst := cold(t, f, "dst", pattern(mebi, 67))
 
 	entered, release := holdCalls(t, f.Remote(), "get", 0)
-	read := make(chan error, 1)
-	go func() {
-		_, err := f.E.Read(t.Context(), f.Share.ID, dst, 0, make([]byte, mebi))
-		read <- err
-	}()
+	read := goRead(t, f, dst, 0, make([]byte, mebi))
 	recv(t, entered, "the demand read's fetch")
-	// A clone that waited for the stalled fetch would end at the backstop.
-	ctx, cancel := context.WithTimeout(t.Context(), backstop)
-	defer cancel()
-	if err := f.E.Clone(ctx, f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: mebi}); err != nil {
+	if err := f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: mebi}); err != nil {
 		t.Fatalf("the clone over a stalled fetch: %v", err)
 	}
 	release()
@@ -367,9 +433,9 @@ func TestRFC8A_NoPreCloneFill(t *testing.T) {
 func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 	f := offloadFixture(t)
 	const n = 4 * mebi
-	first := pattern(n, 67)
+	first := pattern(n, 68)
 	src := cold(t, f, "src", first)
-	over := pattern(mebi, 68)
+	over := pattern(mebi, 69)
 	offWrite(t, f, src, mebi, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, src, mebi, mebi); err != nil {
 		t.Fatalf("Commit of the overwrite: %v", err)
@@ -378,8 +444,8 @@ func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 	f.Crash()
 
 	_, dst := f.File("dst")
-	offWrite(t, f, dst, 0, pattern(n, 69))
-	if err := f.E.Clone(t.Context(), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
+	offWrite(t, f, dst, 0, pattern(n, 70))
+	if err := f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
 		t.Fatalf("the clone of a source with a Lost run: %v, want it to complete", err)
 	}
 	if _, err := readInto(t, f, dst, mebi, make([]byte, mebi)); !errors.Is(err, vfserr.ErrLost) {
@@ -397,44 +463,42 @@ func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 // over a fixture of its own.
 func TestRFC8A_OneSourceState(t *testing.T) {
 	newF := func(t *testing.T) *enginetest.Fixture {
-		return enginetest.NewWithSmallBatches(t, smallK, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
-	}
-	ctx := func(t *testing.T) context.Context { return t.Context() }
-	isDelay := func(err error, cause vfserr.DelayCause) bool {
-		var d *vfserr.Delay
-		return errors.As(err, &d) && d.Cause == cause
+		return enginetest.NewWithSmallBatches(t, smallBatchEntries, enginetest.WithCarver(), enginetest.WithChain(), enginetest.WithSyncer())
 	}
 
-	// Source writes between batches answer ErrDelay, and the destination
-	// equals the source at the clone's start, while an offload of the source
-	// commits during the clone.
+	// Source writes between batch 1 and batch 2 answer ErrDelay, the far one
+	// in a batch not yet run, and the destination equals the source at the
+	// clone's start, while an offload of the source's dirty tail commits
+	// during the clone.
 	//
 	// ponytail: the RFC row clones 1 GiB; the fixture's journal holds 64 MiB,
 	// so the clone is 16 MiB with the far write at 90 % of it, as the row's
-	// [900, 901 MiB) is of 1 GiB. Clone 1 GiB once the fixture's journal can
-	// hold it. The batch hold stops the first batch, as in
-	// TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded.
+	// [900, 901 MiB) is of 1 GiB: at K nine, its sixteen or more carved chunks
+	// take as many batches. Clone 1 GiB once the fixture's journal can hold
+	// it.
 	t.Run("batches", func(t *testing.T) {
 		f := newF(t)
 		const n = 16 * mebi
-		const far = n / 10 * 9
-		s := pattern(n, 70)
+		const far, tail = n / 10 * 9, n - mebi
+		s := pattern(n, 71)
 		_, src := f.File("src")
-		offWrite(t, f, src, 0, s[:n/2])
+		offWrite(t, f, src, 0, s[:tail])
 		ageOut(f)
 		offPass(t, f)
-		offWrite(t, f, src, n/2, s[n/2:]) // dirty, for the pass during the clone
+		offWrite(t, f, src, tail, s[tail:]) // dirty, for the pass during the clone
 		_, dst := f.File("dst")
 
-		f.HoldBatches()
+		between, next := f.HoldBetweenBatches()
 		cloned := make(chan error, 1)
 		go func() {
-			cloned <- f.E.Clone(ctx(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n})
+			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n})
 		}()
-		f.WaitHeldBatch()
+		recv(t, between, "the clone between batch 1 and batch 2")
+		if at := cloneCursor(t, f, dst); at <= 0 || at > far {
+			t.Errorf("between batch 1 and batch 2 the clone has run up to %d, want past 0 and not past the far write at %d", at, far)
+		}
 		for _, off := range []int64{0, far} {
-			_, err := f.E.Write(ctx(t), f.Share.ID, src, off, pattern(mebi, 71), engine.WriteOpts{Done: func() {}})
-			if !errors.Is(err, vfserr.ErrDelay) {
+			if err := tryWrite(t, f, f.Share.ID, src, off, pattern(mebi, 72)); !errors.Is(err, vfserr.ErrDelay) {
 				t.Errorf("a write of the source at %d between batches = %v, want ErrDelay", off, err)
 			}
 		}
@@ -442,7 +506,10 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err := recv(t, goPass(t, f), "the source's offload during the clone"); err != nil {
 			t.Errorf("the source's offload during the clone: %v, want it to commit", err)
 		}
-		f.ReleaseBatches()
+		if got, x := f.Offloaded(src), (entity.Extent{Offset: tail, Length: n - tail}); !covered(got, x) {
+			t.Errorf("after the pass during the clone the journal marks %v of the source, want %v covered", got, x)
+		}
+		next()
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
 		}
@@ -454,12 +521,12 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// A clone of f[0, 4 MiB) onto f[8, 12 MiB) completes.
 	t.Run("self-clone", func(t *testing.T) {
 		f := newF(t)
-		p := pattern(12*mebi, 72)
+		p := pattern(12*mebi, 73)
 		_, id := f.File("f")
 		offWrite(t, f, id, 0, p)
 		ageOut(f)
 		offPass(t, f)
-		if err := f.E.Clone(ctx(t), f.Share.ID, id, f.Share.ID, id, vfserr.Extent{DstOff: 8 * mebi, Len: 4 * mebi}); err != nil {
+		if err := f.E.Clone(bounded(t), f.Share.ID, id, f.Share.ID, id, vfserr.Extent{DstOff: 8 * mebi, Len: 4 * mebi}); err != nil {
 			t.Fatalf("the self-clone: %v", err)
 		}
 		if got := offRead(t, f, id, 8*mebi, 4*mebi); !bytes.Equal(got, p[:4*mebi]) {
@@ -468,25 +535,30 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	})
 
 	// The source unlinked and its last handle closed mid-clone: the clone
-	// completes, and the source's release, pending while it runs, finishes
-	// after it.
+	// completes, the release stays pending while it runs, and the source is
+	// released after it.
 	t.Run("unlink-and-close", func(t *testing.T) {
 		f := newF(t)
-		s := pattern(4*mebi, 73)
+		s := pattern(4*mebi, 74)
 		src := cold(t, f, "src", s)
 		_, dst := f.File("dst")
 		f.HoldBatches()
 		cloned := make(chan error, 1)
 		go func() {
-			cloned <- f.E.Clone(ctx(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
+			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
 		}()
 		f.WaitHeldBatch()
-		if _, err := f.FS.Store.Namespace().Unlink(ctx(t), f.FS.Admin, f.FS.Root, []byte("src")); err != nil {
+		if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("src")); err != nil {
 			t.Fatalf("unlink the source: %v", err)
 		}
-		retry, err := f.E.Delete(ctx(t), f.Share.ID, src) // its last handle closed
+		retry, err := f.E.Delete(bounded(t), f.Share.ID, src) // its last handle closed
 		if err != nil || retry == nil {
 			t.Fatalf("the release of the cloning source = %v, %v; want it answered pending", retry, err)
+		}
+		select {
+		case got := <-retry:
+			t.Fatalf("the pending release yielded %v while the clone's batches were held, want nothing", got)
+		default:
 		}
 		f.ReleaseBatches()
 		if err := recv(t, cloned, "the clone"); err != nil {
@@ -495,34 +567,42 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the unlinked source")
 		}
-		if err := recv(t, retry, "the source's release after the clone"); err != nil && !isDelay(err, vfserr.DelayClone) {
-			t.Errorf("the source's release after the clone = %v, want it released or answered DelayClone", err)
+		got := recv(t, retry, "the source's release after the clone")
+		if delayed(got, vfserr.DelayClone) {
+			again, err := f.E.Delete(bounded(t), f.Share.ID, src)
+			if err == nil && again != nil {
+				err = recv(t, again, "the source's release run again")
+			}
+			got = err
+		}
+		if got != nil {
+			t.Errorf("the source's release after the clone = %v, want it released", got)
 		}
 	})
 
 	// The source unlinked with no open while the clone is stalled before
-	// phase 1, its Release stalled once called: the release is pending, its
-	// channel silent until the clone is answered, then ErrDelay(DelayClone);
-	// run again while Release is stalled it is refused and the source still
-	// held; once Release returns the source is an orphan and the release run
-	// then releases it, with no restart.
+	// phase 1, its Release of the source stalled once called: the release is
+	// pending, its channel silent until the clone is answered, then
+	// ErrDelay(DelayClone); run again while Release is stalled it is refused
+	// and the source still held; once Release returns open state holds no
+	// clone's open of the source, and the release run then releases it, with
+	// no restart.
 	t.Run("stalled-release", func(t *testing.T) {
 		f := newF(t)
-		s := pattern(4*mebi, 74)
+		s := pattern(4*mebi, 75)
 		src := cold(t, f, "src", s)
 		_, dst := f.File("dst")
 		entered, releaseClone := f.HoldNextClone()
 		cloned := make(chan error, 1)
 		go func() {
-			cloned <- f.E.Clone(ctx(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
+			cloned <- f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: 4 * mebi})
 		}()
 		recv(t, entered, "the clone's phase 1")
-		orphan, err := f.FS.Store.Namespace().Unlink(ctx(t), f.FS.Admin, f.FS.Root, []byte("src"))
-		if err != nil {
+		if _, err := f.FS.Store.Namespace().Unlink(t.Context(), f.FS.Admin, f.FS.Root, []byte("src")); err != nil {
 			t.Fatalf("unlink the source: %v", err)
 		}
 		stalled, releaseRelease := f.HoldNextRelease()
-		retry, err := f.E.Delete(ctx(t), f.Share.ID, src)
+		retry, err := f.E.Delete(bounded(t), f.Share.ID, src)
 		if err != nil || retry == nil {
 			t.Fatalf("the release of the cloning source = %v, %v; want it answered pending", retry, err)
 		}
@@ -535,42 +615,37 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
 		}
-		if got := recv(t, retry, "the pending release"); !isDelay(got, vfserr.DelayClone) {
+		if got := recv(t, retry, "the pending release"); !delayed(got, vfserr.DelayClone) {
 			t.Errorf("the pending release yielded %v, want ErrDelay(DelayClone)", got)
 		}
 
 		run := make(chan error, 1)
 		go func() {
-			retry, err := f.E.Delete(ctx(t), f.Share.ID, src)
+			retry, err := f.E.Delete(bounded(t), f.Share.ID, src)
 			if err == nil && retry != nil {
 				err = <-retry
 			}
 			run <- err
 		}()
 		recv(t, stalled, "the clone's Release of its source")
-		if _, err := f.E.Delete(ctx(t), f.Share.ID, src); err == nil {
+		if _, err := f.E.Delete(bounded(t), f.Share.ID, src); err == nil {
 			t.Error("the release run again while Release is stalled was not refused")
 		}
 		if got := offRead(t, f, src, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the source's content is not held while its Release is stalled")
 		}
-		releaseRelease()
-		if orphan.File != src {
-			t.Errorf("open state reports %v the orphan, want the source %v", orphan.File, src)
+		if n := cloneOpens(t, f, src); n != 1 {
+			t.Errorf("while Release is stalled open state holds %d clone opens of the source, want the clone's one", n)
 		}
+		releaseRelease()
 		if err := recv(t, run, "the release run after Release returned"); err != nil {
 			t.Errorf("the release run after Release returned = %v, want the source released with no restart", err)
+		}
+		if n := cloneOpens(t, f, src); n != 0 {
+			t.Errorf("after Release returned open state holds %d clone opens of the source, want none: the source an orphan", n)
 		}
 		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the released source")
 		}
 	})
-}
-
-// goPass runs one pass over f's share on its own goroutine, answering its
-// error on the channel.
-func goPass(t *testing.T, f *enginetest.Fixture) <-chan error {
-	passed := make(chan error, 1)
-	go func() { passed <- f.RunPass(t.Context(), f.Share.ID) }()
-	return passed
 }

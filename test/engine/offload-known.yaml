@@ -322,5 +322,5 @@
   status: fail
   fix: planned
   category: feature
-  reason: 'RFC 8 section 3.2 no gate is safety: with suspension, pins and health gating off and eviction as eager as possible, every other Group A check passes. Lands as the refusal of WithoutGates; epic 16 builds the gates'' switch, reruns every TestRFC8A_ row under it as a subtest of this one, and gives each subtest that then fails its own entry, which turns this entry into theirs.'
+  reason: 'RFC 8 section 3.2 no gate is safety: with suspension, pins and health gating off and eviction as eager as possible, every other Group A check passes. Lands as the refusal of WithoutGates, its first check today. The row ends in a failure naming the missing rerun, ''the Group A rerun under no gates is not built'', so it stays red once the switch lands: epic 16, building the switch, rewrites this message to that text, and the change that reruns every TestRFC8A_ row under the switch as a subtest of this one removes that failure and gives each subtest that then fails its own entry.'
   issue: '#6280'

@@ -990,6 +990,16 @@ func (f *Fixture) Crash(opts ...kit.CrashOption) {
 	}
 }
 
+// CrashAll is Crash, except that the restart's Start is handed every share
+// the fixture had bound, the second included, so whatever start resumes on
+// either runs in Start rather than at a later Bind. opts are the seam's crash
+// variants. It refuses by name until the fixture's restart binds every
+// share.
+func (f *Fixture) CrashAll(opts ...kit.CrashOption) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the restart of every bound share"))
+}
+
 // CrashOption is a variant of a crash.
 type CrashOption = kit.CrashOption
 

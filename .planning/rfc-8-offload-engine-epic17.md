@@ -416,7 +416,7 @@ pkg/engine/
 pkg/engine/enginetest/
   fake.go                           T17.5  the in-memory journal's Fill and the Fill fault wrapper; T17.6 its Extents
   journal_test.go                   T17.5, T17.6  Fill and Extents agreement with the real journal
-  offload.go                        T17.9  FailNextFill, HoldBetweenReadSteps, HoldNextRelease, Evict
+  offload.go                        T17.9  FailNextFill, HoldBetweenReadSteps, HoldAfterResolution, HoldNextRelease, HoldBetweenBatches, ChunkAt, Evict
   components.go                     T17.6  WithoutReadahead
 pkg/engine/conformance/
   rfc8_cover_test.go                T17.2  TestRFC8A_CarvedRunFailsUnavailable becomes the carved row's fetch test
@@ -863,10 +863,15 @@ test/engine/known.yaml              T17.9  entries removed or their messages rew
 - **Covers:** R50 to R63.
 - **Deliverables:** `fill` answering fill whatever its inputs when `Deps.Gates` is ungated (epic
   16's D6). Epic 12's proposed controls made real in `enginetest/offload.go`: `FailNextFill(err
-  error)`, T17.5's kind-3 wrapper around the handle's `Fill`, over the real journal's handle;
+  error) (fired <-chan struct{})`, T17.5's kind-3 wrapper around the handle's `Fill`, over the real
+  journal's handle, closing `fired` once it failed;
   `HoldBetweenReadSteps() (entered <-chan struct{}, release func())`, the per-instance hook T17.2
-  added; `HoldNextRelease() (entered <-chan struct{}, release func())` on a clone's
-  `CloneHold.Release`; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
+  added; `HoldAfterResolution() (entered <-chan struct{}, release func())`, a per-instance hook
+  between a read's resolution and its first get; `HoldNextRelease() (entered <-chan struct{},
+  release func())` on a clone's `CloneHold.Release`; `HoldBetweenBatches() (entered <-chan
+  struct{}, release func())`, the removal loop held between a clone's first and second phase-2
+  batches; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at int64)`, read from the
+  chunk record; `Evict(id entity.FileID)` through the real journal's `Release`, refused by the
   journal until S6. `Relocate` stays refused by name, and the relocation leg moves out of `TestRFC8A_Reresolution`
   into `TestRFC8A_ReresolutionRelocation`, in an `engine_offload` file, with its own
   `offload-known.yaml` entry (D2), whose `issue:`
