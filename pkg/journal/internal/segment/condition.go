@@ -304,13 +304,15 @@ func (p *Pool) conditioner() {
 
 // condition writes zeros over every byte of spare id, condChunk at a time,
 // syncing each condPiece as a conditioned make does, and marks it conditioned
-// once the last write is synced. Between two writes, and before each sync it
-// makes, it stops if a take claimed the spare, the pay-off rule paused, or
-// the pool stopped: the spare is then of the allocated grade still, whatever
+// once the last write is synced. Before each write, and before each piece's
+// sync, it stops if a take claimed the spare, the pay-off rule paused, or the
+// pool stopped: the spare is then of the allocated grade still, whatever
 // share of its blocks the writes reached, for a block written with zeros and
-// one unwritten both read as zeros. A write or sync that fails leaves it so
-// too, logged: the conditioning is an optimisation, never a spare's validity.
-// It reports false only for such a failure.
+// one unwritten both read as zeros. The final sync has no such check before
+// it: a claim or a stop skips it, a pause does not, for the pause can land
+// with the last byte written already. A write or sync that fails leaves the
+// spare allocated too, logged: the conditioning is an optimisation, never a
+// spare's validity. It reports false only for such a failure.
 //
 // ponytail: a conditioning cut short keeps no progress: the spare's next
 // conditioning writes it again from its first byte, and one the pay-off
@@ -364,6 +366,13 @@ func (p *Pool) condition(id core.SegmentID) bool {
 	// on, or claimed it already, waits for nothing more.
 	// A stopping pool skips the last sync: the spare stays of the allocated
 	// grade, and Stop does not wait for that last piece's flush.
+	//
+	// decision: a pause does not skip the last sync, where a claim and a stop
+	// do. A pause can land during the last piece's writes, every byte written
+	// already, and a spare abandoned there pays a whole cap at its next
+	// conditioning where the sync pays one piece. Overturned by a trace
+	// showing pauses landing in a spare's last piece often enough that the
+	// cap's rewrite is the load's cost.
 	p.mu.Lock()
 	whole := off == size && err == nil && !p.cond.claimed && !p.stopped
 	p.releaseLocked()
