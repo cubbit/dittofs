@@ -2,6 +2,7 @@ package enginetest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -152,7 +153,7 @@ func TestShareOpensCountsEveryProcess(t *testing.T) {
 }
 
 // CrashAfter runs its change once, between the old engine's stop and the new
-// one's start, without waiting on what a stalled store owes, and the engine
+// one's start, with a stalled store's commits still owed, and the engine
 // after it serves.
 func TestCrashAfterRunsTheChangeWithTheProcessStopped(t *testing.T) {
 	f := New(t)
@@ -177,5 +178,52 @@ func TestCrashAfterRunsTheChangeWithTheProcessStopped(t *testing.T) {
 	}
 	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, []byte("after"), engine.WriteOpts{Done: func() {}}); err != nil {
 		t.Errorf("a write after the crash: %v", err)
+	}
+}
+
+// RestartAnsweringStart answers a Start that fails, here on its store
+// transaction, as its error rather than failing the test, and a later Restart
+// serves again.
+func TestRestartAnsweringStartAnswersStartsError(t *testing.T) {
+	f := New(t)
+	ran := false
+	err := f.RestartAnsweringStart(func() {
+		ran = true
+		f.FailUpdatesSetting(func([]byte) bool { return true })
+	})
+	if !ran {
+		t.Fatal("the change did not run")
+	}
+	if !errors.Is(err, ErrMatchedUpdate) {
+		t.Fatalf("RestartAnsweringStart with every update failing = %v, want the injected %v", err, ErrMatchedUpdate)
+	}
+	if f.E != nil {
+		t.Error("an engine runs after the failed Start")
+	}
+	f.FailUpdatesSetting(nil)
+	f.Restart()
+	_, id := f.File("a")
+	if _, err := f.E.Write(t.Context(), f.Share.ID, id, 0, []byte("x"), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Errorf("a write after the restart that followed the failed Start: %v", err)
+	}
+}
+
+// EvictOn releases through the handle of the tag it is given: a file of the
+// second share is evicted through the second share's handle, and the first
+// share's tag has no handle that holds it.
+func TestEvictOnReleasesThroughTheTagsHandle(t *testing.T) {
+	f := New(t)
+	if err := f.E.Bind(t.Context(), f.Second); err != nil {
+		t.Fatalf("Bind the second share: %v", err)
+	}
+	_, file := f.FS.Create(t, f.FS.Admin, f.SecondRoot, "b", metadata.Regular(0o644))
+	if _, err := f.E.Write(t.Context(), f.Second.ID, file.ID, 0, make([]byte, 4096), engine.WriteOpts{Done: func() {}}); err != nil {
+		t.Fatalf("write to the second share: %v", err)
+	}
+	if err := f.EvictOn(f.Second.Tag, file.ID); err != nil {
+		t.Errorf("EvictOn the second share's tag: %v", err)
+	}
+	if err := f.EvictOn(journal.ShareTag(1<<30), file.ID); err == nil {
+		t.Error("EvictOn a tag no handle was opened on succeeded, want its error")
 	}
 }

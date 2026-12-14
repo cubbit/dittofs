@@ -41,18 +41,21 @@ func (f *Fixture) AcknowledgeLoss(dir string) error {
 // AcknowledgeRange is the operator's acknowledgement that n bytes at off of
 // segment, the name the journal's journal_range_unreadable condition gives,
 // on device dir are lost, so the retried open drops them as lost rather than
-// waiting for them to read. It refuses by name until RFC 28's plan builds the
-// acknowledgement's trigger, which the engine's AcknowledgeUnreadable waits on.
+// waiting for them to read. It refuses by name until an operator's
+// acknowledgement of an unread range can be recorded for the open to read.
 func (f *Fixture) AcknowledgeRange(dir, segment string, off, n int64) error {
 	return errors.New(refuse("the unread range's acknowledgement"))
 }
 
 // RestartAnsweringStart is RestartAfter, except that it answers the new
 // process's Start error rather than failing the test on it, so a row can
-// assert a Start that must fail. It refuses by name until the fixture's start
-// hands Start's error back.
+// assert a Start that must fail. After an error no engine runs; a later
+// Restart starts one.
 func (f *Fixture) RestartAnsweringStart(change func()) error {
-	return errors.New(refuse("the restart answering Start's error"))
+	f.t.Helper()
+	f.stop(true)
+	change()
+	return f.startOrErr()
 }
 
 // ReopenOwingReconcile stops the process and starts a new one over a journal
@@ -67,8 +70,10 @@ func (f *Fixture) ReopenOwingReconcile() {
 // HoldNextVisit holds the next visit of file id, the metadata reconcile's or
 // the reseed's, once it begins, until release is called; entered is closed
 // once the visit reaches the hold. A row arms it before the restart whose
-// walk would visit the file. It refuses by name until a file's visit can be
-// held.
+// walk would visit the file. One hold per file at a time: a second armed on
+// the same file before the first is released is undefined, so a row releases
+// the first before it arms the next. It refuses by name until a file's visit
+// can be held.
 func (f *Fixture) HoldNextVisit(id entity.FileID) (entered <-chan struct{}, release func()) {
 	f.t.Helper()
 	f.t.Fatal(refuse("the hold of a file's visit"))

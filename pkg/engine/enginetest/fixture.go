@@ -811,7 +811,7 @@ func (k *failingKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 			return err
 		}
 		if w.hit {
-			return errors.New("fixture: an injected store failure of a matched key")
+			return ErrMatchedUpdate
 		}
 
 		return nil
@@ -1020,18 +1020,12 @@ func (f *Fixture) Crash(opts ...kit.CrashOption) {
 
 // CrashAfter is Crash, with change run over the crashed journal directory and
 // the store after the old engine stops and before the new one starts: a
-// device that dies with the process, which a clean stop would have waited on.
+// device that dies with the process.
 func (f *Fixture) CrashAfter(change func()) {
 	f.t.Helper()
-	f.crashed.Store(true)
-	f.kv.left.Store(-1)
-	f.kv.setting.Store(nil)
-	if err := f.Seam.Crash(); err != nil {
-		f.t.Fatalf("fixture: crash: %v", err)
+	if refused := f.crash(change); refused != nil {
+		f.t.Fatalf("fixture: crash: %v", refused)
 	}
-	f.stop(false)
-	change()
-	f.start()
 }
 
 // CrashAll is Crash, except that the restart's Start is handed every share
@@ -1059,6 +1053,13 @@ var (
 // with none, which keeps no unsynced write, and returns the refusal.
 func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 	f.t.Helper()
+	return f.crash(nil, opts...)
+}
+
+// crash simulates the power loss, stops the old engine, runs change, if
+// any, and starts a new process; it answers the disk's refusal of opts.
+func (f *Fixture) crash(change func(), opts ...kit.CrashOption) (refused error) {
+	f.t.Helper()
 	f.crashed.Store(true) // before the crash, so nothing the old engine runs meanwhile reaches the store
 	f.kv.left.Store(-1)
 	f.kv.setting.Store(nil)
@@ -1073,6 +1074,9 @@ func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 	}
 
 	f.stop(false)
+	if change != nil {
+		change()
+	}
 	f.start()
 
 	return refused
@@ -1231,6 +1235,15 @@ func (f *Fixture) Committed(h entity.Handle) entity.File {
 // is asked for, then starts them in that order. It wraps a composed Deps
 // field, never replaces it, so what production composes runs in every row.
 func (f *Fixture) start() {
+	f.t.Helper()
+	if err := f.startOrErr(); err != nil {
+		f.t.Fatalf("fixture: start: %v", err)
+	}
+}
+
+// startOrErr is start, answering Start's error rather than failing the test;
+// on that error no engine is left running.
+func (f *Fixture) startOrErr() error {
 	t := f.t
 	t.Helper()
 	ctx := t.Context()
@@ -1361,7 +1374,7 @@ func (f *Fixture) start() {
 		shares = append(shares, refused)
 	}
 	if err := content.Start(ctx, f.Opens, e, sink, order, shares); err != nil {
-		t.Fatalf("fixture: start: %v", err)
+		return err
 	}
 	f.E = e
 	if f.svc == nil {
@@ -1377,6 +1390,7 @@ func (f *Fixture) start() {
 		}
 		f.serving = true
 	}
+	return nil
 }
 
 // journalOptions are the options every journal of the fixture's directory
@@ -1595,6 +1609,10 @@ func (c fencedContent) PruneRemovals(ctx context.Context, share entity.ShareID, 
 }
 
 // errFaulted is what a store call FailWrites fails answers.
+// ErrMatchedUpdate is the failure of an Update that FailUpdatesSetting's match
+// accepted, so a row can tell its injected refusal from any other.
+var ErrMatchedUpdate = errors.New("fixture: an injected store failure of a matched key")
+
 var errFaulted = errors.New("fixture: an injected store failure")
 
 // FailWrites makes every write transaction of the store fail at once from

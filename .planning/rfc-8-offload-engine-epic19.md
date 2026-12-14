@@ -418,7 +418,7 @@ pkg/engine/
   share.go, unbind.go     T19.12 Bind's takeover, Unbind's cancel, Drop's wait
   close.go                T19.3  the reseed joined; T19.12 the closing handles joined
   health.go               T19.11 journal_unreconciled
-  enginetest/             T19.2  WithRefs, DropRefs; T19.3 HoldNextVisit; T19.6 WithDevices(n), DeviceOf, RestartAnsweringStart; T19.8 AcknowledgeLoss; T19.10 ReopenOwingReconcile, ImportRef; T19.12 the two reconcile holds
+  enginetest/             T19.2  WithRefs, DropRefs; T19.3 HoldNextVisit; T19.6 WithDevices(n), DeviceOf; T19.8 AcknowledgeLoss; T19.10 ReopenOwingReconcile, ImportRef; T19.12 the two reconcile holds
   enginetest/journal.go   T19.3  MarkOffloaded; T19.10 DropOlder, Reconciled, each after its suite row
   conformance/            the rows' entries removed, each with the subtask that turns it green
 test/engine/offload-known.yaml  T19.2  messages rewritten; T19.4 to T19.12 entries removed

@@ -528,9 +528,10 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `(entered <-chan struct{}, release func())`), T19.12; `ImportRef(share entity.ShareID, id
   entity.FileID, version uint64)`, T19.10; `DeviceOf(share entity.ShareID) string` (the second
   device's directory), T19.6; `DropRefs(id entity.FileID)` (a file's refs deleted behind the journal,
-  for the reseed legs), T19.2; `RestartAnsweringStart(change func()) error` (a restart that answers
-  Start's error rather than failing the row, for the failed-start leg of R35), T19.6. Every hold is
-  armed before the reopen or restart whose walk would pass its point. Real from the start:
+  for the reseed legs), T19.2. Every hold is armed before the reopen or restart whose walk would
+  pass its point, one hold per file at a time. Real from the start: `RestartAnsweringStart(change
+  func()) error`, a restart that answers Start's error, for the failed-start leg of R35, with
+  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`;
   `ShareOpens(tag) int64`, the journal `Share` opens of a tag by every process, read through the
   fixture's open callback, which R34's one handle and handle opened after the close are asserted on;
   `CrashAfter(change func())`, a crash with a change made while no process runs, and `Unstall()`,
@@ -553,11 +554,17 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   - The first part's `TestRFC8A_JournalGone`, `TestRFC8A_AttachAfterDeviceLoss` and
     `TestRFC8A_UnsuitableJournalAtStart` are untouched and green (D5).
   - Legs written narrower than their RFC row, each for the reason given, which the epic turning
-    the row green settles: R33's eviction leg is left to R37's rows, as the fixture's `Evict` calls
-    the journal's `Release` and would skip the visit the leg checks; R34's "the handle is closed
+    the row green settles: R33's eviction leg is driven by the engine's eviction on occupancy, never
+    the fixture's `Evict`, which calls the journal's `Release` and would skip the visit; the
+    operations-visit-first legs pin no sentinel file, since every hold is armed before the reopen,
+    so a visit is held whether the walk or the operation begins it and an operation that skips it
+    answers while the hold is on; R34's "the handle is closed
     once" has no fixture record of closes, only of opens (`ShareOpens`); R36's condition is checked
     to name the segment, not the range, as `journal_range_unreadable`'s detail has no fixed form yet,
-    and the acknowledged leg acknowledges the whole segment, which `FailReads` makes unreadable.
+    and the acknowledged leg acknowledges the whole segment, which `FailReads` makes unreadable,
+    rather than a range read from the condition, which carries no structured range; R32's
+    rm-row check holds on any engine while the fixture's restart hands `Start` only the first
+    share, until `CrashAll` (epic 18) hands it every bound share.
 - **Tests:** the eight rows, red. Doubles: the fixture's fault `kv.KV` and the journal's crash
   seam, kind 3.
 - **Rules:** rule 8, every leg runs over the real journal on a real directory.

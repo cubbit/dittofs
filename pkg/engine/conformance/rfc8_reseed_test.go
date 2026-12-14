@@ -35,7 +35,6 @@ func TestRFC8C_Reseed(t *testing.T) {
 
 	// Armed before the restart, whose walk starts at once.
 	entered, release := f.HoldNextVisit(a)
-	defer release()
 	f.Restart()
 	recv(t, entered, "the reseed's visit of a")
 	settled(t, "the reseed has visited every file but a", func() bool {
@@ -43,11 +42,16 @@ func TestRFC8C_Reseed(t *testing.T) {
 	})
 	// The engine evicts on occupancy, as TestRFC14_L9 has it do: filling the
 	// journal must take b's visited extents while a's visit is held.
+	// The fixture's share has no journal limit, so a write refused here is
+	// refused for the journal's capacity, which eviction relieves.
 	_, filler := f.File("filler")
-	_, _ = fillUntilRefused(t, f, f.Share.ID, filler, 0) // the refusal is the row's input: the journal is full
-	if got := f.Offloaded(b); len(got) != 0 {
-		t.Errorf("b's visited extents %v are still held while a's visit is: the engine did not evict them once b's visit ended", got)
-	}
+	off := int64(0)
+	settled(t, "the engine evicts b's visited extents while a's visit is held", func() bool {
+		if err := boundedWrite(t, f, f.Share.ID, filler, off, pattern(fileSize, 452)); err == nil {
+			off += fileSize
+		}
+		return len(f.Offloaded(b)) == 0
+	})
 	release()
 	settled(t, "the reseed ends", func() bool { return f.E.Stats().Journals[f.Dir].ReseedFilesRemaining == 0 })
 

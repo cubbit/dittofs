@@ -148,14 +148,22 @@ func TestRFC8B_RepackReserveOverReleasedSegments(t *testing.T) {
 			t.Fatalf("Evict %v: %v", id, err)
 		}
 	}
-	// The rest of the journal filled with dirty bytes the remote cannot take,
-	// so only a repack of the released segments makes room for the third share.
+	// The journal's free bytes filled, exactly, with dirty bytes the remote
+	// cannot take, so only a repack of the released segments makes room for
+	// the third share; the fill itself needs no repack.
 	remoteDown(t, f.Remote())
-	_, filler := f.File("filler")
-	if _, err := fillUntilRefused(t, f, f.Share.ID, filler, 0); err == nil {
-		t.Fatal("filling the journal with the remote down was never refused")
-	}
 	repacked := journalOf(t, f).Counters.RepackedBytes
+	st := journalOf(t, f)
+	_, filler := f.File("filler")
+	page := pattern(pageSize, 335)
+	for off := int64(0); off+pageSize <= st.MaxBytes-st.UsedBytes; off += pageSize {
+		if err := boundedWrite(t, f, f.Share.ID, filler, off, page); err != nil {
+			t.Fatalf("filling the journal's free bytes, at %d of %d: %v", off, st.MaxBytes-st.UsedBytes, err)
+		}
+	}
+	if got := journalOf(t, f).Counters.RepackedBytes; got != repacked {
+		t.Fatalf("the journal repacked %d bytes while its free bytes were filled, want none", got-repacked)
+	}
 
 	third, root := addThird(t, f)
 	_, file := f.FS.Create(t, f.FS.Admin, root, "third", metadata.Regular(0o644))

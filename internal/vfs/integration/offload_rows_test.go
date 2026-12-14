@@ -30,7 +30,7 @@ func TestV20OffloadHalf(t *testing.T) {
 			t.Fatalf("a write past the limit with dirty bytes = %v, want ErrDelay (DelayCapacity)", err)
 		}
 		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
-		if err := c.RunPass(t.Context(), c.Share.ID); err != nil {
+		if err := c.RunPass(bounded(t), c.Share.ID); err != nil {
 			t.Fatalf("offload pass: %v", err)
 		}
 		if _, err := c.write(t, c.admin, g, 0, p); err != nil {
@@ -52,7 +52,7 @@ func TestV20OffloadHalf(t *testing.T) {
 		for i := range 2 {
 			// A pass that fails as transient is what shows the engine the store
 			// is unreachable; the write after it is past the store's deadline.
-			if err := c.RunPass(t.Context(), c.Share.ID); !errors.Is(err, remote.ErrTransient) {
+			if err := c.RunPass(bounded(t), c.Share.ID); !errors.Is(err, remote.ErrTransient) {
 				t.Fatalf("pass %d with the store unreachable = %v, want it failing as transient", i, err)
 			}
 			c.Clock.Advance(passBound)
@@ -70,7 +70,7 @@ func TestV20OffloadHalf(t *testing.T) {
 		failPuts(t, c.Remote(), remote.ErrDenied)
 		fillDirty(t, c, h)
 		c.Clock.Advance(enginetest.ShareSettings.MaxAge)
-		_ = c.RunPass(t.Context(), c.Share.ID) // denied: its error is the row's input, not its check
+		_ = c.RunPass(bounded(t), c.Share.ID) // denied: its error is the row's input, not its check
 		// A refusal that waits for the share's pass asks the clock for a tenth of
 		// passBound; one answered at once never does.
 		waited := c.Clock.Armed(passBound / 10)

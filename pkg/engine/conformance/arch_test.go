@@ -5,9 +5,7 @@
 // composes it, through the fixture.
 //
 // Every test here that fails is a known failure until the behaviour it checks
-// lands, and is listed until then: an engine_conformance test in
-// test/engine/known.yaml, an engine_offload test, one of the offload rows, in
-// test/engine/offload-known.yaml.
+// lands, and is listed in test/engine/known.yaml until then.
 package conformance
 
 import (
