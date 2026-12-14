@@ -2835,9 +2835,12 @@ func (r *run) turnStarted(fc *mFC, before int64, released bool) {
 func (r *run) check() {
 	m := r.m
 
-	// Requeued entries are waiters past the bound, at most one per worker:
-	// every other waiter stays within the bound, and waiters and running
-	// transfers together within the bound plus the pool.
+	// Requeued entries are waiters past the bound: every other waiter stays
+	// within the bound, and waiters and running transfers together within
+	// the bound plus the pool. The second implies S20 as amended, waiters
+	// within the bound beside at most one requeued throttled transfer per
+	// worker, since it allows at most the pool past the bound, and fewer
+	// while transfers run.
 	kept := 0
 	for _, me := range m.entries {
 		if me.kept {
