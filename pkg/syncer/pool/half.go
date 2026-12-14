@@ -159,8 +159,7 @@ type storeHalf struct {
 	refused [sched.NumReasons]atomic.Uint64 // by sched.Reason; None unused
 
 	// The estimate, under the half's lock: running means of the bytes and
-	// the time in the store (the worker-time for an upload) of the
-	// transfers folded, and the rate they give.
+	// the time in the store of the transfers folded, and the rate they give.
 	bytes, nanos float64
 	rate         int64
 }
@@ -178,9 +177,8 @@ const meanWeight = 8
 // link, and exact as a float64.
 const maxRate = 1 << 62
 
-// fold folds a transfer that moved bytes in took, its time in the store (the
-// worker-time for an upload), into the store's estimate and returns the rate
-// it gives, at least 1, from means seeded by addStore. The caller holds the
+// fold folds a transfer that moved bytes in took into the store's estimate
+// and returns the rate it gives, at least 1, from means seeded by addStore. The caller holds the
 // half's lock and folds only a transfer with bytes and took both positive.
 //
 // ponytail: a mean with a fixed weight lags a store whose speed changes faster

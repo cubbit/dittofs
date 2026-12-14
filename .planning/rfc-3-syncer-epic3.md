@@ -423,15 +423,15 @@ already state with their two exceptions.
   it keeps R19; R23 is judged against the quantum used (§9). Prior art: Linux's timer wheel buckets
   by magnitude (from memory). "Work waiting" in R19 means on the ring: a store off it at its cap
   is in no bucket and not counted, and the quantum rises when it rejoins.
-- **D5, the estimate is a running mean per store and direction.** Each ended transfer that held
-  its slot for a positive time and moved at least one byte, whatever its outcome, folds its bytes,
+- **D5, the estimate is a running mean per store and direction.** Each ended transfer that spent
+  a positive time in the store and moved at least one byte, whatever its outcome, folds its bytes,
   from the `Meter` T3.5 passes in (E1's surface, RFC 3 §2.4), and its time in the store, from the
   injected clock, into two means with weight one eighth, one of bytes and one of that time,
-  divided to give the rate. An upload's time in the store is its worker-time; a fetch's is the
-  time spent inside `Store.Get`'s iterator, each pull to the chunk it gives, since "time a caller
-  spends not reading a fetched stream is the caller's" (RFC 3 §2.4). The flow's correction still
-  takes the whole time the transfer held its slot; a mean of per-transfer rates would let small ranged fetches inflate
-  the quantum; a transfer that ended in no time, as under
+  divided to give the rate; a mean of per-transfer rates would let small ranged fetches inflate
+  the quantum. An upload's time in the store is its worker-time; a fetch's is the time spent
+  inside `Store.Get`'s iterator, each pull to the chunk it gives: D5 reads §2.9's "per-worker
+  throughput" in the light of §2.4's rule that "time a caller spends not reading a fetched stream
+  is the caller's". The flow's correction still takes the whole time the transfer held its slot; a transfer that ended in no time, as under
   `Hold` in a bubble, or moved no byte, as one failing before its first, is not folded. The rate
   is integer bytes per second, at least one; `sched` computes a transfer's charge at dispatch as
   its size, capped at the largest encoded block, over its store's rate, at least one nanosecond,
@@ -1025,6 +1025,9 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   - Leaving the loop after one chunk returns the slot.
   - `Close` with a fetch whose `Get` is held mid-stream returns only after the caller's loop
     ends; an iterator first ranged after `Close` yields one `remote.ErrInvalid` (R10).
+- **Limit:** a fetch holds its worker until its caller's loop ends, so a fetch nested in another's
+  loop body waits for a second worker; RFC 3 forbids nesting only on the same block, so it is a
+  caller rule, recorded in the plan's §6 deferral ledger ("Nested fetches hold the outer worker").
 - **Tests:** through `Flow`, over `codec.Store` on the in-memory store (kind 2), in a bubble: a
   block put through the codec and fetched by two non-adjacent ranges and by an empty `want`, the
   in-memory store's record showing the ranges asked (catches `want` rewritten, R14). That

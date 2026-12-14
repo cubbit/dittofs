@@ -992,6 +992,7 @@ What this plan knowingly does not build. Each row names the section that defers 
 | §4.3's slow-tail `ponytail:` upgrade | simple is enough until profiled | unowned | the marker's trigger |
 | Skipping a direction's probe while its transfers succeed (§4.3's probe-cost `ponytail:`, RFC 3 §2.8) | one rule fewer; probes cost about half a million requests a month per key and direction | unowned | a service's request bill or rate limit shows the probes |
 | Epic 8's guide work for `upload_workers` and `fetch_workers`: the `docs/guide/configuration.md` section on the two pools with D9's memory per worker, the `docs/guide/faq.md` line of R20 on bucket settings, and the test reading the guide's text | users run v1.0 only until the offload flag (user decision 2026-12-10); the sections stay out of the node's settings table, so no user can set either count | RFC 8 offload plan, epic 21 | the syncer sections join the node's settings table |
+| Nested fetches hold the outer worker: a `Fetch` or `Prefetch` started in another fetch's loop body waits for a worker its store may use, its ctx's end or a close, and the outer loop and any `Close` wait with it (epic 3's T3.6 `ponytail:`) | RFC 3 forbids nesting only on the same block; lending the worker back while a body runs costs a hand-off per chunk no caller needs yet | unowned | a caller nests fetches on a pool no larger than its nesting depth |
 
 ## 7. RFC coverage
 
