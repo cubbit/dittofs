@@ -1636,8 +1636,8 @@ shows the cells it read and warns on stderr. The nightly `score` job
 in `tests.yml` posts a thread to the CI channel through a bot token (`chat:write`) in
 `SLACK_BOT_TOKEN`, to the channel in `SLACK_CHANNEL_ID`: the recap title alone in the channel,
 `:x:`-marked when a headline dropped without a change in its cells, and the report as its one
-reply: the headline, the suites and cells that changed and a count of the rest, every cell not
-run, and a link to the run's full Markdown report, which is never cut. A missing token or channel
+reply: the headline, the cells that changed and a count of the rest, every cell not run, and a
+link to the run's full Markdown report, which is never cut. A missing token or channel
 posts nothing and fails nothing; a reply Slack refuses turns the title into a note that the report
 did not post.
 

@@ -252,6 +252,64 @@ func TestScoreSlackTruncated(t *testing.T) {
 	}
 }
 
+// A changed night still sends one table: Slack allows one block per message.
+func TestScoreSlackThreadOneTable(t *testing.T) {
+	current := report.Run{Name: "new", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 8, 2),
+		mkSlackCell("pynfs/reboot/badger/0", 5, 0),
+	}}
+	previous := report.Run{Name: "old", Cells: []report.Cell{
+		mkSlackCell("pjdfstest/badger/3", 10, 0),
+	}}
+	doc := renderThread(t, Score([]report.Run{current}, []report.Run{previous}))
+	tables := 0
+	var rows [][]struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	for _, bl := range doc.Blocks {
+		if bl.Type == "table" {
+			tables++
+			rows = bl.Rows
+		}
+	}
+	if tables != 1 {
+		t.Fatalf("changed night has %d tables, want 1", tables)
+	}
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if len(row) > 0 {
+			seen[row[0].Text] = true
+		}
+	}
+	if !seen["pjdfstest/badger/3"] || !seen["pynfs/reboot/badger/0"] {
+		t.Errorf("changed cells missing from the one table: %+v", seen)
+	}
+}
+
+// A table with more rows than Slack allows is capped, with a note to the report.
+func TestScoreSlackThreadTableCap(t *testing.T) {
+	var now, before []report.Cell
+	for i := 0; i < 200; i++ {
+		name := fmt.Sprintf("pynfs/reboot/badger/%03d", i)
+		now = append(now, mkSlackCell(name, 1, 0))
+		before = append(before, mkSlackCell(name, 0, 1))
+	}
+	doc := renderThread(t, Score([]report.Run{{Name: "new", Cells: now}}, []report.Run{{Name: "old", Cells: before}}))
+	for _, bl := range doc.Blocks {
+		if bl.Type != "table" {
+			continue
+		}
+		if len(bl.Rows) > 100 {
+			t.Errorf("table has %d rows, want at most 100", len(bl.Rows))
+		}
+		last := bl.Rows[len(bl.Rows)-1]
+		if len(last) == 0 || !strings.Contains(last[0].Text, "more in the full report") {
+			t.Errorf("capped table lacks the note: %+v", bl.Rows[len(bl.Rows)-1])
+		}
+	}
+}
+
 // A one-protocol night prints one headline, not the overall line twice.
 func TestScoreSlackOneHeadline(t *testing.T) {
 	r := Score([]report.Run{{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 9, 1)}}},

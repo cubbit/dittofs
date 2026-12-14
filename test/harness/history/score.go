@@ -965,30 +965,25 @@ func rawCells(values ...string) []slackCell {
 }
 
 // thread is what the workflow posts: a one-line title for the channel and the
-// report as a Block Kit thread reply, with a plain-text fallback.
+// report as a Block Kit thread reply, with a plain-text fallback. Slack allows
+// one table block per message, so the headline and the changed cells share one.
 func (r Report) thread() slackThread {
 	th := slackThread{Title: r.slackTitle(), Link: r.Link}
 	th.Text = fitSlack(escapeSlack(r.slackText()), r.slackLinkLine(), slackLimit)
 
 	hs := r.summaryLines()
-	if len(hs) == 0 {
+	cells := r.changedCellLines()
+	if len(hs) == 0 && len(cells) == 0 {
 		th.Blocks = append(th.Blocks, sectionBlock("no conformance test counted"))
 	} else {
-		rows := [][]slackCell{rawCells("Line", "Score", "Change")}
+		rows := [][]slackCell{rawCells("Item", "Before", "After", "Change")}
 		for _, l := range hs {
-			rows = append(rows, rawCells(slackHeadline(l), slackPercent(l.Tests), r.trend(l)))
+			before := "—"
+			if l.Previous != nil {
+				before = percentText(*l.Previous)
+			}
+			rows = append(rows, rawCells(slackHeadline(l), before, slackPercent(l.Tests), r.trend(l)))
 		}
-		th.Blocks = append(th.Blocks, tableBlock(rows, 1, 2))
-	}
-	if r.Compared && r.Previous != "" {
-		th.Blocks = append(th.Blocks, contextBlock("compared with "+escapeSlack(r.Previous)))
-	}
-	if s := r.breakdownSummary(); s != "" {
-		th.Blocks = append(th.Blocks, contextBlock(escapeSlack(s)))
-	}
-	if cells := r.changedCellLines(); len(cells) > 0 {
-		th.Blocks = append(th.Blocks, sectionBlock("*Changed cells*"))
-		rows := [][]slackCell{rawCells("Suite", "Cell", "Before", "After", "Change")}
 		for _, l := range cells {
 			before := "—"
 			if l.Previous != nil {
@@ -998,9 +993,15 @@ func (r Report) thread() slackThread {
 			if !l.New && l.Previous != nil {
 				change = pctChange(l.Tests.Percent() - l.Previous.Percent())
 			}
-			rows = append(rows, rawCells(groupName(l.Name), l.Name, before, slackPercent(l.Tests), change))
+			rows = append(rows, rawCells(l.Name, before, slackPercent(l.Tests), change))
 		}
-		th.Blocks = append(th.Blocks, tableBlock(rows, 2, 3, 4))
+		th.Blocks = append(th.Blocks, tableBlock(capSlackRows(rows), 1, 2, 3))
+	}
+	if r.Compared && r.Previous != "" {
+		th.Blocks = append(th.Blocks, contextBlock("compared with "+escapeSlack(r.Previous)))
+	}
+	if s := r.breakdownSummary(); s != "" {
+		th.Blocks = append(th.Blocks, contextBlock(escapeSlack(s)))
 	}
 	var notes []string
 	for _, l := range r.notableLines() {
@@ -1016,7 +1017,7 @@ func (r Report) thread() slackThread {
 		notes = append(notes, "no previous run")
 	}
 	if len(notes) > 0 {
-		th.Blocks = append(th.Blocks, sectionBlock(strings.Join(notes, "\n")))
+		th.Blocks = append(th.Blocks, sectionBlock(capSection(strings.Join(notes, "\n"))))
 	}
 	footer := escapeSlack(r.cellsSummary())
 	if r.Link != "" {
@@ -1024,6 +1025,37 @@ func (r Report) thread() slackThread {
 	}
 	th.Blocks = append(th.Blocks, contextBlock(footer))
 	return th
+}
+
+// Slack's table limits: 100 rows, 10,000 characters in all cells. Keep a
+// margin and say how many rows the full report has.
+func capSlackRows(rows [][]slackCell) [][]slackCell {
+	const maxRows, maxCells = 99, 9500 // one row reserved for the note
+	var out [][]slackCell
+	chars := 0
+	for i, row := range rows {
+		n := 0
+		for _, c := range row {
+			n += len(c.Text)
+		}
+		if len(out) >= maxRows || chars+n > maxCells {
+			left := len(rows) - i
+			out = append(out, rawCells(fmt.Sprintf("… %d more in the full report", left), "", "", ""))
+			return out
+		}
+		out = append(out, row)
+		chars += n
+	}
+	return out
+}
+
+// capSection keeps a section under Slack's 3,000-character text limit.
+func capSection(s string) string {
+	const limit = 2900
+	if len(s) <= limit {
+		return s
+	}
+	return truncateRunes(s, limit) + "\n… more in the full report"
 }
 
 func (r Report) markdown() string {

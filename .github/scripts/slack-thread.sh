@@ -11,16 +11,21 @@ set -uo pipefail
 
 API="${SLACK_API:-https://slack.com/api}"
 PROTO='=https'
-if [ "$API" != "https://slack.com/api" ]; then
-	if [[ $API =~ ^https:// ]]; then
-		PROTO='=https'
-	elif [[ $API =~ ^http://127\.0\.0\.1:[0-9]+(/|$) ]]; then
-		PROTO='=http'
-	else
-		echo "::warning::SLACK_API must be https"
+case "$API" in
+	https://slack.com/api|https://slack.com/api/) PROTO='=https' ;;
+	http://127.0.0.1:*)
+		if [[ $API =~ ^http://127\.0\.0\.1:[0-9]+(/|$) ]]; then
+			PROTO='=http'
+		else
+			echo "::warning::SLACK_API must be https://slack.com/api or a loopback test"
+			exit 0
+		fi
+		;;
+	*)
+		echo "::warning::SLACK_API must be https://slack.com/api or a loopback test"
 		exit 0
-	fi
-fi
+		;;
+esac
 
 # api METHOD < PAYLOAD: Slack's answer. No -v, so headers are never printed.
 api() {
@@ -46,7 +51,7 @@ reason() {
 accepted() { jq -e '.ok == true' <<<"$1" >/dev/null 2>&1; }
 
 main() {
-	local file=$1 title text link blocks answer ts payload
+	local file=$1 title text link blocks answer ts payload plain
 	if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SLACK_CHANNEL_ID:-}" ]; then
 		echo "::notice::SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set; not posting the conformance score"
 		return 0
@@ -74,14 +79,17 @@ main() {
 		echo "::warning::Slack did not accept the conformance score's title: $(reason "$answer")"
 		return 0
 	fi
+	plain=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" \
+		'{channel: $c, text: $t, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
 	if [ -n "$blocks" ]; then
 		payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" --argjson b "$blocks" \
 			'{channel: $c, text: $t, blocks: $b, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
-	else
-		payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" \
-			'{channel: $c, text: $t, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
+		if answer=$(printf '%s' "$payload" | api chat.postMessage) && accepted "$answer"; then
+			return 0
+		fi
+		echo "::warning::Slack did not accept the conformance score's tables: $(reason "$answer"); retrying as text"
 	fi
-	if answer=$(printf '%s' "$payload" | api chat.postMessage) && accepted "$answer"; then
+	if answer=$(printf '%s' "$plain" | api chat.postMessage) && accepted "$answer"; then
 		return 0
 	fi
 	echo "::warning::Slack did not accept the conformance score's thread reply: $(reason "$answer")"

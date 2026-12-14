@@ -44,11 +44,17 @@ curl() {
 				return 0
 			fi
 			if printf '%s' "$payload" | jq -e 'has("thread_ts")' >/dev/null; then
-				if [ "${FAIL:-}" = reply ]; then
-					echo '{"ok":false,"error":"refused"}'
-				else
-					echo '{"ok":true}'
-				fi
+				case "${FAIL:-}" in
+					reply) echo '{"ok":false,"error":"refused"}' ;;
+					blocks)
+						if printf '%s' "$payload" | jq -e 'has("blocks")' >/dev/null; then
+							echo '{"ok":false,"error":"refused"}'
+						else
+							echo '{"ok":true}'
+						fi
+						;;
+					*) echo '{"ok":true}' ;;
+				esac
 			else
 				echo '{"ok":true,"ts":"111.222"}'
 			fi
@@ -101,9 +107,15 @@ same "a refused title is not retried as a reply" "$(wc -l <"$LOG" | tr -d ' ')" 
 contains "a refused title warns" "$(cat "$TMP/out")" "did not accept the conformance score's title"
 same "a refused title exits 0" "$st" 0
 
+# refused tables: the plain text is tried before the parent is touched.
+FAIL=blocks call "$TMP/score.json" >"$TMP/out" 2>&1; st=$?
+same "refused tables retry as text" "$(wc -l <"$LOG" | tr -d ' ')" 3
+same "the retry is a plain reply" "$(tail -1 "$LOG" | cut -f2 | jq -r 'has("blocks")')" false
+contains "refused tables warn" "$(cat "$TMP/out")" "retrying as text"
+
 # refused reply: the parent is updated so it is not misleading.
 FAIL=reply call "$TMP/score.json" >"$TMP/out" 2>&1; st=$?
-same "a refused reply updates the title" "$(wc -l <"$LOG" | tr -d ' ')" 3
+same "a refused reply updates the title" "$(wc -l <"$LOG" | tr -d ' ')" 4
 same "the update is chat.update" "$(tail -1 "$LOG" | cut -f1)" update
 contains "the update says the report did not post" "$(tail -1 "$LOG" | cut -f2 | jq -r '.text')" "the report did not post"
 contains "the update links the run" "$(tail -1 "$LOG" | cut -f2 | jq -r '.text')" "<https://x|run summary>"
@@ -162,6 +174,18 @@ printf 'sentinel\n' >"$LOG"
 out=$(SLACK_API='http://127.0.0.1:1@evil.example' "$SCRIPT" "$TMP/score.json" 2>&1)
 same "a loopback look-alike posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 1
 contains "a loopback look-alike warns" "$out" "SLACK_API must be https"
+
+# a second failure marks neither and warns.
+FAIL=reply FAIL_UPDATE=1 call "$TMP/score.json" >"$TMP/out" 2>&1; st=$?
+contains "a failed update warns" "$(cat "$TMP/out")" "did not mark the conformance score's title"
+same "a failed update exits 0" "$st" 0
+
+# a third-party https host is refused rather than sent the token.
+setup
+printf 'sentinel\n' >"$LOG"
+out=$(SLACK_API=https://evil.example "$SCRIPT" "$TMP/score.json" 2>&1)
+same "a foreign API host posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 1
+contains "a foreign API host warns" "$out" "SLACK_API must be"
 
 if [ "$FAILURES" -ne 0 ]; then
 	echo "$FAILURES failed"
