@@ -927,7 +927,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Room:           func(stream int) int64 { return c.streams.Stream(stream).Room() },
 		ReadySpares:    c.pool.ReadyContent,
 		Hold:           c.pool.Hold,
-		HoldHandle:     c.pool.Handle,
+		HandleInto:     c.pool.HandleInto,
 		TransferSlack:  c.pool.TransferSlack,
 		BelowHalf:      c.headroom.BelowHalf,
 		Tracer:         deps.Tracer,

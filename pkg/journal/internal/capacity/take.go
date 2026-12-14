@@ -101,10 +101,11 @@ type Config struct {
 	// Pool.Hold).
 	Hold func(n, slack int) (*segment.Hold, error)
 
-	// HoldHandle returns an empty hold a covered grant carries, so a
-	// spare-holding take can transfer a borrowed spare into it. Nil
-	// leaves covered grants unprotected, as a rig that wires no pool.
-	HoldHandle func() *segment.Hold
+	// HandleInto seats a covered grant's empty handle in the grant's own
+	// storage, so a spare-holding take can transfer a borrowed spare into
+	// it. Nil leaves covered grants unprotected, as a rig that wires no
+	// pool.
+	HandleInto func(*segment.Hold)
 	// TransferSlack moves one borrowed spare between holds of the pool.
 	// Nil leaves covered grants unprotected.
 	TransferSlack func(from, to *segment.Hold) bool
@@ -390,8 +391,12 @@ type Grant struct {
 	// spares is the content spares the bytes beyond the room need, held
 	// for the grant; zero when the write fit the room.
 	spares int
+	// handle is the covered grant's empty handle, in the grant's own
+	// storage so a covered write allocates nothing for it. hold points at
+	// it until a self-protection replaces it with a real pool hold.
+	handle segment.Hold
 	// hold is the pool's hold for the spares, nil when the write fit the
-	// room. A covered grant carries an empty handle here, so a
+	// room. A covered grant carries its empty handle here, so a
 	// spare-holding take can transfer a borrowed spare into it.
 	hold *segment.Hold
 	// holdMu guards hold, protected and released against a spare-holding
@@ -671,22 +676,18 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// exceed the pieces sized here.
 	roomLeft := roomNow - ln.room.Load()
 	var (
-		roomPart      int64 // the room bytes this grant covers
-		sparesN       int   // the spares the pieces beyond the room need, slack included
-		slack         int   // the spares of them beyond the split: held, never seated against the maximum
-		covered       bool  // the whole write sits in the room: a spare-holder can displace it
-		coveredHandle *segment.Hold
-		selfProtect   bool
-		spareHolder   bool // the grant holds spares: it can displace a covered claim
-		victims       []*Grant
-		protectCover  int // the pool's free spares the protection may draw, snapshotted in the section
+		roomPart     int64 // the room bytes this grant covers
+		sparesN      int   // the spares the pieces beyond the room need, slack included
+		slack        int   // the spares of them beyond the split: held, never seated against the maximum
+		covered      bool  // the whole write sits in the room: a spare-holder can displace it
+		selfProtect  bool
+		spareHolder  bool // the grant holds spares: it can displace a covered claim
+		victims      []*Grant
+		protectCover int // the pool's free spares the protection may draw, snapshotted in the section
 	)
 	switch {
 	case r.Payload <= roomLeft:
 		covered = true
-		if c.cfg.HoldHandle != nil {
-			coveredHandle = c.cfg.HoldHandle()
-		}
 		// The whole write sits in the room this grant can claim: one
 		// record, no spare. decision: the claim is the record's bytes
 		// plus the footer entry its landing also takes from Room — exactly
@@ -1007,7 +1008,11 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		g = &Grant{
 			c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
 			bytes: bytes, left: bytes, roomPart: roomPart, version: v, heldEntries: adds,
-			hold: coveredHandle, coveredReg: true,
+			coveredReg: true,
+		}
+		if c.cfg.HandleInto != nil {
+			c.cfg.HandleInto(&g.handle)
+			g.hold = &g.handle
 		}
 		// The claim and its registration are one step: a thief that takes
 		// after this section sees the grant, and one that took before it is

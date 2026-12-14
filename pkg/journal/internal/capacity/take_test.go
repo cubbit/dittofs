@@ -202,7 +202,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		},
 		ReadySpares:   r.pool.ReadyContent,
 		Hold:          r.hold,
-		HoldHandle:    r.pool.Handle,
+		HandleInto:    r.pool.HandleInto,
 		TransferSlack: r.pool.TransferSlack,
 		BelowHalf:     func() bool { return false },
 		MaxBytes:      o.maxBytes,

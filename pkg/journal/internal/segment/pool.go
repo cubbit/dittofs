@@ -833,6 +833,10 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 // answers at the take, as it does for any hold.
 func (p *Pool) Handle() *Hold { return &Hold{p: p, empty: true} }
 
+// HandleInto seats a covered write's empty handle in the caller's own
+// storage, so a grant carries it without an allocation of its own.
+func (p *Pool) HandleInto(h *Hold) { *h = Hold{p: p, empty: true} }
+
 // TransferSlack moves one borrowed spare from one open hold to another:
 // the spare stays held and slack, only its owner changes, so the pool's
 // figures do not move. It answers false when either hold is closed or the

@@ -281,8 +281,9 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
 		roomPart: roomPart, version: v, heldEntries: adds, coveredReg: true,
 	}
-	if c.cfg.HoldHandle != nil {
-		g.hold = c.cfg.HoldHandle()
+	if c.cfg.HandleInto != nil {
+		c.cfg.HandleInto(&g.handle)
+		g.hold = &g.handle
 	}
 	// The claim and its registration are one step: a thief that takes
 	// after this section sees the grant, and one that took before it is
