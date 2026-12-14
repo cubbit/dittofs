@@ -108,3 +108,219 @@
   category: feature
   reason: 'RFC 8 section 2.5 restart re-offer: a crash between put and commit offers the extents again under a new name and the restart abandons the first object''s intent and retires its record (single node), and a crash between commit and report re-offers every chunk, writes no ref, leaves its block born dead and the extents evictable. Waits on the fixture composing the carver and the chain (epic 15) and the syncer with the offload pass (epic 16), and on the restart''s re-offer and reseed (epic 19), which turns it green.'
   issue: '#6315'
+
+- test: TestRFC8A_StaleRef
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.1 stale ref: an overwrite of an offloaded extent committed and then lost from the journal before its offload reads Lost with no get issued, and the rest reads the first write. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_TheOrderOfAReadsSteps
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.1 the order: a commit, report and release between a read''s journal step and its metadata step leaves the read returning the bytes, not Lost. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_StreamingVerified
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.2 streaming, verified: with the fifth chunk of a cold read corrupt, the first four reach the reader''s buffer, no byte of the fifth does, and the read fails as corrupt. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_FillCannotFailARead
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.2 fill cannot fail a read: a failing Fill leaves the cold read returning the fetched bytes. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_FillLosesToAWrite
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.2 fill loses to a write: a write landing while a cold read''s fetch is stalled survives the fill. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_Reresolution
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.7 re-resolution: a chunk relocated twice between resolution and get reads, a truncate between them reads past end of file, and a ranged read failing verification is corrupt, not re-resolved. The relocation leg needs garbage collection''s relocation (RFC 9), and epic 17 splits it into a test of its own. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_ZeroRefUnderAnOverwrite
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 7.6 zero ref under an overwrite: data written and committed over an offloaded extent of zeros answers data to SEEK_HOLE and to an allocated-range query. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 clone keeps writes outside its extent, the offload half: every acknowledged write outside the cloned extent, written at the clone''s stalls, reads back from the journal and again once offloaded and evicted. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_NoPreCloneFill
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 no pre-clone fill, the demand read''s leg: a fill stalled across a clone onto the file installs nothing, and the extent reads the source''s bytes. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_LostSourceRunCarried
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 Lost source run carried: a clone of a source whose overwrite the journal lost completes, reads Lost there and the source elsewhere, never zeros or the stale ref. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_OneSourceState/batches
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 one source state, the batches leg: with K forced small, source writes between batches answer ErrDelay and the destination equals the source at the clone''s start while an offload of the source commits. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_OneSourceState/self-clone
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 one source state, the self-clone leg: a clone of f[0, 4 MiB) onto f[8, 12 MiB) completes. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_OneSourceState/unlink-and-close
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 one source state, the unlink-and-close leg: the source unlinked and its last handle closed mid-clone: the clone completes and the source is released after it. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8A_OneSourceState/stalled-release
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 9.1 one source state, the stalled-release leg: the source unlinked with no open before the clone''s phase 1, its Release stalled: the release is pending, then DelayClone; one release run while Release is stalled is refused; once Release returns open state reports the source an orphan, and a release run then releases it. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store (epic 16), and on remote reads, fill and re-resolution (epic 17). Its T17.9 owns this leg, as it makes open state report an orphan for a source unlinked before the clone''s hold is taken, and turns it green.'
+  issue: '#6468'
+
+- test: TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 clone resumed at a full limit, the remote half: a clone crashed before its phase 1 on a share at its journal limit with the remote down is resumed by the restart''s Start over every bound share; an open of the destination and a write into the source answer ErrDelay(DelayCapacity), never DelayClone; the clone finishes once the remote returns. Also waits on CrashAll, the restart that hands Start every bound share (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_RetryLaterAtTheStore/reachable
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 retry later, the reachable leg: the journal full of dirty bytes with the remote reachable answers ErrDelay, never ErrNoSpace, and succeeds once offload and repack free space. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_RetryLaterAtTheStore/unreachable
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 retry later, the unreachable leg: with the remote unreachable past the caller''s deadline the write answers ErrDelay throughout and succeeds once it returns. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_RetryLaterAtTheStore/quota
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 retry later, the quota leg: a put refused for quota reaches the engine as ErrDenied and the write answers ErrNoSpace at once. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_RetryLaterAtTheStore/size
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 retry later, the size leg: a put refused for its size (413) answers ErrNoSpace at once and the write succeeds once the limit is lifted. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_RetryLaterAtTheStore/access
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 retry later, the access leg: a put refused for the credential (403) answers ErrNoSpace at once and the write succeeds once the credential is restored. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterial/data-key
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the data-key leg: a data key destroyed while the journal holds chunks its blocks cover clears their bits, evicts nothing, offloads them again under current material, and a remote-only chunk it covered reads Lost, not corrupt. Also waits on the material controls (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterial/master-key
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the master-key leg: the master key wrapping a pinned data key destroyed between pin and Commit refuses the commit. Also waits on the material controls (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterial/record-marked
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the record-marked leg: a pinned material''s key record marked destroyed between pin and Commit refuses the commit, abandons the attempt, commits no block under it and offers the extents again. Also waits on the material controls (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterial/commit-to-mark
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the commit-to-mark leg: a destroy between an attempt''s Commit and its Mark leaves the extents unmarked, the notice held throughout by HoldNextUnmark, so only Mark''s own check clears them. Also waits on the material controls and HoldNextUnmark (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterial/no-current
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the no-current leg: the current material destroyed with no replacement refuses the next pass at Intent, puts nothing and leaves the content dirty and held. Also waits on the material controls (epic 18). Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space, eviction and the capacity answer read from the store (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8A_DestroyedMaterialCrashBeforeUnmark
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.4 destroyed material, the crash leg: a crash after a destroy and before its Unmark is cleared by the reseed before any of those extents is evicted, and the content is offered again. Waits on the fixture composing the carver and the chain (epic 15), the syncer with the offload pass (epic 16), the material controls and HoldNextUnmark, the hold of the destroy notice it crashes under (epic 18), and on Refs and the restart''s reseed (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_NoGateIsSafety
+  message: 'fixture: the gates'' switch is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 3.2 no gate is safety: with suspension, pins and health gating off and eviction as eager as possible, every other Group A check passes. Lands as the refusal of WithoutGates, its first check today. The row ends in a failure naming the missing rerun, ''the Group A rerun under no gates is not built'', so it stays red once the switch lands: epic 16, building the switch, rewrites this message to that text, and the change that reruns every TestRFC8A_ row under the switch as a subtest of this one removes that failure and gives each subtest that then fails its own entry.'
+  issue: '#6280'

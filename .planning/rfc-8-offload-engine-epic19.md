@@ -551,8 +551,9 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Deliverables:** start step 7 in `Start` and `startOver`: the scheduler's `Start`, the age tick, the
   rescan, epic 18's eviction loop and the reseed, in that order after step 6; the visited set per
   journal; the offload source's run and the eviction loop asking for an unvisited file and waiting on
-  its visit, the run visiting inline (D4); the three rows' entries removed. Consumed by T19.7 and
-  T19.10.
+  its visit, the run visiting inline (D4); the three rows' entries removed;
+  `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` run under epic 18's `HoldNextUnmark()` (its T18.6),
+  crashing while the notice is held. Consumed by T19.7 and T19.10.
 - **Acceptance criteria:**
   - No extent of an unvisited file is evicted or offered; a full journal frees space at the reseed's
     pace, the asked-for files first.

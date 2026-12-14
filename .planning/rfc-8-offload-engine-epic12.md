@@ -118,7 +118,7 @@ cited by number and title and not copied.
 | rule 4, **Profiling** | all | every row runs under the fixture's `prof.Watch`; the component refusal fires before the journal opens, so a refused row leaks nothing |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each row asserts where a caller meets the value: a read's bytes or error, a write's answer, a condition in `Stats`, the store's covering lookup through `f.FS.Store` |
 | rule 6, **Known failures shrink** | all | each row lands with its entry; D3 says which check its message names |
-| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue`, the remote tier's contract `pkg/remote` with RFC 4's in-memory store `pkg/remote/memory` (D2's amendment), `kv/keys` for reading a store key, and the standard library; no production import changes |
+| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue`, the remote tier's contract `pkg/remote` with RFC 4's in-memory store `pkg/remote/memory` (D2's amendment), `kv/keys` for reading a store key, `pkg/metadata` for the store's views and errors, `pkg/journal` for a handle's `Sync`, RFC 5's `pkg/transform/keys` for its errors, and the standard library; no production import changes |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T12.2, T12.4 | durability and restart rows run over the real journal with its crash seam; the remote store a row asks for is RFC 4's in-memory store under its fault wrapper, which RFC 4's suite holds (R2) |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T12.1 | D1's `decision:` at the refusal; no RFC 8 marker belongs to a test |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every row is red when it lands and graded known on its message; the refusal order has its own table test (T12.1); the rows' own assertions first fail when their components land (§9) |
@@ -333,7 +333,8 @@ pkg/engine/enginetest/
   components.go           T12.1  WithCarver, WithChain, WithSyncer, WithRefs; missing() and refuse(); D1's decision:
   components_test.go      T12.1  the refusal order's table
   remote.go               T12.2  Remote, the in-memory remote store under its fault wrapper; BlockRecords
-  offload.go              T12.2  the pass and pause controls; T12.3 the read and fill controls
+  offload.go              T12.2  the pass and pause controls; T12.3 the read, fill, batch and chunk controls
+  fixture.go              T12.5  CrashAll, beside Crash
   restart.go              T12.4  WithDevices, the acknowledgements, a journal owing a reconcile
   material.go             T12.5  the material controls; WithoutGates
   work.go                 T12.6  the work-queue and salvage controls
@@ -459,13 +460,30 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 - **Track:** the team. **Depends on:** T12.2.
 - **Covers:** R2, R5, R6, R19 to R29.
 - **Deliverables:** eleven rows in `rfc8_remote_test.go` and their entries. Controls (D2, proposed;
-  made real by epic 17): `FailNextFill(err error)` at the journal's `Fill`, `HoldBetweenReadSteps()
-  (entered <-chan struct{}, release func())`, `HoldNextRelease() (entered <-chan struct{}, release
-  func())` on a clone source's `Release`, `Relocate(id entity.FileID, chunk int)` (a chunk moved to
-  a new block and the old one swept; it stays refused until RFC 9 builds GC's relocation, epic 17's D2); `Evict(id entity.FileID) error` landed
+  made real by epic 17): `FailNextFill(err error) (fired <-chan struct{})` at the journal's `Fill`,
+  closed once the fault fired; `HoldBetweenReadSteps() (entered <-chan struct{}, release func())`;
+  `HoldAfterResolution() (entered <-chan struct{}, next, release func())`, a read held after each
+  resolution of its refs, the first and every re-resolution, before its get reaches the store, so a
+  relocation or a truncate meanwhile leaves the get an absent block; `HoldNextRelease() (entered
+  <-chan struct{}, release func())` on a clone's `CloneHold.Release`, open state's `CloneClose`;
+  `ClosedReports() []Closed`, every close open state's table reported to its Sink, an orphan's
+  included, where "open state reports the source an orphan" is read, and
+  `UnlinkThroughOpens(ctx, name, id) error`, an unlink with the file's durable opens taken from
+  open state's table, as the service does, both real from the start (the rows may not import
+  `pkg/openstate`), `ClosedReports` under
+  the opt-in `WithCloseReports()`, which makes the table's Sink the fixture's recording `Sink`;
+  without it the Sink records nothing, so the first part's rows run as before; `HoldBetweenBatches()
+  (entered <-chan struct{}, release func())`, in `fixture.go` beside `HoldBatches`, the removal loop
+  held at the traced span of a clone's second phase-2 batch, a fixture-only control; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at
+  int64)`, the block and position of the chunk covering `off`, from its chunk record, where a row
+  aims a `Flip`; `Relocate(ctx context.Context, id entity.FileID, chunk int) error` (a chunk moved
+  to a new block and the old one swept; it stays refused until RFC 9 builds GC's relocation, epic
+  17's D2); `Evict(id entity.FileID) error` landed
   with T12.2 and is real: the journal's `Release` already works; the engine's own eviction, `evict`
   and its loop, is epic 18's, and no row here needs it. Fetches are held and chunks corrupted with
-  `Hold` and `Flip` rules on `Remote()`; `K` is forced small with `NewWithSmallBatches`.
+  `Hold` and `Flip` rules on `Remote()`; `K` is forced small with `NewWithSmallBatches` at 14 entries,
+  which leaves the store's key budget at nine, the least above the seven one item needs
+  (`keyBudget`), so a phase-2 batch takes one item of each kind.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -535,14 +553,24 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `TestRFC8A_RetryLaterAtTheShareLimit`, each a test of its own with its own entry (D5), the parents
   and their #5757 entries untouched (R8). The parent's restart hands `Start` only `f.Share` while
   its clone sits on the second share, so the resume it names never runs (its entry says so); the
-  clone test restarts through `CrashAll()`, a `Crash` whose restart hands `Start` every share the
-  fixture had bound, proposed (D2) and made real by epic 18 with the row.
+  clone test restarts through `CrashAll(opts ...kit.CrashOption)`, in `fixture.go` beside `Crash`, a
+  `Crash` whose restart hands `Start` every share the fixture had bound, proposed (D2) and made real
+  by epic 18 with the row.
   `TestRFC8A_DestroyedMaterial` and `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` (D6) and
   `TestRFC8A_NoGateIsSafety` (D4) in `rfc8_material_test.go`. In `material.go`: `WithoutGates()
   Option`, frozen, refusing with `fixture: the gates' switch is not built` until epic 16; proposed,
   made real by epic 18: `DestroyDataKey(ns entity.NamespaceID)`, `DestroyMasterKey()`,
   `MarkRecordDestroyed(ns entity.NamespaceID)`, `DestroyCurrent(ns entity.NamespaceID)`,
-  `HoldBetweenPinAndCommit()`, `HoldBetweenCommitAndMark()`. The quota, `413`, `403` and outage legs
+  `HoldBetweenPinAndCommit()`, `HoldBetweenCommitAndMark()`, `MarkRecordDestroyed`'s sibling
+  `MaterialDestroyed(err error) bool`, the provider's destroyed-material error checked in the
+  fixture, as the rows may not import `pkg/transform/keys`; `DestroyDataKey` and
+  `MarkRecordDestroyed` install a fresh current data key, `DestroyCurrent` none, and
+  `DestroyDataKey` waits for nothing, so the data-key leg waits for the notice's `Unmark` through
+  the journal's bits and a destroy made under `HoldBetweenCommitAndMark` cannot deadlock on it;
+  and `HoldNextUnmark() (entered <-chan struct{}, release func())`, the destroy notice held after it
+  records the material destroyed and before it takes the lock its `Unmark` shares with Mark's check
+  (RFC 8 §10.4), made real by epic 18's T18.6, whose commit-to-mark leg holds it throughout, and used
+  by epic 19's crash row, which crashes while it holds. The quota, `413`, `403` and outage legs
   are `Fail` rules on `Remote()`.
 
   | Row | Test | Asks | Message at S2 | Green |
@@ -550,7 +578,7 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   | §2.5 clone resumed at a full limit, remote half | `TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown` | c, ch, s; `CrashAll` | carver | 18 |
   | §10.2 retry later, store legs | `TestRFC8A_RetryLaterAtTheStore` | c, ch, s | carver | 18 |
   | §10.4 destroyed material | `TestRFC8A_DestroyedMaterial` | c, ch, s | carver | 18 |
-  | §10.4 destroyed material, crash before `Unmark` | `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` | c, ch, s, `WithRefs` | carver | 19 |
+  | §10.4 destroyed material, crash before `Unmark` | `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` | c, ch, s, `WithRefs`; `HoldNextUnmark` (18) | carver | 19 |
   | §3.2 no gate is safety | `TestRFC8A_NoGateIsSafety` | `WithoutGates` | `fixture: the gates' switch is not built` | 16 |
 - **Acceptance criteria:**
   - Each row is written whole as R38 to R40 state it and graded known at its message.
@@ -705,6 +733,24 @@ A suggestion only: one pull request per subtask works as well.
   `TestRFC8A_CloneRetryLaterAtTheDestinationLimit` and `TestRFC8B_SharedJournalRetryLaterAtTheLimit`,
   beside `TestRFC8A_RetryLaterAtTheShareLimit` and `TestRFC8A_CloneResumedAtAFullLimit`. This epic
   leaves the four as `known.yaml` has them (R8); epic 18 closes #5757 against those names.
+- **The one-source-state row clones 16 MiB, not the RFC row's 1 GiB (user decision, 2026-12-14).**
+  The fixture's journal holds 64 MiB, so 1 GiB cannot be held dirty or copied. The departure is
+  accepted on three conditions, all met by `TestRFC8A_OneSourceState/batches`: at least four
+  batches. `NewWithSmallBatches` at 14 entries, a limit that leaves K at nine once `keyBudget` sets
+  its five fixed records aside, gives one item per kind per batch, as any K below 54 does
+  (`resumeBatch` reserves four keys and splits the rest over five kinds of ten keys). So the batch
+  count follows the carved chunks, not K: only [0, 15 MiB) is carved before the clone, and the row
+  asserts at least four carved chunks, at the fixture's 256 KiB Target that epic 15 composes, so a
+  carver at a larger Target fails with a clear message rather than cloning in one batch. The hold
+  is between batch 1 and batch 2, through `HoldBetweenBatches`, not before batch 1, and the row
+  asserts the clone's cursor then lies past 0 and not past the far write; the far write stands at
+  90 % of the clone, as the RFC's [900, 901 MiB) does of 1 GiB. The row clones 1 GiB once the
+  fixture's journal can hold it.
+- **"§3.2 no gate is safety" stays red until the Group A rerun under no gates exists (user
+  decision, 2026-12-14).** `TestRFC8A_NoGateIsSafety` ends in `t.Error("the Group A rerun under
+  no gates is not built")`, so the switch landing alone cannot turn it green. Its entry's message
+  is today the switch's refusal, the first check it meets (D3); epic 16, building the switch,
+  rewrites it to the rerun's failure, and the change that builds the rerun removes that failure.
 - **"§3.2 no gate is safety" turns green with the last Group A row, not with epic 16.** Epic 16
   builds the gates' switch and the rerun, and splits the row's entry into its failing subtests'
   (D4); the parent passes only once every row it reruns does, at epic 22 at the latest. The plan's

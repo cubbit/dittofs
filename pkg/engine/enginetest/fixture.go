@@ -170,6 +170,8 @@ type Fixture struct {
 	startGate atomic.Pointer[gate]
 	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
 	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened
+	sink      atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes    bool                              // WithCloseReports: the table's Sink records its closes
 	handedIn  atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
@@ -481,6 +483,18 @@ func (f *Fixture) HoldFirstRepack() (reached <-chan struct{}, release func()) {
 // before the Crash or Restart whose start posts the removals.
 func (f *Fixture) HoldBatches() {
 	f.batches.Store(&batchHold{release: make(chan struct{}), held: make(chan struct{})})
+}
+
+// HoldBetweenBatches holds the removal loop after the first batch of the next
+// clone's phase 2 has committed and before the second starts, until release
+// is called; entered is closed once the first batch has committed. It holds
+// one batch boundary only, after any hold HoldBatches set is released. Like
+// HoldBatches it holds at the traced batch span, so it needs no engine hook.
+// It refuses by name until the fixture holds at the second span.
+func (f *Fixture) HoldBetweenBatches() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold between two removal batches"))
+	return nil, nil
 }
 
 // WaitHeldBatch returns once a removal batch is held at its span by the hold
@@ -990,6 +1004,16 @@ func (f *Fixture) Crash(opts ...kit.CrashOption) {
 	}
 }
 
+// CrashAll is Crash, except that the restart's Start is handed every share
+// the fixture had bound, the second included, so whatever start resumes on
+// either runs in Start rather than at a later Bind. opts are the seam's crash
+// variants. It refuses by name until the fixture's restart binds every
+// share.
+func (f *Fixture) CrashAll(opts ...kit.CrashOption) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the restart of every bound share"))
+}
+
 // CrashOption is a variant of a crash.
 type CrashOption = kit.CrashOption
 
@@ -1273,7 +1297,16 @@ func (f *Fixture) start() {
 		t.Fatalf("fixture: engine: %v", err)
 	}
 
+	if f.closes && f.compose != nil {
+		t.Fatal("fixture: WithCloseReports and WithCompose: the composed service owns the table's close reports")
+	}
 	var sink openstate.Sink = quietSink{}
+	if f.closes {
+		// A fresh Sink per start, so ClosedReports holds the running engine's.
+		recorder := &Sink{}
+		f.sink.Store(recorder)
+		sink = recorder
+	}
 	order := openstate.Order(noOrder)
 	if f.compose != nil {
 		f.svc = f.compose(f, e)

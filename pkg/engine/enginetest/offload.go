@@ -7,6 +7,8 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
+	"github.com/cubbit/dittofs/pkg/remote"
 )
 
 // RunPass runs one offload pass over share's dirty files, at the pass's own
@@ -151,4 +153,105 @@ func (f *Fixture) inspector() (journal.Inspector, error) {
 	}
 
 	return in.Inspect(), nil
+}
+
+// FailNextFill makes the journal's next Fill, the install of a cold read's
+// fetched bytes, fail with err; the channel closes once that Fill has failed.
+// It refuses by name until the fixture composes remote reads and their fill.
+func (f *Fixture) FailNextFill(err error) (fired <-chan struct{}) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the fill's fault"))
+	return nil
+}
+
+// HoldBetweenReadSteps holds the next read between its journal step and its
+// metadata step (RFC 8 §7.1) until release is called; entered is closed once
+// the read reaches the hold. It refuses by name until the fixture composes
+// remote reads.
+func (f *Fixture) HoldBetweenReadSteps() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold between a read's steps"))
+	return nil, nil
+}
+
+// HoldAfterResolution holds the next read each time it has resolved its refs
+// to blocks, its first resolution and every re-resolution after an absent
+// object, before its get reaches the remote store. entered receives one value
+// per held resolution; next lets the held one through and holds the read's
+// next resolution, and release lets it through and holds no more. A row
+// moves or removes what the read resolved while it is held, so the get meets
+// what the move left (RFC 8 §7.7). The hold also ends when the read's context
+// does. It refuses by name until the fixture composes remote reads.
+func (f *Fixture) HoldAfterResolution() (entered <-chan struct{}, next, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold between a read's resolution and its get"))
+	return nil, nil, nil
+}
+
+// HoldNextRelease holds the next clone's Release of its hold on the source,
+// open state's CloneClose, once the clone calls it after its last batch,
+// until release is called; entered is closed once it is called. It refuses by
+// name until the fixture can hold the clone's CloneHold.
+func (f *Fixture) HoldNextRelease() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold of a clone source's release"))
+	return nil, nil
+}
+
+// Relocate moves every live chunk of the block holding the chunk-th chunk of
+// file id's refs, in offset order, to a new block, repoints their chunk
+// records there and sweeps the old block from the remote store, as garbage
+// collection's relocation does, so no chunk the old block carried reads
+// Lost, and returns its
+// error; it never fails the test itself, and ends with ctx. It refuses by
+// name until the fixture composes relocation.
+func (f *Fixture) Relocate(ctx context.Context, id entity.FileID, chunk int) error {
+	f.t.Helper()
+	f.t.Fatal(refuse("the relocation of a chunk"))
+	return nil
+}
+
+// ClosedReports is every close open state's table reported to its Sink since
+// the engine running now started, oldest first, an orphan's included: a file
+// whose last entry and last open are gone, the clone's hold on it among them.
+// It needs WithCloseReports, and fails the test without it.
+func (f *Fixture) ClosedReports() []Closed {
+	f.t.Helper()
+	if !f.closes {
+		f.t.Fatal("fixture: ClosedReports needs the fixture built WithCloseReports()")
+	}
+	return f.sink.Load().ClosedCalls()
+}
+
+// WithCloseReports makes the open-state table's Sink one that records every
+// close it reports, for ClosedReports; without it the Sink keeps nothing.
+func WithCloseReports() Option { return func(f *Fixture) { f.closes = true } }
+
+// ChunkAt is the block holding the chunk whose ref covers offset off of file
+// id, and the chunk's position in that block, from the store's chunk record,
+// so a row can Flip that chunk's bytes on Remote. It refuses by name until
+// the fixture reads chunk records.
+func (f *Fixture) ChunkAt(id entity.FileID, off int64) (block remote.Name, at int64) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the chunk record's lookup"))
+	return remote.Name{}, 0
+}
+
+// UnlinkThroughOpens unlinks name from the share's root with file id's
+// durable opens taken from open state's table, as the service does, and
+// tells the table whether the unlink took the file's last name, so it knows
+// the file has no entry and can report it an orphan. It returns the first
+// error and never fails the test itself.
+func (f *Fixture) UnlinkThroughOpens(ctx context.Context, name string, id entity.FileID) error {
+	key := openstate.FileKey{Share: f.Share.ID, Shard: f.Share.Shard, ID: id}
+	recs, commit, err := f.Opens.Opens().Durable(ctx, key)
+	if err != nil {
+		return fmt.Errorf("fixture: the durable opens of %s: %w", name, err)
+	}
+	orphan, err := f.FS.Store.Namespace().Unlink(ctx, f.FS.Admin, f.FS.Root, []byte(name), recs...)
+	commit(err == nil && !orphan.File.IsZero())
+	if err != nil {
+		return fmt.Errorf("fixture: unlink %s: %w", name, err)
+	}
+	return nil
 }
