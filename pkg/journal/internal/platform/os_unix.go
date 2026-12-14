@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/cubbit/dittofs/internal/statfs"
 	"github.com/cubbit/dittofs/pkg/journal/internal/storage"
 )
 
@@ -41,7 +42,7 @@ func (o *OS) DeviceSize() (int64, error) {
 		return 0, &os.PathError{Op: "statfs", Path: o.dir, Err: err}
 	}
 
-	return int64(st.Bsize) * int64(st.Blocks), nil
+	return statfs.Total(&st), nil
 }
 
 func (f *file) WriteAt(p []byte, off int64) (int, error) {

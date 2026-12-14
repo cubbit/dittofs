@@ -48,6 +48,7 @@ var allowed = map[string][]string{
 	module + "pkg/journal/journaltest":     {"enginetest", internalTests},
 	module + "pkg/journal/journaltest/kit": {"enginetest"},
 	module + "internal/prof":               {"enginetest", unitTests},
+	module + "internal/statfs":             {"."},
 	module + "pkg/metadata/kv":             {"enginetest", unitTests},
 	module + "pkg/metadata/kv/badgerkv":    {"enginetest", unitTests},
 	module + "pkg/metadata/kv/keys":        {"enginetest", "conformance", unitTests},
@@ -63,9 +64,9 @@ var allowed = map[string][]string{
 	module + "internal/archtest": {internalTests},
 	// The operation sequence harness that the engine's fuzz target runs under.
 	module + "test/fuzz": {unitTests},
-	// The engine reads a full device's free space on Windows through the
-	// system package the journal's platform layer already uses, rather than
-	// wrapping the Win32 call by hand.
+	// The engine reads free space through the system packages' statfs and
+	// GetDiskFreeSpaceEx, rather than wrapping the Win32 call by hand.
+	"golang.org/x/sys/unix":    {"."},
 	"golang.org/x/sys/windows": {"."},
 }
 

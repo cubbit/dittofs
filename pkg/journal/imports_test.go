@@ -17,6 +17,7 @@ const (
 	journalPath = modulePath + "/pkg/journal"
 	clockPath   = modulePath + "/pkg/clock"
 	profPath    = modulePath + "/internal/prof"
+	statfsPath  = modulePath + "/internal/statfs"
 	simPath     = modulePath + "/pkg/sim"
 	xsysPath    = "golang.org/x/sys"
 	fuzzPath    = modulePath + "/test/fuzz"
@@ -168,6 +169,11 @@ func forbidden(rel, kind, path string) string {
 			return ""
 		}
 		return "golang.org/x/sys is allowed in internal/platform only"
+	case within(path, statfsPath):
+		if within(rel, "internal/platform") {
+			return ""
+		}
+		return "the statfs helper is allowed in internal/platform only"
 	case within(path, profPath):
 		if within(rel, "journaltest") || strings.Contains(kind, "test import") {
 			return ""

@@ -432,6 +432,12 @@ linters:
       - path: "(^|/)\\Qinternal/sidecar/rpcbind/rpcbind.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn netip.AddrPortFrom(a, uint16(hi<<octetBits|lo)), true\\E\\s*$"
+      - path: "(^|/)\\Qinternal/statfs/statfs.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qreturn int64(st.Bavail) * blockSize(st)\\E\\s*$"
+      - path: "(^|/)\\Qinternal/statfs/statfs.go\\E$"
+        linters: [gosec]
+        source: "^\\s*\\Qreturn int64(st.Blocks) * blockSize(st)\\E\\s*$"
       - path: "(^|/)\\Qinternal/vfs/attrs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qcut := openstate.ByteRange{Offset: uint64(min(f.Size, ch.Size)), Length: ^uint64(0)}\\E\\s*$"
@@ -466,9 +472,6 @@ linters:
       - path: "(^|/)\\Qpkg/engine/enginetest/fake_segments.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qm.freed += uint64(freed)\\E\\s*$"
-      - path: "(^|/)\\Qpkg/engine/freespace_unix.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreturn int64(st.Bavail) * int64(st.Bsize), nil\\E\\s*$"
       - path: "(^|/)\\Qpkg/engine/recover.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfrac := uint64(margin % time.Second)\\E\\s*$"
@@ -784,9 +787,6 @@ linters:
       - path: "(^|/)\\Qpkg/journal/internal/platform/direct.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qbuf := whole[int(-uintptr(unsafe.Pointer(unsafe.SliceData(whole)))&uintptr(align-1)):]\\E\\s*$"
-      - path: "(^|/)\\Qpkg/journal/internal/platform/os_unix.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreturn int64(st.Bsize) * int64(st.Blocks), nil\\E\\s*$"
       - path: "(^|/)\\Qpkg/journal/internal/reclaim/carry.go\\E$"
         linters: [gosec]
         source: "^\\s*\\QFrom: index.RecordAt{Segment: rec.Loc.Segment, Offset: uint32(rec.Loc.Off)},\\E\\s*$"
@@ -1018,9 +1018,6 @@ linters:
       - path: "(^|/)\\Qpkg/metadata/filecodecs.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qsec, nsec := int64(r.Uint64()), r.Uint32()\\E\\s*$"
-      - path: "(^|/)\\Qpkg/metadata/kv/badgerkv/freespace_unix.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreturn int64(st.Bavail) * int64(st.Bsize), nil\\E\\s*$"
       - path: "(^|/)\\Qpkg/metadata/kv/codec/codec.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfunc (r *Reader) Int64() int64 { return int64(r.Uint64()) }\\E\\s*$"
@@ -1279,9 +1276,6 @@ linters:
       - path: "(^|/)\\Qtest/harness/fixture/server.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Quid := uint32(os.Getuid())\\E\\s*$"
-      - path: "(^|/)\\Qtest/harness/needs/disk_unix.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreturn int(uint64(st.Bavail) * uint64(st.Bsize) >> 30), nil\\E\\s*$"
       - path: "(^|/)\\Qtest/stress/content.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qfill := Fill{Kind: FillKind(e.rng.IntN(int(fillKinds))), Seed: e.rng.Uint64()}\\E\\s*$"
