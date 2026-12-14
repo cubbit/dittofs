@@ -278,9 +278,9 @@ so that subtasks and tests can cite them.
     or no binding of it to this connection) fault the back channel: the slot is freed, nothing more
     is sent on the channel, its session's next `SEQUENCE` reports `SEQ4_STATUS_BACKCHANNEL_FAULT`
     (RFC 8881 §18.46.3), and the call is carried to the client's next back channel with its deadline
-    still counted from its first send (RFC 14 §5.3); the carried list keeps at most the slot count,
-    the oldest dropped. The fault is set before the slot is freed, so the freed slot takes no carried
-    call on the same channel;
+    still counted from its first send (RFC 14 §5.3); the carried list keeps at most the largest slot
+    count of the channels that put calls on it while it held any, the oldest dropped. The fault is
+    set before the slot is freed, so the freed slot takes no carried call on the same channel;
   - any other `CB_SEQUENCE` error, and an RPC-level refusal (`PROG_UNAVAIL`, `MSG_DENIED` and the
     like) where `CB_SEQUENCE` never ran, frees the slot with its sequence ID unchanged and fails
     that callback; two RPC-level refusals in a row, with no answer between, make the back channel
