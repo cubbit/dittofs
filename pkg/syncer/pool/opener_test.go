@@ -513,6 +513,8 @@ func TestOpenerUnregisterWaitsForTheFlowsThenDropsTheCounters(t *testing.T) {
 		if err := se.Syncer.Unregister(id); !errors.Is(err, remote.ErrInvalid) {
 			t.Errorf("Unregister with a flow open = %v, want remote.ErrInvalid", err)
 		}
+		// ponytail: reads the upload's queue-wait count, since the pool does not
+		// count Transfers yet. Assert on Transfers once that counter is built.
 		var waited uint64
 		for _, n := range storeStats(t, se.Syncer, id, pool.UploadHalf).QueueWait.Background.Counts {
 			waited += n

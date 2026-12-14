@@ -93,15 +93,24 @@ func charge(cs []remote.Chunk) int64 {
 func until(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 
+	if !polled(cond) {
+		t.Fatalf("%s did not happen within %d polls", what, pollBound)
+	}
+}
+
+// polled polls cond, yielding between polls, and reports whether it held
+// within pollBound polls. A row reads no clock (RFC 3 §1.4), so a bound on a
+// wait that needs no time to pass is a count of polls.
+func polled(cond func() bool) bool {
 	for range pollBound {
 		if cond() {
-			return
+			return true
 		}
 
 		runtime.Gosched()
 	}
 
-	t.Fatalf("%s did not happen within %d polls", what, pollBound)
+	return false
 }
 
 // firstErr ranges over seq and returns the first error it yields, failing t
@@ -131,6 +140,11 @@ type closedCall struct {
 // Flow.Close included, and so does every call after the syncer's Close, a
 // second Close included, without running an attempt. The opener's own
 // cleanup then finds the syncer closed.
+//
+// A closed call is refused in more than one place (at entry, at admission
+// and by the scheduler), so the row holds the refusal path as a whole: it
+// fails when a closed call gets through, not when one of those checks alone
+// is removed.
 func closedCallsFail(t *testing.T, e Env) {
 	ctx := t.Context()
 	id, f := openFlow(t, e)
@@ -271,22 +285,40 @@ func flowCloseRefusesQueued(t *testing.T, e Env) {
 		t.Fatalf("none of %d uploads queued on a pool of %d, want the last one queued", len(ups), e.Syncer.Stats().Upload.Workers)
 	}
 
+	// Every worker is held, so an upload not running now stays queued until
+	// Flow.Close.
+	var running, waiting []*upload
+
+	for _, u := range ups {
+		if u.ran.Load() {
+			running = append(running, u)
+		} else {
+			waiting = append(waiting, u)
+		}
+	}
+
 	if err := f.Close(); err != nil {
 		t.Fatalf("Flow.Close with uploads queued and running = %v, want nil", err)
 	}
 
-	var running []*upload
-
-	for i, u := range ups {
-		if u.ran.Load() {
-			running = append(running, u)
+	for i, u := range waiting {
+		// bounded wait is the assertion: a queued upload Flow.Close leaves
+		// unrefused never returns, and a refusal reaches no store, so it
+		// needs no time to pass.
+		if !polled(func() bool {
+			select {
+			case <-u.done:
+				return true
+			default:
+				return false
+			}
+		}) {
+			t.Errorf("queued upload %d at Flow.Close had not returned within %d polls, want it refused at once with remote.ErrInvalid", i, pollBound)
 			continue
 		}
 
-		e.Wait(u.done)
-
 		if !errors.Is(u.err, remote.ErrInvalid) || u.ran.Load() {
-			t.Errorf("upload %d queued at Flow.Close returned %v, its attempt run %v; want remote.ErrInvalid and not run", i, u.err, u.ran.Load())
+			t.Errorf("queued upload %d at Flow.Close returned %v, its attempt run %v; want remote.ErrInvalid and not run", i, u.err, u.ran.Load())
 		}
 	}
 
