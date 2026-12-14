@@ -136,6 +136,10 @@ func composeBenchOn(
 
 	b.Logf("bench: %d files created in %v", n, time.Since(created))
 
+	// Only the bench's own files' records are sizes: the node's fold of
+	// their directory rewrites its record too, and is no existence commit.
+	rec.watch(c.ids)
+
 	printBox(b, base)
 
 	return c

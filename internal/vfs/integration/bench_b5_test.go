@@ -46,10 +46,10 @@ const benchB5AppendAge = time.Hour
 // decision: the transactions of a burst are classified by the keys they wrote,
 // and the keys cannot tell an existence commit of the timer from one on an
 // fsync's path. So the timer is kept out of the window, by an existence age
-// longer than the whole run, and any transaction that wrote a file record in
-// it is the fsync path's and fails. The existence commits that follow are
-// checked in benchB5AppendInterval, at the benchmark's own age. Revisit if the
-// engine reports why it committed a file.
+// longer than the whole run, and any transaction that wrote a record of one
+// of the bench's files in it is the fsync path's and fails. The existence
+// commits that follow are checked in benchB5AppendInterval, at the
+// benchmark's own age. Revisit if the engine reports why it committed a file.
 func benchB5Append(b *testing.B) {
 	c := composeBench(b, benchWriters, benchB5AppendAge, 0)
 	ctx := b.Context()
@@ -136,7 +136,16 @@ func benchB5Append(b *testing.B) {
 
 // benchB5AppendInterval appends with no fsync, at the benchmark's existence
 // age: the existence commits are at most one per journal per existence
-// interval.
+// interval. The composition has one journal.
+//
+// decision: an existence commit is a transaction that wrote a record of one
+// of the bench's files; the node's folds and the marks are other work, which
+// RFC 8 §15.4 does not bound here. The bound is ceil(elapsed/age), looser than
+// §15.4's one commit per interval only when the measured window is longer than
+// one age: a round split in two still fails in a window of at most one age.
+// The engine can split a round today, since each file comes due at its own
+// existence age. Each commit's file count is reported, so a split shows as two
+// commits.
 func benchB5AppendInterval(b *testing.B) {
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
@@ -157,18 +166,26 @@ func benchB5AppendInterval(b *testing.B) {
 			}
 		}
 
-		start := time.Now()
+		// The creates and the write phase's commits are before the window.
+		commits, took := c.txns.window(func() {
+			c.awaitSizes(b, int64((i+1)*b5Bursts)*mib, 30*time.Second+10*benchExistenceAge)
+		})
 
-		c.counts.TakeUpdates()
-		c.awaitSizes(b, int64((i+1)*b5Bursts)*mib, 30*time.Second+10*benchExistenceAge)
-		commits := c.counts.TakeUpdates().Updates
+		intervals := int(math.Ceil(float64(took) / float64(benchExistenceAge)))
+		b.Logf(
+			"run %d: %d existence transactions, files in each %v, in %d existence intervals",
+			i+1,
+			len(commits),
+			commits,
+			intervals,
+		)
 
-		intervals := int(math.Ceil(float64(time.Since(start)) / float64(benchExistenceAge)))
-		if commits > intervals {
+		if len(commits) > intervals {
 			b.Fatalf(
-				"run %d: %d existence transactions in %d existence intervals, "+
+				"run %d: %d existence transactions, files in each %v, in %d existence intervals, "+
 					"want at most one per journal per interval",
 				i+1,
+				len(commits),
 				commits,
 				intervals,
 			)
