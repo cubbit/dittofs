@@ -350,8 +350,10 @@ func TestNamespaceEncryptsMismatchMakesNoKeys(t *testing.T) {
 			http.StatusBadRequest, "invalid", "spec.settings.encrypts")
 		refusedAs(t, "encrypts false on an encrypting store", createNS(s, t, enc, `{"remote.prefix":"b/","encrypts":false}`),
 			http.StatusBadRequest, "invalid", "spec.settings.encrypts")
-		if nss := keyed(t, s, plain); len(nss) != 0 {
-			t.Errorf("pass %v: namespaces holding key records after the refused creates: %v, want none", pass, nss)
+		for name, st := range map[string]string{"plain": plain, "encrypting": enc} {
+			if nss := keyed(t, s, st); len(nss) != 0 {
+				t.Errorf("pass %v: namespaces holding key records on the %s store after the refused creates: %v, want none", pass, name, nss)
+			}
 		}
 	}
 }
