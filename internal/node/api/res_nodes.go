@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"iter"
 	"net/http"
 	"slices"
@@ -14,7 +15,8 @@ import (
 )
 
 // nodeOf is n on the wire, with the positions its status in statuses
-// reports, none when it holds none.
+// reports, none when it holds none, and the provisioning file it reports
+// applying, none when it applied none.
 //
 // decision: a status whose positions are all zero reads as none. The
 // store reads a registered node that has reported no status as the zero
@@ -31,8 +33,14 @@ func nodeOf(n entity.Node, statuses []entity.NodeStatus) apiv1.Node {
 	v := apiv1.Node{ID: idString(n.ID), Generation: n.Epoch,
 		Status: apiv1.NodeStatus{Address: n.Address, Binary: n.Binary, Domain: n.Domain, Lapsed: n.Lapsed}}
 	for _, st := range statuses {
-		if st.Node == n.ID && st.Settings|st.ShareList|st.Principals != 0 {
+		if st.Node != n.ID {
+			continue
+		}
+		if st.Settings|st.ShareList|st.Principals != 0 {
 			v.Status.Reconciled = &apiv1.Reconciled{Settings: st.Settings, ShareList: st.ShareList, Principals: st.Principals}
+		}
+		if p := st.Provisioned; p.Name != "" {
+			v.Status.Provisioned = &apiv1.Provisioned{Source: p.Name, Revision: p.Revision, Hash: hex.EncodeToString(p.Hash[:])}
 		}
 	}
 	return v

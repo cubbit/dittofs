@@ -11,13 +11,23 @@ type NodeSpec struct{}
 // NodeStatus is a node as it registered at its last start: the address it
 // serves on, the binary version it runs, its failure domain, and whether a
 // takeover marked it lapsed; and the positions it reports having reconciled
-// through, absent until it reports any.
+// through, absent until it reports any; and the provisioning file it last
+// applied, absent when it applied none.
 type NodeStatus struct {
-	Address    string      `json:"address"`
-	Binary     string      `json:"binary"`
-	Domain     string      `json:"domain"`
-	Lapsed     bool        `json:"lapsed"`
-	Reconciled *Reconciled `json:"reconciled,omitempty"`
+	Address     string       `json:"address"`
+	Binary      string       `json:"binary"`
+	Domain      string       `json:"domain"`
+	Lapsed      bool         `json:"lapsed"`
+	Reconciled  *Reconciled  `json:"reconciled,omitempty"`
+	Provisioned *Provisioned `json:"provisioned,omitempty"`
+}
+
+// Provisioned is the provisioning file a node last applied: its source's
+// name, its revision and its content hash, in hexadecimal.
+type Provisioned struct {
+	Source   string `json:"source"`
+	Revision uint64 `json:"revision"`
+	Hash     string `json:"hash"`
 }
 
 // Reconciled is the position a node has reconciled through of each

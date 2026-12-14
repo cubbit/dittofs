@@ -133,8 +133,9 @@ func (n *Node) statusTurn(ctx context.Context) error {
 
 // nodeStatus is what the node reports: the positions it has reconciled
 // through, the records it refused, the operation kinds its runner has no
-// step for, its health conditions, and each adapter's state and the settings
-// generation it runs (RFC 23 §3.4).
+// step for, its health conditions, each adapter's state and the settings
+// generation it runs (RFC 23 §3.4), and the provisioning file it last
+// applied.
 //
 // ponytail: the node reports three high-water positions and the exceptions,
 // not one generation per record, so the status stays one small record
@@ -160,6 +161,7 @@ func (n *Node) nodeStatus() entity.NodeStatus {
 		Secrets:        n.statusSecrets(),
 		Conditions:     encodeConditions(n.health.Conditions(nil)),
 		Adapters:       []entity.AdapterStatus{n.nfs.status(), n.smb.status()},
+		Provisioned:    n.prov.lastApplied(),
 	}
 }
 
@@ -249,7 +251,8 @@ func (n *Node) positions() (pos [len(counterKinds)]uint64, lag [len(counterKinds
 }
 
 // nodeConditions is the node's own conditions as the health evaluator reads
-// them: start_failed after a Start that failed, and config_generation_behind
+// them: start_failed after a Start that failed, provisioning_refused while
+// the last provisioning apply left it raised, and config_generation_behind
 // for each counter read above its position for longer than behindAfter, its
 // subject the node named by the counter's kind.
 //
@@ -260,6 +263,7 @@ type nodeConditions struct{ n *Node }
 
 func (c *nodeConditions) Conditions(dst []health.Condition) []health.Condition {
 	dst = append(dst, c.n.startFailed()...)
+	dst = c.n.prov.conditions(dst)
 	_, lags := c.n.positions()
 	for k, lag := range lags {
 		if lag > behindAfter {

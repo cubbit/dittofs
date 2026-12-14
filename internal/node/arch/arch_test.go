@@ -1330,7 +1330,7 @@ func TestAPIWritesOnlyThroughWrite(t *testing.T) {
 // Write, each named by its receiver and name: the write adapter, the
 // refusal's audit, and the provisioning apply, whose one Write carries a
 // file rather than an HTTP request and audits each record it writes.
-var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).provision"}
+var writeAdapters = []string{"write", "(*Server).refuse", "(*Server).Provision"}
 
 // signInCounts are auth's sign-in count and the takeback of an attempt the
 // store could not check, the functions of auth's whose Write sets no audit
@@ -1800,9 +1800,12 @@ func apiExports(dir, path string) ([]string, error) {
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
-// The api package exports New, Deps and Server, Server's Start and Stop, and
-// OpenAPI, the document cmd/genopenapi writes; and its auth package Caller,
-// CallerFrom, the With its authentication step calls, the local socket's
+// The api package exports New, Deps and Server, Server's Start and Stop,
+// OpenAPI, the document cmd/genopenapi writes, and the provisioning apply the
+// node runs at start: Server's Provision, the ProvisionReport it answers and
+// its ProvisionedItem with its CreateOnlyField, and ProvisionRefusal, which reads the reason and the
+// item its refusal names for the node's series and condition; and its auth
+// package Caller, CallerFrom, the With its authentication step calls, the local socket's
 // mark, WithLocal and Local, the role table's Right, its rights and Allowed,
 // the ResetAccount the break-glass reset calls, the SealSigningKey the
 // initialisation step seals the first signing key with, and the access
@@ -1824,7 +1827,7 @@ func apiExports(dir, path string) ([]string, error) {
 // a planted extra method is caught.
 func TestAPIExports(t *testing.T) {
 	t.Parallel()
-	want := []string{"Deps", "New", "OpenAPI", "Server", "Server.Close", "Server.Start", "Server.Stop"}
+	want := []string{"CreateOnlyField", "Deps", "New", "OpenAPI", "ProvisionRefusal", "ProvisionReport", "ProvisionedItem", "Server", "Server.Close", "Server.Provision", "Server.Start", "Server.Stop"}
 	for _, tc := range []struct {
 		dir, path string
 		want      []string

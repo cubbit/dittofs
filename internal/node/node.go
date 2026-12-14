@@ -90,6 +90,7 @@ type Node struct {
 	runner   *runner
 	rec      reconciler
 	status   statusWriter
+	prov     provisioning
 	sweep    sweeper
 	fold     folder
 	health   *monitor.Evaluator
@@ -370,6 +371,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		return nil, fmt.Errorf("node: fold series: %w", err)
 	}
 	n.fold.seconds = cfg.Metrics.Histogram(foldSecondsSpec).WithLabelValues()
+	n.prov.register(cfg.Metrics)
 	// The embedded backend exports its own figures; a KV that is no collector,
 	// the replicated backend's or a test's wrapper, exports none.
 	if c, ok := cfg.KV.(prometheus.Collector); ok {

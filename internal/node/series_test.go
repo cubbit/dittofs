@@ -78,7 +78,8 @@ func configSeries(t *testing.T, reg *metrics.Registry, name string) []labelled {
 // the RFC's own list the node runs, none labelled by a record: the
 // reconciled position and the lag once per kind, kinds being the closed set
 // settings, shares and principals, the secrets the node holds behind and
-// the refused bound changes at zero, and the three format series one sample
+// the refused bound changes at zero, the provisioning apply's time at zero
+// on a node whose bootstrap names no file, and the three format series one sample
 // per format the binary registers, the formats being their own closed set.
 // A component whose series is wired into a table the node itself never
 // registers is caught here, and so is a sample named by something a record
@@ -130,7 +131,7 @@ func TestEveryConfigSeriesIsOnTheNodeRegistry(t *testing.T) {
 		)
 	}
 
-	for _, name := range []string{"config_secrets_behind", "config_bound_refusals_total"} {
+	for _, name := range []string{"config_secrets_behind", "config_bound_refusals_total", "config_provisioning_applied_timestamp_seconds"} {
 		if got := configSeries(t, reg, name); !slices.EqualFunc(
 			got,
 			[]labelled{{value: 0}},

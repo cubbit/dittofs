@@ -61,9 +61,9 @@ func planServeWith(t *testing.T, first, last func(*api.Deps)) *planned {
 
 // plan plans file in a write of its own, which commits what the plan wrote
 // when it refuses nothing, as an apply's would but with no mark.
-func (p *planned) plan(t *testing.T, file string, seals map[string]entity.Secret) ([]api.PlanItem, error) {
+func (p *planned) plan(t *testing.T, file string, seals map[string]entity.Secret) ([]api.ProvisionedItem, error) {
 	t.Helper()
-	var items []api.PlanItem
+	var items []api.ProvisionedItem
 	err := p.store.Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) (err error) {
 		items, err = p.srv.Plan(t.Context(), tx, file, seals)
 		return err
@@ -74,7 +74,7 @@ func (p *planned) plan(t *testing.T, file string, seals map[string]entity.Secret
 // apply applies file through the server's own apply, failing the test on
 // a refusal, so the next plan finds its stores and namespaces by the marks
 // the apply wrote.
-func (p *planned) apply(t *testing.T, file string) []api.PlanItem {
+func (p *planned) apply(t *testing.T, file string) []api.ProvisionedItem {
 	t.Helper()
 	rep, err := p.srv.Provision(t.Context(), []byte(file), entity.AuditRecord{ActorName: "test"})
 	if err != nil {
@@ -136,7 +136,7 @@ quotas:
 `
 
 // actions is each item's declaring name and action.
-func actions(items []api.PlanItem) map[string]string {
+func actions(items []api.ProvisionedItem) map[string]string {
 	out := map[string]string{}
 	for _, it := range items {
 		out[it.Kind.String()+" "+it.Name] = it.Action
@@ -145,7 +145,7 @@ func actions(items []api.PlanItem) map[string]string {
 }
 
 // wantActions fails the test unless items hold exactly want's actions.
-func wantActions(t *testing.T, items []api.PlanItem, want map[string]string) {
+func wantActions(t *testing.T, items []api.ProvisionedItem, want map[string]string) {
 	t.Helper()
 	if got := actions(items); !maps.Equal(got, want) {
 		t.Errorf("plan actions:\n got %v\nwant %v", got, want)
@@ -211,8 +211,8 @@ func TestPlanReplacesAndReportsCreateOnly(t *testing.T) {
 		}
 	}
 	for _, it := range items {
-		if it.Name == "docs" && it.Kind == entity.ResourceShare && !slices.Equal(it.CreateOnly, []string{"spec.case_sensitivity"}) {
-			t.Errorf("share docs' create-only fields: %v, want [spec.case_sensitivity]", it.CreateOnly)
+		if it.Name == "docs" && it.Kind == entity.ResourceShare && !slices.Equal(it.CreateOnly, []api.CreateOnlyField{{Field: "spec.case_sensitivity", File: "insensitive", Record: "sensitive"}}) {
+			t.Errorf("share docs' create-only fields: %v, want spec.case_sensitivity, the file's insensitive and the record's sensitive", it.CreateOnly)
 		}
 	}
 	sh, _, err := p.store.ShareNamed(t.Context(), "photos")
@@ -339,7 +339,7 @@ func TestPlanRefusesAReferentDeletedOrRenamedThroughTheAPI(t *testing.T) {
 			}
 
 			_, err = p.plan(t, file, nil)
-			reason, item, ok := api.PlanRefused(err)
+			reason, item, ok := api.ProvisionRefusal(err)
 			if !ok || reason != "unresolved" || item != `grants.photos[user "carol"]` || !strings.Contains(err.Error(), `user "carol"`) {
 				t.Fatalf("the unchanged file after carol was %s: %v, want refused unresolved, naming the grant and user \"carol\"", tc.name, err)
 			}
@@ -373,7 +373,7 @@ func TestPlanRefusesAndWritesNothing(t *testing.T) {
 			}
 			file := strings.Replace(planFile, tc.from, tc.to, 1)
 			_, err := p.plan(t, file, p.sealCredential(t, "main"))
-			reason, item, ok := api.PlanRefused(err)
+			reason, item, ok := api.ProvisionRefusal(err)
 			if !ok || reason != tc.reason || item != tc.item {
 				t.Fatalf("plan: %v; want refused %s naming %s", err, tc.reason, tc.item)
 			}
@@ -428,7 +428,7 @@ func TestPlanRefusesABoundSettingWithContent(t *testing.T) {
 	file := strings.Replace(planFile, "      ns.prefix: p1/\n", "      ns.prefix: p2/\n", 1)
 	file = strings.Replace(file, "namespaces:\n", "namespaces:\n  early:\n    store: main\n    settings:\n      ns.prefix: e/\n", 1)
 	_, err := p.plan(t, file, nil)
-	reason, item, ok := api.PlanRefused(err)
+	reason, item, ok := api.ProvisionRefusal(err)
 	if !ok || reason != "refused" || item != "namespaces.ns1.settings.ns.prefix" {
 		t.Fatalf("plan: %v; want refused naming namespaces.ns1.settings.ns.prefix", err)
 	}

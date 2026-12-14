@@ -50,7 +50,7 @@ type planItem struct {
 	name       string
 	action     planAction
 	ref        entity.ResourceRef
-	createOnly []string
+	createOnly []CreateOnlyField
 	principal  entity.Principal
 }
 
@@ -243,7 +243,7 @@ func settingRefAt(r entity.ResourceRef) (entity.SettingScope, string, bool) {
 // add records an item of the plan, refusing it, invalid, when another item
 // of the file already planned its record: two names the store folds to one,
 // such as Carol and carol, declare one record twice.
-func (p *planner) add(item, name string, action planAction, ref entity.ResourceRef, createOnly ...string) error {
+func (p *planner) add(item, name string, action planAction, ref entity.ResourceRef, createOnly ...CreateOnlyField) error {
 	key := ref.Kind.String() + string(ref.ID)
 	if other, ok := p.planned[key]; ok {
 		return &planRefusal{reason: reasonInvalid, item: item, err: errors.New("declares the record " + strconv.Quote(other) + " declares")}
@@ -510,9 +510,9 @@ func (p *planner) planNamespaces() error {
 		if err != nil {
 			return err
 		}
-		var createOnly []string
+		var createOnly []CreateOnlyField
 		if n.Store != st {
-			createOnly = append(createOnly, "spec.store")
+			createOnly = append(createOnly, CreateOnlyField{"spec.store", idString(st), idString(n.Store)})
 		}
 		if err := p.add(item, name, planUnchanged, recordRef(entity.ResourceNamespace, id), createOnly...); err != nil {
 			return err
@@ -530,7 +530,7 @@ func (p *planner) planNamespaces() error {
 // actionOf is a found record's action: replaced when it changed, else
 // create-only-differs when a field set at its creation differs, else
 // unchanged.
-func actionOf(changed bool, createOnly []string) planAction {
+func actionOf(changed bool, createOnly []CreateOnlyField) planAction {
 	switch {
 	case changed:
 		return planReplace
@@ -777,16 +777,16 @@ func (p *planner) planShares() error {
 			continue
 		}
 		p.shares[name] = cur.ID
-		var createOnly []string
+		var createOnly []CreateOnlyField
 		if idString(ns) != namespaceOf(cur) {
-			createOnly = append(createOnly, "spec.namespace")
+			createOnly = append(createOnly, CreateOnlyField{"spec.namespace", idString(ns), namespaceOf(cur)})
 		}
 		f, ok := foldOf(sh.CaseSensitivity)
 		if !ok {
 			return &planRefusal{reason: reasonInvalid, item: item + ".case_sensitivity", err: errors.New("sensitive or insensitive")}
 		}
 		if f != cur.Fold {
-			createOnly = append(createOnly, "spec.case_sensitivity")
+			createOnly = append(createOnly, CreateOnlyField{"spec.case_sensitivity", caseOf(f), caseOf(cur.Fold)})
 		}
 		changed := sh.Path != cur.Path
 		if changed {

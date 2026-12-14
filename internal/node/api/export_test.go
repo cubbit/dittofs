@@ -410,20 +410,9 @@ func DeclaredWrites() []string {
 	return out
 }
 
-// PlanItem is one item of a provisioning file's plan, as an apply reports it.
-type PlanItem = provisionedItem
-
-// ProvisionReport is what one provisioning apply did.
-type ProvisionReport = provisionReport
-
-// Provision applies a provisioning file as the node will.
-func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditRecord) (ProvisionReport, error) {
-	return s.provision(ctx, file, actor)
-}
-
 // Plan decodes file and plans it inside tx, the secrets it names sealed as
 // seals holds them.
-func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string, seals map[string]entity.Secret) ([]PlanItem, error) {
+func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string, seals map[string]entity.Secret) ([]ProvisionedItem, error) {
 	var kinds secretKinds = settings.Table{}
 	if s.d.Settings != nil {
 		kinds = s.d.Settings
@@ -433,13 +422,9 @@ func (s *Server) Plan(ctx context.Context, tx entity.ControlPlaneTx, file string
 		return nil, err
 	}
 	items, err := s.planProvisioning(ctx, tx, f, seals)
-	var out []PlanItem
+	var out []ProvisionedItem
 	for _, it := range items {
-		out = append(out, PlanItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
+		out = append(out, ProvisionedItem{Kind: it.ref.Kind, Name: it.name, Action: it.action.String(), Ref: it.ref.ID, CreateOnly: it.createOnly})
 	}
 	return out, err
 }
-
-// PlanRefused is the reason and the item a plan's or an apply's refusal
-// names; ok false for an error that is no refusal.
-var PlanRefused = provisionRefusal
