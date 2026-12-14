@@ -99,7 +99,8 @@ func watch(s syncer.Syncer, i int, mems map[syncer.StoreID]*memory.Store) *ledge
 	return l
 }
 
-// excuse exempts flow f, which the row put in debt, from binding a cap.
+// excuse exempts flow f, which the row put in debt, from binding a cap until
+// its next dispatch: by then its debt is paid and it is on its ring again.
 func (l *ledger) excuse(f syncer.Flow) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -111,6 +112,9 @@ func (l *ledger) record(h pool.Held) {
 	defer l.mu.Unlock()
 	l.flows[h.Flow] += h.Delta
 	l.stores[h.Store] += h.Delta
+	if h.Delta > 0 {
+		delete(l.exempt, h.Flow)
+	}
 	c := change{Held: h, at: time.Since(l.start), flowAt: l.flows[h.Flow], storeAt: l.stores[h.Store]}
 	if mem := l.mems[h.Store]; mem != nil {
 		// The call dispatched now has not reached its store yet.
@@ -324,13 +328,12 @@ func TestFairLoneFlowBesideAnIdleStore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 		otherID := register(t, r.s, "idle")
 		other := openFlow(t, r.s, otherID)
 		omem, ow := remoteStore()
 		ow.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
-		l.mems[otherID] = omem
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem, otherID: omem})
 
 		const uploads = 3 * pool8
 		errs := make(chan error, uploads+pool8)
@@ -368,11 +371,10 @@ func TestFairLoneFlowBesideAStoreHoldingOne(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		otherID := register(t, r.s, "other")
 		other := openFlow(t, r.s, otherID)
 		omem, ow := remoteStore()
-		l.mems[otherID] = omem
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem, otherID: omem})
 		long := holdEach(ow, heldFrom, heldFrom+1)
 		ow.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 		r.w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
@@ -421,11 +423,10 @@ func TestFairStoreLevel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		healthyID := register(t, r.s, "healthy")
 		healthy := openFlow(t, r.s, healthyID)
 		hmem, hw := remoteStore()
-		l.mems[healthyID] = hmem
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem, healthyID: hmem})
 		slow := []syncer.Flow{r.f}
 		for len(slow) < slowFlows {
 			slow = append(slow, openFlow(t, r.s, r.id))
@@ -464,15 +465,13 @@ func TestFairStoreLevel(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		clock := pool.NewBubbleClock()
 		r := newRig(t, pool8, 1, clock)
-		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
 		healthyID := register(t, r.s, "healthy")
 		healthy := openFlow(t, r.s, healthyID)
 		hmem, hw := remoteStore()
-		l.mems[healthyID] = hmem
 		thirdID := register(t, r.s, "third")
 		third := openFlow(t, r.s, thirdID)
 		tmem, tw := remoteStore()
-		l.mems[thirdID] = tmem
+		l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem, healthyID: hmem, thirdID: tmem})
 		hw.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, xferPerByte))
 		slow := []syncer.Flow{r.f}
 		for len(slow) < slowFlows {

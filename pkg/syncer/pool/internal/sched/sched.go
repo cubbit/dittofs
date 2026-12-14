@@ -734,8 +734,10 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 // A release at its turn keeps up to its head's charge past one quantum, as a
 // flow on its ring keeps a turn's leftover; a release at its cap keeps none,
 // so no turn starts holding more than a quantum past what its transfers
-// returned. TestWorkerTimeEvenWhenOneFlowOverruns and the rows after it hold
-// each rule.
+// returned. A flow owed its release round parks one round less; if the class
+// quantum falls between its park and its release, that round is worth less
+// and the flow parks one more step, and S22's cap still holds.
+// TestWorkerTimeEvenWhenOneFlowOverruns and the rows after it hold each rule.
 func (s *Sched) release(fc *flowClass, q, keep int64) {
 	given := fc.given(q)
 	limit := uint64(max(-fc.deficit, 0)) + uint64(q) + uint64(keep)

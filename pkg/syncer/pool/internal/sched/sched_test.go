@@ -1906,13 +1906,13 @@ func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
 // Two backlogged flows on one store, pool 8 with a cap of 8 so no cap binds,
 // both charged 2 MiB at 13.5 MB/s, about 155 ms: flow 1's transfers hold
 // their worker 105 ms, flow 2's 420 ms, so flow 2 overruns every charge and
-// parks after most of its ends. Over a minute their worker-time stays within
-// one quantum and the overrun still uncorrected at the cut: every round a
-// flow waits with work credits it once, whether it waited on its ring or
-// parked. Credited by turns alone, the overrunning flow held 3m37s to the
-// other's 4m23s. Of the credit rules, this row fails on owe reverted alone
-// (38.64 s apart) and on keep reverted alone (5.88 s); paid, the refill past
-// the round's end and paid at the cap are each held by a row below.
+// parks after most of its ends. Over a minute the worker-time each was
+// credited stays within one quantum: every round a flow waits with work
+// credits it once, whether it waited on its ring or parked. Credited by turns
+// alone, the overrunning flow held 3m37s to the other's 4m23s. Of the credit
+// rules, this row fails on owe reverted alone (38.92 s apart) and on keep
+// reverted alone (6.58 s); paid, the refill past the round's end and paid at
+// the cap are each held by a row below.
 func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 	const (
 		pool   = 8
@@ -1963,21 +1963,25 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 		add(r.e.Flow)
 	}
 
-	// The transfers still running at the cut: their worker-time so far
-	// counts, and what of it overran their charges, which no correction has
-	// yet taken from their flow, widens the bound.
-	var overrun time.Duration
+	// The worker-time each flow was credited is what it held, plus its
+	// deficit, less what its running transfers held past their charges so
+	// far: held = credited - deficit + (elapsed - charge) over the running.
+	// Credit is what the rounds hand out, so it is what stays within one
+	// quantum; held differs from it at the cut by each flow's unspent credit
+	// or unpaid debt and its running transfers' partial time, either side.
+	credited := map[FlowKey]time.Duration{}
+	for f := range hold {
+		credited[f] = held[f] + time.Duration(s.flows[f].fc[Background].deficit)
+	}
 	for _, r := range runs {
 		held[r.e.Flow] += now - r.start
-		overrun += max(now-r.start-time.Duration(r.e.charge), 0)
+		credited[r.e.Flow] += time.Duration(r.e.charge)
 	}
-	// A flow may also hold, unspent, up to a quantum and its head's charge of
-	// credit, or a debt its rounds have not yet repaid.
-	bound := time.Duration(s.cls[Background].quantum()+s.charge(s.stores[1], size)) + overrun
-	t.Logf("worker-time over %v: flow 1 %v, flow 2 %v; bound %v", now, held[1], held[2], bound)
-	if d := held[1] - held[2]; d > bound || d < -bound {
-		t.Errorf("worker-time over %v: flow 1 %v, flow 2 %v, %v apart; want within a quantum, a charge and the uncorrected overrun, %v",
-			now, held[1], held[2], d, bound)
+	qu := time.Duration(s.cls[Background].quantum())
+	t.Logf("over %v: flow 1 held %v, credited %v; flow 2 held %v, credited %v; quantum %v", now, held[1], credited[1], held[2], credited[2], qu)
+	if d := credited[1] - credited[2]; d > qu || d < -qu {
+		t.Errorf("worker-time credited over %v: flow 1 %v, flow 2 %v, %v apart; want within one quantum, %v",
+			now, credited[1], credited[2], d, qu)
 	}
 }
 
@@ -2011,14 +2015,24 @@ func TestUncappedFlowTakesNoSecondQuantumInARound(t *testing.T) {
 	}
 }
 
+// released is what releaseRow saw of flow 1: its deficit just after it
+// parked and just after its release dispatched its next block, the rounds
+// it parked for and the debt and head they were to cover, the quanta its
+// store's rounds gave between, the quantum at the release and the block's
+// charge.
+type released struct {
+	parked, after  int64
+	parkLen        uint64
+	need           int64
+	gave, relQ, ch int64
+}
+
 // releaseRow parks flow 1 behind flow 3 on one store, by an overrun of its
 // first block's end, and serves flow 3 until flow 1 dispatches its next
-// block. It returns flow 1's deficit just after it parked and just after
-// that dispatch, the quanta its store's rounds gave between, the quantum at
-// the release, and the block's charge. before puts flow 3 ahead of flow 1 on
-// the ring and ends flow 1's first turn's round before the overrun lands, so
-// flow 1 parks before its turn in a round.
-func releaseRow(t *testing.T, before bool, over time.Duration) (parked, after, gave, q, ch int64) {
+// block. before puts flow 3 ahead of flow 1 on the ring and ends flow 1's
+// first turn's round before the overrun lands, so flow 1 parks before its
+// turn in a round.
+func releaseRow(t *testing.T, before bool, over time.Duration) released {
 	t.Helper()
 	r := newRig(t, 1<<20, 1<<20)
 	r.store(1, 1, 3)
@@ -2048,22 +2062,24 @@ func releaseRow(t *testing.T, before bool, over time.Duration) (parked, after, g
 	}
 
 	r.s.Done(first, time.Duration(first.charge)+over)
-	fc := r.fc(1, Background)
+	fc, sc := r.fc(1, Background), r.sc(1, Background)
 	if fc.where != inWheel {
 		t.Fatalf("flow 1 after its overrun: where %d, want parked", fc.where)
 	}
-	parked, sum := fc.deficit, r.sc(1, Background).qsum
+	out := released{parked: fc.deficit, parkLen: fc.due - sc.round, need: r.s.charge(sc.st, block) - fc.deficit}
+	sum := sc.qsum
 
 	for range 1000 {
 		e := r.next()
 		if e == es[1] {
-			return parked, fc.deficit, int64(r.sc(1, Background).qsum - sum), r.s.cls[Background].quantum(), e.charge
+			out.after, out.gave, out.relQ, out.ch = fc.deficit, int64(sc.qsum-sum), r.s.cls[Background].quantum(), e.charge
+			return out
 		}
 		r.s.Done(e, time.Duration(e.charge))
 	}
 
 	t.Fatal("flow 1 never dispatched its second block")
-	return 0, 0, 0, 0, 0
+	return out
 }
 
 // A flow released at its turn after rounds that gave more than its debt and
@@ -2071,24 +2087,30 @@ func releaseRow(t *testing.T, before bool, over time.Duration) (parked, after, g
 // flow on its ring keeps a turn's leftover: a debt of one and a half quanta
 // with a block at its head parks it three rounds, and all three are its.
 func TestReleaseAtTurnKeepsWhatItsRoundsGave(t *testing.T) {
-	parked, after, gave, q, ch := releaseRow(t, false, time.Duration(q+q/2+1))
-	if gave <= -parked-ch+q {
-		t.Fatalf("rounds while parked gave %d, debt and head %d: the row no longer reaches past debt and a quantum", gave, -parked+ch)
+	got := releaseRow(t, false, time.Duration(q+q/2+1))
+	if got.gave <= -got.parked+got.relQ {
+		t.Fatalf("rounds while parked gave %d, not past its debt %d and a quantum %d: the row no longer reaches the case",
+			got.gave, -got.parked, got.relQ)
 	}
-	if want := parked + gave - ch; after != want {
+	if want := got.parked + got.gave - got.ch; got.after != want {
 		t.Errorf("flow 1's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, %d the block's charge (quantum %d)",
-			after, want, parked, gave, ch, q)
+			got.after, want, got.parked, got.gave, got.ch, got.relQ)
 	}
 }
 
-// A flow parked before its turn in a round is owed that round: at its
-// release it is credited the rounds its sums count and its release round's
-// quantum too.
+// A flow parked before its turn in a round is owed that round: it parks for
+// one round less than its debt and head need, and at its release it is
+// credited the rounds its sums count and its release round's quantum too.
+// The overrun leaves half a quantum past a whole number of them.
 func TestParkedBeforeItsTurnIsOwedItsReleaseRound(t *testing.T) {
-	parked, after, gave, q, ch := releaseRow(t, true, time.Duration(3*q))
-	if want := parked + gave + q - ch; after != want {
+	got := releaseRow(t, true, time.Duration(3*q+q/2))
+	if want := uint64((got.need-1)/q+1) - 1; got.parkLen != want {
+		t.Errorf("flow 1 parked for %d rounds, want %d: its debt and head of %d need %d rounds of %d, less the release round it is owed",
+			got.parkLen, want, got.need, want+1, q)
+	}
+	if want := got.parked + got.gave + got.relQ - got.ch; got.after != want {
 		t.Errorf("flow 1's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, the release round's %d, %d the block's charge",
-			after, want, parked, gave, q, ch)
+			got.after, want, got.parked, got.gave, got.relQ, got.ch)
 	}
 }
 
