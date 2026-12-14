@@ -320,3 +320,50 @@ func TestAReloadResumedAfterACrashWritesNothingAgain(t *testing.T) {
 		t.Errorf("the source's record once the reload resumed: %+v, want the first apply's %+v", got, src)
 	}
 }
+
+// heldBound is how long a reload is given to apply while another apply holds
+// the node's lock. No event marks a reload waiting on that lock, so this
+// bounded wait is the assertion: a reload that does not wait applies well
+// within it.
+const heldBound = time.Second
+
+// A reload waits behind an apply already running on the node: while one
+// holds the lock, as a signal's apply would, the reload neither returns nor
+// writes bob; once it is released, the reload applies revision 2.
+func TestAReloadWaitsBehindARunningApply(t *testing.T) {
+	r := newReloader(t, siteFile)
+	writeProvisioning(t, r.path, siteFile2)
+
+	release := r.h.Node().HoldApplying()
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			release()
+		}
+	})
+	done := make(chan error, 1)
+	go func() { done <- r.h.Node().ReloadProvisioning(context.Background()) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("ReloadProvisioning while another apply held the lock: returned %v, want it waiting for the lock", err)
+	case <-time.After(heldBound):
+	}
+	if userExists(t, r.h, "bob") {
+		t.Fatal("user bob while another apply held the lock: written, want the reload waiting")
+	}
+
+	released = true
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ReloadProvisioning once the lock was released: %v, want revision 2 applied", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ReloadProvisioning once the lock was released: not returned within 10 s")
+	}
+	if !userExists(t, r.h, "bob") {
+		t.Error("user bob once the lock was released: none, want the file's revision 2 applied")
+	}
+}
