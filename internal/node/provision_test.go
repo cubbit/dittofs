@@ -202,9 +202,13 @@ func TestStartAppliesTheProvisioningFile(t *testing.T) {
 		if a.Node != h.NodeID() {
 			t.Errorf("an apply's audit record: node %v, want this node %v", a.Node, h.NodeID())
 		}
-		var req struct{ Command, Path, Host string }
-		if err := json.Unmarshal(a.Request, &req); err != nil || req.Path != path || req.Host != host || req.Command != "dfs start" {
-			t.Errorf("an apply's audit request %s (%v), want dfs start naming the path %s and the host %s", a.Request, err, path, host)
+		var req struct {
+			Command, Path, Host, Source string
+			Revision                    uint64
+		}
+		if err := json.Unmarshal(a.Request, &req); err != nil || req.Path != path || req.Host != host || req.Command != "dfs start" ||
+			req.Source != "site" || req.Revision != 1 {
+			t.Errorf("an apply's audit request %s (%v), want dfs start naming the path %s, the host %s and source site at revision 1", a.Request, err, path, host)
 		}
 		var change struct {
 			Provisioning struct {

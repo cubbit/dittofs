@@ -74,10 +74,12 @@ var errNothingWritten = errors.New("api: the apply writes nothing")
 // declaring name, revision and hash; records the revision and hash; and
 // commits one audit record per record written, actor's fields its actor and
 // request, the first in the write's Audit and the rest in More; each
-// record's change names the source, revision and item, so actor's request
-// names only what started the apply: a route's request, or, for the node's
+// record's change names the source, revision and item, and actor's request
+// names what started the apply: a route's request, or, for the node's
 // apply at start, the host as actor and the file's path on the host in its
-// request, which only the caller knows. On an error the report holds the
+// request, which only the caller knows. An actor request that is a JSON
+// object also gains the file's source and revision once the file decodes,
+// so the request names what was applied as well as what started it. On an error the report holds the
 // source, revision and hash alone. The file's secrets are read from their
 // references and sealed in the transaction, after the source is judged,
 // each only when its value differs from the version held, and once: a
@@ -126,6 +128,10 @@ func (s *Server) Provision(ctx context.Context, file []byte, actor entity.AuditR
 	hash, err := provisioningHash(f)
 	if err != nil {
 		return ProvisionReport{}, err
+	}
+	if req := map[string]any{}; json.Unmarshal(actor.Request, &req) == nil {
+		req["source"], req["revision"] = f.Source, f.Revision
+		actor.Request, _ = json.Marshal(req) // decoded JSON always encodes
 	}
 	newStores := map[string][16]byte{}
 	for name := range f.Stores {

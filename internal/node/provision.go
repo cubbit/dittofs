@@ -50,7 +50,8 @@ func (p *provisioning) register(m *metrics.Metrics) {
 
 // provision applies the bootstrap's provisioning file, when it names one,
 // through the API's apply with the host as actor, its audit request naming
-// the file's path. A file the apply refuses, or one that cannot be read, is
+// the file's path and the host, to which the apply adds the file's source and
+// revision. A file the apply refuses, or one that cannot be read, is
 // the start's error, and the store is left as it was; one that cannot be
 // read is refused invalid at provisioning.file, counted and raised as the
 // apply's refusals are.
