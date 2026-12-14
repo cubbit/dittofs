@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -248,6 +249,31 @@ func TestScoreSlackTruncated(t *testing.T) {
 	}
 	if !strings.HasSuffix(s, "|Actions run summary>\n") {
 		t.Errorf("link is not the last line: %q", s[max(0, len(s)-100):])
+	}
+}
+
+// A one-protocol night prints one headline, not the overall line twice.
+func TestScoreSlackOneHeadline(t *testing.T) {
+	r := Score([]report.Run{{Name: "new", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 9, 1)}}},
+		[]report.Run{{Name: "old", Cells: []report.Cell{mkSlackCell("pjdfstest/badger/3", 9, 1)}}})
+	var b bytes.Buffer
+	if err := r.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if !strings.Contains(s, "NFS conformance:") || strings.Contains(s, "\nConformance:") {
+		t.Errorf("one headline not merged:\n%s", s)
+	}
+}
+
+// fitSlack's last-resort cut keeps UTF-8 valid and never drops the link.
+func TestFitSlackEdge(t *testing.T) {
+	if s := fitSlack(strings.Repeat("é", 60), "", 21); !utf8.ValidString(s) {
+		t.Errorf("cut splits a rune: %q", s)
+	}
+	link := "full report: <https://x|Actions run summary>"
+	if s := fitSlack(strings.Repeat("a", 300), link, 200); !strings.Contains(s, link) {
+		t.Errorf("cut drops the link: %q", s)
 	}
 }
 

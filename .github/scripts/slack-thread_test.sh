@@ -12,7 +12,8 @@ source "$SCRIPT"
 set +e
 FAILURES=0
 LOG=$(mktemp)
-trap 'rm -f "$LOG"' EXIT
+ARGS=$(mktemp)
+trap 'rm -f "$LOG" "$ARGS"' EXIT
 
 ok()   { echo "ok: $1"; }
 fail() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
@@ -20,13 +21,19 @@ same() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got [$2], want [$3]"; 
 contains() { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1: [$2] lacks [$3]" ;; esac; }
 
 # curl is the only edge: it records METHOD<TAB>PAYLOAD and answers like Slack.
+# It also records its arguments and the -K config, to prove where the token goes.
 curl() {
-	local method="" a payload
+	local method="" a prev="" payload
+	printf 'ARGV %s\n' "$*" >>"$ARGS"
 	for a in "$@"; do
 		case "$a" in
 			*/chat.postMessage) method=post ;;
 			*/chat.update) method=update ;;
 		esac
+		if [ "$prev" = "-K" ]; then
+			printf 'K %s\n' "$(cat "$a" 2>/dev/null)" >>"$ARGS"
+		fi
+		prev=$a
 	done
 	payload=$(cat)
 	printf '%s\t%s\n' "$method" "$payload" >>"$LOG"
@@ -67,13 +74,14 @@ setup() {
 	export SLACK_BOT_TOKEN=xoxb-test
 	export SLACK_CHANNEL_ID=C0123456789
 	: >"$LOG"
+	: >"$ARGS"
 }
 
 # call FILE: run main with the environment set up.
 call() { setup; main "$1"; }
 
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"; rm -f "$LOG"' EXIT
+trap 'rm -rf "$TMP"; rm -f "$LOG" "$ARGS"' EXIT
 score "Conformance score: 90.0% overall (no change) · NFS 90.0% (no change)" $'NFS conformance: 90.0%\nfull report: <https://x|Actions run summary>' "https://x" >"$TMP/score.json"
 
 # parent then reply: the reply carries the first answer's ts.
@@ -84,6 +92,7 @@ same "the first post has no thread_ts" "$(head -1 "$LOG" | cut -f2 | jq -r 'has(
 same "the reply is a post" "$(tail -1 "$LOG" | cut -f1)" post
 same "the reply threads on the title" "$(tail -1 "$LOG" | cut -f2 | jq -r '.thread_ts')" 111.222
 contains "the reply carries the report" "$(tail -1 "$LOG" | cut -f2 | jq -r '.text')" "NFS conformance: 90.0%"
+same "the reply carries the tables" "$(tail -1 "$LOG" | cut -f2 | jq -r '.blocks | length')" 1
 same "a good post says nothing" "$out" ""
 
 # refused parent: no reply, a warning, exit 0.
@@ -112,10 +121,12 @@ FAIL=parent SLACK_CHANNEL_ID=not-a-channel main "$TMP/score.json" >"$TMP/out" 2>
 same "a bad channel posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 0
 contains "a bad channel warns" "$(cat "$TMP/out")" "is not a channel ID"
 
-# the token never reaches stdout, stderr or curl's arguments.
+# the token never reaches stdout, stderr or curl's arguments; it is in -K.
 setup
 call "$TMP/score.json" >"$TMP/out" 2>&1
+if grep '^ARGV' "$ARGS" | grep -q 'xoxb-test'; then fail "the token is in curl's arguments"; else ok "the token is not in curl's arguments"; fi
 if grep -q 'xoxb-test' "$TMP/out" "$LOG"; then fail "the token is printed"; else ok "the token is not printed"; fi
+if grep '^K ' "$ARGS" | grep -q 'xoxb-test'; then ok "the token is in the -K config"; else fail "the token is not in the -K config"; fi
 
 # payload encoding: quotes and newlines survive, & is escaped by the tool.
 score "t" $'line "one"\nline <two> & three' >"$TMP/enc.json"
@@ -130,9 +141,27 @@ out=$(main "$TMP/bad.json")
 same "a file without a title posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 0
 contains "a file without a title warns" "$out" "is not a slack-thread score"
 setup
+printf 'sentinel\n' >"$LOG"
 out=$(SLACK_API=http://example.com "$SCRIPT" "$TMP/score.json" 2>&1)
-same "a non-https API posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 0
+same "a non-https API posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 1
 contains "a non-https API warns" "$out" "SLACK_API must be https"
+
+# a score without blocks sends none, and an empty answer still names a reason.
+jq -nc --arg t "t" --arg x "x" '{title: $t, text: $x}' >"$TMP/noblocks.json"
+setup
+call "$TMP/noblocks.json"
+same "a score without blocks sends no blocks" "$(tail -1 "$LOG" | cut -f2 | jq -r 'has("blocks")')" false
+same "an empty answer says no answer" "$(reason "")" "no answer"
+
+# an update escapes & in the link, and a loopback look-alike is refused.
+score "t" "x" "https://x?a=1&b=2" >"$TMP/amp.json"
+FAIL=reply call "$TMP/amp.json" >"$TMP/out" 2>&1
+contains "the update escapes & in the link" "$(tail -1 "$LOG" | cut -f2 | jq -r '.text')" 'a=1&amp;b=2'
+setup
+printf 'sentinel\n' >"$LOG"
+out=$(SLACK_API='http://127.0.0.1:1@evil.example' "$SCRIPT" "$TMP/score.json" 2>&1)
+same "a loopback look-alike posts nothing" "$(wc -l <"$LOG" | tr -d ' ')" 1
+contains "a loopback look-alike warns" "$out" "SLACK_API must be https"
 
 if [ "$FAILURES" -ne 0 ]; then
 	echo "$FAILURES failed"

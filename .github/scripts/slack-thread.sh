@@ -10,11 +10,17 @@
 set -uo pipefail
 
 API="${SLACK_API:-https://slack.com/api}"
-case "$API" in
-	https://*) PROTO='=https' ;;
-	http://127.0.0.1:*) PROTO='=http' ;;
-	*) echo "::warning::SLACK_API must be https"; exit 0 ;;
-esac
+PROTO='=https'
+if [ "$API" != "https://slack.com/api" ]; then
+	if [[ $API =~ ^https:// ]]; then
+		PROTO='=https'
+	elif [[ $API =~ ^http://127\.0\.0\.1:[0-9]+(/|$) ]]; then
+		PROTO='=http'
+	else
+		echo "::warning::SLACK_API must be https"
+		exit 0
+	fi
+fi
 
 # api METHOD < PAYLOAD: Slack's answer. No -v, so headers are never printed.
 api() {
@@ -26,13 +32,21 @@ api() {
 }
 
 # reason ANSWER: Slack's error code only, never the raw answer.
-reason() { jq -r '.error // "no answer"' <<<"$1" 2>/dev/null | tr -cd 'a-z0-9_' | head -c 64; }
+reason() {
+	local r
+	r=$(jq -r '.error // "no answer"' <<<"$1" 2>/dev/null)
+	if [ -z "$r" ]; then
+		printf 'no answer'
+		return 0
+	fi
+	printf '%s' "$r" | tr -cd 'a-z0-9_' | head -c 64
+}
 
 # accepted ANSWER: whether Slack said ok.
 accepted() { jq -e '.ok == true' <<<"$1" >/dev/null 2>&1; }
 
 main() {
-	local file=$1 title text link answer ts
+	local file=$1 title text link blocks answer ts payload
 	if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SLACK_CHANNEL_ID:-}" ]; then
 		echo "::notice::SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set; not posting the conformance score"
 		return 0
@@ -41,13 +55,17 @@ main() {
 		echo "::warning::SLACK_CHANNEL_ID is not a channel ID"
 		return 0
 	}
-	title=$(jq -er '.title | strings | select(length > 0)' "$file") &&
-		text=$(jq -er '.text | strings' "$file") || {
+	if ! title=$(jq -er '.title | strings | select(length > 0)' "$file"); then
 		echo "::warning::$file is not a slack-thread score"
 		return 0
-	}
+	fi
+	if ! text=$(jq -er '.text | strings' "$file"); then
+		echo "::warning::$file is not a slack-thread score"
+		return 0
+	fi
 	link=$(jq -r '.link // ""' "$file")
-	local payload
+	blocks=$(jq -c '.blocks // empty' "$file")
+
 	payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$title" \
 		'{channel: $c, text: $t, unfurl_links: false, unfurl_media: false}') || return 0
 	answer=$(printf '%s' "$payload" | api chat.postMessage)
@@ -56,14 +74,19 @@ main() {
 		echo "::warning::Slack did not accept the conformance score's title: $(reason "$answer")"
 		return 0
 	fi
-	payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" \
-		'{channel: $c, text: $t, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
+	if [ -n "$blocks" ]; then
+		payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" --argjson b "$blocks" \
+			'{channel: $c, text: $t, blocks: $b, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
+	else
+		payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg t "$text" --arg ts "$ts" \
+			'{channel: $c, text: $t, thread_ts: $ts, unfurl_links: false, unfurl_media: false}') || return 0
+	fi
 	if answer=$(printf '%s' "$payload" | api chat.postMessage) && accepted "$answer"; then
 		return 0
 	fi
 	echo "::warning::Slack did not accept the conformance score's thread reply: $(reason "$answer")"
 	payload=$(jq -nc --arg c "$SLACK_CHANNEL_ID" --arg ts "$ts" --arg t "$title" --arg l "$link" \
-		'{channel: $c, ts: $ts, text: ($t + " (the report did not post" + (if $l == "" then ")" else ": <\($l)|run summary>)" end))}') || return 0
+		'{channel: $c, ts: $ts, text: ($t + " (the report did not post" + (if $l == "" then ")" else ": <\($l | gsub("&"; "&amp;"))|run summary>)" end))}') || return 0
 	if answer=$(printf '%s' "$payload" | api chat.update) && accepted "$answer"; then
 		return 0
 	fi

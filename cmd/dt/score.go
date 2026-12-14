@@ -114,7 +114,7 @@ const scoreBaselineRuns = 5
 // validLink is an http(s) URL the Slack markup can carry: no <, >, | or
 // whitespace can break out of it.
 func validLink(s string) bool {
-	if strings.ContainsAny(s, "<>| \t\r\n") {
+	if len(s) > 2000 || strings.ContainsAny(s, "<>| \t\r\n") {
 		return false
 	}
 	u, err := url.Parse(s)

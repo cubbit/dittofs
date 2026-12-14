@@ -848,8 +848,9 @@ func (r Report) slackLinkLine() string {
 	return "full report: <" + url + "|Actions run summary>"
 }
 
-// fitSlack appends the link and cuts whole lines from the top when the message
-// is over Slack's limit. The link is never cut.
+// fitSlack appends the link and, when the message is over Slack's limit, keeps
+// whole lines from the top and replaces the rest with a note. The link is never
+// cut.
 func fitSlack(body, tail string, limit int) string {
 	body = strings.TrimRight(body, "\n")
 	full := body
@@ -859,14 +860,24 @@ func fitSlack(body, tail string, limit int) string {
 	if len(full) <= limit {
 		return full + "\n"
 	}
+	if tail != "" && limit <= len(tail)+2 {
+		return tail + "\n"
+	}
 	lines := strings.Split(body, "\n")
+	budget := limit - len(tail) - 100
+	if budget < 1 {
+		budget = 1
+	}
 	var kept []string
 	size := 0
 	for _, line := range lines {
 		add := len(line) + 1
-		reserve := len(tail) + 100
-		if size+add+reserve > limit && len(kept) > 0 {
-			break
+		if size+add > budget {
+			if len(kept) > 0 {
+				break
+			}
+			line = truncateRunes(line, budget-1)
+			add = len(line) + 1
 		}
 		kept = append(kept, line)
 		size += add
@@ -880,13 +891,21 @@ func fitSlack(body, tail string, limit int) string {
 	if tail != "" {
 		out += "\n" + tail
 	}
-	if len(out) > limit {
-		out = out[:limit]
-		for len(out) > 0 && !utf8.RuneStart(out[len(out)-1]) {
-			out = out[:len(out)-1]
-		}
-	}
 	return out + "\n"
+}
+
+// truncateRunes is s cut to at most n bytes, at a rune boundary.
+func truncateRunes(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	if n < 0 {
+		return ""
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // Slack Block Kit: only what the score's thread uses.
@@ -951,7 +970,7 @@ func (r Report) thread() slackThread {
 	th := slackThread{Title: r.slackTitle(), Link: r.Link}
 	th.Text = fitSlack(escapeSlack(r.slackText()), r.slackLinkLine(), slackLimit)
 
-	hs := r.headlineLines()
+	hs := r.summaryLines()
 	if len(hs) == 0 {
 		th.Blocks = append(th.Blocks, sectionBlock("no conformance test counted"))
 	} else {

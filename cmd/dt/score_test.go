@@ -96,6 +96,7 @@ func TestScore(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &thread) != nil || thread.Link != link || !strings.Contains(thread.Text, "full report") {
 		t.Errorf("slack-thread: %v\n%s", err, out)
 	}
+	longLink := "https://x/" + strings.Repeat("a", 2000)
 	for _, args := range [][]string{
 		{"score", "--format", "text", "--link", link},
 		{"score", "--format", "md", "--link", link},
@@ -104,6 +105,7 @@ func TestScore(t *testing.T) {
 		{"score", "--format", "slack", "--link", "https://a b"},
 		{"score", "--format", "slack", "--link", "https://a|b"},
 		{"score", "--format", "slack", "--link", "notaurl"},
+		{"score", "--format", "slack", "--link", longLink},
 	} {
 		if _, _, err := run(args...); err == nil {
 			t.Errorf("%v: no error", args)
