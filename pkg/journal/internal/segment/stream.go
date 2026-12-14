@@ -2060,13 +2060,19 @@ var ErrNotOpenSegment = errors.New("segment: the segment is not the stream's ope
 // call can never turn the seal onto the successor. Any other segment is
 // refused with ErrNotOpenSegment.
 func (s *Stream) SealOpen(id core.SegmentID, early bool) (SealResult, error) {
+	return s.SealOpenNotify(id, early, nil)
+}
+
+// SealOpenNotify is SealOpen with a callback invoked once the seal's marker,
+// footer and trailer are durable, for the caller that accounts the seal.
+func (s *Stream) SealOpenNotify(id core.SegmentID, early bool, notify func(core.SegmentID)) (SealResult, error) {
 	s.appendMu.Lock()
 	s.awaitBehindLocked() // a seal's first step is a sync; the check reads the stream past it
 	if s.closed || s.id != id || s.sealState != sealOpen {
 		s.appendMu.Unlock()
 		return SealResult{}, ErrNotOpenSegment
 	}
-	return s.sealLocked(early, nil)
+	return s.sealLocked(early, notify)
 }
 
 // sealLocked is Seal under the append lock: the caller enters holding

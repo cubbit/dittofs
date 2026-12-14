@@ -694,7 +694,10 @@ func (c *Core) closeAcked(seg core.SegmentID) error {
 	for i := range c.streams.Len() {
 		st := c.streams.Stream(i)
 		if open, ok := st.OpenSegment(); ok && open == seg {
-			if _, err := st.SealOpen(seg, true); err != nil && !errors.Is(err, segment.ErrNotOpenSegment) {
+			// The seal is mandatory for the retirement, so it counts in
+			// headroom_draws alone, as a roll's does.
+			notify := func(core.SegmentID) { c.headroom.SealDrawn() }
+			if _, err := st.SealOpenNotify(seg, true, notify); err != nil && !errors.Is(err, segment.ErrNotOpenSegment) {
 				return err
 			}
 			return nil

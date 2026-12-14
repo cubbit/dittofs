@@ -356,10 +356,12 @@ func (h *Headroom) Drawn(d Draw, seg core.SegmentID) {
 // SealDrawn counts one roll's seal marker and footer appended while the
 // journal was at its limit: the headroom_draws counter alone.
 //
-// decision: a roll's seal is mandatory and RFC 1 §6 reserves one seal
-// marker and footer per open stream beside headroom_records, so it counts
-// here without drawing the header-only ledger: charging it would make
-// those records pay for a reserve already set aside. The idle and repack
+// decision: a roll's or an acknowledgement's seal is mandatory — the
+// successor may not be taken, or the segment retired, until it is durable
+// — and RFC 1 §6 reserves one seal marker and footer per open stream
+// beside headroom_records, so it counts here without drawing the
+// header-only ledger: charging it would make those records pay for a
+// reserve already set aside. The idle and repack
 // seals are optional work, so they take an admission, which draws that
 // ledger and is refused once only the open reserve is left. Overturn if
 // seals at the limit can outnumber one per open stream between

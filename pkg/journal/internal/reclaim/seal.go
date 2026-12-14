@@ -124,7 +124,17 @@ func (s *Sealer) seal(st *segment.Stream, i int, id core.SegmentID) bool {
 		draw = d
 	}
 	if _, err := st.SealOpen(id, true); err != nil {
-		if s.refund != nil {
+		if errors.Is(err, segment.ErrLedgerDisagrees) {
+			// decision: the marker, footer and trailer are durable and only
+			// the ledger refused, so the seal stands and its draw stands:
+			// the segment's retirement credits it. Refunding would hand back
+			// a charge for bytes on disk. Overturned by a ledger refusal that
+			// leaves the seal unwritten, which WriteSeal answers with another
+			// error.
+			if s.drawn != nil {
+				s.drawn(draw, id)
+			}
+		} else if s.refund != nil {
 			s.refund(draw)
 		}
 		// A segment the failure ended, or another seal closed, stays booked

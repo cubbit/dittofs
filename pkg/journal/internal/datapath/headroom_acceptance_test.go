@@ -3,6 +3,7 @@ package datapath
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/capacity"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
@@ -199,6 +201,70 @@ func idleAtTheLimit(t *testing.T, clock kit.DrivenClock) (*Core, *kit.Seam, *Sha
 	})
 	waitIn(t, 5*time.Second, "the warm roll's seal", func() bool { return c.Stats().Sealed >= 1 })
 	return c, seam, s, f
+}
+
+// TestAcknowledgeSealAtTheLimitCountsWithoutDrawing checks that the seal
+// that closes an acknowledged active segment at the journal's limit counts
+// in headroom_draws without drawing the ledger: it is mandatory for the
+// retirement, as a roll's seal is for its successor.
+func TestAcknowledgeSealAtTheLimitCountsWithoutDrawing(t *testing.T) {
+	c, _, _, f := atTheLimit(t)
+	seg, ok := c.Streams().For(f).OpenSegment()
+	if !ok {
+		t.Fatal("the warm file's stream has no open segment")
+	}
+	draws, spent := c.headroom.Draws(), c.headroom.Spent()
+	if err := c.closeAcked(seg); err != nil {
+		t.Fatalf("closeAcked(%d): %v", seg, err)
+	}
+	if got := c.headroom.Draws() - draws; got != 1 {
+		t.Fatalf("headroom_draws moved by %d over an acknowledgement's seal at the limit, want 1", got)
+	}
+	if got := c.headroom.Spent() - spent; got != 0 {
+		t.Fatalf("the ledger moved by %d bytes over an acknowledgement's seal, want 0: it is mandatory, its reserve beside headroom_records", got)
+	}
+}
+
+// TestShareSealKeepsItsDrawWhenTheLedgerRefuses checks that a share-scoped
+// repack's seal whose marker, footer and trailer are durable but whose
+// ledger transition is refused keeps its headroom draw: the seal stands on
+// disk, so the draw is not refunded.
+func TestShareSealKeepsItsDrawWhenTheLedgerRefuses(t *testing.T) {
+	var target atomic.Uint64
+	var syncs atomic.Int32
+	c, _, s, f := atTheLimit(t, func(o *coreOptions) {
+		o.wrapSink = func(c *Core, sink func(uint32) segment.Sink) func(uint32) segment.Sink {
+			return func(no uint32) segment.Sink {
+				real := sink(no)
+				return segment.Sink{
+					Track: real.Track,
+					Synced: func(seg core.SegmentID, through int64) {
+						if real.Synced != nil {
+							real.Synced(seg, through)
+						}
+						if seg == core.SegmentID(target.Load()) && syncs.Add(1) == 2 {
+							_ = c.set.End(seg)
+						}
+					},
+				}
+			}
+		}
+	})
+	seg, ok := c.Streams().For(f).OpenSegment()
+	if !ok {
+		t.Fatal("the warm file's stream has no open segment")
+	}
+	target.Store(uint64(seg))
+	draws, spent := c.headroom.Draws(), c.headroom.Spent()
+	if _, err := c.Repack(context.Background(), testSegmentCap, reclaim.Scope{Share: s.Tag}); err != nil {
+		t.Fatalf("Repack: %v", err)
+	}
+	if got := c.headroom.Draws() - draws; got != 1 {
+		t.Fatalf("headroom_draws moved by %d over a seal whose ledger refused it, want 1: the seal is durable", got)
+	}
+	if got := c.headroom.Spent() - spent; got != capacity.RecordCharge {
+		t.Fatalf("the ledger moved by %d bytes over a seal whose ledger refused it, want %d: the draw stands", got, capacity.RecordCharge)
+	}
 }
 
 // TestIdleSealAtTheLimitDraws checks that an idle seal at the journal's
