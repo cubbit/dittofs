@@ -72,7 +72,7 @@ const defaultRate = 20 << 20
 const seedWindow = time.Second
 
 // The retry budget: a bucket per store and direction holding the half's pool
-// size in tokens, counted in tenths (D5), a quarter of it a reserve only
+// size in tokens, counted in tenths, a quarter of it a reserve only
 // demand retries may spend; an error retry takes one token and a transfer that
 // succeeds without an error retry returns a tenth of one (RFC 3 §2.4, §2.10).
 const (
@@ -89,7 +89,6 @@ const (
 	tailWindow       = 60 * time.Second
 	tailPercentile   = 90
 	tailSharePercent = 5
-	percent          = 100
 
 	// tailSlots is the window's per-second counts, one slot a second.
 	tailSlots = int(tailWindow / time.Second)

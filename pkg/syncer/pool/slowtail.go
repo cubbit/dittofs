@@ -9,7 +9,8 @@ import (
 // first-byte times of the last tailWindow, their 90th percentile, and
 // per-second counts of the transfers dispatched and the slow-tail retries
 // granted over the same window (RFC 3 §2.4). Times are offsets on the pool's
-// clock.
+// clock. It is guarded by the half's lock, threshold included, which writes
+// its cache.
 //
 // ponytail: the ring holds at most tailSamplesPerWorker times the half's pool,
 // so past that rate the window is shorter than 60 s, and the percentile is
@@ -47,8 +48,8 @@ func (t *tail) sample(now, took time.Duration) {
 
 // threshold is the 90th percentile, by nearest rank, of the first-byte times
 // sampled over the window ending at now; ok is false with no sample in it.
-// It is recomputed at most once a second, so a sample takes effect from the
-// next second on.
+// It is recomputed at most once a second, caching the result in t, so a
+// sample takes effect from the next second on.
 func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 	s := int64(now / time.Second)
 	if s == t.p90Sec {
@@ -64,7 +65,7 @@ func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 	if t.p90OK {
 		slices.Sort(t.scratch)
 		// nearest rank: the ceil(n × 90 / 100)-th smallest, one-based
-		t.p90 = t.scratch[(len(t.scratch)*tailPercentile+percent-1)/percent-1]
+		t.p90 = t.scratch[(len(t.scratch)*tailPercentile+100-1)/100-1]
 	}
 	return t.p90, t.p90OK
 }
@@ -87,7 +88,7 @@ func (t *tail) allow(now time.Duration) bool {
 			retries += t.granted[j]
 		}
 	}
-	if retries >= max(1, dispatches*tailSharePercent/percent) {
+	if retries >= max(1, dispatches*tailSharePercent/100) {
 		return false
 	}
 	t.granted[i]++

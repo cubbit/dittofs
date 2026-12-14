@@ -267,6 +267,7 @@ func TestFixedValuesAreRFCFigures(t *testing.T) {
 		{"tailWindow", int64(tailWindow), int64(60 * time.Second)},
 		{"tailPercentile", tailPercentile, 90},
 		{"tailSharePercent", tailSharePercent, 5},
+		{"tailSamplesPerWorker", tailSamplesPerWorker, 300}, // the ring bound tail's ponytail names
 		{"floorRate", floorRate, 64 << 10},
 		{"floorWindow", int64(floorWindow), int64(30 * time.Second)},
 		{"trickleDen", trickleDen, 4},

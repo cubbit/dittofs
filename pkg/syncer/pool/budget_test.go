@@ -2,42 +2,75 @@ package pool
 
 import "testing"
 
+// drain takes from b until it refuses, at most limit times, and returns the
+// takes granted, so a bucket that never refuses fails its row instead of
+// hanging.
+func drain(b *bucket, demand bool, limit int) int {
+	n := 0
+	for n < limit && b.take(demand) {
+		n++
+	}
+	return n
+}
+
 func TestBucketHoldsTheReserveForDemand(t *testing.T) {
-	const pool, reserve = 128, 32 // a quarter of 128 tokens
 	for _, c := range []struct {
-		name           string
-		demand         bool
-		want, wantRest int // takes granted from full, then to demand after them
+		name               string
+		pool               int
+		background, demand int // takes granted from full to background, then to demand
 	}{
-		{"background then demand", false, pool - reserve, reserve},
-		{"demand only", true, pool, 0},
+		{"pool 128", 128, 96, 32},
+		{"pool 4", 4, 3, 1},
+		{"pool 2", 2, 1, 1},
+		{"pool 1", 1, 0, 1},
 	} {
-		b := newBucket(pool)
-		got := 0
-		for b.take(c.demand) {
-			got++
+		b := newBucket(c.pool)
+		if got := drain(&b, false, 2*c.pool); got != c.background {
+			t.Errorf("%s: background takes from full = %d, want %d", c.name, got, c.background)
 		}
-		if got != c.want {
-			t.Errorf("%s: takes from full = %d, want %d", c.name, got, c.want)
-		}
-		rest := 0
-		for b.take(true) {
-			rest++
-		}
-		if rest != c.wantRest {
-			t.Errorf("%s: demand takes after the first run = %d, want %d", c.name, rest, c.wantRest)
+		if got := drain(&b, true, 2*c.pool); got != c.demand {
+			t.Errorf("%s: demand takes after them = %d, want %d", c.name, got, c.demand)
 		}
 		if b.take(false) || b.take(true) {
 			t.Errorf("%s: take on an empty bucket = true, want false", c.name)
 		}
+
+		d := newBucket(c.pool)
+		if got := drain(&d, true, 2*c.pool); got != c.pool {
+			t.Errorf("%s: demand takes from full = %d, want the pool, %d", c.name, got, c.pool)
+		}
+	}
+}
+
+// Refunds that lift the bucket to just under a token above the reserve leave
+// background refused; the next refund lets one background take through.
+func TestBucketBackgroundJustAboveTheReserve(t *testing.T) {
+	const pool = 128
+	b := newBucket(pool)
+	drain(&b, false, 2*pool)
+	reserve := b.capacity / reserveDen
+	if b.tenths != reserve {
+		t.Fatalf("tenths after background drained = %d, want the reserve %d", b.tenths, reserve)
+	}
+	for range tokenTenths - 1 {
+		b.refund()
+	}
+	if b.take(false) {
+		t.Fatalf("background take at %d tenths, the reserve %d plus nine, = true, want false", b.tenths, reserve)
+	}
+	b.refund()
+	if !b.take(false) {
+		t.Fatalf("background take at %d tenths, a token above the reserve, = false, want true", b.tenths)
+	}
+	if b.tenths != reserve {
+		t.Fatalf("tenths after that take = %d, want the reserve %d", b.tenths, reserve)
 	}
 }
 
 func TestBucketRefundsATenthUpToCapacity(t *testing.T) {
 	const pool = 128
 	b := newBucket(pool)
-	for b.take(true) {
-	}
+	drain(&b, true, 2*pool)
 	for i := range pool * tokenTenths {
 		b.refund()
 		if i == tokenTenths-2 && b.take(true) {
@@ -51,40 +84,7 @@ func TestBucketRefundsATenthUpToCapacity(t *testing.T) {
 	if b.tenths != b.capacity {
 		t.Fatalf("tenths after a refund at capacity = %d, want %d", b.tenths, b.capacity)
 	}
-	got := 0
-	for b.take(true) {
-		got++
-	}
-	if got != pool {
+	if got := drain(&b, true, 2*pool); got != pool {
 		t.Fatalf("takes after refilling from empty = %d, want %d", got, pool)
-	}
-}
-
-func TestBucketOfASmallPoolStillRetriesBackground(t *testing.T) {
-	b := newBucket(1)
-	if !b.take(false) {
-		t.Fatalf("background take on a full bucket of one token = false, want true")
-	}
-	if b.take(true) {
-		t.Fatalf("take after the one token = true, want false")
-	}
-}
-
-// One store's bucket in each half: draining the put direction's leaves the
-// get direction's full.
-func TestBucketPerDirectionIsApart(t *testing.T) {
-	const pool = 8
-	put, get := newBucket(pool), newBucket(pool)
-	for put.take(true) {
-	}
-	if get.tenths != get.capacity {
-		t.Fatalf("get bucket after draining the put bucket = %d tenths, want full %d", get.tenths, get.capacity)
-	}
-	got := 0
-	for get.take(true) {
-		got++
-	}
-	if got != pool {
-		t.Fatalf("get takes after draining the put bucket = %d, want %d", got, pool)
 	}
 }

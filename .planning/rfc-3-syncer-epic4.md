@@ -190,7 +190,7 @@ cite them. Sections are RFC 3's unless named.
 | --- | --- | --- | --- | --- |
 | R22 | Every error retry, an attempt beyond the first after an `ErrTransient` that is not `ErrThrottled` or after a put's `ErrCorrupt`, takes a token from its store's bucket for that direction; every transfer in that direction that succeeds without an error retry returns 0.1; with the bucket empty the failed attempt is reported, not retried | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.6, T4.9 |
 | R23 | Each bucket holds the half's pool size in tokens, a quarter of it a reserve that only demand retries spend: a `Fetch` on a flow that is not background in the get direction, an `Upload` on a flow that is not background in the put direction | invariant | §2.4; §2.10, "retry budget"; §6, RFC 3 S21 | T4.2, T4.9 |
-| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2, T4.9 |
+| R24 | The budget is per store and direction: no store's failures, and no direction's, spend another's tokens | invariant | §2.4; §6, RFC 3 S21; §7.2, "§2.4 budget per store and direction" | T4.2, T4.6, T4.9 |
 | R25 | Throttled retries, slow-tail retries and verification re-gets take no token | invariant | §2.4; §2.10; §6, RFC 3 S21; §7.2, "§2.4 slow tail is not charged" | T4.2, T4.9 |
 
 **Throttling**
@@ -492,7 +492,7 @@ pkg/syncer/
 
 - **Track:** B. **Depends on:** T4.1.
 - **Covers:** R22, R23, R24, R25.
-- **Deliverables:** `budget.go` (D5): a bucket per store in each half, built at `Register`, with
+- **Deliverables:** `budget.go` (D5): a bucket per store and direction, with
   RFC 3 §2.4's `decision:` note on slow-tail retries and re-gets at the site:
 
   ```go
@@ -510,8 +510,8 @@ pkg/syncer/
   refused to a background take and granted to a demand one (catches a reserve not held, R23); the
   1,280 clean refunds from empty, exactly 128 takes back, the capacity (catches a refund that drifts
   or a refill off by ten, R22); the 6%-failure run of RFC 3 §2.4's arithmetic is T4.9's "§2.4 slow
-  tail is not charged" row (R25); two buckets of one store, one per half, draining one leaves the
-  other full (catches one bucket per store, R24).
+  tail is not charged" row (R25); R24 is T4.6's and T4.9's, against the
+  wiring.
 
 ### T4.3 The slow-tail window and its share
 
@@ -644,6 +644,8 @@ pkg/syncer/
   - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` if any returned
     `nil`, D8's outcome.
   - `stats.go`: R38's counts for the put half, as E3's D11 atomics.
+  - Each half builds, per registered store, the bucket, the tail and the store's floor window
+    (with its count in flight), at `Register`, read under the half's lock.
   - `export_test.go`: `onOutcome` per instance, and the loop's inputs.
 
   Consumed by T4.7, which runs the same timers and watchdog under a get; T4.8 to T4.10; E5,
@@ -660,7 +662,9 @@ pkg/syncer/
 - **Tests:** at `Upload` and at the in-memory store's record, through `export_test.go`'s half,
   each `attempt` from `codec.Store.NewPut` over the in-memory store under E2's `Lose`, `Fail`,
   `Cut`, `Hold` and `Link` (kind 2 under kind 3), in E3's bubble (kind 1) (D13). Throttled and
-  transient sequences are T4.9's rows, at the same layer. Each criterion above, and:
+  transient sequences are T4.9's rows, at the same layer. R24's row, two stores'
+  buckets and one store's two directions apart, is written here and in T4.9 against the wiring,
+  since T4.2's buckets alone cannot show it. Each criterion above, and:
   `attempt` wrapped to record each call and pass it through (the recording wrapper `CLAUDE.md`
   allows), no call after `Upload` returns (catches a slow-tail try started late, R2); a `Cut`
   put, the name absent from `List` and `Upload` failed (catches a partial put reported stored,

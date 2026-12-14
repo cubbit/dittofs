@@ -18,6 +18,8 @@ func TestTailThresholdIsTheP90OfTheLastMinute(t *testing.T) {
 		{"one sample", []firstByte{{time.Second, 40 * ms}}, 2 * time.Second, 40 * ms, true},
 		// ten samples 10..100 ms: the ninth smallest is the p90
 		{"ten samples", tenSamples(0), 30 * time.Second, 90 * ms, true},
+		// fifteen samples 10..150 ms: nearest rank ceil(13.5), the fourteenth, not the thirteenth
+		{"fifteen samples", nSamples(0, 15), 30 * time.Second, 140 * ms, true},
 		// 90 s of samples: a slow first 30 s, forgotten by 90 s, under fast ones
 		{"forgets past 60 s", append(slow30s(), tenSamples(31*time.Second)...), 90 * time.Second, 90 * ms, true},
 		{"all older than 60 s", tenSamples(0), 70 * time.Second, 0, false},
@@ -34,9 +36,12 @@ func TestTailThresholdIsTheP90OfTheLastMinute(t *testing.T) {
 }
 
 // tenSamples is first-byte times of 10 to 100 ms, one a second from start.
-func tenSamples(start time.Duration) []firstByte {
+func tenSamples(start time.Duration) []firstByte { return nSamples(start, 10) }
+
+// nSamples is n first-byte times of 10, 20, … ms, one a second from start.
+func nSamples(start time.Duration, n int) []firstByte {
 	var s []firstByte
-	for i := 1; i <= 10; i++ {
+	for i := 1; i <= n; i++ {
 		s = append(s, firstByte{start + time.Duration(i)*time.Second, time.Duration(i) * 10 * time.Millisecond})
 	}
 	return s
