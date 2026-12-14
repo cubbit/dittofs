@@ -85,6 +85,38 @@ func TestOpenReserveSizes(t *testing.T) {
 	}
 }
 
+// TestHeadroomSealDrawn checks that a roll's seal counts in headroom_draws
+// only at the limit, and never draws the header-only ledger: RFC 1 §6
+// reserves at least one seal marker and footer per open stream beside
+// headroom_records.
+func TestHeadroomSealDrawn(t *testing.T) {
+	h, f := newFull(t, 100)
+	h.SealDrawn()
+	if got := h.Draws(); got != 0 {
+		t.Fatalf("below the limit a roll's seal moved headroom_draws to %d, want 0", got)
+	}
+	if got := h.Spent(); got != 0 {
+		t.Fatalf("below the limit a roll's seal drew %d bytes on the ledger, want 0", got)
+	}
+	f.parkAtLimit()
+	h.SealDrawn()
+	if got := h.Draws(); got != 1 {
+		t.Fatalf("at the limit a roll's seal moved headroom_draws to %d, want 1", got)
+	}
+	if got := h.Spent(); got != 0 {
+		t.Fatalf("at the limit a roll's seal drew %d bytes on the ledger, want 0: its reserve is beside headroom_records", got)
+	}
+
+	// A journal with no headroom reserved counts nothing: there is no
+	// reserved headroom for the seal to be appended from.
+	zero, zf := newFull(t, 0)
+	zf.parkAtLimit()
+	zero.SealDrawn()
+	if got := zero.Draws(); got != 0 {
+		t.Fatalf("a roll's seal on a journal with no headroom moved headroom_draws to %d, want 0", got)
+	}
+}
+
 func TestAdmitClassesAboveHalf(t *testing.T) {
 	h, f := newFull(t, bigRecords)
 	f.parkAtLimit()
