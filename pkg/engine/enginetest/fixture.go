@@ -483,6 +483,18 @@ func (f *Fixture) HoldBatches() {
 	f.batches.Store(&batchHold{release: make(chan struct{}), held: make(chan struct{})})
 }
 
+// HoldBetweenBatches holds the removal loop after the first batch of the next
+// clone's phase 2 has committed and before the second starts, until release
+// is called; entered is closed once the first batch has committed. It holds
+// one batch boundary only, after any hold HoldBatches set is released. Like
+// HoldBatches it holds at the traced batch span, so it needs no engine hook.
+// It refuses by name until the fixture holds at the second span.
+func (f *Fixture) HoldBetweenBatches() (entered <-chan struct{}, release func()) {
+	f.t.Helper()
+	f.t.Fatal(refuse("the hold between two removal batches"))
+	return nil, nil
+}
+
 // WaitHeldBatch returns once a removal batch is held at its span by the hold
 // HoldBatches set: the loop is running it, rather than having it queued.
 func (f *Fixture) WaitHeldBatch() {

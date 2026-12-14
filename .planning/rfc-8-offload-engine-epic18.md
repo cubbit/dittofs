@@ -830,7 +830,9 @@ test/journal/known.yaml   T18.1  the real journal's Release and Unmark legs, red
 - **Covers:** R48.
 - **Deliverables:** epic 12's material controls in `enginetest/material.go` made real over the
   fixture's provider and pipeline: `DestroyDataKey`, `DestroyMasterKey`, `MarkRecordDestroyed`,
-  `DestroyCurrent`, and the two holds through the pipeline's per-instance hooks;
+  `DestroyCurrent`, and the two holds through the pipeline's per-instance hooks; `DestroyDataKey`
+  and `MarkRecordDestroyed` install a fresh current data key, `DestroyMasterKey` and
+  `DestroyCurrent` none;
   `TestRFC8A_DestroyedMaterial` green over the in-memory journal, its entry's `message:` rewritten
   to the real journal's `Unmark` `ErrNotImplemented` until S6, removed once it passes.
   `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` keeps its entry, for epic 19.

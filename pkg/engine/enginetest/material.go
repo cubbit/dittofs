@@ -77,8 +77,9 @@ func (f *Fixture) HoldBetweenCommitAndMark() (entered <-chan struct{}, release f
 // HoldNextUnmark holds the engine's next Unmark, the one a destroy notice
 // makes of the extents the destroyed material covered, before it reaches the
 // journal, until release is called; entered is closed once the Unmark
-// reaches the hold. A crash while it holds leaves the bits set for the
-// restart's reseed. It refuses by name until the fixture can hold the
+// reaches the hold. The hold also ends when the engine's context does, so a
+// Crash under it stops the old engine at once; a crash while it holds leaves
+// the bits set for the restart's reseed. It refuses by name until the fixture can hold the
 // notice's Unmark.
 func (f *Fixture) HoldNextUnmark() (entered <-chan struct{}, release func()) {
 	f.t.Helper()

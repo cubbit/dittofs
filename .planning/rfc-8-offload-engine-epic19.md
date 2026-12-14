@@ -553,7 +553,8 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   journal; the offload source's run and the eviction loop asking for an unvisited file and waiting on
   its visit, the run visiting inline (D4); the three rows' entries removed; epic 12's
   `HoldNextUnmark()` in `enginetest/material.go` made real, a per-instance hook on the destroy
-  notice's `Unmark`, which `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` crashes under. Consumed by
+  notice's `Unmark` that also ends when the engine's context does, so a `Crash` under it stops the
+  old engine at once, which `TestRFC8A_DestroyedMaterialCrashBeforeUnmark` crashes under. Consumed by
   T19.7 and T19.10.
 - **Acceptance criteria:**
   - No extent of an unvisited file is evicted or offered; a full journal frees space at the reseed's

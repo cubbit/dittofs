@@ -173,16 +173,18 @@ func (f *Fixture) HoldBetweenReadSteps() (entered <-chan struct{}, release func(
 	return nil, nil
 }
 
-// HoldAfterResolution holds the next read after its metadata step resolved
-// its refs to blocks and before its first get reaches the remote store,
-// until release is called; entered is closed once the read reaches the hold.
-// A row moves or removes what the read resolved meanwhile, so the get meets
-// what the move left (RFC 8 §7.7). It refuses by name until the fixture
-// composes remote reads.
-func (f *Fixture) HoldAfterResolution() (entered <-chan struct{}, release func()) {
+// HoldAfterResolution holds the next read each time it has resolved its refs
+// to blocks, its first resolution and every re-resolution after an absent
+// object, before its get reaches the remote store. entered receives one value
+// per held resolution; next lets the held one through and holds the read's
+// next resolution, and release lets it through and holds no more. A row
+// moves or removes what the read resolved while it is held, so the get meets
+// what the move left (RFC 8 §7.7). The hold also ends when the read's context
+// does. It refuses by name until the fixture composes remote reads.
+func (f *Fixture) HoldAfterResolution() (entered <-chan struct{}, next, release func()) {
 	f.t.Helper()
 	f.t.Fatal(refuse("the hold between a read's resolution and its get"))
-	return nil, nil
+	return nil, nil, nil
 }
 
 // HoldNextRelease holds the next clone's Release of its hold on the source,
@@ -195,17 +197,6 @@ func (f *Fixture) HoldNextRelease() (entered <-chan struct{}, release func()) {
 	return nil, nil
 }
 
-// HoldBetweenBatches holds the removal loop after the first batch of the next
-// clone's phase 2 has committed and before the second starts, until release
-// is called; entered is closed once the first batch has committed. It holds
-// one batch boundary only, after any hold HoldBatches set is released. It
-// refuses by name until the fixture can hold between two batches.
-func (f *Fixture) HoldBetweenBatches() (entered <-chan struct{}, release func()) {
-	f.t.Helper()
-	f.t.Fatal(refuse("the hold between two removal batches"))
-	return nil, nil
-}
-
 // Relocate moves the chunk-th chunk of file id's refs, in offset order, to a
 // new block, repoints its chunk record there and sweeps the old block from
 // the remote store, as garbage collection's relocation does, and returns its
@@ -214,6 +205,16 @@ func (f *Fixture) HoldBetweenBatches() (entered <-chan struct{}, release func())
 func (f *Fixture) Relocate(ctx context.Context, id entity.FileID, chunk int) error {
 	f.t.Helper()
 	f.t.Fatal(refuse("the relocation of a chunk"))
+	return nil
+}
+
+// ClosedReports is every close open-state's table reported to its Sink since
+// the engine running now started, in order, an orphan's included: a file
+// whose last entry and last open are gone, the clone's hold on it among
+// them. It refuses by name until the fixture keeps the table's reports.
+func (f *Fixture) ClosedReports() []Closed {
+	f.t.Helper()
+	f.t.Fatal(refuse("the open-state table's close reports"))
 	return nil
 }
 

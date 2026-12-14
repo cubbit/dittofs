@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -21,11 +23,39 @@ import (
 // A file evicted after its offload is read from the remote store alone.
 
 // smallBatchEntries is the store transaction's entry limit the clone rows
-// force: less the five records every batch writes, it leaves the store's key
-// budget K at nine, the least above the seven one item needs, so each phase-2
-// batch takes one item of each kind and a clone of n carved chunks takes at
-// least n batches.
+// force, the smallest the store accepts: less the five fixed records the key
+// budget sets aside, it leaves K at nine, above the seven one item needs. A
+// phase-2 batch then takes one item of each kind, as it does for any K below
+// 54, since a batch reserves four keys and splits the rest over five kinds of
+// ten keys each; so the batches a clone takes follow its carved chunks, at
+// least one each, which the rows assert before they clone.
 const smallBatchEntries = 14
+
+// The carver's Target the clone rows count chunks at: the fixture's, RFC 13
+// Appendix B's 256 KiB, whose chunks are at most four times it. The rows
+// assert the chunk count they need rather than derive it from this.
+
+// waitFor waits, in real time, for cond to hold, failing the row naming what
+// never did once the backstop passes: what the engine's own goroutines do
+// after the test clock moves happens in real time. It is the engine_conformance
+// rows' eventually, under a name this tag's files can share with them.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(backstop); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within %v", what, backstop)
+		}
+	}
+}
+
+// carvedAtLeast fails the row unless the first n bytes of file id carve into
+// at least want chunks, so a clone of them takes at least want batches.
+func carvedAtLeast(t *testing.T, f *enginetest.Fixture, id entity.FileID, n int64, want int) {
+	t.Helper()
+	if got := len(chunksOf(t, f, id, n)); got < want {
+		t.Fatalf("the source's first %d bytes carve into %d chunks, want at least %d, so the clone takes several batches: is the carver's Target larger than the fixture's?", n, got, want)
+	}
+}
 
 // bounded is a context that ends at the backstop, so a call that deadlocks
 // against a hold fails the row naming its deadline rather than hanging it.
@@ -119,21 +149,14 @@ func cloneCursor(t *testing.T, f *enginetest.Fixture, id entity.FileID) int64 {
 	return 0
 }
 
-// cloneOpens is how many opens of file id open state records with no client:
-// the hold a clone takes on its source.
-func cloneOpens(t *testing.T, f *enginetest.Fixture, id entity.FileID) int {
-	t.Helper()
-	recs, err := f.FS.Store.Opens().Of(t.Context(), f.Share.ID, id)
-	if err != nil {
-		t.Fatalf("read the opens of file %v: %v", id, err)
-	}
-	n := 0
-	for _, r := range recs {
-		if r.Client == 0 {
-			n++
+// orphaned reports whether open state's table reported file id an orphan.
+func orphaned(f *enginetest.Fixture, id entity.FileID) bool {
+	for _, c := range f.ClosedReports() {
+		if c.File == id && c.Result.Orphan {
+			return true
 		}
 	}
-	return n
+	return false
 }
 
 // Offload [0, 4 MiB), overwrite [1, 2 MiB) and Commit, then drop the
@@ -251,7 +274,7 @@ func TestRFC8A_FillLosesToAWrite(t *testing.T) {
 	read := goRead(t, f, id, 0, make([]byte, mebi))
 	recv(t, entered, "the cold read's fetch")
 	w := pattern(pageSize, 56)
-	if err := tryWrite(t, f, f.Share.ID, id, 0, w); err != nil {
+	if err := boundedWrite(t, f, f.Share.ID, id, 0, w); err != nil {
 		t.Fatalf("the write while a fetch is stalled: %v", err)
 	}
 	release()
@@ -278,15 +301,19 @@ func TestRFC8A_Reresolution(t *testing.T) {
 
 	p := pattern(mebi, 57)
 	a := cold(t, f, "a", p)
-	entered, release := f.HoldAfterResolution()
+	entered, next, release := f.HoldAfterResolution()
 	got := make([]byte, mebi)
 	read := goRead(t, f, a, 0, got)
-	recv(t, entered, "the read between its resolution and its get")
-	for range 2 {
+	// Each relocation lands between one resolution and its get, so the read
+	// re-resolves twice, each answer naming a new location.
+	for i := range 2 {
+		recv(t, entered, fmt.Sprintf("resolution %d of the read, before its get", i+1))
 		if err := f.Relocate(bounded(t), a, 0); err != nil {
 			t.Fatalf("relocate the read's chunk: %v", err)
 		}
+		next()
 	}
+	recv(t, entered, "the read's third resolution, after two relocations")
 	release()
 	if err := recv(t, read, "the read across two relocations"); err != nil || !bytes.Equal(got, p) {
 		t.Errorf("the read across two relocations = %v, or other bytes; want the file's bytes", err)
@@ -294,13 +321,15 @@ func TestRFC8A_Reresolution(t *testing.T) {
 
 	b := cold(t, f, "b", pattern(mebi, 58))
 	block, _ := f.ChunkAt(b, mebi/2)
-	entered, release = f.HoldAfterResolution()
-	answered := make(chan int, 1)
-	failed := make(chan error, 1)
+	entered, _, release = f.HoldAfterResolution()
+	type answer struct {
+		n   int
+		err error
+	}
+	answered := make(chan answer, 1)
 	go func() {
 		n, err := readInto(t, f, b, mebi/2, make([]byte, pageSize))
-		answered <- n
-		failed <- err
+		answered <- answer{n, err}
 	}()
 	recv(t, entered, "the read between its resolution and its get")
 	if err := f.E.Truncate(bounded(t), f.Share.ID, b, 0); err != nil {
@@ -310,8 +339,8 @@ func TestRFC8A_Reresolution(t *testing.T) {
 		t.Fatalf("delete the truncated file's block %v: %v", block, errors.Join(errs...))
 	}
 	release()
-	if n, err := recv(t, answered, "the read across a truncate"), <-failed; n != 0 || err != nil {
-		t.Errorf("the read across a truncate = %d bytes, %v; want 0 bytes and no error: past end of file, not Lost", n, err)
+	if a := recv(t, answered, "the read across a truncate"); a.n != 0 || a.err != nil {
+		t.Errorf("the read across a truncate = %d bytes, %v; want 0 bytes and no error: past end of file, not Lost", a.n, a.err)
 	}
 
 	c := cold(t, f, "c", pattern(mebi, 59))
@@ -360,6 +389,7 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	const n = 4 * mebi // at least four carved chunks, so phase 2 takes several batches
 	s := pattern(n, 61)
 	src := cold(t, f, "src", s)
+	carvedAtLeast(t, f, src, n, 2)
 	want := pattern(3*n, 62)
 	dst := cold(t, f, "dst", want)
 	copy(want[n:2*n], s)
@@ -367,7 +397,7 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	outside := func(off int64, seed uint64) {
 		t.Helper()
 		p := pattern(pageSize, seed)
-		if err := tryWrite(t, f, f.Share.ID, dst, off, p); err != nil {
+		if err := boundedWrite(t, f, f.Share.ID, dst, off, p); err != nil {
 			t.Fatalf("the write at %d outside the cloned extent: %v", off, err)
 		}
 		copy(want[off:], p)
@@ -386,7 +416,7 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 	outside(2*n, 64)
 	f.ReleaseBatches()
 	recv(t, between, "the clone between two batches")
-	outside(3*n-pageSize, 65)
+	outside(3*n-pageSize, 99)
 	next()
 	if err := recv(t, cloned, "the clone"); err != nil {
 		t.Fatalf("Clone: %v", err)
@@ -409,9 +439,9 @@ func TestRFC8A_CloneKeepsWritesOutsideItsExtentOffloaded(t *testing.T) {
 func TestRFC8A_NoPreCloneFill(t *testing.T) {
 	f := offloadFixture(t)
 	_, src := f.File("src")
-	s := pattern(mebi, 66)
+	s := pattern(mebi, 65)
 	offWrite(t, f, src, 0, s)
-	dst := cold(t, f, "dst", pattern(mebi, 67))
+	dst := cold(t, f, "dst", pattern(mebi, 66))
 
 	entered, release := holdCalls(t, f.Remote(), "get", 0)
 	read := goRead(t, f, dst, 0, make([]byte, mebi))
@@ -433,9 +463,9 @@ func TestRFC8A_NoPreCloneFill(t *testing.T) {
 func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 	f := offloadFixture(t)
 	const n = 4 * mebi
-	first := pattern(n, 68)
+	first := pattern(n, 67)
 	src := cold(t, f, "src", first)
-	over := pattern(mebi, 69)
+	over := pattern(mebi, 68)
 	offWrite(t, f, src, mebi, over)
 	if _, _, err := f.E.Commit(t.Context(), f.Share.ID, src, mebi, mebi); err != nil {
 		t.Fatalf("Commit of the overwrite: %v", err)
@@ -444,7 +474,7 @@ func TestRFC8A_LostSourceRunCarried(t *testing.T) {
 	f.Crash()
 
 	_, dst := f.File("dst")
-	offWrite(t, f, dst, 0, pattern(n, 70))
+	offWrite(t, f, dst, 0, pattern(n, 69))
 	if err := f.E.Clone(bounded(t), f.Share.ID, src, f.Share.ID, dst, vfserr.Extent{Len: n}); err != nil {
 		t.Fatalf("the clone of a source with a Lost run: %v, want it to complete", err)
 	}
@@ -473,19 +503,20 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	//
 	// ponytail: the RFC row clones 1 GiB; the fixture's journal holds 64 MiB,
 	// so the clone is 16 MiB with the far write at 90 % of it, as the row's
-	// [900, 901 MiB) is of 1 GiB: at K nine, its sixteen or more carved chunks
-	// take as many batches. Clone 1 GiB once the fixture's journal can hold
-	// it.
+	// [900, 901 MiB) is of 1 GiB. Only [0, 15 MiB) is carved before the clone,
+	// and its chunks set the batches, one each at least, asserted at four.
+	// Clone 1 GiB once the fixture's journal can hold it.
 	t.Run("batches", func(t *testing.T) {
 		f := newF(t)
 		const n = 16 * mebi
 		const far, tail = n / 10 * 9, n - mebi
-		s := pattern(n, 71)
+		s := pattern(n, 70)
 		_, src := f.File("src")
 		offWrite(t, f, src, 0, s[:tail])
 		ageOut(f)
 		offPass(t, f)
 		offWrite(t, f, src, tail, s[tail:]) // dirty, for the pass during the clone
+		carvedAtLeast(t, f, src, tail, 4)
 		_, dst := f.File("dst")
 
 		between, next := f.HoldBetweenBatches()
@@ -498,7 +529,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 			t.Errorf("between batch 1 and batch 2 the clone has run up to %d, want past 0 and not past the far write at %d", at, far)
 		}
 		for _, off := range []int64{0, far} {
-			if err := tryWrite(t, f, f.Share.ID, src, off, pattern(mebi, 72)); !errors.Is(err, vfserr.ErrDelay) {
+			if err := boundedWrite(t, f, f.Share.ID, src, off, pattern(mebi, 71)); !errors.Is(err, vfserr.ErrDelay) {
 				t.Errorf("a write of the source at %d between batches = %v, want ErrDelay", off, err)
 			}
 		}
@@ -521,7 +552,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// A clone of f[0, 4 MiB) onto f[8, 12 MiB) completes.
 	t.Run("self-clone", func(t *testing.T) {
 		f := newF(t)
-		p := pattern(12*mebi, 73)
+		p := pattern(12*mebi, 72)
 		_, id := f.File("f")
 		offWrite(t, f, id, 0, p)
 		ageOut(f)
@@ -539,7 +570,7 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// released after it.
 	t.Run("unlink-and-close", func(t *testing.T) {
 		f := newF(t)
-		s := pattern(4*mebi, 74)
+		s := pattern(4*mebi, 73)
 		src := cold(t, f, "src", s)
 		_, dst := f.File("dst")
 		f.HoldBatches()
@@ -555,11 +586,18 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err != nil || retry == nil {
 			t.Fatalf("the release of the cloning source = %v, %v; want it answered pending", retry, err)
 		}
-		select {
-		case got := <-retry:
-			t.Fatalf("the pending release yielded %v while the clone's batches were held, want nothing", got)
-		default:
+		silent := func(when string) {
+			t.Helper()
+			select {
+			case got := <-retry:
+				t.Fatalf("the pending release yielded %v %s, want nothing", got, when)
+			default:
+			}
 		}
+		// Best effort: a release that answered late would slip past both
+		// checks, which see only what had answered by then.
+		silent("as soon as it was answered pending")
+		silent("just before the clone's batches were released")
 		f.ReleaseBatches()
 		if err := recv(t, cloned, "the clone"); err != nil {
 			t.Fatalf("Clone: %v", err)
@@ -584,12 +622,12 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 	// phase 1, its Release of the source stalled once called: the release is
 	// pending, its channel silent until the clone is answered, then
 	// ErrDelay(DelayClone); run again while Release is stalled it is refused
-	// and the source still held; once Release returns open state holds no
-	// clone's open of the source, and the release run then releases it, with
+	// and the source still held; once Release returns open state reports
+	// the source an orphan, and the release run then releases it, with
 	// no restart.
 	t.Run("stalled-release", func(t *testing.T) {
 		f := newF(t)
-		s := pattern(4*mebi, 75)
+		s := pattern(4*mebi, 74)
 		src := cold(t, f, "src", s)
 		_, dst := f.File("dst")
 		entered, releaseClone := f.HoldNextClone()
@@ -606,6 +644,8 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if err != nil || retry == nil {
 			t.Fatalf("the release of the cloning source = %v, %v; want it answered pending", retry, err)
 		}
+		// Best effort: this sees only what had answered by the time it looks,
+		// just before the clone is let go.
 		select {
 		case got := <-retry:
 			t.Fatalf("the pending release yielded %v before the clone was answered, want nothing", got)
@@ -634,15 +674,15 @@ func TestRFC8A_OneSourceState(t *testing.T) {
 		if got := offRead(t, f, src, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the source's content is not held while its Release is stalled")
 		}
-		if n := cloneOpens(t, f, src); n != 1 {
-			t.Errorf("while Release is stalled open state holds %d clone opens of the source, want the clone's one", n)
+		if orphaned(f, src) {
+			t.Error("open state reported the source an orphan while the clone's Release of it is stalled, want its hold still open")
 		}
 		releaseRelease()
 		if err := recv(t, run, "the release run after Release returned"); err != nil {
 			t.Errorf("the release run after Release returned = %v, want the source released with no restart", err)
 		}
-		if n := cloneOpens(t, f, src); n != 0 {
-			t.Errorf("after Release returned open state holds %d clone opens of the source, want none: the source an orphan", n)
+		if !orphaned(f, src) {
+			t.Error("after Release returned open state did not report the source an orphan")
 		}
 		if got := offRead(t, f, dst, 0, 4*mebi); !bytes.Equal(got, s) {
 			t.Error("the destination reads other than the released source")

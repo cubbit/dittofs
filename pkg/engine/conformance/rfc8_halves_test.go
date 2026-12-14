@@ -46,10 +46,10 @@ func remoteDown(t *testing.T, r *memory.Wrapper) (up func()) {
 	return up
 }
 
-// tryWrite writes p at off of file id of share s under a real-time bound, so
+// boundedWrite writes p at off of file id of share s under a real-time bound, so
 // a write that waits on a clock nothing moves answers the bound's error
 // rather than hanging.
-func tryWrite(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64, p []byte) error {
+func boundedWrite(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id entity.FileID, off int64, p []byte) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), backstop)
 	defer cancel()
@@ -65,7 +65,7 @@ func fillUntilRefused(t *testing.T, f *enginetest.Fixture, s entity.ShareID, id 
 	p := pattern(pageSize, 80)
 	limit := 2 * journalMax(t, f)
 	for ; off < limit; off += pageSize {
-		if err := tryWrite(t, f, s, id, off, p); err != nil {
+		if err := boundedWrite(t, f, s, id, off, p); err != nil {
 			return off, err
 		}
 	}
@@ -110,7 +110,7 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 		id entity.FileID
 		p  []byte
 	}{{src, s}, {other, o}} {
-		if err := tryWrite(t, f, f.Second.ID, w.id, 0, w.p); err != nil {
+		if err := boundedWrite(t, f, f.Second.ID, w.id, 0, w.p); err != nil {
 			t.Fatalf("write %d bytes: %v", len(w.p), err)
 		}
 	}
@@ -121,14 +121,10 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	// refill lands, it is parked on a backoff no clock here advances. The
 	// pool works in real time and no clock can be injected there, so the
 	// wait polls the real condition.
-	for deadline := time.Now().Add(backstop); f.E.Stats().Journals[f.Dir].Stats.Spares < 1; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the pool held no content spare for the clone within %v", backstop)
-		}
-	}
+	waitFor(t, "a content spare for the clone", func() bool { return f.E.Stats().Journals[f.Dir].Stats.Spares >= 1 })
 	entered, release := f.HoldNextClone()
 	cloned := make(chan error, 1)
-	go func() { cloned <- f.E.Clone(ctx, f.Second.ID, src, f.Second.ID, dst, vfserr.Extent{Len: n}) }()
+	go func() { cloned <- f.E.Clone(bounded(t), f.Second.ID, src, f.Second.ID, dst, vfserr.Extent{Len: n}) }()
 	recv(t, entered, "the clone's phase 1")
 	if _, err := fillUntilRefused(t, f, f.Second.ID, filler, 0); !delayed(err, vfserr.DelayCapacity) {
 		t.Fatalf("filling the share with the remote down: %v, want only the capacity delay", err)
@@ -149,6 +145,7 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 	}
 	f.CrashAll()
 	release()
+	recv(t, cloned, "the dead process's clone") // its answer is the crash's, of no matter
 
 	if got := f.E.Stats().Journals[f.Dir].Stats.Shares[f.Second.Tag].UsedBytes; got != used {
 		t.Errorf("the share's journal bytes after the restart: %d, want %d: start re-made a copy the journal holds", got, used)
@@ -161,23 +158,19 @@ func TestRFC8A_CloneResumedAtAFullLimitWithTheRemoteDown(t *testing.T) {
 		what string
 		id   entity.FileID
 	}{{"an open of the destination", dst}, {"a write into the source extent", src}} {
-		if err := tryWrite(t, f, f.Second.ID, w.id, 0, o); !delayed(err, vfserr.DelayCapacity) {
+		if err := boundedWrite(t, f, f.Second.ID, w.id, 0, o); !delayed(err, vfserr.DelayCapacity) {
 			t.Errorf("%s while the resumed clone waits = %v, want ErrDelay(DelayCapacity), never DelayClone", w.what, err)
 		}
 	}
 
 	up()
-	for deadline := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
+	waitFor(t, "the resumed clone finishing once the remote returned", func() bool {
 		f.Clock.Advance(time.Second)
 		p := make([]byte, n)
-		if _, err := f.E.Read(ctx, f.Second.ID, dst, 0, p); err == nil && bytes.Equal(p, s) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the resumed clone did not finish within %v of the remote's return", backstop)
-		}
-	}
-	if err := tryWrite(t, f, f.Second.ID, src, 0, o); err != nil {
+		_, err := f.E.Read(ctx, f.Second.ID, dst, 0, p)
+		return err == nil && bytes.Equal(p, s)
+	})
+	if err := boundedWrite(t, f, f.Second.ID, src, 0, o); err != nil {
 		t.Errorf("a write into the source after the clone finished: %v, want it served", err)
 	}
 }
@@ -196,7 +189,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 		}
 		ageOut(f)
 		offPass(t, f)
-		if err := tryWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 83)); err != nil {
+		if err := boundedWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 83)); err != nil {
 			t.Errorf("the write after offload and repack = %v, want success", err)
 		}
 	})
@@ -227,7 +220,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 		up()
 		ageOut(f)
 		offPass(t, f)
-		if err := tryWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 85)); err != nil {
+		if err := boundedWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 85)); err != nil {
 			t.Errorf("the write once the remote returned = %v, want success", err)
 		}
 	})
@@ -235,7 +228,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 	// A put refused for quota, for its size (413) or for the credential
 	// (403): the pass meets the store's ErrDenied with the refusal's own
 	// cause, and a write into the full journal answers ErrNoSpace at once: a
-	// write that waited would end at tryWrite's bound. Once the size limit is
+	// write that waited would end at boundedWrite's bound. Once the size limit is
 	// lifted or the credential restored, the write succeeds.
 	//
 	// decision: the wrapper answers the put with the DeniedError a store
@@ -273,7 +266,7 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 			}
 			lift()
 			offPass(t, f)
-			if err := tryWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 87)); err != nil {
+			if err := boundedWrite(t, f, f.Share.ID, id, at, pattern(pageSize, 87)); err != nil {
 				t.Errorf("the write once puts are accepted again after %s = %v, want success", leg.cause, err)
 			}
 		})

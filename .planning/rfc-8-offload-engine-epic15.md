@@ -711,7 +711,9 @@ docs/internals/rfcs/rfc-6-block-metadata.md  this pull request: §10.1's Content
     answering from the namespace's configuration, D16), `Material` (`Current` from the namespace's
     configuration's provider), and, for D2, `Puts` (refusing a store outside the namespace's
     configuration, D16); `enginetest`'s `WithCarver` and
-    `WithChain` composed through it, over one `keystest` provider per store configuration; every entry of
+    `WithChain` composed through it, over one `keystest` provider per store configuration, the
+    carver at the fixture's Target, RFC 13 Appendix B's 256 KiB, which epic 12's clone rows count
+    batches by (they assert at least two or four carved chunks before they clone); every entry of
     `test/engine/offload-known.yaml` whose message is `fixture: the carver is not composed`, 41 of them,
     rewritten to `fixture: the syncer is not composed`, the refusal they now meet.
   - Epic 12's D8 controls for RFC 5's engine rows, made real with `WithChain`:

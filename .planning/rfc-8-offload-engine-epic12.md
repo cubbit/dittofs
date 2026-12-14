@@ -118,7 +118,7 @@ cited by number and title and not copied.
 | rule 4, **Profiling** | all | every row runs under the fixture's `prof.Watch`; the component refusal fires before the journal opens, so a refused row leaks nothing |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | each row asserts where a caller meets the value: a read's bytes or error, a write's answer, a condition in `Stats`, the store's covering lookup through `f.FS.Store` |
 | rule 6, **Known failures shrink** | all | each row lands with its entry; D3 says which check its message names |
-| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue`, the remote tier's contract `pkg/remote` with RFC 4's in-memory store `pkg/remote/memory` (D2's amendment), `kv/keys` for reading a store key, `pkg/journal` for a handle's `Sync`, RFC 5's `pkg/transform/keys` for its errors, and the standard library; no production import changes |
+| rule 7, **v2 ignores v1, and the engine imports only what RFC 0 §1.2 allows** | all | rows and controls import only the engine, `enginetest`, `entity`, `openstate`, `vfs`, `sim`, `pkg/workqueue`, the remote tier's contract `pkg/remote` with RFC 4's in-memory store `pkg/remote/memory` (D2's amendment), `kv/keys` for reading a store key, `pkg/metadata` for the store's views and errors, `pkg/journal` for a handle's `Sync`, RFC 5's `pkg/transform/keys` for its errors, and the standard library; no production import changes |
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T12.2, T12.4 | durability and restart rows run over the real journal with its crash seam; the remote store a row asks for is RFC 4's in-memory store under its fault wrapper, which RFC 4's suite holds (R2) |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T12.1 | D1's `decision:` at the refusal; no RFC 8 marker belongs to a test |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | every row is red when it lands and graded known on its message; the refusal order has its own table test (T12.1); the rows' own assertions first fail when their components land (§9) |
@@ -462,12 +462,14 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
 - **Deliverables:** eleven rows in `rfc8_remote_test.go` and their entries. Controls (D2, proposed;
   made real by epic 17): `FailNextFill(err error) (fired <-chan struct{})` at the journal's `Fill`,
   closed once the fault fired; `HoldBetweenReadSteps() (entered <-chan struct{}, release func())`;
-  `HoldAfterResolution() (entered <-chan struct{}, release func())`, a read held after its metadata
-  step resolved its refs and before its first get reaches the store, so a relocation or a truncate
-  meanwhile leaves the get an absent block; `HoldNextRelease() (entered <-chan struct{}, release
-  func())` on a clone's `CloneHold.Release`, open state's `CloneClose`; `HoldBetweenBatches()
-  (entered <-chan struct{}, release func())`, the removal loop held after a clone's first phase-2
-  batch commits and before its second; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at
+  `HoldAfterResolution() (entered <-chan struct{}, next, release func())`, a read held after each
+  resolution of its refs, the first and every re-resolution, before its get reaches the store, so a
+  relocation or a truncate meanwhile leaves the get an absent block; `HoldNextRelease() (entered
+  <-chan struct{}, release func())` on a clone's `CloneHold.Release`, open state's `CloneClose`;
+  `ClosedReports() []Closed`, every close open state's table reported to its Sink, an orphan's
+  included, where "open state reports the source an orphan" is read; `HoldBetweenBatches()
+  (entered <-chan struct{}, release func())`, in `fixture.go` beside `HoldBatches`, the removal loop
+  held at the traced span of a clone's second phase-2 batch, a fixture-only control; `ChunkAt(id entity.FileID, off int64) (block remote.Name, at
   int64)`, the block and position of the chunk covering `off`, from its chunk record, where a row
   aims a `Flip`; `Relocate(ctx context.Context, id entity.FileID, chunk int) error` (a chunk moved
   to a new block and the old one swept; it stays refused until RFC 9 builds GC's relocation, epic
@@ -724,9 +726,13 @@ A suggestion only: one pull request per subtask works as well.
   leaves the four as `known.yaml` has them (R8); epic 18 closes #5757 against those names.
 - **The one-source-state row clones 16 MiB, not the RFC row's 1 GiB (user decision, 2026-12-14).**
   The fixture's journal holds 64 MiB, so 1 GiB cannot be held dirty or copied. The departure is
-  accepted on three conditions, all met by `TestRFC8A_OneSourceState/batches`: `K` forced small
-  enough for at least four batches (`NewWithSmallBatches` at 14 entries, K nine, one item per kind
-  per batch, so the 16 MiB source's sixteen or more carved chunks take as many batches); the hold
+  accepted on three conditions, all met by `TestRFC8A_OneSourceState/batches`: at least four
+  batches. `NewWithSmallBatches` at 14 entries, the smallest limit `keyBudget` accepts (it sets five
+  fixed records aside, leaving K nine), gives one item per kind per batch, as any K below 54 does
+  (`resumeBatch` reserves four keys and splits the rest over five kinds of ten keys). So the batch
+  count follows the carved chunks, not K: only [0, 15 MiB) is carved before the clone, and the row
+  asserts at least four carved chunks, at the fixture's 256 KiB Target that epic 15 composes, so a
+  carver at a larger Target fails with a clear message rather than cloning in one batch. The hold
   is between batch 1 and batch 2, through `HoldBetweenBatches`, not before batch 1, and the row
   asserts the clone's cursor then lies past 0 and not past the far write; the far write stands at
   90 % of the clone, as the RFC's [900, 901 MiB) does of 1 GiB. The row clones 1 GiB once the

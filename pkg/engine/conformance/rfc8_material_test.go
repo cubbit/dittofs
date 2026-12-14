@@ -7,7 +7,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -37,7 +36,7 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		}
 
 		f.DestroyDataKey(f.Share.Namespace)
-		unmarked(t, f, held)
+		waitFor(t, "the destroy notice's Unmark of the held file", func() bool { return len(f.Offloaded(held)) == 0 })
 		gets, stop := refuseGets(t, f.Remote())
 		if got := offRead(t, f, held, 0, mebi); !bytes.Equal(got, p) {
 			t.Error("after the destroy the held file reads other than its bytes: they left the journal")
@@ -114,21 +113,25 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 	})
 
 	// A destroy between an attempt's Commit and its Mark leaves the extents
-	// unmarked.
+	// unmarked: the notice's Unmark is held until the Mark has run, so only
+	// Mark's own check of the material keeps the bits off.
 	t.Run("commit-to-mark", func(t *testing.T) {
 		f := offloadFixture(t)
 		_, id := f.File("a")
 		offWrite(t, f, id, 0, pattern(mebi, 94))
 		ageOut(f)
+		unmark, releaseUnmark := f.HoldNextUnmark()
 		entered, release := f.HoldBetweenCommitAndMark()
 		passed := goPass(t, f)
 		recv(t, entered, "the attempt between its commit and its mark")
 		f.DestroyDataKey(f.Share.Namespace)
+		recv(t, unmark, "the destroy notice's Unmark")
 		release()
 		recv(t, passed, "the pass") // its answer is the destroy's, of no matter here
 		if got := f.Offloaded(id); len(got) != 0 {
-			t.Errorf("after a destroy between Commit and Mark the journal marks %v, want the extents unmarked", got)
+			t.Errorf("after a destroy between Commit and Mark, the notice's Unmark still held, the journal marks %v, want the extents unmarked by Mark's own check", got)
 		}
+		releaseUnmark()
 	})
 
 	// The current material destroyed with no replacement: the next pass
@@ -140,8 +143,11 @@ func TestRFC8A_DestroyedMaterial(t *testing.T) {
 		offWrite(t, f, id, 0, p)
 		ageOut(f)
 		f.DestroyCurrent(f.Share.Namespace)
-		if err := f.RunPass(bounded(t), f.Share.ID); !errors.Is(err, keys.ErrMaterialDestroyed) {
-			t.Errorf("the pass with no current material = %v, want it refused at Intent with %v", err, keys.ErrMaterialDestroyed)
+		// decision: RFC 8 names no error for a pass with no current material,
+		// and the provider answers a destroyed key destroyed or, while it
+		// cannot tell yet, unavailable; either is the refusal at Intent.
+		if err := f.RunPass(bounded(t), f.Share.ID); !errors.Is(err, keys.ErrMaterialDestroyed) && !errors.Is(err, keys.ErrMaterialUnavailable) {
+			t.Errorf("the pass with no current material = %v, want it refused at Intent with %v or %v", err, keys.ErrMaterialDestroyed, keys.ErrMaterialUnavailable)
 		}
 		if objs := stored(t, f.Remote()); len(objs) != 0 {
 			t.Errorf("the refused pass stored %v, want nothing put", objs)
@@ -205,20 +211,4 @@ func TestRFC8A_NoGateIsSafety(t *testing.T) {
 		t.Error("with no gate the offloaded and evicted file reads other than its bytes")
 	}
 	t.Error("the Group A rerun under no gates is not built")
-}
-
-// unmarked waits until the journal marks no extent of file id, as a destroy
-// notice's Unmark leaves it. Polling the journal's bits is waiting on that
-// condition; the row fails naming the bits left once the backstop passes.
-func unmarked(t *testing.T, f *enginetest.Fixture, id entity.FileID) {
-	t.Helper()
-	for deadline := time.Now().Add(backstop); ; time.Sleep(10 * time.Millisecond) {
-		got := f.Offloaded(id)
-		if len(got) == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the journal still marks %v of file %v %v after the destroy, want the notice's Unmark to clear them", got, id, backstop)
-		}
-	}
 }
