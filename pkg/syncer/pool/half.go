@@ -43,6 +43,11 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
+	// watchHook, when set, runs as each put try's supervision starts, handed
+	// the channel that closes once the try returned; only tests set it,
+	// before any call.
+	watchHook func(done <-chan struct{})
+
 	// heldHook, when set, runs under the lock at each worker a call takes,
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
@@ -58,11 +63,12 @@ type half struct {
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
 
-	// The watchdog's state: the tries in flight, its stop while it runs, and
-	// the stores a tick folds, kept for reuse.
-	running map[*try]struct{}
-	dogStop chan struct{}
-	touched []*storeHalf
+	// The watchdog's state: the tries in flight, its stop while it runs, the
+	// stores a tick folds, kept for reuse, and when it last ticked.
+	running  map[*try]struct{}
+	dogStop  chan struct{}
+	touched  []*storeHalf
+	tickedAt time.Duration
 }
 
 func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
@@ -184,8 +190,8 @@ type storeHalf struct {
 
 	// The retry and time rules' state, under the half's lock: the retry
 	// budget, the slow-tail window, and the floor's windows of the bytes
-	// moved and of the tries in flight, with the second the watchdog is
-	// folding and when it last folded them.
+	// moved and of the tries' time in flight, in nanoseconds, with the
+	// second the watchdog is folding and when it last folded them.
 	budget                bucket
 	tail                  *tail
 	bytesWin, inflightWin window

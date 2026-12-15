@@ -142,6 +142,13 @@ type Queued struct {
 	N     [classes]int
 }
 
+// SetWatchHook makes half i run hook as each put try's supervision starts,
+// handed the channel that closes once the try returned. Call it before any
+// transfer.
+func SetWatchHook(s syncer.Syncer, i int, hook func(done <-chan struct{})) {
+	s.(*pool).halves[i].watchHook = hook
+}
+
 // SetHeldHook makes half i run hook under its lock at each worker a call
 // takes or gives back. Call it before any transfer.
 func SetHeldHook(s syncer.Syncer, i int, hook func(Held)) {
@@ -175,6 +182,19 @@ func SetOutcomeHook(s syncer.Syncer, i int, hook func(Outcome)) {
 	}
 }
 
+// InFlightTime is the time in flight store id's windows hold in half i,
+// summed over the floor's window.
+func InFlightTime(s syncer.Syncer, i int, id syncer.StoreID) time.Duration {
+	p := s.(*pool)
+	p.mu.Lock()
+	st := p.stores[id]
+	p.mu.Unlock()
+	h := p.halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return time.Duration(st.halves[i].inflightWin.sum)
+}
+
 // WatchdogRunning reports whether half i's floor watchdog is running.
 func WatchdogRunning(s syncer.Syncer, i int) bool {
 	h := s.(*pool).halves[i]
@@ -200,6 +220,8 @@ func BudgetTenths(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 const (
 	FirstByteBound       = firstByteBound
 	FloorWindow          = floorWindow
+	FloorRate            = floorRate
+	FloorSlots           = floorSlots
 	MaxThrottledAttempts = maxThrottledAttempts
 	TokenTenths          = tokenTenths
 )

@@ -774,3 +774,375 @@ func TestUploadStopsAtACloseDuringASlowTailBackoff(t *testing.T) {
 		}
 	})
 }
+
+// A long put judged beside short ones, each starting and ending between two
+// of the watchdog's ticks, is judged against every put's bytes and time in
+// flight, RFC 3 §2.4's aggregate summed over every transfer to the store.
+// Judged on the long put's bytes alone, the first row reads its 1 KiB/s as
+// the store's and cuts it as below the floor, counted; summed, the store
+// moves far above the floor and the long put trickles, uncounted. In the
+// second row one short put a second, of 500 ms, moves four times the long
+// put's rate: left out of the in-flight time, the mean per transfer is five
+// times the long put's and it trickles; counted, it is about 3.3 times and
+// it does not. In the third, five short puts a second, of 100 ms each, move
+// ten times the long put's rate: weighed by their time in flight, the mean
+// per transfer is about 7.3 times the long put's and it trickles; counted as
+// a whole second each, it would be under 2 and it would not.
+func TestUploadFloorSumsTriesThatEndBetweenTicks(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	rows := []struct {
+		name                string
+		slowRate, slowChunk int           // the long put's bytes a second and chunk size
+		slowBytes           int           // the long put's size, past its first judgement
+		fastBytes, perSec   int           // each short put's bytes, and how many start each second
+		fastTime            time.Duration // each short put's time
+		trickles            uint64
+	}{
+		{name: "its bytes alone are below the floor", slowRate: 1 << 10, slowChunk: 1 << 10, slowBytes: 64 << 10,
+			fastBytes: 256 << 10, perSec: 1, fastTime: 500 * time.Millisecond, trickles: 1},
+		{name: "short puts are in flight", slowRate: 32 << 10, slowChunk: 8 << 10, slowBytes: 1280 << 10,
+			fastBytes: 128 << 10, perSec: 1, fastTime: 500 * time.Millisecond, trickles: 0},
+		{name: "short puts weigh their time in flight", slowRate: 16 << 10, slowChunk: 8 << 10, slowBytes: 1 << 20,
+			fastBytes: 32 << 10, perSec: 5, fastTime: 100 * time.Millisecond, trickles: 1},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const fastChunk = 8 << 10
+				// Each short put starts after a gap and the next one a gap
+				// after it ends, so none spans a tick.
+				gap := (time.Second - time.Duration(r.perSec)*r.fastTime) / time.Duration(r.perSec+1)
+				readAt := (pool.FloorSlots - 1) * r.perSec // the short put after which Throughput is read, before the first judgement
+				e, o := loopEnv(t, 2)
+				se := e.suite(t)
+				slow := blockOf(se, 0, r.slowBytes/r.slowChunk, r.slowChunk)
+				defer e.w.Inject(memory.Rule{Op: "put", Name: slow.Name, Count: 1}, memory.Link(e.clock, 0, time.Second/time.Duration(r.slowRate)))()
+				slowErr := uploadAsync(t.Context(), e.f, slow, slow.Attempt)
+				synctest.Wait()
+				start := time.Now() // the watchdog started here, so it ticks on whole seconds from it
+				var throughput int64
+			loop:
+				for fast := 0; ; fast++ {
+					sec, j := fast/r.perSec, fast%r.perSec
+					time.Sleep(time.Until(start.Add(time.Duration(sec)*time.Second + gap + time.Duration(j)*(r.fastTime+gap))))
+					select {
+					case err := <-slowErr:
+						if err != nil {
+							t.Errorf("long Upload = %v, want nil", err)
+						}
+						break loop
+					default:
+					}
+					if fast > (r.slowBytes/r.slowRate+2*pool.FloorSlots)*r.perSec {
+						t.Fatalf("long Upload still running after %d short puts, want it done past its size at its rate", fast)
+					}
+					p := blockOf(se, fast+1, r.fastBytes/fastChunk, fastChunk)
+					undo := e.w.Inject(memory.Rule{Op: "put", Name: p.Name}, memory.Link(e.clock, 0, r.fastTime/time.Duration(r.fastBytes)))
+					if err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+						t.Fatalf("short Upload %d = %v, want nil", fast, err)
+					}
+					undo()
+					if fast+1 == readAt {
+						throughput = storeStats(t, e.s, e.id, pool.UploadHalf).Throughput
+					}
+				}
+				if throughput <= pool.FloorRate {
+					t.Errorf("Throughput after %d short puts = %d B/s, want above the floor's %d: every put's bytes", readAt, throughput, pool.FloorRate)
+				}
+				st := storeStats(t, e.s, e.id, pool.UploadHalf)
+				if st.Retries.Trickle != r.trickles || st.Retries.Floor+st.Retries.Stalled+st.Retries.Transient != 0 {
+					t.Errorf("retries = %+v, want exactly %d trickle and no other", st.Retries, r.trickles)
+				}
+				for i, x := range o.list() {
+					if x.Counts {
+						t.Errorf("outcome %d = %+v, want none counted", i, x)
+					}
+				}
+			})
+		})
+	}
+}
+
+// Short puts one after another, each between two ticks and each stopping
+// the watchdog, keep its ticks while they start inside the second the last
+// one left charged, and the first put past that second folds it at its end:
+// Throughput then reads that second's bytes, though no tick ever ran.
+func TestUploadFoldsTriesThatStopTheWatchdog(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			inSecond = 4 // puts every step inside the watchdog's first second
+			step     = 300 * time.Millisecond
+		)
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		var first uint64
+		for i := range inSecond + 1 {
+			p := blockOf(se, i, 1, 1000)
+			if err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+				t.Fatalf("Upload %d = %v, want nil", i, err)
+			}
+			synctest.Wait()
+			if pool.WatchdogRunning(e.s, pool.UploadHalf) {
+				t.Fatalf("the upload half's watchdog runs after Upload %d, with the half idle", i)
+			}
+			if i == inSecond-1 {
+				first = uint64(e.mem.Load().Bytes) // what the store received of them
+			}
+			time.Sleep(step)
+		}
+		if got := storeStats(t, e.s, e.id, pool.UploadHalf).Throughput; got != int64(first) {
+			t.Errorf("Throughput after %d puts in the first second and one past it = %d B/s, want their %d bytes", inSecond, got, first)
+		}
+	})
+}
+
+// A try the slow-tail rule cut is charged to its store once, at its cut:
+// held past its cut, beside its retry, it charges nothing more as it
+// returns, so the store's windows hold no time for it after the cut. Every
+// other try here takes no time on the clock.
+func TestUploadChargesACutTryOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const held = 500 * time.Millisecond // the cut try runs on this long past its retry
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+
+		release, _ := se.Faults.Hold(remote.DirPut, 0, 1)
+		p := blockOf(se, 2, 1, 100)
+		var r recorder
+		errs := uploadAsync(t.Context(), e.f, p, r.wrap(func(ctx context.Context, m remote.Meter) error {
+			if r.entered.Load() == 1 {
+				return p.Attempt(context.WithoutCancel(ctx), m) // runs on past its cut, until released
+			}
+			return p.Attempt(ctx, m)
+		}))
+		time.Sleep(held)
+		synctest.Wait()
+		if got, back := r.entered.Load(), r.returned.Load(); got != 2 || back != 1 {
+			t.Fatalf("calls of attempt with the cut try held = %d entered, %d returned, want 2 and 1", got, back)
+		}
+		release()
+		if err := <-errs; err != nil {
+			t.Fatalf("Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // past the second the cut try's return would be charged in
+		next := blockOf(se, 3, 1, 100)
+		if err := e.f.Upload(t.Context(), next.Name, 1, next.Attempt); err != nil {
+			t.Fatalf("Upload after the cut = %v, want nil", err)
+		}
+		if got := pool.InFlightTime(e.s, pool.UploadHalf, e.id); got >= held {
+			t.Errorf("time in flight = %v, want under the %v the cut try ran on past its cut", got, held)
+		}
+	})
+}
+
+// A try a time rule cut, here the first-byte bound, that returns nil all the
+// same is that cut, never stored: the put may have landed under the next
+// try's. Its retry is denied, so Upload reports the denial and counts no
+// success.
+func TestUploadTakesNoNilFromATrippedTry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		defer e.w.Inject(memory.Rule{Op: "put"}, memory.Fail(remote.ErrDenied))()
+		p := blockOf(se, 1, 1, 100)
+		var calls atomic.Int32
+		err := e.f.Upload(t.Context(), p.Name, 1, func(ctx context.Context, m remote.Meter) error {
+			if calls.Add(1) > 1 {
+				return p.Attempt(ctx, m)
+			}
+			<-ctx.Done() // no byte moves, so the first-byte bound cuts it
+			return nil
+		})
+		if !errors.Is(err, remote.ErrDenied) {
+			t.Fatalf("Upload = %v, want the retry's remote.ErrDenied, not the tripped try's nil", err)
+		}
+		if st := storeStats(t, e.s, e.id, pool.UploadHalf); st.Transfers.OK != 0 {
+			t.Errorf("transfers = %+v, want no success", st.Transfers)
+		}
+	})
+}
+
+// A flow closed while a throttled try is in flight refuses its requeue, and
+// the refusal is counted as closed, as one in the throttle backoff is.
+func TestUploadCountsACloseDuringAThrottledTry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		undo, _ := se.Faults.Fail(remote.DirPut, remote.ErrThrottled, 1)
+		defer undo()
+		p := blockOf(se, 1, 1, 100)
+		gate := make(chan struct{})
+		errs := uploadAsync(t.Context(), e.f, p, gated(gate, p.Attempt))
+		synctest.Wait()
+		if err := e.f.Close(); err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+		close(gate)
+		if err := <-errs; !errors.Is(err, remote.ErrInvalid) {
+			t.Errorf("Upload throttled after its flow closed = %v, want the closed flow's remote.ErrInvalid", err)
+		}
+		if got := storeStats(t, e.s, e.id, pool.UploadHalf).Refused.Closed; got != 1 {
+			t.Errorf("closed refusals = %d, want 1", got)
+		}
+	})
+}
+
+// A transfer's outcome is its last try's: a try that moved bytes and lost
+// its reply, then a retry the slow-tail rule cut before its first byte, then
+// a close in the slow-tail backoff, is failed, not unknown.
+func TestUploadCountsItsLastTryOutcome(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+
+		release := make(chan struct{})
+		defer close(release)
+		defer e.w.Inject(memory.Rule{Op: "put", Count: 1}, memory.Lose())()
+		defer e.w.Inject(memory.Rule{Op: "put", From: 2, Count: 1}, memory.Hold(0, release))()
+		p := blockOf(se, 2, 1, 100)
+		var calls atomic.Int32
+		second := make(chan struct{})
+		var r recorder
+		errs := uploadAsync(t.Context(), e.f, p, r.wrap(func(ctx context.Context, m remote.Meter) error {
+			if calls.Add(1) == 2 {
+				close(second)
+			}
+			return p.Attempt(ctx, m)
+		}))
+		<-second
+		synctest.Wait()
+		time.Sleep(time.Nanosecond) // past the seed's first-byte percentile, 0
+		synctest.Wait()
+		if got, back := r.entered.Load(), r.returned.Load(); got != 2 || back != 2 {
+			t.Fatalf("calls of attempt in the slow-tail backoff = %d entered, %d returned, want 2 and 2", got, back)
+		}
+		if err := e.f.Close(); err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+		if err := <-errs; !errors.Is(err, remote.ErrTransient) || !strings.Contains(err.Error(), "slow tail") {
+			t.Errorf("Upload closed in its slow-tail backoff = %v, want the cut wrapping remote.ErrTransient", err)
+		}
+		if st := storeStats(t, e.s, e.id, pool.UploadHalf); st.Transfers != (syncer.Outcomes{OK: 1, Failed: 1}) {
+			t.Errorf("transfers = %+v, want the seed's success and 1 failed: the cut try moved no byte", st.Transfers)
+		}
+	})
+}
+
+// A caller's ctx ending is returned as ctx.Err(), even when the try returns
+// an error of its own after it.
+func TestUploadReturnsTheCallersCtxEnding(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		err := e.f.Upload(ctx, remote.Name{1}, 1, func(context.Context, remote.Meter) error {
+			cancel()
+			return remote.ErrDenied
+		})
+		if !errors.Is(err, context.Canceled) || errors.Is(err, remote.ErrDenied) {
+			t.Errorf("Upload after its ctx ended = %v, want context.Canceled, not the try's remote.ErrDenied", err)
+		}
+	})
+}
+
+// A caller's ctx ending with its flow's close, during a throttle backoff, is
+// returned as ctx.Err(), not as the close's refusal. Which of the two the
+// loop sees first is a race, so it runs many rounds, a flow each.
+func TestUploadReturnsTheCallersCtxEndingAtAClose(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const rounds = 64
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		for i := range rounds {
+			f := openFlow(t, e.s, e.id)
+			undo, _ := se.Faults.Fail(remote.DirPut, remote.ErrThrottled, 1)
+			p := blockOf(se, i, 1, 100)
+			ctx, cancel := context.WithCancel(t.Context())
+			var r recorder
+			errs := uploadAsync(ctx, f, p, r.wrap(p.Attempt))
+			synctest.Wait()
+			if got, back := r.entered.Load(), r.returned.Load(); got != 1 || back != 1 {
+				t.Fatalf("round %d: calls of attempt in the throttle backoff = %d entered, %d returned, want 1 and 1", i, got, back)
+			}
+			cancel()
+			if err := f.Close(); err != nil {
+				t.Fatalf("round %d: Flow.Close = %v, want nil", i, err)
+			}
+			if err := <-errs; !errors.Is(err, context.Canceled) {
+				t.Errorf("round %d: Upload cancelled and closed in its throttle backoff = %v, want context.Canceled", i, err)
+			}
+			undo()
+		}
+	})
+}
+
+// A try that returned nil is never cut after it: here each try returns past
+// the first-byte bound, having moved no byte, before its supervision looks,
+// so the bound and the return are ready at once, and every Upload stores its
+// block with no retry.
+func TestUploadCutsNoTryThatReturned(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const n = 64 // with the returned try cut, all n succeed with odds 2^-64
+		e := newEnv(t, 1, 1, envMax)
+		pool.SetWatchHook(e.s, pool.UploadHalf, func(done <-chan struct{}) { <-done })
+		e.register(t)
+		for i := range n {
+			err := e.f.Upload(t.Context(), remote.Name{byte(i), 1}, 1, func(context.Context, remote.Meter) error {
+				time.Sleep(pool.FirstByteBound + 2) // past the bound, which is passed at one past it
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("Upload %d = %v, want nil", i, err)
+			}
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Transfers.OK != n || st.Retries != (syncer.Retries{}) {
+			t.Errorf("transfers %+v, retries %+v, want %d successes and no retry", st.Transfers, st.Retries, n)
+		}
+	})
+}
+
+// A first byte ready as its try returns is still recorded: each try here
+// moves its bytes and returns before its supervision looks, so both are
+// ready at once, and every first byte reaches the histogram.
+func TestUploadRecordsAFirstByteReadyAtTheReturn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const n = 64 // with the first byte dropped at the return, all n are recorded with odds 2^-64
+		e := newEnv(t, 1, 1, envMax)
+		pool.SetWatchHook(e.s, pool.UploadHalf, func(done <-chan struct{}) { <-done })
+		e.register(t)
+		se := e.suite(t)
+		for i := range n {
+			p := blockOf(se, i, 1, 100)
+			if err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+				t.Fatalf("Upload %d = %v, want nil", i, err)
+			}
+		}
+		var got uint64
+		for _, c := range storeStats(t, e.s, e.id, pool.UploadHalf).FirstByte.Counts {
+			got += c
+		}
+		if got != n {
+			t.Errorf("first bytes recorded = %d, want %d, one per try", got, n)
+		}
+	})
+}
