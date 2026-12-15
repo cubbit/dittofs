@@ -46,6 +46,7 @@ type grafanaTransformation struct {
 }
 
 type grafanaPanel struct {
+	Type            string                  `json:"type"`
 	Title           string                  `json:"title"`
 	Description     string                  `json:"description"`
 	Panels          []grafanaPanel          `json:"panels"`

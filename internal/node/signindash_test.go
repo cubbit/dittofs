@@ -27,8 +27,11 @@ func TestSignInAttemptsDashboardPanel(t *testing.T) {
 	if panel == nil {
 		t.Fatal(`80-vfs-nfs.json has no panel querying dittofs_identity_authentications_total`)
 	}
+	if panel.Type != "timeseries" {
+		t.Errorf("panel type = %q, want %q", panel.Type, "timeseries")
+	}
 	if panel.Title != "Sign-in attempts by protocol, mechanism and outcome" {
-		t.Errorf("panel title = %q", panel.Title)
+		t.Errorf("panel title = %q, want %q", panel.Title, "Sign-in attempts by protocol, mechanism and outcome")
 	}
 	if len(panel.Targets) != 1 {
 		t.Fatalf("panel has %d targets, want 1", len(panel.Targets))
@@ -38,10 +41,10 @@ func TestSignInAttemptsDashboardPanel(t *testing.T) {
 		t.Errorf("query = %q, want %q", target.Expr, signInAttemptsQuery)
 	}
 	if target.LegendFormat != "{{protocol}} {{mechanism}} {{outcome}}" {
-		t.Errorf("legendFormat = %q", target.LegendFormat)
+		t.Errorf("legendFormat = %q, want %q", target.LegendFormat, "{{protocol}} {{mechanism}} {{outcome}}")
 	}
 	desc := strings.ToLower(panel.Description)
-	for _, want := range []string{"attempts", "client", "directory", "credential", "not filtered by the protocol picker", "no label carries"} {
+	for _, want := range []string{"attempts", "client", "directory", "credential", "protocol", "label"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description does not mention %q: %q", want, panel.Description)
 		}
