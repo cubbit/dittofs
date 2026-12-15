@@ -18,12 +18,14 @@
     };
     # Connectathon and NetApp's nfstest: what a kernel client sees through an
     # untuned mount, from git.linux-nfs.org over https (its cgit path).
-    # cgit serves only git's dumb http protocol, which cannot fetch shallow,
-    # and Nix fetches a locked git input shallow unless told not to: shallow=0
-    # makes any Nix fetch them whole. Nix also substitutes them by narHash
-    # from the CI binary cache, which holds their sources, so an outage of
-    # their host does not stop an evaluation (.github/actions/nix-cache,
-    # docs/internals/testing.md).
+    # cgit serves only git's dumb http protocol, which cannot fetch shallow.
+    # Upstream Nix fetches a locked git input shallow unless told not to, so
+    # shallow=0 keeps it whole; Determinate Nix shallow-fetches whenever the
+    # lock carries revCount, whatever shallow says, so both entries in
+    # flake.lock carry no revCount (drop it again if a relock adds one). Nix
+    # also substitutes them by narHash from the CI binary cache, which holds
+    # their sources, so an outage of their host does not stop an evaluation
+    # (.github/actions/nix-cache, docs/internals/testing.md).
     cthon04-src = {
       url = "git+https://git.linux-nfs.org/cgit/steved/cthon04.git?shallow=0";
       flake = false;
