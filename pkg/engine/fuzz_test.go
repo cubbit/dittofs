@@ -45,6 +45,10 @@ const (
 	// program fills one.
 	fuzzSegmentCap = 4 << 20
 
+	// fuzzSpares is how many content spares the journal keeps ready, and each
+	// write waits for.
+	fuzzSpares = 2
+
 	// fuzzMinJournal is the smallest configured journal maximum the target runs
 	// over: with less, a write could be refused for room, or old segments
 	// repacked, and the model allows neither.
@@ -534,7 +538,7 @@ func newEngineWorld(env *fuzz.Env) (*engineWorld, error) {
 		}
 	})
 
-	w.fix = enginetest.New(env.T, enginetest.WithSegmentCap(fuzzSegmentCap))
+	w.fix = enginetest.New(env.T, enginetest.WithSegmentCap(fuzzSegmentCap), enginetest.WithSpares(fuzzSpares))
 	for i := range fuzzFiles {
 		nf := metadata.Regular(0o644)
 		nf.ID = fuzzFileIDs[i]
@@ -1038,6 +1042,10 @@ func engineWrite(env *fuzz.Env, w *engineWorld, a fuzz.Args) fuzz.Result {
 		step: env.Step,
 		file: a.Int("file"),
 	}
+	// The pool makes a spent spare back in real time, and a write that needs a
+	// new segment before then is refused, retry later, which the model does not
+	// allow: how fast the pool is would decide the answer.
+	w.fix.AwaitSpares(fuzzSpares)
 	before := w.fix.SegmentsWritten()
 	verifier, err := w.fix.E.Write(env.T.Context(), w.fix.Share.ID, w.files[a.Int("file")], off, data, engine.WriteOpts{
 		Done: func() {
