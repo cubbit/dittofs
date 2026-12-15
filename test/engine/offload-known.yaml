@@ -380,3 +380,371 @@
   category: feature
   reason: 'RFC 8 section 8.1 removal wedge, the undecodable ref: a truncate over an undecodable ref record and a clone from a source whose ref record is undecodable retry at the backoff cap, removal_stalled names each, other removals complete, and both finish once repaired. The removal loop does not report through the work scheduler''s figures, so JournalStats.Work has no removal entry. Waits on the removal source on the work scheduler (epic 14), which turns it green.'
   issue: '#6368'
+
+- test: TestRFC8A_VerifierUnchangedByAnOffloadedLoss
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 4.1 verifier inputs, the offloaded loss: an extent offloaded and then lost from the journal reads from the remote store, and the write verifier stays the one the writes before the loss answered. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on the restart and loss handling of offloaded content (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_JournalGoneAcknowledged
+  message: 'fixture: the lost-journal acknowledgement is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 journal gone, the acknowledgement: once the lost journal is acknowledged both shares serve, journal_lost clears and the unoffloaded extent reads Lost, never zeros; an acknowledgement consumed by a reattached journal''s open leaves a later loss raising journal_lost. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/the_attach
+  message: 'fixture: the lost-journal acknowledgement is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the attach leg: the attach to the new journal raises its counter above the share''s version limit and its floor, writes the limit as a tracked max-write, and changes the incarnation and the verifier. Fails at the fixture''s lost-journal acknowledgement, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_offloaded
+  message: 'fixture: the restart of every bound share after a change is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg: a share whose rm row reads offloaded, handed to Start beside the lost device''s share, is not attached. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_AttachAfterDeviceLossAcknowledged/a_share_whose_rm_row_reads_nothing
+  message: 'fixture: the restart of every bound share after a change is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 attach after a device loss, the acknowledgement, the rm-row leg''s twin: with no removal recorded, the second share handed to Start beside the lost device''s share attaches, so the rm-row leg fails for the removal and not for the fixture. Fails at the fixture''s restart of every bound share after a change, which epic 18''s T18.10 builds, then at the lost-journal acknowledgement, which epic 19 builds and turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/pieces_below_their_version
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where each piece below its version dropped and resolved by its ref, hole or truncate, the piece at the overwrite record''s version kept and only that case raising the loss sequence, and a piece written past the size during the reconcile kept. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_deleted_file_with_held_content
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a deleted file whose records were pruned has all its held content dropped. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/operations_visit_first
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a read, write, truncate, deallocate, delete, clone into, offload offer, eviction, copy source and clone source on an unvisited file each visit it first, its metadata served meanwhile, and one outlasting its deadline is answered retry-later. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_group_commit_during_the_reconcile
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a group commit during the reconcile records the synced stream''s new mark and the idle stream''s recovered mark, and the reconcile writes no mark. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_clone_left_before_its_phase_1
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where start step 4 re-makes a clone left before its phase 1 only after visiting its source, and start is not held up while that visit waits. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_failed_metadata_read
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a failed metadata read keeps the file gated with journal_unreconciled naming the share, and the retry completes its visit. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_refused_DropOlder
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a DropOlder refused with no space ungates the file and retries Reconciled under journal_unreconciled until repack returns headroom. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_crash_with_a_share_unattached
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a crash with a share unattached after every attached share is visited appends no Reconciled, so the next open owes the reconcile again. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/read-only_mid-reconcile
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a journal turned read-only mid-reconcile owes the reconcile again at the next open. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_MetadataReconcile/a_drop_the_journal_did_not_record
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 metadata reconcile, single node, the leg where a piece DropOlder dropped in memory with no headroom to record it is never held or served again after an overwrite whose sync window failed. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), the block reference records and a journal reopened owing the reconcile (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_takeover
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where Bind during the reconcile''s visit takes over its handle: one handle of the tag, unvisited files still gated, the counter above the imported ref before the share serves, and the reconcile''s release leaving the share served. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_limit_write_fails_during_the_visit
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the takeover leaves the handle to the reconcile, which closes it after the visit, and a later Forget of the tag succeeds. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/the_limit_write_fails_after_the_visit
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind whose limit write fails after the share''s visit ended closes the handle at once. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/a_failed_Bind_at_the_mark_check
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind failing while the reconcile holds the lock of its mark check sees the visit ended and closes the handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/Bind_before_the_close
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind while the reconcile is between its release of the lock and its Close waits for that Close and serves through a new handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/a_retried_Bind_after_a_failed_Bind
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Bind retried after a failed Bind whose close is held waits for that Close, is never answered ErrDelay, and serves through a new handle. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_BindTakesOverTheReconcilesHandle/Drop_after_a_failed_Bind
+  message: 'fixture: the import of a ref is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 Bind takes over the reconcile''s handle, the leg where a Drop after a failed Bind whose close is held waits for that Close, the handle closed once and the whole-tag Forget succeeding. Fails at the fixture''s import of a ref above the journal''s counter, which epic 19 builds with the reopen owing a reconcile and the holds the leg arms before it, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/start_and_the_cleared_check
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Start succeeds with the other device''s share served, the refused share named with its device and rule under journal_unsuitable and its directory unchanged, and the cleared check attaches it with a higher incarnation and a new verifier. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/Close_with_a_retry_pending
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Close with the refused device''s retry pending leaves nothing to open its directory. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_start_transaction
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the failed-start leg: with the first device refused and the served device''s start transaction (step 2, its shard''s incarnation) failing, Start returns that error and, once the check clears, nothing opens the directory. Fails at the fixture''s second journal device (epic 19), then at the restart of every bound share answering Start''s error (epic 18''s T18.10) and the one-device refusal (epic 19''s T19.6); epic 19 turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/an_emptied_directory
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a directory emptied before the check clears leaves the share unattached as a lost device under journal_lost, creating nothing. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/Unbind_with_a_retry_pending
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where Unbind of the refused share answers ErrDelay until the share serves. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnsuitableJournalAtStartBesideAServedDevice/a_failed_recovery
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unsuitable journal at start over two devices, the leg where a retried open whose recovery fails on I/O leaves the share unattached with journal_unsuitable naming the error, and the next retry attaches it. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnreadRangeAtStart/the_range_reads_again
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where the shares over an unreadable range stay unattached under journal_range_unreadable, retried at 60 s, and attach with no restart once the range reads. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_UnreadRangeAtStart/the_range_acknowledged
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where an acknowledged range attaches the shares with their loss sequences raised and nothing stale served. Fails at the fixture''s second journal device, which epic 19 builds; the acknowledgement it then meets is RFC 28''s plan''s (epic 19''s D9), whose deferral row turns it green.'
+  issue: '#6586'
+
+- test: TestRFC8A_UnreadRangeAtStart/unsuitable_on_the_retry
+  message: 'fixture: a second journal device is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 unread range at start over two devices, the leg where a retried open failing as unsuitable storage switches the condition and its interval to unsuitable storage. Fails at the fixture''s second journal device, which epic 19 builds, and turns green there.'
+  issue: '#6315'
+
+- test: TestRFC8A_ReseedGatesOfferAndEviction/an_unsynced_commit_record_with_the_journal_full
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 reseed gates offer and eviction, the leg where a crash after an offload commit with its record unsynced and the journal full puts nothing again and evicts no extent of a file before the reseed visits it. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on the block reference records and the reseed (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8A_ReseedGatesOfferAndEviction/a_bit_whose_ref_was_deleted
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 reseed gates offer and eviction, the leg where a bit whose ref was deleted is reported as a ledger mismatch, cleared with Unmark and offered again, and never evicted before that offer commits. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on the block reference records and the reseed (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8B_OccupancyTriggersEviction
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10 occupancy triggers eviction: a journal at its maximum with filled, offloaded content and nothing dirty or released evicts and accepts a write. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8B_RefusalLoop/offloaded_content_over_every_segment
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 refusal loop, the leg over offloaded content spread over every segment: a write at capacity succeeds once the engine evicts and repacks. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8B_RefusalLoop/dirty_content_with_the_remote_available
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2 refusal loop, the leg over dirty content with the remote available: a write at capacity succeeds once the engine offloads, evicts and repacks. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8B_RepackReserveOverReleasedSegments
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.3 repack reserve: with one share at its limit with dirty bytes, repack of another share''s released segments proceeds and frees space for a third share''s writes. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8B_PacingLaw
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 10.2.1 pacing law: with M half-way between S and L at the measured drain rate r, a write of n bytes is delayed n / 2r within 10 percent, read on the test clock, and below S not at all. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestRFC8B_RemovalDuringAReconcile
+  message: 'fixture: the hold of a file''s visit is not built'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.3 removal during a reconcile: Unbind cancels and waits for the share''s held visit, Drop closes its handle only after it, no DropOlder runs on a closed handle, and the reconcile finishes the other share, calls Reconciled and clears journal_unreconciled. Fails at the fixture''s hold of a file''s visit, armed before the reopen owing a reconcile; epic 19 builds both, and turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8B_NoCrossShareSlowdownColdReads
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 1.1 no cross-share slowdown, cold reads: one share saturated with writes and cold reads adds no engine lock wait to another share''s writes and reads. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on remote reads and fill (epic 17), which turns it green.'
+  issue: '#6459'
+
+- test: TestRFC8C_Reseed
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.5 reseed: a ledger bit no ref justifies is reported and cleared, its extent offered again rather than released, and another file''s extents evictable as soon as the reseed visited it. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on the block reference records and the reseed (epic 19), which turns it green.'
+  issue: '#6315'
+
+- test: TestRFC8C_SettingsPoolHalf
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 8 section 2.4 settings, the pool half: a namespace Target the carver refuses is refused at Bind with the earlier binding kept, and a Target changed underneath is refused at Bind as a migration with nothing cut under it. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), where epic 16 turns it green.'
+  issue: '#6280'
+
+- test: TestRFC14_L9
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 14 L9: an open and a lock held on a file never stop the engine''s eviction of its extent on occupancy or the reclamation of its segments. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestV20OffloadHalf/dirty_bytes_are_a_delay_until_offload_frees_them
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 17 V20, the offload half, the leg where a share at its limit with dirty bytes answers ErrDelay (DelayCapacity) and the write succeeds once offload frees them. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestV20OffloadHalf/an_unreachable_store_past_the_deadline_is_still_a_delay
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 17 V20, the offload half, the leg where the write with the store unreachable past the deadline still answers ErrDelay, never ErrNoSpace. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'
+
+- test: TestV20OffloadHalf/a_store_denying_puts_is_no_space_at_once
+  message: 'fixture: the carver is not composed'
+  status: fail
+  fix: planned
+  category: feature
+  reason: 'RFC 17 V20, the offload half, the leg where the write with the store denying puts answers ErrNoSpace at once. Waits on the fixture composing the carver and the chain (epic 15) and the syncer over the in-memory remote store with the offload pass (epic 16), and on local space and eviction (epic 18), which turns it green.'
+  issue: '#6194'

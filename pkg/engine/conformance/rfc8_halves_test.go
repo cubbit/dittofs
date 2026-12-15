@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,5 +272,49 @@ func TestRFC8A_RetryLaterAtTheStore(t *testing.T) {
 				t.Errorf("the write once puts are accepted again after %s = %v, want success", leg.cause, err)
 			}
 		})
+	}
+}
+
+// §2.4 settings, the pool half: a namespace Target the carver refuses is
+// refused at the share's Bind, which keeps the share's earlier binding; a
+// Target the namespace's record changes underneath the engine is refused at
+// the next Bind as a migration, and nothing is cut under the new value. Each
+// leg writes the bytes a file written under the earlier binding holds, and
+// asserts they chunk at that file's boundaries: content-defined chunking
+// under the same settings cuts the same bytes the same way, and any other
+// Target cuts them elsewhere.
+func TestRFC8C_SettingsPoolHalf(t *testing.T) {
+	f := offloadFixture(t)
+	ctx := bounded(t)
+	// refusedTarget is below the carver's smallest Target (RFC 2 §3.7);
+	// changedTarget is a valid Target other than the fixture's.
+	const refusedTarget, changedTarget = 1, 512 << 10
+	const n = 4 * mebi
+	p := pattern(n, 460)
+
+	// chunking is the boundaries the binding in force cuts p at, in a new file.
+	chunking := func(name string) []entity.Extent {
+		_, id := f.File(name)
+		offWrite(t, f, id, 0, p)
+		ageOut(f)
+		offPass(t, f)
+		return extentsOf(t, f, id, n)
+	}
+	earlier := chunking("earlier")
+
+	f.SetNamespaceTarget(f.Share.Namespace, refusedTarget)
+	if err := f.E.Bind(ctx, f.Share); err == nil {
+		t.Errorf("Bind with a namespace Target of %d succeeded, want the carver's refusal", refusedTarget)
+	}
+	if got := chunking("after the refusal"); !slices.Equal(got, earlier) {
+		t.Errorf("after the refused Bind the same bytes chunk as %v, want the earlier binding's %v", got, earlier)
+	}
+
+	f.SetNamespaceTarget(f.Share.Namespace, changedTarget)
+	if err := f.E.Bind(ctx, f.Share); err == nil || !strings.Contains(err.Error(), "migration") {
+		t.Errorf("Bind with the namespace's Target changed underneath it = %v, want it refused as a migration", err)
+	}
+	if got := chunking("after the migration"); !slices.Equal(got, earlier) {
+		t.Errorf("after the migration's refusal the same bytes chunk as %v, want the earlier binding's %v: something was cut under the new Target", got, earlier)
 	}
 }

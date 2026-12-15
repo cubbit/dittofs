@@ -785,7 +785,9 @@ test/engine/offload-known.yaml  T16.1, T16.3, T16.6, T16.9, T16.10  messages rew
   namespace before the flow opens, refuse the share with its error, the binding as it was, `Start`
   whole (R40), and keep the settings on the binding for its passes (§9). In `internal/node/content`,
   `Params.Settings` and `Settings(ns)` as D7 says, with its `decision:`; the fixture's settings table
-  registers `pkg/carver/section`. `TestRFC8C_SettingsPoolHalf` corrected to the row D11 amends
+  registers `pkg/carver/section`; epic 12's `SetNamespaceTarget(ns, target)` in
+  `enginetest/space.go` made real, writing the namespace's chunking record underneath the engine.
+  `TestRFC8C_SettingsPoolHalf` corrected to the row D11 amends
   if it differs, and its `known.yaml` entry removed. Consumed by T16.3, which hands each pass the
   binding's settings.
 - **Acceptance criteria:**

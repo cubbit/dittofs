@@ -216,8 +216,8 @@ catalogue makes it pass. The behaviour each row checks is that epic's to build.
 | R49 | §10 occupancy triggers eviction: a journal at its maximum with filled, offloaded content evicts and accepts a write | test row | RFC 8 §15.2 | T12.7 |
 | R50 | §10.2 refusal loop: a write at capacity succeeds after eviction and repack, and with dirty content after offload, eviction and repack | test row | RFC 8 §15.2 | T12.7 |
 | R51 | §10.3 repack reserve: repack of another share's released segments proceeds and frees space for a third share | test row | RFC 8 §15.2 | T12.7 |
-| R52 | §10.2.1 pacing law: with *M* half-way between *S* and *L* at drain rate *r*, a write of *n* bytes is delayed *n* / 2*r* within 10 %, and zero below *S* | test row | RFC 8 §15.2 | T12.7 |
-| R53 | §2.3 removal during a reconcile: `Unbind` cancels and waits for the share's visit, `Drop` closes the handle after it, no `DropOlder` runs on a closed handle, the other share's files finish, `Reconciled` is called and `journal_unreconciled` clears | test row | RFC 8 §15.2 | T12.7 |
+| R52 | §10.2.1 pacing law: with *M* half-way between *S* and *L* at drain rate *r*, a write of *n* bytes is delayed *n* / 2*r* within 10 %, and zero below *S*; the delay is read from `engine_pacing_seconds`, which records the delay the law computed, not the time waited on the test clock, so the row's clock steps cannot move it past the tolerance | test row | RFC 8 §15.2 | T12.7 |
+| R53 | §2.3 removal during a reconcile: `Unbind` cancels and waits for the share's visit, `Drop` closes the handle after it, no `DropOlder` runs on a closed handle, the other share's files finish, `Reconciled` is called and `journal_unreconciled` clears; `Drop` follows `Unbind`'s return, so it cannot close during the visit `Unbind` waited for, and a `DropOlder` on a closed handle fails its visit, which keeps `journal_unreconciled` raised, so its clearing is that leg's check | test row | RFC 8 §15.2 | T12.7 |
 | R54 | §1.1 no cross-share slowdown, cold reads: one share saturated with writes and cold reads leaves every other share's p99 within its unloaded bound, and `engine_lock_wait_seconds` shows no area whose wait grows with the loaded share's rate | test row | RFC 8 §15.2 | T12.7 |
 
 **Group C and other plans' rows**
@@ -520,11 +520,30 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   device is not built`; `AcknowledgeLoss(dir string) error`, the store record bound to the lost
   `JournalID`, refusing with `fixture: the lost-journal acknowledgement is not built`;
   `ReopenOwingReconcile()`, refusing with `fixture: a journal owing a reconcile is not built`.
-  Proposed: `AcknowledgeRange(dir string, seg int, off, n int64) error`, `HoldNextVisit(id
-  entity.FileID) (entered <-chan struct{}, release func())`, `HoldReconcileAfterMarkCheck()` and
-  `HoldReconcileBeforeClose()` (the two holds of R34, each `(entered <-chan struct{}, release
-  func())`), `ImportRef(share entity.ShareID, id entity.FileID, version uint64)`. All made real by
-  epic 19. An unreadable range is a `Seam.SetFault` rule.
+  Proposed, each refusing with its own text: `AcknowledgeRange(dir, segment string, off, n int64)
+  error`, the segment named as `journal_range_unreadable` names it, made real by RFC 28's plan with
+  the acknowledgement's trigger (epic 19's D9, deferral issue #6586); `HoldNextVisit(id
+  entity.FileID) (entered <-chan struct{}, release func())`, epic 19's T19.3;
+  `HoldReconcileAfterMarkCheck()` and `HoldReconcileBeforeClose()` (the two holds of R34, each
+  `(entered <-chan struct{}, release func())`), T19.12; `ImportRef(share entity.ShareID, id
+  entity.FileID, version uint64)`, T19.10; `DeviceOf(share entity.ShareID) string` (the second
+  device's directory), T19.6; `DropRefs(id entity.FileID)` (a file's refs deleted behind the journal,
+  for the reseed legs), T19.2; `RefuseOpensOn(dir, on)`, `RefuseOpens` for one device, for R35's
+  failed-start leg, T19.6; `CrashAllAfter(change func())` and `RestartAllAnsweringStart(change func())
+  error`, restarts that hand `Start` every bound share, for R32's rm-row legs and R35's failed-start
+  leg, epic 18's T18.10 with `CrashAll`. Every hold is armed before the reopen or restart whose walk would
+  pass its point, one hold per file at a time. Real from the start: `RestartAnsweringStart(change
+  func()) error`, a restart that answers Start's error, for the failed-start leg of R35, with
+  `ErrMatchedUpdate`, the injected refusal of `FailUpdatesSetting`; `JournalOpenTimes()`, the
+  clock's time at each open of the journal, for R36's 60 s retry; `WithJournalMax(n, segmentCap)`, the
+  journal's `MaxBytes` over a small segment cap, refused below its streams' and spare's footprint, which the rows that fill the journal (R33's eviction leg, R37, R51, R55)
+  run with, owned here as the journal's own setting; `WithEngineSettings(s)`, the engine settings a
+  row runs with in place of `Settings` (R36's unique 60 s wait, R51's background repack off);
+  `ShareOpens(tag) int64`, the journal `Share` opens of a tag by every process, read through the
+  fixture's open callback, which R34's one handle and handle opened after the close are asserted on;
+  `CrashAfter(change func())`, a crash with a change made while no process runs, and `Unstall()`,
+  for R32's device lost under a stalled store; `EvictOn(tag, id)`, `Evict` on another share's
+  handle, for R54's cold reads. An unreadable range is a `Seam.SetFault` rule.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -541,6 +560,16 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
     graded known at its message.
   - The first part's `TestRFC8A_JournalGone`, `TestRFC8A_AttachAfterDeviceLoss` and
     `TestRFC8A_UnsuitableJournalAtStart` are untouched and green (D5).
+  - Legs written narrower than their RFC row, each for the reason given, which the epic turning
+    the row green settles: R33's eviction leg is driven by the engine's eviction on occupancy, never
+    the fixture's `Evict`, which calls the journal's `Release` and would skip the visit; the
+    operations-visit-first legs pin no sentinel file, since every hold is armed before the reopen,
+    so a visit is held whether the walk or the operation begins it and an operation that skips it
+    answers while the hold is on; R34's "the handle is closed
+    once" has no fixture record of closes, only of opens (`ShareOpens`); R36's condition is checked
+    to name the segment, not the range, as `journal_range_unreadable`'s detail has no fixed form yet,
+    and the acknowledged leg acknowledges the whole segment, which `FailReads` makes unreadable,
+    rather than a range read from the condition, which carries no structured range.
 - **Tests:** the eight rows, red. Doubles: the fixture's fault `kv.KV` and the journal's crash
   seam, kind 3.
 - **Rules:** rule 8, every leg runs over the real journal on a real directory.
@@ -691,7 +720,9 @@ at S2 (D3) and the epic whose issue its entry names. "c, ch, s" stands for `With
   `internal/vfs/integration/offload_rows_test.go` under `engine_offload`, run on its own rather than
   through `overBoth`, passing the options to `enginetest.New`, with `./internal/vfs/integration/...`
   added to the `engine-offload` suite's `cmd` (D9); their entries. Every file this subtask writes
-  carries `engine_offload`, and none of them is an `engine_conformance` file.
+  carries `engine_offload`, and none of them is an `engine_conformance` file. Proposed, made real by epic
+  16's T16.9: `SetNamespaceTarget(ns entity.NamespaceID, target int64)` in `space.go`, the
+  namespace's chunking Target written underneath the engine, for `TestRFC8C_SettingsPoolHalf`.
 
   | Row | Test | Asks | Message at S2 | Green |
   | --- | --- | --- | --- | --- |
@@ -738,6 +769,12 @@ subtasks copy it. T12.3, T12.4, T12.5 and T12.6 can then run side by side.
 A suggestion only: one pull request per subtask works as well.
 
 ## 9. Open points
+
+- **Every row here was reviewed by reading only (the user's rule, 2026-12-14).** Each row lands red
+  behind a refused control, so none of its assertions has run. Whoever turns a row green
+  break-checks it against a wrong engine, breaking the behaviour the row guards and watching the row
+  fail on its assertion, and fixes the row in the same change if it cannot fail on a wrong engine or
+  cannot pass on a right one.
 
 - **The plan's four #5757 test names are not the suite's.** The plan names `TestRFC8A_Clone` and
   `TestRFC8B_SharedJournal` among #5757's entries; `known.yaml` lists

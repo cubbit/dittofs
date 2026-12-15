@@ -2,6 +2,9 @@
 
 package conformance
 
+// Under engine_offload this package holds the engine's offload rows (RFC 8
+// §15); each that fails is a known failure in test/engine/offload-known.yaml.
+
 import (
 	"testing"
 	"time"

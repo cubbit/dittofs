@@ -167,12 +167,13 @@ type Fixture struct {
 	// applied version.
 	appliedGate atomic.Pointer[gate]
 	// startGate, once set by HoldNextStart, holds the next engine start.
-	startGate atomic.Pointer[gate]
-	handles   sync.Map                          // journal.ShareTag → the handle the running engine opened on it
-	opened    atomic.Pointer[engine.Journal]    // the journal the running engine opened
-	sink      atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
-	closes    bool                              // WithCloseReports: the table's Sink records its closes
-	handedIn  atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
+	startGate  atomic.Pointer[gate]
+	handles    sync.Map                          // journal.ShareTag → the handle the running engine opened on it
+	shareOpens sync.Map                          // journal.ShareTag → *atomic.Int64, the Share opens of it by every process
+	opened     atomic.Pointer[engine.Journal]    // the journal the running engine opened
+	sink       atomic.Pointer[Sink]              // the open-state table's Sink under WithCloseReports
+	closes     bool                              // WithCloseReports: the table's Sink records its closes
+	handedIn   atomic.Pointer[[]entity.SyncMark] // the marks the last Open was handed
 
 	kv      *failingKV                // the store's kv.KV, failing Updates when a test asks
 	batches atomic.Pointer[batchHold] // holds every removal batch at its span while set
@@ -189,12 +190,16 @@ type Fixture struct {
 	syncs   []SyncCall
 	stored  []entity.SyncMark
 
-	compose  func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
-	settings journal.Settings                       // the settings every open of the journal in Dir takes
-	block    uint64                                 // the engine's version block; zero is its default
-	free     func(dir string) (int64, error)        // the engine's free-space read; nil asks the filesystem
-	svc      Service                                // the service running now, built by compose
-	serving  bool                                   // svc was started and is not yet stopped
+	compose     func(*Fixture, *engine.Engine) Service // builds the service each process start composes; nil for none
+	settings    journal.Settings                       // the settings every open of the journal in Dir takes
+	engine      *engine.Settings                       // the settings every engine applies; nil applies Settings
+	failed      *engine.Engine                         // the engine of the last failed start, kept running until the next stop
+	openTimesMu sync.Mutex
+	openTimes   []time.Time                     // the clock's time at each of the engine's opens of the journal in Dir, refused ones included
+	block       uint64                          // the engine's version block; zero is its default
+	free        func(dir string) (int64, error) // the engine's free-space read; nil asks the filesystem
+	svc         Service                         // the service running now, built by compose
+	serving     bool                            // svc was started and is not yet stopped
 }
 
 // batchHold holds the removal batches of the engine running now at their span
@@ -659,6 +664,36 @@ func New(t *testing.T, opts ...Option) *Fixture {
 // Option changes what New composes.
 type Option func(*Fixture)
 
+// WithEngineSettings has every engine the fixture starts apply s in place of
+// Settings, for a row that needs one of its durations or thresholds changed.
+func WithEngineSettings(s engine.Settings) Option {
+	return func(f *Fixture) { f.engine = &s }
+}
+
+// WithJournalMax gives the journal in Dir a maximum footprint of n bytes over
+// segments of segmentCap bytes, so it fills and its engine evicts and
+// repacks on occupancy. A maximum below one segment per stream, twice, and
+// one spare cannot hold the journal's own footprint, so it fails by name.
+func WithJournalMax(n, segmentCap int64) Option {
+	return func(f *Fixture) {
+		f.t.Helper()
+		if least := int64(2*f.settings.Streams+1) * segmentCap; n < least {
+			f.t.Fatalf("fixture: a journal maximum of %d bytes is below the %d its streams and spare take at a segment cap of %d", n, least, segmentCap)
+		}
+		WithSegmentCap(segmentCap)(f)
+		f.settings.MaxBytes = n
+	}
+}
+
+// JournalOpenTimes is the fixture clock's time at each of the engine's opens
+// of the journal in Dir, refused opens included, across every process the
+// fixture started, in call order.
+func (f *Fixture) JournalOpenTimes() []time.Time {
+	f.openTimesMu.Lock()
+	defer f.openTimesMu.Unlock()
+	return slices.Clone(f.openTimes)
+}
+
 // WithSpares has every open of the journal in Dir keep n content spares, and
 // the fixture wait for all n before the engine's first write. Every write holds
 // a spare of the pool for as long as it runs, so a row with more concurrent
@@ -809,7 +844,7 @@ func (k *failingKV) Update(ctx context.Context, fn func(kv.Txn) error) error {
 			return err
 		}
 		if w.hit {
-			return errors.New("fixture: an injected store failure of a matched key")
+			return ErrMatchedUpdate
 		}
 
 		return nil
@@ -941,6 +976,19 @@ func (f *Fixture) Restart() {
 	f.start()
 }
 
+// Unstall lifts Stall: existence commits reach the store again.
+func (f *Fixture) Unstall() { f.stalled.Store(false) }
+
+// ShareOpens is how many times an engine of the fixture, in any process it
+// started, opened a handle on tag through the journal's Share.
+func (f *Fixture) ShareOpens(tag journal.ShareTag) int64 {
+	n, ok := f.shareOpens.Load(tag)
+	if !ok {
+		return 0
+	}
+	return n.(*atomic.Int64).Load()
+}
+
 // RefuseOpens makes every Open of the engine, those of a process started
 // later included, answer the refusal a journal gives for a directory the
 // platform profile refuses, naming the rule and the directory (RFC 1 §3), or
@@ -1003,6 +1051,14 @@ func (f *Fixture) Crash(opts ...kit.CrashOption) {
 	}
 }
 
+// CrashAfter is Crash, with change run over the crashed journal directory and
+// the store after the old engine stops and before the new one starts: a
+// device that dies with the process.
+func (f *Fixture) CrashAfter(change func()) {
+	f.t.Helper()
+	_ = f.crash(change) // no crash variants, so the disk has none to refuse
+}
+
 // CrashAll is Crash, except that the restart's Start is handed every share
 // the fixture had bound, the second included, so whatever start resumes on
 // either runs in Start rather than at a later Bind. opts are the seam's crash
@@ -1028,6 +1084,13 @@ var (
 // with none, which keeps no unsynced write, and returns the refusal.
 func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 	f.t.Helper()
+	return f.crash(nil, opts...)
+}
+
+// crash simulates the power loss, stops the old engine, runs change, if
+// any, and starts a new process; it answers the disk's refusal of opts.
+func (f *Fixture) crash(change func(), opts ...kit.CrashOption) (refused error) {
+	f.t.Helper()
 	f.crashed.Store(true) // before the crash, so nothing the old engine runs meanwhile reaches the store
 	f.kv.left.Store(-1)
 	f.kv.setting.Store(nil)
@@ -1042,6 +1105,9 @@ func (f *Fixture) CrashOrPlain(opts ...kit.CrashOption) (refused error) {
 	}
 
 	f.stop(false)
+	if change != nil {
+		change()
+	}
 	f.start()
 
 	return refused
@@ -1200,6 +1266,17 @@ func (f *Fixture) Committed(h entity.Handle) entity.File {
 // is asked for, then starts them in that order. It wraps a composed Deps
 // field, never replaces it, so what production composes runs in every row.
 func (f *Fixture) start() {
+	f.t.Helper()
+	if err := f.startOrErr(); err != nil {
+		f.t.Fatalf("fixture: start: %v", err)
+	}
+}
+
+// startOrErr is start, answering Start's error rather than failing the test.
+// On that error f.E is nil, and the engine whose Start failed stays open, in
+// f.failed, until the next stop closes it, so a row can see what it left
+// behind.
+func (f *Fixture) startOrErr() error {
 	t := f.t
 	t.Helper()
 	ctx := t.Context()
@@ -1231,6 +1308,9 @@ func (f *Fixture) start() {
 	// fault injection: a row that runs it tests the refusal, not the shipped
 	// opener. Every other open goes through it.
 	d.Open = func(ctx context.Context, dir string, floor journal.Version, expect journal.JournalID, marks []entity.SyncMark) (engine.Journal, error) {
+		f.openTimesMu.Lock()
+		f.openTimes = append(f.openTimes, f.Clock.Now())
+		f.openTimesMu.Unlock()
 		if f.refuse.Load() {
 			return nil, fmt.Errorf(
 				"journal: directory %s refused: mount has no barriers: %w",
@@ -1268,7 +1348,11 @@ func (f *Fixture) start() {
 			}
 		}
 
-		opened := func(tag journal.ShareTag, h engine.Handle) { f.handles.Store(tag, h) }
+		opened := func(tag journal.ShareTag, h engine.Handle) {
+			f.handles.Store(tag, h)
+			n, _ := f.shareOpens.LoadOrStore(tag, new(atomic.Int64))
+			n.(*atomic.Int64).Add(1)
+		}
 		wj := wrapJournal(j, crashed, opened, f.synced)
 		f.opened.Store(&wj)
 		return wj, nil
@@ -1311,7 +1395,11 @@ func (f *Fixture) start() {
 		f.svc = f.compose(f, e)
 		sink, order = f.svc, f.svc.Admission
 	}
-	if err := e.Apply(Settings); err != nil {
+	applied := Settings
+	if f.engine != nil {
+		applied = *f.engine
+	}
+	if err := e.Apply(applied); err != nil {
 		t.Fatalf("fixture: engine settings: %v", err)
 	}
 	shares := []engine.Share{f.Share}
@@ -1326,7 +1414,10 @@ func (f *Fixture) start() {
 		shares = append(shares, refused)
 	}
 	if err := content.Start(ctx, f.Opens, e, sink, order, shares); err != nil {
-		t.Fatalf("fixture: start: %v", err)
+		// Kept running until the next stop, so a row can see what a failed
+		// start left behind, such as a retry it should not have armed.
+		f.failed = e
+		return err
 	}
 	f.E = e
 	if f.svc == nil {
@@ -1342,6 +1433,7 @@ func (f *Fixture) start() {
 		}
 		f.serving = true
 	}
+	return nil
 }
 
 // journalOptions are the options every journal of the fixture's directory
@@ -1363,6 +1455,14 @@ const closeDeadline = time.Minute
 // logged.
 func (f *Fixture) stop(clean bool) {
 	f.t.Helper()
+	if e := f.failed; e != nil {
+		f.failed = nil
+		ctx, cancel := context.WithTimeout(context.Background(), closeDeadline)
+		defer cancel()
+		if err := e.Close(ctx); err != nil {
+			f.t.Logf("fixture: closing the engine of a failed start: %v", err)
+		}
+	}
 	f.stopService(clean)
 	if f.E != nil {
 		// A frozen test clock can hold the engine's own stop waits off
@@ -1570,6 +1670,10 @@ func (c fencedContent) PruneRemovals(ctx context.Context, share entity.ShareID, 
 	}
 	return c.Content.PruneRemovals(ctx, share, file, atOrBelow)
 }
+
+// ErrMatchedUpdate is the failure of an Update that FailUpdatesSetting's match
+// accepted, so a row can tell its injected refusal from any other.
+var ErrMatchedUpdate = errors.New("fixture: an injected store failure of a matched key")
 
 // errFaulted is what a store call FailWrites fails answers.
 var errFaulted = errors.New("fixture: an injected store failure")
