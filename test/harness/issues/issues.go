@@ -453,12 +453,12 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(flaky)) {
 		// decision: a name that isn't valid UTF-8 gets no issue, and the post
-		// says so on out: no regexp can hold it to find the test's issue, and
-		// the JSON request that opened one would carry the name with the bytes
-		// replaced, so each run would open another. A Go test's name is always
-		// valid, as go test -json replaces such bytes; a script suite's comes
-		// from its tool as it is. Post such a test under its name with the bytes replaced if
-		// one ever flakes.
+		// says so on out, as no regexp can hold it to find the test's issue.
+		// dt report never passes one: it reads its runs from summary.json,
+		// whose JSON replaces such bytes with U+FFFD on write and on read, so
+		// a script suite's test is posted under its name with them replaced.
+		// Only a caller that builds its runs itself can pass one; replace the
+		// bytes here too if one ever does.
 		if !utf8.ValidString(name) {
 			_, _ = fmt.Fprintf(out, "%q isn't valid UTF-8, so no issue can name it: its flake isn't posted\n", name)
 			continue

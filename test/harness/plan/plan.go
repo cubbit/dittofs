@@ -100,7 +100,8 @@ func DocsOnly(changed []string) bool {
 
 // isDocs reports whether a changed path is documentation, which no suite
 // tests: a .md file, an image, LICENSE, .gitignore, or anything under docs/
-// but Go source and module files, as Go Checks reads Go code wherever it is.
+// but Go source, module and workspace files and a vendor directory's
+// modules.txt, as Go Checks reads Go code wherever it is.
 //
 // decision: under docs/, only .go files and the files the go command reads to
 // resolve modules, go.mod, go.sum, go.work, go.work.sum and a vendor

@@ -894,13 +894,14 @@ func TestFlakyIssueErrorsDontStopThePost(t *testing.T) {
 	}
 }
 
-// A flaky test whose name isn't valid UTF-8, as a script suite's tool may give
-// it, gets no issue, as no later run could find one by that name: the post
-// says so on its output, the name quoted, and goes on to the run's other
-// flaky tests.
+// A flaky test whose name isn't valid UTF-8, which only a caller that builds
+// its runs itself can pass, as dt report's come through JSON, gets no issue,
+// as no regexp can hold the name to find one: the post says so on its output,
+// the name quoted, and goes on to the run's other flaky tests.
 func TestFlakyIssueNameNotUTF8(t *testing.T) {
 	g, c := newTracker(t)
-	cell := report.Cell{Name: "smbtorture/badger-s3", Result: report.Passed, Tests: []report.Test{flaky("smb2.lock\xff", "lock refused"), flaky("smb2.read", "short read")}}
+	cell := report.Cell{Name: "smbtorture/badger-s3", Result: report.Passed,
+		Tests: []report.Test{flaky("smb2.lock\xff", "lock refused"), flaky("smb2.read", "short read")}}
 	var out strings.Builder
 	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-vvvvvvv1", "merge", cell)}, nil, &out); err != nil {
 		t.Fatal(err)
