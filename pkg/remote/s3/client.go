@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -21,8 +22,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyauth "github.com/aws/smithy-go/auth"
 	smithyendpoints "github.com/aws/smithy-go/endpoints"
 	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
@@ -200,12 +204,11 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		rt = d.Transport(rt)
 	}
 
-	base, err := url.Parse(cfg.Endpoint)
-	if err != nil {
-		return nil, fmt.Errorf("remote/s3: endpoint %v: %w", err, remote.ErrInvalid)
-	}
+	base, _ := endpoint.Shape(cfg.Endpoint) // Check accepted it above
 
 	c.api = s3.New(s3.Options{
+		// Read by pathEndpoint's base, not by this; kept so the SDK binds the
+		// endpoint parameters its own rules would see.
 		BaseEndpoint:       aws.String(cfg.Endpoint),
 		EndpointResolverV2: pathEndpoint{base},
 		Region:             cfg.Region,
@@ -237,11 +240,10 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 }
 
 // pathEndpoint resolves every request to the configured endpoint with the
-// bucket on its path, as the SDK's rules do for a custom endpoint addressed by
-// path. The SDK's rules look the region up in AWS's partitions first, and for
-// a region none lists compile every partition's pattern again on each request.
-// Signing is untouched: with no auth scheme in the endpoint's properties, the
-// SDK signs SigV4 for s3 in the client's region.
+// bucket on its path, and the SigV4 option the SDK's own rules give for it:
+// service s3 in the request's region, the path signed as sent. Those rules
+// match the region against every AWS partition's pattern on each request when
+// no partition lists it.
 //
 // decision: FIPS, dual-stack and accelerate are not honoured: the client sets
 // none of them, and each names an AWS host that the configured endpoint
@@ -250,12 +252,22 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 type pathEndpoint struct{ base *url.URL }
 
 func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters) (smithyendpoints.Endpoint, error) {
-	u := *e.base
+	u := e.base
 	if b := aws.ToString(p.Bucket); b != "" {
-		u = *u.JoinPath(b)
+		var err error
+		if u, err = url.Parse(strings.TrimSuffix(e.base.String(), "/") + "/" + url.PathEscape(b)); err != nil {
+			return smithyendpoints.Endpoint{}, err
+		}
 	}
 
-	return smithyendpoints.Endpoint{URI: u}, nil
+	// Built on each request: the SDK merges its own properties into the option.
+	var sp, props smithy.Properties
+	smithyhttp.SetDisableDoubleEncoding(&sp, true)
+	smithyhttp.SetSigV4SigningName(&sp, "s3")
+	smithyhttp.SetSigV4SigningRegion(&sp, aws.ToString(p.Region))
+	smithyauth.SetAuthOptions(&props, []*smithyauth.Option{{SchemeID: "sigv4", SignerProperties: sp}})
+
+	return smithyendpoints.Endpoint{URI: *u, Properties: props}, nil
 }
 
 // Close closes the client's idle connections. Its holder calls it once, after
