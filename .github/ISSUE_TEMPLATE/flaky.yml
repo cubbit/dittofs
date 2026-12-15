@@ -13,7 +13,10 @@ body:
     id: fields
     attributes:
       label: Fields
-      description: One per line, kept in this form so a script can read them. `unknown` is fine.
+      description: >-
+        One per line, kept in this form so a script can read them. `unknown` is fine. A `Test`
+        left at `TestName`, or set to `unknown`, `n/a`, `none` or a mark such as `-` or `?`,
+        names no test, so the title must name it.
       value: |
         Test: TestName (./pkg/...)
         Suite: unit

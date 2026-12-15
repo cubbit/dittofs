@@ -628,20 +628,24 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 }
 
 // testField is the value of body's Test field, "" when it has none or the
-// field names no test: its first word, without the marks around it, as in
-// `unknown` or unknown., is unknown, which the flaky test's issue form allows,
-// or the form's own TestName, left in place. A _ is a name's own, so it stays,
-// and TestName_ names a test.
+// field names no test, so the title is read instead. A field names no test
+// when its first word, without the marks around it, as in `unknown` or n/a.,
+// is unknown, n/a or none, in any case, which the flaky test's issue form
+// allows, or the form's own TestName, left in place, or holds no letter or
+// digit, as - or ? does. A _ is a name's own, so it stays, and TestName_ names
+// a test.
 //
-// decision: a field whose first word is TestName names no test, though a test
-// could have that name: none has, and its issue would still be found by its
-// title.
+// decision: a field whose first word is TestName, n/a or none names no test,
+// though a test could have that name: none has, and its issue would still be
+// found by its title.
 func testField(body string) string {
 	_, line := field(body, "Test")
 	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
 	first, _, _ := strings.Cut(value, " ")
-	first = strings.TrimFunc(first, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-	if first == "TestName" || strings.EqualFold(first, "unknown") {
+	letterOrDigit := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	first = strings.TrimFunc(first, func(r rune) bool { return !letterOrDigit(r) && r != '_' })
+	placeholder := func(p string) bool { return strings.EqualFold(first, p) }
+	if first == "TestName" || !strings.ContainsFunc(first, letterOrDigit) || slices.ContainsFunc([]string{"unknown", "n/a", "none"}, placeholder) {
 		return ""
 	}
 	return value

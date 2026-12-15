@@ -581,7 +581,8 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
   comment: the one that names the test or one of its subtests, in the record dt keeps in the body
   of an issue it opened, or else in its `Test:` field, or else, with no such field or one that
-  names no test (`unknown`, or the form's `TestName` left in place), in its title. A Go subtest
+  names no test (`unknown`, `n/a` or `none` in any case, the form's `TestName` left in place, or
+  a mark with no letter or digit, such as `-` or `?`), in its title. A Go subtest
   with no issue of its own counts on its top-level test's, so on an issue that names any of the
   test's subtests, as `flaky: TestSoak/seed=2: ...` does. A run with more than 10 flaky tests
   posts to no issue and says so in its log. Develop stays green; the test's owner fixes it.

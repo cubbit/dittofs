@@ -1240,8 +1240,9 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   test's was closed. A subtest that failed alone stands for its test, and the test for several.
   The test's issue is the open `flaky` issue that names the test or one of its subtests: in the
   record its body keeps, as `dt` writes on the issues it opens, or else in its `Test` field, or
-  else, with no such field or one that names no test (`unknown`, or the form's `TestName` left in
-  place), in its title, alone or with others, however worded; a Go subtest with no issue of its
+  else, with no such field or one that names no test (a first word of `unknown`, `n/a` or `none`
+  in any case, the form's `TestName` left in place, or one with no letter or digit, such as `-`
+  or `?`), in its title, alone or with others, however worded; a Go subtest with no issue of its
   own has its top-level test's, so it counts on an issue that names any of its test's subtests.
   An issue labelled `develop-red` is never one.
   Each later run the test flakes in links the run in the issue's `Seen`, which keeps the latest
