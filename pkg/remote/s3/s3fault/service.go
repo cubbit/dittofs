@@ -239,9 +239,10 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	return t
 }
 
-// sweeps records the buckets swept in this test binary, by endpoint, bucket
-// and prefix, so each is swept once, and a test that reaches LocalStack does
-// not stand in for a production service's sweep.
+// sweeps records, by endpoint, bucket and prefix, the buckets this test
+// binary swept, or on a run keeping a ledger reached in the sweep's place, so
+// a production run's bucket is reached once. LocalStack's bucket is fresh each
+// call, so each call there sweeps.
 var sweeps = struct {
 	sync.Mutex
 	done map[string]bool

@@ -23,8 +23,9 @@ dir=$(mktemp -d) || exit 2
 s3run=$dir/s3run
 go build -o "$s3run" ./test/remote/s3run || { rm -rf "$dir"; exit 2; }
 echo "run.sh: ledger $ledger" >&2
-# Removal runs whatever ends the run; the ledger is kept, naming what is left, if it fails.
-trap '"$s3run" remove "$ledger" && rm -f "$ledger" || echo "run.sh: buckets kept, listed in $ledger" >&2; rm -rf "$dir"' EXIT
+# Removal runs whatever ends the run; if it fails, the ledger is kept, naming what is left, and
+# the run exits 2 however CMD ended.
+trap 'st=$?; if "$s3run" remove "$ledger"; then rm -f "$ledger"; else echo "run.sh: buckets kept, listed in $ledger" >&2; st=2; fi; rm -rf "$dir"; exit $st' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 bucket=$("$s3run" create "$ledger") || exit 2

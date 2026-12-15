@@ -132,14 +132,16 @@ func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
 	}
 
 	// A bucket of a run's shape that cannot be removed, the endpoint being
-	// dead, fails remove, so run.sh keeps the ledger listing it.
+	// dead, fails remove, the status run.sh keeps the ledger on; remove
+	// leaves the ledger as it was.
 	ledger := filepath.Join(dir, "ledger")
 	const name = "dittofs-run-0123456789abcdef"
 	if err := os.WriteFile(ledger, []byte(name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &bytes.Buffer{}); got != failed {
-		t.Errorf("remove of %s on a dead endpoint: exit %d, want %d", name, got, failed)
+	var stderr bytes.Buffer
+	if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "removing bucket "+name) {
+		t.Errorf("remove of %s on a dead endpoint: exit %d, stderr %q; want %d from removing the bucket", name, got, stderr.String(), failed)
 	}
 	if data, err := os.ReadFile(ledger); err != nil || string(data) != name+"\n" {
 		t.Errorf("ledger after a failed remove: %q, %v; want it kept, listing %s", data, err, name)
