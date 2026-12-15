@@ -137,8 +137,8 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 	}
 }
 
-// CheckWorkers accepts 1 to 4096 workers, the counts New accepts, and refuses
-// the rest naming the range.
+// CheckWorkers accepts 1 to 4096 workers and refuses the rest naming the
+// range; New's rows refuse the same counts by calling it.
 func TestCheckWorkers(t *testing.T) {
 	for _, n := range []int{-1, 0, 1, 128, 4096, 4097} {
 		err := pool.CheckWorkers(n)
@@ -147,15 +147,6 @@ func TestCheckWorkers(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "want 1 to 4096") {
 			t.Errorf("CheckWorkers(%d) = %q, want it to name 1 to 4096", n, err)
-		}
-		cfg := validConfig()
-		cfg.UploadWorkers = n
-		s, nerr := pool.New(cfg)
-		if nerr == nil {
-			_ = s.Close()
-		}
-		if (err == nil) != (nerr == nil) {
-			t.Errorf("CheckWorkers(%d) = %v but New = %v: want both nil or both set", n, err, nerr)
 		}
 	}
 }

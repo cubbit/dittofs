@@ -92,6 +92,24 @@ func TestSyncerWorkersDefaultsAndWritten(t *testing.T) {
 	}
 }
 
+// A count past the syncer's bound is refused at the write's check, under
+// either key, naming the key and the rule.
+func TestSyncerWorkersCheckRefusesACountPastTheBound(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"upload_workers", "fetch_workers"} {
+		st := workersStore(t)
+		err := put(t, st, workersRow(key, "4097"), true)
+		if !errors.Is(err, settings.ErrInvalid) {
+			t.Fatalf("checked write of %s 4097 = %v, want settings.ErrInvalid", key, err)
+		}
+		for _, want := range []string{key, "want 1 to 4096"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s 4097: refusal %q does not name %q", key, err, want)
+			}
+		}
+	}
+}
+
 // A count of 0 stored beneath the check, under either key, is refused when
 // read, naming the key and the rule, never replaced by the default.
 func TestSyncerWorkersRefusesStoredBadCount(t *testing.T) {

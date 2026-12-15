@@ -115,6 +115,7 @@ type putLoop struct {
 	moved    atomic.Int64 // bytes of every try
 	movedAt  int64        // moved when the worker was last dispatched
 	throttle time.Duration
+	last     error          // the error of the last try that failed, or of the slow tail it cut
 	wg       sync.WaitGroup // the tries started, a slow-tail one running on included
 }
 
@@ -209,6 +210,9 @@ func (l *putLoop) end(err error) {
 func (l *putLoop) run(ctx context.Context) error {
 	for {
 		tr, slow := l.start(ctx)
+		if tr == nil {
+			return l.ended(ctx, l.closed())
+		}
 		if l.watch(tr, slow) {
 			// The try runs on, cancelled, without the slot; its retry waits
 			// its backoff holding it. It hands no outcome: it says nothing
@@ -222,8 +226,9 @@ func (l *putLoop) run(ctx context.Context) error {
 			// stored twice under its one name, which a put of the same bytes
 			// allows. A trip needs no such rule, since the next try starts only
 			// once the tripped one returned.
+			l.last = fmt.Errorf("syncer: %w: store %q: put of block %x: cancelled as a slow tail", remote.ErrTransient, l.cl.f.store.name, l.name)
 			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, slowTailRetry, l.t.errors)) {
-				return l.ended(ctx, l.cl.f.refusal(sched.Closed))
+				return l.ended(ctx, l.last)
 			}
 			continue
 		}
@@ -239,6 +244,7 @@ func (l *putLoop) run(ctx context.Context) error {
 		if rule != noTrip {
 			err = fmt.Errorf("syncer: %w: store %q: put of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.name, rule)
 		}
+		l.last = err
 
 		switch v.retry {
 		case errorRetry:
@@ -256,6 +262,19 @@ func (l *putLoop) run(ctx context.Context) error {
 			return err
 		}
 	}
+}
+
+// closed is the transfer's error once a close stopped it before a try: the
+// last try's error, which wraps remote.ErrTransient after a slow tail since
+// the cut try's put may still have landed, or, before any try, the flow's
+// closed refusal, nothing having been sent, counted as a refusal like one
+// at admission.
+func (l *putLoop) closed() error {
+	if l.last != nil {
+		return l.last
+	}
+	l.cl.sh.refused[sched.Closed].Add(1)
+	return l.cl.f.refusal(sched.Closed)
 }
 
 // ended is the transfer's error once its retries stopped short: err, the
@@ -315,12 +334,11 @@ func retryReason(rule trip) int {
 }
 
 // pause waits d on the clock and reports true, or false once the caller's
-// ctx ended or the flow closed first: no try starts after a close, while a
-// try already running finishes.
+// ctx ended or the flow closed first, so a close ends the wait at once.
 func (l *putLoop) pause(ctx context.Context, d time.Duration) bool {
 	select {
 	case <-l.h.clock.After(d):
-		return !l.cl.f.closed.Load()
+		return true
 	case <-ctx.Done():
 	case <-l.cl.f.shut:
 	}
@@ -423,12 +441,20 @@ func (l *putLoop) hand(o outcome) {
 }
 
 // start starts the next try on its own goroutine, tracked by the watchdog,
-// and returns it with whether the slow-tail rule watches it.
+// and returns it with whether the slow-tail rule watches it, or nil once the
+// flow is closed. The flag is read under the half's lock, which Flow.Close
+// and Close take after setting it, as admit reads it: a try starts before
+// the close has taken effect or not at all, and one already running
+// finishes.
 func (l *putLoop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 	h := l.h
+	h.mu.Lock()
+	if l.cl.f.closed.Load() {
+		h.mu.Unlock()
+		return nil, nil
+	}
 	tr = &try{sh: l.cl.sh, first: make(chan struct{}), sent: make(chan struct{}), done: make(chan struct{})}
 	tr.ctx, tr.cancel = context.WithCancelCause(ctx)
-	h.mu.Lock()
 	tr.start = h.clock.Elapsed() // read under the lock: the tail's rings stay chronological
 	p90, ok := tr.sh.tail.threshold(tr.start)
 	h.track(tr)

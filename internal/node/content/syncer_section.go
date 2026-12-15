@@ -23,12 +23,11 @@ type workers struct {
 	Count int `json:"count" class:"restart"`
 }
 
-// Validate refuses a count pool.New would refuse, by the syncer's own rule.
+// Validate refuses a count pool.New would refuse, by the syncer's own rule
+// (RFC 13 §6).
 //
-// decision: the section calls the syncer's validator, as RFC 13 §6 asks,
-// rather than a copy of its rule. It checks each count alone; the fit of
-// both pools into the transfers pool (RFC 3 §2.10) is a rule over both,
-// which lands with its own check here.
+// decision: each count is checked alone; the fit of both pools into the
+// transfers pool (RFC 3 §2.10) is not checked yet.
 func (w workers) Validate() error { return pool.CheckWorkers(w.Count) }
 
 // SyncerSections declares upload_workers and fetch_workers (RFC 3 §2.10, RFC

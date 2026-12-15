@@ -709,6 +709,7 @@ func TestUploadStopsAtACloseDuringItsBackoff(t *testing.T) {
 					t.Fatalf("calls of attempt in the backoff = %d entered, %d returned, want 1 and 1", got, back)
 				}
 				closed := make(chan error, 1)
+				at := time.Now()
 				go func() {
 					if whole {
 						closed <- e.s.Close()
@@ -718,6 +719,9 @@ func TestUploadStopsAtACloseDuringItsBackoff(t *testing.T) {
 				}()
 				if err := <-errs; !errors.Is(err, remote.ErrTransient) {
 					t.Errorf("Upload closed in its backoff = %v, want the failed try's remote.ErrTransient", err)
+				}
+				if waited := time.Since(at); waited != 0 {
+					t.Errorf("Upload returned %v after the close, want at once: the close ends the backoff", waited)
 				}
 				if err := <-closed; err != nil {
 					t.Errorf("close = %v, want nil", err)
@@ -730,4 +734,43 @@ func TestUploadStopsAtACloseDuringItsBackoff(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A close during a slow-tail retry's backoff stops the loop too: the cut try
+// has returned on its cancel, no retry starts, and Upload reports the cut as
+// transient, since that try's put may have landed.
+func TestUploadStopsAtACloseDuringASlowTailBackoff(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+
+		release, _ := se.Faults.Hold(remote.DirPut, 0, 1)
+		defer release()
+		p := blockOf(se, 2, 1, 100)
+		var r recorder
+		errs := uploadAsync(t.Context(), e.f, p, r.wrap(p.Attempt))
+		synctest.Wait()
+		time.Sleep(time.Nanosecond) // past the seed's first-byte percentile, 0
+		synctest.Wait()
+		if got, back := r.entered.Load(), r.returned.Load(); got != 1 || back != 1 {
+			t.Fatalf("calls of attempt in the slow-tail backoff = %d entered, %d returned, want 1 and 1", got, back)
+		}
+		if err := e.f.Close(); err != nil {
+			t.Fatalf("Flow.Close = %v, want nil", err)
+		}
+		if err := <-errs; !errors.Is(err, remote.ErrTransient) || !strings.Contains(err.Error(), "slow tail") {
+			t.Errorf("Upload closed in its slow-tail backoff = %v, want the cut wrapping remote.ErrTransient", err)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := r.entered.Load(); got != 1 {
+			t.Errorf("calls of attempt after the close = %d, want 1", got)
+		}
+	})
 }
