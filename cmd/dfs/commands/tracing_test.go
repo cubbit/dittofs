@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,8 @@ import (
 // and a shutdown that does nothing, so the node runs untraced.
 func TestDevTracingUnsetIsOff(t *testing.T) {
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", "")
-	tracer, stop, err := devTracing()
+
+	tracer, stop, err := devTracing(shutdownBound)
 	if err != nil {
 		t.Fatalf("devTracing with the endpoint unset: %v", err)
 	}
@@ -59,7 +61,8 @@ func TestDevTracingExportsToTheEndpoint(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", srv.URL)
-	tracer, stop, err := devTracing()
+
+	tracer, stop, err := devTracing(shutdownBound)
 	if err != nil {
 		t.Fatalf("devTracing with the endpoint set to %s: %v", srv.URL, err)
 	}
@@ -96,7 +99,8 @@ func TestDevTracingRefusesANonURL(t *testing.T) {
 	for _, endpoint := range []string{"localhost:4318", "not a url", "ftp://collector:4318"} {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
-			tracer, stop, err := devTracing()
+
+			tracer, stop, err := devTracing(shutdownBound)
 			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL with a host") {
 				t.Fatalf("devTracing over %q: err %v, want the refusal naming it no http(s) URL", endpoint, err)
 			}
@@ -115,7 +119,7 @@ func TestDevTracingHidesTheValue(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
 
-			_, _, err := devTracing()
+			_, _, err := devTracing(shutdownBound)
 
 			const want = "DITTOFS_OTLP_ENDPOINT: not an http(s) URL with a host"
 
@@ -146,7 +150,7 @@ func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", ca)
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", "http://u:p@collector:4318")
 
-	_, _, err := devTracing()
+	_, _, err := devTracing(shutdownBound)
 
 	const want = "an OTLP trace exporter for DITTOFS_OTLP_ENDPOINT: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "u:p") {
@@ -155,8 +159,9 @@ func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
 }
 
 // The provider's shutdown is bounded: a collector that accepts connections
-// and never answers cannot hold the unwinding start, so the flush fails and
-// the shutdown returns within the bound and its slack.
+// and never answers cannot hold the unwinding start, so the shutdown gives up
+// with the deadline's error. Unbounded, it does not return the deadline's
+// error. The bound is the test's, so no wall time is read.
 func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
@@ -166,19 +171,21 @@ func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", srv.URL)
-	tracer, stop, err := devTracing()
+
+	tracer, stop, err := devTracing(time.Millisecond)
 	if err != nil {
 		t.Fatalf("devTracing over the silent collector: %v", err)
 	}
 	_, span := tracer.Start(t.Context(), "the span the test traces")
 	span.End()
 
-	started := time.Now()
-	if err := stop(context.Background()); err == nil {
-		t.Error("the shutdown over a collector that never answers: nil, want the flush's failure")
-	}
-	if took := time.Since(started); took >= 2*shutdownBound {
-		t.Errorf("the shutdown waited %v over a collector that never answers, want it bounded at %v", took, shutdownBound)
+	err = stop(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf(
+			"the shutdown over a collector that never answers: %v, want %v",
+			err,
+			context.DeadlineExceeded,
+		)
 	}
 }
 

@@ -16,15 +16,16 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// shutdownBound is how long the provider's shutdown waits to flush: a
-// collector that will not answer cannot hold the unwinding start longer.
+// shutdownBound is the bound dfs start passes to devTracing: how long the
+// provider's shutdown waits to flush, so a collector that will not answer
+// cannot hold the unwinding start longer.
 const shutdownBound = 5 * time.Second
 
 // devTracing is the start's tracing wiring: while DITTOFS_OTLP_ENDPOINT is
 // set to an http or https URL, a real SDK tracer provider over an OTLP/HTTP
 // exporter pointing at it — every span it records leaves as service dittofs
 // — and that provider's shutdown, for when the start unwinds, bounded at
-// shutdownBound so an unreachable collector cannot hold the exit. An
+// the bound it is given so an unreachable collector cannot hold the exit. An
 // endpoint that is no http(s) URL is refused rather than let the exporter
 // fall back to its own default silently. Unset, the tracer is nil and the
 // shutdown a no-op, and the node runs untraced: Config's nil tracer opens
@@ -35,7 +36,7 @@ const shutdownBound = 5 * time.Second
 // defaults for sampling and flushing. Move to the configuration's tracing
 // settings, with the sampler they name and a drain-bounded shutdown, once
 // configuration reaches tracing.
-func devTracing() (trace.Tracer, func(context.Context) error, error) {
+func devTracing(bound time.Duration) (trace.Tracer, func(context.Context) error, error) {
 	endpoint := os.Getenv("DITTOFS_OTLP_ENDPOINT")
 	if endpoint == "" {
 		return nil, func(context.Context) error { return nil }, nil
@@ -64,7 +65,7 @@ func devTracing() (trace.Tracer, func(context.Context) error, error) {
 		sdktrace.WithResource(res),
 	)
 	return tp.Tracer("dittofs"), func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(ctx, shutdownBound)
+		ctx, cancel := context.WithTimeout(ctx, bound)
 		defer cancel()
 		return tp.Shutdown(ctx)
 	}, nil
