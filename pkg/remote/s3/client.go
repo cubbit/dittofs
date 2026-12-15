@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	smithyendpoints "github.com/aws/smithy-go/endpoints"
 	"github.com/aws/smithy-go/middleware"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -198,11 +200,17 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		rt = d.Transport(rt)
 	}
 
+	base, err := url.Parse(cfg.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("remote/s3: endpoint %v: %w", err, remote.ErrInvalid)
+	}
+
 	c.api = s3.New(s3.Options{
-		BaseEndpoint: aws.String(cfg.Endpoint),
-		Region:       cfg.Region,
-		UsePathStyle: true,
-		Credentials:  creds,
+		BaseEndpoint:       aws.String(cfg.Endpoint),
+		EndpointResolverV2: pathEndpoint{base},
+		Region:             cfg.Region,
+		UsePathStyle:       true,
+		Credentials:        creds,
 		HTTPClient: &http.Client{
 			Transport: rt,
 			// A 3xx reaches the table as cause access, and the signed request
@@ -226,6 +234,28 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 	}
 
 	return c, nil
+}
+
+// pathEndpoint resolves every request to the configured endpoint with the
+// bucket on its path, as the SDK's rules do for a custom endpoint addressed by
+// path. The SDK's rules look the region up in AWS's partitions first, and for
+// a region none lists compile every partition's pattern again on each request.
+// Signing is untouched: with no auth scheme in the endpoint's properties, the
+// SDK signs SigV4 for s3 in the client's region.
+//
+// decision: FIPS, dual-stack and accelerate are not honoured: the client sets
+// none of them, and each names an AWS host that the configured endpoint
+// replaces. Withdraw it if the client ever addresses AWS by region rather than
+// by a configured endpoint.
+type pathEndpoint struct{ base *url.URL }
+
+func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters) (smithyendpoints.Endpoint, error) {
+	u := *e.base
+	if b := aws.ToString(p.Bucket); b != "" {
+		u = *u.JoinPath(b)
+	}
+
+	return smithyendpoints.Endpoint{URI: u}, nil
 }
 
 // Close closes the client's idle connections. Its holder calls it once, after
