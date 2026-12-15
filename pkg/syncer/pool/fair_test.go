@@ -88,8 +88,9 @@ type ledger struct {
 	past   []string
 
 	// ran is each flow's worker-time held by its ended calls plus its
-	// running calls' charges, the held half of what it was credited, and
-	// quantum the largest quantum seen.
+	// running calls' charges, the held half of what it was credited in a run
+	// with no cancelled dispatch or throttled requeue, and quantum the
+	// largest quantum seen.
 	ran     map[syncer.FlowID]time.Duration
 	quantum time.Duration
 }
@@ -613,10 +614,11 @@ func TestFairClassesInOrder(t *testing.T) {
 // sixteenth of that. The bytes each was credited stay within one quantum's
 // bytes, a byte being xferPerByte of worker-time on the link. A scheduler
 // charging requests gives the large-block flow every worker its cap allows,
-// about three times the other's bytes here. Over 45 runs the flows were 0.68
-// to 0.70 of a quantum apart. The bytes each moved stay within that, plus the
-// largest blocks a cut can find running, so neither flow is credited while it
-// moves nothing.
+// about three times the other's bytes here. The bytes each moved differ from
+// those it was credited by its running transfers and its credit not yet
+// spent, up to two quanta and a head's charge, so they stay within three
+// quanta's bytes and one block past the cap: neither flow is credited while
+// it moves nothing.
 func TestFairBytesPerFlow(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	cfg, largest := fairConfig(t)
@@ -627,8 +629,8 @@ func TestFairBytesPerFlow(t *testing.T) {
 		if d, within := max(bytes[0]-bytes[1], bytes[1]-bytes[0]), int64(quantum/xferPerByte); d > within {
 			t.Errorf("bytes credited: the largest-block flow %d, the small-block flow %d, %d apart; want within one quantum's bytes, %d", bytes[0], bytes[1], d, within)
 		}
-		if d, within := max(moved[0]-moved[1], moved[1]-moved[0]), int64(quantum/xferPerByte)+cap8*largest; d > within {
-			t.Errorf("bytes moved: the largest-block flow %d, the small-block flow %d, %d apart; want within one quantum's bytes and %d largest blocks, %d", moved[0], moved[1], d, cap8, within)
+		if d, within := max(moved[0]-moved[1], moved[1]-moved[0]), 3*int64(quantum/xferPerByte)+(cap8+1)*largest; d > within {
+			t.Errorf("bytes moved: the largest-block flow %d, the small-block flow %d, %d apart; want within three quanta's bytes and %d blocks of %d, %d", moved[0], moved[1], d, cap8+1, largest, within)
 		}
 	})
 }
@@ -652,8 +654,8 @@ const fairWindow = 15 * time.Second
 // fairRun keeps two flows on one store backlogged in the upload half for
 // fairWindow, flow i uploading size[i] bytes at perByte[i] a byte, and
 // returns at the cut the worker-time each was credited (sched's Credit plus
-// the ledger's ran), the bytes each moved
-// in its ended uploads, and the largest quantum the run used. Both flows
+// the ledger's ran), the bytes each moved in its ended uploads, and the
+// largest quantum the run used. Both flows
 // queue before either is dispatched: a gate store's held puts hold the whole
 // pool until then, so neither is credited while the other has nothing
 // waiting. Inside a bubble, call it there.

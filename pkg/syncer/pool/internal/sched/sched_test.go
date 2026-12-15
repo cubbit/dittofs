@@ -2478,11 +2478,16 @@ func TestBankPaysTheNextDebt(t *testing.T) {
 		t.Fatalf("flow 1's bank after its release = %d, want its own quantum %d", f.bank, own)
 	}
 
-	// A debt of half the bank: the bank pays it off, and no more.
+	// A debt of half the bank: the bank pays it off, and no more. Credit,
+	// which counts the bank, moves only by the end's overrun.
 	debt := own / 2
-	r.s.Done(again, time.Duration(again.charge+f.deficit+debt))
+	credit, over := r.s.Credit(1, Background), time.Duration(f.deficit+debt)
+	r.s.Done(again, time.Duration(again.charge)+over)
 	if f.deficit != 0 || f.bank != own-debt {
 		t.Errorf("after an end %d ns in debt: deficit %d, bank %d; want deficit 0 and bank %d, the debt paid from it and no more", debt, f.deficit, f.bank, own-debt)
+	}
+	if got := r.s.Credit(1, Background); got != credit-over {
+		t.Errorf("flow 1's Credit after an end %v past its charge = %v, want %v, its Credit before less the overrun", over, got, credit-over)
 	}
 }
 
