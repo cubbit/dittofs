@@ -279,6 +279,14 @@ func (e *Engine) Deallocate(ctx context.Context, s entity.ShareID, f entity.File
 // ends first. A release of a file a running clone holds is pending before
 // the journal's Delete, which it never reaches: see behindClone.
 //
+// A *vfserr.Delay answered within the call says the release dropped nothing
+// and may be run again: the service clears the file's releasing mark for it,
+// and for no other failure. Every refusal before the journal's Delete that a
+// later call can pass is one, the context's end and a full journal included;
+// no answer once the journal's Delete may have dropped the file's bytes is.
+// An engine closed, a share removed and a journal call that failed are
+// answered as themselves.
+//
 // decision: a release holds no lock across the journal's Delete and stages
 // no pending operation, unlike a truncate: the filesystem service marks the
 // file releasing through open state before it calls Delete, and no write,
@@ -303,15 +311,26 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 		return e.behindClone(b, f), nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, undropped(err)
 	}
 
+	// decision: a journal that answers its Delete read-only is unavailable,
+	// not retry-later as other calls are: it may have turned read-only while
+	// the Delete waited for its sync, the extents dropped in memory, and
+	// nothing this process runs brings them back. Answer retry-later once the
+	// journal tells a Delete it refused from one it dropped and lost.
+	readOnly := false
 	v, err := refusing(ctx, e, b, true, func() (journal.Version, error) {
-		return b.h.Delete(ctx, fileID(f))
+		v, err := b.h.Delete(ctx, fileID(f))
+		readOnly = errors.Is(err, journal.ErrJournalReadOnly)
+		return v, err
 	})
 	if err != nil {
 		e.release(r, false)
-		return nil, err
+		if readOnly {
+			return nil, fmt.Errorf("engine: release: %v: %w", err, vfserr.ErrUnavailable)
+		}
+		return nil, undropped(err)
 	}
 	r.v = v
 	e.issued(b.vl, v)
@@ -333,6 +352,20 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 	ch := make(chan error, 1) // buffered: the loop never blocks on a caller gone
 	e.retryLater(r, op, func(err error) { ch <- err })
 	return ch, nil
+}
+
+// undropped is err, a release's refusal before the journal dropped anything,
+// as the Delay its caller runs the release again for: the context's end and a
+// limit with nothing left to free are retry-later too, as no client hears the answer. Any other
+// error is kept.
+func undropped(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return &vfserr.Delay{Cause: vfserr.DelayCommit}
+	case errors.Is(err, vfserr.ErrNoSpace):
+		return &vfserr.Delay{Cause: vfserr.DelayCapacity}
+	}
+	return err
 }
 
 // errRegistered is guard's answer to a release of a file a clone holds.

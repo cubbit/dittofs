@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/authz"
@@ -934,14 +935,16 @@ func (m openMark) Releasing(ctx context.Context, f openstate.FileKey) (func(bool
 // lock: marked as being released, then the engine's Delete, whose
 // transaction re-checks the holders. A file found held is left to the close
 // or release holding it. The release's outcome goes to the mark's done as
-// RFC 17 §5.3 says: committed or aborted, it ends the mark; any other
-// failure within the call keeps it, calling no done (RFC 8 §8.1, step 1),
-// and the release is left to the next start's recovery. A release that
-// cannot finish within the call answers a retry channel, waited on by
-// awaitRelease, and release answers as if it were done.
+// RFC 17 §5.3 says: committed or aborted, it ends the mark; so does a Delay
+// answered within the call, which dropped nothing, and the shard's rescan
+// runs the release again; any other failure within the call keeps the mark,
+// calling no done (RFC 8 §8.1, step 1), and the release is left to the next
+// start's recovery. A release that cannot finish within the call answers a
+// retry channel, waited on by awaitRelease, and release answers as if it were
+// done.
 //
 // ponytail: the pending releases a release writes for the file's named
-// streams are run by the next start's recovery, not after it, as Delete
+// streams are run by the shard's next rescan, not after it, as Delete
 // reports none. Run each here once the engine's Delete reports them.
 func (fs *Filesystem) release(ctx context.Context, key openstate.FileKey) error {
 	done, held, err := fs.marks.Releasing(ctx, key)
@@ -959,6 +962,10 @@ func (fs *Filesystem) release(ctx context.Context, key openstate.FileKey) error 
 	case errors.Is(err, vfserr.ErrFileOpen):
 		done(false)
 		return nil
+	}
+	var d *vfs.Delay
+	if errors.As(err, &d) {
+		done(false)
 	}
 	return storeErr(err)
 }
@@ -1053,26 +1060,94 @@ func (fs *Filesystem) shareOf(ctx context.Context, f entity.FileID) (entity.Shar
 	return entity.ShareID{}, vfs.ErrStale
 }
 
+// rescanMin and rescanMax bound the wait between two rescans of a shard's
+// pending releases: rescanMin after one a release was refused in, doubling to
+// rescanMax while any is, and rescanMax after one that refused none.
+//
+// ponytail: constants, at the values proposed for offload.retry_min and
+// offload.retry_max, which no settings reader serves yet. Read those settings
+// here once the shared work scheduler brings them.
+const (
+	rescanMin = time.Second
+	rescanMax = time.Minute
+)
+
 // GraceEnded runs, on a goroutine of its own, the pending release of every
-// file of share in its shard s, as nothing ran them before the restart,
-// counted against the share.
+// file of share in its shard s, as nothing ran them before the restart, and
+// then leaves the shard to rescan.
 func (fs *Filesystem) GraceEnded(share entity.ShareID, s openstate.ShardID) {
-	fs.background(func(ctx context.Context) { fs.recoverReleases(ctx, share, s) })
+	fs.background(func(ctx context.Context) {
+		if refused, gone := fs.runReleases(ctx, share, s); !gone {
+			fs.rescans.Go(func() { fs.rescan(ctx, share, s, refused) })
+		}
+	})
 }
 
-// recoverReleases is GraceEnded's run of share's pending releases in shard
-// s, read from the store's index of them.
-func (fs *Filesystem) recoverReleases(ctx context.Context, share entity.ShareID, s openstate.ShardID) {
-	defer fs.count(share)()
-	for id, err := range fs.meta.Namespace().PendingReleases(ctx, share, uint64(s)) {
-		if err != nil {
-			fs.log.Warn("vfs: pending releases not read at grace's end", "share", share, "err", err)
+// rescan runs the pending releases of share in its shard s again and again,
+// until Stop or the share's removal, so a release refused before it dropped
+// anything is run again in this process; refused is whether the run before
+// it was refused one. A file open, or whose mark is kept, is skipped as held.
+// Each run is a call the filesystem admits, so a drain refuses it or joins
+// it.
+//
+// ponytail: one rescan per GraceEnded, ended only by Stop or the share's
+// removal, as a filesystem serves each share's shard once and keeps it. Once
+// a shard can be served again or leave this node within one process, have the
+// new rescan replace the old, and end it when the shard leaves.
+func (fs *Filesystem) rescan(ctx context.Context, share entity.ShareID, s openstate.ShardID, refused bool) {
+	wait := rescanMin
+	for gone := false; !gone; {
+		next := rescanMax
+		if refused {
+			next, wait = wait, min(2*wait, rescanMax)
+		} else {
+			wait = rescanMin
+		}
+		select {
+		case <-fs.clock.After(next):
+		case <-ctx.Done():
 			return
 		}
+		call, end, err := fs.enter(ctx)
+		if err != nil {
+			continue // not serving: Stop ends the wait
+		}
+		refused, gone = fs.runReleases(call, share, s)
+		end()
+	}
+}
+
+// runReleases runs share's pending releases in shard s, read from the
+// store's index of them, counted against the share. It reports whether any
+// was refused, the share quiesced or the index not read, and whether the share is gone or being
+// removed, which runs none.
+func (fs *Filesystem) runReleases(ctx context.Context, share entity.ShareID, s openstate.ShardID) (refused, gone bool) {
+	defer fs.count(share)() // before its state is read, as a removal waits on the count
+	sh, _, err := fs.meta.ShareIndex().Share(ctx, share)
+	switch {
+	case errors.Is(storeErr(err), vfs.ErrNotFound), err == nil && sh.State != entity.ShareEnabled && sh.State != entity.ShareQuiesced:
+		return false, true
+	case err != nil:
+		fs.log.Warn("vfs: pending releases not read", "share", share, "err", err)
+		return true, false
+	case sh.State == entity.ShareQuiesced:
+		return true, false // refused as every call into it is, before the engine hears of the quiesce
+	}
+	for id, err := range fs.meta.Namespace().PendingReleases(ctx, share, uint64(s)) {
+		if err != nil {
+			fs.log.Warn("vfs: pending releases not read", "share", share, "err", err)
+			return true, false
+		}
 		if err := fs.releaseAlone(ctx, share, id); err != nil {
-			fs.log.Warn("vfs: a pending release failed at grace's end", "file", id, "err", err)
+			refused = true
+			level := slog.LevelWarn
+			if errors.As(err, new(*vfs.Delay)) {
+				level = slog.LevelDebug // the next rescan runs it again
+			}
+			fs.log.Log(ctx, level, "vfs: a pending release failed", "file", id, "err", err)
 		}
 	}
+	return refused, false
 }
 
 // onSession refuses ref, when it names a delegation, on a call with no

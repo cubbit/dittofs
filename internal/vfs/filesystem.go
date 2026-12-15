@@ -180,6 +180,7 @@ type Filesystem struct {
 	reg       *registry      // each client's callback paths
 	notifying inOrder        // each client's Notify deliveries, in the order raised
 	sending   sync.WaitGroup // the callbacks being delivered and the releases being run
+	rescans   sync.WaitGroup // the shards' rescans, each begun by a goroutine of sending
 	marks     releaser
 
 	mu       sync.Mutex
@@ -465,6 +466,7 @@ func (fs *Filesystem) Stop() error {
 	fs.cancel()
 	fs.mu.Unlock()
 	fs.sending.Wait()
+	fs.rescans.Wait()
 	return nil
 }
 

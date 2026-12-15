@@ -495,7 +495,7 @@ internal/vfs/                the filesystem, one file per operation; the gateway
   deallocate.go copy.go      Deallocate; Copy and Clone (§5.9)
   lock.go grant.go watch.go  Lock, CancelLock, TestLock, Unlock (§5.11); AckRecall; Watch, Unwatch
   shares.go                  Root, SecInfo, ListShares, StatFS, Quota, Snapshots, MoveTarget (§4.9)
-  release.go grace.go        the four moments of release (§5.3); grace and pending-release recovery
+  release.go grace.go        the five moments of release (§5.3); grace and pending-release recovery
   arch_test.go               imports, call sites and the gateway's fields (§8)
 ```
 
@@ -2418,7 +2418,7 @@ it.
 
 **The service runs every release.** It calls the engine's `Delete`
 ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches))
-at the file's primary, at four moments: when `Unlink` or `Rename` reports a file
+at the file's primary, at five moments: when `Unlink` or `Rename` reports a file
 left with no entry and no open holds it; when open state's `Close` or `Abandon` reports
 the last close of a file with no entry, having deleted its durable open record
 ([RFC 14 §9.1](rfc-14-open-state.md#9.1%20An%20open%20keeps%20a%20file%20alive)),
@@ -2426,9 +2426,14 @@ or reports through `Sink.Closed` a close the table made itself — a timeout,
 grace's end, an expiry or revoke, a `Disconnect`, a clone's `CloneClose` ([RFC 14 §11.1](rfc-14-open-state.md#11.1%20Package%2C%20dependencies%20and%20wiring));
 when a release commits that wrote the pending releases of its file's named
 streams ([RFC 7 §4.3](rfc-7-namespace-metadata.md#4.3%20Release%20is%20what%20block%20metadata%20sees)),
-for each of those streams; and in recovery, for every pending release, when the
+for each of those streams; in recovery, for every pending release, when the
 table raises `Sink.GraceEnded(share, shard)` (§2.5), read with `PendingReleases(share, shard)`, never by a
-scan of the share's files. Before each `Delete` the service takes the file's
+scan of the share's files; and from then on in a **rescan** of the shard, the same
+read again, which runs a release refused before it dropped anything once the
+engine takes it, and a file's named streams' releases nothing ran. A rescan waits `offload.retry_min`
+after one in which a release was refused, twice as long after each more, and at most
+`offload.retry_max`, its wait when none was. It is a call the filesystem admits, so `Drain` refuses or
+joins it, and a quiesced share's is refused whole; it ends at `Stop` or once the share is being removed. Before each `Delete` the service takes the file's
 admission lock — at a last close, a `Sink.Closed` and `GraceEnded` it holds
 none yet — and marks the file through `Opens.Releasing`, which fails if an open
 exists; it reports the release's outcome to the `done` that returns, so an
@@ -2436,9 +2441,11 @@ aborted release clears the mark
 ([RFC 14 §9.1](rfc-14-open-state.md#9.1%20An%20open%20keeps%20a%20file%20alive)).
 An unlink or a rename whose name is gone succeeds whatever `Delete` answers:
 the change has committed, and a retry-later for it would send the client's
-retry to `ErrNotFound`. A `Delete` that fails within the call is logged, and
-the release's `F‖id‖rel` record is left for the next start's recovery; one
-that did not abort keeps the mark, calling no `done`
+retry to `ErrNotFound`. A `Delete` that fails within the call is logged.
+`ErrDelay` says it dropped nothing: it goes to `done(false)`, and the next
+rescan runs the release again. Any other failure that did not abort keeps the
+mark, calling no `done`, so every rescan skips the file as held, and
+the release's `F‖id‖rel` record is left for the next start's recovery
 ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches), step 1).
 A release that cannot finish within its call answers a retry channel, not an
 error ([RFC 8 §8.1](rfc-8-engine.md#8.1%20A%20removal%20is%20one%20transaction%2C%20then%20batches)):
@@ -2517,7 +2524,7 @@ func (s *Filesystem) unlinkLocked(ctx context.Context, c Caller, dir Target, nam
 		case retry != nil:
 			go s.awaitRelease(f.Share, orphan.File, retry) // the release's outcome is waited on here, retried or logged until Stop (§2.5, §5.3)
 		case derr != nil:
-			s.log.Warn("release failed", "err", derr) // the name is gone, so the unlink succeeds; F‖id‖rel stays for the next start (§5.3)
+			s.log.Warn("release failed", "err", derr) // the name is gone, so the unlink succeeds; F‖id‖rel stays for a rescan after an ErrDelay, else for the next start (§5.3)
 		}
 	}
 	return r, false, err // the chunks it referenced are dropped by the engine's batches and GC (RFC 8 §8.1)
@@ -3165,7 +3172,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V13 | No mount, tree connect or session is stored; a reconnecting client is admitted afresh. | A renamed share keeps serving held handles and established tree connects, and a new `Root` needs the new name. |
 | V14 | Every node builds the same pseudo-filesystem from the same share list. | Pure unit: two filesystems built from one share list return byte-identical pseudo handles, numeric ids and change attributes, and a share added on one is seen on the other with a raised change attribute. |
 | V16 | The `Version` `GetAttr` returns advances on every accepted write and never moves backward. | Client A reads `Version`, B writes and is acknowledged, A's next `GetAttr` is greater before any existence commit and not lower after it; 16 readers `GetAttr` while writes commit in a loop and none sees a `Version` lower than one it saw; a `chmod` drawn below a write committed or staged at a higher version is redrawn above it. |
-| V17 | Every release is run by the service at the file's primary, at the four moments of §5.3. | An unlinked file whose last open closes is released, and so, after a restart, is a file whose pending release was written before the crash. |
+| V17 | Every release is run by the service at the file's primary, at the five moments of §5.3. | An unlinked file whose last open closes is released, and so, after a restart, is a file whose pending release was written before the crash. A release the engine refuses `ErrDelay`, its share's journal not open among the causes, is released in the same process once the engine takes it; one that failed any other way is not run again before the next start. |
 | V18 | An open's grant authorises a call only for the principal it was granted to. | bob presents alice's open to write a file alice may write and bob may not, then one both may write: `NotYours` both times and alice's open intact. A service that trusts the open's grant for any presenter accepts the first; one that re-authorises bob afresh accepts the second. |
 | V19 | A write through a persistent open, or any open on a continuously available share, is stable; a stable write waits for the sync and, overwriting committed content, its existence commit. | A write on a persistent open, asked unstable, survives a crash injected after its reply; a stable append's reply waits for no metadata transaction, counted by the store's transaction counter; a stable overwrite stalls with the store and answers `ErrDelay` at the deadline, never success. |
 | V20 | A journal-limit or capacity refusal is `ErrDelay` while space can be freed, never `ErrNoSpace` for a deadline; `ErrNoSpace` and `ErrQuota` are answered at once. | With the journal full of dirty bytes and the remote reachable, a write returns `ErrDelay(DelayCapacity)` and succeeds on retry once offload frees space; with the store unreachable past the deadline, still `ErrDelay`; with the store refusing puts as denied, `ErrNoSpace` at once. |

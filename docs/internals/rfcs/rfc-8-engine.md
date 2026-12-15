@@ -3096,6 +3096,15 @@ which calls the journal's `Delete`, never its `Release`, which evicts
   staying marked and the release left for the next start ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)),
   and when `Drop` does, after which no start runs it, the share being gone
   ([§2.3](#2.3%20One%20engine%20per%20node%3B%20a%20share%20is%20a%20storage%20binding)).
+- **A release answers `ErrDelay` within its call only if it dropped nothing.**
+  Every refusal before the journal's `Delete` that a later call can pass is one:
+  a share not bound, a guard or a batch the call's deadline ended the wait on, a
+  limit of the journal, one with nothing left to free included. No answer once the `Delete` may have
+  dropped the file's bytes is, a read-only journal's refusal of it included: it
+  is `ErrUnavailable`, where a truncate's is `DelayJournal`, since the `Delete` may
+  have dropped the extent before the journal turned read-only under its sync.
+  So the service clears the mark for an `ErrDelay` and runs the release again
+  ([RFC 17 §5.3](rfc-17-vfs.md#5.3%20Open%20and%20close)), and keeps it for any other failure.
 - **Once its journal step is done, a removal does not fail.** The extent is
   gone from the journal, and releasing the guard would leave the removal's
   operation in front of every capture of the file. So a phase 1 its call

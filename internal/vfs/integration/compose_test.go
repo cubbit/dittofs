@@ -53,7 +53,7 @@ func composeOver(t *testing.T, wrap func(c *composition, e filesystem.Content) f
 		if wrap != nil {
 			content = wrap(c, e)
 		}
-		fs, err := filesystem.New(filesystem.Deps{Meta: f.FS.Store, Open: f.Opens, Engine: content, Logger: f.Logger(), Identity: identitymem.New(t, f.FS.Store)})
+		fs, err := filesystem.New(filesystem.Deps{Meta: f.FS.Store, Open: f.Opens, Engine: content, Logger: f.Logger(), Identity: identitymem.New(t, f.FS.Store), Clock: f.Clock})
 		if err != nil {
 			t.Fatalf("compose: %v", err)
 		}
