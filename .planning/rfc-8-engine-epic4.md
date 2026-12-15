@@ -193,7 +193,7 @@ row.
 | R7 | `Commit` syncs the file over the extent it names and answers as RFC 8 §5.1's first rule and steps 1–4 give | MUST | §5.1 | T4.2 |
 | R8 | The engine keeps no committed size or holes: `Commit` asks `Existence.Overwrites`, one read per call | invariant | §5.1, RFC 6 §10.1 | T4.2 |
 | R9 | What each of `Commit`'s waits covers: the overwrite wait and the marks wait of §5.1 steps 2 and 3 | invariant | §5.1 | T4.2 |
-| R10 | A stability point joins the group commit and never issues its own; points that arrive together share transactions | invariant | §5.1 | T4.2, T4.3 |
+| R10 | A stability point joins the group commit and never issues its own; points that one batch covers share its transaction, and those waiting only for the marks while no batch is due share the marks' own | invariant | §5.1 | T4.2, T4.3 |
 | R11 | Under a store that commits nothing, `Commit` answers as §11.2's one rule gives | MUST | §5.1, §11.2, E31 | T4.2 |
 | R12 | `Commit` answers with the verifier and the loss sequence sampled after its waits | MUST | §5.1 step 4 | T4.2 |
 | R13 | §5.1 stable write, lazy existence (engine assertions); §5.1 overwrite waits for existence (adapted: an overwrite of journal-held committed content); §5.1, §11.2 stalled store; §5.1 marks wait, §11.2 stalled store | test row | §15.1 | T4.2 |
