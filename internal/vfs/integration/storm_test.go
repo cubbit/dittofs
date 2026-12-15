@@ -43,7 +43,14 @@ func (z *stormSizer) next() (n, workers int64) {
 		rate = median(z.rates)
 	}
 
-	n = stormPool(z.last, rate)
+	// A latency of 0 means no chmod started in the window: it is left out.
+	// With none measured the pool keeps the target it has, which the sizer
+	// does not know, so no running chmods are counted.
+	if len(z.lats) > 0 {
+		workers = workersFor(median(z.lats))
+	}
+
+	n = stormPool(z.last, rate, workers)
 
 	// decision: from burst 2 on, N stays between half and twice the N before
 	// it. The limit bounds the expected k, not the real one: N sized for an
@@ -56,19 +63,14 @@ func (z *stormSizer) next() (n, workers int64) {
 	// the window's centre (expected k 4) only at burst 5, and by about 40 times
 	// its edge (expected k 10) only there, so from somewhere between the two
 	// sizes fewer than the 4 of 7 bursts B7 needs are evaluated and the run
-	// fails. A larger step at burst 2 alone waits for k values
-	// from the bench host. Overturned if bursts 2 and 3 stay out of 2 to 10.
+	// fails. With the running chmods counted, a replay of the bench host's
+	// logged runs puts bursts 2 and 3 inside 2 to 10 in all of them, so no
+	// larger step is needed. Overturned if bursts 2 and 3 stay out of 2 to 10.
 	if z.prevN > 0 {
 		n = min(max(n, z.prevN/2, benchWriters), 2*z.prevN, b7Files)
 	}
 
 	z.prevN = n
-
-	// A latency of 0 means no chmod started in the window: it is left out, and
-	// with none measured the target stays.
-	if len(z.lats) > 0 {
-		workers = workersFor(median(z.lats))
-	}
 
 	return n, workers
 }
@@ -95,10 +97,13 @@ func (z *stormSizer) measured(k int, last time.Duration, rate float64, lat time.
 
 // stormPool is how many of the pool's files the storm draws from for a burst
 // expected to last as long as last did, with the storm running at rate chmods
-// a second as the burst before measured it: enough that about b7WantK of the
-// writers' files are touched.
-func stormPool(last time.Duration, rate float64) int64 {
-	n := int64(float64(benchWriters) * rate * last.Seconds() / b7WantK)
+// a second as the burst before measured it and running chmods already in
+// flight when the burst starts: enough that about b7WantK of the writers'
+// files are touched. The chmods in flight count because the burst's k counts
+// every writer's file a chmod touched in the window, also one started before
+// it; without them k came out about twice b7WantK on the bench host.
+func stormPool(last time.Duration, rate float64, running int64) int64 {
+	n := int64(float64(benchWriters) * (rate*last.Seconds() + float64(running)) / b7WantK)
 
 	return min(max(n, benchWriters), b7Files)
 }
