@@ -98,6 +98,57 @@ component_management:
 	}
 }
 
+func TestMatchPathDirectoryGlob(t *testing.T) {
+	cases := []struct {
+		name, pattern string
+		want          bool
+	}{
+		{"pkg/identity/identitytest/x.go", "**/*test/**", true},
+		{"pkg/journal/journaltest/kit/x.go", "**/*test/**", true},
+		{"pkg/metadata/kv/kvtest/x.go", "**/*test/**", true},
+		{"pkg/journal/x.go", "**/*test/**", false},
+		{"pkg/journal/x_test.go", "**/*test/**", false},
+		{"pkg/attestation/x.go", "**/*test/**", false},
+		{"archtest/x.go", "**/*test/**", false},
+		{"x.go", "**/*test/**", false},
+	}
+	for _, tc := range cases {
+		if got := matchPath(tc.name, tc.pattern); got != tc.want {
+			t.Errorf("matchPath(%q, %q) = %v, want %v", tc.name, tc.pattern, got, tc.want)
+		}
+	}
+}
+
+func TestCodecovIgnoreExcludesTestHelpers(t *testing.T) {
+	f, err := os.Open("../../../codecov.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseConfig(f)
+	_ = f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"pkg/metadata/metadatatest/x.go",
+		"pkg/metadata/kv/kvtest/x.go",
+		"internal/adapter/adaptertest/x.go",
+		"internal/archtest/x.go",
+		"internal/dfsbench/x.go",
+		"pkg/sim/x.go",
+		"pkg/carver/corpus/x.go",
+	} {
+		if !ignored(name, cfg.Ignore) {
+			t.Errorf("%s is not ignored by codecov.yml", name)
+		}
+	}
+	for _, name := range []string{"pkg/metadata/x.go", "internal/logger/x.go"} {
+		if ignored(name, cfg.Ignore) {
+			t.Errorf("%s is ignored by codecov.yml", name)
+		}
+	}
+}
+
 func TestConfigDecodesComponents(t *testing.T) {
 	cfg, err := ParseConfig(strings.NewReader("component_management:\n  individual_components:\n    - component_id: x\n      name: x\n      paths: [pkg/x/**]\n"))
 	if err != nil {

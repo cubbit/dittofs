@@ -84,6 +84,8 @@ component_management:
       name: adapters + plumbing
       flag_regexes: ['^full$']
       paths: [internal/adapter/**, pkg/adapter/**, pkg/resources/**, internal/sidecar/**]
+    # archtest, dfsbench and sim are ignored as test code, but stay listed so
+    # TestCodecovComponentsCoverTheTree sees every top-level tree named.
     - component_id: shared
       name: shared libraries
       flag_regexes: ['^full$']
@@ -96,6 +98,10 @@ github_checks:
 
 ignore:
   - "cmd/**"                    # CLI wiring; the commands' tests are the gates
+  - "**/*test/**"               # test helpers and test doubles, not product code
+  - "internal/dfsbench/**"      # benchmark harness
+  - "pkg/sim/**"                # shared test doubles
+  - "pkg/carver/corpus/**"      # test corpus
   - "test/**"
   - "docs/**"
   - "bench/**"
