@@ -197,9 +197,7 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 	if p.plan == nil || !p.plan.stored {
 		p.plan = pl
 	}
-	if p.suspect == gen {
-		p.clean = gen
-	}
+	p.clean = max(p.clean, gen) // below suspect when a put failed while this one ran
 	p.mu.Unlock()
 	return nil
 }

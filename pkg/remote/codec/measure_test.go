@@ -37,6 +37,9 @@ const zstd = "zstd"
 // with the error given, as an ETag mismatch or a put that got no answer
 // does; answer stores the body and returns nil once a channel closes,
 // whatever the ctx, as an answer arriving after the client gave up does.
+// cut, set per put by the order the puts came in from 0, reads one byte of
+// the body, keeps it as that put's body, and fails the put with the error
+// given, once its hold closes when it has one: a put cut mid-body.
 type faulty struct {
 	*memory.Store
 
@@ -48,11 +51,20 @@ type faulty struct {
 	after  map[int]chan struct{}
 	landed map[int]error
 	answer map[int]chan struct{}
+	cut    map[int]error
+	calls  int      // the puts come in so far, which cut is keyed by
 	read   chan int // each put's number once its body is read, when set
 	stored chan int // each put's number once the store took its body, when set
 }
 
 func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	f.mu.Lock()
+	cut := f.cut[f.calls]
+	f.calls++
+	f.mu.Unlock()
+	if cut != nil {
+		return f.cutPut(ctx, body, cut)
+	}
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -101,6 +113,31 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// cutPut reads one byte of body, keeps it as the put's body, and fails the
+// put with err once the put's hold closes, if it has one.
+func (f *faulty) cutPut(ctx context.Context, body io.Reader, err error) error {
+	b := make([]byte, 1)
+	if _, rerr := io.ReadFull(body, b); rerr != nil {
+		return rerr
+	}
+	f.mu.Lock()
+	n := len(f.bodies)
+	f.bodies = append(f.bodies, b)
+	hold := f.hold[n]
+	f.mu.Unlock()
+	if f.read != nil {
+		f.read <- n
+	}
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
 }
 
 // holds reports whether the store holds block name.
@@ -449,6 +486,33 @@ func TestAnUnansweredPutAfterAStoringOneIsPutAgain(t *testing.T) {
 		t.Errorf("%d puts sent, want 3: the unanswered one, the stored one, and one more", got)
 	}
 	r.st.holdsSent(t, name, 2)
+}
+
+// A put cut mid-body sent too little for the service to store it, so an
+// Attempt that stored the block while it ran does not put it again.
+func TestAPutCutMidBodyIsNotPutAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0], r.st.cut = hold, map[int]error{0: context.Canceled}
+	r.st.fail = map[int]error{2: errors.New("faulty: a put the test expects none of")} // a put again fails the Attempt
+	older, later := make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's first byte to be read")
+	go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.stored, "the later Attempt's put to be stored")
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("older Attempt = %v, want context.Canceled", err)
+	}
+	if err := within(t, later, "the later Attempt to return"); err != nil {
+		t.Fatalf("later Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 2 {
+		t.Errorf("%d puts sent, want 2: the cut one and the stored one, no third", got)
+	}
+	r.st.holdsSent(t, name, 1)
 }
 
 // A corrupt put that returned before a later put of the block started was
