@@ -129,7 +129,7 @@ func jbOfferFile(b *testing.B, sink jbJournal, id journal.FileID, shape jbOfferS
 
 	p := make([]byte, shape.block)
 	for i := range shape.extents {
-		if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*shape.stride, p); err != nil {
+		if _, _, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*shape.stride, p); err != nil {
 			b.Fatalf("bench: build the offer file, extent %d: %v", i, err)
 		}
 	}
@@ -198,20 +198,28 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 			id := journaltest.File(0)
 			p := make([]byte, jbPointExtent)
 			for i := range n {
-				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*jbPointStride, p); err != nil {
+				if _, _, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*jbPointStride, p); err != nil {
 					b.Fatalf("bench: build the index, extent %d: %v", i, err)
 				}
 			}
 			// The insertions walk the strides the index does not hold yet,
 			// each insert its own fresh piece, never the one before's.
+			var parked time.Duration
+			var waits int64
 			next := int64(n) * jbPointStride
 			b.ResetTimer()
 			for range b.N {
-				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, next, p); err != nil {
+				park, waitCount, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, next, p)
+				if err != nil {
 					b.Fatalf("bench: insert at %d: %v", next, err)
 				}
+				parked += park
+				waits += waitCount
 				next += jbPointStride
 			}
+			b.StopTimer()
+			b.ReportMetric(float64(parked.Microseconds())/1e3/float64(b.N), "spare-wait-ms/iter")
+			b.ReportMetric(float64(waits)/float64(b.N), "spare-waits/iter")
 		})
 	}
 }
@@ -534,7 +542,7 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			id := journaltest.File(0)
 			p := make([]byte, 4096)
 			for off := int64(0); off < int64(extents)*4096; off += int64(len(p)) {
-				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, off, p); err != nil {
+				if _, _, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, off, p); err != nil {
 					b.Fatalf("bench: write at %d: %v", off, err)
 				}
 			}

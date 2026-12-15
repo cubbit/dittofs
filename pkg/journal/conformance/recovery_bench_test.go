@@ -73,7 +73,7 @@ func jbRecoveryDir(b *testing.B, held int64, block int) string {
 
 	for off := int64(0); off < held; off += int64(block) {
 		n := min(int64(block), held-off)
-		if err := jbWriteWait(b.Context(), pool, h, id, off, p[:n]); err != nil {
+		if _, _, err := jbWriteWait(b.Context(), pool, h, id, off, p[:n]); err != nil {
 			b.Fatalf("bench: write at %d: %v", off, err)
 		}
 	}
@@ -328,19 +328,24 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 		ids[i] = journaltest.File(i)
 	}
 
+	var parked time.Duration
+	var waits int64
 	b.SetBytes(int64(files * size))
 	b.ResetTimer()
 	for range b.N {
 		for i := range files {
 			id := ids[i]
 			start := time.Now()
-			if err := jbWriteWait(b.Context(), pool, h, id, 0, p); err != nil {
+			park, waitCount, err := jbWriteWait(b.Context(), pool, h, id, 0, p)
+			if err != nil {
 				b.Fatalf("bench: write file %d: %v", i, err)
 			}
 			if _, err := h.Sync(b.Context(), id); err != nil {
 				b.Fatalf("bench: sync file %d: %v", i, err)
 			}
 			commits = append(commits, time.Since(start))
+			parked += park
+			waits += waitCount
 		}
 	}
 	b.StopTimer()
@@ -349,6 +354,8 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 	slices.Sort(commits)
 	b.ReportMetric(float64(commits[len(commits)/2].Microseconds())/1e3, "median-commit-ms")
 	b.ReportMetric(float64(files)*float64(b.N)/b.Elapsed().Seconds(), "files-per-sec")
+	b.ReportMetric(float64(parked.Microseconds())/1e3/float64(b.N), "spare-wait-ms/iter")
+	b.ReportMetric(float64(waits)/float64(b.N), "spare-waits/iter")
 }
 
 // BenchmarkJ9_RandomOverwrites is the third of the workloads the shape
@@ -385,7 +392,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	// rewrite and read it, the steady state the workload measures.
 	p := make([]byte, block)
 	for off := int64(0); off < span; off += block {
-		if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
+		if _, _, err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
 			b.Fatalf("bench: the file's create write at %d: %v", off, err)
 		}
 	}
@@ -399,15 +406,20 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	overwrites := make([]time.Duration, 0, 64*b.N)
 	coldReads := make([]time.Duration, 0, b.N)
 	readback := make([]byte, block)
+	var parked time.Duration
+	var waits int64
 	b.ResetTimer()
 	for range b.N {
 		for range 64 {
 			off := int64(rng.IntN(int(span/block))) * block
 			start := time.Now()
-			if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
+			park, waitCount, err := jbWriteWait(b.Context(), pool, h, id, off, p)
+			if err != nil {
 				b.Fatalf("bench: the overwrite at %d: %v", off, err)
 			}
 			overwrites = append(overwrites, time.Since(start))
+			parked += park
+			waits += waitCount
 		}
 		// The cold read: the whole file read back block by block after
 		// its overwrites, one whole-span pass per iteration — the second
@@ -435,6 +447,8 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	slices.Sort(coldReads)
 	b.ReportMetric(float64(coldReads[len(coldReads)/2].Microseconds())/1e3, "median-coldread-ms")
 	jbReportP99(b, [][]time.Duration{coldReads}, "p99-coldread-µs")
+	b.ReportMetric(float64(parked.Microseconds())/1e3/float64(b.N), "spare-wait-ms/iter")
+	b.ReportMetric(float64(waits)/float64(b.N), "spare-waits/iter")
 }
 
 // benchJ9SpanEnv names the span of one J9 overwrite leg, in bytes: a 64 KiB
