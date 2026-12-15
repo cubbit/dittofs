@@ -1089,6 +1089,11 @@ func (fs *Filesystem) GraceEnded(share entity.ShareID, s openstate.ShardID) {
 // it was refused one. A file open, or whose mark is kept, is skipped as held.
 // Each run is a call the filesystem admits, so a drain refuses it or joins
 // it.
+//
+// ponytail: one rescan per GraceEnded, ended only by Stop or the share's
+// removal, as a filesystem serves each share's shard once and keeps it. Once
+// a shard can be served again or leave this node within one process, have the
+// new rescan replace the old, and end it when the shard leaves.
 func (fs *Filesystem) rescan(ctx context.Context, share entity.ShareID, s openstate.ShardID, refused bool) {
 	wait := rescanMin
 	for gone := false; !gone; {
