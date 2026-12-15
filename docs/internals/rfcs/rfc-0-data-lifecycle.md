@@ -1181,7 +1181,7 @@ are refused ([RFC 8 §2.5](rfc-8-engine.md#2.5%20Start%20in%20order%2C%20stop%20
 > reply, so a flush of them costs one journal sync and no existence commit. It waits for
 > a metadata transaction only where its extent holds committed content that no
 > recorded sync mark covers yet, as a whole-file flush usually does, and then for
-> one group commit shared across the burst ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal), the marks wait). The
+> the one group commit transaction it shares with the other stability points ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal), the marks wait). The
 > price is the lost-device case above: appends, hole fills and truncates up synced within the
 > last group-commit age, on a device that is gone, read as a shorter file or a
 > hole rather than as **Lost**; the share's incarnation rises, so the write

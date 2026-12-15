@@ -1666,10 +1666,12 @@ after a loss, each client resends its recent unstable writes once.
   and the recorded mark carries that proof to disk. An extent that covers no
   committed content needs no mark: losing an append or hole fill falls under RFC 28's
   `decision:` on uncommitted appends. A replica-side `Commit` ignores the returned
-  marks; a replica-only journal records none ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). Stability points that arrive together share those
-  transactions, across files, so a burst of `fsync`s costs one transaction per
-  batch, not one per file. An overwrite staged above a removal whose phase 1
-  has not committed is not covered until that phase 1 commits ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), so its
+  marks; a replica-only journal records none ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). Stability points that one batch (the files one
+  group commit takes, [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)) covers share its transaction, across files, and those
+  waiting only for the marks share the transaction that records them, the batch's or,
+  when no batch is due, the marks' own ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). So a burst of `fsync`s costs one transaction per batch or marks write,
+  not one per file. How many batches and marks writes a burst forms depends on when each `Sync` returns. An overwrite staged above a
+  removal whose phase 1 has not committed is not covered until that phase 1 commits ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)), so its
   stability point waits for that phase 1 too, bounded only as for a store that
   commits nothing ([§11.2](#11.2%20Every%20condition%20in%20RFC%200%20%C2%A710%20has%20its%20engine%20behaviour%20here)).
 - **Existence is otherwise committed lazily.** A file's pending existence is
@@ -1907,8 +1909,8 @@ older content served as newer.
 > decision: appends, hole fills and truncates up commit existence lazily, so a stability point
 > over them costs one journal sync and no existence commit. It still waits for a
 > metadata transaction where its extent holds committed content that no recorded
-> mark covers yet (the marks wait, above), one group commit shared across the
-> burst. The price: a
+> mark covers yet (the marks wait, above), one group commit transaction shared
+> by the stability points it covers. The price: a
 > whole journal device lost within the existence interval after a sync, which
 > leaves no loss record to commit from, takes the size and times of those writes
 > with it: inside the old size they read as the holes they were, past it as end
@@ -1919,7 +1921,7 @@ older content served as newer.
 > ponytail: every stable overwrite of committed content waits for a group
 > commit, so on a continuously available share — every write stable, almost
 > every one an overwrite — each write pays one metadata transaction, shared
-> across the burst ([§15.4](#15.4%20Benchmarks), B9). If B9 shows that cost, commit a coarse
+> with the other writes of its batch ([§15.4](#15.4%20Benchmarks), B9). If B9 shows that cost, commit a coarse
 > write-intent record per region and dirty period instead: a write inside a
 > region already marked needs no transaction, and the region's overwrite
 > records are written when it is cleaned.
@@ -2014,8 +2016,8 @@ older content served as newer.
   satisfy it.
 - A batch **MUST** be bounded: at most `G` files, and at most the key budget `K`
   of [RFC 6 §5.2](rfc-6-block-metadata.md#5.2%20Cost%20per%20commit%20is%20bounded%20by%20what%20changed) in keys written. `G` is the `group_commit.max_files` setting ([RFC 13](rfc-13-configuration.md);
-  proposal: 256), overturned by B5's transactions per stability point rising at
-  the bound. One file whose pending
+  proposal: 256), overturned by B5's batches being cut at `G` files, which adds
+  transactions. One file whose pending
   existence alone needs more than `K` keys — many scattered overwrites since its
   last commit — is committed over several transactions in version order, each
   advancing `applied` only to the newest version it wholly applies; a stability
@@ -4466,9 +4468,14 @@ change and each real service daily.
 > settings because they gate a release rather than tune a deployment. The first
 > baseline run against each service replaces each with its measured value plus
 > headroom; a target the design cannot meet on that run is a design finding,
-> not a number to relax ([the index's rule for proposed targets](rfc-index.md#Test%20tiers)). Counts that follow from a rule — no transaction on an
-> `fsync`'s path, ≤ 1 per journal per interval or burst, ≤ 1 + conflicting
-> files × log₂ `G` — are derived from [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) and [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict), not proposals.
+> not a number to relax ([the index's rule for proposed targets](rfc-index.md#Test%20tiers)). Counts that follow from a rule are derived from
+> [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal) and [§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict), not proposals: no transaction on an `fsync`'s path, ≤ 1 per
+> journal per existence interval, ≤ 1 per batch or marks write and never one
+> per file, ≤ 1 + conflicting files × log₂ `G` per batch. A bench counts the
+> store transactions committed while a burst's `fsync`s or stable writes run.
+> How many batches and marks writes a burst forms depends on when each `Sync` returns ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), so the
+> count per burst is reported, and a burst that costs as many transactions as
+> the files it synced, one per file, misses the bound.
 
 | # | Measures | Setup | Target |
 | --- | --- | --- | --- |
@@ -4476,11 +4483,11 @@ change and each real service daily.
 | B2 | small files | create, write and close 10^4 and 10^5 files of 64 KiB | files/s within 20% across directory sizes; puts per file ≤ 64 KiB / block target, rounded up |
 | B3 | pacing | B1 below and above the soft threshold ([§10.2.1](#10.2.1%20Writes%20are%20paced%20before%20the%20limit%2C%20not%20stopped%20at%20it)) | p99 submission latency ≤ 50 ms, max ≤ 500 ms, offloaded throughput within 10% of B1 |
 | B4 | cold reads | random 4 KiB and sequential reads of evicted content | random: one request per read, p99 ≤ 2 store round trips; sequential: bytes fetched per byte read ≤ 1.1 |
-| B5 | group commit | 64 appending writers, `fsync` every 1 MiB; again with 64 writers overwriting committed content | appending: no existence commit on any `fsync`'s path, only the marks wait's transaction, ≤ 1 per journal per burst of concurrent `fsync`s and never one per file, and existence commits ≤ 1 per journal per existence interval; overwriting: transactions ≤ 1 per journal per burst of concurrent `fsync`s, never one per file |
+| B5 | group commit | 64 appending writers, `fsync` every 1 MiB; again with 64 writers overwriting committed content | appending: no existence commit on any `fsync`'s path, only the marks wait's transactions, ≤ 1 per batch or marks write and never one per file, and existence commits ≤ 1 per journal per existence interval; overwriting: transactions ≤ 1 per batch or marks write, never one per file |
 | B6 | one large file | one file sequentially written to 20× the journal's capacity | offloaded MiB/s over the last tenth within 10% of the first tenth; extents made offloaded while the file is still being written, block by block ([§6.8](#6.8%20The%20callback%20returns%20only%20what%20committed)), never only at the end of a pass |
-| B7 | group commit under a `chmod` storm | B5, with 10³ `chmod`/s on random files of the same journal | `fsync` p99 within 2× of B5's; transactions per stability point ≤ 1 + conflicting files × log₂ `G` |
+| B7 | group commit under a `chmod` storm | B5, with 10³ `chmod`/s on random files of the same journal | `fsync` p99 within 2× of B5's; transactions ≤ 1 + conflicting files × log₂ `G` per batch |
 | B8 | cold sequential reads | cold sequential 8 MiB reads, their chunks fetched at once ([§7.2](#7.2%20The%20reply%20holds%20only%20verified%20chunks%2C%20in%20file%20order)) | p99 ≤ the slowest chunk's fetch and verification plus 10% |
-| B9 | stable overwrites on a continuously available share | 64 writers of the profile workload over SMB with every write stable, rewriting committed content in place, against the same run with unstable writes and one flush per second | p99 and mean write latency, and metadata transactions per write; target: p99 within 2× of the unstable run, transactions ≤ 1 per journal per burst of concurrent writes. A miss is the evidence for the write-intent upgrade of [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal). Run once more with a snapshot cut every 10 s: report the p99 of the writes acknowledged across a cut, each of which waits for the gate to reopen; target within `snapshots.gate_max` of the run without cuts. Run once more with one unrelated append on the same stream held in flight for 100 ms at a time: report the stable writes' p99, which waits on the journal's proof of sync ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); target within twice the run without it (proposal) |
+| B9 | stable overwrites on a continuously available share | 64 writers of the profile workload over SMB with every write stable, rewriting committed content in place, against the same run with unstable writes and one flush per second | p99 and mean write latency, and metadata transactions per write; target: p99 within 2× of the unstable run, transactions ≤ 1 per batch or marks write, never one per write. A miss is the evidence for the write-intent upgrade of [§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal). Run once more with a snapshot cut every 10 s: report the p99 of the writes acknowledged across a cut, each of which waits for the gate to reopen; target within `snapshots.gate_max` of the run without cuts. Run once more with one unrelated append on the same stream held in flight for 100 ms at a time: report the stable writes' p99, which waits on the journal's proof of sync ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); target within twice the run without it (proposal) |
 
 > ponytail: no benchmark measures the engine's own cost per call. Proposal,
 > unmeasured: a 4 KiB `Write` and `Read` of held content through `*Engine`

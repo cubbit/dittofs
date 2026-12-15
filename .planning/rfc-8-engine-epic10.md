@@ -235,11 +235,11 @@ the next free number in its group's table, and a withdrawn one keeps its row.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R17 | B5, appending: 64 writers with `fsync` every 1 MiB cause no existence commit on any `fsync`'s path, only the marks wait's transaction, at most 1 per journal per burst of concurrent `fsync`s and never one per file; existence commits are at most 1 per journal per existence interval | bound | RFC 8 §15.4 (B5) | T10.2 |
-| R18 | B5, overwriting: 64 writers overwriting committed content cause at most 1 transaction per journal per burst of concurrent `fsync`s, never one per file | bound | RFC 8 §15.4 (B5) | T10.2 |
+| R17 | B5, appending: 64 writers with `fsync` every 1 MiB cause no existence commit on any `fsync`'s path, only the marks wait's transactions, at most 1 per batch or marks write and never one per file; existence commits are at most 1 per journal per existence interval | bound | RFC 8 §15.4 (B5) | T10.2 |
+| R18 | B5, overwriting: 64 writers overwriting committed content cause at most 1 transaction per batch or marks write, never one per file | bound | RFC 8 §15.4 (B5) | T10.2 |
 | R19 | B7: B5 with 10³ `chmod`/s on random files of the same journal keeps `fsync` p99 within 2× of B5's | bound (reported) | RFC 8 §15.4 (B7) | T10.2 |
-| R20 | B7: transactions per stability point are at most 1 + conflicting files × log₂ G | bound | RFC 8 §15.4 (B7) | T10.2 |
-| R21 | B9, adapted: 64 writers rewriting committed content in place with every write stable keep p99 write latency within 2× of the same run with unstable writes and one flush per second, and transactions at most 1 per journal per burst of concurrent writes; a miss is reported as the evidence for the write-intent upgrade of RFC 8 §5.1 | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
+| R20 | B7: transactions are at most 1 + conflicting files × log₂ G per batch | bound | RFC 8 §15.4 (B7) | T10.2 |
+| R21 | B9, adapted: 64 writers rewriting committed content in place with every write stable keep p99 write latency within 2× of the same run with unstable writes and one flush per second, and transactions at most 1 per batch or marks write, never one per write; a miss is reported as the evidence for the write-intent upgrade of RFC 8 §5.1 | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
 | R22 | B9, with one unrelated append on the same stream held in flight for 100 ms at a time: the stable writes' p99 is reported, and is within twice the run without it (a proposal) | bound (reported) | RFC 8 §15.4 (B9) | T10.2 |
 | R23 | B5's and B7's count targets follow from RFC 8 §5.1 and §5.2 and are asserted (B9's are reported, D6); the figures (2×, and the others the table lists) are release bars proposed, and the first baseline run replaces each with its measured value plus headroom. A target the design cannot meet on that run is a design finding, not a number to relax | decision | RFC 8 §15.4 | T10.2, T10.5 |
 | R24 | Performance is tracked, not gated: the benchmarks run in the `manual` tier and write their results as standard Go benchmark output, so runs compare over time with `benchstat` | invariant | RFC 29 §4.3, §4.10; RFC 17 §8 (Tiers) | T10.2, T10.5 |
@@ -549,13 +549,13 @@ internal/vfs/integration/
 - **Acceptance criteria:**
   - the benchmark composition has no seam, no in-memory store and no test clock, and B5's
     first burst of 64 writers at 1 MiB each is not refused (R29);
-  - B5's appending run commits no existence on an `fsync`'s path, its transactions per burst
-    are at most one per journal, and its existence commits are at most one per journal per
+  - B5's appending run commits no existence on an `fsync`'s path, its transactions per
+    burst are never one per file, and its existence commits are at most one per journal per
     existence interval, with existence commits happening during the run (R17); the
-    overwriting run's transactions are at most one per journal, not one per file (R18); all
+    overwriting run's transactions per burst are never one per file (R18); all
     four fail with `b.Fatalf`;
-  - B7's transactions per stability point, without the storm's own, are at most 1 +
-    conflicting files × log₂ G (R20), failing with `b.Fatalf`; its p99 and B9's are reported
+  - B7's transactions, without the storm's own, are at most 1 + conflicting files ×
+    log₂ G per batch (R20), which the bench checks per burst, failing with `b.Fatalf`; its p99 and B9's are reported
     as metrics and compared with the baseline with `benchstat` once T10.5 has one (R19, R21,
     R22, R24);
   - B9 never fails; a miss of its targets, counts included, is reported as the write-intent
