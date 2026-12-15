@@ -899,8 +899,10 @@ func TestRemovalProofsKeepNewerSequence(t *testing.T) {
 	}
 }
 
-// TestRemovalProofEvictionKeepsAnUpdatedFile checks evicting a file's older
-// ring entry does not drop the proof a later update installed.
+// TestRemovalProofEvictionKeepsAnUpdatedFile checks the matched-eviction guard
+// the bounded ring added: evicting a file's older ring entry does not drop the
+// proof a later update installed. It pins that guard, not the sequence ordering
+// TestRemovalProofsKeepNewerSequence covers.
 func TestRemovalProofEvictionKeepsAnUpdatedFile(t *testing.T) {
 	st := newStream(&Durability{}, 0)
 	f := file(1)

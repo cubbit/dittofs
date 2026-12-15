@@ -760,8 +760,12 @@ type removalProofRef struct {
 	seq  core.Seq
 }
 
-// noteRemovalLocked records a completed removal record's proof for file. The
-// caller holds mu.
+// noteRemovalLocked records a completed removal record's proof for file. A
+// lower sequence number never replaces a newer proof, and an exact repeat of
+// the current proof is a no-op; an equal sequence at a different place replaces
+// it. A recorded proof appends a ring entry, evicting the oldest proof unless
+// the map has since moved past it, which bounds the map at removalProofHistory.
+// The caller holds mu.
 func (st *stream) noteRemovalLocked(file core.FileID, loc segment.Location, seq core.Seq) {
 	cur, ok := st.removals[file]
 	if ok {
