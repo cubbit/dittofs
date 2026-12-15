@@ -134,7 +134,7 @@ cited by number and title and not copied.
 | rule 8, **Real dependencies for properties of those dependencies** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T19.3, T19.5, T19.10 to T19.12 | the crash legs and the reconcile rows run over the real journal with its crash seam once S6 lands; the census and the acknowledgement over `kvstore` on every backend `kvstoretest` runs |
 | rule 9, **Code comment conventions** ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T19.1, T19.5, T19.6, T19.8, T19.10, T19.11 | RFC 8 §2.5's four reconcile `decision:`s and its `newest` `ponytail:` at their sites; this epic's markers named in §4 |
 | rule 10, **A test must be able to fail** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | each test names the break that fails it on its assertion; each row is reverted to its red message once before its entry goes |
-| rule 11, **A symbol is exported only if the RFC's interface uses it** | T19.1, T19.2, T19.6, T19.8 | exported: RFC 6's `EncodingCount` and views, RFC 16's `Refs`, the store calls `Lifecycle` gains (D6), `entity`'s new fields; the reseed and the reconcile are unexported |
+| rule 11, **A symbol is exported only if the RFC's interface uses it** | T19.1, T19.2, T19.6, T19.8 | exported: RFC 6's `EncodingCount` and views, RFC 16's `Refs`, the store calls `Lifecycle` gains (D5, D6, D7), `entity`'s new fields; the reseed and the reconcile are unexported |
 | rule 12, **Each subtask creates only what it declares** | all | `Deps.Refs` joins with T19.3, the reseed, which reuses epic 18's `Content.Materials`, `unmarkCovered` and `Handle.Unmark` and declares no second destroyed read; `Handle.MarkOffloaded` with T19.3, after its journal suite row; `DropOlder` and `Reconciled` with T19.10, after 7b's rows |
 
 ## 3. Requirements and invariants
@@ -193,7 +193,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 | R25 | It applies only to that recorded journal, never to one not recorded, and is consumed when the new journal's `RecordJournal` commits or the recorded journal opens, so it never acknowledges a later loss on the same device | MUST | RFC 8 §2.5 | T19.8 |
 | R26 | Until acknowledged, every share on a device whose recorded journal is missing or foreign is refused, each named, and the directory is never opened as a new journal; a retried open that finds the journal missing or foreign is gated the same way and raises `journal_lost` | MUST NOT | RFC 8 §2.5 step 1 | T19.8 |
 | R27 | After the acknowledgement, the shares' content that was never offloaded resolves **Lost**, never zeros | MUST | RFC 8 §2.5 step 1, §7.1 | T19.8 |
-| R28 | At a start past an acknowledged loss each file of a share attached to that journal starts its loss sequence at 1 rather than 0 | MUST | RFC 8 §5.1 | T19.8 |
+| R28 | At a start past an acknowledged loss each file of a share attached to that journal starts its loss sequence at 1 rather than 0, until the clean `Close` that deletes the marker, which only a journal that opened with a share attached gets | MUST | RFC 8 §5.1, §2.5 step 4 | T19.8 |
 | R29 | The operator gate binds every shard with no replica, which on a single node is every shard | invariant | RFC 8 §2.5 step 1, §13 E36 | T19.8 |
 | R30 | §2.5 journal gone and §2.5 attach after a device loss, their acknowledgement legs | test row | RFC 8 §15.1 | T19.8 |
 
@@ -316,12 +316,14 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   `Start` matches it against the identity `JournalID` answers for each device. A zero identity is
   allowed only while `Deps.Devices` names one device, and binds to it, with no backfill since
   installations are new ones only, and a second device is added only once placement exists (the §6.1
-  row); with several, a share whose
+  row); with several, for shards with no replica, a share whose
   `Journals` lists no device's journal, zero included, is refused by name, and so is one whose
   `Journals` lists more than one identity, whatever the device count. The re-initialisation's
-  `RecordJournal` rewrites, as a compare-and-swap on each, the shards naming the replaced identity, in
-  its one transaction. A `ponytail:` at `RecordJournal`: more shards on one device than `K` fail the
-  rewrite; batch it, under the acknowledgement's guard, once a device holds that many. A `decision:` at
+  `RecordJournal` rewrites, as a compare-and-swap on each, every shard whose primary names the replaced identity and that has no replica, in
+  transactions of at most `K` keys each, the one that writes the new identity last (RFC 16 §3.2, RFC 6 §5.2); a shard with replicas is left as it is (RFC 10 §2.2). Whether the
+  rewrite also resets the primary's join incarnation is open (RFC 16 §3.2). `ShareJournals(ctx, share)` on
+  `Lifecycle` reads the same identities for the one share `Bind` attaches (T19.6), matched as `Start`
+  matches them. A `decision:` at
   the match: one share's shards on two journals are refused, since v1.1 places a share on one device.
   Which device a new share goes to is the control plane's, a §6.1 row added here. Start over several
   devices lands in this epic (T19.6, 5 man-days), as the user decided on 2026-11-26: two rows this
@@ -350,17 +352,22 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   once acknowledged, which gives `Deps` an `Init` and a `RecordJournal` and amends RFC 1 §3, RFC 8
   §2.1 and RFC 16 §3.2. Prior art: RFC 16 §3.2's proposal that the re-initialisation calls
   `RecordJournal` (checked).
-- **D7, a re-initialised journal starts its loss floor at 1 until a clean close.** A start past an
+- **D7, a re-initialised journal starts its loss floor at 1 until the clean close that deletes its marker.** A start past an
   acknowledged loss attaches a re-initialised journal whose acknowledgement the re-initialisation
   already consumed, so nothing in memory names the loss. So `RecordJournal`, when it replaces a
   device's identity, also writes an empty `J‖journal‖reinit` marker under the new journal, and the
   engine starts that journal's loss floor (RFC 8 §5.1's `ponytail:`) at 1 at every attach that finds
-  the marker; a clean `Close` of the journal deletes it at its step 4. A crash before that keeps the
-  floor at 1 at the next start too, which fails at most one extra flush per open, the safe direction;
-  a floor derived from the tags the journal holds would fall back to 0 after a crash once the first
-  attach had written them. `Lifecycle` reads the marker beside `LossAcknowledged`. A `decision:` at the
-  floor says a clean close ends it, withdrawn if a spurious flush failure is reported. Prior art: none
-  found.
+  the marker; the clean `Close` that RFC 8 §5.1 names deletes it at its step 4, for a journal that opened with a share attached and once every journal closed
+  without error, through `Lifecycle.ClearReinitialised`, and skips the delete when step 5's join
+  leaves one open. A crash before that keeps the floor at 1 at the next start too: each persistent
+  open fails one more flush at every start that finds the marker, since `LossSeen` restarts at 0 in
+  each process (RFC 14 §8.1); a floor derived from the tags the journal holds would fall back to 0
+  after a crash once the first attach had written them. `Lifecycle` reads the marker beside
+  `LossAcknowledged`. A `decision:` at the floor says the clean close that deletes the marker ends it, so a persistent open
+  from before the loss that reconnects and does not flush before that close is never failed, withdrawn
+  if such a miss or a spurious flush failure is reported. Rejected: a durable per-open mark, or an
+  `OpenID` watermark, since nothing on develop backs a durable per-open field and both need a
+  cross-shard open scan. Prior art: none found.
 - **D8, an unattached tag's handle is opened at the share's recorded floor and the journal's
   maximum.** `Share` needs the share's journal limit and floor, and a tag not attached belongs to a
   share `Start` was not handed, so the engine reads its floor and version limit through `Lifecycle` as
@@ -405,11 +412,11 @@ pkg/metadata/kvstore/
   inspect.go              T19.2  the Inspect view and its Refs
   blocks.go               T19.5  AbandonShardIntents paged within K
   shards.go, shares.go    T19.6  the shard's journal identity, written at creation
-  lifecycle.go            T19.6  Tags' journals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck
+  lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck, Reinitialised, ClearReinitialised, the marker write
   versions.go             T19.9  Existence.Versions
   kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
 pkg/engine/
-  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.8 Lifecycle's two calls; T19.10 Handle.DropOlder, Journal.Reconciled
+  deps.go                 T19.3  Refs, Handle.MarkOffloaded; T19.6 Lifecycle.ShareJournals; T19.8 Lifecycle's four acknowledgement calls, `LossAcknowledged`, `ConsumeLossAck`, `Reinitialised` and `ClearReinitialised`; T19.10 Handle.DropOlder, Journal.Reconciled
   reseed.go               T19.3  the reseed walk; T19.4 the asked-first queue and the gates
   recover.go              T19.5  intents abandoned; T19.6 every device, the retry per refused device; T19.7 steps 6 and 7 at a late attach; T19.8 the lost journal's retry and its acknowledgement
   loss.go                 T19.8  the journal's loss floor at 1 while the reinit marker stands (D7)
@@ -592,8 +599,9 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 - **Track:** C. **Depends on:** none.
 - **Covers:** R20, R21.
 - **Deliverables:** `entity.Shard.Journal` and `entity.TagRecord.Journals`, written where `kvstore`
-  creates a shard and answered by `Tags` from every shard of the share (D5); `RecordJournal`'s rewrite of the shards naming a replaced
-  identity, with D5's `ponytail:`; `Start` opening each device's journal and matching each share to
+  creates a shard and answered by `Tags` from every shard of the share (D5), and `Lifecycle.ShareJournals` for the one share `Bind` attaches, which
+  `Bind` matches as `Start` does; `RecordJournal`'s rewrite of the shards with no replica naming a replaced
+  identity, in transactions of at most `K` keys; `Start` opening each device's journal and matching each share to
   one, the first part's one-device check in `startOver` and its two `ponytail:`s (there and at the conditions'
   report), deleted, and every read of `Devices[0]` replaced by the device the journal or the share
   lives on: `openJournal`'s, the retry's interval and failure log (`retryInterval`, `retryFailed`),
@@ -622,8 +630,12 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   an engine-wide `unsuitable` flag, a single retry, or a `publishOpened` that replaces the served
   journal); `Stats` naming each device's figures under its own directory (catches a `Devices[0]`
   read left); in `kvstoretest`, `RecordJournal` replacing an identity
-  rewrites every shard naming it and no other. Doubles: the injected clock.
-- **Rules:** rule 2, the shard record's fuzz target; rule 9, D5's two markers.
+  rewrites every shard with no replica naming it and no other; over a store whose limits make `K` small and more shards on the
+  device than one transaction holds, every shard is rewritten and no Update wrote more than `K` keys, and one cut
+  off between two leaves the acknowledgement standing and the next run rewriting the rest (catches a rewrite in
+  one transaction, which fails at the RFC's own scale);
+  a `Bind` of a share added after `Start` attaching on the journal its shard names. Doubles: the injected clock.
+- **Rules:** rule 2, the shard record's fuzz target; rule 9, D5's `decision:`.
 
 ### T19.7 The late attach's steps 6 and 7
 
@@ -654,12 +666,12 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 - **Track:** C. **Depends on:** T19.7.
 - **Covers:** R24, R25, R26, R27, R28, R29, R30.
-- **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), the
-  marker key deleted by `RecordJournal` with its journal's records;
-  `Lifecycle` in `deps.go` gains the two reads; a lost journal's open retried every 30 s by the first
+- **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), `Reinitialised` and `ClearReinitialised` (D7), the
+  marker written by `RecordJournal` in the transaction that writes the new identity, and deleted with its journal's records;
+  `Lifecycle` in `deps.go` gains `LossAcknowledged` and `ConsumeLossAck` (D6), and a read, `Reinitialised`, and a delete, `ClearReinitialised` (D7); a lost journal's open retried every 30 s by the first
   part's retry loop, widened to a missing or foreign journal, reading the
   acknowledgement at each retry, `journal_lost` cleared once acknowledged, the acknowledgement consumed
-  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by a clean `Close`, and the
+  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by the clean `Close` that RFC 8 §5.1 names, and the
   journal's loss floor at 1 while it stands (D7), with its `decision:`;
   `AcknowledgeLoss(dir)` in `enginetest` made real; the two rows' entries removed, the "journal gone"
   leg re-initialising the device as the operator's step, and RFC 8 §15.1's "§2.5 journal gone" row
@@ -676,7 +688,8 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   re-initialising `RecordJournal` and left by a `RecordJournal` of the same identity; at `Start`'s
   `Stats`, an acknowledgement naming another journal keeping the shares refused (catches a device-wide
   acknowledgement, R25); at `Commit`, the loss sequence after the re-initialised attach (catches a floor
-  left at 0, R28), and again after a crash following that attach (catches a floor lost to a crash, R28).
+  left at 0, R28), again after a crash following that attach (catches a floor lost to a crash, R28),
+  and after a clean `Close` and a restart, a floor of 0 (catches a marker left by a clean close, which would fail an open made after the re-initialisation, R28), and with a join that step 5 leaves open, the marker still standing (catches a delete before the journals closed, R28); and a marker written while the engine runs and never read by it still standing after its clean `Close` (catches a delete of a marker never read, R28), and a marker of a journal whose open failed or was refused and that no retry opened, and one of a journal whose shares are all refused, still standing after a clean `Close` (catches a delete of a marker whose journal never attached and served, R28).
   Doubles: the injected clock and the crash seam.
 - **Rules:** rule 9, D7's marker.
 
@@ -816,7 +829,7 @@ A suggestion only: one pull request per subtask works as well.
 
 - **The amendments the implementing pull requests carry:** RFC 8 §2.5's handle limit (D8, T19.12),
   RFC 8 §15.1's "§2.5 journal gone" row (D6, T19.8),
-  RFC 6 §10.1 (`EncodingCount`) and RFC 16 §4.2 (the census keys, `J‖journal‖ack`, the shard's journal identity), each with its
+  RFC 6 §10.1 (`EncodingCount`) and RFC 16 §4.2 (the census keys, `J‖journal‖ack`), each with its
   subtask, as epic 11's open points have the adding epic amend RFC 8 §2.1.
 - **For epic 15:** the census delta is one more key in every block commit (D1), which its T15.2 floor
   and its "K floor" row must count; T19.1's pull request raises the floor by one key with it.
