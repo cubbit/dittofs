@@ -2230,8 +2230,7 @@ either runs on a service this set has not checked.
 
 **The production row by hand, 2026-12-14 and 2026-12-15.** [§7.4](#7.4%20Services)'s
 production row (`dt run remote-service`) and [§7.5](#7.5%20Benchmarks%20and%20targets)'s benchmarks
-(`dt run remote-bench`) were run by hand, with the change that closed #6060,
-against Cubbit DS3 (`s3.cubbit.eu`,
+(`dt run remote-bench`) were run by hand, with #8221, against Cubbit DS3 (`s3.cubbit.eu`,
 `eu-west-1`) and Scaleway (`fr-par`), with aws-sdk-go-v2 `service/s3` v1.117.1
 and Go 1.27.4, on one Apple M1 Max box with 32 GiB under macOS 26.7.1. This is
 not the reference box, so no proposed target is replaced. Each run ran in a
@@ -2254,7 +2253,7 @@ What each failure was, and what was left out:
   design, since retries belong to the syncer (RFC 3), so a throttle fails the
   row and is no defect of the store.
 - **DS3, `TestServiceWithoutTheVariablesIsLocalStack`:** a LocalStack row that
-  left the key-source and ledger variables set, fixed in the same change and
+  left the key-source and ledger variables set, fixed in #8221 and
   passing on LocalStack; it reaches no production service.
 - **Scaleway, `TestProveIntegrityAllocatesFlat`:** the check allocates 1.26 MB
   at 1 MiB against the row's 768 KiB, where DS3 allocates 370 KB. The SDK
