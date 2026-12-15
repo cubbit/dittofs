@@ -1395,10 +1395,10 @@ start (a bad flag, no fixture state). 75 is the status RFC 29's `dt` grades as n
 a new divergence wins over rounds not run, so a run that found one fails.
 
 An NFS `run` or `fixture up` cancelled by SIGINT or SIGTERM stops the fixture before exiting:
-its mounts are unmounted, both exports unexported, and `rpc.nfsd 0` retried until port 2049 is
-quiet, keeping the ownership marker until then. A later `fixture up` on the same boot reclaims
-a server a SIGKILL left behind, only when the marker is this boot's and a recorded nfsd thread
-is still alive.
+its mounts are unmounted, both exports unexported, and `rpc.nfsd 0` retried up to five times
+until port 2049 is quiet, keeping the ownership marker and host claim until then. A later
+`fixture up` on the same boot, with any state directory, reclaims a server a SIGKILL left
+behind, only when the host claim is this boot's and a recorded nfsd thread is still alive.
 
 ### 12.2 Known divergences and the corpus
 

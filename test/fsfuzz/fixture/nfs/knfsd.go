@@ -55,6 +55,7 @@ func (c Config) refMount() string   { return filepath.Join(c.State, "mnt", "ref"
 func (c Config) dutMount() string   { return filepath.Join(c.State, "mnt", "dut") }
 func (c Config) envFile() string    { return filepath.Join(c.State, "env.json") }
 func (c Config) marker() string     { return filepath.Join(c.State, "up") }
+func (c Config) claimPath() string  { return filepath.Join(filepath.Dir(c.State), ".fsfuzz-nfs-claim") }
 
 func threads() int {
 	b, err := os.ReadFile("/proc/fs/nfsd/threads")
@@ -218,6 +219,60 @@ func (c Config) writeMarker() (created bool, err error) {
 		return true, werr
 	}
 	return true, cerr
+}
+
+// writeClaim records the boot, state and export paths before knfsd starts,
+// so a later fixture with a different state directory can still find this
+// server's claim on the host.
+func (c Config) writeClaim() error {
+	id := bootID()
+	if id == "" {
+		return errors.New("cannot read the boot id; refusing to write the knfsd claim")
+	}
+	p := c.claimPath()
+	if fi, err := os.Lstat(p); err == nil {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !fi.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("claim %s is not a private file of this user", p)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := f.WriteString(strings.Join([]string{id, c.State, c.refExport(), c.dutExport()}, "\n") + "\n")
+	cerr := f.Close()
+	return errors.Join(werr, cerr)
+}
+
+// readClaim returns the state directory of this boot's claim, if there is one.
+func (c Config) readClaim() (string, bool) {
+	p := c.claimPath()
+	fi, err := os.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() {
+		return "", false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0 {
+		return "", false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", false
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) < 2 || lines[0] == "" || lines[0] != bootID() || lines[1] == "" {
+		return "", false
+	}
+	return lines[1], true
+}
+
+func (c Config) removeClaim() {
+	if state, ok := c.readClaim(); ok && state == c.State {
+		_ = os.Remove(c.claimPath())
+	}
 }
 
 // safeDir creates dir and refuses anything another user could replace: a
@@ -466,17 +521,25 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 		return nil, errors.New("the DittoFS side needs --dut-server, --dut-port and --dut-export")
 	}
 	if err := precondition(ctx); err != nil {
-		if errors.Is(err, errNFSDRunning) && upDecision(c.markerOwned(), c.ownsNFSD(), threads()) == upReclaim {
+		claimed := c
+		if state, ok := c.readClaim(); ok {
+			claimed.State = state
+		}
+		// decision: a this-boot claim whose recorded nfsd threads are alive is
+		// reclaimed, as bench/ditto/night.sh does. The ceiling: it cannot tell
+		// an interrupted run from a live one sharing the same state, so a
+		// second up stops that server; packets are serialized by port 2049.
+		if errors.Is(err, errNFSDRunning) && upDecision(claimed.markerOwned(), claimed.ownsNFSD(), threads()) == upReclaim {
 			if c.Log != nil {
 				fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
 			}
-			if derr := Down(ctx, c); derr != nil {
+			if derr := Down(ctx, claimed); derr != nil {
 				return nil, errors.Join(err, derr)
 			}
 			err = precondition(ctx)
 		}
 		if err != nil {
-			if c.markerOwned() {
+			if c.markerOwned() || claimed.markerOwned() {
 				// The marker stays: it is what lets `down` stop the nfsd an
 				// earlier run of this fixture left.
 				return nil, fmt.Errorf("%w; an earlier fixture run may still be up: run `fsfuzz fixture down --proto nfs`", err)
@@ -484,12 +547,13 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 			return nil, err
 		}
 	}
-	// No nfsd runs now, so any marker is stale. Clear stale mounts without
-	// touching a server, then drop the marker.
+	// No nfsd runs now, so any marker or claim is stale. Clear stale mounts
+	// without touching a server, then drop them.
 	if c.markerOwned() {
 		_ = c.unmountAll(ctx)
 		_ = os.Remove(c.marker())
 	}
+	_ = os.Remove(c.claimPath())
 	defer func() {
 		// decision: any failure after claiming the marker rolls back the
 		// partial Up, so a failed or cancelled start never leaves nfsd or its
@@ -527,6 +591,9 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 		return nil, err
 	}
 	if err := os.WriteFile(c.envFile(), b, 0o600); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return env, nil
@@ -579,6 +646,9 @@ func (c Config) exportAndStart(ctx context.Context) error {
 	// server, so whatever nfsd this starts is ours to stop, even on failure.
 	created, err := c.writeMarker()
 	if err != nil {
+		return err
+	}
+	if err := c.writeClaim(); err != nil {
 		return err
 	}
 	if err := saveNFSDTimings(c.State); err != nil {
@@ -791,6 +861,15 @@ func (c Config) unmountAll(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// unexport removes one export; an export that is already gone is not an error.
+func unexport(ctx context.Context, path string) error {
+	out, err := run(ctx, "exportfs", "-u", refIP+":"+path)
+	if err != nil && strings.Contains(out, "Could not find") {
+		return nil
+	}
+	return err
+}
+
 // Down removes the mounts and the exports this fixture made.
 func Down(ctx context.Context, c Config) error {
 	if err := stateDir(c.State, false); err != nil {
@@ -816,12 +895,12 @@ func Down(ctx context.Context, c Config) error {
 		}
 		_ = os.Remove(pidFile)
 	}
-	if _, err := run(ctx, "exportfs", "-u", refIP+":"+c.refExport()); err != nil {
+	if err := unexport(ctx, c.refExport()); err != nil {
 		cleanErr = errors.Join(cleanErr, err)
 	}
 	// Both paths are unexported regardless of the flags `down` got: a run
 	// interrupted before env.json was written may have exported either.
-	_, _ = run(ctx, "exportfs", "-u", refIP+":"+c.dutExport())
+	_ = unexport(ctx, c.dutExport())
 	if c.ownsNFSD() {
 		quiet, err := stopUntilQuiet(ctx, 5, time.Second, func(ctx context.Context) error {
 			_, err := run(ctx, "rpc.nfsd", "0")
@@ -847,9 +926,11 @@ func Down(ctx context.Context, c Config) error {
 		// fixture's threads are gone.
 		cleanErr = errors.Join(cleanErr, err)
 	}
-	// The marker means only "this fixture started nfsd". Cleanup errors are
-	// reported below, not carried in the marker, or a partial teardown would
-	// leave it for a later down to act on.
+	// The port is quiet now, so the host claim can go. The marker means only
+	// "this fixture started nfsd". Cleanup errors are reported below, not
+	// carried in the marker, or a partial teardown would leave it for a later
+	// down to act on.
+	c.removeClaim()
 	_ = os.Remove(c.marker())
 	if cleanErr != nil {
 		return cleanErr

@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 
+	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
 	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
 )
@@ -320,6 +321,24 @@ func TestTeardownAfterSignal(t *testing.T) {
 	}
 	if got := string(b); got != "x" {
 		t.Errorf("teardown output = %q, want one run", got)
+	}
+}
+
+func TestStopHooksBlocksRemountAfterSignal(t *testing.T) {
+	stopping := make(chan struct{})
+	close(stopping)
+	h := stopHooks{Hooks: nfsfixture.Hooks{}, stopping: stopping}
+	if err := h.Remount(nil); err == nil || !strings.Contains(err.Error(), "run interrupted") {
+		t.Errorf("Remount after signal = %v, want run interrupted", err)
+	}
+	if err := h.ResetDut(nil); err == nil || !strings.Contains(err.Error(), "run interrupted") {
+		t.Errorf("ResetDut after signal = %v, want run interrupted", err)
+	}
+	if stopped(stopping) != true {
+		t.Error("closed stopping channel not reported stopped")
+	}
+	if stopped(make(chan struct{})) {
+		t.Error("open stopping channel reported stopped")
 	}
 }
 

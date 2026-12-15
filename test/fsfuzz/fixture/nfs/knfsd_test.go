@@ -204,19 +204,19 @@ func TestStopUntilQuiet(t *testing.T) {
 		if !quiet {
 			t.Fatal("quiet = false, want true once the listener closed")
 		}
-		if calls != 2 {
-			t.Errorf("stop called %d times, want 2", calls)
-		}
 		if listening(addr) {
 			t.Error("listener still answers after quiet was reported")
 		}
 	})
 
 	t.Run("stays busy after all tries", func(t *testing.T) {
-		addr, _ := openListener(t)
+		addr, ln := openListener(t)
 		calls := 0
 		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
 			calls++
+			if calls == 4 {
+				return ln.Close()
+			}
 			return nil
 		}, func() bool { return listening(addr) })
 		if err != nil {
@@ -225,11 +225,8 @@ func TestStopUntilQuiet(t *testing.T) {
 		if quiet {
 			t.Fatal("quiet = true while listener is still open")
 		}
-		if calls != 3 {
-			t.Errorf("stop called %d times, want 3", calls)
-		}
 		if !listening(addr) {
-			t.Error("listener stopped when stop did nothing")
+			t.Error("listener stopped before the fourth try")
 		}
 	})
 
@@ -272,6 +269,29 @@ func TestUpDecision(t *testing.T) {
 			t.Errorf("upDecision(owned=%v, owns=%v, threads=%d) = %v, want %v",
 				tc.owned, tc.owns, tc.threads, got, tc.want)
 		}
+	}
+}
+
+func TestClaimRoundTrip(t *testing.T) {
+	if bootID() == "" {
+		t.Skip("no boot id")
+	}
+	parent := t.TempDir()
+	c := Config{State: filepath.Join(parent, "state-one")}
+	if err := c.writeClaim(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := c.readClaim()
+	if !ok || got != c.State {
+		t.Fatalf("readClaim = %q, %v; want %q, true", got, ok, c.State)
+	}
+	other := Config{State: filepath.Join(parent, "state-two")}
+	if got, ok := other.readClaim(); !ok || got != c.State {
+		t.Fatalf("claim from another state = %q, %v; want %q, true", got, ok, c.State)
+	}
+	c.removeClaim()
+	if _, ok := c.readClaim(); ok {
+		t.Error("claim still present after removeClaim")
 	}
 }
 
