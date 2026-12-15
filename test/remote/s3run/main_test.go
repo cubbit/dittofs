@@ -217,6 +217,7 @@ func TestOursTakesOnlyTheShapesRunsMake(t *testing.T) {
 		"dittofs-test-abcdefghijklmnopqrstuvwxyz": true,
 		"dittofs-run-0123456789abcde":             false,
 		"dittofs-run-0123456789abcdefa":           false,
+		"dittofs-run-0123456789abcdef01":          false,
 		"dittofs-run-0123456789ABCDEF":            false,
 		"dittofs-run-0123456789abcdeg":            false,
 		"dittofs-test-abcdefghijklmnopqrstuvwxy":  false,
