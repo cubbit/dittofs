@@ -244,7 +244,7 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 		if scope.Share != 0 {
 			p.seal.SealShare(scope.Share)
 		} else {
-			p.seal.SealAll()
+			p.seal.SealAll(p.tr.hasLiveHeader)
 		}
 	}
 	// reheld are the sources whose unit stayed: their claims — the run's,

@@ -90,14 +90,16 @@ func (s *Sealer) SealShare(share core.ShareTag) int {
 // SealAll seals, on each stream that may take one, the open segment that
 // would be a candidate once sealed, and returns how many it sealed. A stream
 // whose earlier seal is still in the set, or whose open segment holds no
-// record worth sealing, seals nothing.
-func (s *Sealer) SealAll() int {
+// record worth sealing, seals nothing. liveHeader reports whether a
+// header-only segment holds a record a pass would carry; nil means no such
+// record is known, so every header-only segment is worth sealing.
+func (s *Sealer) SealAll(liveHeader func(core.SegmentID) bool) int {
 	rows := s.set.Snapshot()
 	n := 0
 	for i := range s.streams.Len() {
 		st := s.streams.Stream(i)
 		id, ok := st.OpenSegment()
-		if !ok || !s.worthSealing(rows, id) {
+		if !ok || !s.worthSealingLive(rows, id, liveHeader) {
 			continue
 		}
 		if !s.reserve(i, id) {
@@ -110,7 +112,7 @@ func (s *Sealer) SealAll() int {
 	return n
 }
 
-// worthSealing reports whether id would pass the selector's dead-payload
+// worthSealingLive reports whether id would pass the selector's dead-payload
 // floor once sealed early: it holds records and either no payload
 // (header-only records) or some of its payload is dead. A segment holding
 // no record has nothing to reclaim and is skipped, as is a fully live
@@ -118,7 +120,15 @@ func (s *Sealer) SealAll() int {
 // selector's floor keeps it out, and it would hold the stream's one seal
 // slot until it went. A segment the set no longer holds active is skipped
 // as well: it is already a candidate or gone.
-func (s *Sealer) worthSealing(rows []segment.Row, id core.SegmentID) bool {
+//
+// decision: a header-only segment repack itself wrote is skipped while it
+// holds a record a pass would carry: the selector treats a live header-only
+// record as live, so sealing it would copy it into another repack segment
+// and free the same storage every pass, never reaching a pass that frees
+// nothing. Once its records are all droppable, sealing it reclaims it.
+// Overturned by a selector that can tell a live header-only record from a
+// dead one, or by repack copies landing where no zero-scope seal looks.
+func (s *Sealer) worthSealingLive(rows []segment.Row, id core.SegmentID, liveHeader func(core.SegmentID) bool) bool {
 	for _, r := range rows {
 		if r.ID != id {
 			continue
@@ -131,7 +141,7 @@ func (s *Sealer) worthSealing(rows []segment.Row, id core.SegmentID) bool {
 		}
 		net := r.RecordBytes - r.Overhead
 		if net == 0 {
-			return true
+			return !r.RepackOnly || liveHeader == nil || !liveHeader(id)
 		}
 		return s.live == nil || net-s.live(id) > 0
 	}

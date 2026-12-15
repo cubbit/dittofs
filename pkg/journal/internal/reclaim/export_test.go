@@ -53,7 +53,13 @@ func (t *Tracker) ForgetPendingOf(rec Rec) bool { return t.forgetPendingOf(rec) 
 func (t *Tracker) ForgetSnapshotOf(rec Rec) []core.SegmentID { return t.forgetSnapshotOf(rec) }
 
 // WorthSealing reports worthSealing over rows, so a test can decide a row no
-// stream can be driven to hold: an active segment holding no record.
-func (s *Sealer) WorthSealing(rows []segment.Row, id core.SegmentID) bool {
-	return s.worthSealing(rows, id)
+// stream can be driven to hold: an active segment holding no record. The
+// optional liveHeader answers whether a header-only segment holds a record a
+// pass would carry.
+func (s *Sealer) WorthSealing(rows []segment.Row, id core.SegmentID, liveHeader ...func(core.SegmentID) bool) bool {
+	var live func(core.SegmentID) bool
+	if len(liveHeader) > 0 {
+		live = liveHeader[0]
+	}
+	return s.worthSealingLive(rows, id, live)
 }

@@ -149,7 +149,7 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	file := copyFile(1)
 	rec, _, _ := p.f.plant(t, copyTag, file, []byte("fully live payload"), 0)
 
-	if n := sl.SealAll(); n != 0 {
+	if n := sl.SealAll(nil); n != 0 {
 		t.Fatalf("SealAll sealed %d segments, want 0: the segment's payload is all live", n)
 	}
 	if st, _ := p.f.set.State(rec.Segment); st != segment.Active {
@@ -157,7 +157,7 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	}
 
 	p.f.plantDead(t, file)
-	if n := sl.SealAll(); n != 1 {
+	if n := sl.SealAll(nil); n != 1 {
 		t.Fatalf("SealAll sealed %d segments after a dead record landed, want 1", n)
 	}
 }
@@ -173,22 +173,26 @@ func TestSealer_ZeroScopeSkipsAnEmptySegment(t *testing.T) {
 		liveByte                = recBytes - overhead
 	)
 	cases := []struct {
-		name string
-		row  segment.Row
-		live int64
-		want bool
+		name       string
+		row        segment.Row
+		live       int64
+		liveHeader bool
+		want       bool
 	}{
-		{"no record", segment.Row{ID: segID, State: segment.Active}, 0, false},
-		{"header-only records", segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, 0, true},
-		{"fully live payload", segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, liveByte, false},
-		{"dead payload", segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, 0, true},
+		{name: "no record", row: segment.Row{ID: segID, State: segment.Active}, want: false},
+		{name: "header-only records", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, want: true},
+		{name: "repack's own live header-only records", row: segment.Row{ID: segID, State: segment.Active, RepackOnly: true, RecordBytes: overhead, Overhead: overhead}, liveHeader: true, want: false},
+		{name: "repack's own droppable header-only records", row: segment.Row{ID: segID, State: segment.Active, RepackOnly: true, RecordBytes: overhead, Overhead: overhead}, want: true},
+		{name: "fully live payload", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, live: liveByte, want: false},
+		{name: "dead payload", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, want: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p := &passFixture{f: newCopyFixture(t)}
 			live := func(core.SegmentID) int64 { return c.live }
 			sl := reclaim.NewSealer(p.f.core.Streams(), p.f.set, live, nil, nil, nil)
-			if got := sl.WorthSealing([]segment.Row{c.row}, segID); got != c.want {
+			liveHeader := func(core.SegmentID) bool { return c.liveHeader }
+			if got := sl.WorthSealing([]segment.Row{c.row}, segID, liveHeader); got != c.want {
 				t.Fatalf("WorthSealing(%s) = %v, want %v", c.name, got, c.want)
 			}
 		})
