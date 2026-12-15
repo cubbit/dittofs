@@ -37,6 +37,17 @@ const (
 // need more workers in one half.
 const maxWorkers = 4096
 
+// CheckWorkers refuses a half's worker count outside 1 to maxWorkers, the
+// rule New refuses Config.UploadWorkers and Config.FetchWorkers by, so a
+// setting can be checked before New is called. It names the count, not the
+// field.
+func CheckWorkers(n int) error {
+	if n < 1 || n > maxWorkers {
+		return fmt.Errorf("is %d, want 1 to %d", n, maxWorkers)
+	}
+	return nil
+}
+
 // errNotBuilt is what the health calls answer until their behaviour is
 // written.
 var errNotBuilt = errors.New("syncer: not built yet")
@@ -98,11 +109,11 @@ type Config struct {
 // that is invalid, naming it: the worker counts, then the fields the block
 // reads, then Clock and Logger.
 func (c Config) check() (int64, error) {
-	switch {
-	case c.UploadWorkers < 1 || c.UploadWorkers > maxWorkers:
-		return 0, fmt.Errorf("Config.UploadWorkers is %d, want 1 to %d", c.UploadWorkers, maxWorkers)
-	case c.FetchWorkers < 1 || c.FetchWorkers > maxWorkers:
-		return 0, fmt.Errorf("Config.FetchWorkers is %d, want 1 to %d", c.FetchWorkers, maxWorkers)
+	if err := CheckWorkers(c.UploadWorkers); err != nil {
+		return 0, fmt.Errorf("Config.UploadWorkers %w", err)
+	}
+	if err := CheckWorkers(c.FetchWorkers); err != nil {
+		return 0, fmt.Errorf("Config.FetchWorkers %w", err)
 	}
 	maxBlock, err := c.largestBlock()
 	switch {
@@ -265,7 +276,7 @@ func (p *pool) OpenFlow(id syncer.StoreID, background bool) (syncer.Flow, error)
 	if !ok {
 		return nil, fmt.Errorf("syncer: %w: store %d is not registered", remote.ErrInvalid, id)
 	}
-	f := &flow{p: p, id: syncer.FlowID(p.mint()), store: s, background: background}
+	f := &flow{p: p, id: syncer.FlowID(p.mint()), store: s, background: background, shut: make(chan struct{})}
 	for _, h := range p.halves {
 		h.addFlow(f)
 	}
@@ -291,7 +302,7 @@ func (p *pool) Close() error {
 	p.mu.Lock()
 	for _, s := range p.stores {
 		for _, f := range s.flows {
-			f.closed.Store(true)
+			f.close()
 			for _, h := range p.halves {
 				h.closeFlow(f)
 			}
@@ -315,8 +326,17 @@ type flow struct {
 
 	// closed is set by Flow.Close and by the syncer's Close, under p.mu and
 	// before either takes a half's lock. Admission reads it under the half's
-	// lock.
+	// lock, and shut is closed with it, so an upload waiting out a retry's
+	// backoff stops.
 	closed atomic.Bool
+	shut   chan struct{}
+}
+
+// close marks the flow closed, once. The caller holds p.mu.
+func (f *flow) close() {
+	if !f.closed.Swap(true) {
+		close(f.shut)
+	}
 }
 
 var _ syncer.Flow = (*flow)(nil)
@@ -344,7 +364,7 @@ func (f *flow) Close() error {
 	if f.closed.Load() {
 		return f.errClosed()
 	}
-	f.closed.Store(true)
+	f.close()
 	delete(f.store.flows, f.id)
 	if p.closeHook != nil {
 		p.closeHook()

@@ -223,7 +223,7 @@ func (l *putLoop) run(ctx context.Context) error {
 			// allows. A trip needs no such rule, since the next try starts only
 			// once the tripped one returned.
 			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, slowTailRetry, l.t.errors)) {
-				return ctx.Err()
+				return l.ended(ctx, l.cl.f.refusal(sched.Closed))
 			}
 			continue
 		}
@@ -269,7 +269,8 @@ func (l *putLoop) ended(ctx context.Context, err error) error {
 
 // retry spends an error attempt and a budget token on the next try and waits
 // its backoff holding the worker, and reports whether the try may start: not
-// once the attempts are spent, the budget is empty or the caller's ctx ended.
+// once the attempts are spent, the budget is empty, the caller's ctx ended or
+// the flow closed.
 //
 // decision: a floor, stall, trickle or first-byte trip takes a token like any
 // ErrTransient. RFC 3 §2.4's budget sentence names only RFC 4's errors; a trip
@@ -314,14 +315,16 @@ func retryReason(rule trip) int {
 }
 
 // pause waits d on the clock and reports true, or false once the caller's
-// ctx ended first.
+// ctx ended or the flow closed first: no try starts after a close, while a
+// try already running finishes.
 func (l *putLoop) pause(ctx context.Context, d time.Duration) bool {
 	select {
 	case <-l.h.clock.After(d):
-		return true
+		return !l.cl.f.closed.Load()
 	case <-ctx.Done():
-		return false
+	case <-l.cl.f.shut:
 	}
+	return false
 }
 
 // requeue handles a throttled try (RFC 3 §2.4): it lowers the store's throttle limit

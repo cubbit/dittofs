@@ -2,12 +2,8 @@ package content_test
 
 import (
 	"errors"
-	"log/slog"
-	"math"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -16,9 +12,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
 	"github.com/cubbit/dittofs/pkg/settings"
-	"github.com/cubbit/dittofs/pkg/sim"
-	"github.com/cubbit/dittofs/pkg/syncer"
-	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
 var workersNode = entity.NodeID{0xb7, 15: 1}
@@ -146,72 +139,6 @@ func TestSyncerWorkersJoinsBothRefusals(t *testing.T) {
 	for _, key := range []string{"upload_workers", "fetch_workers"} {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("both 0: refusal %q does not name %s", err, key)
-		}
-	}
-}
-
-// Each count, under either key, is accepted by both the section's check and
-// pool.New at that key's own field, or refused by both, so the copied rule
-// cannot drift from the syncer's.
-func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
-	t.Parallel()
-
-	for _, tc := range []struct {
-		key, field string
-		set        func(*pool.Config, int)
-		workers    func(syncer.Stats) int
-	}{
-		{"upload_workers", "Config.UploadWorkers",
-			func(c *pool.Config, n int) { c.UploadWorkers = n }, func(s syncer.Stats) int { return s.Upload.Workers }},
-		{"fetch_workers", "Config.FetchWorkers",
-			func(c *pool.Config, n int) { c.FetchWorkers = n }, func(s syncer.Stats) int { return s.Fetch.Workers }},
-	} {
-		for _, n := range []int{-1, 0, 1, 128, 4096, 4097, 10_000, math.MaxInt32} {
-			t.Run(tc.key+"/"+strconv.Itoa(n), func(t *testing.T) {
-				t.Parallel()
-				st := workersStore(t)
-
-				checkErr := put(t, st, workersRow(tc.key, strconv.Itoa(n)), true)
-
-				cfg := pool.Config{
-					UploadWorkers: 128,
-					FetchWorkers:  128,
-					Max:           1 << 20,
-					MaxDecodeLen:  1 << 20,
-					HeaderCap:     1 << 20,
-					BlockTarget:   4 << 20,
-					MaxChunks:     1024,
-					Clock:         sim.NewTestClock(time.Unix(0, 0)),
-					Logger:        slog.New(slog.DiscardHandler),
-				}
-				tc.set(&cfg, n)
-				s, poolErr := pool.New(cfg)
-				if poolErr == nil {
-					// Close's answer is not under test here.
-					t.Cleanup(func() { _ = s.Close() })
-				}
-
-				if (checkErr == nil) != (poolErr == nil) {
-					t.Fatalf("%s %d: check error %v, pool.New error %v; want both nil or both set", tc.key, n, checkErr, poolErr)
-				}
-				if checkErr == nil {
-					if got := tc.workers(s.Stats()); got != n {
-						t.Errorf("%s %d: the syncer runs %d workers, want %d", tc.key, n, got, n)
-					}
-					return
-				}
-				if !errors.Is(checkErr, settings.ErrInvalid) {
-					t.Errorf("%s %d: check error %v is not settings.ErrInvalid", tc.key, n, checkErr)
-				}
-				for _, want := range []string{tc.key, "want 1 to 4096"} {
-					if !strings.Contains(checkErr.Error(), want) {
-						t.Errorf("%s %d: check error %q does not name %q", tc.key, n, checkErr, want)
-					}
-				}
-				if !strings.Contains(poolErr.Error(), tc.field) {
-					t.Errorf("%s %d: pool.New error %q does not name %s", tc.key, n, poolErr, tc.field)
-				}
-			})
 		}
 	}
 }

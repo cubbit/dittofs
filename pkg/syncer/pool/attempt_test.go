@@ -690,3 +690,44 @@ func TestUploadMeterIgnoresACountBelowOne(t *testing.T) {
 		}
 	})
 }
+
+// A close during an error retry's backoff stops the loop: the try that failed
+// has returned, no further try starts, and Upload reports that try's error.
+func TestUploadStopsAtACloseDuringItsBackoff(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	for _, whole := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Flow.Close", true: "Close"}[whole], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e, _ := loopEnv(t, 1)
+				se := e.suite(t)
+				defer e.w.Inject(memory.Rule{Op: "put"}, memory.Fail(remote.ErrTransient))()
+				p := blockOf(se, 1, 1, 100)
+				var r recorder
+				errs := uploadAsync(t.Context(), e.f, p, r.wrap(p.Attempt))
+				synctest.Wait()
+				if got, back := r.entered.Load(), r.returned.Load(); got != 1 || back != 1 {
+					t.Fatalf("calls of attempt in the backoff = %d entered, %d returned, want 1 and 1", got, back)
+				}
+				closed := make(chan error, 1)
+				go func() {
+					if whole {
+						closed <- e.s.Close()
+					} else {
+						closed <- e.f.Close()
+					}
+				}()
+				if err := <-errs; !errors.Is(err, remote.ErrTransient) {
+					t.Errorf("Upload closed in its backoff = %v, want the failed try's remote.ErrTransient", err)
+				}
+				if err := <-closed; err != nil {
+					t.Errorf("close = %v, want nil", err)
+				}
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if got := r.entered.Load(); got != 1 {
+					t.Errorf("calls of attempt after the close = %d, want 1", got)
+				}
+			})
+		})
+	}
+}

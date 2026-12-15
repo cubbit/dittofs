@@ -66,6 +66,8 @@ func TestNewRefusesAnInvalidConfigNamingTheField(t *testing.T) {
 		{"no upload workers", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers = 0 }},
 		{"negative upload workers", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers = -1 }},
 		{"no fetch workers", "FetchWorkers", func(c *pool.Config) { c.FetchWorkers = 0 }},
+		{"upload workers past the bound", "UploadWorkers", func(c *pool.Config) { c.UploadWorkers = 4097 }},
+		{"fetch workers past the bound", "FetchWorkers", func(c *pool.Config) { c.FetchWorkers = 4097 }},
 		{"Max below 1 MiB", "Max", func(c *pool.Config) { c.Max = 1<<20 - 1 }},
 		{"zero MaxDecodeLen", "MaxDecodeLen", func(c *pool.Config) { c.MaxDecodeLen = 0 }},
 		{"MaxDecodeLen below Max", "MaxDecodeLen", func(c *pool.Config) { c.MaxDecodeLen = c.Max - 1 }},
@@ -131,6 +133,29 @@ func TestRegisterRefusesAProbeLeftOff(t *testing.T) {
 		}
 		if id != 0 {
 			t.Errorf("Register(%+v) minted StoreID %d, want 0", probes, id)
+		}
+	}
+}
+
+// CheckWorkers accepts 1 to 4096 workers, the counts New accepts, and refuses
+// the rest naming the range.
+func TestCheckWorkers(t *testing.T) {
+	for _, n := range []int{-1, 0, 1, 128, 4096, 4097} {
+		err := pool.CheckWorkers(n)
+		if ok := n >= 1 && n <= 4096; ok != (err == nil) {
+			t.Errorf("CheckWorkers(%d) = %v, want accepted %v", n, err, ok)
+		}
+		if err != nil && !strings.Contains(err.Error(), "want 1 to 4096") {
+			t.Errorf("CheckWorkers(%d) = %q, want it to name 1 to 4096", n, err)
+		}
+		cfg := validConfig()
+		cfg.UploadWorkers = n
+		s, nerr := pool.New(cfg)
+		if nerr == nil {
+			_ = s.Close()
+		}
+		if (err == nil) != (nerr == nil) {
+			t.Errorf("CheckWorkers(%d) = %v but New = %v: want both nil or both set", n, err, nerr)
 		}
 	}
 }
