@@ -231,8 +231,8 @@ func benchPass(b *testing.B, h *nodetest.Harness, want uint64) {
 // benchBound fails unless reconcile bound share id in state.
 func benchBound(b *testing.B, h *nodetest.Harness, id entity.ShareID, state entity.ShareState) {
 	b.Helper()
-	if got, ok := h.Node().Bound(id); !ok || got != state {
-		b.Fatalf("share %s after the pass: bound %v in %v, want bound in %v", id, ok, got, state)
+	if msg := unbound(h, id, state); msg != "" {
+		b.Fatal(msg)
 	}
 }
 
