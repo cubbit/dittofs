@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -19,6 +18,10 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/metadata/kv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/badgerkv"
+	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/node/apiv1/client"
 )
@@ -485,7 +488,7 @@ func TestInitRowCopyAndNoIdentityServes(t *testing.T) {
 
 // Over storage holding nothing, a bootstrap with no node.id names no
 // identity to open a store under: a start with --initialise-if-empty
-// refuses, and dfs init does too, neither creating anything.
+// refuses, creating nothing, since a start generates no identity.
 func TestInitRowEmptyStorageAndNoIdentityRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -503,23 +506,6 @@ func TestInitRowEmptyStorageAndNoIdentityRefuses(t *testing.T) {
 				return firstError(log)
 			},
 			want: "no node-id copy and no node identity in the host file",
-		},
-		{
-			name: "init",
-			run: func(t *testing.T, config string) string {
-				t.Setenv(adminPasswordEnv, adminPassword)
-
-				_, err := runDfs(
-					"init",
-					"--config",
-					config,
-					"--admin-password-env",
-					adminPasswordEnv,
-				)
-
-				return fmt.Sprint(err)
-			},
-			want: "node.id is not set",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -838,4 +824,237 @@ func TestInitRowInterruptedInitRunAgain(t *testing.T) {
 			},
 		)
 	}
+}
+
+// clockCeilings lists the nodes whose clock ceiling the store under dir
+// holds, but testNode's, which this read's own open writes.
+func clockCeilings(t *testing.T, dir string) []entity.NodeID {
+	t.Helper()
+
+	db, err := badgerkv.Open(badgerkv.Options{Dir: dir, NodeID: testNode})
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Fatalf("close the store: %v", err)
+		}
+	}()
+
+	const ceilingKeyLen = 1 + keys.IDLen + 1
+
+	var nodes []entity.NodeID
+
+	err = db.View(t.Context(), func(r kv.Reader) error {
+		for kvp, err := range r.Scan([]byte{keys.KindN}, nil) {
+			if err != nil {
+				return err
+			}
+
+			k := kvp.Key
+			if len(k) != ceilingKeyLen || k[len(k)-1] != keys.NClk {
+				continue
+			}
+
+			if n := entity.NodeID(k[1 : 1+keys.IDLen]); n != testNode {
+				nodes = append(nodes, n)
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("scan the clock ceilings: %v", err)
+	}
+
+	return nodes
+}
+
+// copyIdentity is the identity a well formed node-id copy names.
+func copyIdentity(t *testing.T, c []byte) entity.NodeID {
+	t.Helper()
+
+	const magicLen, crcLen = 4, 4
+	if len(c) != magicLen+keys.IDLen+crcLen {
+		t.Fatalf("node-id copy: %d bytes, want %d", len(c), magicLen+keys.IDLen+crcLen)
+	}
+
+	return entity.NodeID(c[magicLen : magicLen+keys.IDLen])
+}
+
+// initArgs is dfs init over config, the administrator's password and the
+// passphrase of a key file it creates in the environment.
+func initArgs(t *testing.T, config string) []string {
+	t.Helper()
+	t.Setenv(adminPasswordEnv, adminPassword)
+	t.Setenv("DITTOFS_ENCRYPTION_PASSPHRASE", storagePassphrase)
+
+	return []string{"init", "--config", config, "--admin-password-env", adminPasswordEnv}
+}
+
+// dfs init over empty storage and a bootstrap with no node.id generates the
+// node's identity, writes it in every journal directory, and opens the store
+// under it: the store's only clock ceiling names the copies' identity.
+func TestInitRowNoIdentityGenerates(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	devs := []string{filepath.Join(dir, "device1"), filepath.Join(dir, "device2")}
+	_, key := emptyStorage(t, dir, devs...)
+	store := filepath.Join(dir, "store")
+	config := withJournals(t, dir, bootstrapFile{store: store, key: key}, devs...)
+
+	if _, err := runDfs(initArgs(t, config)...); err != nil {
+		t.Fatalf("dfs init with no node.id: %v, want it to initialise", err)
+	}
+
+	first := nodeIDCopy(t, devs[0])
+	if second := nodeIDCopy(t, devs[1]); !bytes.Equal(second, first) {
+		t.Errorf("node-id in %s: % x, want the one in %s, % x", devs[1], second, devs[0], first)
+	}
+
+	id := copyIdentity(t, first)
+	if id == (entity.NodeID{}) {
+		t.Errorf("node-id in %s names the zero identity, want a generated one", devs[0])
+	}
+
+	if got := clockCeilings(t, store); !slices.Equal(got, []entity.NodeID{id}) {
+		t.Errorf("clock ceilings in the store: %x, want only the copies' %x", got, id)
+	}
+}
+
+// dfs init with no node.id, stopped after the first journal directory got
+// its copy, and run again: the rerun adopts that copy instead of generating
+// another, and opens the store under it.
+func TestInitRowNoIdentityRerunAdopts(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	devs := []string{filepath.Join(dir, "device1"), filepath.Join(dir, "device2")}
+	_, key := emptyStorage(t, dir, devs...)
+	store := filepath.Join(dir, "store")
+	config := withJournals(t, dir, bootstrapFile{store: store, key: key}, devs...)
+
+	stray := filepath.Join(devs[1], "stray")
+	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	args := initArgs(t, config)
+	if _, err := runDfs(args...); err == nil ||
+		!strings.Contains(err.Error(), "directory is not empty") {
+		t.Fatalf("dfs init with a stray file in %s: %v, want refused as not empty", devs[1], err)
+	}
+
+	want := nodeIDCopy(t, devs[0])
+	if err := os.Remove(stray); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runDfs(args...); err != nil {
+		t.Fatalf("dfs init run again: %v", err)
+	}
+
+	for _, d := range devs {
+		if c := nodeIDCopy(t, d); !bytes.Equal(c, want) {
+			t.Errorf("node-id in %s after the rerun: % x, want the first run's % x", d, c, want)
+		}
+	}
+
+	id := copyIdentity(t, want)
+	if got := clockCeilings(t, store); !slices.Equal(got, []entity.NodeID{id}) {
+		t.Errorf("clock ceilings in the store: %x, want only the copies' %x", got, id)
+	}
+}
+
+// A rerun of dfs init with no node.id, over a store the first run
+// initialised and a journal list that names a directory of another
+// installation, takes nothing from that directory (RFC 13 §2.2): this
+// installation's directory gets an identity other than the copy there, and
+// the other directory is refused.
+func TestInitRowNoIdentityTakesNothingFromAnotherInstallation(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	otherDir := filepath.Join(dir, "other")
+	if err := os.Mkdir(otherDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	foreign := filepath.Join(otherDir, "device")
+	_, otherKey := emptyStorage(t, otherDir, foreign)
+	other := bootstrapFile{store: filepath.Join(otherDir, "store"), node: otherNode, key: otherKey}
+
+	if _, err := runDfs(initArgs(t, withJournals(t, otherDir, other, foreign))...); err != nil {
+		t.Fatalf("dfs init of the other installation: %v", err)
+	}
+
+	dev := filepath.Join(dir, "device")
+	_, key := emptyStorage(t, dir, dev)
+	b := bootstrapFile{store: filepath.Join(dir, "store"), key: key}
+
+	stray := filepath.Join(dev, "stray")
+	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := runDfs(initArgs(t, withJournals(t, dir, b, dev))...); err == nil ||
+		!strings.Contains(err.Error(), "directory is not empty") {
+		t.Fatalf("dfs init with a stray file in %s: %v, want refused as not empty", dev, err)
+	}
+
+	if err := os.Remove(stray); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runDfs(initArgs(t, withJournals(t, dir, b, dev, foreign))...)
+	if err == nil || !strings.Contains(err.Error(), foreign+" holds installation") {
+		t.Fatalf("dfs init over %s: %v, want it refused as another installation's", foreign, err)
+	}
+
+	got := copyIdentity(t, nodeIDCopy(t, dev))
+	if want := entity.NodeID(uuid.MustParse(otherNode)); got == want {
+		t.Errorf(
+			"node-id in %s: %x, the other installation's copy, want another identity",
+			dev,
+			got,
+		)
+	}
+
+	if got == (entity.NodeID{}) {
+		t.Errorf("node-id in %s names the zero identity, want a generated one", dev)
+	}
+}
+
+// dfs init with no node.id over two copies that differ refuses, naming both
+// directories, before it opens the store.
+func TestInitRowNoIdentityRefusesDifferingCopies(t *testing.T) {
+	dir := t.TempDir()
+	skipUnsuitableMount(t, dir)
+
+	devs := []string{filepath.Join(dir, "device1"), filepath.Join(dir, "device2")}
+	_, key := emptyStorage(t, dir, devs...)
+	store := filepath.Join(dir, "store")
+	config := withJournals(t, dir, bootstrapFile{store: store, key: key}, devs...)
+
+	for i, n := range []string{nodeUUID, otherNode} {
+		c := encodedNodeID(uuid.MustParse(n))
+		if err := os.WriteFile(filepath.Join(devs[i], "node-id"), c, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, err := runDfs(initArgs(t, config)...)
+	if err == nil || !strings.Contains(err.Error(), "node-id copies differ") ||
+		!strings.Contains(err.Error(), devs[0]) || !strings.Contains(err.Error(), devs[1]) {
+		t.Errorf(
+			"dfs init over copies that differ: %v, want node-id copies differ naming %s and %s",
+			err,
+			devs[0],
+			devs[1],
+		)
+	}
+
+	noFile(t, "store directory", store)
 }

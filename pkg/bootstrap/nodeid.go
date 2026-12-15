@@ -95,6 +95,26 @@ func NodeID(b *Bootstrap) (entity.NodeID, error) {
 	}
 }
 
+// InitialNodeID returns the identity the initialisation step opens the store
+// under, read before the store opens: NodeID's, else, with no copy and no
+// identity in b, a new one, which it also sets in b for InitNodeID to write.
+// An identity read from a copy is not set in b: InitNodeID adopts a copy only
+// from a directory of the installation the store names.
+func InitialNodeID(b *Bootstrap) (entity.NodeID, error) {
+	id, err := NodeID(b)
+	if !errors.Is(err, errNoIdentity) {
+		return id, err
+	}
+
+	if id, err = newNodeID(); err != nil {
+		return entity.NodeID{}, err
+	}
+
+	b.Node.ID = id
+
+	return id, nil
+}
+
 // InitNodeID adopts or generates the identity and writes it into one journal
 // directory, between that journal's Init and RecordJournal, for the initialisation
 // step and a recovery import. Called once per directory.
@@ -227,6 +247,12 @@ func adoptNodeID(
 		return host, nil
 	}
 
+	return newNodeID()
+}
+
+// newNodeID generates an identity, never the zero one, which names no node.
+func newNodeID() (entity.NodeID, error) {
+	var id entity.NodeID
 	for id == (entity.NodeID{}) {
 		if _, err := rand.Read(id[:]); err != nil {
 			return entity.NodeID{}, err
