@@ -87,7 +87,7 @@ func (a *accessFixture) read(t *testing.T, c vfs.Call, ref vfs.OpenRef) vfs.File
 
 // Under the relative policy a read moves the access time to the server's
 // when it is not newer than the modify or the change time, staged writes'
-// included, or is over a day old, and otherwise writes nothing; a modify time
+// included, or is a day old or more, and otherwise writes nothing; a modify time
 // a client set ahead keeps every read moving it. A move is one key and
 // changes nothing else in the record, the change time and the version clients
 // validate by among them; the read, its GetAttr and the store agree on the
@@ -108,8 +108,8 @@ func TestAReadMovesTheAccessTimeRelatively(t *testing.T) {
 		{"a read after a chmod", func() error {
 			return errOf(a.SetAttr(ctx, a.admin, vfs.Target{H: a.h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithMode(0o604)}))
 		}, tick, true},
-		{"a read a day after the last move", nil, accessAge, false},
-		{"a read over a day after it", nil, time.Nanosecond, true},
+		{"a read just under a day after the last move", nil, accessAge - time.Nanosecond, false},
+		{"a read a day after it", nil, time.Nanosecond, true},
 		{"a read after a client set the modify time ahead", func() error {
 			return errOf(a.SetAttr(ctx, a.admin, vfs.Target{H: a.h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithModify(a.clk.Now().Add(time.Hour))}))
 		}, tick, true},

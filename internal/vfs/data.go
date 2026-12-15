@@ -61,20 +61,20 @@ func (fs *Filesystem) read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 }
 
 // accessAge is how old an access time grows before a read moves it whatever
-// the file's other times: a day, as Linux's relatime has it.
+// the file's other times: a day, as relatime has it.
 const accessAge = 24 * time.Hour
 
 // accessStale reports whether a read at now moves f's access time under the
 // relative policy: it is not newer than the modify or the change time, or is
-// over a day old. So a file costs one store write per change read back, and
+// a day old or more. So a file costs one store write per change read back, and
 // one a day, never one per read.
 //
 // decision: a file whose modify time a client set ahead of the clock is
-// written on every read until the clock passes it, as under Linux's
-// relatime, since no access time the server draws is newer. Overturned if
+// written on every read until the clock passes it, as under relatime,
+// since no access time the server draws is newer. Overturned if
 // such files show as a write load.
 func accessStale(f vfs.File, now time.Time) bool {
-	return !f.Access.After(f.Modify) || !f.Access.After(f.Change) || now.Sub(f.Access) > accessAge
+	return !f.Access.After(f.Modify) || !f.Access.After(f.Change) || now.Sub(f.Access) >= accessAge
 }
 
 // accessed moves f's access time for a read of it through ref that just

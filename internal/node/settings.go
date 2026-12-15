@@ -319,7 +319,7 @@ type atimeSection struct {
 }
 
 // The atime policies: a read moves an access time no newer than the file's
-// other times, or over a day old, as Linux's relatime does; or never.
+// other times, or a day old or more, as relatime does; or never.
 const (
 	atimeRelative = "relative"
 	atimeOff      = "off"

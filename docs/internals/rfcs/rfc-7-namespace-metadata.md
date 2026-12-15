@@ -2258,8 +2258,8 @@ is the share setting `atime`
 default:
 
 - **`relative`**, Linux's `relatime`: a read moves `Access` only when it is not
-  newer than `Modify` or `Change`, as the overlay reports them, or is more than a
-  day old. A file costs one write per change read back, and one a day.
+  newer than `Modify` or `Change`, as the overlay reports them, or is a day old or
+  more. A file costs one write per change read back, and one a day.
 - **`off`**: no read moves it.
 
 The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) and its own
@@ -2273,6 +2273,11 @@ file ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at
 `Access` ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) moves nothing. A move that fails **MUST NOT** fail
 the read. Listing a directory and reading a symlink's target move nothing under
 either policy.
+
+> decision: the move rewrites the File's record, so a change of the same file that
+> commits at that moment may conflict with it and run again. Nothing is lost, and a
+> file takes one move per change read back. Keep `Access` in a record of its own if
+> such conflicts show under load.
 
 > decision: a directory's and a symlink's `Access` stay as set, though Linux's
 > `relatime` moves them on `readdir` and `readlink`. A directory's times change by
