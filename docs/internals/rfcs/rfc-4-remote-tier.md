@@ -2242,9 +2242,9 @@ which waits for CI to hold credentials.
 
 | Run | Cubbit DS3 | Scaleway |
 | --- | --- | --- |
-| `remote-service` | 2026-12-14, 20:49–23:34 UTC, at `b5087170a`: 1,322 passed, 38 skipped, 2 failed | 2026-12-15, 01:16–01:47 UTC, at `1ee7a62da`: 1,336 passed, 29 skipped, 2 failed |
-| Rows rerun alone | `TestConformance/one_name/ListWalk`, 2026-12-15: passed (1,239 s) | `TestHealthUnderAPrefixRevoke`, 2026-12-15 02:41 UTC, at `3bf19490a`: passed (56 s) |
-| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC, at `1c678f73c`: passed, without `list`; the put group again at `-benchtime=64x`, 2026-12-15 00:30–00:36 UTC | 2026-12-15, 01:48–02:21 UTC, at `1ee7a62da`: every group's figures, the cell failed on `list`'s cleanup; `list` again 02:22–02:39 UTC, at `3bf19490a`: passed, its cleanup of 100,000 keys done |
+| `remote-service` | 2026-12-14, 20:49–23:34 UTC, at [`b5087170a`](https://github.com/cubbit/dittofs/pull/8221/commits/b5087170a8d8df3a266e80db9360b6c6077a4a8d): 1,322 passed, 38 skipped, 2 failed | 2026-12-15, 01:16–01:47 UTC, at [`1ee7a62da`](https://github.com/cubbit/dittofs/pull/8221/commits/1ee7a62da89c0d8e11f377890711e3677e901903): 1,336 passed, 29 skipped, 2 failed |
+| Rows rerun alone | `TestConformance/one_name/ListWalk`, 2026-12-15: passed (1,239 s) | `TestHealthUnderAPrefixRevoke`, 2026-12-15 02:41 UTC, at [`3bf19490a`](https://github.com/cubbit/dittofs/pull/8221/commits/3bf19490a24cde05d6ccc5bcbbc5b4f95f727e7c): passed (56 s) |
+| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC, at [`1c678f73c`](https://github.com/cubbit/dittofs/pull/8221/commits/1c678f73c459c0c07bdf71b670fcabefe5cb1cee): passed, without `list`; the put group again at `-benchtime=64x`, 2026-12-15 00:30–00:36 UTC | 2026-12-15, 01:48–02:21 UTC, at [`1ee7a62da`](https://github.com/cubbit/dittofs/pull/8221/commits/1ee7a62da89c0d8e11f377890711e3677e901903): every group's figures, the cell failed on `list`'s cleanup; `list` again 02:22–02:39 UTC, at [`3bf19490a`](https://github.com/cubbit/dittofs/pull/8221/commits/3bf19490a24cde05d6ccc5bcbbc5b4f95f727e7c): passed, its cleanup of 100,000 keys done |
 
 What each failure was, and what was left out:
 

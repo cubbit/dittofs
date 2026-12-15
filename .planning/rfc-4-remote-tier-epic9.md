@@ -327,9 +327,11 @@ tests can cite them.
   `${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run/`, where its own bucket and each bucket
   `FreshBucket` makes are recorded before they are made, and on every exit, a signal among them,
   `s3run remove` removes each listed bucket, in a shape a run makes, and nothing else; a removal that
-  fails exits non-zero and keeps the ledger. A run killed past that leaves the ledger, whose path it
+  fails exits non-zero and keeps the ledger. The ledger's first line names the endpoint and region,
+  and `remove` refuses a ledger naming none or another service. A run killed past that leaves the ledger, whose path it
   printed, for `s3run remove LEDGER` by hand. `Service` sweeps only on LocalStack. `readVars`
-  still refuses a production `-timeout` above 11 h 50 min, a cap that sweep set.
+  still refuses a production `-timeout` above 11 h 50 min, a cap that sweep set: it has no reason
+  left but a bound on a run's bill.
 
 ## 5. Target tree
 
