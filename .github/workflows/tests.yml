@@ -271,11 +271,7 @@ jobs:
       - name: Install the e2e tests' system packages
         timeout-minutes: 5
         if: matrix.suite == 'e2e' && matrix.name != 'e2e/second-user'
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y krb5-user rpcbind nfs4-acl-tools attr
+        run: .github/scripts/apt-install.sh krb5-user rpcbind nfs4-acl-tools attr
 
       # The runner's root mount has nobarrier, which the journal's platform
       # check refuses, so the server the e2e tests start would not install.
@@ -341,9 +337,7 @@ jobs:
       - name: Install NFS client utilities
         timeout-minutes: 5
         if: contains(matrix.needs, 'nfs-client')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nfs-common
+        run: .github/scripts/apt-install.sh nfs-common
 
       # The package starts the system's own server on 2049, which the knfsd
       # fixture starts itself, with its own export and settings.
@@ -351,8 +345,7 @@ jobs:
         timeout-minutes: 5
         if: contains(matrix.needs, 'knfsd')
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nfs-kernel-server
+          .github/scripts/apt-install.sh nfs-kernel-server
           sudo systemctl stop nfs-server
 
       # A namespaced client runs rpcbind and rpc.statd, and a second one sshd.
@@ -361,42 +354,32 @@ jobs:
       - name: Install the namespaced clients' tools
         timeout-minutes: 5
         if: contains(matrix.needs, 'rpcbind')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rpcbind openssh-server libtirpc-dev pkg-config time tcpdump
+        run: .github/scripts/apt-install.sh rpcbind openssh-server libtirpc-dev pkg-config time tcpdump
 
       # mount.cifs for the smb-client need and smbclient for its own; the other
       # places' own clients are there already.
       - name: Install the SMB clients
         timeout-minutes: 5
         if: runner.os == 'Linux' && (contains(matrix.needs, 'smb-client') || contains(matrix.needs, 'smbclient'))
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cifs-utils smbclient
+        run: .github/scripts/apt-install.sh cifs-utils smbclient
 
       # MIT's GSS sample client, for the gss-client need.
       - name: Install MIT's GSS sample client
         timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'gss-client')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y krb5-gss-samples
+        run: .github/scripts/apt-install.sh krb5-gss-samples
 
       # fio, for the fio need.
       - name: Install fio
         timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'fio')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fio
+        run: .github/scripts/apt-install.sh fio
 
       # tcpdump and tshark, for the tcpdump and tshark needs: the e2e rows that read a capture.
       - name: Install tcpdump and tshark
         timeout-minutes: 5
         if: runner.os == 'Linux' && (contains(matrix.needs, 'tcpdump') || contains(matrix.needs, 'tshark'))
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tcpdump tshark
+        run: .github/scripts/apt-install.sh --no-install-recommends tcpdump tshark
 
       # tlshd, for the tlshd need: the e2e rows over xprtsec=tls start it themselves, with a trust
       # store of their own, so the package's service is stopped. Ubuntu's kernels build kernel TLS
@@ -405,8 +388,7 @@ jobs:
         timeout-minutes: 5
         if: runner.os == 'Linux' && contains(matrix.needs, 'tlshd')
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ktls-utils
+          .github/scripts/apt-install.sh --no-install-recommends ktls-utils
           sudo systemctl disable --now tlshd.service
           sudo modprobe tls
 
@@ -656,9 +638,7 @@ jobs:
       # exit 75 (ran nothing) where it is missing.
       - name: Install tshark
         timeout-minutes: 5
-        run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+        run: .github/scripts/apt-install.sh --no-install-recommends tshark
 
       - *build
       - *suite
@@ -850,18 +830,12 @@ jobs:
       # only gate waits for. It goes back to being a plan cell when the
       # ruleset requires gate. It runs even when a step before it failed, so
       # the job reports every failure.
-      # The image has no rpcbind. apt and needrestart both prompt on a machine
-      # without a terminal if left to their defaults, and a prompt blocks with
-      # no output until the job's limit.
+      # The image has no rpcbind.
       - name: Install rpcbind
         timeout-minutes: 5
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        env:
-          DEBIAN_FRONTEND: noninteractive
-          NEEDRESTART_MODE: a
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rpcbind
+          .github/scripts/apt-install.sh rpcbind
           sudo systemctl start rpcbind || sudo rpcbind
 
       - name: Run integration/portmap
