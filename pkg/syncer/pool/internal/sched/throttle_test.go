@@ -93,6 +93,16 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 	if got := r.s.Throttle(&Entry{}); got != 0 {
 		t.Fatalf("Throttle of an entry never dispatched = %d, want 0", got)
 	}
+
+	r.store(1, 1)
+	r.add(1, Background, block, 1)
+	e := r.next()
+	r.s.CloseFlow(1)
+	r.s.RemoveStore(1)
+
+	if got := r.s.Throttle(e); got != 0 {
+		t.Fatalf("Throttle of an entry of a removed store = %d, want 0", got)
+	}
 }
 
 // Pool 8, cap 6. A store throttled to 4 holds 4 alone and beside a waiting
@@ -445,7 +455,8 @@ func TestThrottleBurstHalvesOnce(t *testing.T) {
 
 // After a burst of 96 requeued with the limit at 48, another flow's work
 // fills the 48 workers while the 96 still wait out their backoff; a reply
-// to one of those halves again, to 24. Counting the burst still in backoff leaves 48.
+// to one of those halves again, to 24. Counting the burst still in backoff
+// leaves 48.
 func TestThrottleHalvesAgainAfterDispatch(t *testing.T) {
 	r := newRig(t, 128, 96)
 	r.store(1, 1, 2)

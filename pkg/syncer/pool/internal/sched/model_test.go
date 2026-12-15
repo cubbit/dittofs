@@ -92,8 +92,8 @@ import (
 //   - The throttle limit is the per-store bound. A throttling reply to an
 //     entry dispatched since the store last halved lowers it to half what
 //     the store holds, at least one and at most the bound already set; a
-//     reply to an entry dispatched before leaves it. A clean completion raises it by one
-//     up to the cap. At the cap it is inert; below it a store at its bound is
+//     reply to an entry dispatched before leaves it. A clean completion
+//     raises it by one up to the cap. At the cap it is inert; below it a store at its bound is
 //     off the ring at its cap whatever else waits, never sits in the store
 //     wheel, and does not count as waiting, so another store may pass its cap
 //     beside it.
