@@ -1338,10 +1338,19 @@ func openEnding(t *testing.T, d *driven, at func(endingOpen) bool) (parked, endi
 }
 
 // markerPending reports whether the segment file name carries a seal marker
-// that is written and not durable.
+// that is written and not durable. A name the live directory holds and the
+// crash view does not, because no directory sync has made its create or
+// rename durable yet, carries no marker durably; a name the live directory no
+// longer holds carries none at all.
 func markerPending(t *testing.T, f *journaltest.Fixture, name string) bool {
 	t.Helper()
-	return bytes.Contains(liveBytes(t, f, name), []byte("DJS1")) && !bytes.Contains(durable(t, f, name), []byte("DJS1"))
+
+	live, ok := segmentImage(t, f, name, true)
+	if !ok || !bytes.Contains(live, []byte("DJS1")) {
+		return false
+	}
+	dur, ok := segmentImage(t, f, name, false)
+	return !ok || !bytes.Contains(dur, []byte("DJS1"))
 }
 
 // copySealPending reports whether a durable copy of the ended segment's
@@ -1358,7 +1367,11 @@ func copySealPending(t *testing.T, f *journaltest.Fixture, s endingOpen) bool {
 }
 
 // copyNames returns the segments other than the ended one that hold its
-// record, durably or, when sound is false, written and not yet durable.
+// record, durably or, when sound is false, written and not yet durable. A
+// segment listed before a directory sync makes its name durable holds the
+// record durably nowhere, and one a concurrent change renamed or removed
+// between the listing and its read holds it nowhere either, so a read of an
+// absent image counts as a name that does not hold the record.
 func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) []string {
 	t.Helper()
 
@@ -1368,11 +1381,76 @@ func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) [
 			continue
 		}
 
-		if bytes.Contains(durable(t, f, n), s.a) == sound && (sound || bytes.Contains(liveBytes(t, f, n), s.a)) {
+		dur, dok := segmentImage(t, f, n, false)
+		durableCopy := dok && bytes.Contains(dur, s.a)
+		if sound {
+			if durableCopy {
+				names = append(names, n)
+			}
+			continue
+		}
+		if durableCopy {
+			continue
+		}
+		if live, ok := segmentImage(t, f, n, true); ok && bytes.Contains(live, s.a) {
 			names = append(names, n)
 		}
 	}
 	return names
+}
+
+// TestDamage_CopyNamesSkipsUnpublishedSpare checks that the helpers looking
+// for the ended segment's copies skip a segment name the live directory
+// holds before a directory sync makes it durable: a spare renamed into place
+// by a concurrent refill has no durable image yet, and a crash then leaves no
+// such file, so it holds no copy durably.
+func TestDamage_CopyNamesSkipsUnpublishedSpare(t *testing.T) {
+	f := journaltest.NewBare(t)
+
+	const spareID = journal.SegmentID(8)
+	tmp, name := fmt.Sprintf("%020d.spare.tmp", uint64(spareID)), segmentName(spareID)
+	file, err := f.Seam.Create(tmp)
+	if err != nil {
+		t.Fatalf("create %s: %v", tmp, err)
+	}
+	if err := errors.Join(file.Close(), f.Seam.Rename(tmp, name)); err != nil {
+		t.Fatalf("rename %s to %s: %v", tmp, name, err)
+	}
+
+	s := endingOpen{u: segmentName(1), other: segmentName(2), a: pattern("a", 64)}
+	if got := copyNames(t, f, s, true); len(got) != 0 {
+		t.Fatalf("copyNames(sound) = %v with only an unpublished spare beside the ended segment, want none", got)
+	}
+	if got := copyNames(t, f, s, false); len(got) != 0 {
+		t.Fatalf("copyNames(unsound) = %v with an empty unpublished spare beside the ended segment, want none", got)
+	}
+	if copySealPending(t, f, s) {
+		t.Fatalf("copySealPending = true with only an unpublished spare beside the ended segment, want false")
+	}
+
+	// A copy written into the unpublished name is found by the unsound
+	// search, and its seal marker counts as pending; the durable search still
+	// refuses it, as a crash at this point would find no such file.
+	file, err = f.Seam.Open(name)
+	if err != nil {
+		t.Fatalf("open %s: %v", name, err)
+	}
+	if _, err := file.WriteAt(slices.Concat(s.a, []byte("DJS1")), 0); err != nil {
+		t.Fatalf("write the record and marker into %s: %v", name, err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatalf("close %s: %v", name, err)
+	}
+
+	if got := copyNames(t, f, s, false); !slices.Equal(got, []string{name}) {
+		t.Fatalf("copyNames(unsound) = %v with %s holding the record live only, want [%s]", got, name, name)
+	}
+	if got := copyNames(t, f, s, true); len(got) != 0 {
+		t.Fatalf("copyNames(sound) = %v with %s unpublished, want none", got, name)
+	}
+	if !markerPending(t, f, name) {
+		t.Fatalf("markerPending = false for %s carrying its marker live before any directory sync, want true", name)
+	}
 }
 
 // parkedSpares is the spares the pool keeps ready for a sync point that parks
