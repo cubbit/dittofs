@@ -1,5 +1,3 @@
-//go:build engine_conformance
-
 package integration
 
 import (
@@ -47,9 +45,9 @@ func (l *loseNextSegmentWrite) arm(on bool) bool {
 // else lands, never serves the bytes it dropped as current: the composition
 // built after the crash either refuses the share, the journal owing the
 // metadata reconcile once a recorded mark shows the tail lost, or reads the
-// dropped range as zeros or Lost. Answering the removal before a recorded
-// mark covers its record leaves the open nothing to find, and the old bytes
-// read back once the file grows over them.
+// dropped range as zeros or Lost. Committing phase 1 before a recorded mark
+// covers its record leaves the open nothing to find, and the old bytes read
+// back once the file grows over them.
 func TestALostRemovalRecordNeverServesWhatItDropped(t *testing.T) {
 	const (
 		size    = 40000 // the file's size before the removal
