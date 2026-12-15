@@ -273,8 +273,8 @@ type mFC struct {
 	exact       bool
 	cumTurnLost int64 // what releases at its turn took this stay
 	// slack reports that, parked or spliced and not yet released, a Done
-	// returned it credit or its store sat out: a release at its turn may then
-	// drop what its rounds gave past its debt.
+	// returned it credit, its head was removed or its store sat out: a
+	// release at its turn may then drop what its rounds gave past its debt.
 	slack bool
 	cumOn bool
 	paid  uint64 // its store's flow round it was last credited in, plus one
@@ -699,6 +699,11 @@ func (m *model) remove(e *sched.Entry) bool {
 	if me.fc.queue[0] == me {
 		me.fc.stale = true
 		me.fc.exact = false // its park was counted against the head removed
+		if me.fc.where == inWheel {
+			// Remove re-judges nothing (the decision: at Remove): it stays
+			// parked for the rounds the removed head needed.
+			me.fc.slack = true
+		}
 	}
 
 	m.unqueue(me)
@@ -2398,13 +2403,14 @@ func (r *run) cumulative(fc *mFC) {
 // lostAt is under-credit's check. A release at a clean flow's turn takes
 // nothing: the flow parks for no more rounds than its debt and head need,
 // counted in its own quantum, whatever the class quantum, while no round
-// gives more than that (exact). It
-// may take something only when a Done returned the flow credit while it was
-// parked or spliced, which shrinks the debt its rounds were counted against,
-// or when its store sat out while it was parked, which parking in its own
-// quanta leaves it (the decision: at release); those takes add up, over one
-// stay, to less than a quantum. Releases at its cap take, over one stay, at
-// most one head's charge.
+// gives more than that (exact). It may take something only when a Done
+// returned the flow credit while it was parked or spliced, which shrinks the
+// debt its rounds were counted against; when its head was removed while it
+// was parked, which leaves it parked for the removed head's charge; or when
+// its store sat out while it was parked, which parking in its own quanta
+// leaves it (the decision: at release). Those takes add up, over one stay,
+// to less than a quantum. Releases at its cap take, over one stay, at most
+// one head's charge. A flow cumulative exempts is held to neither.
 func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 	if turn && fc.exact && relQ <= own(fc.sc.st) {
 		// Parked in its own quanta, with no round, its release's included,
@@ -2416,14 +2422,17 @@ func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 		return
 	}
 
-	if turn {
-		q := r.m.quantum(r.m.cls[fc.sc.c])
-		if !fc.cumOn || fc.cumQ != q || own(fc.sc.st) != q {
-			return
-		}
+	// Both bounds below hold only where cumulative's do: a flow exempt from
+	// it parked in quanta its rounds did not give, so a release may drop
+	// what those rounds gave past its debt, at its turn or at its cap.
+	q := r.m.quantum(r.m.cls[fc.sc.c])
+	if !fc.cumOn || fc.cumQ != q || own(fc.sc.st) != q {
+		return
+	}
 
+	if turn {
 		if !fc.slack {
-			r.failf("S22: a release at flow %d's turn dropped %d ns its store's rounds gave, with no repark or sitting out to excuse it", fc.f.key, loss)
+			r.failf("S22: a release at flow %d's turn dropped %d ns its store's rounds gave, with no repark, head removed or sitting out to excuse it", fc.f.key, loss)
 		}
 
 		if fc.cumTurnLost += loss; fc.cumTurnLost >= q {
