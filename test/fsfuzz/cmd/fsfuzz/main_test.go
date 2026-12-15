@@ -7,9 +7,11 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -284,6 +286,40 @@ func TestCoverageNamesGeneratorFourOptions(t *testing.T) {
 	three := read(3)
 	if strings.Contains(three, "mfsymlinks") || strings.Contains(three, "sfu") {
 		t.Errorf("generator 3 coverage lists an option it cannot draw:\n%s", three)
+	}
+}
+
+func TestSignalExit(t *testing.T) {
+	if got := signalExit(os.Interrupt); got != 130 {
+		t.Errorf("SIGINT exit = %d, want 130", got)
+	}
+	if got := signalExit(syscall.SIGTERM); got != 143 {
+		t.Errorf("SIGTERM exit = %d, want 143", got)
+	}
+}
+
+func TestTeardownAfterSignal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "teardown")
+	code := teardownAfterSignal(syscall.SIGTERM, func() error {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := f.WriteString("x"); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	}, io.Discard)
+	if code != 143 {
+		t.Errorf("exit = %d, want 143", code)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); got != "x" {
+		t.Errorf("teardown output = %q, want one run", got)
 	}
 }
 

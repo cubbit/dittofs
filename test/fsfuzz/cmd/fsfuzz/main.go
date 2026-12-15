@@ -150,10 +150,10 @@ func fixtureCmd(args []string) error {
 		return fmt.Errorf("--dut %q: want dfs or ref", f.dut)
 	}
 	n := nfsConfig(f)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	switch args[0] {
 	case "up":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		// decision: the SMB fixture refuses --dut dfs until it gains a DittoFS
 		// backend. dt's Unserved keeps the cell not run while the node serves
 		// no SMB; once it does, the cell goes red until that backend lands,
@@ -189,6 +189,14 @@ func fixtureCmd(args []string) error {
 		fmt.Printf("fixture up: ref %s, dut %s\n", env.RefRoot, env.DutRoot)
 		return nil
 	case "down":
+		ctx, cancel := context.WithTimeout(context.Background(), nfsfixture.TeardownTimeout)
+		defer cancel()
+		// decision: once down starts, swallowing a second interrupt lets the
+		// bounded teardown finish instead of leaving nfsd behind. The timeout
+		// is the stop, and a later up or down reclaims if it expires.
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigs)
 		b, err := openBackend(f.proto, &c, &n)
 		if err != nil {
 			return err
@@ -211,6 +219,24 @@ func fixtureCmd(args []string) error {
 	}
 	usage()
 	return nil
+}
+
+func signalExit(s os.Signal) int {
+	switch s {
+	case os.Interrupt:
+		return 130
+	case syscall.SIGTERM:
+		return 143
+	default:
+		return 2
+	}
+}
+
+func teardownAfterSignal(sig os.Signal, teardown func() error, log io.Writer) int {
+	if err := teardown(); err != nil && log != nil {
+		fmt.Fprintf(log, "fsfuzz: teardown after %v: %v\n", sig, err)
+	}
+	return signalExit(sig)
 }
 
 func runCmd(args []string) (int, error) {
@@ -275,6 +301,35 @@ func runCmd(args []string) (int, error) {
 	}
 	defer r.Close()
 	r.SetKnown(known)
+	// decision: only the NFS fixture holds the host's port 2049, so only a
+	// cancelled NFS run has kernel nfsd to stop; SMB containers stay as they
+	// are. The signal handler closes workers, unmounts and stops nfsd before
+	// exiting; a normal return waits for it if the signal has arrived.
+	teardown, hasTeardown := b.(interface{ Teardown() error })
+	if env.Proto == "nfs" && hasTeardown {
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigs)
+		done := make(chan struct{})
+		defer close(done)
+		interrupted := make(chan struct{})
+		defer func() {
+			select {
+			case <-interrupted:
+				select {}
+			default:
+			}
+		}()
+		go func() {
+			select {
+			case sig := <-sigs:
+				close(interrupted)
+				r.Close()
+				os.Exit(teardownAfterSignal(sig, teardown.Teardown, os.Stderr))
+			case <-done:
+			}
+		}()
+	}
 	// The fixture may still carry the option set a previous run left mounted;
 	// the probes and the first round assume the fixed one.
 	if err := r.EnsureMount(nil); err != nil {

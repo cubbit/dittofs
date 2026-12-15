@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,9 +38,14 @@ type Config struct {
 
 const (
 	refIP      = "127.0.0.1"
+	nfsAddr    = "127.0.0.1:2049"
 	fsidRef    = "8701"
 	fsidDut    = "8702"
 	exportBase = "rw,sync,no_subtree_check,no_root_squash,secure,sec=sys"
+
+	// TeardownTimeout bounds a stop that follows cancellation, leaving room
+	// under the harness's two-minute grace before it sends SIGKILL.
+	TeardownTimeout = 90 * time.Second
 )
 
 func (c Config) exportRoot() string { return filepath.Join(c.State, "export") }
@@ -57,6 +63,62 @@ func threads() int {
 	}
 	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	return n
+}
+
+// listening reports whether addr accepts a TCP connection.
+func listening(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// stopUntilQuiet runs stop until busy is false or tries are spent, pausing
+// between tries. It returns false and the last stop error when the port stays
+// busy, so the caller can keep its claim for a later reclaim.
+func stopUntilQuiet(ctx context.Context, tries int, pause time.Duration, stop func(context.Context) error, busy func() bool) (bool, error) {
+	var lastErr error
+	for i := 0; i < tries; i++ {
+		if err := stop(ctx); err != nil {
+			lastErr = err
+		} else {
+			lastErr = nil
+		}
+		if !busy() {
+			return true, nil
+		}
+		if i == tries-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
+	return false, lastErr
+}
+
+type upAction int
+
+const (
+	upProceed upAction = iota
+	upReclaim
+	upRefuse
+)
+
+// upDecision decides what Up does when precondition finds threads running:
+// reclaim only a this-boot claim whose recorded threads are still alive.
+func upDecision(markerOwned, ownsNFSD bool, threads int) upAction {
+	if threads == 0 {
+		return upProceed
+	}
+	if markerOwned && ownsNFSD {
+		return upReclaim
+	}
+	return upRefuse
 }
 
 // saveNFSDTimings records the namespace's grace and lease times before
@@ -385,7 +447,7 @@ func nfsdVersions(list string, want []string) (flags []string, missing []string)
 }
 
 // Up exports and mounts the reference, and the Dut side.
-func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
+func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("the NFS fixture must run as root")
 	}
@@ -404,12 +466,23 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 		return nil, errors.New("the DittoFS side needs --dut-server, --dut-port and --dut-export")
 	}
 	if err := precondition(ctx); err != nil {
-		if c.markerOwned() {
-			// The marker stays: it is what lets `down` stop the nfsd an
-			// earlier run of this fixture left.
-			return nil, fmt.Errorf("%w; an earlier fixture run may still be up: run `fsfuzz fixture down --proto nfs`", err)
+		if errors.Is(err, errNFSDRunning) && upDecision(c.markerOwned(), c.ownsNFSD(), threads()) == upReclaim {
+			if c.Log != nil {
+				fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
+			}
+			if derr := Down(ctx, c); derr != nil {
+				return nil, errors.Join(err, derr)
+			}
+			err = precondition(ctx)
 		}
-		return nil, err
+		if err != nil {
+			if c.markerOwned() {
+				// The marker stays: it is what lets `down` stop the nfsd an
+				// earlier run of this fixture left.
+				return nil, fmt.Errorf("%w; an earlier fixture run may still be up: run `fsfuzz fixture down --proto nfs`", err)
+			}
+			return nil, err
+		}
 	}
 	// No nfsd runs now, so any marker is stale. Clear stale mounts without
 	// touching a server, then drop the marker.
@@ -417,13 +490,30 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 		_ = c.unmountAll(ctx)
 		_ = os.Remove(c.marker())
 	}
+	defer func() {
+		// decision: any failure after claiming the marker rolls back the
+		// partial Up, so a failed or cancelled start never leaves nfsd or its
+		// exports behind. The marker proves the server is this fixture's
+		// before Down touches it.
+		if err == nil || !c.markerOwned() {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TeardownTimeout)
+		defer cancel()
+		if derr := Down(cleanupCtx, c); derr != nil {
+			err = errors.Join(err, fmt.Errorf("rolling back fixture up: %w", derr))
+		}
+	}()
 	if err := c.exportAndStart(ctx); err != nil {
 		return nil, err
 	}
 	if err := c.mountAll(ctx, nil); err != nil {
 		return nil, err
 	}
-	env := &fuzz.Env{Proto: "nfs", Dut: c.Dut, Vers: c.Vers,
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	env = &fuzz.Env{Proto: "nfs", Dut: c.Dut, Vers: c.Vers,
 		Server: c.Server, Port: c.Port, Export: c.Export,
 		RefRoot: c.refMount(), DutRoot: c.dutMount(),
 		Auth: "local", Users: map[string]fuzz.UserCred{
@@ -442,6 +532,8 @@ func Up(ctx context.Context, c Config) (*fuzz.Env, error) {
 	return env, nil
 }
 
+var errNFSDRunning = errors.New("another knfsd is running (threads != 0)")
+
 // precondition refuses a host whose knfsd this fixture would have to
 // reconfigure out from under someone else.
 func precondition(ctx context.Context) error {
@@ -453,7 +545,7 @@ func precondition(ctx context.Context) error {
 		return err
 	}
 	if strings.TrimSpace(string(b)) != "0" {
-		return errors.New("another knfsd is running (threads != 0)")
+		return errNFSDRunning
 	}
 	if _, err := exec.LookPath("exportfs"); err != nil {
 		return errors.New("exportfs is not installed")
@@ -731,8 +823,18 @@ func Down(ctx context.Context, c Config) error {
 	// interrupted before env.json was written may have exported either.
 	_, _ = run(ctx, "exportfs", "-u", refIP+":"+c.dutExport())
 	if c.ownsNFSD() {
-		if err := stopNFSD(ctx, c.State); err != nil {
-			return errors.Join(cleanErr, err)
+		quiet, err := stopUntilQuiet(ctx, 5, time.Second, func(ctx context.Context) error {
+			_, err := run(ctx, "rpc.nfsd", "0")
+			return err
+		}, func() bool { return threads() > 0 || listening(nfsAddr) })
+		if !quiet {
+			if err == nil {
+				err = errors.New("port 2049 is still busy")
+			}
+			return errors.Join(cleanErr, err, fmt.Errorf("port 2049 still busy after rpc.nfsd 0; the claim %s stays so the next up or down reclaims it", c.marker()))
+		}
+		if err := restoreNFSDTimings(c.State); err != nil {
+			cleanErr = errors.Join(cleanErr, err)
 		}
 	} else if threads() > 0 {
 		// decision: keep the marker and the saved timings until an operator
@@ -798,6 +900,16 @@ func (b *Backend) Up(ctx context.Context) (*fuzz.Env, error) { return Up(ctx, *b
 func (b *Backend) Down(ctx context.Context) error            { return Down(ctx, *b.C) }
 func (b *Backend) Load() (*fuzz.Env, error)                  { return Load(*b.C) }
 func (b *Backend) Hooks() fuzz.Hooks                         { return Hooks{C: *b.C} }
+
+// Teardown stops what a cancelled run left, bounded so it finishes under the
+// harness's grace period.
+func Teardown(c Config) error {
+	ctx, cancel := context.WithTimeout(context.Background(), TeardownTimeout)
+	defer cancel()
+	return Down(ctx, c)
+}
+
+func (b *Backend) Teardown() error { return Teardown(*b.C) }
 
 // Hooks implements fuzz.Hooks for the NFS fixture.
 type Hooks struct{ C Config }

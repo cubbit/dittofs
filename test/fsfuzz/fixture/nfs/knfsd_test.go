@@ -3,10 +3,14 @@
 package fixture
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMountOptions(t *testing.T) {
@@ -153,6 +157,152 @@ func TestMarkerOwned(t *testing.T) {
 	}
 	if c.markerOwned() {
 		t.Error("another boot's marker owned")
+	}
+}
+
+func TestListening(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if !listening(addr) {
+		t.Fatal("listening = false while listener is open")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if listening(addr) {
+		t.Fatal("listening = true after listener closed")
+	}
+}
+
+func TestStopUntilQuiet(t *testing.T) {
+	openListener := func(t *testing.T) (string, net.Listener) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln.Addr().String(), ln
+	}
+
+	t.Run("becomes quiet on a later try", func(t *testing.T) {
+		addr, ln := openListener(t)
+		calls := 0
+		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
+			calls++
+			if calls == 2 {
+				return ln.Close()
+			}
+			return nil
+		}, func() bool { return listening(addr) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !quiet {
+			t.Fatal("quiet = false, want true once the listener closed")
+		}
+		if calls != 2 {
+			t.Errorf("stop called %d times, want 2", calls)
+		}
+		if listening(addr) {
+			t.Error("listener still answers after quiet was reported")
+		}
+	})
+
+	t.Run("stays busy after all tries", func(t *testing.T) {
+		addr, _ := openListener(t)
+		calls := 0
+		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
+			calls++
+			return nil
+		}, func() bool { return listening(addr) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quiet {
+			t.Fatal("quiet = true while listener is still open")
+		}
+		if calls != 3 {
+			t.Errorf("stop called %d times, want 3", calls)
+		}
+		if !listening(addr) {
+			t.Error("listener stopped when stop did nothing")
+		}
+	})
+
+	t.Run("cancelled context returns promptly", func(t *testing.T) {
+		addr, _ := openListener(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := stopUntilQuiet(ctx, 3, time.Hour, func(context.Context) error {
+				return nil
+			}, func() bool { return listening(addr) })
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("stopUntilQuiet did not return after context cancellation")
+		}
+	})
+}
+
+func TestUpDecision(t *testing.T) {
+	for _, tc := range []struct {
+		owned, owns bool
+		threads     int
+		want        upAction
+	}{
+		{false, false, 0, upProceed},
+		{true, true, 0, upProceed},
+		{true, true, 8, upReclaim},
+		{true, false, 8, upRefuse},
+		{false, true, 8, upRefuse},
+		{false, false, 8, upRefuse},
+	} {
+		if got := upDecision(tc.owned, tc.owns, tc.threads); got != tc.want {
+			t.Errorf("upDecision(owned=%v, owns=%v, threads=%d) = %v, want %v",
+				tc.owned, tc.owns, tc.threads, got, tc.want)
+		}
+	}
+}
+
+func TestDownForeignBootClearsMarkerWithoutNFSD(t *testing.T) {
+	id := bootID()
+	if id == "" {
+		t.Skip("no boot id")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := Config{State: dir}
+	if err := os.WriteFile(c.marker(), []byte("not-"+id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.envFile(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Down(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.marker()); !os.IsNotExist(err) {
+		t.Errorf("foreign marker still present: %v", err)
+	}
+	if _, err := os.Stat(c.envFile()); !os.IsNotExist(err) {
+		t.Errorf("foreign env still present: %v", err)
 	}
 }
 

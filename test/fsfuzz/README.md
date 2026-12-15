@@ -39,8 +39,10 @@ first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
-reports not run instead. A timed-out run stops before `fixture down`, so on a host you keep, run
-`/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
+reports not run instead. A cancelled or timed-out NFS `run` or `fixture up` stops the kernel nfsd
+it started and removes its exports before exiting; a later NFS `fixture up` reclaims a this-boot
+server a killed run left. An SMB timed-out run still stops before `fixture down`, so on a host
+you keep, run `/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
 before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
 that change added: run `fixture down` and `fixture up` again, since `fixture up` rebuilds it.
 
