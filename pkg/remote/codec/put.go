@@ -33,7 +33,7 @@ import (
 // overlapping Attempts range src at once, so each range must yield buffers
 // of its own.
 func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) *Put {
-	return &Put{s: s, name: name, nonce: nonce, pin: pin, src: src, slot: make(chan struct{}, 1)}
+	return &Put{s: s, name: name, nonce: nonce, pin: pin, src: src, slot: make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
 // Put is one block's put across the syncer's tries (RFC 4 §4.3). It keeps its
@@ -63,6 +63,17 @@ type Put struct {
 	mu     sync.Mutex
 	plan   *plan   // the plan kept across Attempts, nil until one is planned or after a drop
 	stored *header // the header of the plan the first Attempt to return nil sent
+
+	// running counts the Attempts under way, and parked those of them whose
+	// put returned nil and that wait for the rest before returning. corrupt
+	// counts the puts that returned remote.ErrCorrupt, and clean is that count
+	// as it stood when the last put to store the block started, set only when
+	// no put returned remote.ErrCorrupt while it ran: the store holds a
+	// checked block while clean equals corrupt. changed is closed, and
+	// replaced, at each change of them.
+	running, parked int
+	corrupt, clean  uint64
+	changed         chan struct{}
 }
 
 // plan is what an Attempt sends: the header, its index's lengths and offsets
@@ -88,8 +99,10 @@ type plan struct {
 // attempt the syncer's Upload runs (RFC 4 §4.3, RFC 3 §1.3).
 //
 // Two Attempts of one Put may overlap, when the syncer retries a slow try
-// before the first has returned, and are safe when they do. An Attempt whose
-// ctx has ended drops its chunk buffers before it returns.
+// before the first has returned, and are safe when they do; on a store that
+// takes no checksum, one whose put stored the block returns only once the
+// others have, putting it again after a corrupt put of theirs (settle). An
+// Attempt whose ctx has ended drops its chunk buffers before it returns.
 func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	s := p.s
 	var took time.Duration
@@ -97,6 +110,17 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		return fmt.Errorf("codec: block format version %d is not one this binary writes: %w", s.cfg.Version, remote.ErrInvalid)
 	}
 
+	// Counted from here, so an Attempt still waiting for the plan is one
+	// that settle waits for.
+	p.mu.Lock()
+	p.running++
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.running--
+		p.signal()
+		p.mu.Unlock()
+	}()
 	buf := make([]byte, 0, p.pin.MaxEncodedLen(s.cfg.MaxChunk))
 	pl, err := p.planned(ctx, buf, &took)
 	if err != nil {
@@ -108,10 +132,27 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	// Record it if codec_seconds must also count the CPU a failed plan spent.
 	defer func() { s.rec.Took(remote.DirPut, took) }()
 
+	for {
+		if err := p.put(ctx, m, pl, buf, &took); err != nil || pl.sum != nil {
+			return err
+		}
+		again, err := p.settle(ctx)
+		if !again {
+			return err
+		}
+	}
+}
+
+// put sends pl once, in one remote Put, and records its outcome.
+func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, took *time.Duration) error {
+	s := p.s
+	p.mu.Lock()
+	gen := p.corrupt
+	p.mu.Unlock()
 	body := p.send(ctx, m, pl, buf)
-	defer body.close(&took) // a store that panics still ends the pull over src
-	err = s.st.Put(ctx, p.name, body, pl.size, pl.sum)
-	sent := body.close(&took)
+	defer body.close(took) // a store that panics still ends the pull over src
+	err := s.st.Put(ctx, p.name, body, pl.size, pl.sum)
+	sent := body.close(took)
 	if errors.Is(err, remote.ErrCorrupt) {
 		// decision: the plan is dropped only while it is, by identity, still
 		// the one this Attempt sent, so a slow try failing late cannot drop a
@@ -124,6 +165,8 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		if p.plan == pl && !pl.stored {
 			p.plan = nil
 		}
+		p.corrupt++
+		p.signal()
 		p.mu.Unlock()
 	}
 	if err != nil {
@@ -144,8 +187,63 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if p.plan == nil || !p.plan.stored {
 		p.plan = pl
 	}
+	if p.corrupt == gen {
+		p.clean = gen
+	}
 	p.mu.Unlock()
 	return nil
+}
+
+// settle holds an Attempt whose put just stored the block, on a store that
+// takes no checksum, until every other Attempt of the Put has returned or is
+// held here too, and then reports whether to put the block again: when a put
+// returned remote.ErrCorrupt after, or while, the last put that stored the
+// block ran. Such a store compares a digest only after the service stored
+// the body, as the S3 store does an ETag, so an older Attempt's corrupt put
+// can land over a block a later one stored; no Attempt returns nil while
+// those bytes may stand. A store that takes a checksum has the service refuse
+// a corrupt body, which then stores nothing, so it is not held. An Attempt
+// whose ctx ends while it is held returns the ctx's error.
+//
+// decision: the order in which the store returned two overlapping puts is
+// taken as the order in which the service applied them, and only puts that
+// returned remote.ErrCorrupt are counted: a put whose ctx ended before the
+// service answered, which the service may still apply later, is not, so its
+// corrupt bytes can stand, which reads then report corrupt (the S3 store's
+// ETag check says the same). An Attempt held here holds its worker until the
+// older Attempts return, which Upload waits for anyway (RFC 3 §1.3), and an
+// Attempt that starts once another has returned nil is waited for by none,
+// since the syncer starts none after a nil. Count every put that returned no
+// answer, and put again after it, if a service is seen applying a put after
+// the client gave it up.
+func (p *Put) settle(ctx context.Context) (again bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.parked++
+	p.signal()
+	for p.parked < p.running {
+		ch := p.changed
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		p.mu.Lock()
+		if err != nil {
+			p.parked--
+			p.signal()
+			return false, err
+		}
+	}
+	p.parked--
+	return p.clean != p.corrupt, nil
+}
+
+// signal wakes every Attempt held in settle, under p.mu.
+func (p *Put) signal() {
+	close(p.changed)
+	p.changed = make(chan struct{})
 }
 
 // planned is the Put's kept plan, or a new one planned and kept, under the

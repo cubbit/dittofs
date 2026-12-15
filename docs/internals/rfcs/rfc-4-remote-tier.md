@@ -864,8 +864,11 @@ store opened from one configuration shares that configuration's client
 
   > decision: a retry *intends* identical bytes, but bytes corrupted in transit
   > are caught before storage only by a service that checks the put's checksum.
-  > The block is committed only after a put of it succeeded, so a corrupt retry
-  > caught by the digest never reaches a committed block. What remains is a
+  > A corrupt put the digest catches has already replaced the stored object,
+  > a block an overlapping try stored included, so the codec's put holds a try
+  > whose put succeeded until the overlapping ones return, and puts the block
+  > again after one the digest caught ([below](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)): the block is committed
+  > only on bytes no caught corrupt put followed. What remains is a
   > **delayed duplicate** of the same attempt's put — a request the client gave
   > up on that the service applies after a later retry succeeded and the block
   > was committed — carrying a transit error: on a digest-only service nothing
@@ -963,7 +966,14 @@ A `Put` keeps the measured lengths and checksum across its `Attempt`s, so a
 retry only sends, and drops them after an `Attempt` that ends in `ErrCorrupt`,
 unless the plan has already stored the block, so the next one measures again. Two `Attempt`s of one `Put` can overlap, when
 the syncer retries a slow try before the first has returned, and **MUST** be
-safe when they do. An `Attempt`
+safe when they do. Where the store takes no checksum and compares a digest
+only after the service stored the body ([C.3](#C.3%20How%20the%20contract%20maps%20to%20S3)), an older try's corrupt put can
+land over the block a later try stored, and return `ErrCorrupt` after it. So
+there an `Attempt` whose put stored the block waits until every overlapping
+`Attempt` of the `Put` has returned or stored the block too, and puts the block
+again when one ended in `ErrCorrupt` after, or while, the last put that stored
+it ran: an `Attempt` returns `nil` only on bytes no caught corrupt put
+followed. An `Attempt`
 whose `ctx` has ended drops its chunk buffers before it returns. The syncer sees
 none of this: it runs `Attempt` and reads only what it reports to its `Meter`
 ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)).
