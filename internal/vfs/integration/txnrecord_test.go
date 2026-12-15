@@ -4,23 +4,29 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
+	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/metadata/kv/keys"
 )
 
 // txnKeys is what the final attempt of one committed transaction wrote, by
-// class: an overwrite record (existence), a file record (size), a journal's
-// sync mark (marks), or any key that is not an overwrite record (other, a
-// file record and a sync mark included).
+// class: an overwrite record (existence), a watched file's record (size, and
+// files counts them), a journal's sync mark (marks), or any key that is not an
+// overwrite record (other, a file record and a sync mark included). straddled
+// says the record was emptied while the transaction was under way.
 type txnKeys struct {
 	existence, size, marks, other bool
+	files                         int
+	straddled                     bool
 }
 
 // txnRecord passes every call through to the store's kv.KV and records, for
 // each Update that committed, whether its final attempt wrote an existence key
 // (an overwrite record, F‖share‖file‖ov), a size key (the file record,
-// F‖share‖file), a sync mark key (J‖journal‖sm‖stream), only other keys, or
+// F‖share‖file, of a watched file once watch was called), a sync mark key
+// (J‖journal‖sm‖stream), only other keys, or
 // several of them. Earlier attempts the backend retried count for nothing. It
 // answers nothing in the store's place: it is the pass-through record a test
 // may assert on, beside kv.Counting.
@@ -38,13 +44,16 @@ type txnRecord struct {
 
 	mu       sync.Mutex
 	recorded []txnKeys
+	watched  map[entity.FileID]bool // nil: every file record is a size
+	drains   int                    // how many times the record was emptied
 }
 
 // recordTxn notes the keys one attempt of a transaction writes.
 type recordTxn struct {
 	kv.Txn
 
-	seen *txnKeys
+	seen    *txnKeys
+	watched map[entity.FileID]bool
 }
 
 func (t recordTxn) Set(key, value []byte) error {
@@ -63,8 +72,9 @@ func (t recordTxn) note(key []byte) {
 	switch {
 	case existenceKey(key):
 		t.seen.existence = true
-	case sizeKey(key):
+	case sizeKey(key) && (t.watched == nil || t.watched[fileOf(key)]):
 		t.seen.size, t.seen.other = true, true
+		t.seen.files++
 	case syncMarkKey(key):
 		t.seen.marks, t.seen.other = true, true
 	default:
@@ -72,13 +82,33 @@ func (t recordTxn) note(key []byte) {
 	}
 }
 
+// watch makes only the records of ids sizes from now on, so a file record
+// the store writes for another reason, a directory's fold or a file the
+// benchmark does not write, reads as other. Transactions recorded before stay
+// as they were classified.
+func (r *txnRecord) watch(ids []entity.FileID) {
+	watched := make(map[entity.FileID]bool, len(ids))
+	for _, id := range ids {
+		watched[id] = true
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.watched = watched
+}
+
 func (r *txnRecord) Update(ctx context.Context, fn func(kv.Txn) error) error {
+	r.mu.Lock()
+	watched, drains := r.watched, r.drains
+	r.mu.Unlock()
+
 	var seen txnKeys
 
 	err := r.KV.Update(ctx, func(t kv.Txn) error {
 		seen = txnKeys{}
 
-		return fn(recordTxn{Txn: t, seen: &seen})
+		return fn(recordTxn{Txn: t, seen: &seen, watched: watched})
 	})
 	if err != nil {
 		return err
@@ -87,6 +117,7 @@ func (r *txnRecord) Update(ctx context.Context, fn func(kv.Txn) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	seen.straddled = r.drains != drains
 	r.recorded = append(r.recorded, seen)
 
 	return nil
@@ -100,8 +131,21 @@ func (r *txnRecord) takeTxns() []txnKeys {
 
 	recorded := r.recorded
 	r.recorded = nil
+	r.drains++
 
 	return recorded
+}
+
+// window runs wait as a measurement window and returns the watched files'
+// existence commits of it, with how long it lasted. The clock starts before the
+// record is emptied, so that length covers every commit counted.
+func (r *txnRecord) window(wait func()) (commits []int, took time.Duration) {
+	start := time.Now()
+
+	r.takeTxns()
+	wait()
+
+	return existenceCommits(r.takeTxns()), time.Since(start)
 }
 
 // take returns the committed transactions since the last take, those that
@@ -121,9 +165,12 @@ func (r *txnRecord) take() (engine, mixed int) {
 	return engine, mixed
 }
 
+// kindLen is the length of a key's leading kind byte.
+const kindLen = 1
+
 // fileRecordLen is the length of F‖share‖file, the file record's key; a key
 // under it has a sub-kind byte after.
-const fileRecordLen = 1 + 2*keys.IDLen
+const fileRecordLen = kindLen + 2*keys.IDLen
 
 // journalKeyLen is the length of J‖journal, a journal record's key prefix;
 // the sub-kind byte follows it.
@@ -152,19 +199,25 @@ func syncMarkKey(key []byte) bool {
 	return len(key) == journalKeyLen+1+syncMarkStreamLen && key[0] == keys.KindJ && key[journalKeyLen] == keys.JSm
 }
 
+// fileOf is the file ID of a file record, F‖share‖file.
+func fileOf(key []byte) entity.FileID {
+	return entity.FileID(key[kindLen+keys.IDLen : fileRecordLen])
+}
+
 // appendBurstError checks the transactions committed while the 64 fsyncs of an
 // appending burst ran, in a composition whose existence timer cannot come due
-// in the window: no transaction may write a file record (a size), the
-// existence commit RFC 8 §15.4's B5 forbids on an fsync's path. It answers how
-// many transactions wrote a sync mark, the group commit's marks, and how many
-// wrote neither, such as the composition's usage fold, which it leaves
+// in the window: no transaction may write a watched file's record (a size),
+// the existence commit RFC 8 §15.4's B5 forbids on an fsync's path. It answers
+// how many transactions wrote a sync mark, the group commit's marks, and how
+// many wrote neither, such as the composition's usage fold, a directory's fold
+// or the record of a file the benchmark does not write, which it leaves
 // unbounded.
 //
 // decision: marks transactions are the journal reporting its sync marks, the
 // node's real behaviour, and are outside the bound. The others run on no
 // fsync's path, so they are counted apart, not as marks: syncAndCommit returns
 // before committing an empty batch (pkg/engine/groupcommit.go:953), and the
-// usage fold is the only other writer in this composition. A third writer in
+// folds are the only other writers in this composition. A third writer in
 // the composition, or an fsync that waits on one of the others, reopens it.
 func appendBurstError(txns []txnKeys) (marks, others int, err error) {
 	sizes := 0
@@ -188,4 +241,22 @@ func appendBurstError(txns []txnKeys) (marks, others int, err error) {
 	}
 
 	return marks, others, nil
+}
+
+// existenceCommits returns, for each transaction that wrote a watched file's
+// record, how many it wrote: the existence commits of the watched files, one
+// entry per transaction, so a round split in two shows as two entries. A
+// transaction already under way when the record was emptied is left out, even
+// one that lands inside the window: the count may miss one commit at the
+// window's start, never count one from before it.
+func existenceCommits(txns []txnKeys) []int {
+	var files []int
+
+	for _, t := range txns {
+		if t.size && !t.straddled {
+			files = append(files, t.files)
+		}
+	}
+
+	return files
 }

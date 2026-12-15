@@ -1,9 +1,11 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -143,9 +145,9 @@ func TestTxnRecordClassifiesCommittedTransactions(t *testing.T) {
 	}
 
 	want := []txnKeys{
-		{size: true, other: true},
+		{size: true, other: true, files: 1},
 		{marks: true, other: true},
-		{existence: true, size: true, other: true},
+		{existence: true, size: true, other: true, files: 1},
 	}
 	if got := rec.takeTxns(); !slices.Equal(got, want) {
 		t.Fatalf("takeTxns = %+v, want %+v", got, want)
@@ -183,23 +185,7 @@ func TestTakeAndTakeTxnsShareOneReset(t *testing.T) {
 // existenceKey, sizeKey and syncMarkKey fails here, which TestKeyClassifiers'
 // own key builders cannot show.
 func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
-	rec := &txnRecord{}
-	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
-		db, err := badgerkv.Open(badgerkv.Options{Dir: tb.TempDir()})
-		if err != nil {
-			tb.Fatalf("open the store: %v", err)
-		}
-
-		tb.Cleanup(func() {
-			_ = db.Close()
-		})
-
-		rec.KV = db
-
-		return rec
-	})
-
-	rec.takeTxns()
+	rec, fs := recordedFS(t)
 
 	_, made := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
 	if got := countOf(rec.takeTxns()); got.size != 1 || got.existence != 0 {
@@ -213,23 +199,7 @@ func TestTxnRecordClassifiesTheStoresOwnKeys(t *testing.T) {
 	version := made.Version.Counter()
 	commit := func(counter uint64) {
 		t.Helper()
-
-		op := metadata.PendingOp{
-			Version: entity.VersionOf(counter),
-			Kind:    metadata.OpWrite,
-			Extent:  entity.Extent{Length: 4096},
-			Mtime:   time.Now(),
-			Ctime:   time.Now(),
-		}
-
-		failed, err := fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{
-			Share: fs.Share.ID,
-			File:  made.ID,
-			Ops:   []metadata.PendingOp{op},
-		}}, nil)
-		if err != nil || failed[made.ID] != nil {
-			t.Fatalf("commit existence: %v, %v", err, failed[made.ID])
-		}
+		commitWrite(t, fs, made.ID, counter)
 	}
 
 	commit(version + 1)
@@ -324,5 +294,247 @@ func TestAppendBurstError(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+// recordedFS is a store as the bench builds it, over a record around a real
+// badger, with the record emptied of the store's own setup.
+func recordedFS(t *testing.T) (*txnRecord, *metadatatest.FS) {
+	t.Helper()
+
+	rec := &txnRecord{}
+	fs := metadatatest.NewFS(t, func(tb testing.TB) kv.KV {
+		db, err := badgerkv.Open(badgerkv.Options{Dir: tb.TempDir()})
+		if err != nil {
+			tb.Fatalf("open the store: %v", err)
+		}
+
+		tb.Cleanup(func() {
+			_ = db.Close()
+		})
+
+		rec.KV = db
+
+		return rec
+	})
+
+	rec.takeTxns()
+
+	return rec, fs
+}
+
+// commitWrite commits the existence of one 4 KiB write of file at version
+// counter, as the engine's group commit does.
+func commitWrite(t *testing.T, fs *metadatatest.FS, file entity.FileID, counter uint64) {
+	t.Helper()
+
+	op := metadata.PendingOp{
+		Version: entity.VersionOf(counter),
+		Kind:    metadata.OpWrite,
+		Extent:  entity.Extent{Length: 4096},
+		Mtime:   time.Now(),
+		Ctime:   time.Now(),
+	}
+
+	failed, err := fs.Store.Existence().Commit(t.Context(), []metadata.PendingExistence{{
+		Share: fs.Share.ID,
+		File:  file,
+		Ops:   []metadata.PendingOp{op},
+	}}, nil)
+	if err != nil || failed[file] != nil {
+		t.Fatalf("commit existence: %v, %v", err, failed[file])
+	}
+}
+
+// fileRecordOf builds F‖share‖file with the share's bytes unlike any file
+// ID the tests use, so a file ID read from the wrong offset cannot match.
+func fileRecordOf(file entity.FileID) []byte {
+	key := keys.ID([]byte{keys.KindF}, bytes.Repeat([]byte{0xaa}, keys.IDLen))
+
+	return keys.ID(key, file[:])
+}
+
+// TestTxnRecordWatchesOnlyTheGivenFiles: once watching, a transaction is a
+// size only for a watched file's record, however many other keys it wrote,
+// and a record of any other file reads as other.
+func TestTxnRecordWatchesOnlyTheGivenFiles(t *testing.T) {
+	db, err := badgerkv.Open(badgerkv.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+
+	t.Cleanup(func() {
+		_ = db.Close()
+	})
+
+	watched, unwatched := entity.FileID{1}, entity.FileID{2}
+	rec := &txnRecord{KV: db}
+	rec.watch([]entity.FileID{watched})
+
+	set := func(keys ...[]byte) {
+		t.Helper()
+
+		if err := rec.Update(t.Context(), func(tx kv.Txn) error {
+			for _, key := range keys {
+				if err := tx.Set(key, []byte("v")); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	set(syncMarkKeyOf(), fileRecordOf(unwatched), fileRecordOf(watched), shareKeyOf(keys.SVf))
+	set(fileRecordOf(unwatched), fileRecordOf(entity.FileID{3}))
+
+	want := []txnKeys{
+		{size: true, marks: true, other: true, files: 1},
+		{other: true},
+	}
+
+	got := rec.takeTxns()
+	if !slices.Equal(got, want) {
+		t.Fatalf("takeTxns = %+v, want %+v", got, want)
+	}
+
+	if commits := existenceCommits(got); !slices.Equal(commits, []int{1}) {
+		t.Fatalf("existenceCommits = %v, want [1]: the watched record's transaction alone", commits)
+	}
+}
+
+func TestExistenceCommits(t *testing.T) {
+	commit := txnKeys{size: true, other: true, files: 64}
+	fold := txnKeys{other: true}
+
+	for _, tc := range []struct {
+		name string
+		txns []txnKeys
+		want []int
+	}{
+		{"nothing committed", nil, nil},
+		{"folds alone", []txnKeys{fold, fold}, nil},
+		{"the probed window", []txnKeys{commit, fold, fold, fold, commit}, []int{64, 64}},
+		{
+			"a round split in two",
+			[]txnKeys{{size: true, files: 40}, {size: true, files: 24}},
+			[]int{40, 24},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := existenceCommits(tc.txns); !slices.Equal(got, tc.want) {
+				t.Fatalf("existenceCommits = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTxnRecordIgnoresAFoldOfTheirDirectory runs the fold the node runs every
+// second over the directory the bench's files were created in: it rewrites
+// the directory's record, which no watched file is, so neither the fsync
+// burst check nor the existence count sees it, while an existence commit of
+// a watched file still counts once.
+func TestTxnRecordIgnoresAFoldOfTheirDirectory(t *testing.T) {
+	rec, fs := recordedFS(t)
+
+	ids := make([]entity.FileID, 4)
+	versions := make([]uint64, len(ids))
+
+	for i := range ids {
+		_, made := fs.Create(t, fs.Admin, fs.Root, fmt.Sprintf("f%d", i), metadata.Regular(0o644))
+		ids[i], versions[i] = made.ID, made.Version.Counter()
+	}
+
+	fold := func() []txnKeys {
+		t.Helper()
+
+		folded, err := fs.Store.Nodes().FoldDeltas(t.Context())
+		if err != nil || folded.Dirs != 1 {
+			t.Fatalf("fold = %+v, %v, want the root folded", folded, err)
+		}
+
+		return rec.takeTxns()
+	}
+
+	rec.takeTxns()
+
+	if got := countOf(fold()); got.size != 1 {
+		t.Fatalf("an unwatched fold: %d size transactions, want the directory's record", got.size)
+	}
+
+	// One more create, so the directory owes a fold again.
+	fs.Create(t, fs.Admin, fs.Root, "more", metadata.Regular(0o644))
+	rec.watch(ids)
+	rec.takeTxns()
+
+	txns := fold()
+	if _, _, err := appendBurstError(txns); err != nil {
+		t.Fatalf("appendBurstError over the fold = %v, want nil", err)
+	}
+
+	if commits := existenceCommits(txns); len(commits) != 0 {
+		t.Fatalf("existenceCommits over the fold = %v, want none", commits)
+	}
+
+	commitWrite(t, fs, ids[2], versions[2]+1)
+
+	if commits := existenceCommits(rec.takeTxns()); !slices.Equal(commits, []int{1}) {
+		t.Fatalf("existenceCommits over an append = %v, want [1]", commits)
+	}
+}
+
+// TestTxnRecordResetAtTheWindowStart: a create recorded before the watch was
+// classified with every file record a size, so a window that does not empty
+// the record at its start counts it. The bench measures through window, which
+// empties it, so a watched commit before its start is not counted and the one
+// inside it is.
+func TestTxnRecordResetAtTheWindowStart(t *testing.T) {
+	rec, fs := recordedFS(t)
+
+	_, made := fs.Create(t, fs.Admin, fs.Root, "f", metadata.Regular(0o644))
+	rec.watch([]entity.FileID{made.ID})
+
+	if commits := existenceCommits(rec.takeTxns()); len(commits) != 1 {
+		t.Fatalf("existenceCommits with no reset = %v, want the create counted once", commits)
+	}
+
+	_, again := fs.Create(t, fs.Admin, fs.Root, "g", metadata.Regular(0o644))
+	rec.watch([]entity.FileID{made.ID, again.ID})
+	// The write phase commits before the window.
+	commitWrite(t, fs, made.ID, made.Version.Counter()+1)
+
+	commits, _ := rec.window(func() {
+		commitWrite(t, fs, again.ID, again.Version.Counter()+1)
+	})
+	if !slices.Equal(commits, []int{1}) {
+		t.Fatalf("window = %v, want [1]: the window's one commit", commits)
+	}
+}
+
+// TestTxnRecordLeavesOutACommitUnderWayAtTheReset: a transaction under way
+// when the record is emptied may commit before that and be recorded after it,
+// so the existence count leaves it out. The record is emptied from inside the
+// transaction, which needs no second goroutine.
+func TestTxnRecordLeavesOutACommitUnderWayAtTheReset(t *testing.T) {
+	rec, _ := recordedFS(t)
+
+	if err := rec.Update(t.Context(), func(tx kv.Txn) error {
+		rec.takeTxns()
+
+		// A delete is noted as a write and leaves no record for the store's check to read.
+		return tx.Delete(fileKeyOf())
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	txns := rec.takeTxns()
+	if got := countOf(txns); got.size != 1 {
+		t.Fatalf("%d size transactions recorded, want the one under way", got.size)
+	}
+
+	if commits := existenceCommits(txns); len(commits) != 0 {
+		t.Fatalf("existenceCommits = %v, want none: it was under way at the reset", commits)
 	}
 }
