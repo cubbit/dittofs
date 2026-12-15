@@ -65,7 +65,7 @@ func TestApply(t *testing.T) {
 	if got := f.Apply(Attrs{}.WithOwner(alice), time.Time{}); got.Mode != 0o4755 {
 		t.Errorf("chown to self: mode %o", got.Mode)
 	}
-	// Every type but a directory clears them, as Linux does.
+	// Every type but a directory clears them.
 	for _, typ := range []FileType{Symlink, FIFO, Socket, BlockDevice, CharDevice} {
 		s := f
 		s.Type, s.Mode = typ, 0o6555
