@@ -1181,3 +1181,27 @@ func TestUploadRecordsAFirstByteReadyAtTheReturn(t *testing.T) {
 		}
 	})
 }
+
+// A try's ctx is released as its call returns: an Upload whose try stores
+// the block leaves no child in its caller's ctx, which outlives it.
+func TestUploadReleasesEachTrysCtx(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		p := blockOf(e.suite(t), 1, 1, 100)
+		released := make(chan struct{})
+		err := e.f.Upload(t.Context(), p.Name, 1, func(ctx context.Context, m remote.Meter) error {
+			context.AfterFunc(ctx, func() { close(released) })
+			return p.Attempt(ctx, m)
+		})
+		if err != nil {
+			t.Fatalf("Upload = %v, want nil", err)
+		}
+		synctest.Wait()
+		select {
+		case <-released:
+		default:
+			t.Errorf("the try's ctx was not released when Upload returned, want it ended with its call")
+		}
+	})
+}

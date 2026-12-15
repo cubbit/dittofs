@@ -83,11 +83,15 @@ type try struct {
 	returned atomic.Bool
 
 	// Under the half's lock: the try's floor window, which the watchdog
-	// folds, and whether a get try yielded anything, a chunk or an error.
-	// No rule cuts a try that yielded at the first-byte bound or as a slow
-	// tail: the caller's time with what it was given is not the store's,
-	// and a get that yielded is never retried.
-	own     window
+	// folds.
+	own window
+
+	// Whether a get try yielded anything, a chunk or an error: written
+	// under the half's lock on the caller's goroutine, which reads it
+	// without; the watchdog's goroutine reads it under the lock. No rule
+	// cuts a try that yielded at the first-byte bound or as a slow tail:
+	// the caller's time with what it was given is not the store's, and a
+	// get that yielded is never retried.
 	yielded bool
 }
 
@@ -147,8 +151,7 @@ type loop struct {
 
 	// A get's, on the caller's goroutine: the time in the store's Get since
 	// the worker was last dispatched, and whether the last try's error
-	// reached the caller. Whether anything did is lastTry.yielded, written
-	// on this goroutine alone.
+	// reached the caller.
 	inStore time.Duration
 	passed  bool
 }
