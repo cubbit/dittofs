@@ -354,11 +354,25 @@ func matchesAny(name string, patterns []string) bool {
 }
 
 // matchPath matches a repository-relative file against the forms the
-// configuration uses: a directory tree ("pkg/engine/**"), a filename glob
-// anywhere ("**/*.pb.go", "**/zz_generated*"), or a plain glob.
+// configuration uses: a directory tree ("pkg/engine/**"), a single directory
+// name glob at any depth ("**/*test/**"), a filename glob anywhere
+// ("**/*.pb.go", "**/zz_generated*"), or a plain glob.
 func matchPath(name, pattern string) bool {
 	pattern = strings.TrimSpace(pattern)
 	switch {
+	case strings.HasPrefix(pattern, "**/") && strings.HasSuffix(pattern, "/**"):
+		seg := strings.TrimSuffix(strings.TrimPrefix(pattern, "**/"), "/**")
+		first := true
+		for dir := range strings.SplitSeq(path.Dir(name), "/") {
+			if first {
+				first = false
+				continue
+			}
+			if ok, err := path.Match(seg, dir); err == nil && ok {
+				return true
+			}
+		}
+		return false
 	case strings.HasSuffix(pattern, "/**"):
 		return strings.HasPrefix(name, strings.TrimSuffix(pattern, "/**")+"/")
 	case strings.HasPrefix(pattern, "**/"):
