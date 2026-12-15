@@ -84,6 +84,14 @@ var errNotExported = fmt.Errorf("mount: no share exports the path: %w", vfs.ErrA
 // mounts; a longer one is refused rather than silent. Overturned if a
 // supported client is found to retry a mount on some status, which a delay
 // past the wait would then answer.
+//
+// ponytail: a delay retries the whole walk, Root of each prefix of the path
+// and every lookup below the share's, up to 31 times, and each waiting MNT
+// holds its goroutine for up to applyWait, with no limit of its own on how
+// many wait at once on a connection. Retry only the step that met the delay,
+// and bound the MNTs waiting per connection, if the retries show in a
+// profile or a client is seen sending MNTs of a share not yet served faster
+// than the wait ends them.
 func (h *Handlers) mnt(ctx context.Context, r *core.Request, a mntArgs) (mntRes, error) {
 	for waited := time.Duration(0); ; waited += applyPoll {
 		res, err := h.resolve(ctx, r, a.Path)
