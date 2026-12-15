@@ -165,73 +165,86 @@ func TestARefusedIdentityRowFailsTheStart(t *testing.T) {
 	}
 }
 
-// A keytab reference the secrets pass refuses fails the start naming the
-// keytab and the rule, in RFC 13 §6's one shape, and never as an unknown key:
-// the key is known, and the pass dropped the section the start would read.
-func TestARefusedKeytabReferenceFailsTheStartNamingIt(t *testing.T) {
+// A keytab or directory bind credential reference the secrets pass refuses
+// fails the start naming the key and the rule, in RFC 13 §6's one shape, and
+// never as an unknown key or as a start with no directory: the key is known,
+// and the pass dropped the section the start would read.
+func TestARefusedIdentityReferenceFailsTheStartNamingIt(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
-	const prefix = "node: start step apply: identity: setting (installation): identity.keytab: "
-	const unread = "names a secret of kind keytab that could not be read or opened"
-
-	owner := entity.SecretOwner{Scope: installationScope, Key: "identity.keytab"}
-
-	for _, tc := range []struct {
-		name  string
-		store func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef)
-		want  string
+	for _, r := range []struct {
+		key  string
+		kind entity.SecretKind
+		rows map[string]string // the rest of the section, so it is stored whole
 	}{
+		{key: "identity.keytab", kind: entity.SecretKeytab},
 		{
-			name:  "a reference naming no secret",
-			store: func(*testing.T, *nodetest.Harness, entity.SecretRef) {},
-			want:  prefix + unread,
-		},
-		{
-			name: "a secret of another owner",
-			store: func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef) {
-				other := entity.SecretOwner{Scope: installationScope, Key: "identity.other"}
-				kt := []byte("keytab bytes")
-				seal(t, h, sealer(t, h), secrets.Protocol, entity.SecretKeytab, other, ref, kt)
+			key: "identity.directory.bind_credential", kind: entity.SecretDirectoryCredential,
+			rows: map[string]string{
+				"identity.directory.address": "ldaps://dc.corp.example", "identity.directory.base": "DC=corp,DC=example",
+				"identity.directory.bind_name": "svc", "identity.directory.realm": "CORP.EXAMPLE",
 			},
-			want: prefix + unread,
-		},
-		{
-			name: "a secret that could not be read",
-			store: func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef) {
-				bad := entity.Secret{
-					ID:      ref,
-					Kind:    entity.SecretKeytab,
-					Version: 1,
-					Owner:   owner,
-					Value:   []byte("not an envelope"),
-				}
-				cp := h.Store().ControlPlane()
-				put := func(tx entity.ControlPlaneTx) error {
-					return tx.PutSecret(bad, 0)
-				}
-
-				if err := cp.Write(t.Context(), entity.WriteMeta{}, put); err != nil {
-					t.Fatalf("store a secret that could not be read: %v", err)
-				}
-			},
-			want: prefix + unread,
 		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := nodetest.New(t, nodetest.InMemory())
-			ref := entity.SecretRef(uuid.New())
-			tc.store(t, h, ref)
-			putSetting(t, h, "identity.keytab", refJSON(ref))
+		want := "node: start step apply: identity: setting (installation): " + r.key +
+			": names a secret of kind " + r.kind.String() + " that could not be read or opened"
+		owner := entity.SecretOwner{Scope: installationScope, Key: r.key}
 
-			err := h.Node().Start(t.Context())
-			t.Cleanup(func() {
-				_ = h.Node().Stop(context.Background())
+		for _, tc := range []struct {
+			name  string
+			store func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef)
+		}{
+			{
+				name:  "a reference naming no secret",
+				store: func(*testing.T, *nodetest.Harness, entity.SecretRef) {},
+			},
+			{
+				name: "a secret of another owner",
+				store: func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef) {
+					other := entity.SecretOwner{Scope: installationScope, Key: "identity.other"}
+					seal(t, h, sealer(t, h), secrets.Protocol, r.kind, other, ref, []byte("secret bytes"))
+				},
+			},
+			{
+				name: "a secret that could not be read",
+				store: func(t *testing.T, h *nodetest.Harness, ref entity.SecretRef) {
+					bad := entity.Secret{
+						ID:      ref,
+						Kind:    r.kind,
+						Version: 1,
+						Owner:   owner,
+						Value:   []byte("not an envelope"),
+					}
+					cp := h.Store().ControlPlane()
+					put := func(tx entity.ControlPlaneTx) error {
+						return tx.PutSecret(bad, 0)
+					}
+
+					if err := cp.Write(t.Context(), entity.WriteMeta{}, put); err != nil {
+						t.Fatalf("store a secret that could not be read: %v", err)
+					}
+				},
+			},
+		} {
+			t.Run(r.key+"/"+tc.name, func(t *testing.T) {
+				h := nodetest.New(t, nodetest.InMemory())
+				ref := entity.SecretRef(uuid.New())
+				tc.store(t, h, ref)
+				for k, v := range r.rows {
+					putSetting(t, h, k, strconv.Quote(v))
+				}
+				putSetting(t, h, r.key, refJSON(ref))
+
+				err := h.Node().Start(t.Context())
+				t.Cleanup(func() {
+					_ = h.Node().Stop(context.Background())
+				})
+
+				if err == nil || err.Error() != want {
+					t.Fatalf("Start with %s %s: got %v, want %q", r.key, tc.name, err, want)
+				}
 			})
-
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("Start naming %s: got %v, want %q", tc.name, err, tc.want)
-			}
-		})
+		}
 	}
 }
 
