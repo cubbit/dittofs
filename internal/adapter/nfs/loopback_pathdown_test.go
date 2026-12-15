@@ -2244,6 +2244,8 @@ func TestRecallAnsweredBadSessionGoesToTheNewSession(t *testing.T) {
 	mustRecall(t, n.last(t), g, h)
 	answer(t, a, statusReply(t, readCall(t, a), wire.NFS4ErrBadSession))
 
+	waitSilent(t, sess)
+
 	c := client(t, n.addr)
 	n.session(t, c, sess)
 
