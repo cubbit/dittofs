@@ -19,8 +19,11 @@ sentence alone replaces nothing. Cite the file and line:
   PR changes behavior or a ruling, an RFC section it makes false is in
   scope, even if the PR does not edit it.
 - **`.planning/*.md`**: the implementation plans and epic breakdowns, and
-  once a plan's issues exist, those issues. "The plan says X" names the file
-  and line; a plan in your head is not a plan.
+  once a plan's issues exist, those issues. A plan or epic is the reference
+  while its work is being implemented; once that work has shipped it is a
+  **historic archive**, not kept in sync with the code. A finished plan that
+  disagrees with later code is not a contradiction (§6). "The plan says X"
+  names the file and line; a plan in your head is not a plan.
 - **`CLAUDE.md`, `pr-opening.instructions.md` and
   `pr-commenting.instructions.md`**: the repo's conventions. `CLAUDE.md`'s
   "Writing tests", "Numbers in code" and "Code comments" sections are rules,
@@ -198,16 +201,20 @@ does not block that PR.
 
 ## 6. Doc drift blocks, cheaply
 
-In this repository most PRs amend the RFCs and plans alongside the code, so
-"the text says something the code does not" is a contradiction under §2, and
-the most common blocking finding we have. Its fix is the **smallest edit**
-that aligns the sentence with the code or the sibling plan, never a
-redesign. After an approval, §3 limits it to the delta.
+In this repository most PRs amend the RFCs and the plans still
+being implemented alongside the code, so "the text says something the code
+does not" is a contradiction under §2, and the most common blocking finding
+we have. Its fix is the **smallest edit** that aligns the sentence with the
+code or the sibling plan, never a redesign. After an approval, §3 limits it
+to the delta. Finished `.planning/` documents are excluded: they are the
+historic archive of how the feature was built (§1), so drift between them and
+later code is not a finding, and an author is never asked to sync them. An
+active plan is still authority until its work ships.
 
 Authors: when a PR writes a new ruling into prose, update in the same commit
-every sibling that cites the affected passage, such as the epics, the
+every active sibling that cites the affected passage, such as the epics, the
 program plan's ledger rows and a replaced rule's citations. This saves the
-next round. A reviewer blocks on a sibling the PR makes false, edited or
+next round. A reviewer blocks on an active sibling the PR makes false, edited or
 not. Wording that was already stale on the base is a follow-up issue.
 
 An author's fix answers the finding and adds no new claims. Edit only what
