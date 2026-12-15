@@ -118,7 +118,7 @@ func TestStormSizerLeavesTheWarmUpOut(t *testing.T) {
 			bursts: []burstAt{
 				{10 * time.Second, 500, time.Second},
 			},
-			wantN:       []int64{48000, 80000},
+			wantN:       []int64{80000, 96000},
 			wantWorkers: []int64{2000, 1000},
 		},
 		{
@@ -139,16 +139,16 @@ func TestStormSizerLeavesTheWarmUpOut(t *testing.T) {
 			bursts: []burstAt{
 				{2 * time.Second, 500, time.Second},
 			},
-			wantN:       []int64{16000, 16000},
+			wantN:       []int64{16000, 32000},
 			wantWorkers: []int64{0, 1000},
 		},
 		{
-			name: "a long chmod latency is capped at the most workers",
+			name: "a long chmod latency is capped at the most workers, and N at the step",
 			warm: burstAt{time.Second, 500, 0},
 			bursts: []burstAt{
 				{time.Second, 500, 5 * time.Second},
 			},
-			wantN:       []int64{8000, 8000},
+			wantN:       []int64{8000, 16000},
 			wantWorkers: []int64{0, 4096},
 		},
 		{
@@ -172,6 +172,41 @@ func TestStormSizerLeavesTheWarmUpOut(t *testing.T) {
 
 			if !slices.Equal(workers, tt.wantWorkers) {
 				t.Fatalf("worker target of each burst = %v, want %v", workers, tt.wantWorkers)
+			}
+		})
+	}
+}
+
+func TestStormSizerCountsTheRunningChmods(t *testing.T) {
+	tests := []struct {
+		name        string
+		warm        burstAt
+		want        int64
+		wantWorkers int64
+	}{
+		{
+			name:        "300 chmods running at the window start",
+			warm:        burstAt{time.Second, 500, 300 * time.Millisecond},
+			want:        12800,
+			wantWorkers: 300,
+		},
+		{
+			// The warm-up of a bench host run: 192.4 chmods a second at a
+			// latency of 323 ms, for a burst 1 sized 1360 without them.
+			name:        "the bench host's warm-up",
+			warm:        burstAt{441787943 * time.Nanosecond, 192.4, 323024915 * time.Nanosecond},
+			want:        6544,
+			wantWorkers: 324,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ns, workers := sizedAfter(tt.warm)
+
+			if ns[0] != tt.want || workers[0] != tt.wantWorkers {
+				t.Fatalf("N and worker target of burst 1 = %d and %d, want %d and %d",
+					ns[0], workers[0], tt.want, tt.wantWorkers)
 			}
 		})
 	}
