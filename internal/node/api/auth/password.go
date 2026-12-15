@@ -32,8 +32,8 @@ var (
 
 // ErrNoProtocolKey refuses a password whose NT hash must be sealed on a
 // node that holds no protocol key, the key RFC 13 §7 seals NT hashes under.
-// It wraps the provider's secreterr.ErrNoRoleKey, so the same request cannot
-// succeed until the key is set or NTLM is turned off.
+// SealPassword returns it wrapping the provider's secreterr.ErrNoRoleKey, so
+// the same request cannot succeed until the key is set or NTLM is turned off.
 var ErrNoProtocolKey = errors.New("keys.protocol is not set: this account's NT hash is sealed under it; set it or turn NTLM off")
 
 // sealTries bounds how many times a password change seals again after
@@ -329,7 +329,12 @@ func (s *Service) ChangePassword(ctx context.Context, rec entity.AuditRecord, in
 			return apiv1.Tokens{}, AuditedRefused, err
 		}
 		if err != nil {
-			return apiv1.Tokens{}, AuditedNothing, unavailable(errors.Join(err, unreserve(ctx, s.d.Store, cnt)))
+			// A raise left in place is the store failing, 503, even when
+			// the seal's own refusal is final.
+			if uerr := unreserve(ctx, s.d.Store, cnt); uerr != nil {
+				err = fmt.Errorf("%w: %w", vfserr.ErrUnavailable, errors.Join(err, uerr))
+			}
+			return apiv1.Tokens{}, AuditedNothing, unavailable(err)
 		}
 		out := rec
 		err = s.d.Store.Write(ctx, entity.WriteMeta{Audit: &out}, func(tx entity.ControlPlaneTx) error {

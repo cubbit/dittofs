@@ -645,18 +645,20 @@ func TestPasswordWithNoProtocolKey(t *testing.T) {
 		return err
 	})
 	before := s.stored(t, p)
+	version := versionOf(t, s, before.Password)
 	tk := s.tokens(t, "pat", "pat's password")
-	for what, r := range map[string]authReply{
-		":set-password":     s.setPassword(t, admin, p, "set by the admin"),
-		"a password change": s.changePassword(t, tk.Access, "pat's password", "pat's next password"),
-	} {
+	refused := func(what string, r authReply) {
+		t.Helper()
 		wantStatus(t, what, r, http.StatusConflict, "no_role_key")
 		if p := r.problem(t); p.Retryable || !strings.Contains(p.Detail, "keys.protocol is not set") {
 			t.Errorf("%s: retryable %v, detail %q; want not retryable, naming keys.protocol", what, p.Retryable, p.Detail)
 		}
+		if after := s.stored(t, p); after.Generation != before.Generation || after.NTHash != before.NTHash || versionOf(t, s, after.Password) != version {
+			t.Errorf("pat after the refused %s: generation %d, password version %d, NT hash %v; want %d, %d and %v unchanged", what,
+				after.Generation, versionOf(t, s, after.Password), uuid.UUID(after.NTHash), before.Generation, version, uuid.UUID(before.NTHash))
+		}
 	}
-	if after := s.stored(t, p); after.Generation != before.Generation {
-		t.Errorf("pat after the refused sets: generation %d, want %d", after.Generation, before.Generation)
-	}
+	refused(":set-password", s.setPassword(t, admin, p, "set by the admin"))
+	refused("a password change", s.changePassword(t, tk.Access, "pat's password", "pat's next password"))
 	s.tokens(t, "pat", "pat's password")
 }
