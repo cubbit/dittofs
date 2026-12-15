@@ -80,14 +80,20 @@ func Record(ledger, name string) error {
 
 // Remove aborts every multipart upload in progress, then deletes every version
 // and delete marker, so that a versioned bucket empties too, then the
-// bucket. A bucket already gone, as one the sweep deleted, is removed.
+// bucket. A bucket already gone, as one the sweep deleted, is removed. Each
+// step, and each page of the deletion, has its own deadline under ctx, so a
+// bucket of many pages is removed however long it takes.
 func (b *Bucket) Remove(ctx context.Context) error {
+	step, cancel := context.WithTimeout(ctx, pageTimeout)
 	// An abort that fails, as on a service with no multipart listing,
 	// matters only if the bucket is then kept.
-	aborted := abortUploads(ctx, b.Admin, b.Name)
+	aborted := abortUploads(step, b.Admin, b.Name)
+	cancel()
 	err := deleteVersions(ctx, b.Admin, b.Name, "", time.Time{})
 	if err == nil {
-		_, err = b.Admin.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: &b.Name})
+		step, cancel := context.WithTimeout(ctx, pageTimeout)
+		_, err = b.Admin.DeleteBucket(step, &s3.DeleteBucketInput{Bucket: &b.Name})
+		cancel()
 	}
 	if err == nil || noSuchBucket(err) {
 		return nil

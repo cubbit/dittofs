@@ -5,18 +5,21 @@ package s3fault
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
@@ -476,6 +479,69 @@ func TestCreateBucketTakesAlreadyOwnedAsCreated(t *testing.T) {
 	})
 	if !gone(t, target.Admin, name) {
 		t.Errorf("bucket %s after its test: still there, want it removed", name)
+	}
+}
+
+// deadlines is a transport that passes each request on and keeps, for each
+// DeleteObjects, the deadline its context carried and when it was sent.
+type deadlines struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	got  []sentWithin
+}
+
+type sentWithin struct{ sent, deadline time.Time }
+
+func (d *deadlines) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.Query().Has("delete") {
+		dl, _ := req.Context().Deadline()
+		d.mu.Lock()
+		d.got = append(d.got, sentWithin{time.Now(), dl})
+		d.mu.Unlock()
+	}
+	return d.next.RoundTrip(req)
+}
+
+// A deletion of several pages gives each page its own deadline, pageTimeout
+// from when it starts, and none to the whole: each batch delete carries a
+// later deadline than the one before, so no shared deadline caps a cleanup of
+// many pages.
+func TestDeleteVersionsGivesEachPageItsOwnDeadline(t *testing.T) {
+	target := Service(t)
+	b := FreshBucket(t, target)
+	const keys = 2*batchLimit + 1 // three pages
+	var g errgroup.Group
+	g.SetLimit(16)
+	for i := range keys {
+		g.Go(func() error {
+			_, err := target.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &b.Name, Key: aws.String(fmt.Sprintf("k%05d", i)), Body: strings.NewReader("")})
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatalf("putting %d keys: %v", keys, err)
+	}
+
+	rec := &deadlines{}
+	admin := adminClientVia(t, target, func(rt http.RoundTripper) http.RoundTripper { rec.next = rt; return rec })
+	if err := deleteVersions(t.Context(), admin, b.Name, "", time.Time{}); err != nil {
+		t.Fatalf("deleteVersions of %d keys: %v", keys, err)
+	}
+
+	if len(rec.got) != 3 {
+		t.Fatalf("batch deletes sent: %d, want 3, one a page", len(rec.got))
+	}
+	for i, s := range rec.got {
+		if s.deadline.IsZero() || s.deadline.Sub(s.sent) > pageTimeout {
+			t.Errorf("batch delete %d: deadline %v after it was sent, want one of at most %v", i, s.deadline.Sub(s.sent), pageTimeout)
+		}
+		if i > 0 && !s.deadline.After(rec.got[i-1].deadline) {
+			t.Errorf("batch delete %d's deadline is not after delete %d's: the pages share one deadline", i, i-1)
+		}
+	}
+	out, err := target.Admin.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &b.Name})
+	if err != nil || len(out.Contents) != 0 {
+		t.Errorf("after deleteVersions: %d keys left (%v), want none", len(out.Contents), err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -300,9 +301,8 @@ func (t Target) Namespace(tb testing.TB) string {
 	// rand.Text is base32, so lowered it is FreshBucket's shape too.
 	ns := testPrefix + strings.ToLower(rand.Text()) + "/"
 	tb.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
-		defer cancel()
-		if err := deleteVersions(ctx, t.Admin, t.Bucket, ns, time.Time{}); err != nil {
+		// No deadline but each page's: a namespace may hold many pages.
+		if err := deleteVersions(context.Background(), t.Admin, t.Bucket, ns, time.Time{}); err != nil {
 			tb.Errorf("deleting the namespace %s of bucket %s: %v", ns, t.Bucket, err)
 		}
 	})
@@ -509,12 +509,27 @@ func olderThan(t *time.Time, before time.Time) bool {
 	return t != nil && !t.IsZero() && t.Before(before)
 }
 
+// pageTimeout bounds each call of a deletion: one page's listing, or one
+// batch delete of up to batchLimit keys.
+const pageTimeout = 10 * time.Minute
+
+// batchLimit is the most keys one DeleteObjects takes, and so the most a
+// deletion lists in a page.
+const batchLimit = 1000
+
 // deleteVersions deletes every version and delete marker under prefix in
-// bucket older than before, or all of them when before is zero.
+// bucket older than before, or all of them when before is zero. Each listed
+// page and each batch delete has its own deadline of pageTimeout under ctx,
+// and none bounds the whole, so a prefix of many pages is deleted however long
+// it takes, a page at a time.
 func deleteVersions(ctx context.Context, admin *s3.Client, bucket, prefix string, before time.Time) error {
-	pages := s3.NewListObjectVersionsPaginator(admin, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: aws.String(prefix)})
+	pages := s3.NewListObjectVersionsPaginator(admin, &s3.ListObjectVersionsInput{
+		Bucket: &bucket, Prefix: aws.String(prefix), MaxKeys: aws.Int32(batchLimit),
+	})
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+		lctx, cancel := context.WithTimeout(ctx, pageTimeout)
+		page, err := pages.NextPage(lctx)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -530,18 +545,29 @@ func deleteVersions(ctx context.Context, admin *s3.Client, bucket, prefix string
 		for _, m := range page.DeleteMarkers {
 			add(m.Key, m.VersionId, m.LastModified)
 		}
-		if len(ids) == 0 {
-			continue
+		// Split here too, since a service may answer more than MaxKeys asks,
+		// as LocalStack does.
+		for batch := range slices.Chunk(ids, batchLimit) {
+			if err := deleteBatch(ctx, admin, bucket, batch); err != nil {
+				return err
+			}
 		}
-		// A page holds at most 1,000 entries, a batch delete's limit.
-		out, err := admin.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &types.Delete{Objects: ids}}, md5Only)
-		if err != nil {
-			return err
-		}
-		if len(out.Errors) > 0 {
-			e := out.Errors[0]
-			return fmt.Errorf("%d keys not deleted, first %s: %s %s", len(out.Errors), aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message))
-		}
+	}
+	return nil
+}
+
+// deleteBatch deletes ids, at most batchLimit of them, in one DeleteObjects
+// under a deadline of its own.
+func deleteBatch(ctx context.Context, admin *s3.Client, bucket string, ids []types.ObjectIdentifier) error {
+	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
+	defer cancel()
+	out, err := admin.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &types.Delete{Objects: ids}}, md5Only)
+	if err != nil {
+		return err
+	}
+	if len(out.Errors) > 0 {
+		e := out.Errors[0]
+		return fmt.Errorf("%d keys not deleted, first %s: %s %s", len(out.Errors), aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message))
 	}
 	return nil
 }

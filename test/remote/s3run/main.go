@@ -44,7 +44,7 @@ const (
 	nameBytes  = 8 // random bytes in a run bucket's name, hex-encoded after runPrefix
 )
 
-// opTimeout bounds create, and each bucket's removal.
+// opTimeout bounds create.
 const opTimeout = 10 * time.Minute
 
 // Exit statuses of check and of the other commands.
@@ -206,10 +206,8 @@ func remove(ledger, id, key string, lookup func(string) string, stderr io.Writer
 			status = failed
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
-		err := (&s3fault.Bucket{Name: name, Admin: c}).Remove(ctx)
-		cancel()
-		if err != nil {
+		// Remove bounds each step and page; a bucket of many pages takes as long as it takes.
+		if err := (&s3fault.Bucket{Name: name, Admin: c}).Remove(context.Background()); err != nil {
 			_, _ = fmt.Fprintf(stderr, "s3run: removing bucket %s: %v; remove it by hand\n", name, err)
 			status = failed
 			continue
