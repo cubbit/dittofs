@@ -93,6 +93,25 @@ func kerberosNeedsUID(before, after entity.ProtocolIDs) error {
 	return nil
 }
 
+// uidFree refuses, 409 exist under spec.uid, a write giving u a uid another
+// user holds, read tracked in tx, so the refusal names the uid
+// rather than leaving the store's to read as the name being taken.
+//
+// decision: the holder is not named, and a holder hidden from the caller is
+// refused the same way: the store refuses the write whoever holds the uid,
+// so naming the field confirms nothing its 409 did not.
+func uidFree(tx entity.ControlPlaneTx, u entity.User) error {
+	v, ok := spelling(u.IDs, entity.SchemeUID)
+	if !ok {
+		return nil
+	}
+	h, held, err := tx.Holder(entity.ProtocolID{Scheme: entity.SchemeUID, Value: v})
+	if err != nil || !held || h.Principal == u.Principal {
+		return err
+	}
+	return &componentError{field: "spec.uid", detail: "uid " + v + " is held by another user", err: vfserr.ErrExist}
+}
+
 // specRole is the role r states, none when it states none; refused 400
 // unless it names one of the three roles.
 func specRole(r apiv1.Role) (entity.APIRole, error) {
@@ -153,8 +172,8 @@ func userMark(tx entity.ControlPlaneTx, id [16]byte, _ string) (entity.Managed, 
 // API-only account and is allocated neither: it holds no spelling, and gains
 // no file identity later: an edit giving it a Kerberos name, which a ticket
 // would map to it, is refused while it holds no uid, and the store holds a
-// uid only with a SID. A name or
-// uid another principal holds is refused by the store, and a uid of 0 here.
+// uid only with a SID. A uid another user holds is refused naming spec.uid,
+// a name another principal holds by the store, and a uid of 0 here.
 // Its Kerberos name is stored linked as the pre-write step asked the
 // directory. A role is given by an admin only.
 func createUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, krbLink]) (apiv1.User, [16]byte, error) {
@@ -188,6 +207,9 @@ func createUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDo
 		if a.Range, err = idRange(tx); err != nil {
 			return apiv1.User{}, u.Principal.ID, err
 		}
+	}
+	if err := uidFree(tx, u); err != nil {
+		return apiv1.User{}, u.Principal.ID, err
 	}
 	if _, err := tx.PutUser(u, 0, a); err != nil {
 		return apiv1.User{}, u.Principal.ID, nameField("spec.name", err)
@@ -234,6 +256,9 @@ func putUser(ctx context.Context, tx entity.ControlPlaneTx, in writeIn[userDoc, 
 		return apiv1.User{}, in.ID, err
 	}
 	if err := kerberosNeedsUID(was.IDs, u.IDs); err != nil {
+		return apiv1.User{}, in.ID, err
+	}
+	if err := uidFree(tx, u); err != nil {
 		return apiv1.User{}, in.ID, err
 	}
 	u.Name, u.Email, u.Disabled, u.Role = sp.Name, sp.Email, sp.Disabled, role
