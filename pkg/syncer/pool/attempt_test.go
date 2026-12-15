@@ -1,0 +1,648 @@
+package pool_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"iter"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+	"github.com/cubbit/dittofs/pkg/syncer/syncertest"
+)
+
+// recorder wraps an attempt to record each call as it enters and as it
+// returns, passing every call through; it never answers in its place.
+type recorder struct {
+	entered, returned atomic.Int32
+}
+
+func (r *recorder) wrap(attempt func(context.Context, remote.Meter) error) func(context.Context, remote.Meter) error {
+	return func(ctx context.Context, m remote.Meter) error {
+		r.entered.Add(1)
+		defer r.returned.Add(1)
+		return attempt(ctx, m)
+	}
+}
+
+// outcomes keeps the outcomes a half hands health, in order.
+type outcomes struct {
+	mu  sync.Mutex
+	got []pool.Outcome
+}
+
+func (o *outcomes) hook(x pool.Outcome) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.got = append(o.got, x)
+}
+
+func (o *outcomes) list() []pool.Outcome {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]pool.Outcome(nil), o.got...)
+}
+
+// loopEnv is an env of up upload workers whose upload half hands its
+// outcomes to the returned list, its codec registered with a flow open.
+// Inside a bubble, build it there.
+func loopEnv(t *testing.T, up int) (*env, *outcomes) {
+	t.Helper()
+	e := newEnv(t, up, 1, envMax)
+	o := &outcomes{}
+	pool.SetOutcomeHook(e.s, pool.UploadHalf, o.hook)
+	e.register(t)
+	return e, o
+}
+
+// blockOf is the put of block i, n chunks of size distinct bytes.
+func blockOf(se syncertest.Env, i, n, size int) syncertest.Put {
+	cs := make([]remote.Chunk, n)
+	for j := range cs {
+		cs[j] = se.Chunk(bytes.Repeat([]byte{byte(i), byte(i >> 8), byte(j + 1)}, size/3+1)[:size])
+	}
+	return se.NewPut(chunksOf(cs))
+}
+
+// uploadAsync runs Upload of p on f, with attempt in place of p's, and
+// returns where its error arrives.
+func uploadAsync(ctx context.Context, f syncer.Flow, p syncertest.Put, attempt func(context.Context, remote.Meter) error) <-chan error {
+	errs := make(chan error, 1)
+	go func() { errs <- f.Upload(ctx, p.Name, 1, attempt) }()
+	return errs
+}
+
+// listed reports whether name is among the blocks the in-memory store lists.
+func listed(t *testing.T, mem *memory.Store, name remote.Name) bool {
+	t.Helper()
+	var after remote.Cursor
+	for {
+		infos, next, done, err := mem.List(t.Context(), after, 100)
+		if err != nil {
+			t.Fatalf("List = %v, want nil", err)
+		}
+		for _, in := range infos {
+			if in.Name == name {
+				return true
+			}
+		}
+		if done {
+			return false
+		}
+		after = next
+	}
+}
+
+// A put whose reply is lost once is retried with the same attempt: the
+// retry puts the same name, the store holds the one object, and Upload
+// returns nil. Health is handed one counted failure in the put direction,
+// then a success.
+func TestUploadRetriesALostReplyUnderTheSameName(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 1)
+		se := e.suite(t)
+		undo, _ := se.Faults.Lose(1)
+		defer undo()
+		p := blockOf(se, 1, 2, 1000)
+		var r recorder
+		if err := e.f.Upload(t.Context(), p.Name, 1, r.wrap(p.Attempt)); err != nil {
+			t.Fatalf("Upload after one lost reply = %v, want nil", err)
+		}
+		if got := r.entered.Load(); got != 2 {
+			t.Errorf("calls of attempt = %d, want 2", got)
+		}
+		l := e.mem.Load()
+		if got := l.Puts[p.Name]; got != 2 {
+			t.Errorf("puts of the block's name = %d, want 2", got)
+		}
+		if len(l.Puts) != 1 {
+			t.Errorf("names put = %d, want 1: a retry put another name", len(l.Puts))
+		}
+		if !listed(t, e.mem, p.Name) {
+			t.Errorf("the block is not listed after Upload returned nil")
+		}
+		want := []pool.Outcome{
+			{Dir: remote.DirPut, Counts: true, Cause: remote.ErrTransient},
+			{Dir: remote.DirPut, OK: true},
+		}
+		if got := o.list(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Errorf("outcomes = %+v, want %+v", got, want)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Transfers.OK != 1 || st.Transfers.Failed+st.Transfers.Unknown != 0 || st.Retries.Transient != 1 {
+			t.Errorf("transfers %+v, retries %+v, want 1 ok and 1 transient retry", st.Transfers, st.Retries)
+		}
+	})
+}
+
+// A slow-tail try that ignores its cancel, held inside the store's put until
+// its retry has entered the store, overlaps the retry: the store's record
+// shows both in flight, and Upload returns only once both calls returned,
+// nil since the retry stored the block. A first upload seeds the store's
+// first-byte window, so the held try is slow beside it.
+func TestUploadWaitsForASlowTailTryBesideItsRetry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+
+		release, _ := se.Faults.Hold(remote.DirPut, 0, 1)
+		p := blockOf(se, 2, 1, 100)
+		var r recorder
+		var calls atomic.Int32
+		errs := uploadAsync(t.Context(), e.f, p, r.wrap(func(ctx context.Context, m remote.Meter) error {
+			if calls.Add(1) == 1 {
+				ctx = context.WithoutCancel(ctx) // the held try runs on past its cancel
+			}
+			return p.Attempt(ctx, m)
+		}))
+		synctest.Wait()
+		// The retry starts after its backoff, at most 200 ms.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		select {
+		case err := <-errs:
+			t.Fatalf("Upload returned %v while its slow-tail try was held, want it waiting", err)
+		default:
+		}
+		if got := r.entered.Load(); got != 2 {
+			t.Fatalf("calls of attempt while the first is held = %d, want 2", got)
+		}
+		if got := e.mem.Load().Peak; got != 2 {
+			t.Errorf("the store's peak in flight = %d, want 2: the try and its retry", got)
+		}
+		release()
+		if err := <-errs; err != nil {
+			t.Fatalf("Upload = %v, want nil", err)
+		}
+		if got := r.returned.Load(); got != 2 {
+			t.Errorf("calls returned when Upload returned = %d, want 2", got)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Retries.SlowTail != 1 {
+			t.Errorf("slow-tail retries = %d, want 1", st.Retries.SlowTail)
+		}
+		// The seed's success, and the retry's: the cancelled try hands none.
+		if got := o.list(); len(got) != 2 || !got[0].OK || !got[1].OK {
+			t.Errorf("outcomes = %+v, want two successes", got)
+		}
+	})
+}
+
+// A src failing mid-stream fails the Upload unretried, with src's error as
+// it is, after one call of attempt, and stores nothing under the name.
+func TestUploadReturnsASrcFailureAsItIs(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 1)
+		se := e.suite(t)
+		errSrc := errors.New("src: a chunk's recomputed hash differs")
+		good := se.Chunk([]byte("the first chunk"))
+		var ranges atomic.Int32
+		src := iter.Seq2[remote.Chunk, error](func(yield func(remote.Chunk, error) bool) {
+			// The suite's NewPut ranges src once to name the block; every
+			// later range is the codec's, and fails after the first chunk.
+			if ranges.Add(1) == 1 {
+				yield(good, nil)
+				return
+			}
+			if yield(good, nil) {
+				yield(remote.Chunk{}, errSrc)
+			}
+		})
+		p := se.NewPut(src)
+		var r recorder
+		err := e.f.Upload(t.Context(), p.Name, 1, r.wrap(p.Attempt))
+		if !errors.Is(err, errSrc) {
+			t.Fatalf("Upload over a failing src = %v, want src's error", err)
+		}
+		if got := r.entered.Load(); got != 1 {
+			t.Errorf("calls of attempt = %d, want 1", got)
+		}
+		if listed(t, e.mem, p.Name) {
+			t.Errorf("the block is listed after src failed")
+		}
+		if got := o.list(); len(got) != 1 || got[0].Counts || got[0].OK {
+			t.Errorf("outcomes = %+v, want one uncounted failure", got)
+		}
+	})
+}
+
+// No try and no watchdog outlives Upload: once it returns, after a slow-tail
+// try and an error retry, no call of attempt starts however far the clock
+// runs, and the half's watchdog has stopped.
+func TestUploadLeavesNoTryOrWatchdogBehind(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+		// The first try is held, slow, and cancelled; the retry's reply is lost
+		// once; the third try stores the block.
+		_, _ = se.Faults.Hold(remote.DirPut, 0, 1)
+		defer e.w.Inject(memory.Rule{Op: "put", From: 2, Count: 1}, memory.Lose())()
+		p := blockOf(se, 2, 1, 100)
+		var r recorder
+		if err := e.f.Upload(t.Context(), p.Name, 1, r.wrap(p.Attempt)); err != nil {
+			t.Fatalf("Upload = %v, want nil", err)
+		}
+		calls, puts := r.entered.Load(), len(e.mem.Load().Calls)
+		if calls != 3 || r.returned.Load() != calls {
+			t.Errorf("calls of attempt entered %d, returned %d at Upload's return, want 3 and 3", calls, r.returned.Load())
+		}
+		synctest.Wait()
+		if pool.WatchdogRunning(e.s, pool.UploadHalf) {
+			t.Errorf("the upload half's watchdog runs with the half idle")
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if got := r.entered.Load(); got != calls {
+			t.Errorf("calls of attempt after Upload returned and an hour passed = %d, want %d", got, calls)
+		}
+		if got := len(e.mem.Load().Calls); got != puts {
+			t.Errorf("store calls after Upload returned = %d, want %d", got, puts)
+		}
+	})
+}
+
+// A put cut part-way through fails every try, so the Upload fails and the
+// name is absent from the store's listing: a partial put is never reported
+// stored, nor left retrievable.
+func TestUploadOfACutPutFailsAndStoresNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		undo, _ := se.Faults.Cut(remote.DirPut, 10, 0)
+		defer undo()
+		p := blockOf(se, 1, 2, 1000)
+		err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt)
+		if !errors.Is(err, remote.ErrTransient) {
+			t.Fatalf("Upload of a cut put = %v, want remote.ErrTransient", err)
+		}
+		if listed(t, e.mem, p.Name) {
+			t.Errorf("the cut block is listed")
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Transfers.Unknown != 1 || st.Transfers.OK != 0 {
+			t.Errorf("transfers = %+v, want 1 unknown: the last try moved bytes", st.Transfers)
+		}
+	})
+}
+
+// A put that sends every byte and is held at its end past the first-byte
+// bound fails at the bound, the acknowledgement's: all bytes sent is not
+// stored. Each try waits the bound after its last byte, then the next.
+func TestUploadHeldAtItsEndFailsAtTheBound(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 1)
+		se := e.suite(t)
+		_, _ = se.Faults.Hold(remote.DirPut, memory.End, 0)
+		p := blockOf(se, 1, 1, 1000)
+		start := time.Now()
+		err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt)
+		took := time.Since(start)
+		if !errors.Is(err, remote.ErrTransient) || !strings.Contains(err.Error(), "acknowledgement") {
+			t.Fatalf("Upload held at its end = %v, want an acknowledgement trip wrapping remote.ErrTransient", err)
+		}
+		// One error retry: a pool of one holds one token.
+		if took <= 2*pool.FirstByteBound {
+			t.Errorf("Upload failed after %v, want past two tries' bounds, %v", took, 2*pool.FirstByteBound)
+		}
+		if got := o.list(); len(got) != 2 || got[0].OK || got[1].OK {
+			t.Errorf("outcomes = %+v, want two failures", got)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Transfers.Unknown != 1 || st.Retries.Transient != 1 || st.RetryBudgetExhausted != 1 {
+			t.Errorf("transfers %+v, retries %+v, exhausted %d, want 1 unknown, 1 transient retry, 1 exhausted", st.Transfers, st.Retries, st.RetryBudgetExhausted)
+		}
+	})
+}
+
+// A put held inside src fails at the bounds: the time src takes counts,
+// since the syncer cannot tell it from the network's. The first try, held in
+// the codec's measuring pass before any byte moves, trips the first-byte
+// bound; its retry, held after the header went out, moves nothing more and
+// trips the floor, and with the pool's one token spent the floor's trip is
+// reported.
+func TestUploadHeldInsideSrcFailsAtTheBounds(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 1)
+		se := e.suite(t)
+		c := se.Chunk([]byte("a slow chunk"))
+		var ranges atomic.Int32
+		src := iter.Seq2[remote.Chunk, error](func(yield func(remote.Chunk, error) bool) {
+			if ranges.Add(1) > 1 {
+				time.Sleep(pool.FloorWindow + 2*time.Second) // src's own time, on the bubble's clock
+			}
+			yield(c, nil)
+		})
+		p := se.NewPut(src)
+		err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt)
+		if !errors.Is(err, remote.ErrTransient) || !strings.Contains(err.Error(), "below the throughput floor") {
+			t.Fatalf("Upload held in src = %v, want a floor trip wrapping remote.ErrTransient", err)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Retries.Transient != 1 || st.RetryBudgetExhausted != 1 || st.Transfers.Unknown != 1 {
+			t.Errorf("retries %+v, exhausted %d, transfers %+v, want the first-byte trip's transient retry, 1 exhausted and 1 unknown: the header moved", st.Retries, st.RetryBudgetExhausted, st.Transfers)
+		}
+		// Alone on its store, the aggregate is below the floor too: each trip counts.
+		if got := o.list(); len(got) != 2 {
+			t.Errorf("outcomes = %+v, want 2", got)
+		}
+		for i, x := range o.list() {
+			if !x.Counts || !errors.Is(x.Cause, remote.ErrTransient) {
+				t.Errorf("outcome %d = %+v, want counted, cause remote.ErrTransient", i, x)
+			}
+		}
+	})
+}
+
+// A put the store throttles on every try is reported throttled at its
+// eighth throttled attempt, after seven throttled retries and no budget
+// token, and its throttle limit was lowered before each try's end.
+func TestUploadReportsItsEighthThrottledAttempt(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := loopEnv(t, 4)
+		se := e.suite(t)
+		undo, _ := se.Faults.Fail(remote.DirPut, remote.ErrThrottled, 0)
+		defer undo()
+		full := pool.BudgetTenths(e.s, pool.UploadHalf, e.id)
+		p := blockOf(se, 1, 1, 100)
+		var r recorder
+		err := e.f.Upload(t.Context(), p.Name, 1, r.wrap(p.Attempt))
+		if !errors.Is(err, remote.ErrThrottled) {
+			t.Fatalf("Upload throttled on every try = %v, want remote.ErrThrottled", err)
+		}
+		if got := r.entered.Load(); got != pool.MaxThrottledAttempts {
+			t.Errorf("calls of attempt = %d, want %d", got, pool.MaxThrottledAttempts)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Retries.Throttled != pool.MaxThrottledAttempts-1 || st.ThrottleLimit != 1 {
+			t.Errorf("throttled retries %d, limit %d, want %d and 1", st.Retries.Throttled, st.ThrottleLimit, pool.MaxThrottledAttempts-1)
+		}
+		if st.Throttled <= 0 {
+			t.Errorf("time held throttled = %v, want more than 0", st.Throttled)
+		}
+		if got := pool.BudgetTenths(e.s, pool.UploadHalf, e.id); got != full {
+			t.Errorf("budget after throttled retries = %d tenths, want %d: they take no token", got, full)
+		}
+		for i, x := range o.list() {
+			if x.Counts || x.OK {
+				t.Errorf("outcome %d = %+v, want uncounted: throttling says nothing about health", i, x)
+			}
+		}
+	})
+}
+
+// gated is an attempt that waits for its gate before its first call reaches
+// the codec, so a test can hold a try on its worker and then let it run.
+func gated(gate <-chan struct{}, attempt func(context.Context, remote.Meter) error) func(context.Context, remote.Meter) error {
+	var calls atomic.Int32
+	return func(ctx context.Context, m remote.Meter) error {
+		if calls.Add(1) == 1 {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return attempt(ctx, m)
+	}
+}
+
+// A store holding 96 workers, answering a try throttled, gets a limit of 48,
+// half of what it held, and the burst's later replies keep it there, whether
+// each throttled try is requeued or ends in Done because its flow closed, in
+// either order: every reply answers a transfer sent before the halving. The
+// retries then run under the lowered limit.
+func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	for _, closedFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "requeued first", true: "closed first"}[closedFirst], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const pool128, each = 128, 48
+				e := newEnv(t, pool128, 1, envMax)
+				var busy, peak atomic.Int64
+				pool.SetHeldHook(e.s, pool.UploadHalf, func(h pool.Held) {
+					if n := busy.Add(int64(h.Delta)); n > peak.Load() {
+						peak.Store(n)
+					}
+				})
+				e.register(t)
+				se := e.suite(t)
+				other, err := e.s.OpenFlow(e.id, false)
+				if err != nil {
+					t.Fatalf("OpenFlow = %v, want nil", err)
+				}
+				type up struct {
+					gate chan struct{}
+					errs <-chan error
+				}
+				start := func(f syncer.Flow, base int) []up {
+					var ups []up
+					for i := range each {
+						p := blockOf(se, base+i, 1, 100)
+						g := make(chan struct{})
+						ups = append(ups, up{g, uploadAsync(t.Context(), f, p, gated(g, p.Attempt))})
+					}
+					return ups
+				}
+				kept, closing := start(e.f, 0), start(other, each)
+				synctest.Wait()
+				if got := storeStats(t, e.s, e.id, pool.UploadHalf).WorkersBusy; got != 2*each {
+					t.Fatalf("workers busy = %d, want %d", got, 2*each)
+				}
+				if err := other.Close(); err != nil {
+					t.Fatalf("Flow.Close = %v, want nil", err)
+				}
+				undo, _ := se.Faults.Fail(remote.DirPut, remote.ErrThrottled, 2*each)
+				order := append(append([]up(nil), kept...), closing...)
+				if closedFirst {
+					order = append(append([]up(nil), closing...), kept...)
+				}
+				for i, u := range order {
+					close(u.gate)
+					synctest.Wait()
+					if got := storeStats(t, e.s, e.id, pool.UploadHalf).ThrottleLimit; got != each {
+						t.Fatalf("throttle limit after %d replies = %d, want %d", i+1, got, each)
+					}
+				}
+				undo()
+				peak.Store(0)
+				for i, u := range kept {
+					if err := <-u.errs; err != nil {
+						t.Errorf("Upload %d on the open flow = %v, want nil", i, err)
+					}
+				}
+				for i, u := range closing {
+					if err := <-u.errs; !errors.Is(err, remote.ErrInvalid) {
+						t.Errorf("Upload %d on the closed flow = %v, want the closed flow's remote.ErrInvalid", i, err)
+					}
+				}
+				if got := peak.Load(); got > each {
+					t.Errorf("workers held by the retries = %d at the most, want at most the limit, %d", got, each)
+				}
+			})
+		})
+	}
+}
+
+// One store's failures never spend another store's budget, nor its own in
+// the other direction: a store failing every put drains its upload bucket,
+// while a second store's retry still runs and the first's fetch bucket
+// stays full.
+func TestUploadBudgetIsPerStoreAndDirection(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 4)
+		se := e.suite(t)
+		b := newCodec(t, envMax)
+		bid := registerStore(t, e.s, "b", b.codec)
+		bf := openFlow(t, e.s, bid)
+		full := pool.BudgetTenths(e.s, pool.UploadHalf, e.id)
+		fetchFull := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
+
+		undo := e.w.Inject(memory.Rule{Op: "put"}, memory.Fail(remote.ErrTransient))
+		for i := range 4 {
+			p := blockOf(se, i, 1, 100)
+			if err := e.f.Upload(t.Context(), p.Name, 1, p.Attempt); !errors.Is(err, remote.ErrTransient) {
+				t.Fatalf("Upload %d to the failing store = %v, want remote.ErrTransient", i, err)
+			}
+		}
+		undo()
+		if got := pool.BudgetTenths(e.s, pool.UploadHalf, e.id); got >= pool.TokenTenths {
+			t.Fatalf("the failing store's upload budget = %d tenths, want under a token", got)
+		}
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, e.id); got != fetchFull {
+			t.Errorf("the failing store's fetch budget = %d tenths, want %d", got, fetchFull)
+		}
+
+		bse := b.suite(t)
+		undoB, _ := bse.Faults.Lose(1)
+		defer undoB()
+		p := blockOf(bse, 9, 1, 100)
+		if err := bf.Upload(t.Context(), p.Name, 1, p.Attempt); err != nil {
+			t.Fatalf("Upload to the healthy store after a lost reply = %v, want nil", err)
+		}
+		if got := pool.BudgetTenths(e.s, pool.UploadHalf, bid); got != full-pool.TokenTenths {
+			t.Errorf("the healthy store's upload budget = %d tenths, want %d: one token for its retry", got, full-pool.TokenTenths)
+		}
+	})
+}
+
+// Four transfers moving at 128 KiB/s beside one trickling at 8 KiB/s, all on
+// one store, judged by the watchdog through the store's real windows: the
+// trickling one alone trips, as a trickle, uncounted, and its retry, no
+// longer slowed, stores it. Judged against the transfers in flight at the
+// instant, or against the floor, the result would differ: the aggregate is
+// above the floor, so only the mean per transfer over the window trips it.
+func TestUploadTrickleTripsOnlyTheTricklingTransfer(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			chunk     = 8 << 10
+			fast      = 4
+			fastBytes = 5 << 20 // 40 s at the fast rate, past the trickle's trip
+			slowBytes = 300 << 10
+			fastRate  = 128 << 10
+			slowRate  = 8 << 10
+		)
+		e, o := loopEnv(t, fast+1)
+		se := e.suite(t)
+		perByte := func(rate int) time.Duration { return time.Second / time.Duration(rate) }
+		var errs []<-chan error
+		for i := range fast {
+			p := blockOf(se, i, fastBytes/chunk, chunk)
+			defer e.w.Inject(memory.Rule{Op: "put", Name: p.Name}, memory.Link(e.clock, 0, perByte(fastRate)))()
+			errs = append(errs, uploadAsync(t.Context(), e.f, p, p.Attempt))
+		}
+		slow := blockOf(se, fast, slowBytes/chunk, chunk)
+		defer e.w.Inject(memory.Rule{Op: "put", Name: slow.Name, Count: 1}, memory.Link(e.clock, 0, perByte(slowRate)))()
+		slowErr := uploadAsync(t.Context(), e.f, slow, slow.Attempt)
+		for i, ch := range errs {
+			if err := <-ch; err != nil {
+				t.Errorf("fast Upload %d = %v, want nil", i, err)
+			}
+		}
+		if err := <-slowErr; err != nil {
+			t.Errorf("trickling Upload = %v, want nil after its retry", err)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if st.Retries.Trickle != 1 || st.Retries.Floor+st.Retries.Stalled+st.Retries.Transient != 0 {
+			t.Errorf("retries = %+v, want exactly 1 trickle", st.Retries)
+		}
+		for i, x := range o.list() {
+			if x.Counts {
+				t.Errorf("outcome %d = %+v, want none counted: a trickle never counts", i, x)
+			}
+		}
+	})
+}
+
+// A try the slow-tail rule cancelled that still returns nil, once its retry
+// has started, is not taken as the transfer's success: the try passed its
+// last ctx check before the cancel, and its put may have landed under the
+// retry's. Here the held try ignores its cancel and stores the block, and the
+// fault wrapper holds its nil until the retry has entered; the retry is
+// denied, so Upload reports the denial, never the cancelled try's nil.
+func TestUploadTakesNoNilFromACancelledTry(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		seed := blockOf(se, 1, 1, 100)
+		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
+			t.Fatalf("seeding Upload = %v, want nil", err)
+		}
+		time.Sleep(time.Second) // the percentile is recomputed once a second
+
+		release, _ := se.Faults.Hold(remote.DirPut, 0, 1)
+		defer e.w.Inject(memory.Rule{Op: "put", From: 2, Count: 1}, memory.Fail(remote.ErrDenied))()
+		p := blockOf(se, 2, 1, 100)
+		retried := make(chan struct{})
+		var calls atomic.Int32
+		var firstErr error
+		err := e.f.Upload(t.Context(), p.Name, 1, func(ctx context.Context, m remote.Meter) error {
+			if calls.Add(1) > 1 {
+				close(retried)
+				release()
+				return p.Attempt(ctx, m)
+			}
+			firstErr = p.Attempt(context.WithoutCancel(ctx), m)
+			<-retried
+			return firstErr
+		})
+		if firstErr != nil {
+			t.Fatalf("the cancelled try's own put = %v, want nil: it stored the block", firstErr)
+		}
+		if !errors.Is(err, remote.ErrDenied) {
+			t.Fatalf("Upload = %v, want the retry's remote.ErrDenied, not the cancelled try's nil", err)
+		}
+		if st := storeStats(t, e.s, e.id, pool.UploadHalf); st.Transfers.OK != 1 {
+			t.Errorf("transfers = %+v, want only the seed's success", st.Transfers)
+		}
+	})
+}

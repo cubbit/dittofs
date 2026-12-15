@@ -117,3 +117,8 @@ const (
 
 	trickleDen = 4
 )
+
+// firstByteBound is the first-byte bound, per direction: for a put from its
+// try's start to the first body byte accepted, and again from the last body
+// byte sent to the acknowledgement (RFC 3 §2.4, §2.10).
+const firstByteBound = 10 * time.Second

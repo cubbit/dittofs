@@ -15,15 +15,20 @@ const (
 	keyFetchWorkers  = "fetch_workers"
 )
 
-// defaultWorkers is each pool's size when no row sets it (RFC 3 §2.10).
-const defaultWorkers = 128
+// defaultWorkers is each pool's size when no row sets it (RFC 3 §2.10), and
+// maxWorkers the largest pool.New accepts.
+const (
+	defaultWorkers = 128
+	maxWorkers     = 4096
+)
 
 // workers is one pool's size, the one field of each of the two sections.
 type workers struct {
 	Count int `json:"count" class:"restart"`
 }
 
-// Validate refuses a count below one, the rule pool.New refuses it by.
+// Validate refuses a count below one or above maxWorkers, the rule pool.New
+// refuses it by.
 //
 // decision: the rule is copied here rather than calling the syncer's own
 // validator, which RFC 13 §6 asks for, since pool exports only New; a test
@@ -31,8 +36,8 @@ type workers struct {
 // validator from pool and call it here once a second rule on the counts
 // lands, the fit of both pools into the transfers pool (RFC 3 §2.10).
 func (w workers) Validate() error {
-	if w.Count < 1 {
-		return fmt.Errorf("is %d, want at least 1", w.Count)
+	if w.Count < 1 || w.Count > maxWorkers {
+		return fmt.Errorf("is %d, want 1 to %d", w.Count, maxWorkers)
 	}
 	return nil
 }

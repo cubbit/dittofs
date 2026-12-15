@@ -119,7 +119,7 @@ func TestSyncerWorkersRefusesStoredBadCount(t *testing.T) {
 			if !errors.Is(err, settings.ErrInvalid) {
 				t.Errorf("%s 0: refusal %v is not settings.ErrInvalid", key, err)
 			}
-			for _, want := range []string{key, "at least 1"} {
+			for _, want := range []string{key, "want 1 to 4096"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("%s 0: refusal %q does not name %q", key, err, want)
 				}
@@ -166,7 +166,7 @@ func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
 		{"fetch_workers", "Config.FetchWorkers",
 			func(c *pool.Config, n int) { c.FetchWorkers = n }, func(s syncer.Stats) int { return s.Fetch.Workers }},
 	} {
-		for _, n := range []int{-1, 0, 1, 128, 10_000, math.MaxInt32} {
+		for _, n := range []int{-1, 0, 1, 128, 4096, 4097, 10_000, math.MaxInt32} {
 			t.Run(tc.key+"/"+strconv.Itoa(n), func(t *testing.T) {
 				t.Parallel()
 				st := workersStore(t)
@@ -203,7 +203,7 @@ func TestSyncerWorkersRuleMatchesPool(t *testing.T) {
 				if !errors.Is(checkErr, settings.ErrInvalid) {
 					t.Errorf("%s %d: check error %v is not settings.ErrInvalid", tc.key, n, checkErr)
 				}
-				for _, want := range []string{tc.key, "at least 1"} {
+				for _, want := range []string{tc.key, "want 1 to 4096"} {
 					if !strings.Contains(checkErr.Error(), want) {
 						t.Errorf("%s %d: check error %q does not name %q", tc.key, n, checkErr, want)
 					}

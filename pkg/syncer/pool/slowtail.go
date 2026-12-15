@@ -10,8 +10,12 @@ import (
 // first-byte times of the last tailWindow and their 90th percentile, and the
 // times of the transfers dispatched and of the slow-tail retries granted, each
 // counted over the same window, (now − tailWindow, now] (RFC 3 §2.4). Times
-// are offsets on the pool's clock, and each ring is chronological since the
-// clock never goes back.
+// are offsets on the pool's clock.
+//
+// Each ring must stay chronological, which since's binary search relies on,
+// so every now passed in must be sampled under half.mu, after the lock is
+// taken, as admit samples its own: a now read before the lock can lose a race
+// to a later one and be added after it.
 //
 // It is guarded by its half's lock, half.mu, threshold included, which writes
 // its cache. threshold's sort is CPU work under that lock, which is held only
@@ -23,7 +27,9 @@ import (
 // dispatches are undercounted, which only refuses retries the share would
 // allow, and the percentile is recomputed by sorting a copy, O(n log n) once a
 // second. Replace them with per-second buckets when a CPU profile of the
-// engine's soak shows it, or a store fills a ring in under 60 s.
+// engine's soak shows it, or a store fills a ring in under 60 s. The rings and
+// the scratch keep their high-water capacity after a burst, about 1.2 MB per
+// direction at a pool of 128; the same upgrade frees it.
 type tail struct {
 	samples    ring[firstByte]
 	dispatches ring[time.Duration]
@@ -36,7 +42,8 @@ type tail struct {
 
 	p90     time.Duration
 	p90OK   bool
-	p90Sec  int64 // the second p90 was computed in; -1 before the first
+	p90Sec  int64 // the second p90 was computed in, once p90Set
+	p90Set  bool
 	scratch []time.Duration
 }
 
@@ -50,7 +57,6 @@ func newTail(pool int) *tail {
 		samples:    ring[firstByte]{max: n},
 		dispatches: ring[time.Duration]{max: n},
 		granted:    ring[time.Duration]{max: max(1, n*tailSharePercent/percent)},
-		p90Sec:     -1,
 	}
 }
 
@@ -66,7 +72,7 @@ func (t *tail) sample(now, took time.Duration) {
 // sample takes effect from the next second on.
 func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 	s := int64(now / time.Second)
-	if s == t.p90Sec {
+	if t.p90Set && s == t.p90Sec {
 		return t.p90, t.p90OK
 	}
 	t.scratch = t.scratch[:0]
@@ -75,7 +81,7 @@ func (t *tail) threshold(now time.Duration) (p90 time.Duration, ok bool) {
 			t.scratch = append(t.scratch, f.took)
 		}
 	}
-	t.p90Sec, t.p90OK = s, len(t.scratch) > 0
+	t.p90Sec, t.p90Set, t.p90OK = s, true, len(t.scratch) > 0
 	if t.p90OK {
 		slices.Sort(t.scratch)
 		// nearest rank: the ceil(n × 90 / 100)-th smallest, one-based

@@ -45,8 +45,8 @@ const (
 	Speculation = int(sched.Speculation)
 )
 
-// RunInHalf runs attempt as a transfer of class c of f in half i: Upload's
-// own path, through either half and in any class.
+// RunInHalf runs attempt once as a transfer of class c of f in half i, the
+// single-attempt path a fetch takes, through either half and in any class.
 func RunInHalf(i int, f syncer.Flow, ctx context.Context, c int, size int64, attempt func(context.Context, remote.Meter) error) error {
 	return f.(*flow).transfer(i, ctx, sched.Class(c), size, attempt, nil)
 }
@@ -157,3 +157,50 @@ func SetHeldHook(s syncer.Syncer, i int, hook func(Held)) {
 		hook(Held{Flow: cl.f.id, Store: cl.f.store.id, Class: int(cl.e.Class), Delta: int(delta), Queued: q})
 	}
 }
+
+// Outcome is one ended try as the half hands it to health: its direction,
+// whether it succeeded, whether it counts toward health, and its cause.
+type Outcome struct {
+	Dir    remote.Direction
+	OK     bool
+	Counts bool
+	Cause  error
+}
+
+// SetOutcomeHook makes half i hand each ended try's outcome to hook. Call it
+// before any transfer.
+func SetOutcomeHook(s syncer.Syncer, i int, hook func(Outcome)) {
+	s.(*pool).halves[i].onOutcome = func(o outcome) {
+		hook(Outcome{Dir: o.dir, OK: o.ok, Counts: o.counts, Cause: o.cause})
+	}
+}
+
+// WatchdogRunning reports whether half i's floor watchdog is running.
+func WatchdogRunning(s syncer.Syncer, i int) bool {
+	h := s.(*pool).halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.dogStop != nil
+}
+
+// BudgetTenths is store id's retry budget in half i, in tenths of a token.
+// The store must still be registered.
+func BudgetTenths(s syncer.Syncer, i int, id syncer.StoreID) int64 {
+	p := s.(*pool)
+	p.mu.Lock()
+	st := p.stores[id]
+	p.mu.Unlock()
+	h := p.halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return st.halves[i].budget.tenths
+}
+
+// The loop's fixed inputs.
+const (
+	FirstByteBound       = firstByteBound
+	FloorWindow          = floorWindow
+	MaxErrorAttempts     = maxErrorAttempts
+	MaxThrottledAttempts = maxThrottledAttempts
+	TokenTenths          = tokenTenths
+)

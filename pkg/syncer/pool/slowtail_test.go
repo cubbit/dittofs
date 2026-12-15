@@ -194,3 +194,16 @@ func TestTailShareIsCountedOverTheExactWindow(t *testing.T) {
 		}
 	}
 }
+
+// The cache is keyed on a second only once one was computed, so a first call
+// in any second computes the percentile, whatever second a zero or sentinel
+// key would name.
+func TestTailThresholdFirstCallInAnySecond(t *testing.T) {
+	for _, now := range []time.Duration{-time.Second, 0, 500 * time.Millisecond} {
+		tl := newTail(1)
+		tl.sample(now-100*time.Millisecond, 40*time.Millisecond)
+		if got, ok := tl.threshold(now); got != 40*time.Millisecond || !ok {
+			t.Errorf("first threshold(%v) = %v, %v, want 40ms, true", now, got, ok)
+		}
+	}
+}

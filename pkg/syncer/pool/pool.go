@@ -27,6 +27,16 @@ const (
 	maxBlockTarget = 64 << 20
 )
 
+// maxWorkers bounds each half's pool size, so every figure sized from it, the
+// slow-tail rings' bounds and the retry budget's tenths among them, stays far
+// inside an int.
+//
+// decision: 4096 workers, thirty-two times RFC 3 §2.10's default, is past any
+// node's useful concurrency on one link, and keeps a store's slow-tail rings
+// near 20 MB at their high water. Raise it if a node is seen to need more
+// workers in one half.
+const maxWorkers = 4096
+
 // errNotBuilt is what the health calls answer until their behaviour is
 // written.
 var errNotBuilt = errors.New("syncer: not built yet")
@@ -89,10 +99,10 @@ type Config struct {
 // reads, then Clock and Logger.
 func (c Config) check() (int64, error) {
 	switch {
-	case c.UploadWorkers < 1:
-		return 0, fmt.Errorf("Config.UploadWorkers is %d, want at least 1", c.UploadWorkers)
-	case c.FetchWorkers < 1:
-		return 0, fmt.Errorf("Config.FetchWorkers is %d, want at least 1", c.FetchWorkers)
+	case c.UploadWorkers < 1 || c.UploadWorkers > maxWorkers:
+		return 0, fmt.Errorf("Config.UploadWorkers is %d, want 1 to %d", c.UploadWorkers, maxWorkers)
+	case c.FetchWorkers < 1 || c.FetchWorkers > maxWorkers:
+		return 0, fmt.Errorf("Config.FetchWorkers is %d, want 1 to %d", c.FetchWorkers, maxWorkers)
 	}
 	maxBlock, err := c.largestBlock()
 	switch {

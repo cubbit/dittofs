@@ -551,7 +551,8 @@ pkg/syncer/
 - **Covers:** R36, R37.
 - **Deliverables:** `slowtail.go`: per store and direction, chronological rings of the first-byte
   times, the dispatch times and the grant times, each grown on demand up to 300 times the half's
-  pool, so an idle store holds none; the 90th percentile by `slices.Sort` on a copy, recomputed at
+  pool, so an idle store holds none, the grant ring bounded by max(1, n × 5%) of that, n the
+  dispatch ring's bound; the 90th percentile by `slices.Sort` on a copy, recomputed at
   most once a second; the dispatches and the grants counted over the exact window
   (now − 60 s, now] by binary search, so the share never exceeds its cap at the window's edge; a
   `ponytail:` at the rings saying past 300 times the pool the first-byte window is shorter than
@@ -595,6 +596,7 @@ pkg/syncer/
   ```go
   type trip uint8 // none, floor, stalled, trickle
   func judge(own, aggregate, transferSecs int64) (t trip, counts bool) // bytes and transfer-seconds over the last 30 s
+  func (w *window) trips(aggregate, transferSecs int64) (trip, bool) // the watchdog's entry point: judge once the window is full
   ```
 
   Consumed by T4.6's watchdog, which folds the seconds and cancels a tripped try, and by T4.7,
@@ -605,11 +607,11 @@ pkg/syncer/
     quarter of the aggregate over the mean in flight, transfer-seconds over 30, clamped to at
     least the transfer's own 30 (`trickle`), neither counting.
   - Thirty-two transfers sharing 1 MiB/s, 32 KiB/s each: no trip.
-  - A paused second neither advances the window nor counts as a stalled one.
 - **Tests:** at `judge` and the rings, as tables (no double). Each criterion, with the wrong design
   it catches: a floor judged per transfer, which fails all 32 (R29); a stall that waits for the
   aggregate (R30); a trickle measured against the floor rather than the mean (R31); a window that
-  advances while the caller holds a chunk (R34).
+  advances while the caller holds a chunk (R34). A paused window: not judged while paused, and judged
+  again only after 30 unpaused seconds, its paused folds' bytes carried into the first unpaused one.
 
 ### T4.5 The throttle limit and the held flow in the scheduler
 

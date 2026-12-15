@@ -1,21 +1,48 @@
 package pool
 
-// trip is the throughput rule a transfer broke over the floor's window.
+import (
+	"math"
+	"math/bits"
+)
+
+// trip is the time rule a try broke: one of the floor's, judged over its
+// window, or the first-byte bound.
 type trip uint8
 
 const (
-	noTrip      trip = iota
-	floorTrip        // below the floor with its store's aggregate below it too
-	stalledTrip      // moved no byte over the window
-	trickleTrip      // under a quarter of its store's mean per-transfer rate
+	noTrip        trip = iota
+	floorTrip          // below the floor with its store's aggregate below it too
+	stalledTrip        // moved no byte over the window
+	trickleTrip        // under a quarter of its store's mean per-transfer rate
+	firstByteTrip      // no first byte accepted within the first-byte bound of its start
+	ackTrip            // no acknowledgement within the first-byte bound of its last byte sent
 )
+
+// String names the rule in a trip's error.
+func (t trip) String() string {
+	switch t {
+	case floorTrip:
+		return "below the throughput floor"
+	case stalledTrip:
+		return "stalled"
+	case trickleTrip:
+		return "trickling"
+	case firstByteTrip:
+		return "no first byte within the first-byte bound"
+	case ackTrip:
+		return "no acknowledgement within the first-byte bound"
+	}
+	return "no trip"
+}
 
 // judge reads a transfer's bytes over the floor's window, own, beside its
 // store's aggregate in that direction over the same window and the store's
 // transfer-seconds there, the in-flight count summed over the window's seconds
 // (RFC 3 §2.4). A floor trip counts toward health; a stall counts only with the
 // aggregate below the floor too; a trickle, judged only while the aggregate is
-// above the floor, never does. At the floor exactly, only a stall trips.
+// above the floor, never does. At the floor exactly, only a stall trips. The
+// three inputs are never negative: each is a sum of a window's folds, and a
+// Meter's Moved drops a count below one.
 //
 // decision: "the aggregate divided by the transfers in flight" is read over
 // the one interval: the divisor is the mean in flight across the window,
@@ -35,11 +62,22 @@ func judge(own, aggregate, transferSecs int64) (t trip, counts bool) {
 		return stalledTrip, aggregate < floorBytes
 	case aggregate < floorBytes && own < floorBytes:
 		return floorTrip, true
-	// own < aggregate / (transferSecs / floorSlots) / trickleDen, multiplied out
-	case aggregate > floorBytes && own*trickleDen*max(transferSecs, int64(floorSlots)) < aggregate*int64(floorSlots):
+	case aggregate > floorBytes && trickles(own, aggregate, transferSecs):
 		return trickleTrip, false
 	}
 	return noTrip, false
+}
+
+// trickles reports own < aggregate / (transferSecs / floorSlots) / trickleDen,
+// multiplied out and compared in 128 bits, so no input near the largest int64
+// wraps. The divisor is clamped to at least floorSlots, and to at most the
+// largest int64 over trickleDen, past which the mean per-transfer rate is
+// below one byte over any window and nothing trickles under it.
+func trickles(own, aggregate, transferSecs int64) bool {
+	ts := min(max(transferSecs, int64(floorSlots)), math.MaxInt64/trickleDen)
+	lhsHi, lhsLo := bits.Mul64(uint64(own), uint64(ts*trickleDen))
+	rhsHi, rhsLo := bits.Mul64(uint64(aggregate), uint64(floorSlots))
+	return lhsHi < rhsHi || lhsHi == rhsHi && lhsLo < rhsLo
 }
 
 // window is the last floorSlots seconds of a count, guarded by the half's
@@ -89,9 +127,9 @@ func (w *window) fold(count int64) {
 // since its start or its last pause, and never while paused.
 func (w *window) full() bool { return w.n == floorSlots && !w.paused }
 
-// verdict judges the window beside its store's, or gives noTrip while it is
-// not full.
-func (w *window) verdict(aggregate, transferSecs int64) (trip, bool) {
+// trips is the watchdog's entry point to the floor: it judges the window
+// beside its store's, or gives noTrip while it is not full.
+func (w *window) trips(aggregate, transferSecs int64) (trip, bool) {
 	if !w.full() {
 		return noTrip, false
 	}
