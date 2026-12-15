@@ -206,7 +206,7 @@ subtasks and tests can cite them.
 | --- | --- | --- | --- | --- |
 | R14 | `MNT` is `Root` with the share's path that prefixes the dirpath by whole components, the longest, then `Lookup` of each component past it, returning that directory's handle and the share's flavours: a missing component is `MNT3ERR_NOENT`, one that is no directory `MNT3ERR_NOTDIR`, a refused step `MNT3ERR_ACCES`, and a path no share's path prefixes, or one with an empty, `.` or `..` component past it, `MNT3ERR_ACCES`; a delay is waited on every 100 ms up to 3 s, then answered `MNT3ERR_ACCES`, never no reply; `EXPORT` is `ListShares`, the shares the caller may see, sorted by export path in byte order and cut to whole entries that fit 64 KiB, the ones left out logged and not counted; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing | MUST | RFC 21 §6.3, Appendix D; RFC 20 §4.2; RFC 17 §4.9 (no mount table) | T4.6 |
 | R15 | `Root`, `SecInfo` and `ListShares` are called from the entry handlers' files and nowhere else in the adapter: over NFSv3, `nfs/ops/mount/mnt.go` and `export.go` | invariant | RFC 20 §4.10, §7.1 | T4.6 |
-| R16 | A `MOUNT` of the path of a share being removed or retired is `MNT3ERR_NOENT`, and MOUNT's fault status is the accept state `SYSTEM_ERR` | MUST | RFC 21 §11.5 (`ErrStale`, the fault status) | T4.6 |
+| R16 | A `MOUNT` of the path of a share being removed or retired is `MNT3ERR_ACCES`, and MOUNT's fault status is the accept state `SYSTEM_ERR` | MUST | RFC 21 §11.5 (`ErrStale`, the fault status) | T4.6 |
 | R17 | The handle `MNT` returns is gated like any other on every later call | invariant | RFC 21 §6.3 | T4.7, T4.8, T4.9, T4.10, T4.11, T4.12 |
 
 **Handles, file ids and names**
@@ -341,16 +341,16 @@ the service answers (RFC 17 §5.10).
   `CreateArgs` and `ACL` and `ModeMask` to `AttrChange` (E6's D1); the fields are independent of
   these, and whichever pull request lands second adds its own beside the other's. E5's
   `SET_TO_SERVER_TIME4` (T5.5) uses this server-time choice.
-- **D3. MOUNT's error column.** RFC 21 §11.5 gives MOUNT `ErrStale`'s `MNT3ERR_NOENT` and its fault
+- **D3. MOUNT's error column.** RFC 21 §11.5 gives MOUNT `ErrStale`'s `MNT3ERR_ACCES` and its fault
   alone. `ops/mount`'s table maps the rest to RFC 1813 §5.1.5's `mountstat3` as the NFSv3 column
   maps them: `ErrNotFound` `MNT3ERR_NOENT`, `ErrAccess` `MNT3ERR_ACCES`, `ErrNotDir`
   `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`, `ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO`
-  and `ErrInconsistent` `MNT3ERR_IO`; `ErrDelay`, which MOUNT has no retry status for, is answered
-  no reply, so the client's RPC layer retransmits until the quiesce ends. The column is proposed as
-  RFC 21 §11.5 text (§9, points 3 and 10). Prior art: none found for a mount daemon's retry; Linux's
-  `mount.nfs` retransmits a MOUNT call that times out (from memory). A `decision:` marker at the
-  table: a mount waits out its RPC timeout per retry during a quiesce; overturned if a client is
-  seen giving up on the silence before the quiesce ends.
+  and `ErrInconsistent` `MNT3ERR_IO`; `ErrDelay`, which MOUNT has no retry status for, is never
+  answered no reply: `MNT` waits on it every 100 ms up to 3 s (R14), and a delay that outlasts the
+  wait is `MNT3ERR_ACCES`. The column is proposed as RFC 21 §11.5 text (§9, points 3 and 10). Prior
+  art: knfsd answers a path it does not export `MNT3ERR_ACCES`, which a share not yet served or
+  quiesced is not, or not for now. A `decision:` marker at the table: a delay past the wait is
+  `MNT3ERR_ACCES`; overturned if a supported client is found to retry a mount on another status.
 - **D4. `SETATTR`'s failed guard is `NFS3ERR_NOT_SYNC`, told apart by its own error.** The
   service answers a ctime guard that no longer holds with an unexported error wrapping `ErrInvalid`,
   and, after the guard passed, a size change on a file that is not regular or a negative size with
