@@ -47,6 +47,10 @@ const (
 	// TeardownTimeout bounds a stop that follows cancellation, leaving room
 	// under the harness's two-minute grace before it sends SIGKILL.
 	TeardownTimeout = 90 * time.Second
+
+	listenTimeout = 500 * time.Millisecond
+	nfsdStopTries = 5
+	nfsdStopPause = time.Second
 )
 
 func (c Config) exportRoot() string { return filepath.Join(c.State, "export") }
@@ -71,12 +75,21 @@ func threads() int {
 
 // listening reports whether addr accepts a TCP connection.
 func listening(addr string) bool {
-	conn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond)
+	conn, err := net.DialTimeout("tcp", addr, listenTimeout)
 	if err != nil {
 		return false
 	}
 	_ = conn.Close()
 	return true
+}
+
+// stopNFSDUntilQuiet stops this namespace's nfsd and confirms its threads and
+// port are gone, retrying with the shared bounds.
+func stopNFSDUntilQuiet(ctx context.Context) (bool, error) {
+	return stopUntilQuiet(ctx, nfsdStopTries, nfsdStopPause, func(ctx context.Context) error {
+		_, err := run(ctx, "rpc.nfsd", "0")
+		return err
+	}, func() bool { return threads() != 0 || listening(nfsAddr) })
 }
 
 // stopUntilQuiet runs stop until busy is false or tries are spent, pausing
@@ -248,7 +261,8 @@ func (c Config) writeClaim() error {
 	if err != nil {
 		return err
 	}
-	_, werr := f.WriteString(strings.Join([]string{id, c.State, c.refExport(), c.dutExport()}, "\n") + "\n")
+	lines := []string{id, c.State, c.refExport(), c.dutExport(), "-"}
+	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
 	cerr := f.Close()
 	return errors.Join(werr, cerr)
 }
@@ -257,6 +271,7 @@ type claimInfo struct {
 	state, refExport, dutExport string
 	mountdPID                   int
 	mountdStart                 string
+	threads                     []string
 }
 
 // readClaim returns this boot's claim, if there is one.
@@ -282,12 +297,56 @@ func (c Config) readClaim() (claimInfo, bool) {
 	if len(lines) > 3 {
 		info.refExport, info.dutExport = lines[2], lines[3]
 	}
-	if len(lines) > 4 {
+	if len(lines) > 4 && lines[4] != "-" {
 		if pid, start, ok := parsePid(lines[4]); ok {
 			info.mountdPID, info.mountdStart = pid, start
 		}
 	}
+	if len(lines) > 5 {
+		info.threads = append(info.threads, lines[5:]...)
+	}
 	return info, true
+}
+
+func (c Config) writeClaimInfo(info claimInfo) error {
+	p := c.claimPath()
+	f, err := os.CreateTemp(filepath.Dir(p), ".fsfuzz-nfs-claim-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	mountd := "-"
+	if info.mountdPID > 0 && info.mountdStart != "" {
+		mountd = fmt.Sprintf("%d %s", info.mountdPID, info.mountdStart)
+	}
+	lines := []string{bootID(), info.state, info.refExport, info.dutExport, mountd}
+	lines = append(lines, info.threads...)
+	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(werr, cerr)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// recordClaimNFSD adds this fixture's nfsd thread identities to the host
+// claim so claim-only reclaim stops only a server this fixture started.
+func (c Config) recordClaimNFSD(ids []string) error {
+	info, ok := c.readClaim()
+	if !ok || info.state != c.State {
+		return errors.New("no claim to record nfsd threads")
+	}
+	info.threads = ids
+	return c.writeClaimInfo(info)
 }
 
 // recordClaimMountd adds this fixture's mountd identity to the host claim so
@@ -305,28 +364,8 @@ func (c Config) recordClaimMountd() error {
 	if !ok || info.state != c.State {
 		return errors.New("no claim to record mountd")
 	}
-	p := c.claimPath()
-	f, err := os.CreateTemp(filepath.Dir(p), ".fsfuzz-nfs-claim-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	lines := []string{bootID(), info.state, info.refExport, info.dutExport, fmt.Sprintf("%d %s", pid, start)}
-	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		_ = os.Remove(tmp)
-		return errors.Join(werr, cerr)
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	info.mountdPID, info.mountdStart = pid, start
+	return c.writeClaimInfo(info)
 }
 
 func (c Config) removeClaim() {
@@ -446,10 +485,10 @@ func (c Config) recordNFSD(before []string) error {
 	}
 	_, werr := f.WriteString("\n" + strings.Join(ids, "\n") + "\n")
 	cerr := f.Close()
-	if werr != nil {
-		return werr
+	if err := errors.Join(werr, cerr); err != nil {
+		return err
 	}
-	return cerr
+	return c.recordClaimNFSD(ids)
 }
 
 // ownsNFSD reports whether a running nfsd thread still carries a start time
@@ -599,7 +638,7 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 				return nil, errors.Join(err, derr)
 			}
 			err = precondition(ctx)
-		} else if errors.Is(err, errNFSDRunning) && hasClaim {
+		} else if errors.Is(err, errNFSDRunning) && hasClaim && claimOwns(info.threads, nfsdIDs()) {
 			if c.Log != nil {
 				_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server from its host claim")
 			}
@@ -607,6 +646,8 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 				return nil, errors.Join(err, derr)
 			}
 			err = precondition(ctx)
+		} else if errors.Is(err, errNFSDRunning) && hasClaim {
+			_ = os.Remove(c.claimPath())
 		}
 		if err != nil {
 			if c.markerOwned() || claimed.markerOwned() {
@@ -687,8 +728,22 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 
 var errNFSDRunning = errors.New("another knfsd is running (threads != 0)")
 
-// reclaimClaim clears a this-boot claim even when its state directory or
-// thread list is gone, using the export paths the claim names.
+// claimOwns reports whether any recorded nfsd thread is still alive.
+func claimOwns(recorded, live []string) bool {
+	have := map[string]bool{}
+	for _, id := range live {
+		have[id] = true
+	}
+	for _, id := range recorded {
+		if have[id] {
+			return true
+		}
+	}
+	return false
+}
+
+// reclaimClaim clears a this-boot claim when its state directory is gone,
+// using the export paths and recorded identities the claim carries.
 func reclaimClaim(ctx context.Context, old Config, info claimInfo) error {
 	_ = old.unmountAll(ctx)
 	if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {
@@ -704,10 +759,7 @@ func reclaimClaim(ctx context.Context, old Config, info claimInfo) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	quiet, err := stopUntilQuiet(ctx, 5, time.Second, func(ctx context.Context) error {
-		_, err := run(ctx, "rpc.nfsd", "0")
-		return err
-	}, func() bool { return threads() != 0 || listening(nfsAddr) })
+	quiet, err := stopNFSDUntilQuiet(ctx)
 	if !quiet {
 		if err == nil {
 			err = errors.New("port 2049 is still busy")
@@ -779,6 +831,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 			if created {
 				_ = os.Remove(c.marker()) // nothing of ours is running
 			}
+			c.removeClaim()
 			_ = restoreNFSDTimings(c.State)
 		} else {
 			_ = c.recordNFSD(before) // threads started: down must still be able to stop them
@@ -790,6 +843,7 @@ func (c Config) exportAndStart(ctx context.Context) error {
 			return errors.Join(err, serr) // the marker stays: down reports it and retries the restore
 		}
 		_ = os.Remove(c.marker())
+		c.removeClaim()
 		return err
 	}
 	if _, err := run(ctx, "exportfs", "-i", "-o", exportOpts(fsidRef), exportSpec(c.refExport())); err != nil {
@@ -1019,10 +1073,7 @@ func Down(ctx context.Context, c Config) error {
 	// interrupted before env.json was written may have exported either.
 	exportErr = errors.Join(exportErr, unexport(ctx, c.dutExport()))
 	if c.ownsNFSD() {
-		quiet, err := stopUntilQuiet(ctx, 5, time.Second, func(ctx context.Context) error {
-			_, err := run(ctx, "rpc.nfsd", "0")
-			return err
-		}, func() bool { return threads() != 0 || listening(nfsAddr) })
+		quiet, err := stopNFSDUntilQuiet(ctx)
 		if !quiet {
 			if err == nil {
 				err = errors.New("port 2049 is still busy")

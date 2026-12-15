@@ -267,6 +267,24 @@ func TestUpDecision(t *testing.T) {
 	}
 }
 
+func TestClaimOwns(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded []string
+		live     []string
+		want     bool
+	}{
+		{"recorded thread alive", []string{"1:10", "2:20"}, []string{"2:20"}, true},
+		{"no recorded thread alive", []string{"1:10"}, []string{"9:90"}, false},
+		{"empty recorded set", nil, []string{"1:10"}, false},
+		{"empty live set", []string{"1:10"}, nil, false},
+	} {
+		if got := claimOwns(tc.recorded, tc.live); got != tc.want {
+			t.Errorf("%s: claimOwns(%v, %v) = %v, want %v", tc.name, tc.recorded, tc.live, got, tc.want)
+		}
+	}
+}
+
 func TestClaimRoundTrip(t *testing.T) {
 	if bootID() == "" {
 		t.Skip("no boot id")
@@ -288,6 +306,9 @@ func TestClaimRoundTrip(t *testing.T) {
 	if got, ok := slash.readClaim(); !ok || got.state != c.State {
 		t.Fatalf("claim with trailing slash = %+v, %v; want state %q", got, ok, c.State)
 	}
+	if err := c.recordClaimNFSD([]string{"10:100", "11:101"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(c.State, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -300,6 +321,9 @@ func TestClaimRoundTrip(t *testing.T) {
 	got, ok = c.readClaim()
 	if !ok || got.mountdPID != 12345 || got.mountdStart != "67890" {
 		t.Fatalf("claim mountd = %d/%q, %v; want 12345/67890", got.mountdPID, got.mountdStart, ok)
+	}
+	if strings.Join(got.threads, ",") != "10:100,11:101" {
+		t.Fatalf("claim threads = %v, want 10:100,11:101", got.threads)
 	}
 	c.removeClaim()
 	if _, ok := c.readClaim(); ok {
