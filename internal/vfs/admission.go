@@ -162,11 +162,14 @@ func (fs *Filesystem) servedShard(ctx context.Context, sh entity.Share) error {
 // lock service has, so an adapter setting it by mistake lowers nothing there.
 // Within those calls the flag is the only guard: one an NFSv4 or SMB adapter
 // set by mistake on a lock call, a GetAttr or such an open would admit it at
-// Claimed, and on a Lookup with none of the minimums. The lowered minimums
-// are worth only what those calls reach: a share's root and flavours, a
-// name's handle and attributes below it, a byte-range lock, a file's
-// attributes, and an open of an existing file with its close. Key the lowering on something an adapter cannot set by
-// mistake if a mis-set flag is ever found.
+// Claimed, and on a Lookup with none of the minimums. NLM and NSM state it
+// too, so the adapters' import check refuses a Lookup in their handlers, as
+// it refuses Root and ListShares outside the entry handlers. The lowered
+// minimums are worth only what those calls reach: a share's root and
+// flavours, a name's handle and attributes below it, a byte-range lock, a
+// file's attributes, and an open of an existing file with its close. Key the
+// lowering on something an adapter cannot set by mistake if a mis-set flag
+// is ever found.
 func (fs *Filesystem) check(ctx context.Context, c vfs.Call, share entity.ShareID, paused bool, w how) (*admitted, error) {
 	if hostRefused(c, w) {
 		return nil, vfs.ErrInvalid
