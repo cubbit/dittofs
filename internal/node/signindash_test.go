@@ -8,7 +8,8 @@ import (
 const signInAttemptsQuery = `sum by (protocol, mechanism, outcome) (rate(dittofs_identity_authentications_total{instance=~"$instance",pid=~"$node"}[$__rate_interval]))`
 
 // TestSignInAttemptsDashboardPanel fails when the VFS dashboard drops the
-// sign-in attempts panel or its query, legend or description changes.
+// sign-in attempts panel or its query, legend or required description content
+// changes.
 func TestSignInAttemptsDashboardPanel(t *testing.T) {
 	t.Parallel()
 	var panel *grafanaPanel
@@ -40,7 +41,7 @@ func TestSignInAttemptsDashboardPanel(t *testing.T) {
 		t.Errorf("legendFormat = %q", target.LegendFormat)
 	}
 	desc := strings.ToLower(panel.Description)
-	for _, want := range []string{"attempts", "client", "directory", "credential"} {
+	for _, want := range []string{"attempts", "client", "directory", "credential", "not filtered by the protocol picker", "no label carries"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("description does not mention %q: %q", want, panel.Description)
 		}
