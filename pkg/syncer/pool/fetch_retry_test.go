@@ -1,0 +1,466 @@
+package pool_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/cubbit/dittofs/internal/prof"
+	"github.com/cubbit/dittofs/pkg/remote"
+	"github.com/cubbit/dittofs/pkg/remote/memory"
+	"github.com/cubbit/dittofs/pkg/syncer"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
+)
+
+// getEnv is an env of fetch fetch workers whose fetch half hands its
+// outcomes to the returned list, its codec registered with a flow open.
+// Inside a bubble, build it there.
+func getEnv(t *testing.T, fetch int) (*env, *outcomes) {
+	t.Helper()
+	e := newEnv(t, 1, fetch, 64<<10)
+	o := &outcomes{}
+	pool.SetOutcomeHook(e.s, pool.FetchHalf, o.hook)
+	e.register(t)
+	return e, o
+}
+
+// putChunks puts a block of cs through the suite's put and returns its name.
+func (e *env) putChunks(t *testing.T, cs []remote.Chunk) remote.Name {
+	t.Helper()
+	p := e.suitePut(chunksOf(cs))
+	if err := p.Attempt(t.Context(), remote.Meter{}); err != nil {
+		t.Fatalf("put through the codec = %v, want nil", err)
+	}
+	return p.Name
+}
+
+// chunksOfSize is n chunks of size bytes, distinct within block i.
+func chunksOfSize(i, n, size int) []remote.Chunk {
+	cs := make([]remote.Chunk, n)
+	for j := range cs {
+		b := bytes.Repeat([]byte{byte(i), byte(j), byte(j >> 8)}, size/3+1)[:size]
+		cs[j] = remote.Chunk{Hash: sha256.Sum256(b), Bytes: b}
+	}
+	return cs
+}
+
+func sameChunks(a, b []remote.Chunk) bool {
+	return slices.EqualFunc(a, b, func(x, y remote.Chunk) bool { return x.Hash == y.Hash && bytes.Equal(x.Bytes, y.Bytes) })
+}
+
+func histCount(h syncer.Histogram) uint64 {
+	var n uint64
+	for _, c := range h.Counts {
+		n += c
+	}
+	return n
+}
+
+// A get failing transiently before its first chunk is retried and yields
+// every chunk once, its error never reaching the caller; health is handed a
+// counted failure in the get direction, then a success, and the fetch half's
+// series count the retry, the wire bytes of the try that read the block and
+// its one first byte.
+func TestFetchRetriesAGetFailedBeforeItsFirstChunk(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
+		defer undo()
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		if len(errs) != 0 {
+			t.Errorf("Fetch after one transient failure yielded errors %v, want none", errs)
+		}
+		if !sameChunks(got, cs) {
+			t.Errorf("Fetch yielded chunks %x, want each of %x once", hashes(got), hashes(cs))
+		}
+		want := []pool.Outcome{
+			{Dir: remote.DirGet, Counts: true, Cause: remote.ErrTransient},
+			{Dir: remote.DirGet, OK: true},
+		}
+		if got := o.list(); !slices.Equal(got, want) {
+			t.Errorf("outcomes = %+v, want %+v", got, want)
+		}
+		st := e.storeStats(t)
+		if st.Transfers.OK != 1 || st.Transfers.Failed+st.Transfers.Unknown != 0 || st.Retries.Transient != 1 {
+			t.Errorf("transfers %+v, retries %+v, want 1 ok and 1 transient retry", st.Transfers, st.Retries)
+		}
+		last := ranges[len(ranges)-1].Range
+		if want := uint64(last.Off + last.Len); st.Bytes != want {
+			t.Errorf("fetch half's bytes = %d, want the block's %d wire bytes", st.Bytes, want)
+		}
+		if n := histCount(st.FirstByte); n != 1 {
+			t.Errorf("fetch half's first bytes = %d, want 1: the failed try moved none", n)
+		}
+	})
+}
+
+// A get cut after its first chunk reports the cut once, after that chunk,
+// and is not retried: a retry would yield chunk 0 again. It counts as
+// failed, never unknown, though bytes moved: a get stores nothing.
+func TestFetchCutAfterAChunkReportsItsErrorOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 1)
+		name, cs, ranges := e.putBlock(t, 1)
+		undo, _ := e.faults(t).Cut(remote.DirGet, ranges[1].Range.Off, 1)
+		defer undo()
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		if !sameChunks(got, cs[:1]) {
+			t.Errorf("Fetch cut after chunk 0 yielded chunks %x, want chunk 0 alone, %x", hashes(got), cs[0].Hash)
+		}
+		if len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+			t.Errorf("Fetch cut after chunk 0 yielded errors %v, want one wrapping remote.ErrTransient", errs)
+		}
+		if n := len(gets(e.mem)); n != 1 {
+			t.Errorf("gets reaching the store = %d, want 1: no retry", n)
+		}
+		want := []pool.Outcome{{Dir: remote.DirGet, Counts: true, Cause: remote.ErrTransient}}
+		if got := o.list(); !slices.Equal(got, want) {
+			t.Errorf("outcomes = %+v, want %+v", got, want)
+		}
+		if st := e.storeStats(t); st.Transfers.Failed != 1 || st.Transfers.Unknown != 0 || st.Retries.Transient != 0 {
+			t.Errorf("transfers %+v, retries %+v, want 1 failed, none unknown, and no retry", st.Transfers, st.Retries)
+		}
+	})
+}
+
+// A get held before its first byte fails each try at the first-byte bound:
+// with the pool's one token spent on the retry, the second trip is reported.
+// Alone on its store, the aggregate is below the floor, so each trip counts.
+func TestFetchHeldBeforeItsFirstByteFailsAtTheBound(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 1)
+		name, _, _ := e.putBlock(t, 1)
+		_, _ = e.faults(t).Hold(remote.DirGet, 0, 0)
+		start := time.Now()
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		took := time.Since(start)
+		if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) || !strings.Contains(errs[0].Error(), "no first byte") {
+			t.Fatalf("Fetch held before its first byte yielded %d chunks and %v, want one first-byte trip wrapping remote.ErrTransient", len(got), errs)
+		}
+		if took <= 2*pool.FirstByteBound {
+			t.Errorf("Fetch failed after %v, want past two tries' bounds, %v", took, 2*pool.FirstByteBound)
+		}
+		if got := o.list(); len(got) != 2 {
+			t.Errorf("outcomes = %+v, want 2", got)
+		}
+		for i, x := range o.list() {
+			if x.OK || !x.Counts || !errors.Is(x.Cause, remote.ErrTransient) {
+				t.Errorf("outcome %d = %+v, want a counted failure, cause remote.ErrTransient", i, x)
+			}
+		}
+		st := e.storeStats(t)
+		if st.Transfers.Failed != 1 || st.Transfers.Unknown != 0 || st.Retries.Transient != 1 || st.RetryBudgetExhausted != 1 {
+			t.Errorf("transfers %+v, retries %+v, exhausted %d, want 1 failed, none unknown, 1 transient retry, 1 exhausted", st.Transfers, st.Retries, st.RetryBudgetExhausted)
+		}
+	})
+}
+
+// A caller holding chunk 0 for a minute trips nothing: its get's window is
+// paused, so the seconds it spends in the loop body are neither stall
+// seconds nor time in flight, and the first-byte bound stopped at its first
+// byte. The rest of the block then comes through.
+func TestFetchCallerHoldingAChunkTripsNothing(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const hold = time.Minute
+		e, o := getEnv(t, 1)
+		name, cs, _ := e.putBlock(t, 1)
+		first, goOn, done := pausedFetch(e.f.Fetch(t.Context(), name, nil), nil)
+		<-first
+		time.Sleep(hold)
+		if got := pool.InFlightTime(e.s, pool.FetchHalf, e.id); got >= time.Second {
+			t.Errorf("the store's time in flight after the caller held a chunk %v = %v, want under 1s: a paused get is not in flight", hold, got)
+		}
+		close(goOn)
+		res := <-done
+		if len(res.errs) != 0 || !slices.Equal(hashes(res.cs), hashes(cs)) {
+			t.Errorf("the held fetch yielded chunks %x and errors %v, want every chunk and no error", hashes(res.cs), res.errs)
+		}
+		if st := e.storeStats(t); st.Retries != (syncer.Retries{}) || st.Transfers.OK != 1 {
+			t.Errorf("retries %+v, transfers %+v, want none and 1 ok", st.Retries, st.Transfers)
+		}
+		if got := o.list(); len(got) != 1 || !got[0].OK {
+			t.Errorf("outcomes = %+v, want one success", got)
+		}
+	})
+}
+
+// A get throttled seven times and then answered yields every chunk once. On
+// the first throttling reply the fetch half's limit for the store falls to
+// one, and the flow is held: a second Fetch on it stays queued, though
+// workers are free, until the throttled get is released. Throttled retries
+// take no token and count nothing toward health.
+func TestFetchThrottledSevenTimesHoldsItsFlowThenYieldsOnce(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 4)
+		a, acs, _ := e.putBlock(t, 1)
+		b, bcs, _ := e.putBlock(t, 2)
+		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
+		defer e.w.Inject(memory.Rule{Op: "get", Name: a, Count: pool.MaxThrottledAttempts - 1}, memory.Fail(remote.ErrThrottled))()
+		fa := fetchAsync(e.f.Fetch(t.Context(), a, nil))
+		synctest.Wait() // a is throttled once and waits out its backoff
+		fb := fetchAsync(e.f.Fetch(t.Context(), b, nil))
+		synctest.Wait()
+		st := e.storeStats(t)
+		if st.ThrottleLimit != 1 {
+			t.Errorf("fetch half's throttle limit after a throttling reply = %d, want 1", st.ThrottleLimit)
+		}
+		if st.WorkersBusy != 0 || len(gets(e.mem)) != 0 {
+			t.Errorf("with the flow's throttled get in its backoff, busy workers %d and gets reaching the store %d, want 0 and 0: the flow is held", st.WorkersBusy, len(gets(e.mem)))
+		}
+		ra, rb := <-fa, <-fb
+		if len(ra.errs) != 0 || !sameChunks(ra.cs, acs) {
+			t.Errorf("the throttled Fetch yielded chunks %x and errors %v, want each chunk once and no error", hashes(ra.cs), ra.errs)
+		}
+		if len(rb.errs) != 0 || !sameChunks(rb.cs, bcs) {
+			t.Errorf("the held Fetch yielded chunks %x and errors %v, want each chunk once and no error", hashes(rb.cs), rb.errs)
+		}
+		st = e.storeStats(t)
+		if st.Retries.Throttled != pool.MaxThrottledAttempts-1 || st.Throttled <= 0 {
+			t.Errorf("throttled retries %d, time held throttled %v, want %d and more than 0", st.Retries.Throttled, st.Throttled, pool.MaxThrottledAttempts-1)
+		}
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, e.id); got != full {
+			t.Errorf("fetch budget after throttled retries = %d tenths, want %d", got, full)
+		}
+		failed := 0
+		for i, x := range o.list() {
+			if x.Counts {
+				t.Errorf("outcome %d = %+v, want uncounted", i, x)
+			}
+			if !x.OK {
+				failed++
+			}
+		}
+		if n := len(o.list()); n != pool.MaxThrottledAttempts+1 || failed != pool.MaxThrottledAttempts-1 {
+			t.Errorf("outcomes = %d with %d failures, want %d with %d: one per try", n, failed, pool.MaxThrottledAttempts+1, pool.MaxThrottledAttempts-1)
+		}
+	})
+}
+
+// A get the store throttles on every try reports remote.ErrThrottled once,
+// at its eighth throttled attempt, having yielded nothing.
+func TestFetchReportsItsEighthThrottledAttempt(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, o := getEnv(t, 4)
+		name, _, _ := e.putBlock(t, 1)
+		undo, _ := e.faults(t).Fail(remote.DirGet, remote.ErrThrottled, 0)
+		defer undo()
+		got, errs := drain(e.f.Fetch(t.Context(), name, nil))
+		if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrThrottled) {
+			t.Fatalf("Fetch throttled on every try yielded %d chunks and %v, want one remote.ErrThrottled", len(got), errs)
+		}
+		if n := len(o.list()); n != pool.MaxThrottledAttempts {
+			t.Errorf("outcomes = %d, want one per try, %d", n, pool.MaxThrottledAttempts)
+		}
+		if st := e.storeStats(t); st.Retries.Throttled != pool.MaxThrottledAttempts-1 || st.Transfers.Failed != 1 {
+			t.Errorf("throttled retries %d, transfers %+v, want %d and 1 failed", st.Retries.Throttled, st.Transfers, pool.MaxThrottledAttempts-1)
+		}
+	})
+}
+
+// With the store's get bucket brought down to its reserve, a quarter of it,
+// a background flow's Fetch and a Prefetch meeting a transient failure are
+// reported, the budget refusing their retries, while a demand Fetch spends
+// the reserve and is retried.
+func TestFetchReserveIsForDemandFetches(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const reserveDen = 4 // RFC 3 §2.4: the reserve is a quarter of the bucket
+		e, _ := getEnv(t, 4)
+		name, cs, _ := e.putBlock(t, 1)
+		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
+		reserve := full / reserveDen
+		fail := func() func() { u, _ := e.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1); return u }
+		// Demand fetches failing once each spend a token apiece.
+		for i := range (full - reserve) / pool.TokenTenths {
+			undo := fail()
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 0 {
+				t.Fatalf("demand Fetch %d failing once yielded %v, want its retry to succeed", i, errs)
+			}
+			undo()
+		}
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, e.id); got != reserve {
+			t.Fatalf("fetch budget = %d tenths, want the reserve, %d", got, reserve)
+		}
+		bg, err := e.s.OpenFlow(e.id, true)
+		if err != nil {
+			t.Fatalf("OpenFlow(background) = %v, want nil", err)
+		}
+		for i, tc := range []struct {
+			what    string
+			fetch   func() ([]remote.Chunk, []error)
+			retried bool
+		}{
+			{"a background flow's Fetch", func() ([]remote.Chunk, []error) { return drain(bg.Fetch(t.Context(), name, nil)) }, false},
+			{"a Prefetch", func() ([]remote.Chunk, []error) { return drain(e.f.Prefetch(t.Context(), name, nil)) }, false},
+			{"a demand Fetch", func() ([]remote.Chunk, []error) { return drain(e.f.Fetch(t.Context(), name, nil)) }, true},
+		} {
+			undo := fail()
+			got, errs := tc.fetch()
+			undo()
+			if tc.retried {
+				if len(errs) != 0 || !sameChunks(got, cs) {
+					t.Errorf("%s at the reserve yielded chunks %x and %v, want every chunk: retried", tc.what, hashes(got), errs)
+				}
+				continue
+			}
+			if len(got) != 0 || len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+				t.Errorf("%s at the reserve yielded %d chunks and %v, want one remote.ErrTransient: not retried", tc.what, len(got), errs)
+			}
+			if st := e.storeStats(t); st.RetryBudgetExhausted != uint64(i+1) {
+				t.Errorf("after %s, budget refusals = %d, want %d", tc.what, st.RetryBudgetExhausted, i+1)
+			}
+		}
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, e.id); got != reserve-pool.TokenTenths {
+			t.Errorf("fetch budget after the demand retry = %d tenths, want %d", got, reserve-pool.TokenTenths)
+		}
+	})
+}
+
+// One store's failing gets never spend another store's budget, nor its own
+// upload budget: the first store's fetch bucket drains, its upload bucket
+// stays full, and a second store's get retry still runs.
+func TestFetchBudgetIsPerStoreAndDirection(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := getEnv(t, 4)
+		name, _, _ := e.putBlock(t, 1)
+		b := newCodec(t, 64<<10, remote.ChecksumNone)
+		bid := registerStore(t, e.s, "b", b.codec)
+		bf := openFlow(t, e.s, bid)
+		bname, bcs, _ := b.putBlock(t, 2)
+		full := pool.BudgetTenths(e.s, pool.FetchHalf, e.id)
+		upFull := pool.BudgetTenths(e.s, pool.UploadHalf, e.id)
+
+		undo := e.w.Inject(memory.Rule{Op: "get"}, memory.Fail(remote.ErrTransient))
+		for i := range 4 {
+			if _, errs := drain(e.f.Fetch(t.Context(), name, nil)); len(errs) != 1 || !errors.Is(errs[0], remote.ErrTransient) {
+				t.Fatalf("Fetch %d from the failing store yielded %v, want one remote.ErrTransient", i, errs)
+			}
+		}
+		undo()
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, e.id); got >= pool.TokenTenths {
+			t.Fatalf("the failing store's fetch budget = %d tenths, want under a token", got)
+		}
+		if got := pool.BudgetTenths(e.s, pool.UploadHalf, e.id); got != upFull {
+			t.Errorf("the failing store's upload budget = %d tenths, want %d", got, upFull)
+		}
+
+		undoB, _ := b.faults(t).Fail(remote.DirGet, remote.ErrTransient, 1)
+		defer undoB()
+		if got, errs := drain(bf.Fetch(t.Context(), bname, nil)); len(errs) != 0 || !sameChunks(got, bcs) {
+			t.Fatalf("Fetch from the healthy store after one failure yielded chunks %x and %v, want every chunk: retried", hashes(got), errs)
+		}
+		if got := pool.BudgetTenths(e.s, pool.FetchHalf, bid); got != full-pool.TokenTenths {
+			t.Errorf("the healthy store's fetch budget = %d tenths, want %d: one token for its retry", got, full-pool.TokenTenths)
+		}
+	})
+}
+
+// A get whose caller holds its first chunk past the floor's window, beside a
+// busy store, is never judged while paused and not counted in flight; pulled
+// on at a trickle, it is judged a trickle only once its window, re-based at
+// the pause, spans the floor's window of unpaused seconds. Having yielded a
+// chunk, it reports the trickle once and is not retried.
+func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			busyChunk     = 60_000 // under the env's 64 KiB chunk cap
+			busyChunks    = 4
+			busyRate      = 256 << 10 // bytes a second: the aggregate stays far above the floor
+			trickleChunk  = 1000
+			trickleChunks = 60   // more than it moves over the floor's window
+			trickleRate   = 1000 // bytes a second: one chunk a second
+			hold          = 40 * time.Second
+		)
+		perByte := func(rate int) time.Duration { return time.Second / time.Duration(rate) }
+		e, o := getEnv(t, 4)
+		busy := e.putChunks(t, chunksOfSize(1, busyChunks, busyChunk))
+		trickle := e.putChunks(t, chunksOfSize(2, trickleChunks, trickleChunk))
+		defer e.w.Inject(memory.Rule{Op: "get", Name: busy}, memory.Link(e.clock, 0, perByte(busyRate)))()
+		defer e.w.Inject(memory.Rule{Op: "get", Name: trickle}, memory.Link(e.clock, 0, perByte(trickleRate)))()
+
+		stop, busyDone := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(busyDone)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if _, errs := drain(e.f.Fetch(t.Context(), busy, nil)); len(errs) != 0 {
+					t.Errorf("busy Fetch yielded %v, want no error", errs)
+				}
+			}
+		}()
+		time.Sleep(5 * time.Second)
+
+		type got struct {
+			chunks int
+			errs   []error
+			at     time.Time
+		}
+		first, goOn, out := make(chan struct{}), make(chan struct{}), make(chan got, 1)
+		go func() {
+			var g got
+			for _, err := range e.f.Fetch(t.Context(), trickle, nil) {
+				if err != nil {
+					g.errs, g.at = append(g.errs, err), time.Now()
+					continue
+				}
+				if g.chunks++; g.chunks == 1 {
+					close(first)
+					<-goOn
+				}
+			}
+			out <- g
+		}()
+		<-first
+		time.Sleep(hold)
+		if got := pool.InFlightTime(e.s, pool.FetchHalf, e.id); got > pool.FloorWindow {
+			t.Errorf("the store's time in flight with the get paused = %v, want at most %v, the busy get's alone", got, pool.FloorWindow)
+		}
+		resumed := time.Now()
+		close(goOn)
+		g := <-out
+		close(stop)
+		<-busyDone
+
+		if len(g.errs) != 1 || !errors.Is(g.errs[0], remote.ErrTransient) || !strings.Contains(g.errs[0].Error(), "trickling") {
+			t.Fatalf("the trickling Fetch yielded %d chunks and %v, want one trickle wrapping remote.ErrTransient", g.chunks, g.errs)
+		}
+		// Its first unpaused second may be partial, so it may be judged up
+		// to a second early.
+		if after := g.at.Sub(resumed); after <= pool.FloorWindow-time.Second || after > pool.FloorWindow+2*time.Second {
+			t.Errorf("the trickle tripped %v after the caller resumed, want about the floor's window, %v", after, pool.FloorWindow)
+		}
+		if g.chunks >= trickleChunks {
+			t.Errorf("the trickling Fetch yielded %d chunks, want fewer than its %d", g.chunks, trickleChunks)
+		}
+		if st := e.storeStats(t); st.Retries.Trickle != 0 {
+			t.Errorf("trickle retries = %d, want 0: a get that yielded is not retried", st.Retries.Trickle)
+		}
+		var failed []pool.Outcome
+		for _, x := range o.list() {
+			if !x.OK {
+				failed = append(failed, x)
+			}
+		}
+		if len(failed) != 1 || failed[0].Counts {
+			t.Errorf("failed outcomes = %+v, want one, uncounted: a trickle never counts", failed)
+		}
+	})
+}
