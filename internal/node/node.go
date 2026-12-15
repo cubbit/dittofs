@@ -233,7 +233,8 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	if cfg.Metrics == nil {
 		return nil, errors.New("node: Config.Metrics is missing")
 	}
-	// An empty address would bind a random port on every interface.
+	// An unset address is refused: the operator turns metrics off by writing
+	// off, never by leaving metrics.listen out.
 	if len(cfg.Bootstrap.API.Listen) == 0 || cfg.Bootstrap.Metrics.Listen == "" {
 		return nil, errors.New("node: api.listen and metrics.listen must both be set")
 	}
@@ -443,6 +444,11 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 			in.signingKey = n.tokens.SigningKey
 		}
 	}
+	// metrics.listen off opens no metrics listener (RFC 23 §2.2).
+	metricsAddr := cfg.Bootstrap.Metrics.Listen
+	if metricsAddr == "off" {
+		metricsAddr = ""
+	}
 	// decision: the API is handed no tracer, as Config's tracer is the
 	// journals', not the API's: the API's own tracer is RFC 23's own wiring,
 	// fed from Config once it lands, so the API's spans go to the no-op
@@ -453,7 +459,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 		Served:       n.life.served.Load,
 		Live:         n.watchdog.Live,
 		Addr:         cfg.Bootstrap.API.Listen[0],
-		MetricsAddr:  cfg.Bootstrap.Metrics.Listen,
+		MetricsAddr:  metricsAddr,
 		TLS:          tlsconfig.Config{CertFile: cfg.Bootstrap.API.TLS.CertFile, KeyFile: cfg.Bootstrap.API.TLS.KeyFile},
 		Socket:       cfg.Bootstrap.API.Socket,
 		Metrics:      cfg.Metrics,
