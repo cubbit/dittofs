@@ -1261,6 +1261,9 @@ func TestTake_JournalMaximumIsAtomic(t *testing.T) {
 func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
 	o := std()
 	o.unprimed, o.spares = true, 0
+	// The maker's ceiling is one cap above the admission maximum so the refill
+	// can reserve a segment's cap and start the make; the admission is one
+	// byte short, making the journal maximum the refusal under test.
 	o.makerMax = 2 * testCap
 	o.maxBytes = 2*testCap - 1
 	var (
@@ -1270,6 +1273,8 @@ func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
 		foot    int64
 		started bool
 	)
+	// The snapshot callbacks inject the interleaving at the exact reads and
+	// drive the real pool, not answers in its place.
 	o.cfg = func(c *Config) {
 		c.Footprint = func() int64 {
 			if started {
@@ -1322,6 +1327,9 @@ func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
 func TestTake_ASpareLandedBetweenSnapshotsIsSeen(t *testing.T) {
 	o := std()
 	o.unprimed, o.spares = true, 0
+	// The maker's ceiling is one cap above the admission maximum so the refill
+	// can reserve a segment's cap and start the make; the admission is one
+	// byte short, making the journal maximum the refusal under test.
 	o.makerMax = 2 * testCap
 	o.maxBytes = 2*testCap - 1
 	var (
@@ -1330,6 +1338,8 @@ func TestTake_ASpareLandedBetweenSnapshotsIsSeen(t *testing.T) {
 		held    *kit.Hold
 		started bool
 	)
+	// The snapshot callbacks inject the interleaving at the exact reads and
+	// drive the real pool, not answers in its place.
 	o.cfg = func(c *Config) {
 		c.Footprint = func() int64 {
 			if started {

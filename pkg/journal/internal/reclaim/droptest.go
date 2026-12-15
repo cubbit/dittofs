@@ -77,6 +77,12 @@ func (t *Tracker) Droppable(rec Rec) bool {
 // hold a zero-scope seal back; one with a live record does, since the
 // selector treats a live header-only record as live and would copy it into
 // another repack segment every pass.
+//
+// ponytail: holds rm across the walk of the segment's files and records so
+// the droppable answers are consistent; a full headroom segment with ~65k
+// records blocks registrations and re-tests for that walk. Upgrade to a
+// per-segment map of live registrations when a zero-scope pass on a full
+// headroom segment shows here in a profile.
 func (t *Tracker) hasLiveHeader(seg core.SegmentID) bool {
 	t.rm.Lock()
 	defer t.rm.Unlock()

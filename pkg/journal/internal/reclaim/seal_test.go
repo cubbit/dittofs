@@ -2,9 +2,11 @@ package reclaim_test
 
 import (
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/reclaim"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
@@ -162,10 +164,43 @@ func TestSealer_ZeroScopeSkipsAFullyLiveSegment(t *testing.T) {
 	}
 }
 
-// TestSealer_ZeroScopeSkipsAnEmptySegment: a zero-scope seal leaves an active
-// segment that holds no record alone: it has nothing to reclaim, and sealing it
-// would draw a headroom marker and hold the stream's one seal slot.
-func TestSealer_ZeroScopeSkipsAnEmptySegment(t *testing.T) {
+// TestZeroScopeSealSkipsAnActiveLiveHeaderSegment drives a real zero-scope
+// Pass over an active segment holding only a live header-only removal record:
+// the pass's guard reads the core's tracker, so it seals nothing, frees
+// nothing and draws no headroom marker across repeated passes. Unwiring the
+// guard makes each pass seal and copy the record.
+func TestZeroScopeSealSkipsAnActiveLiveHeaderSegment(t *testing.T) {
+	p := &passFixture{f: newCopyFixtureBounded(t, nil, sealMax, copyHeadroomRecords)}
+	p.f.core.HoldRetirements()
+	file := copyFile(1)
+	rec, _, _, _ := p.f.plantRemoval(t, copyTag, file, format.KindDelete, core.ChangeDelete,
+		core.Extent{}, core.Extent{Len: math.MaxInt64}, false)
+	p.f.core.Liveness().Register(rec)
+	p.f.waitSpares(t)
+	before := p.f.core.Stats().Counters.HeadroomDraws
+
+	for pass := range 3 {
+		freed, err := p.f.core.Repack(t.Context(), copySegCap, reclaim.Scope{})
+		if err != nil {
+			t.Fatalf("pass %d: Repack with a zero scope: %v", pass, err)
+		}
+		if freed != 0 {
+			t.Errorf("pass %d freed %d bytes, want 0: the segment holds only live header-only records", pass, freed)
+		}
+	}
+	if st, err := p.f.set.State(rec.Seg); err != nil || st != segment.Active {
+		t.Errorf("segment %d is in state %v (%v) after the zero-scope passes, want it Active", rec.Seg, st, err)
+	}
+	if got := p.f.core.Stats().Counters.HeadroomDraws - before; got != 0 {
+		t.Errorf("headroom draws rose by %d over zero-scope passes on a live header-only segment, want 0", got)
+	}
+}
+
+// TestSealer_ZeroScopeWorthiness covers the worth-sealing predicate over its
+// inputs: the rows and the live and liveHeader callbacks. The real tracker and
+// index are exercised by TestZeroScopeSealSkipsAnActiveLiveHeaderSegment and
+// TestSealer_ZeroScopeSkipsAFullyLiveSegment.
+func TestSealer_ZeroScopeWorthiness(t *testing.T) {
 	const (
 		segID    core.SegmentID = 7
 		recBytes                = 100

@@ -18,15 +18,15 @@ import (
 // headroom, and at most one segment per stream stays sealed this way until it
 // is retired.
 //
-// decision: this is the rule RFC 1 §10 question 5 words, which §7.2 does not
-// state yet: a pass scoped to a share seals the scope's active segments, a
-// zero-scope pass seals the journal's active segments that would be
-// candidates once sealed, the marker draws on the headroom, and the seals are
-// capped at one per stream until repack retires it. It stands on that open
-// question. A §7.2 text that differs — another reserve for the marker, or no
-// cap of one per stream — replaces it. The cap's own ceiling: a sealed
-// segment the retirement cannot take, one a hold keeps or a window pins,
-// keeps its stream from sealing another until it goes.
+// decision: the share-scoped rule is what RFC 1 §10 question 5 words, which
+// §7.2 does not state yet. The zero-scope extension is this code's reading of
+// RFC 8 §10.2, whose journal-wide refusals call Repack with a zero scope and
+// need the same sealing for every stream. The marker draws on the headroom,
+// and the seals are capped at one per stream until repack retires it. A §7.2
+// text that differs — another reserve for the marker, or no cap of one per
+// stream — replaces it. The cap's own ceiling: a sealed segment the
+// retirement cannot take, one a hold keeps or a window pins, keeps its stream
+// from sealing another until it goes.
 type Sealer struct {
 	streams *segment.Streams
 	set     *segment.Set

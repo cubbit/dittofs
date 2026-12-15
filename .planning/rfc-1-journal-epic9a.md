@@ -72,7 +72,8 @@ epic leaves.
 - a pass runs at the journal's maximum and beside a share at its limit, drawing only on the
   repack reserve, and never selects a segment another pass holds, an active one, a failed one
   whose window is open, or a damaged one that still backs extents it cannot produce;
-- a pass scoped to a share seals that share's active segments itself, and the per-segment
+- a pass scoped to a share seals that share's active segments itself, a zero-scope pass seals
+  each stream's active segment that would be a candidate once sealed, and the per-segment
   accounting names each segment's unreclaimed bytes;
 - `Forget(ctx, tag)` appends one durable forget record and drops everything of the tag, is refused
   while a handle of the tag is open, is idempotent, and is never overtaken by a repack copy;
@@ -922,14 +923,16 @@ copy, and a split would leave a copy path no test can drive.
   T9.3's unread set (`SegmentInfo` gains the two where E1's type predates RFC 1 §4.4's
   wording), and a retired damaged segment's row kept, marked retired, until close; the
   unreclaimed figure per segment kept internally, under D16's `ponytail:`. A `decision:` at the
-  seal names the rule as RFC 1 §10 question 5 words it, and its ceiling: it stands on an open
-  question, so a §7.2 text that differs (another reserve for the marker, or no cap of one per
-  stream) replaces it.
+  seal names the share-scoped rule as RFC 1 §10 question 5 words it and the zero-scope extension
+  as this epic's reading of RFC 8 §10.2, with its ceiling: it stands on an open question, so a
+  §7.2 text that differs (another reserve for the marker, or no cap of one per stream) replaces
+  it.
 - **Acceptance criteria:**
   - A share-scoped pass at the journal's limit seals the share's active segment, selects it and
     returns its unreclaimed bytes; a second pass while the first's sealed segment is still being
     retired seals no other segment on that stream.
-  - A zero-scope or segment-set pass seals nothing.
+  - A zero-scope pass seals each stream's active segment that would be a candidate once sealed;
+    a segment-set pass seals nothing.
   - `Inspector.Segments` agrees with a walk of the set after every step of a random sequence, and
     its held bytes sum to `HeldBytes`.
   - A segment whose read failed is reported suspect with the range that failed, and no longer once
@@ -1089,8 +1092,10 @@ A suggestion only: one pull request per subtask works as well.
 ## 9. Open points
 
 - **The two rules `Repack` owes a capacity refusal.** RFC 1 §10 questions 5 and 6 say the RFC owes
-  a rule in `Repack`'s contract (a pass scoped to a share seals the scope's active segments, its
-  marker drawing on the headroom) and unreclaimed bytes in §4.4's per-segment breakdown. T9.9
+  a rule in `Repack`'s contract (a pass scoped to a share seals the scope's active segments, and
+  a zero-scope pass, for a journal-wide refusal, seals each stream's active segment that would be
+  a candidate once sealed; the marker draws on the headroom) and unreclaimed bytes in §4.4's
+  per-segment breakdown. T9.9
   builds both as §10 words them, with a `decision:` marker; RFC 1 §7.2 and §4.4 should state them,
   and `SegmentInfo` gains its exported field only then (D16). Until the RFC changes, R44 and R45
   rest on an open question rather than on a section's text.
