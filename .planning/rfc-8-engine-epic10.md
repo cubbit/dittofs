@@ -333,8 +333,8 @@ of §15.4's decision block is R23.
   regression on the noisier benchmarks: across six runs on that host, B5's overwrite fsync p99
   ranged from 175 to 251 ms, B9's stable write p99 from 194 to 382 ms and its stable-unheld
   write p99 from 30 to 73 ms. `benchstat` still gives a p-value at four samples, but prints no
-  confidence interval below six. A pull request whose comparison needs that interval runs six,
-  about 26 minutes, and says so. Each benchmark reports
+  confidence interval below six. A pull request whose comparison needs that interval runs six
+  on each side, about 26 minutes each, and says so. Each benchmark reports
   its p99 and its transactions per burst as metrics (as `kvstoretest/bench.go` does with
   `p99-µs` and `writes/op`). B5 and B7 fail with `b.Fatalf` when a count target is broken,
   since those counts follow from RFC 8 §5.1 and §5.2 (R23). B9 never fails: RFC 8 says a miss of its
@@ -663,7 +663,8 @@ internal/vfs/integration/
   branch only once the select names it. `baseline.txt`, the benchmark lines of B5, B7 and B9
   from a run of four (D6) on the named reference box over the benchmark composition (D12), its
   header carrying R26's fields; a sample that fails its own check is left out and named in the
-  header with the issue that tracks it, and is not run again to fill the count of four. Then
+  header with the issue that tracks it, and is not run again to fill the count of four (when the
+  first sample fails, Go runs none of the others, so that benchmark has no line). Then
   the soak's resource constants (D9), each the measured value plus headroom; and the
   replacement of RFC 8 §15.4's proposed figures by the measured ones, through the RFC pull
   request §9 point 2 names.
