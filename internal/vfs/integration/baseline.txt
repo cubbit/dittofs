@@ -4,6 +4,7 @@
 # Code: develop at c44d4e29d1. The commit line's 63ce30e adds only this file to it. Why it reads -dirty is not checked: the engine-bench-* directory the run creates under the checkout is the likely cause.
 # Taken: through the host's runner, with the go test flags engine-bench measures with (-count=4 -benchtime=1x -tags=engine_bench -run ^$ -bench .) and -timeout=60m and DITTOFS_BENCH_DIR in the package directory.
 # Compare: benchstat -ignore commit,device-raw baseline.txt new.txt, since both lines change on every run and benchstat compares nothing without it.
+# The B9/stable-unheld lines carry no holds or shared: the unheld run holds nothing, so the bench no longer reports both 0 values, and they are cut from the lines measured here.
 # No headroom is set, since these figures miss RFC 8 section 15.4 in every run, and each miss is a design finding:
 #   transactions per burst, bounded at 1 per journal per burst, with one journal in this composition:
 #     B5/append 5, 4, 4 (#8139), B5/overwrite 5, 6, 5, 5 (#7823), B9/stable 10, 12, 12, 11 (#8139),
@@ -44,10 +45,10 @@ BenchmarkB9/unstable/writers=64-16                	       1	         3.000 txn/b
 BenchmarkB9/unstable/writers=64-16                	       1	         3.000 txn/burst	         0.004980 txn/write	       665.5 write-mean-µs	      2009 write-p99-µs
 BenchmarkB9/unstable/writers=64-16                	       1	         3.000 txn/burst	         0.004981 txn/write	       711.8 write-mean-µs	      2089 write-p99-µs
 BenchmarkB9/unstable/writers=64-16                	       1	         3.000 txn/burst	         0.005002 txn/write	       670.0 write-mean-µs	      2031 write-p99-µs
-BenchmarkB9/stable-unheld/writers=64-16           	       1	        31.00 appends	         0 holds	         0 shared	         8.000 txn/burst	         0.05743 txn/write	     23772 write-mean-µs	     32876 write-p99-µs
-BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         0 holds	         0 shared	         6.000 txn/burst	         0.05642 txn/write	     18254 write-mean-µs	     31639 write-p99-µs
-BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         0 holds	         0 shared	         9.000 txn/burst	         0.05820 txn/write	     16540 write-mean-µs	     24062 write-p99-µs
-BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         0 holds	         0 shared	         5.000 txn/burst	         0.05655 txn/write	     16132 write-mean-µs	     26873 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-16           	       1	        31.00 appends	         8.000 txn/burst	         0.05743 txn/write	     23772 write-mean-µs	     32876 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         6.000 txn/burst	         0.05642 txn/write	     18254 write-mean-µs	     31639 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         9.000 txn/burst	         0.05820 txn/write	     16540 write-mean-µs	     24062 write-p99-µs
+BenchmarkB9/stable-unheld/writers=64-16           	       1	        30.00 appends	         5.000 txn/burst	         0.05655 txn/write	     16132 write-mean-µs	     26873 write-p99-µs
 BenchmarkB9/stable-held/writers=64-16             	       1	        32.00 appends	        32.00 holds	        16.00 shared	         9.000 txn/burst	         0.09473 txn/write	    145093 write-mean-µs	    215767 write-p99-µs
 BenchmarkB9/stable-held/writers=64-16             	       1	        31.00 appends	        31.00 holds	        14.00 shared	         9.000 txn/burst	         0.08958 txn/write	    152640 write-mean-µs	    212779 write-p99-µs
 BenchmarkB9/stable-held/writers=64-16             	       1	        31.00 appends	        31.00 holds	        15.00 shared	         7.000 txn/burst	         0.08691 txn/write	    153356 write-mean-µs	    215688 write-p99-µs
