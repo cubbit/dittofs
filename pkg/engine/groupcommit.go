@@ -109,6 +109,7 @@ type failure struct {
 	conflict bool          // its last failure was a metadata conflict
 	noSpace  bool          // its last failure was the store's device full
 	raised   bool          // existence_commit_failing names it
+	since    time.Duration // the clock's Elapsed at its first failure
 }
 
 // Its stability points answer this while it fails: DelayConflict for a
@@ -764,18 +765,20 @@ func (g *groupCommit) widen(err error, files int, timedOut bool) time.Time {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.wideBackoff == 0 {
-		g.e.d.Logger.Warn("existence_commit_failing", "batch", files, "err", err)
 		// decision: a failure that blames no file names no share either, a
 		// batch spanning every share of the journal, so it is raised for
 		// the journal, which RFC 25's registry does not list for this
 		// condition. Raise it per share of the batch if the evaluator ever
 		// needs a share scope for it.
-		g.e.conds.raise(condKey{conditionExistenceCommitFailing, g}, Condition{
-			Name:    conditionExistenceCommitFailing,
-			Subject: Subject{Scope: ScopeJournal},
-			Cause:   err,
-			Detail:  fmt.Sprintf("a batch of %d files failed and no file is blamed: the group commit backs off whole", files),
-		}, time.Time{})
+		g.e.raiseCondition(condKey{conditionExistenceCommitFailing, g}, raising{
+			Condition: Condition{
+				Name:    conditionExistenceCommitFailing,
+				Subject: g.e.journalSubject(),
+				Cause:   err,
+				Detail:  fmt.Sprintf("a batch of %d files failed and no file is blamed: the group commit backs off whole", files),
+			},
+			level: slog.LevelError,
+		})
 	}
 	g.wideBackoff = nextBackoff(g.wideBackoff)
 	if timedOut {
@@ -792,8 +795,7 @@ func (g *groupCommit) narrowed() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.wideBackoff != 0 {
-		g.e.d.Logger.Warn("existence_commit_failing cleared")
-		g.e.conds.clear(condKey{conditionExistenceCommitFailing, g})
+		g.e.clearCondition(condKey{conditionExistenceCommitFailing, g})
 	}
 	g.wideBackoff, g.wideCap = 0, 0
 }
@@ -812,7 +814,7 @@ func (g *groupCommit) outcome(b *binding, f entity.FileID, err error, alone bool
 		return time.Time{}
 	}
 	if fl == nil {
-		fl = &failure{}
+		fl = &failure{since: g.e.d.Clock.Elapsed()}
 		if g.failing == nil {
 			g.failing = map[entity.FileID]*failure{}
 		}
@@ -827,13 +829,17 @@ func (g *groupCommit) outcome(b *binding, f entity.FileID, err error, alone bool
 	fl.backoff = nextBackoff(fl.backoff)
 	if !fl.raised {
 		fl.raised = true
-		g.e.d.Logger.Warn("existence_commit_failing", "file", f, "err", err)
-		g.e.conds.raise(condKey{conditionExistenceCommitFailing, fl}, Condition{
-			Name:    conditionExistenceCommitFailing,
-			Subject: Subject{Scope: ScopeShare, ID: b.share.ID.String()},
-			Cause:   err,
-			Detail:  "file " + f.String() + ": backed off as failing; its stability points answer retry-later until its existence commits",
-		}, time.Time{})
+		g.e.raiseCondition(condKey{conditionExistenceCommitFailing, fl}, raising{
+			Condition: Condition{
+				Name:    conditionExistenceCommitFailing,
+				Subject: Subject{Scope: ScopeShare, ID: b.share.ID.String()},
+				Cause:   err,
+				Detail:  "file " + f.String() + ": backed off as failing; its stability points answer retry-later until its existence commits",
+			},
+			level: slog.LevelError,
+			held:  g.e.d.Clock.Elapsed() - fl.since,
+			attrs: []any{"file", f},
+		})
 	}
 	return g.e.d.Clock.Now().Add(fl.backoff)
 }
@@ -853,8 +859,7 @@ func (g *groupCommit) clearFailingLocked(f entity.FileID) {
 	if fl := g.failing[f]; fl != nil {
 		delete(g.failing, f)
 		if fl.raised {
-			g.e.d.Logger.Warn("existence_commit_failing cleared", "file", f)
-			g.e.conds.clear(condKey{conditionExistenceCommitFailing, fl})
+			g.e.clearCondition(condKey{conditionExistenceCommitFailing, fl})
 		}
 	}
 }

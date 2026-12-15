@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,6 +44,8 @@ type capState struct {
 	failing  atomic.Bool
 	headroom atomic.Bool // the latest refusal that raised journal_full named the headroom
 	lines    refusalLimiter
+	// fullLines limits journal_full's lines.
+	fullLines refusalLimiter
 
 	// full is the latest refusal that raised journal_full when it named the
 	// device or the maximum, nil otherwise or once room cleared it, and
@@ -559,16 +562,20 @@ func (e *Engine) raiseFull(b *binding, r refusal, err error) {
 
 	c := &b.gc.cap
 	c.mu.Lock()
-	e.conds.raise(condKey{conditionJournalFull, b.gc}, Condition{
-		Name:    conditionJournalFull,
-		Subject: Subject{Scope: ScopeJournal},
-		Cause:   err,
-		Detail: fmt.Sprintf(
-			"the journal refused a write by %s, lacking %d %s; used %d of %d bytes, "+
-				"freed %d, unused headroom reservation %d bytes, index %d of %d",
-			r, n.missing, n.unit, n.used, n.maxBytes, n.freed, n.headroom, n.extents, n.extentAt,
-		),
-	}, time.Time{})
+	e.raiseCondition(condKey{conditionJournalFull, b.gc}, raising{
+		Condition: Condition{
+			Name:    conditionJournalFull,
+			Subject: e.journalSubject(),
+			Cause:   err,
+			Detail: fmt.Sprintf(
+				"the journal refused a write by %s, lacking %d %s; used %d of %d bytes, "+
+					"freed %d, unused headroom reservation %d bytes, index %d of %d",
+				r, n.missing, n.unit, n.used, n.maxBytes, n.freed, n.headroom, n.extents, n.extentAt,
+			),
+		},
+		level: slog.LevelError,
+		lines: &c.fullLines, // one accepted write clears it, so it can come and go with each
+	})
 	c.full, c.checkAt = nil, time.Time{}
 	if r.device || r.limit == journal.LimitJournal {
 		c.full = n
@@ -597,7 +604,7 @@ func (e *Engine) acceptedWrite(b *binding) {
 	// A load first: a write on every accepted call must not take the cache
 	// line exclusively while the flag is false, which it nearly always is.
 	if b.gc.cap.headroom.Load() && b.gc.cap.headroom.CompareAndSwap(true, false) {
-		e.conds.clear(condKey{conditionJournalFull, b.gc})
+		e.clearCondition(condKey{conditionJournalFull, b.gc})
 	}
 }
 
@@ -706,7 +713,7 @@ func (g *groupCommit) checkFull() {
 	if c.full == n {
 		if room {
 			c.full = nil
-			e.conds.clear(condKey{conditionJournalFull, g})
+			e.clearCondition(condKey{conditionJournalFull, g})
 		} else {
 			c.checkAt = e.d.Clock.Now().Add(fullRecheck)
 		}

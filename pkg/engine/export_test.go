@@ -1055,6 +1055,10 @@ func (e *Engine) RaiseFullForTest(s entity.ShareID) {
 	e.raiseFull(e.table()[s], refusal{limit: journal.LimitHeadroom}, err)
 }
 
+// NoteWritableForTest runs what a sync's drain does when the journal takes
+// writes.
+func (e *Engine) NoteWritableForTest() { e.noteReadOnly(false, nil) }
+
 // AcceptedWriteForTest runs what an accepted write of share s does to
 // journal_full.
 func (e *Engine) AcceptedWriteForTest(s entity.ShareID) {

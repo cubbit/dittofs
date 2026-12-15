@@ -75,7 +75,7 @@ epics 15 to 18 left them.
 RFC 8 §3.1's `health` and the conditions of §11.1 that need offload; §11.4's figures and
 `WaitOffloaded`; the salvage export of RFC 1 §3 and its start-time path check; the engine's
 `material_destroyed` evaluation; the content wiring's two adapters these call, `Salvage` and
-`MaterialInUse`; the `Warn` logs §14 names for these; the rows listed in Sources.
+`MaterialInUse`; the log lines §14 names for these; the rows listed in Sources.
 
 ### 1.2 Out of scope
 
@@ -132,7 +132,7 @@ cited by number and title and not copied.
 | --- | --- | --- |
 | rule 1, **Independent unit tests** ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | the unit fixture over the first part's in-memory journal, RFC 3's real syncer over RFC 4's in-memory store through `codec.Store` under RFC 4's fault wrapper (kinds 2 and 3), RFC 5's real provider through `keystest`, the content wiring's real `Salvage` and `MaterialInUse` (built here, D5, D10), `kvstore` over the in-memory `kv.KV`, `t.TempDir()` for `salvage.path`, and the test clock (kind 1); no engine-side double |
 | rule 2, **Fuzz the key and ref decoders the queue's rebuild reads** | none | nothing here decodes bytes the engine reads back: the salvage export is written for an operator's tools, and the tests' reader of it is test code. The format is fixed in a `decision:` (D7) |
-| rule 3, **Observability follows RFC 25** | T20.4 to T20.8 | the six conditions by RFC 25 §3.9's names and scopes, in `Stats`, through the first part's `Condition` alias (the `pkg/health` contract, which #5775 made it; this epic adds no other use); `engine_dirty_bytes`, `engine_drain_bytes_per_second`, `engine_drain_seconds` and `engine_unoffloaded_oldest_seconds` filled per share and as the sum or the worst, no per-operation share label; the `Warn` logs RFC 8 §14 names |
+| rule 3, **Observability follows RFC 25** | T20.4 to T20.8 | the six conditions by RFC 25 §3.9's names and scopes, in `Stats`, through the first part's `Condition` alias (the `pkg/health` contract, which #5775 made it; this epic adds no other use); `engine_dirty_bytes`, `engine_drain_bytes_per_second`, `engine_drain_seconds` and `engine_unoffloaded_oldest_seconds` filled per share and as the sum or the worst, no per-operation share label; the log lines RFC 8 §14 names |
 | rule 4, **Profiling** | T20.3, T20.6, T20.8 | the engine's background loop (D14) and `WaitOffloaded` run under the fixture's `prof.Watch`; the loop left running after `Stop`, a stranded tag's handle left open, or a wait left running fails it |
 | rule 5, **Public interface and internals** ([`CLAUDE.md`, "Verifying a change"](../CLAUDE.md#verifying-a-change)) | all | every condition is asserted at `Stats()`, which the node's adapter reads; the export at the bytes on disk, its key unwrapped with the master key as an operator's tool would; `Forget` at the journal's `Stats().Shares`; `WaitOffloaded` at its return |
 | rule 6, **Known failures shrink** | T20.3, T20.4, T20.6 | `TestRFC8B_StrandedExportFailed`, `TestRFC8B_HealthPerDirection`, `TestRFC8B_OffloadHealth` and `TestRFC8B_DrainNamesItsBlocker` leave `known.yaml` in the subtask that turns each green; T20.3 names the engine test in the reason of `test/journal/trace.yaml`'s "stranded tag salvaged after serving" row |
@@ -160,7 +160,7 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
 | R7 | Every condition is derived from current evidence each time it is read, and cleared once the evidence no longer holds, its subject's removal included; none is a flag set until something clears it | MUST, MUST NOT | RFC 25 §3.4; RFC 3 §2.8 ("health is probed, never stored as a flag") | T20.3, T20.4, T20.5, T20.7, T20.8 |
 | R8 | The conditions are reported in `Stats`, per share, per journal and for the node, the namespace's as namespace-scoped, under RFC 25 §3.9's names and scopes | MUST | RFC 8 §11.1, §12.1; RFC 25 §3.9 | T20.3, T20.4, T20.5, T20.7, T20.8 |
 | R9 | Ill health may slow offload attempts but never stops them without something independent observing recovery: no condition here gates anything | MUST NOT | RFC 8 §11.1 | T20.4 |
-| R10 | A share entering or leaving an offload health condition logs at `Warn`, and so does a file backed off as failing | MUST | RFC 8 §14 | T20.5 |
+| R10 | An offload health condition raised logs at `Warn`, or `Error` for an unhealthy one, and cleared at `Info`, each with its name, subject, cause and duration, and so does a file backed off as failing | MUST | RFC 8 §14 | T20.5 |
 | R11 | §11.1 health per direction: every put failing while gets succeed stops passes, **Remote** reads succeed and only a put condition is reported; drift stops puts, not reads | test row | RFC 8 §15.2 | T20.4 |
 | R12 | §11.1 offload health: offload commits that all conflict with the remote healthy raise an offload condition, distinct from remote-unreachable, before the journal fills | test row | RFC 8 §15.2 | T20.4 |
 | R13 | O2 long outage, the condition half: through 24 simulated hours of an unavailable remote with 10⁴ dirty files, no `file_offload_failing` is raised, exactly one `store_put_unhealthy` is, and the share reports its offload condition; the remote-unavailable row's engine answer, backing off offloads, is reported, not raised as a failing file | test row | RFC 8 §6.3, §11.2 | T20.5 |
@@ -244,10 +244,10 @@ Every obligation the sources place on this epic, numbered so subtasks and tests 
   five, once per crossing. The age tick also notes, per file, the tick that first saw its count
   above zero, dropped when the count returns to zero, for D2. One condition per file: RFC 25 §13's cap on FileIDs per condition is its
   own open question, for the node-status record. No marker. Prior art: none found.
-- **D4, transitions are logged at the age tick.** Conditions are derived when read, so "entering or
-  leaving" (RFC 8 §14) is detected where the engine already looks at each binding on its clock:
+- **D4, transitions are logged at the age tick.** Conditions are derived when read, so a raise or a
+  clear (RFC 8 §14) is detected where the engine already looks at each binding on its clock:
   epic 14's age tick compares the binding's offload conditions with those it last logged, and logs
-  each change once at `Warn`. No marker. Prior art: none found.
+  each change once, at RFC 25 §3.4's level. No marker. Prior art: none found.
 - **D5, the content wiring seals the export; the engine holds no salvage key (the user's decision
   on the configuration, 2026-11-26).** The engine never holds key material, so it does not call
   RFC 5's `WrapSalvageKey` itself, which returns the key. It declares:
@@ -668,9 +668,9 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   `health.Source`.
 - **Covers:** R6, R7, R8, R10, R13, R21.
 - **Deliverables:** `file_offload_failing` per file from the binding's `Failures` at O6's five,
-  while the last age tick found the file in `DirtyFiles` (D3), derived at `Stats`; the `Warn` where
+  while the last age tick found the file in `DirtyFiles` (D3), derived at `Stats`; the log line where
   a count crosses five; at each age tick, each binding's offload conditions compared with those
-  last logged and every change logged once at `Warn` (D4). `work_queue_stalled` per journal for
+  last logged and every change logged once at RFC 25 §3.4's level (D4). `work_queue_stalled` per journal for
   every source and shard whose `JournalStats.Work` entry has `Stalled`, naming both. Epic 16's "O2
   long outage" check gains its condition legs. Consumed by T20.6 and the integration epic.
 - **Acceptance criteria:**
@@ -681,7 +681,7 @@ test/journal/trace.yaml   T20.3 "stranded tag salvaged after serving": its reaso
   - Through 24 simulated hours of outage with 10⁴ dirty files: no `file_offload_failing`, one
     `store_put_unhealthy` from the syncer, `offload_stalled` with the put cause; all gone within one
     age tick of the store reporting healthy and the next `Done`.
-  - Entering and leaving `offload_stalled` each log one `Warn`; so does a file backed off.
+  - `offload_stalled` logs its raise once at RFC 25 §3.4's level and its clear once at `Info`; so does a file backed off.
   - A stuck run of one shard raises `work_queue_stalled` for that source and shard only, and it
     clears when the run returns.
 - **Tests:** epic 16's O2 test extended with the condition legs, the syncer's condition read from
