@@ -160,8 +160,8 @@ func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
 
 // The provider's shutdown is bounded: a collector that accepts connections
 // and never answers cannot hold the unwinding start, so the shutdown gives up
-// at its bound with the deadline's error. Unbounded, it ends on the exporter's
-// own timeout and answers nil. The bound is the test's, so no wall time is read.
+// with the deadline's error. Unbounded, it does not return the deadline's
+// error. The bound is the test's, so no wall time is read.
 func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
@@ -182,7 +182,7 @@ func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	err = stop(context.Background())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf(
-			"the shutdown over a collector that never answers: %v, want %v at its bound",
+			"the shutdown over a collector that never answers: %v, want %v",
 			err,
 			context.DeadlineExceeded,
 		)

@@ -16,8 +16,9 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// shutdownBound is how long the provider's shutdown waits to flush: a
-// collector that will not answer cannot hold the unwinding start longer.
+// shutdownBound is the bound dfs start passes to devTracing: how long the
+// provider's shutdown waits to flush, so a collector that will not answer
+// cannot hold the unwinding start longer.
 const shutdownBound = 5 * time.Second
 
 // devTracing is the start's tracing wiring: while DITTOFS_OTLP_ENDPOINT is
