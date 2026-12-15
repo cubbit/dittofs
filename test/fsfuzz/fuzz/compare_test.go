@@ -59,10 +59,11 @@ func TestSymlinkInodeRelation(t *testing.T) {
 
 	c = newComparer("smb", "sd", testResolver())
 	c.symlink["f1"] = "f0"
-	s, r = stat("lstat", "f1", 11)
-	s.Op = "lstat"
-	c.compare(s, Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}},
-		Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}})
+	s, _ = stat("lstat", "f1", 11)
+	lr := Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}}
+	if d, _ := c.compare(s, lr, lr); d != nil {
+		t.Fatalf("lstat: %+v", d)
+	}
 	if _, ok := c.ino[0]["f0"]; ok {
 		t.Fatal("lstat related the target's inode")
 	}
