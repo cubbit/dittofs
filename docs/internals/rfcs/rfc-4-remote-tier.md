@@ -2281,7 +2281,7 @@ What each failure was, and what was left out:
   does not know, as `fr-par` is and `eu-west-1` is not; no block is held
   (#8220). The store's client now resolves its configured endpoint itself: on
   a local server a get allocates as many objects in `fr-par` as in `eu-west-1`
-  (443 each, against 1,651 and 459 before), and a unit row bounds `fr-par`'s
+  (against 1,651 and 459 before), and a unit row bounds `fr-par`'s
   count at 25% above `eu-west-1`'s. The row waits for a rerun on Scaleway.
 - **Scaleway, `TestHealthUnderAPrefixRevoke`:** in the full run the service
   answered a delete `500 InternalError`; the row passed run alone, as it had
