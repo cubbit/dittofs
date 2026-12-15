@@ -255,6 +255,8 @@ func (c Config) writeClaim() error {
 
 type claimInfo struct {
 	state, refExport, dutExport string
+	mountdPID                   int
+	mountdStart                 string
 }
 
 // readClaim returns this boot's claim, if there is one.
@@ -280,7 +282,51 @@ func (c Config) readClaim() (claimInfo, bool) {
 	if len(lines) > 3 {
 		info.refExport, info.dutExport = lines[2], lines[3]
 	}
+	if len(lines) > 4 {
+		if pid, start, ok := parsePid(lines[4]); ok {
+			info.mountdPID, info.mountdStart = pid, start
+		}
+	}
 	return info, true
+}
+
+// recordClaimMountd adds this fixture's mountd identity to the host claim so
+// a reclaim whose state directory is gone can stop that daemon too.
+func (c Config) recordClaimMountd() error {
+	b, err := os.ReadFile(filepath.Join(c.State, "mountd.pid"))
+	if err != nil {
+		return err
+	}
+	pid, start, ok := parsePid(string(b))
+	if !ok {
+		return fmt.Errorf("mountd pid file %q is malformed", strings.TrimSpace(string(b)))
+	}
+	info, ok := c.readClaim()
+	if !ok || info.state != c.State {
+		return errors.New("no claim to record mountd")
+	}
+	p := c.claimPath()
+	f, err := os.CreateTemp(filepath.Dir(p), ".fsfuzz-nfs-claim-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	lines := []string{bootID(), info.state, info.refExport, info.dutExport, fmt.Sprintf("%d %s", pid, start)}
+	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return errors.Join(werr, cerr)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (c Config) removeClaim() {
@@ -645,6 +691,9 @@ var errNFSDRunning = errors.New("another knfsd is running (threads != 0)")
 // thread list is gone, using the export paths the claim names.
 func reclaimClaim(ctx context.Context, old Config, info claimInfo) error {
 	_ = old.unmountAll(ctx)
+	if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {
+		_ = syscall.Kill(info.mountdPID, syscall.SIGTERM)
+	}
 	var errs []error
 	if info.refExport != "" {
 		errs = append(errs, unexport(ctx, info.refExport))
@@ -812,7 +861,7 @@ func (c Config) startMountd(ctx context.Context) error {
 	pidFile := filepath.Join(c.State, "mountd.pid")
 	if b, err := os.ReadFile(pidFile); err == nil {
 		if pid, start, ok := parsePid(string(b)); ok && isMountd(pid, start) {
-			return nil
+			return c.recordClaimMountd()
 		}
 	}
 	// NLM's clients need statd; if the host already runs one, leave it alone.
@@ -845,7 +894,7 @@ func (c Config) startMountd(ctx context.Context) error {
 		_ = cmd.Process.Kill()
 		return err
 	}
-	return nil
+	return c.recordClaimMountd()
 }
 
 func (c Config) mountAll(ctx context.Context, opts map[string]string) error {

@@ -288,6 +288,19 @@ func TestClaimRoundTrip(t *testing.T) {
 	if got, ok := slash.readClaim(); !ok || got.state != c.State {
 		t.Fatalf("claim with trailing slash = %+v, %v; want state %q", got, ok, c.State)
 	}
+	if err := os.MkdirAll(c.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.State, "mountd.pid"), []byte("12345 67890"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.recordClaimMountd(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = c.readClaim()
+	if !ok || got.mountdPID != 12345 || got.mountdStart != "67890" {
+		t.Fatalf("claim mountd = %d/%q, %v; want 12345/67890", got.mountdPID, got.mountdStart, ok)
+	}
 	c.removeClaim()
 	if _, ok := c.readClaim(); ok {
 		t.Error("claim still present after removeClaim")
