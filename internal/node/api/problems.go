@@ -286,9 +286,9 @@ func problemOf(err error) (apiv1.Problem, bool) {
 		p.Field, p.Detail = f.field, f.detail
 	case errors.As(err, &comp):
 		p.Field, p.Rule, p.Detail = comp.field, comp.rule, comp.detail
-	case errors.Is(err, auth.ErrNoProtocolKey):
+	case a.code == "no_protocol_key":
 		p.Detail = auth.ErrNoProtocolKey.Error()
-	case errors.Is(err, secreterr.ErrNoRoleKey):
+	case a.code == "no_role_key":
 		p.Detail = "keys.protocol is not set: the secret is sealed under it; set it"
 	case errors.As(err, &running):
 		p.Detail, p.Names = "an operation of this kind runs on this target", []string{idString(running.ID)}
