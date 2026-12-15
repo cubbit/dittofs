@@ -3099,7 +3099,7 @@ which calls the journal's `Delete`, never its `Release`, which evicts
 - **A release answers `ErrDelay` within its call only if it dropped nothing.**
   Every refusal before the journal's `Delete` that a later call can pass is one:
   a share not bound, a guard or a batch the call's deadline ended the wait on, a
-  limit of the journal, a full device. No answer once the `Delete` may have
+  limit of the journal, one with nothing left to free included. No answer once the `Delete` may have
   dropped the file's bytes is, a read-only journal's refusal of it included: it
   is `ErrUnavailable`, where a truncate's is `DelayJournal`, since the `Delete` may
   have dropped the extent before the journal turned read-only under its sync.

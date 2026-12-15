@@ -49,6 +49,13 @@ func TestAReleaseRefusedBeforeItsJournalStepIsADelay(t *testing.T) {
 			}
 		}, vfserr.DelayCommit},
 		{"no headroom", refuse(journal.LimitHeadroom), vfserr.DelayCapacity},
+		{"nothing left to free", func(t *testing.T, u *unit, x *conflictingRemove, f entity.FileID) (context.Context, func()) {
+			// A journal that repacks, with nothing to free: the repack path
+			// ends the refusal in no space, within a live call.
+			u.j.SegmentCap(4*mib, 0)
+			_, end := refuse(journal.LimitHeadroom)(t, u, x, f)
+			return t.Context(), end
+		}, vfserr.DelayCapacity},
 		{"no version", refuse(journal.LimitVersion), vfserr.DelayCommit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

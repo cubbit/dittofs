@@ -356,7 +356,7 @@ func (e *Engine) Delete(ctx context.Context, s entity.ShareID, f entity.FileID) 
 
 // undropped is err, a release's refusal before the journal dropped anything,
 // as the Delay its caller runs the release again for: the context's end and a
-// full device are retry-later too, as no client hears the answer. Any other
+// limit with nothing left to free are retry-later too, as no client hears the answer. Any other
 // error is kept.
 func undropped(err error) error {
 	switch {
