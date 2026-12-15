@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -48,7 +50,7 @@ func createBucket(tb testing.TB, t Target, name string) *Bucket {
 		}
 	})
 	if t.Ledger != "" {
-		if err := Record(t.Ledger, name); err != nil {
+		if err := Record(t.Ledger, LedgerHeader(t.Endpoint, t.Region), name); err != nil {
 			tb.Fatalf("recording bucket %s in %s before creating it: %v", name, envLedger, err)
 		}
 	}
@@ -66,12 +68,37 @@ func createBucket(tb testing.TB, t Target, name string) *Bucket {
 	return b
 }
 
+// LedgerHeader is a ledger's first line, naming the service, by its endpoint
+// and region, that the buckets the ledger lists are made on. A bucket name
+// holds no space, so no name reads as one.
+func LedgerHeader(endpoint, region string) string {
+	return "endpoint " + endpoint + " " + region
+}
+
 // Record appends name to the ledger file, one name a line, as a bucket is
-// recorded before it is made.
-func Record(ledger, name string) error {
-	f, err := os.OpenFile(ledger, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+// recorded before it is made. A ledger with no line yet gets header first; one
+// whose first line is not header, naming another service or none, is refused
+// and left as it was, since its buckets would be on two services, and the
+// removal reads them through one. header is trimmed before it is compared or
+// written, as the removal reads lines trimmed.
+func Record(ledger, header, name string) error {
+	header = strings.TrimSpace(header)
+	f, err := os.OpenFile(ledger, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
+	}
+	held, err := io.ReadAll(f)
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	// The first non-empty line, trimmed.
+	first, _, _ := strings.Cut(strings.TrimSpace(string(held)), "\n")
+	switch first = strings.TrimSpace(first); first {
+	case "":
+		name = header + "\n" + name
+	case header:
+	default:
+		return errors.Join(fmt.Errorf("the ledger's first line is %q, not %q: its buckets are on another service, or one it does not name", first, header), f.Close())
 	}
 	_, err = f.WriteString(name + "\n")
 	return errors.Join(err, f.Close())

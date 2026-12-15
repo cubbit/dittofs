@@ -210,6 +210,32 @@ func TestRemoveRefusesAnotherServicesLedger(t *testing.T) {
 	}
 }
 
+// create refuses a ledger another service's endpoint line starts before it
+// sends a request, leaving the ledger as it was.
+func TestCreateRefusesAnotherServicesLedger(t *testing.T) {
+	// An address nothing listens on, so a request create sent by mistake
+	// fails, and the exit alone does not show the refusal.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "https://" + l.Addr().String()
+	_ = l.Close()
+	held := "endpoint https://s3.example.invalid fr-par\n" + runPrefix + "0123\n"
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	if err := os.WriteFile(ledger, []byte(held), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vars := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": endpoint, "DITTOFS_TEST_S3_REGION": "fr-par"})
+	var stderr bytes.Buffer
+	if got := run([]string{"create", ledger}, vars, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "first line") || strings.Contains(stderr.String(), "creating bucket") {
+		t.Errorf("create on another service's ledger: exit %d, stderr %q; want %d and a refusal naming its first line, before any request", got, stderr.String(), failed)
+	}
+	if after, err := os.ReadFile(ledger); err != nil || string(after) != held {
+		t.Errorf("ledger after a refused create: %q, %v; want it as it was, %q", after, err, held)
+	}
+}
+
 // ours takes the two shapes runs make, and nothing else.
 func TestOursTakesOnlyTheShapesRunsMake(t *testing.T) {
 	for name, want := range map[string]bool{
