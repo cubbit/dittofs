@@ -1241,9 +1241,11 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   The test's issue is the open `flaky` issue that names the test or one of its subtests: in the
   record its body keeps, as `dt` writes on the issues it opens, or else in its `Test` field, or
   else, with no such field or one that names no test (after one list mark, `-`, `*` or `+`, a
-  first word of `unknown`, `n/a` or `none` in any case, the form's `TestName` left in place, one
-  with no letter or digit, such as `?`, or one that opens a parenthesis), in its title, alone or with others, however worded; a Go subtest with no issue of its
-  own has its top-level test's, so it counts on an issue that names any of its test's subtests.
+  first word that, without the marks around it, is `unknown`, `n/a` or `none` in any case or the
+  form's `TestName` left in place, one with no letter or digit, such as `?`, or one that opens a
+  parenthesis before its first letter or digit, as `(see title)` does, quoted or not), in its
+  title, alone or with others, however worded; a Go subtest with no issue of its own has its
+  top-level test's, so it counts on an issue that names any of its test's subtests.
   An issue labelled `develop-red` is never one.
   Each later run the test flakes in links the run in the issue's `Seen`, which keeps the latest
   run while the body keeps the first's log, and counts it in its `Rate`, once, keeping what a person

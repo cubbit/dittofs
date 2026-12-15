@@ -561,34 +561,38 @@ func TestFlakyIssueTitleNameEndingInAFullStop(t *testing.T) {
 	}
 }
 
-// A Test field set to n/a or none, in any case and with marks around it, or
-// to a mark with no letter or digit, as - or ?, names no test, the same as
-// unknown: the title finds the issue, and no second one opens. A name that
-// holds none, as TestNone does, still names its test, found by the field.
+// A Test field set to n/a or none, in any case and with marks around it, to a
+// mark with no letter or digit, as - or ?, or to a note in parentheses, quoted
+// or emphasized or not, names no test, the same as unknown: the title finds
+// the issue, and no second one opens. A name that holds none, as TestNone
+// does, still names its test, found by the field.
 // TestFlakyIssueFieldListMarks has the fields written as a list item.
 func TestFlakyIssueFieldPlaceholders(t *testing.T) {
 	g, c := newTracker(t)
-	for _, is := range []struct{ title, body string }{
-		{"flaky: TestFsync: a write is lost", "Test: -\n"},
-		{"flaky: TestMmap: a page reads stale", "Test: ?\n"},
-		{"flaky: TestLink: the count is off", "Test: n/a\n"},
-		{"flaky: TestChmod: a mode is lost", "Test: `N/A`.\n"},
-		{"flaky: TestChown: the owner reads 0", "Test: none\n"},
-		{"flaky: a lookup misses", "Test: TestNone (./pkg/cache)\n"},
+	var tests []report.Test
+	for _, is := range []struct{ title, body, test string }{
+		{"flaky: TestFsync: a write is lost", "Test: -\n", "TestFsync"},
+		{"flaky: TestMmap: a page reads stale", "Test: ?\n", "TestMmap"},
+		{"flaky: TestLink: the count is off", "Test: n/a\n", "TestLink"},
+		{"flaky: TestChmod: a mode is lost", "Test: `N/A`.\n", "TestChmod"},
+		{"flaky: TestChown: the owner reads 0", "Test: none\n", "TestChown"},
+		{"flaky: TestStat: a size is stale", "Test: `(see title)`\n", "TestStat"},
+		{"flaky: TestRead: a byte is off", "Test: *(see title)*\n", "TestRead"},
+		{"flaky: TestWrite: a block is lost", "Test: _(see title)_\n", "TestWrite"},
+		{"flaky: a lookup misses", "Test: TestNone (./pkg/cache)\n", "TestNone"},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
+		tests = append(tests, flaky(is.test, ""))
 	}
-	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
-		flaky("TestFsync", ""), flaky("TestMmap", ""), flaky("TestLink", ""), flaky("TestChmod", ""), flaky("TestChown", ""), flaky("TestNone", ""),
-	}}
+	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: tests}
 	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
 	for i, is := range g.issues {
 		if !strings.Contains(is.Body, "Rate: 1 develop run since 2026-10-22") {
 			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
 		}
 	}
-	if len(g.issues) != 6 {
+	if len(g.issues) != len(tests) {
 		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
 	}
 }
@@ -596,31 +600,53 @@ func TestFlakyIssueFieldPlaceholders(t *testing.T) {
 // A Test field written as a list item, after one -, * or +, is read past the
 // mark: a name there names its test, found by the field though the title
 // names none, and a placeholder, a mark or a parenthesis there names none, so
-// the title finds the issue. In neither case does a second issue open.
+// the title finds the issue. Only one mark is skipped, so a second one names
+// no test, as in - - TestMknod. In no case does a second issue open.
 func TestFlakyIssueFieldListMarks(t *testing.T) {
 	g, c := newTracker(t)
-	for _, is := range []struct{ title, body string }{
-		{"flaky: a rename races", "Test: - TestRename (./pkg/vfs)\n"},
-		{"flaky: an unlink races", "Test: * TestUnlink\n"},
-		{"flaky: TestFsync: a write is lost", "Test: - n/a\n"},
-		{"flaky: TestMmap: a page reads stale", "Test: * TestName (./pkg/x)\n"},
-		{"flaky: TestLink: the count is off", "Test: ? not sure\n"},
-		{"flaky: TestChmod: a mode is lost", "Test: - (see title)\n"},
+	var tests []report.Test
+	for _, is := range []struct{ title, body, test string }{
+		{"flaky: a rename races", "Test: - TestRename (./pkg/vfs)\n", "TestRename"},
+		{"flaky: an unlink races", "Test: * TestUnlink\n", "TestUnlink"},
+		{"flaky: a dir lingers", "Test: + TestRmdir\n", "TestRmdir"},
+		{"flaky: TestFsync: a write is lost", "Test: - n/a\n", "TestFsync"},
+		{"flaky: TestMmap: a page reads stale", "Test: * TestName (./pkg/x)\n", "TestMmap"},
+		{"flaky: TestLink: the count is off", "Test: ? not sure\n", "TestLink"},
+		{"flaky: TestChmod: a mode is lost", "Test: - (see title)\n", "TestChmod"},
+		{"flaky: TestMkdir: a dir is missing", "Test: - - TestMknod\n", "TestMkdir"},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
+		tests = append(tests, flaky(is.test, ""))
 	}
-	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
-		flaky("TestRename", ""), flaky("TestUnlink", ""), flaky("TestFsync", ""), flaky("TestMmap", ""), flaky("TestLink", ""), flaky("TestChmod", ""),
-	}}
+	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: tests}
 	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
 	for i, is := range g.issues {
 		if !strings.Contains(is.Body, "Rate: 1 develop run since 2026-10-22") {
 			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
 		}
 	}
-	if len(g.issues) != 6 {
+	if len(g.issues) != len(tests) {
 		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
+	}
+}
+
+// A Test field that opens a parenthesis names no test, though a name is
+// written in it, as (TestLstat) is: the title is read instead, so the issue
+// counts the flake of TestStat, which its title names, and TestLstat's flake
+// opens an issue of its own.
+func TestFlakyIssueFieldInParenthesesNamesNoTest(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: TestStat: a size is stale", "open")
+	g.issues[0].labels, g.issues[0].Body = flakyLabels, "Test: (TestLstat)\n"
+	cell := report.Cell{Name: "unit", Result: report.Passed,
+		Tests: []report.Test{flaky("TestStat", ""), flaky("TestLstat", "")}}
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
+	if len(g.issues) != 2 || !strings.HasPrefix(g.issues[1].Title, "flaky: TestLstat: ") {
+		t.Errorf("%d issues, the last %q, want TestLstat's opened", len(g.issues), g.issues[len(g.issues)-1].Title)
+	}
+	if !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("#1, %s: TestStat's flake isn't counted there:\n%s", g.issues[0].Title, g.issues[0].Body)
 	}
 }
 

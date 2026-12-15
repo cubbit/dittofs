@@ -630,11 +630,11 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 // testField is the value of body's Test field, "" when it has none or the
 // field names no test, so the title is read instead. One list mark, -, * or +,
 // before the first word is skipped. The field names no test when that word
-// holds no letter or digit, as ? does, opens a parenthesis, as (see title)
-// does, or, without the marks around it, as in `unknown` or n/a., is unknown,
-// n/a or none, in any case, which the flaky test's issue form allows, or the
-// form's own TestName, left in place. A _ is a name's own, so it stays, and
-// TestName_ names a test.
+// holds no letter or digit, as ? does, or a ( before its first one, as
+// (see title) and `(see title)` do, or when, without the marks around it, as
+// in `unknown` or n/a., it is unknown, n/a or none, in any case, which the
+// flaky test's issue form allows, or the form's own TestName, left in place.
+// A _ is a name's own, so it stays, and TestName_ names a test.
 //
 // decision: a field whose first word is TestName, n/a or none names no test,
 // though a test could have that name: none has, and its issue would still be
@@ -647,7 +647,16 @@ func testField(body string) string {
 	if len(words) > 1 && slices.Contains([]string{"-", "*", "+"}, words[0]) {
 		words = words[1:]
 	}
-	if len(words) == 0 || !strings.ContainsFunc(words[0], letterOrDigit) || strings.HasPrefix(words[0], "(") {
+	if len(words) == 0 {
+		return ""
+	}
+	// decision: a first word with no letter or digit is a mark, and one with a
+	// ( before its first letter or digit, quoted or emphasized or not, opens a
+	// note, so neither names a test and the title is read, even when the note
+	// holds a name, as (TestFoo) does: the title still finds that test's issue
+	// when it names the test. Read a name inside a parenthesis if an issue
+	// ever names its test only there.
+	if i := strings.IndexFunc(words[0], letterOrDigit); i < 0 || strings.Contains(words[0][:i], "(") {
 		return ""
 	}
 	first := strings.TrimFunc(words[0], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
