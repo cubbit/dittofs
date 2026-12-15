@@ -68,7 +68,7 @@ func keysFrom(ctx context.Context, source string) (id, key string, err error) {
 		return nonEmpty(source, creds.AccessKeyID, creds.SecretAccessKey)
 	}
 	if source != scwSource {
-		return "", "", fmt.Errorf("%s is %q: want %sPROFILE or %s", envProfile, source, awsSource, scwSource)
+		return "", "", fmt.Errorf("%s names no known source: want %sPROFILE or %s", envProfile, awsSource, scwSource)
 	}
 	get := func(name string) (string, error) {
 		out, err := exec.CommandContext(ctx, "scw", "config", "get", name).Output()
