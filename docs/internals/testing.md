@@ -1026,9 +1026,10 @@ Performance is tracked, not gated: hosted runners are too noisy for a threshold.
   compare only against the same host's.
 
 Writing a benchmark: measure only the operation. Do setup before `b.ResetTimer()`, call
-`b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs on the same
-machine, never against a number from another machine or from inside Docker Desktop. The benchmark
-tool itself, `dfsbench`, is documented in [`bench/README.md`](../../bench/README.md).
+`b.ReportAllocs()` on hot paths, and compare with `benchstat` over `-count=10` runs, or the count
+the suite's plan sets, on the same machine, never against a number from another machine or from
+inside Docker Desktop. The benchmark tool itself, `dfsbench`, is documented in
+[`bench/README.md`](../../bench/README.md).
 
 ## Running DittoFS by hand
 

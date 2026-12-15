@@ -340,9 +340,9 @@ encode and decode agree passes when both share a bug. Commit every crasher to
 benchmark measures only the operation. Do setup before `b.ResetTimer()`, or between
 `b.StopTimer()` and `b.StartTimer()`, but remember that Go sizes `b.N` from the timed region
 alone, so an expensive untimed setup inside the loop multiplies the run's wall time. Call
-`b.ReportAllocs()` on hot paths. Compare with `benchstat` over `-count=10` runs on the same
-machine, never against a number from another host or from Docker Desktop, which inflates
-database round trips.
+`b.ReportAllocs()` on hot paths. Compare with `benchstat` over `-count=10` runs, or the count the
+suite's plan sets, on the same machine, never against a number from another host or from Docker
+Desktop, which inflates database round trips.
 
 ## Verifying a change
 
