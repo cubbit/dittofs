@@ -1,240 +1,181 @@
 #!/usr/bin/env bash
-# Tests for slack-thread.sh: the conformance score's Slack thread. The script
-# runs end to end with the real curl against a listener on 127.0.0.1, which
-# keeps what was posted and refuses on cue; nothing reaches Slack.
+# Tests for slack-thread.sh: the conformance score's Slack thread. Every
+# decision is a function of its arguments or stdin, judged here in tables.
+# deliver takes the command that carries out a step, and runs here with each
+# step's answer given as data. Nothing runs curl or reaches Slack.
 #
 # Usage: .github/scripts/slack-thread_test.sh
 
 set -uo pipefail
 
 SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/slack-thread.sh"
+# shellcheck source=slack-thread.sh source-path=SCRIPTDIR
+source "$SCRIPT"
 set +e
 FAILURES=0
 WORK=$(mktemp -d)
-FAKE=""
-trap 'test -z "$FAKE" || kill "$FAKE"; rm -rf "$WORK"' EXIT
+NONE=$(mktemp -d)
+trap 'rm -rf "$WORK" "$NONE"' EXIT
 
-ok()   { echo "ok: $1"; }
-fail() { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
-same() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got [$2], want [$3]"; fi; }
+ok()     { echo "ok: $1"; }
+fail()   { FAILURES=$((FAILURES + 1)); echo "FAIL: $1"; }
+same()   { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: got [$2], want [$3]"; fi; }
 contains() { case "$2" in *"$3"*) ok "$1" ;; *) fail "$1: [$2] lacks [$3]" ;; esac; }
+lacks()  { case "$2" in *"$3"*) fail "$1: [$2] has [$3]" ;; *) ok "$1" ;; esac; }
+status() { "$@" >/dev/null 2>&1; echo $?; }
 
-# The fake Slack API: it records each call as one JSON line and answers like
-# Slack. A mode file in WORK makes the matching call fail: fail_parent,
-# fail_blocks, fail_reply, fail_update.
-cat >"$WORK/fake.py" <<'EOF'
-import http.server
-import json
-import os
-import sys
+# endpoint: Slack's API or a loopback test server, and nothing else.
+same "endpoint accepts Slack's API" "$(endpoint https://slack.com/api)" '=https'
+same "endpoint accepts Slack's API with a trailing slash" "$(endpoint https://slack.com/api/)" '=https'
+same "endpoint accepts a loopback test server" "$(endpoint http://127.0.0.1:8080)" '=http'
+same "endpoint accepts a loopback server with a path" "$(endpoint http://127.0.0.1:8080/x)" '=http'
+same "endpoint refuses another host" "$(status endpoint https://evil.example)" 1
+same "endpoint refuses a loopback look-alike" "$(status endpoint http://127.0.0.1:1@evil.example)" 1
+same "endpoint refuses loopback without a port" "$(status endpoint http://127.0.0.1)" 1
 
-log = open(sys.argv[1], "a")
-parent, blocks, reply, update = (sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+# valid_token, valid_channel and usable_link.
+same "valid_token takes a bot token" "$(status valid_token xoxb-test)" 0
+same "valid_token takes a rotating token" "$(status valid_token xoxe.xoxb-1-abc)" 0
+same "valid_token refuses a malformed token" "$(status valid_token 'not a token')" 1
+same "valid_channel takes a channel id" "$(status valid_channel C0123456789)" 0
+same "valid_channel takes a group id" "$(status valid_channel G12345678)" 0
+same "valid_channel refuses a non-id" "$(status valid_channel not-a-channel)" 1
+same "trim strips surrounding whitespace" "$(trim ' C0123456789 ')" C0123456789
+same "usable_link takes https" "$(status usable_link 'https://x/a?b=1&c=2')" 0
+same "usable_link takes http" "$(status usable_link http://x/y)" 0
+same "usable_link refuses javascript" "$(status usable_link 'javascript:alert(1)')" 1
+same "usable_link refuses whitespace" "$(status usable_link 'https://x y')" 1
 
+# reason: Slack's error code only, never the raw answer.
+same "reason reads an error" "$(reason '{"ok":false,"error":"channel_not_found"}')" channel_not_found
+same "reason of nothing says no answer" "$(reason '')" "no answer"
+same "reason of non-JSON says no answer" "$(reason 'not json')" "no answer"
+same "reason of an answer without error says no answer" "$(reason '{"ok":false}')" "no answer"
+sanitised=$(reason '{"error":"xoxb-test<bad> & more"}')
+lacks "reason never prints a token" "$sanitised" "xoxb-test"
+same "reason keeps only letters, digits and underscores" "$sanitised" "xoxbtestbadmore"
 
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        path = self.path.rsplit("/", 1)[-1]
-        log.write(json.dumps({
-            "path": path,
-            "body": body,
-            "auth": self.headers.get("Authorization") == "Bearer xoxb-test",
-        }) + "\n")
-        log.flush()
-        fail = False
-        if path == "chat.postMessage" and "thread_ts" not in body:
-            fail = os.path.exists(parent)
-        elif path == "chat.postMessage":
-            fail = os.path.exists(reply) or (os.path.exists(blocks) and "blocks" in body)
-        elif path == "chat.update":
-            fail = os.path.exists(update)
-        if fail:
-            out = {"ok": False, "error": "refused"}
-        elif path == "chat.postMessage" and "thread_ts" not in body:
-            out = {"ok": True, "ts": "111.222"}
-        else:
-            out = {"ok": True}
-        data = json.dumps(out).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
+# accepted and posted_ts.
+same "accepted takes ok true" "$(status accepted '{"ok":true}')" 0
+same "accepted refuses ok false" "$(status accepted '{"ok":false}')" 1
+same "accepted refuses empty" "$(if accepted ''; then echo accepted; else echo refused; fi)" refused
+same "accepted refuses non-JSON" "$(if accepted 'not json'; then echo accepted; else echo refused; fi)" refused
+same "posted_ts reads the timestamp" "$(posted_ts '{"ok":true,"ts":"111.222"}')" 111.222
+same "posted_ts ignores a refused answer" "$(posted_ts '{"ok":false,"ts":"111.222"}')" ""
+same "posted_ts ignores an answer without ts" "$(posted_ts '{"ok":true}')" ""
+same "posted_ts ignores empty" "$(posted_ts '')" ""
 
-    def log_message(self, *args):
-        pass
+# payload builders.
+p=$(title_payload C0123456789 'Conformance score: "a"')
+same "title payload carries the channel" "$(jq -r .channel <<<"$p")" C0123456789
+same "title payload carries the text" "$(jq -r .text <<<"$p")" 'Conformance score: "a"'
+same "title payload turns previews off" "$(jq -r '.unfurl_links == false and .unfurl_media == false' <<<"$p")" true
+same "title payload has no thread_ts or blocks" "$(jq -r 'has("thread_ts") or has("blocks")' <<<"$p")" false
 
+text=$(printf 'line "one"\nline <two> & three')
+p=$(reply_payload C0123456789 "$text" 111.222)
+same "reply payload threads on the title" "$(jq -r .thread_ts <<<"$p")" 111.222
+same "reply payload keeps text unchanged" "$(jq -r .text <<<"$p")" "$text"
+same "reply payload without blocks has none" "$(jq -r 'has("blocks")' <<<"$p")" false
+blocks='[{"type":"table","rows":[]}]'
+p=$(reply_payload C0123456789 "$text" 111.222 "$blocks")
+same "reply payload with blocks threads on the title" "$(jq -r .thread_ts <<<"$p")" 111.222
+same "reply payload carries blocks" "$(jq -c .blocks <<<"$p")" "$blocks"
 
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-print(server.server_address[1], flush=True)
-server.serve_forever()
-EOF
-touch "$WORK/posts"
-mkfifo "$WORK/port"
-python3 "$WORK/fake.py" "$WORK/posts" "$WORK/fail_parent" "$WORK/fail_blocks" \
-	"$WORK/fail_reply" "$WORK/fail_update" >"$WORK/port" &
-FAKE=$!
-read -r PORT <"$WORK/port"
-test -n "$PORT" || { echo "FAIL: the fake API did not start"; exit 1; }
+p=$(update_payload C0123456789 111.222 'Conformance score: t' 'https://x?a=1&b=2')
+contains "update payload marks the title" "$(jq -r .text <<<"$p")" "the report did not post"
+contains "update payload escapes & in the link" "$(jq -r .text <<<"$p")" 'a=1&amp;b=2'
+p=$(update_payload C0123456789 111.222 'Conformance score: t' '')
+same "update payload without a link closes the note" "$(jq -r .text <<<"$p")" "Conformance score: t (the report did not post)"
 
-# score TITLE TEXT [LINK]: a slack-thread score as the workflow writes it.
-score() {
-	jq -nc --arg t "$1" --arg x "$2" --arg l "${3:-}" \
-		'{title: $t, text: $x, blocks: [{type: "table", rows: [[{type: "raw_text", text: "x"}]]}]} + (if $l == "" then {} else {link: $l} end)'
+# slack SPEC METHOD STEP: deliver's DO. SPEC is a JSON object mapping title,
+# tables, reply and update to Slack's answer for that step, so each step's
+# outcome is given as data.
+slack() {
+	local spec=$1 step=$3
+	cat >/dev/null
+	jq -r --arg step "$step" '.[$step] // empty' <<<"$spec"
 }
 
-# setup: clean the log and modes, and the environment a post needs.
-setup() {
-	: >"$WORK/posts"
-	: >"$WORK/out"
-	rm -f "$WORK/fail_parent" "$WORK/fail_blocks" "$WORK/fail_reply" "$WORK/fail_update"
-	export SLACK_API="http://127.0.0.1:$PORT"
-	export SLACK_BOT_TOKEN=xoxb-test
-	export SLACK_CHANNEL_ID=C0123456789
+# deliver_with SPEC [BLOCKS]: runs deliver with BLOCKS, the answers from SPEC,
+# and prints its output and exit status.
+deliver_with() {
+	local spec=$1 blocks=${2:-}
+	local out st
+	out=$(deliver C0123456789 'Conformance score: t' 'NFS conformance: 90.0%' "$blocks" 'https://x' slack "$spec" 2>&1)
+	st=$?
+	printf '%s\nexit %d' "$out" "$st"
 }
 
-# call FILE: run the script against the fake, its output in WORK/out.
-call() { "$SCRIPT" "$1" >"$WORK/out" 2>&1; echo $?; }
+ok_answers='{"title":"{\"ok\":true,\"ts\":\"111.222\"}","tables":"{\"ok\":true}","reply":"{\"ok\":true}","update":"{\"ok\":true}"}'
+blocks='[{"type":"table","rows":[]}]'
 
-# posted N FIELD: FIELD of the Nth recorded call, 1-based.
-posted() { jq -s -r ".[$(( $1 - 1 ))].$2" "$WORK/posts"; }
-count() { wc -l <"$WORK/posts" | tr -d ' '; }
+out=$(deliver_with "$ok_answers" "$blocks")
+contains "a good score holds the title" "$out" "title: held"
+contains "a good score holds the tables" "$out" "tables: held"
+lacks "a good score does not retry as text" "$out" "reply: held"
+lacks "a good score warns nothing" "$out" "::warning::"
+contains "a good score exits 0" "$out" "exit 0"
 
-score "Conformance score: 90.0% overall (no change) · NFS 90.0% (no change)" \
-	$'NFS conformance: 90.0%\nfull report: <https://x|Actions run summary>' "https://x" >"$WORK/score.json"
+out=$(deliver_with '{"title":"{\"ok\":false,\"error\":\"refused\"}"}' "$blocks")
+contains "a refused title is refused" "$out" "title: refused"
+contains "a refused title warns with the reason" "$out" "did not accept the conformance score's title: refused"
+lacks "a refused title posts no reply" "$out" "tables:"
+contains "a refused title exits 0" "$out" "exit 0"
 
-# parent then reply: the reply carries the first answer's ts.
-setup
-st=$(call "$WORK/score.json")
-same "a good score posts twice" "$(count)" 2
-same "the first post is the title" "$(posted 1 path)" chat.postMessage
-same "the first post has no thread_ts" "$(posted 1 'body | has("thread_ts")')" false
-same "the reply is a post" "$(posted 2 path)" chat.postMessage
-same "the reply threads on the title" "$(posted 2 'body.thread_ts')" 111.222
-contains "the reply carries the report" "$(posted 2 'body.text')" "NFS conformance: 90.0%"
-same "the reply carries the table" "$(posted 2 'body.blocks | length')" 1
-same "the token arrived as a bearer header" "$(posted 1 auth) $(posted 2 auth)" "true true"
-same "a good post says nothing" "$(cat "$WORK/out")" ""
-same "a good post exits 0" "$st" 0
+for answer in '' 'not json'; do
+	spec=$(jq -nc --arg a "$answer" '{title: $a}')
+	out=$(deliver_with "$spec")
+	contains "an empty or non-JSON title answer names no answer ($answer)" "$out" "conformance score's title: no answer"
+	contains "an empty or non-JSON title answer is refused ($answer)" "$out" "title: refused"
+	lacks "an empty or non-JSON title answer posts no reply ($answer)" "$out" "reply: held"
+done
 
-# refused parent: no reply, a warning, exit 0.
-setup; : >"$WORK/fail_parent"
-st=$(call "$WORK/score.json")
-same "a refused title is not retried as a reply" "$(count)" 1
-contains "a refused title warns" "$(cat "$WORK/out")" "did not accept the conformance score's title"
-same "a refused title exits 0" "$st" 0
-same "the token reached the refused post" "$(posted 1 auth)" true
+out=$(deliver_with '{"title":"{\"ok\":true,\"ts\":\"111.222\"}","tables":"{\"ok\":false,\"error\":\"refused\"}","reply":"{\"ok\":true}"}' "$blocks")
+contains "refused tables retry as text" "$out" "tables: refused"
+contains "refused tables warn with the reason" "$out" "tables: refused; retrying as text"
+contains "the plain text reply holds" "$out" "reply: held"
+lacks "refused tables do not warn about a missing reply" "$out" "thread reply:"
 
-# refused tables: the plain text is tried before the parent is touched.
-setup; : >"$WORK/fail_blocks"
-st=$(call "$WORK/score.json")
-same "refused tables retry as text" "$(count)" 3
-same "the retry has no blocks" "$(posted 3 'body | has("blocks")')" false
-contains "refused tables warn" "$(cat "$WORK/out")" "retrying as text"
-same "a refused table reply exits 0" "$st" 0
+out=$(deliver_with '{"title":"{\"ok\":true,\"ts\":\"111.222\"}","reply":"{\"ok\":false,\"error\":\"refused\"}","update":"{\"ok\":true}"}')
+contains "a refused reply is refused" "$out" "reply: refused"
+contains "a refused reply warns with the reason" "$out" "thread reply: refused"
+contains "a refused reply updates the title" "$out" "update: held"
+contains "a refused reply exits 0" "$out" "exit 0"
 
-# refused reply: the parent is updated so it is not misleading.
-setup; : >"$WORK/fail_reply"
-st=$(call "$WORK/score.json")
-same "a refused reply updates the title" "$(count)" 4
-same "the update is chat.update" "$(posted 4 path)" chat.update
-contains "the update says the report did not post" "$(posted 4 'body.text')" "the report did not post"
-contains "the update links the run" "$(posted 4 'body.text')" "<https://x|run summary>"
-contains "a refused reply warns" "$(cat "$WORK/out")" "did not accept the conformance score's thread reply"
-same "a refused reply exits 0" "$st" 0
+out=$(deliver_with '{"title":"{\"ok\":true,\"ts\":\"111.222\"}","reply":"","update":"{\"ok\":true}"}')
+contains "an empty reply answer names no answer" "$out" "thread reply: no answer"
 
-# a second failure marks neither and warns.
-setup; : >"$WORK/fail_reply"; : >"$WORK/fail_update"
-st=$(call "$WORK/score.json")
-contains "a failed update warns" "$(cat "$WORK/out")" "did not mark the conformance score's title"
-same "a failed update exits 0" "$st" 0
+out=$(deliver_with '{"title":"{\"ok\":true,\"ts\":\"111.222\"}","reply":"{\"ok\":false}","update":"{\"ok\":false,\"error\":\"refused\"}"}')
+contains "a failed update warns" "$out" "did not mark the conformance score's title as without a report: refused"
+contains "a failed update exits 0" "$out" "exit 0"
 
-# no token or channel: nothing is requested.
-setup
-unset SLACK_BOT_TOKEN
-st=$(call "$WORK/score.json")
-same "no token posts nothing" "$(count)" 0
-contains "no token says so" "$(cat "$WORK/out")" "not posting the conformance score"
-setup
-SLACK_CHANNEL_ID=not-a-channel
-export SLACK_CHANNEL_ID
-st=$(call "$WORK/score.json")
-same "a bad channel posts nothing" "$(count)" 0
-contains "a bad channel warns" "$(cat "$WORK/out")" "is not a channel ID"
+# The modes. Off or malformed inputs end green without running any command, so
+# with nothing on PATH the script still ends well.
+same "no token posts nothing and says so" \
+	"$(env -u SLACK_API -u SLACK_BOT_TOKEN PATH="$NONE" SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" "$WORK/no-such-file" 2>&1) :: $?" \
+	"::notice::SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set; not posting the conformance score :: 0"
+same "a bad channel warns and exits 0" \
+	"$(env -u SLACK_API PATH="$NONE" SLACK_BOT_TOKEN=xoxb-test SLACK_CHANNEL_ID=not-a-channel "$BASH" "$SCRIPT" "$WORK/no-such-file" 2>&1) :: $?" \
+	"::warning::SLACK_CHANNEL_ID is not a channel ID :: 0"
+same "a malformed token warns and exits 0" \
+	"$(env -u SLACK_API PATH="$NONE" SLACK_BOT_TOKEN='not a token' SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" "$WORK/no-such-file" 2>&1) :: $?" \
+	"::warning::SLACK_BOT_TOKEN is not a bot token :: 0"
+same "no file warns usage and exits 0" \
+	"$(env -u SLACK_API PATH="$NONE" SLACK_BOT_TOKEN=xoxb-test SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" 2>&1) :: $?" \
+	"::warning::usage: $SCRIPT FILE :: 0"
+same "a foreign API host warns and exits 0" \
+	"$(env PATH="$NONE" SLACK_API=https://evil.example SLACK_BOT_TOKEN=xoxb-test SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" "$WORK/no-such-file" 2>&1) :: $?" \
+	"::warning::SLACK_API must be https://slack.com/api or a loopback test :: 0"
+same "a loopback look-alike warns and exits 0" \
+	"$(env PATH="$NONE" SLACK_API='http://127.0.0.1:1@evil.example' SLACK_BOT_TOKEN=xoxb-test SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" "$WORK/no-such-file" 2>&1) :: $?" \
+	"::warning::SLACK_API must be https://slack.com/api or a loopback test :: 0"
 
-# the token never reaches the script's output.
-setup
-call "$WORK/score.json" >/dev/null
-if grep -q 'xoxb-test' "$WORK/out"; then fail "the token is printed"; else ok "the token is not printed"; fi
-
-# payload encoding: quotes, newlines and & survive as JSON text.
-score "t" $'line "one"\nline <two> & three' >"$WORK/enc.json"
-setup
-call "$WORK/enc.json" >/dev/null
-same "text arrives unchanged" "$(posted 2 'body.text')" "$(printf 'line "one"\nline <two> & three')"
-
-# a score without blocks sends none, and an empty answer still names a reason.
-jq -nc --arg t "t" --arg x "x" '{title: $t, text: $x}' >"$WORK/noblocks.json"
-setup
-call "$WORK/noblocks.json" >/dev/null
-same "a score without blocks sends no blocks" "$(posted 2 'body | has("blocks")')" false
-
-# an update escapes & in the link.
-score "t" "x" "https://x?a=1&b=2" >"$WORK/amp.json"
-setup; : >"$WORK/fail_reply"
-call "$WORK/amp.json" >/dev/null
-contains "the update escapes & in the link" "$(posted 4 'body.text')" 'a=1&amp;b=2'
-
-# a bad file and a foreign API host post nothing.
-setup
-echo '{"text":"x"}' >"$WORK/bad.json"
-call "$WORK/bad.json" >/dev/null
-same "a file without a title posts nothing" "$(count)" 0
-contains "a file without a title warns" "$(cat "$WORK/out")" "is not a slack-thread score"
-setup
-printf 'sentinel\n' >"${WORK:?}/posts"
-SLACK_API=https://evil.example
-export SLACK_API
-call "$WORK/score.json" >/dev/null
-same "a foreign API host posts nothing" "$(count)" 1
-contains "a foreign API host warns" "$(cat "$WORK/out")" "SLACK_API must be"
-setup
-printf 'sentinel\n' >"${WORK:?}/posts"
-SLACK_API='http://127.0.0.1:1@evil.example'
-export SLACK_API
-call "$WORK/score.json" >/dev/null
-same "a loopback look-alike posts nothing" "$(count)" 1
-contains "a loopback look-alike warns" "$(cat "$WORK/out")" "SLACK_API must be"
-
-# a token of the wrong shape, a padded channel and an unusable link are handled.
-setup
-SLACK_BOT_TOKEN='not a token'
-export SLACK_BOT_TOKEN
-call "$WORK/score.json" >/dev/null
-same "a malformed token posts nothing" "$(count)" 0
-contains "a malformed token warns" "$(cat "$WORK/out")" "is not a bot token"
-setup
-SLACK_CHANNEL_ID=' C0123456789 '
-export SLACK_CHANNEL_ID
-call "$WORK/score.json" >/dev/null
-same "a padded channel is trimmed" "$(count)" 2
-setup
-score "t" "x" "javascript:alert(1)" >"$WORK/badlink.json"
-call "$WORK/badlink.json" >/dev/null
-same "an unusable link still posts" "$(count)" 2
-contains "an unusable link warns" "$(cat "$WORK/out")" "posting without it"
-
-# a missing file and a rotating token are handled.
-setup
-st=$(call "")
-same "no file posts nothing" "$(count)" 0
-contains "no file warns" "$(cat "$WORK/out")" "usage:"
-setup
-SLACK_BOT_TOKEN='xoxe.xoxb-1-abc'
-export SLACK_BOT_TOKEN
-call "$WORK/score.json" >/dev/null
-same "a rotating token posts" "$(count)" 2
+# A bad score file warns without posting; the token is never printed.
+printf '{"text":"x"}\n' >"$WORK/bad.json"
+out=$(env -u SLACK_API PATH="$PATH" SLACK_BOT_TOKEN=xoxb-test SLACK_CHANNEL_ID=C0123456789 "$BASH" "$SCRIPT" "$WORK/bad.json" 2>&1)
+contains "a file without a title warns" "$out" "is not a slack-thread score"
+lacks "the token is not printed" "$out" "xoxb-test"
 
 if [ "$FAILURES" -ne 0 ]; then
 	echo "$FAILURES failed"
