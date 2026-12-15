@@ -2009,7 +2009,7 @@ immutable and append-only inode flags:
 | write at an offset below the size, truncate, deallocate, clone or copy into it | refused | refused |
 | write that only appends | refused | allowed |
 | unlink, rename of it or over it, link to it | refused | refused |
-| attribute, ACL or xattr change other than the two flags | refused | refused, except `Access` and `Modify` set by the write path and the setuid and setgid clearing of [§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file) |
+| attribute, ACL or xattr change other than the two flags | refused, `Access` moved by a read included | refused, except `Access` moved by a read, `Access` and `Modify` set by the write path and the setuid and setgid clearing of [§9.6](#9.6%20setuid%20and%20setgid%20are%20cleared%20when%20an%20unprivileged%20caller%20changes%20the%20file) |
 | create, link or rename into it (a directory) | refused | allowed |
 | unlink or rename out of it (a directory) | refused | refused |
 
@@ -2250,10 +2250,34 @@ without committing, so the pair would bracket two changes. Where the primary
 cannot take the accept lock — the operation is forwarded, or the lock is
 contended past a bound — the pre-operation attributes **MUST** be omitted too.
 
-`Access` **MAY** be omitted, or updated on a coarse schedule. An implementation
-that updates it on every read has made every read a write, on a record shared by
-every reader of that file. If it is updated at all, the policy **MUST** be
-configured, not per-adapter.
+**`Access` follows the share's `atime` policy.** An implementation that updates
+it on every read has made every read a write, on a record shared by every reader
+of that file. The policy **MUST** therefore be configured, never per-adapter: it
+is the share setting `atime`
+([RFC 13 Appendix B](rfc-13-configuration.md#Appendix%20B%20%E2%80%94%20the%20settings)), `relative` by
+default:
+
+- **`relative`**, Linux's `relatime`: a read moves `Access` only when it is not
+  newer than `Modify` or `Change`, as the overlay reports them, or is more than a
+  day old. A file costs one write per change read back, and one a day.
+- **`off`**: no read moves it.
+
+The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) and its own
+transaction, and of several readers that find one `Access` stale only one writes.
+It is the one change of a File that advances neither `Change` nor `Version`, and
+it keeps `CreateVerifier`: a read that moved the change attribute would have every
+client drop the cache it was filling, and one that moved `Change` would leave
+`Access` stale for the next read. It asks the reader no right beyond the read's.
+A read of no byte, a failed read, a read in a read-only share, of an immutable
+file ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at%20the%20chokepoint)) or through an open that suspends
+`Access` ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)) moves nothing. A move that fails **MUST NOT** fail
+the read. Listing a directory and reading a symlink's target move nothing under
+either policy.
+
+> decision: a directory's and a symlink's `Access` stay as set, though Linux's
+> `relatime` moves them on `readdir` and `readlink`. A directory's times change by
+> delta and its record is what every create in it guards, so a move would abort
+> creates. Add them when a client is shown to read either.
 
 ### 9.3 Residency is not an attribute
 
@@ -2280,7 +2304,8 @@ A client compares the change attribute — or `Change` and `Modify` as times —
 to decide whether its cache still holds. A value
 that moves backward, or repeats, keeps a stale cache alive.
 
-- **`Version` is drawn, not counted.** Every change to a file — an attribute,
+- **`Version` is drawn, not counted.** Every change to a file but a read's move of
+  `Access` ([§9.2](#9.2%20Timestamps)) — an attribute,
   flag, ACL, xattr or link change, an accepted write, a directory delta — takes
   its `Version` from the version counter of the journal at the file's primary,
   the counter that orders content writes ([RFC 1 §4.3](rfc-1-journal.md#4.3%20Versions)), when the primary accepts
@@ -2466,7 +2491,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N20 | A file has only the names its entries hold: no short name is generated. |
 | N21 | A directory's change info is reported with `atomic` false. |
 | N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged; no fixed default group is ever assigned. |
-| N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
+| N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included and only a read's move of `Access` apart ([§9.2](#9.2%20Timestamps)) — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
 | N24 | An explicit `Modify` or `Access` is applied in an existence commit after every write staged before it. |
 | N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of its owner or group, clears setuid, and setgid with group execute, before the change is staged. |
 | N26 | A rename replaces a directory only with a directory, and only an empty one, which it proves empty and writes in its own transaction; a non-directory replaces only a non-directory. |
@@ -2548,6 +2573,9 @@ type Orphaned struct{ File FileID }
 
 type Files interface {
 	Get(ctx context.Context, id Identity, h Handle) (File, error) // GetAttr: cost as §2.5 states
+	// MoveAccess moves Access from seen to the server's time for a read already
+	// judged, and returns the one stored; a File no longer at seen is left (§9.2).
+	MoveAccess(ctx context.Context, h Handle, seen time.Time) (time.Time, error)
 	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
@@ -2850,9 +2878,9 @@ failover.
 1. ~~**What a case-insensitive share should cost.**~~ Closed: the entry key is
    the folded name and the value holds the name as given ([§3.3](#3.3%20Case)); no second
    index is written.
-2. **`Access` cost.** [§9.2](#9.2%20Timestamps) allows a coarse schedule and does not choose one.
-   Whether any consumer reads `Access` at all is unmeasured; if none does,
-   omitting it removes a write from the read path.
+2. ~~**`Access` cost.**~~ Closed: the share's `atime` policy, `relative` by
+   default, moves it at most once per change read back and once a day
+   ([§9.2](#9.2%20Timestamps)); `off` removes the write from the read path.
 3. ~~**Placing a new file near its parent.**~~ Closed: `FileID`s are unguessable
    ([§6.1](#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)); placement near the parent returns only with MACed handles.
 4. **Where a recycle bin sits.** Nothing below the namespace has to know a

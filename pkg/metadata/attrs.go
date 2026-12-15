@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"iter"
+	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
@@ -323,6 +324,33 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 // times are the attributes a non-owner may set with write attributes from
 // an ACL entry.
 const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
+
+// MoveAccess moves the access time of the file h names to the server's, for a
+// read its caller has already judged, and answers the one it then holds. It
+// moves it only from seen, the time that caller read: of several reads that
+// saw one time, one writes and the rest answer what it wrote. It stamps no
+// Change and draws no Version, since a read changes nothing a client caches,
+// and keeps the exclusive-create verifier, which only a SetAttrs clears.
+func (f Files) MoveAccess(ctx context.Context, h entity.Handle, seen time.Time) (time.Time, error) {
+	var out time.Time
+	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
+		share, _, err := h.Parse()
+		if err != nil {
+			return err
+		}
+		_, file, err := resolveIn(tx, share, h)
+		if err != nil {
+			return err
+		}
+		if out = file.Access; !out.Equal(seen) {
+			return nil
+		}
+		file.Access = entity.ServerTime(tx.Now(), seen)
+		out = file.Access
+		return putFile(tx, file.Version, file)
+	})
+	return out, err
+}
 
 // ClearSetID clears setuid and setgid on a regular file, as an unprivileged
 // caller's write clears them, and changes nothing else: unlike a chmod, it
