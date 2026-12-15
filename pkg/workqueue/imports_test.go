@@ -97,11 +97,27 @@ func TestImportRuleWalksPlantedFiles(t *testing.T) {
 		name, file, body string
 		want             []string
 	}{
-		{"production file", "x.go", `import _ "` + health + `"`,
-			[]string{`forbidden import "` + health + `": the scheduler may import only the standard library`}},
-		{"other platform", "x_plan9.go", `import _ "` + health + `"`,
-			[]string{`forbidden import "` + health + `": the scheduler may import only the standard library`}},
+		{
+			"production file", "x.go", `import _ "` + health + `"`,
+			[]string{
+				`forbidden import "` + health + `": ` +
+					"the scheduler may import only the standard library",
+			},
+		},
+		{
+			"other platform", "x_plan9.go", `import _ "` + health + `"`,
+			[]string{
+				`forbidden import "` + health + `": ` +
+					"the scheduler may import only the standard library",
+			},
+		},
 		{"test file", "x_test.go", `import _ "` + health + `"`, nil},
+		{
+			"disk in production", "x.go", `import _ "os"`,
+			[]string{
+				`forbidden import "os": the scheduler writes nothing durable and reaches no peer`,
+			},
+		},
 	} {
 		dir := t.TempDir()
 		write := func(name, body string) {
@@ -127,21 +143,41 @@ func forbidden(test bool, path string) string {
 		return "cgo reaches code no import names"
 	case path == "unsafe" && !test:
 		return "unsafe and go:linkname reach other packages' symbols with no import of them"
+	case !test && reachesOut(path):
+		return "the scheduler writes nothing durable and reaches no peer"
 	case isStdlib(path):
 		return ""
 	}
 
 	if test {
 		switch path {
-		case modulePath + "/pkg/workqueue", modulePath + "/pkg/health", modulePath + "/pkg/health/monitor",
-			modulePath + "/pkg/sim", modulePath + "/internal/archtest":
+		case modulePath + "/pkg/workqueue",
+			modulePath + "/pkg/health",
+			modulePath + "/pkg/health/monitor",
+			modulePath + "/pkg/sim",
+			modulePath + "/internal/archtest",
+			modulePath + "/internal/prof":
 			return ""
 		}
 
-		return "the tests may import the standard library, the package, pkg/health with its monitor, pkg/sim and internal/archtest only"
+		return "the tests may import the standard library, the package, " +
+			"pkg/health with its monitor, pkg/sim, internal/archtest and internal/prof only"
 	}
 
 	return "the scheduler may import only the standard library"
+}
+
+// reachesOut reports whether path, or the package it sits below, reaches the
+// disk or the network: the scheduler holds no state a restart needs (RFC 8
+// §6.1.1), so its production files never import one.
+func reachesOut(path string) bool {
+	for _, root := range []string{"os", "io/fs", "net", "database/sql"} {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+
+	return false
 }
 
 // isStdlib reports whether path is a package of the toolchain's standard
@@ -177,6 +213,18 @@ func TestImportRuleRefuses(t *testing.T) {
 		{true, modulePath + "/pkg/health/monitor", false},
 		{true, modulePath + "/pkg/sim", false},
 		{true, modulePath + "/pkg/metadata/entity", true},
+		{false, "os", true},
+		{false, "os/exec", true},
+		{false, "io/fs", true},
+		{false, "net", true},
+		{false, "net/http", true},
+		{false, "database/sql", true},
+		{false, "database/sql/driver", true},
+		{false, "io", false},
+		{false, "net/netip", true},
+		{true, "os", false},
+		{true, modulePath + "/internal/prof", false},
+		{false, modulePath + "/internal/prof", true},
 	} {
 		if got := forbidden(c.test, c.path) != ""; got != c.refused {
 			t.Errorf("forbidden(test=%v, %q) refused = %v, want %v", c.test, c.path, got, c.refused)

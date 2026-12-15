@@ -171,7 +171,7 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R31 | A source is registered before `Start`, its `Limits` fixed for its life, and dispatch begins at `Start` | MUST | §6.1.1 | T13.1 |
-| R32 | `SetTenant` adds a tenant, running its source's `Rebuild` for it, whose posts take the tenant's reservation, so a tenant the node gains has its work rebuilt; or changes a tenant live, its weight, backoff and pause applying without a restart; it refuses a `Weight` below 1, a `BackoffMin` not positive and a `BackoffMax` below `BackoffMin` with an error naming the field (D10) | MUST | §6.1.1, §13 E23 | T13.1, T13.3 |
+| R32 | `SetTenant` adds a tenant, running its source's `Rebuild` for it, whose posts take the tenant's reservation, so a tenant the node gains has its work rebuilt; or changes a tenant live, its weight, backoff and pause applying without a restart; it refuses a `Weight` below 1, a `BackoffMin` not positive and a `BackoffMax` below `BackoffMin` with an error naming the field (D10) | MUST | §6.1.1, §13 E23 | T13.1, T13.3, T13.5 |
 | R33 | `CancelTenant` drops the tenant's entries and cancels its runs, so no entry of the tenant is dispatched once it returns, and refuses the tenant's posts until `SetTenant`; a cancel during the tenant's `Rebuild` wins | MUST | §6.1.1, §2.3 | T13.5 |
 | R34 | A `StopTenant` result acts as `CancelTenant` for its item's tenant | MUST | §6.1.1 | T13.5 |
 | R35 | `WaitTenant` returns once every run of the tenant in flight at the call has returned | MUST | §6.1.1, §2.3 | T13.5 |
@@ -278,7 +278,8 @@ tests can cite them. "§6.1.1" is RFC 8's unless another RFC is named; "(as amen
   are staged as entries are held: a post for a staged key merges into it, and a post for a new key
   past the tenant's reservation is dropped and counted, so staging holds at most the reservation; the
   staged entries take effect when `Rebuild` returns nil. A `Rebuild` error leaves the tenant absent, its staged entries dropped, so
-  the caller sees one state for one answer and retries the whole call; a `CancelTenant` during the
+  the caller sees one state for one answer and retries the whole call; a `SetTenant` for a tenant
+  whose `Rebuild` still runs returns an error and changes nothing, so the caller retries; a `CancelTenant` during the
   `Rebuild` marks it cancelled, and `SetTenant` then returns `context.Canceled` and adds nothing.
   `SetTenant` refuses, before any change, a `Weight` below 1 (a reservation and a stride pass divide
   by it), a `BackoffMin` not positive (a delay doubling from 0 stays 0 and retries a failing key in a
@@ -394,10 +395,9 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   goroutines post the same keys while the workload records each key's concurrent runs, failing on
   two at once (catches R5's violation, RFC 8 E41; epic 14 relies on it and does not repeat it); a batch with one item blocked and the rest done, whose keys
   are posted again and dispatched while it blocks (catches done applied at the run's return, R10);
-  a tenant's `Rebuild` held while its source posts the same key twice and then twice its
-  reservation in new keys: once released, one entry for the repeated key and the tenant at its
-  reservation, the rest counted in `Dropped` (catches staging that neither merges nor holds the
-  reservation, D10);
+  a tenant's `Rebuild` held while its source posts the same key twice: once released, one entry
+  for it (catches staging that does not merge, D10); a second `SetTenant` for that tenant while
+  its `Rebuild` is held, refused and running no second `Rebuild` (D10);
   a batch of 3 items counted in `Runs` as 1 and in `Running` as 3 (catches the two counts merged,
   R38); a post with a future `NotBefore`, dispatched only once the clock passes it (R8); `Post` from
   64 goroutines while every run is blocked and another tenant's `Rebuild` is held, each call
@@ -545,11 +545,12 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
 **Subtask T13.5 estimate: 4.5 man-days.**
 
 - **Track:** A. **Depends on:** T13.1.
-- **Covers:** R7, R27, R28, R29, R33, R34, R35, R38.
+- **Covers:** R7, R27, R28, R29, R32, R33, R34, R35, R38.
 - **Deliverables:** in `tenant.go`, each tenant's reservation by R27, recomputed when a tenant is
   added, changed or cancelled; a post for an absent key past it dropped and counted in `Dropped`;
-  `SetTenant` refusing what D13 refuses and evicting what it shrinks; §6.1.1's no-borrowing
-  `decision:` and D13's beside it.
+  `SetTenant` refusing what D13 refuses and evicting what it shrinks; the posts a tenant's
+  `Rebuild` stages held to the reservation, the excess dropped and counted (D10); §6.1.1's
+  no-borrowing `decision:` and D13's beside it.
   `CancelTenant` dropping the tenant's entries, cancelling its runs' contexts and refusing its posts
   until `SetTenant`, winning over a `Rebuild` in progress (D10); the `StopTenant` outcome taking the
   same path; `WaitTenant` joining the runs in flight at the call; a tenant generation, so a `done`
@@ -574,7 +575,10 @@ docs/internals/rfcs/rfc-8-engine.md   this pull request: §6.1.1's Stats gains R
   entries it can hold (catches a formula off by its rounding, R27); one tenant posting 10× its
   reservation while another is empty, `Dropped` counting the excess and the other's room unchanged
   (catches borrowing, R28); a post for a held key at a full tenant, merged and answered true (R7);
-  `Total` + 1 tenants of equal weight, and a reweighting whose floors would pass `Total`, each
+  a tenant's `Rebuild` held while its source posts the same key twice and then twice its
+  reservation in new keys: once released, one entry for the repeated key and the tenant at its
+  reservation, the rest counted in `Dropped` (catches staging that holds more than the
+  reservation, D10); `Total` + 1 tenants of equal weight, and a reweighting whose floors would pass `Total`, each
   refused (catches reservations past the total, R29); `Total` 12 and four tenants of equal weight
   added one at a time, each filled before the next is added, no run in flight: the source's entries
   never above 12 and the dropped excess counted (catches an eviction left out, R29, D13); a tenant with entries and runs in flight,

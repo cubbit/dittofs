@@ -133,8 +133,9 @@ type JournalStats struct {
 	// the scheduler's own uint64. Of the series above, the node adapter
 	// exports only engine_queue_entries so far.
 	// Running counts entries in a run, not runs, so it is not
-	// engine_work_runs_inflight: that series waits for a count of runs in
-	// the scheduler. Overdue is a gauge of runs overdue now, and
+	// engine_work_runs_inflight: that series is Runs, the scheduler's count
+	// of runs, which the node adapter does not export yet. Overdue is a
+	// gauge of runs overdue now, and
 	// engine_work_runs_overdue_total is a counter that a gauge cannot feed
 	// (a run that returns between two reads is missed), so that series
 	// waits for a count of overdue runs. WorkLimits is the limits each
