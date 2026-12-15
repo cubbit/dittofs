@@ -475,9 +475,10 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	}
 }
 
-// For each bucket-setting read, 403 refuses naming its feature, 501 and a 404
-// with the setting's not-found code pass, and a 503 fails the open
-// ErrTransient after exactly one request of it.
+// For each bucket-setting read, 403 refuses naming its feature, 501, 405
+// NotImplemented and a 404 with the setting's not-found code pass, and a 503
+// fails the open ErrTransient after exactly one request of it, its error
+// naming the read.
 func TestOpenReadsEachSettingsReply(t *testing.T) {
 	for _, read := range []struct {
 		op string
@@ -491,7 +492,7 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 		for _, tc := range []struct {
 			status int
 			code   string
-		}{{403, "AccessDenied"}, {501, "NotImplemented"}, {404, settingNotFound[read.f]}, {503, "ServiceUnavailable"}} {
+		}{{403, "AccessDenied"}, {501, "NotImplemented"}, {405, "NotImplemented"}, {404, settingNotFound[read.f]}, {503, "ServiceUnavailable"}} {
 			if tc.status == 404 && tc.code == "" {
 				continue // versioning has no not-found code: S3 answers no status
 			}
@@ -506,7 +507,7 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 				switch tc.status {
 				case 403:
 					r.refused(t, s, err, []feature{read.f})
-				case 501, 404:
+				case 501, 405, 404:
 					if err != nil {
 						t.Fatalf("Open: %v, want a %d %s to pass", err, tc.status, tc.code)
 					}
@@ -515,6 +516,10 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 				case 503:
 					if !errors.Is(err, remote.ErrTransient) || s != nil {
 						t.Errorf("Open = %v, %v; want nil and ErrTransient", s, err)
+					}
+
+					if want := "reading the bucket's " + read.f.String(); err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("Open's error %v does not name the read, want it to contain %q", err, want)
 					}
 
 					if n := len(requestsOf(r.tr, read.op)); n != 1 {
