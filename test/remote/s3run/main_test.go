@@ -102,8 +102,8 @@ func TestGuardedWithholdsAKey(t *testing.T) {
 }
 
 // remove reaches only the buckets its ledger lists in a shape a run makes,
-// refusing any other name before any request, and takes a missing ledger as
-// nothing made.
+// refusing any other name before any request, takes a missing ledger as
+// nothing made, and fails on a bucket it could not remove.
 func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
 	// An address nothing listens on, so a request sent by mistake fails fast.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -129,6 +129,20 @@ func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
 		if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "not removed") {
 			t.Errorf("remove of %s: exit %d, stderr %q; want %d and not removed", name, got, stderr.String(), failed)
 		}
+	}
+
+	// A bucket of a run's shape that cannot be removed, the endpoint being
+	// dead, fails remove, so run.sh keeps the ledger listing it.
+	ledger := filepath.Join(dir, "ledger")
+	const name = "dittofs-run-0123456789abcdef"
+	if err := os.WriteFile(ledger, []byte(name+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &bytes.Buffer{}); got != failed {
+		t.Errorf("remove of %s on a dead endpoint: exit %d, want %d", name, got, failed)
+	}
+	if data, err := os.ReadFile(ledger); err != nil || string(data) != name+"\n" {
+		t.Errorf("ledger after a failed remove: %q, %v; want it kept, listing %s", data, err, name)
 	}
 }
 

@@ -189,12 +189,13 @@ func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
 	}
 }
 
-// Service sweeps on its first call on a bucket in a test binary, and not
-// again on the next: a leftover made between the two calls is kept.
-func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
+// Service sweeps on its first call on a bucket in a test binary. Only
+// LocalStack is swept, and its target is a fresh bucket each call, so no
+// second call reaches a bucket already swept.
+func TestServiceSweepsOnItsFirstCall(t *testing.T) {
 	target := sweepTarget(t)
 	prefix := ownPrefix()
-	first, second := ownName(prefix), ownName(prefix)
+	first := ownName(prefix)
 	createBucket(t, target, first)
 	waitListed(t, target.Admin, prefix, first)
 
@@ -202,17 +203,6 @@ func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour), systemTransport, nil)
 	if !gone(t, got.Admin, first) {
 		t.Fatalf("after the first Service call: bucket %s kept, want the sweep to have deleted it", first)
-	}
-
-	createBucket(t, target, second)
-	got = serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour), systemTransport, nil)
-	if !got.Production() {
-		// LocalStack's target is a fresh bucket each call, which the sweep
-		// keys on, so a second call sweeps again there.
-		return
-	}
-	if !exists(t, got.Admin, second) {
-		t.Fatalf("after the second Service call: bucket %s deleted, want the sweep run only once per bucket", second)
 	}
 }
 
