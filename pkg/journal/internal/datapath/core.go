@@ -1565,6 +1565,13 @@ func (c *Core) ShareFigure(tag core.ShareTag) int64 { return c.cap.ShareFigure(t
 // refill and never by time.
 func (c *Core) WaitSpares(ctx context.Context) error { return c.pool.WaitSpares(ctx) }
 
+// WaitSeals blocks until every seal a roll left running behind its stream has
+// settled, the wait Repack uses before and after a pass. Open hands the core
+// to a test through the SealsWaitReady hook.
+func (c *Core) WaitSeals(ctx context.Context) error {
+	return c.streams.WaitSeals(ctx)
+}
+
 // SparesReady reports whether the pool has reached every spare target at
 // least once since it started.
 func (c *Core) SparesReady() bool { return c.pool.SparesReady() }

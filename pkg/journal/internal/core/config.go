@@ -48,6 +48,13 @@ type Config struct {
 	// with no callback runs the same either way.
 	IdlePassReady func(IdlePass)
 
+	// SealsWaitReady, when not nil, is called by Open with the opened
+	// journal's roll-seal wait, before Open returns: the callback a test uses
+	// to wait for a seal a roll left running behind its stream. It is a hook
+	// the test components pass through journal.NewOption, off the journal's
+	// public surface; production callers set nothing.
+	SealsWaitReady func(SealsWait)
+
 	// NoRetireStart, when true, keeps the retirement worker from starting,
 	// so a test drives every retirement itself through Repack. It is a hook
 	// the test components pass through journaltest; production
@@ -90,6 +97,13 @@ type IdlePass interface {
 	// channel closed when the pass that timer releases completes. A stopped
 	// sealer returns a closed channel.
 	WaitPass(ctx context.Context) (<-chan struct{}, error)
+}
+
+// SealsWait waits for the roll seals of the journal Open built.
+type SealsWait interface {
+	// WaitSeals blocks until every seal a roll left running behind its stream
+	// has settled, or ctx ends.
+	WaitSeals(ctx context.Context) error
 }
 
 // Settings are the journal's settings. A zero field takes its default; a

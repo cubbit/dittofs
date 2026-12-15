@@ -147,6 +147,10 @@ type Fixture struct {
 	// nil until the first open.
 	idle core.IdlePass
 
+	// seals is the roll-seal wait the opened journal handed over; nil until
+	// the first open.
+	seals core.SealsWait
+
 	// armedFault is the schedule the last FailNext or FailNextFrom armed,
 	// which FaultFired answers over after the seam's fault is gone too.
 	armedFault *sim.Schedule
@@ -300,7 +304,8 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 	f.opts = append([]journal.Option{journal.WithMountProbe(f.mountProbe)}, append(opts[:len(opts):len(opts)],
 		journal.WithClock(clock), journal.WithSettings(settings),
 		journal.WithSparesReady(f.takeSparesWait),
-		journal.WithIdlePassReady(f.takeIdlePass))...)
+		journal.WithIdlePassReady(f.takeIdlePass),
+		journal.NewOption(func(cfg *core.Config) { cfg.SealsWaitReady = f.takeSealsWait }))...)
 	tb.Cleanup(f.close)
 	return f
 }
@@ -334,6 +339,11 @@ func (f *Fixture) takeSparesWait(w core.SparesWait) { f.spares = w }
 // journal it built. The fixture keeps the last one, as it keeps the spares
 // wait.
 func (f *Fixture) takeIdlePass(w core.IdlePass) { f.idle = w }
+
+// takeSealsWait is the callback Open hands the roll-seal wait of the journal
+// it built. The fixture keeps the last one, so WaitSeals waits on the journal
+// it opened last.
+func (f *Fixture) takeSealsWait(w core.SealsWait) { f.seals = w }
 
 // options returns the journal's options with a view of the seam the next
 // journal opened is the only one to use.
@@ -415,12 +425,13 @@ func (f *Fixture) close() {
 	errs = append(errs, f.J.Close())
 	f.J = nil
 	// The watch's heap check runs after this cleanup, so every reference the
-	// fixture keeps to the closed core — the handles, the spares wait — holds
-	// that core's index and sink copies live at the check, which is for what a
-	// test retains, not what the fixture does.
+	// fixture keeps to the closed core — the handles, the spare and seal waits —
+	// holds that core's index and sink copies live at the check, which is for
+	// what a test retains, not what the fixture does.
 	clear(f.handles)
 	f.spares = nil
 	f.idle = nil
+	f.seals = nil
 
 	for _, err := range errs {
 		if err != nil && !errors.Is(err, journal.ErrClosed) {
@@ -1254,6 +1265,20 @@ func (f *Fixture) waitSpares() error {
 		f.tb.Fatalf("fixture: the open handed over no spare-pool wait")
 	}
 	return f.spares.WaitSpares(f.tb.Context())
+}
+
+// WaitSeals blocks until every seal a roll left running behind its stream has
+// settled, the wait Repack uses at the journal's capacity. A roll seal's
+// headroom draw has landed before this returns.
+func (f *Fixture) WaitSeals() {
+	f.tb.Helper()
+
+	if f.seals == nil {
+		f.tb.Fatalf("fixture: the open handed over no roll-seal wait")
+	}
+	if err := f.seals.WaitSeals(f.tb.Context()); err != nil {
+		f.tb.Fatalf("fixture: waiting the roll seals: %v", err)
+	}
 }
 
 // WaitIdlePass waits until the journal's idle sealer is blocked on its timer
