@@ -171,6 +171,17 @@ func TestRemoveRefusesAnotherServicesLedger(t *testing.T) {
 	}
 	before, _ := os.ReadFile(ledger)
 
+	// A space in the region would write a header readLines reads back
+	// trimmed, which no later remove matches: create refuses it first.
+	spaced := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": endpoint, "DITTOFS_TEST_S3_REGION": "fr-par "})
+	unwritten := filepath.Join(t.TempDir(), "ledger")
+	if got := run([]string{"create", unwritten}, spaced, &bytes.Buffer{}, &bytes.Buffer{}); got != failed {
+		t.Errorf("create with a space in the region: exit %d, want %d", got, failed)
+	}
+	if _, err := os.Stat(unwritten); !os.IsNotExist(err) {
+		t.Errorf("ledger after create with a space in the region: %v, want none written", err)
+	}
+
 	for _, c := range []struct {
 		name, endpoint, region, why string
 	}{
@@ -179,8 +190,8 @@ func TestRemoveRefusesAnotherServicesLedger(t *testing.T) {
 	} {
 		other := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": c.endpoint, "DITTOFS_TEST_S3_REGION": c.region})
 		var stderr bytes.Buffer
-		if got := run([]string{"remove", ledger}, other, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), c.why) {
-			t.Errorf("remove with %s: exit %d, stderr %q; want %d and %q", c.name, got, stderr.String(), failed, c.why)
+		if got := run([]string{"remove", ledger}, other, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), c.why) || strings.Contains(stderr.String(), "removing bucket") {
+			t.Errorf("remove with %s: exit %d, stderr %q; want %d and %q, before any request", c.name, got, stderr.String(), failed, c.why)
 		}
 		if after, err := os.ReadFile(ledger); err != nil || !bytes.Equal(after, before) {
 			t.Errorf("ledger after remove with %s: %q, %v; want it as it was, %q", c.name, after, err, before)
@@ -193,6 +204,9 @@ func TestRemoveRefusesAnotherServicesLedger(t *testing.T) {
 	var stderr bytes.Buffer
 	if got := run([]string{"remove", ledger}, made, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "names no endpoint") {
 		t.Errorf("remove of a ledger with no endpoint line: exit %d, stderr %q; want %d and names no endpoint", got, stderr.String(), failed)
+	}
+	if after, err := os.ReadFile(ledger); err != nil || string(after) != lines[1]+"\n" {
+		t.Errorf("ledger with no endpoint line after remove: %q, %v; want it as it was", after, err)
 	}
 }
 

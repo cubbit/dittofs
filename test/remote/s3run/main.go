@@ -156,8 +156,9 @@ func leaks(data []byte, values ...string) bool {
 // prints as an address.
 func client(id, key string, lookup func(string) string) (*s3.Client, string, error) {
 	endpoint, region := lookup("DITTOFS_TEST_S3_ENDPOINT"), lookup("DITTOFS_TEST_S3_REGION")
-	if !strings.HasPrefix(endpoint, "https://") || strings.ContainsAny(endpoint, "@?#") || region == "" {
-		return nil, "", errors.New("set DITTOFS_TEST_S3_ENDPOINT to the service's https URL, with no user info, query or fragment, and DITTOFS_TEST_S3_REGION")
+	// No space either, so a ledger's header (header) reads one way, as it is written.
+	if !strings.HasPrefix(endpoint, "https://") || strings.ContainsAny(endpoint, "@?# \t\r\n") || region == "" || strings.ContainsAny(region, " \t\r\n") {
+		return nil, "", errors.New("set DITTOFS_TEST_S3_ENDPOINT to the service's https URL, with no user info, query, fragment or space, and DITTOFS_TEST_S3_REGION, with no space")
 	}
 	return s3.New(s3.Options{
 		Region:       region,
@@ -191,26 +192,16 @@ func sameService(lines []string, lookup func(string) string) string {
 }
 
 // create makes a bucket named runPrefix and random hex, recorded in ledger
-// before the request, so a create whose reply is lost is still removed. A
-// ledger it starts gets header's line first; one already there must name the
-// same service.
+// before the request, so a create whose reply is lost is still removed, and
+// after header's line, which a ledger of one service holds once (readLines).
 func create(ledger, id, key string, lookup func(string) string, stdout, stderr io.Writer) int {
 	c, region, err := client(id, key, lookup)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: %v\n", err)
 		return failed
 	}
-	lines, err := readLines(ledger)
-	if err == nil && len(lines) == 0 {
-		err = s3fault.Record(ledger, header(lookup))
-		lines = []string{header(lookup)}
-	}
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "s3run: reading or starting the ledger: %v\n", err)
-		return failed
-	}
-	if why := sameService(lines, lookup); why != "" {
-		_, _ = fmt.Fprintf(stderr, "s3run: %s; no bucket created\n", why)
+	if err := s3fault.Record(ledger, header(lookup)); err != nil {
+		_, _ = fmt.Fprintf(stderr, "s3run: writing the ledger's endpoint line: %v\n", err)
 		return failed
 	}
 	var b [nameBytes]byte

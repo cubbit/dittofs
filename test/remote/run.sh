@@ -12,7 +12,7 @@
 # buckets and its ledger, whose path it printed at its start, under
 # ${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run. With the same DITTOFS_TEST_S3_* variables set,
 # `go run ./test/remote/s3run remove LEDGER` removes every bucket the ledger lists, and refuses a
-# ledger whose first line names another endpoint or region; delete the ledger once it exits 0.
+# ledger whose first line names another endpoint or region, or none; delete the ledger once it exits 0.
 set -u
 umask 077
 

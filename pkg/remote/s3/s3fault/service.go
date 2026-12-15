@@ -136,7 +136,8 @@ const (
 	// before it is made, for the run that set it to delete afterwards, even
 	// when go test was killed before its cleanups ran. A production target
 	// requires it, and a run that keeps one lists no bucket: Service runs no
-	// sweep.
+	// sweep. Its first line is test/remote/s3run's, naming the service, which
+	// alone reads it.
 	envLedger = "DITTOFS_TEST_S3_LEDGER"
 )
 
@@ -259,9 +260,8 @@ func testTimeout() time.Duration {
 }
 
 // checkTimeout refuses a run on a production service whose -timeout is none
-// or longer than sweepAge less clockMargin, since another run's sweep would
-// take it for a killed one and delete its buckets and keys while it still
-// runs.
+// or longer than sweepAge less clockMargin, the bound the sweep once needed
+// and readVars keeps on a run's bill.
 func checkTimeout(d time.Duration) error {
 	if longest := sweepAge - clockMargin; d <= 0 || d > longest {
 		return fmt.Errorf("go test -timeout is %v; set one of at most %v, %v short of the age past which another run's sweep deletes this run's buckets",
