@@ -62,8 +62,7 @@ jobs:
       - name: Install the kernel NFS server and the clients' tools
         timeout-minutes: 5
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nfs-kernel-server nfs-common rpcbind openssh-server iproute2 tcpdump netcat-openbsd
+          .github/scripts/apt-install.sh nfs-kernel-server nfs-common rpcbind openssh-server iproute2 tcpdump netcat-openbsd
           sudo modprobe nfsd || echo "WARNING: could not load nfsd"
 
       - name: Install Nix
