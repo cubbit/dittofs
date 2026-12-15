@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,15 +156,18 @@ func (h *Handlers) resolve(ctx context.Context, r *core.Request, path string) (m
 
 // below is the directory rest names below dir: rest is empty, naming dir, or
 // "/" and the components past the share's path, each looked up in turn and
-// each a directory.
+// each a directory. Every component is checked before the first lookup, so
+// a path holding an empty, "." or ".." component is ErrAccess wherever it
+// stands, never what a lookup before it meets.
 func (h *Handlers) below(ctx context.Context, r *core.Request, dir vfs.Handle, rest string) (vfs.Handle, error) {
 	if rest == "" {
 		return dir, nil
 	}
-	for name := range strings.SplitSeq(rest[1:], "/") {
-		if name == "" || name == "." || name == ".." {
-			return nil, errNotExported
-		}
+	names := strings.Split(rest[1:], "/")
+	if slices.ContainsFunc(names, func(name string) bool { return name == "" || name == "." || name == ".." }) {
+		return nil, errNotExported
+	}
+	for _, name := range names {
 		fh, f, err := h.VFS.Lookup(ctx, r.Call, dir, []byte(name))
 		if err != nil {
 			return nil, err

@@ -89,7 +89,8 @@ func TestMntBelowTheShareRoot(t *testing.T) {
 // MNT3ERR_NOENT, and a component that is no directory, the last or one
 // before it, MNT3ERR_NOTDIR; a path no share's path prefixes by whole
 // components is MNT3ERR_ACCES, a share's path followed by more of a name
-// than "/" included, as are an empty, "." or ".." component past it.
+// than "/" included, as is one with an empty, "." or ".." component past
+// it, even after a component that is missing or no directory.
 func TestMntBelowTheShareRootRefusals(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	tab := Table(&Handlers{VFS: rn.Rec})
@@ -115,6 +116,9 @@ func TestMntBelowTheShareRootRefusals(t *testing.T) {
 		{"/data/d/", wire.MNT3ErrAcces},
 		{"/data/./d", wire.MNT3ErrAcces},
 		{"/data/d/..", wire.MNT3ErrAcces},
+		{"/data/nope/..", wire.MNT3ErrAcces},
+		{"/data/f/..", wire.MNT3ErrAcces},
+		{"/data/nope/", wire.MNT3ErrAcces},
 	} {
 		if s, _ := mntAs(t, rn, tab, admin, c.path); s != c.want {
 			t.Errorf("MNT of %q answered status %d, want %d", c.path, s, c.want)
