@@ -33,11 +33,13 @@
 #     new, and what went wrong goes to stderr.
 # SCENARIO_HOST names the machine in messages (default: the short hostname, or uname -n where there
 # is no hostname command). SCENARIO_DT is the dt that grades (default: the checkout's
-# test/harness/bin/dt), and SCENARIO_DT_TIMEOUT the seconds it may take for one failure (default
-# 120, past a first build of dt that downloads its modules).
+# test/harness/bin/dt), SCENARIO_DT_TIER the tier it grades at (default: nightly), and
+# SCENARIO_DT_TIMEOUT the seconds it may take for one failure (default 120, past a first build of
+# dt that downloads its modules).
 
 SLACK_DIR="${SLACK_DIR:-$HOME/.config/dittofs-scenarios}"
 SCENARIO_DT="${SCENARIO_DT:-$HERE/../harness/bin/dt}"
+SCENARIO_DT_TIER="${SCENARIO_DT_TIER:-nightly}"
 SCENARIO_DT_TIMEOUT="${SCENARIO_DT_TIMEOUT:-120}"
 # shellcheck source-path=SCRIPTDIR source=slack.sh
 . "$HERE/lib/slack.sh"
@@ -150,11 +152,11 @@ chart() {
 # FAIL line's "line N: <command>", which dt's message ends with: "known #1234" when an entry
 # excuses it, else new. It prints nothing when nothing posts, and when dt can't grade, which it
 # says on stderr, beside dt's own errors, so the failure posts as new.
-# decision: at the nightly tier, which runs every scenario, as setup.sh all does.
+# decision: at the nightly tier by default, which runs every scenario, as setup.sh all does.
 grade() {
     local GRADE STATUS=0
     slack_on || return 0
-    GRADE="$(timeout "$SCENARIO_DT_TIMEOUT" "$SCENARIO_DT" known grade --tier nightly system "$1" ": $2")" || STATUS=$?
+    GRADE="$(timeout "$SCENARIO_DT_TIMEOUT" "$SCENARIO_DT" known grade --tier "$SCENARIO_DT_TIER" system "$1" ": $2")" || STATUS=$?
     case "$STATUS:$GRADE" in
     0:?* | 1:new) echo "$GRADE" ;;
     124:*) echo "not graded: $1 posts as new, dt known grade took over $SCENARIO_DT_TIMEOUT s" >&2 ;;
