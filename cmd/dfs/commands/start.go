@@ -245,7 +245,7 @@ func runStart(cmd *cobra.Command, _ []string) error {
 	// start builds no exporter, and before a Badger store opens, so a start
 	// refused on its endpoint opens no store directory; a store opened before
 	// the check, as --initialise-if-empty opens one, is closed by the return.
-	tracer, stopTracing, err := devTracing()
+	tracer, stopTracing, err := devTracing(shutdownBound)
 	if err != nil {
 		return fmt.Errorf("building the tracing provider: %w", err)
 	}

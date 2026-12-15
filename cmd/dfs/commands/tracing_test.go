@@ -20,7 +20,8 @@ import (
 // and a shutdown that does nothing, so the node runs untraced.
 func TestDevTracingUnsetIsOff(t *testing.T) {
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", "")
-	tracer, stop, err := devTracing()
+
+	tracer, stop, err := devTracing(shutdownBound)
 	if err != nil {
 		t.Fatalf("devTracing with the endpoint unset: %v", err)
 	}
@@ -59,7 +60,8 @@ func TestDevTracingExportsToTheEndpoint(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", srv.URL)
-	tracer, stop, err := devTracing()
+
+	tracer, stop, err := devTracing(shutdownBound)
 	if err != nil {
 		t.Fatalf("devTracing with the endpoint set to %s: %v", srv.URL, err)
 	}
@@ -96,7 +98,8 @@ func TestDevTracingRefusesANonURL(t *testing.T) {
 	for _, endpoint := range []string{"localhost:4318", "not a url", "ftp://collector:4318"} {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
-			tracer, stop, err := devTracing()
+
+			tracer, stop, err := devTracing(shutdownBound)
 			if err == nil || !strings.Contains(err.Error(), "not an http(s) URL with a host") {
 				t.Fatalf("devTracing over %q: err %v, want the refusal naming it no http(s) URL", endpoint, err)
 			}
@@ -115,7 +118,7 @@ func TestDevTracingHidesTheValue(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			t.Setenv("DITTOFS_OTLP_ENDPOINT", endpoint)
 
-			_, _, err := devTracing()
+			_, _, err := devTracing(shutdownBound)
 
 			const want = "DITTOFS_OTLP_ENDPOINT: not an http(s) URL with a host"
 
@@ -146,7 +149,7 @@ func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", ca)
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", "http://u:p@collector:4318")
 
-	_, _, err := devTracing()
+	_, _, err := devTracing(shutdownBound)
 
 	const want = "an OTLP trace exporter for DITTOFS_OTLP_ENDPOINT: "
 	if err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), "u:p") {
@@ -166,7 +169,7 @@ func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", srv.URL)
-	tracer, stop, err := devTracing()
+	tracer, stop, err := devTracing(shutdownBound)
 	if err != nil {
 		t.Fatalf("devTracing over the silent collector: %v", err)
 	}
