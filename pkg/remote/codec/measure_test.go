@@ -383,7 +383,6 @@ func overlapRig(t *testing.T) (*measureRig, *Put, remote.Name) {
 	r.st.hold = map[int]chan struct{}{}
 	r.st.after = map[int]chan struct{}{}
 	r.st.etag = map[int]error{}
-	r.st.fail = map[int]error{}
 	r.st.read = make(chan int, 8)
 	r.st.stored = make(chan int, 8)
 	cs := chunks(3, 2000)

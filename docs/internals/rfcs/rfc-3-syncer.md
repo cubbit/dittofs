@@ -375,8 +375,8 @@ type Flow interface {
     // to §2.4's bounds, and returns nil only once a call of attempt returned nil.
     // attempt makes one put of the whole block and reports its wire bytes to m,
     // or, on a store that takes no checksum, puts it again after an
-    // overlapping try's put failed once its body went out; RFC 4's codec.Store.NewPut(name, nonce,
-    // pin, src) builds it (RFC 4 §4.3).
+    // overlapping try's put failed once its body went out; RFC 4's
+    // codec.Store.NewPut(name, nonce, pin, src) builds it (RFC 4 §4.3).
     Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
     Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
     Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
