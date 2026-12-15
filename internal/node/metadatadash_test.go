@@ -4,11 +4,12 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-var processSeriesName = regexp.MustCompile(`\b(?:process|go)_[a-z_]+`)
+var processSeriesName = regexp.MustCompile(`\b(?:process|go)_[a-zA-Z0-9_:]+`)
 
 // TestMetadataStoreDashboardDrawsProcessCPU fails when the Metadata Store
 // dashboard loses its per-process CPU panel or starts charting host CPU.
@@ -50,26 +51,31 @@ func TestDashboardProcessSeriesAreDittofsOnly(t *testing.T) {
 		t.Fatal("no dashboards found")
 	}
 	checked := 0
+	check := func(where, expr string) {
+		for _, loc := range processSeriesName.FindAllStringIndex(expr, -1) {
+			checked++
+			rest := expr[loc[1]:]
+			if !strings.HasPrefix(rest, "{") {
+				t.Errorf("%s selects %s without a selector: %s", where, expr[loc[0]:loc[1]], expr)
+				continue
+			}
+			end := strings.IndexByte(rest, '}')
+			if end < 0 || !strings.Contains(rest[:end], `job="dittofs"`) {
+				t.Errorf("%s selects %s without job=\"dittofs\": %s", where, expr[loc[0]:loc[1]], expr)
+			}
+		}
+	}
 	for _, file := range files {
 		name := filepath.Base(file)
 		d := readDashboard(t, name)
 		walkPanels(d.Panels, func(p grafanaPanel) {
 			for _, target := range p.Targets {
-				for _, loc := range processSeriesName.FindAllStringIndex(target.Expr, -1) {
-					rest := target.Expr[loc[1]:]
-					if !strings.HasPrefix(rest, "{") {
-						t.Errorf("%s: panel %q selects %s without a selector: %s", name, p.Title, target.Expr[loc[0]:loc[1]], target.Expr)
-						checked++
-						continue
-					}
-					end := strings.IndexByte(rest, '}')
-					if end < 0 || !strings.Contains(rest[:end], `job="dittofs"`) {
-						t.Errorf("%s: panel %q selects %s without job=\"dittofs\": %s", name, p.Title, target.Expr[loc[0]:loc[1]], target.Expr)
-					}
-					checked++
-				}
+				check(name+" panel "+p.Title, target.Expr)
 			}
 		})
+		for i, v := range d.Templating.List {
+			check(name+" variable "+strconv.Itoa(i), templatingQuery(v.Query))
+		}
 	}
 	if checked == 0 {
 		t.Error("no process_* or go_* selectors found; the check would be vacuous")
@@ -137,12 +143,18 @@ func TestMetadataStoreDashboardJoinsInstancesPerProcess(t *testing.T) {
 	}
 
 	if len(panel.Targets) < 2 {
-		t.Fatalf("Instances drawn has %d targets, want 2", len(panel.Targets))
+		t.Fatalf("Instances drawn has %d targets, want at least 2", len(panel.Targets))
 	}
 	keyJoin := regexp.MustCompile(`label_join\([^)]*"` + regexp.QuoteMeta(byField) + `"[^)]*"instance", "run", "cell", "pid"`)
 	for _, target := range panel.Targets {
 		if !keyJoin.MatchString(target.Expr) {
 			t.Errorf("Instances drawn target %s does not label_join onto %q with instance/run/cell/pid: %s", target.RefID, byField, target.Expr)
+		}
+		// The aggregation must keep the join key; without it the joined
+		// frame has no field for joinByField to match on.
+		agg := regexp.MustCompile(`by \([^)]*\b` + regexp.QuoteMeta(byField) + `\b[^)]*\)`)
+		if !agg.MatchString(target.Expr) {
+			t.Errorf("Instances drawn target %s aggregates away join key %q: %s", target.RefID, byField, target.Expr)
 		}
 	}
 }
