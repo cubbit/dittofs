@@ -33,7 +33,7 @@ const zstd = "zstd"
 // flips the body's last byte on its way to the store, fails the put, holds
 // it after the store took it until a channel closes, or, as a service the
 // store compares an ETag from does, stores the body with its last byte
-// flipped and then fails the put with remote.ErrCorrupt, or, as a service
+// flipped and then fails the put with an error, or, as a service
 // whose answer arrives after the client's ctx ended, stores the body and
 // returns nil once a channel closes, whatever the ctx.
 type faulty struct {
@@ -45,7 +45,7 @@ type faulty struct {
 	flip   map[int]bool
 	fail   map[int]error
 	after  map[int]chan struct{}
-	etag   map[int]bool
+	etag   map[int]error
 	answer map[int]chan struct{}
 	read   chan int // each put's number once its body is read, when set
 	stored chan int // each put's number once the store took its body, when set
@@ -74,7 +74,7 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	if fail != nil {
 		return fail
 	}
-	if flip || etag {
+	if flip || etag != nil {
 		b = bytes.Clone(b)
 		b[len(b)-1] ^= 1
 	}
@@ -88,8 +88,8 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 		<-answer
 		return nil
 	}
-	if etag {
-		return fmt.Errorf("faulty: put %d stored with its last byte flipped: %w", n, remote.ErrCorrupt)
+	if etag != nil {
+		return fmt.Errorf("faulty: put %d stored with its last byte flipped: %w", n, etag)
 	}
 	if after == nil {
 		return nil
@@ -321,7 +321,7 @@ func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
 	r := newMeasureRig(t, remote.ChecksumNone)
 	hold := make(chan struct{})
 	r.st.hold = map[int]chan struct{}{0: hold}
-	r.st.etag = map[int]bool{0: true}
+	r.st.etag = map[int]error{0: remote.ErrCorrupt}
 	r.st.read = make(chan int, 4)
 	r.st.stored = make(chan int, 4)
 	cs := chunks(3, 2000)
@@ -382,7 +382,7 @@ func overlapRig(t *testing.T) (*measureRig, *Put, remote.Name) {
 	r := newMeasureRig(t, remote.ChecksumNone)
 	r.st.hold = map[int]chan struct{}{}
 	r.st.after = map[int]chan struct{}{}
-	r.st.etag = map[int]bool{}
+	r.st.etag = map[int]error{}
 	r.st.fail = map[int]error{}
 	r.st.read = make(chan int, 8)
 	r.st.stored = make(chan int, 8)
@@ -399,7 +399,7 @@ func TestACorruptPutReturningWhileAStoringPutRunsIsPutAgain(t *testing.T) {
 
 	r, p, name := overlapRig(t)
 	hold, after := make(chan struct{}), make(chan struct{})
-	r.st.hold[0], r.st.etag[0], r.st.after[1] = hold, true, after
+	r.st.hold[0], r.st.etag[0], r.st.after[1] = hold, remote.ErrCorrupt, after
 	older, later := make(chan error, 1), make(chan error, 1)
 	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
 	within(t, r.st.read, "the older Attempt's body to be read")
@@ -427,7 +427,7 @@ func TestAnUnansweredPutAfterAStoringOneIsPutAgain(t *testing.T) {
 
 	r, p, name := overlapRig(t)
 	hold := make(chan struct{})
-	r.st.hold[0], r.st.fail[0] = hold, context.Canceled
+	r.st.hold[0], r.st.etag[0] = hold, context.Canceled
 	older, later := make(chan error, 1), make(chan error, 1)
 	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
 	within(t, r.st.read, "the older Attempt's body to be read")
@@ -453,7 +453,7 @@ func TestACorruptPutBeforeTheStoringOneStartedIsNotPutAgain(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
 	r, p, name := overlapRig(t)
-	r.st.etag[0] = true
+	r.st.etag[0] = remote.ErrCorrupt
 	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrCorrupt) {
 		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
 	}
@@ -477,7 +477,7 @@ func TestAPutAgainCallsSentOnce(t *testing.T) {
 
 	r, p, _ := overlapRig(t)
 	hold := make(chan struct{})
-	r.st.hold[0], r.st.etag[0] = hold, true
+	r.st.hold[0], r.st.etag[0] = hold, remote.ErrCorrupt
 	older, later := make(chan error, 1), make(chan error, 1)
 	var sent atomic.Int32
 	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
@@ -506,17 +506,20 @@ func TestAStoredAttemptIsNotHeldOnAStoreTakingAChecksum(t *testing.T) {
 		t.Run(modeName(kind), func(t *testing.T) {
 			r := newMeasureRig(t, kind)
 			hold := make(chan struct{})
-			defer close(hold)
 			r.st.hold = map[int]chan struct{}{0: hold}
 			r.st.read = make(chan int, 4)
 			cs := chunks(3, 2000)
 			p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
-			go func() { _ = p.Attempt(t.Context(), remote.Meter{}) }()
+			older, later := make(chan error, 1), make(chan error, 1)
+			go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
 			within(t, r.st.read, "the older Attempt's body to be read")
-			later := make(chan error, 1)
 			go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
 			if err := within(t, later, "the later Attempt to return while the older one is held"); err != nil {
 				t.Errorf("later Attempt = %v, want nil", err)
+			}
+			close(hold)
+			if err := within(t, older, "the older Attempt to return"); err != nil {
+				t.Errorf("older Attempt = %v, want nil", err)
 			}
 		})
 	}
@@ -550,7 +553,7 @@ func TestAnAttemptThatStoppedWaitingIsNotCountedAsWaiting(t *testing.T) {
 
 	r, p, name := overlapRig(t)
 	hold := make(chan struct{})
-	r.st.hold[0], r.st.etag[0] = hold, true
+	r.st.hold[0], r.st.etag[0] = hold, remote.ErrCorrupt
 	older, second, third := make(chan error, 1), make(chan error, 1), make(chan error, 1)
 	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
 	within(t, r.st.read, "the older Attempt's body to be read")

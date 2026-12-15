@@ -168,14 +168,14 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 		if p.plan == pl && !pl.stored {
 			p.plan = nil
 		}
+		p.suspect++
+		p.mu.Unlock()
+	} else if err != nil && sent == pl.size {
+		p.mu.Lock()
+		p.suspect++
 		p.mu.Unlock()
 	}
 	if err != nil {
-		if sent == pl.size || errors.Is(err, remote.ErrCorrupt) {
-			p.mu.Lock()
-			p.suspect++
-			p.mu.Unlock()
-		}
 		return err
 	}
 	if sent != pl.size {
@@ -219,9 +219,10 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 // returned nil are counted: a put the service applies after the client gave
 // up on it and after an Attempt returned nil is not, so its corrupt bytes
 // can stand, which reads then report corrupt (the S3 store's ETag check says
-// the same). An Attempt held here moves no byte and has called Sent, so a
-// syncer bound on the acknowledgement can fail it, which puts the block
-// again on a later try rather than reporting it stored. Count a put the
+// the same). An Attempt held here has called Sent, so its wait and any put
+// again fall under a syncer bound on the acknowledgement, which can fail it:
+// the block is then put again on a later try, an ordinary retry, rather than
+// reported stored. Count a put the
 // service applies late too, by refusing services that verify only the
 // digest, if one is ever seen applying a stale put.
 func (p *Put) settle(ctx context.Context) (again bool, err error) {

@@ -374,8 +374,8 @@ type Flow interface {
     // Upload runs the put attempt of block name: it calls attempt once per try, up
     // to §2.4's bounds, and returns nil only once a call of attempt returned nil.
     // attempt makes one put of the whole block and reports its wire bytes to m,
-    // or, on a store that takes no checksum, puts it once more after an
-    // overlapping try's failed put; RFC 4's codec.Store.NewPut(name, nonce,
+    // or, on a store that takes no checksum, puts it again after an
+    // overlapping try's put failed once its body went out; RFC 4's codec.Store.NewPut(name, nonce,
     // pin, src) builds it (RFC 4 §4.3).
     Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
     Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
@@ -1005,11 +1005,14 @@ read of `src`, and an `Upload` reads `src` at most twelve times plus one per
 throttled attempt, at most 20. On a store that takes no checksum, where the
 store compares a digest only after the service stored the body, a call of
 `attempt` that stored the block waits for the tries overlapping it and puts the
-block once more after one of their puts failed once its body went out, so a
+block again after one of their puts failed once its body went out, so a
 corrupt put that landed last is never under a `nil` ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Each such
-put follows a try that ended, so an `Upload` adds at most one read of `src`
-per try beside the bound above; it is the codec's, not a retry, and takes no
-budget token.
+put follows a put that failed and ended its try, so, the syncer cancelling a
+try before it starts the next, an `Upload` adds at most one read of `src` per
+failed try beside the bound above. It is the codec's, not a retry, and takes no
+budget token itself; it runs after the try called `Sent`, so the wait and the
+put fall under the acknowledgement bound below, and a try that bound fails is
+an ordinary retry.
 
 **Retries draw on a budget per store and direction.** Every error retry — an
 attempt beyond the first after an `ErrTransient` other than `ErrThrottled`, or

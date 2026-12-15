@@ -975,8 +975,8 @@ stored the block waits until every overlapping `Attempt` of the `Put` has
 returned or stored the block too, and puts the block again when a put whose
 whole body went out failed after, or while, the last put that stored it ran;
 the re-put is part of the same `Attempt`, which calls its `Meter`'s `Sent` only
-after its first put. An `Attempt` whose `ctx` has ended returns its error, never
-`nil`. So an `Attempt` returns `nil` only on bytes no failed put of the block
+after its first put. There an `Attempt` whose `ctx` has ended returns its error,
+never `nil`. So an `Attempt` returns `nil` only on bytes no failed put of the block
 was seen to follow; a put the service applies after an `Attempt` returned `nil`
 is the delayed duplicate of the decision above. An `Attempt`
 whose `ctx` has ended drops its chunk buffers before it returns. The syncer sees
