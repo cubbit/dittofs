@@ -178,6 +178,13 @@ var components = []struct {
 	{secreterr.ErrWrongKind, answerOf{http.StatusConflict, "wrong_kind", false}},
 	{secreterr.ErrKindChanged, answerOf{http.StatusConflict, "kind_changed", false}},
 	{secreterr.ErrUnproven, answerOf{http.StatusConflict, "unproven", false}},
+	// decision: a role key the bootstrap does not name is 409, not
+	// retryable, never RFC 23 §4.7's 503, which names only the store, a node
+	// starting and the API at its bound: RFC 13 §7 has every node hold both
+	// keys, so the request waits on the operator setting the key, as a spent
+	// master key waits on a rotation. Withdraw it if §4.7 gains a row of its
+	// own for a node's configuration.
+	{secreterr.ErrNoRoleKey, answerOf{http.StatusConflict, "no_role_key", false}},
 	// A store or component call whose body is not built yet answers that
 	// the node cannot serve it, and that the same request will not succeed
 	// on this build.
@@ -275,6 +282,8 @@ func problemOf(err error) (apiv1.Problem, bool) {
 		p.Field, p.Detail = f.field, f.detail
 	case errors.As(err, &comp):
 		p.Field, p.Rule, p.Detail = comp.field, comp.rule, comp.detail
+	case errors.Is(err, auth.ErrNoProtocolKey):
+		p.Detail = auth.ErrNoProtocolKey.Error()
 	case errors.As(err, &running):
 		p.Detail, p.Names = "an operation of this kind runs on this target", []string{idString(running.ID)}
 	}

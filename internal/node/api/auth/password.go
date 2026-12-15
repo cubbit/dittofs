@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -28,6 +29,12 @@ var (
 	errAccountMoved = fmt.Errorf("%w: the account changed while its password was sealed; retry", vfserr.ErrUnavailable)
 	errNTLMMoved    = fmt.Errorf("%w: identity.ntlm changed while the password was sealed; retry", vfserr.ErrUnavailable)
 )
+
+// ErrNoProtocolKey refuses a password whose NT hash must be sealed on a
+// node that holds no protocol key, the key RFC 13 §7 seals NT hashes under.
+// It wraps the provider's secreterr.ErrNoRoleKey, so the same request cannot
+// succeed until the key is set or NTLM is turned off.
+var ErrNoProtocolKey = errors.New("keys.protocol is not set: this account's NT hash is sealed under it; set it or turn NTLM off")
 
 // sealTries bounds how many times a password change seals again after
 // identity.ntlm moved under it.
@@ -122,6 +129,9 @@ func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte,
 	}
 	if h.NTHash != nil {
 		if ps.nt, err = s.Seal(ctx, entity.SecretNTHash, entity.UserSecretOwner(id, entity.UserNTHashKey), orNew(u.NTHash), h.NTHash); err != nil {
+			if errors.Is(err, secreterr.ErrNoRoleKey) {
+				err = fmt.Errorf("%w: %w", ErrNoProtocolKey, err)
+			}
 			return PasswordSet{}, err
 		}
 	}

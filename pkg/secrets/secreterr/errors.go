@@ -12,6 +12,11 @@ var (
 	// ErrWrongKind is a reference whose stored secret is of another kind or
 	// owner than the caller expects.
 	ErrWrongKind = errors.New("secrets: secret of another kind or owner")
+	// ErrNoRoleKey is a call naming a role whose wrapping key this node does
+	// not hold. RFC 13 §7 has Resolve fail this way and names no error; Seal
+	// refuses the same. It is no wrong role: the role is the right one for
+	// the kind.
+	ErrNoRoleKey = errors.New("secrets: this node holds no key of the role")
 	// ErrKindChanged is a new version naming another kind or owner than the
 	// stored one.
 	ErrKindChanged = errors.New("secrets: a new version changes the kind or owner")

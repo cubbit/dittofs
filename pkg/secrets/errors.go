@@ -10,3 +10,7 @@ var (
 	ErrKindChanged = secreterr.ErrKindChanged
 	ErrUnproven    = secreterr.ErrUnproven
 )
+
+// errNoRoleKey is secreterr's refusal of a role whose key this node does
+// not hold, unexported here as the provider's callers match it there.
+var errNoRoleKey = secreterr.ErrNoRoleKey

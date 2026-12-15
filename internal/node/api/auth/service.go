@@ -15,6 +15,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/api/apisettings"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -149,9 +150,10 @@ func tokens(k KeyVersion, p entity.Principal, session [16]byte, iat time.Time, r
 
 // unavailable is err, a store or signing-key read that failed, as a store
 // that cannot answer, so the API answers 503 and never a refusal; a refusal,
-// a throttle or an error already saying so is left as it is.
+// a throttle, a role key this node does not hold, which no retry finds, or
+// an error already saying so is left as it is.
 func unavailable(err error) error {
-	if err == nil || errors.Is(err, vfserr.ErrLogonFailure) || errors.Is(err, ErrThrottled) || errors.Is(err, vfserr.ErrUnavailable) {
+	if err == nil || errors.Is(err, vfserr.ErrLogonFailure) || errors.Is(err, ErrThrottled) || errors.Is(err, secreterr.ErrNoRoleKey) || errors.Is(err, vfserr.ErrUnavailable) {
 		return err
 	}
 	return fmt.Errorf("%w: %w", vfserr.ErrUnavailable, err)
