@@ -2230,7 +2230,7 @@ either runs on a service this set has not checked.
 
 **The production row by hand, 2026-12-14 and 2026-12-15.** [§7.4](#7.4%20Services)'s
 production row (`dt run remote-service`) and [§7.5](#7.5%20Benchmarks%20and%20targets)'s benchmarks
-(`dt run remote-bench`) were run by hand, with #8221, each at the commit of its branch the run table names, against Cubbit DS3 (`s3.cubbit.eu`,
+(`dt run remote-bench`) were run by hand, with #8221, each at the commit of that pull request the run table names where it names one, against Cubbit DS3 (`s3.cubbit.eu`,
 `eu-west-1`) and Scaleway (`fr-par`), with aws-sdk-go-v2 `service/s3` v1.117.1
 and Go 1.27.4, on one Apple M1 Max box with 32 GiB under macOS 26.7.1. This is
 not the reference box, so no proposed target is replaced. Each run ran in a
@@ -2374,7 +2374,7 @@ these, and drops `DeleteObjects`:
 
 For every bucket-setting read — versioning, lifecycle, intelligent tiering and
 default encryption — "no configuration" (`404` with the service's not-found
-code) passes, `501 NotImplemented` passes (a service without the feature cannot
+code, which the versioning read has none of) passes, `501 NotImplemented` passes (a service without the feature cannot
 have it enabled), `405` with the code `NotImplemented` passes for the same
 reason (Scaleway answers so for a setting it does not offer), and `403` refuses:
 the credential must be allowed to read each setting, or the check cannot tell. A

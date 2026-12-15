@@ -328,7 +328,8 @@ tests can cite them.
   `FreshBucket` makes are recorded before they are made, and on every exit, a signal among them,
   `s3run remove` removes each listed bucket, in a shape a run makes, and nothing else; a removal that
   fails exits non-zero and keeps the ledger. A run killed past that leaves the ledger, whose path it
-  printed, for `s3run remove LEDGER` by hand. `Service` sweeps only on LocalStack.
+  printed, for `s3run remove LEDGER` by hand. `Service` sweeps only on LocalStack. `readVars`
+  still refuses a production `-timeout` above 11 h 50 min, a cap that sweep set.
 
 ## 5. Target tree
 
