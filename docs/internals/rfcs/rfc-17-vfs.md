@@ -786,7 +786,7 @@ states `MountCaps` on `MNT` and `EXPORT` alone, and `NFSv3Caps` otherwise.
 
 | Capability | Profiles | What the service does differently |
 | --- | --- | --- |
-| `HostCall` | NLM; MOUNT on `MNT` and `EXPORT` | On a Kerberos-only share, a Linux client's `MNT`, sent as `AUTH_UNIX`, still gets the share's flavours and root handle, and an NLM `LOCK` over `AUTH_SYS` is admitted at `Claimed`; an NFS `GETATTR` over `AUTH_SYS` on the same share is refused ([RFC 21 §6.1](rfc-21-nfs.md#6.1%20NLM), [RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)). |
+| `HostCall` | NLM; MOUNT on `MNT` and `EXPORT` | On a Kerberos-only share, a Linux client's `MNT`, sent as `AUTH_UNIX`, still gets the share's flavours and the handle of the directory it names, and an NLM `LOCK` over `AUTH_SYS` is admitted at `Claimed`; an NFS `GETATTR` over `AUTH_SYS` on the same share is refused ([RFC 21 §6.1](rfc-21-nfs.md#6.1%20NLM), [RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)). |
 | `PrivilegeOnEveryCall` | NFSv3, NFSv4, MOUNT, NLM | A privileged NFS caller's privilege counts on every call. Without it, as over SMB, an `admin` session's `CREATE` of a file whose DACL denies her is refused; with `FILE_OPEN_FOR_BACKUP_INTENT` it opens, and requests through that handle keep the privilege; a tree's and an open's `MaximalAccess` leave out what only privilege grants ([RFC 19 §3.5](rfc-19-authorization.md#3.5%20Privilege%20and%20the%20system-security%20right)). |
 | `OpenFilesKeepNames` | SMB | While alice-pc holds `profiles/alice/ODFC_alice.vhdx` open, an SMB rename of `profiles/alice/` is refused, and so is an SMB rename that would replace the open file; an NFS `RENAME` of the directory succeeds, and one over the file is refused only if an open of it denies delete (RFC 14 §7) ([RFC 14 §9.5](rfc-14-open-state.md#9.5%20Open%20children%20refuse%20an%20SMB%20rename%20or%20delete%20of%20their%20directory)). |
 | `WantOpenID` | SMB | The open is issued an `OpenID`, which the `FileId`'s persistent half carries; an NFSv4 `OPEN` is named by its stateid and draws none ([RFC 14 §2.2](rfc-14-open-state.md#2.2%20Open)). |
@@ -1928,8 +1928,9 @@ the handle or open it names, in this order:
    `ErrStale` once being removed or retired ([RFC 16 §2.3.2](rfc-16-metadata-store.md#2.3.2%20Removing%20a%20share));
 2. the share's `ExportPolicy` minimums, `MinProof` and `MinProtection`, against the `Identity`'s `Proof` and `Protection` — `ErrWrongSecurity`.
    Only a call that sets `HostCall` (§3.0) meets lower minimums, and the method
-   called decides how much lower: a `Root` or `ListShares`, which with it only
-   `MNT` and `EXPORT` make, meets neither
+   called decides how much lower: a `Root`, `ListShares` or `Lookup`, which
+   with it only `MNT` and `EXPORT` make, `Lookup` for `MNT`'s walk below a
+   share's root, meets neither
    ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)); a call NLM makes,
    `Lock`, `TestLock`, `Unlock`, `CancelLock`, the `GetAttr` a blocking
    `LOCK` makes first on the file it names, or the `Open` and `Close` of its
@@ -1944,8 +1945,9 @@ the handle or open it names, in this order:
    call with the handle `MNT` returned among them, meets both;
 
    > decision: the flag, not the method, keeps an NFSv4 or SMB `Lock`,
-   > `TestLock`, `Unlock`, `CancelLock`, `Open` or `Close` at the share's full
-   > minimums, since those methods are NLM's too. Admission therefore fails
+   > `TestLock`, `Unlock`, `CancelLock`, `Open` or `Close`, and any other
+   > protocol's `Lookup`, at the share's full minimums, since those methods
+   > are NLM's and `MNT`'s too. Admission therefore fails
    > open if an adapter sets `HostCall` where its protocol is not NLM, NSM or
    > MOUNT: on a Kerberos-only share it would admit that call at `Claimed`.
    > [RFC 21 §13](rfc-21-nfs.md#13.%20Conformance)'s row refusing an NFSv4
@@ -2032,8 +2034,11 @@ list — is written once, in the filesystem. `Root` resolves a share by the path
 name the client sent, admits, authorises the share grant, and returns the
 share's root handle and `ShareInfo`; the zero `ShareRef` returns the
 pseudo-root, from which an NFSv4 client `Lookup`s, and is `ErrNotFound` to a
-host call, MOUNT's empty path among them. NFSv3 `MNT`, NFSv4
-`PUTROOTFH` and `PUTPUBFH`, and SMB `TREE_CONNECT` are each one `Root` call.
+host call, MOUNT's empty path among them. NFSv4 `PUTROOTFH` and
+`PUTPUBFH` and SMB `TREE_CONNECT` are each one `Root` call; NFSv3 `MNT` is
+one `Root` call with the share's path that prefixes its dirpath, then a
+`Lookup` of each component below it
+([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)).
 They are where a client fails *early*; they are not where it is gated, since
 every later call is admitted again. An adapter holds no share list, and a
 change to the share list reaches every protocol at once.
@@ -3198,7 +3203,7 @@ Every test runs in §8's integration tier unless it names another tier. A row is
 | V48 | An ACL set commits with the attribute change or the create that carries it, or not at all, and leaves every part it does not name as stored. | A `SetAttr` of mode 04750 with an access list stores the list as sent, setuid set and `Mode` the list's own bits; with a fault injected on the store's commit, neither changes. An administrator's set of the access list alone keeps the audit list and its flags, and a set without `ACLListFlags` over a protected list keeps it protected. A mask of 0070 with mode 0050 changes only the group bits, and a mask of 0 none. A create with mode 0644, umask 022 and an access list granting `GROUP@` write data stores the list as sent and a mode whose group bits read write. |
 | §3.2 | A callback path moves; notifications honour traverse; a break that times out leaves its opens usable. | A recursive watch reports nothing below a directory its holder cannot traverse; an SMB lease whose break times out leaves its open usable for the holder's next write. |
 | §3.2 | A lost back channel is offered no grant until it is re-registered, on one node too. | An NFSv4.1 client holding a read delegation has its back channel's connection drop: after `ChannelDown`, `Record` shows `Reach.Down` set and its next open is offered no delegation; its next `Connect` on the same node clears it, as `Record` shows, and the open after that is offered one. A `ChannelDown` from a node the record no longer names changes nothing. |
-| §4.9 | Only a `HostCall` `Root` or `ListShares`, or a `HostCall` lock call, `GetAttr`, or share-reservation `Open` or `Close`, meets step 2's lowered minimums; `HostCall` on any other method naming a share, or with a `Session`, is `ErrInvalid`. | On a share whose `MinProof` is `Ticket` and `MinProtection` `Integrity`: an NLM lock and an NLM `GetAttr` at `Claimed` are admitted and one at `None` refused `ErrWrongSecurity`; a `HostCall` `SetAttr` is `ErrInvalid`; an NFSv3 `Root` and `ListShares` at `Claimed` are admitted, and a `GetAttr` from NFSv3 at `Claimed` with the handle that `Root` returned is refused `ErrWrongSecurity`; an NFSv4 `Root` naming the share, and an SMB `ListShares`, at `Claimed` are refused or leave the share out. A `HostCall` `Lock` that carries a `Session`: `ErrInvalid`. |
+| §4.9 | Only a `HostCall` `Root`, `ListShares` or `Lookup`, or a `HostCall` lock call, `GetAttr`, or share-reservation `Open` or `Close`, meets step 2's lowered minimums; `HostCall` on any other method naming a share, or with a `Session`, is `ErrInvalid`. | On a share whose `MinProof` is `Ticket` and `MinProtection` `Integrity`: an NLM lock and an NLM `GetAttr` at `Claimed` are admitted and one at `None` refused `ErrWrongSecurity`; a `HostCall` `SetAttr` is `ErrInvalid`; an NFSv3 `Root`, `Lookup` and `ListShares` at `Claimed` are admitted, and a `GetAttr` from NFSv3 at `Claimed` with the handle that `Root` returned is refused `ErrWrongSecurity`; an NFSv4 `Root` naming the share, and an SMB `ListShares`, at `Claimed` are refused or leave the share out. A `HostCall` `Lock` that carries a `Session`: `ErrInvalid`. |
 | §3.2 | A removed or moved share ends its state with `RevokedShare`. | With a waiting lock and an outstanding watch on a share, remove it, then repeat with a move naming an address: `vfstest.Callbacks` keeps `RevokedShare` naming it, with `Addr` set for the move; the share's opens and deny modes are gone; the removal's step 3 waits for a create admitted before the mark. |
 | §4.6 | A privileged handle is privileged for every request through it. | A backup-intent handle sets owner, group and DACL on a file whose DACL excludes the caller, as `robocopy /B /SECFIX` does; without backup intent each is refused; a rename through a handle opened with `DELETE` succeeds without delete-child. |
 | §5.3 | A delete on close runs at the last close, through the marking open. | A backup-intent open with delete on close of a file whose DACL excludes its caller, and an EA set through it, succeed; with the parent made immutable before the close, the deferred unlink is refused, counted in `vfs_deferred_unlink_refusals_total`, and the file keeps its name. |

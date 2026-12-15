@@ -1743,11 +1743,36 @@ own monitor, never requests a peer sends it
 ### 6.3 MOUNT
 
 MOUNT v3 is the service's share calls
-([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `MNT` is `Root` with the path,
-which resolves it and returns the root handle and the share's flavours; `DUMP`
-is empty, and `UMNT` and `UMNTALL` change nothing; `EXPORT` is `ListShares`, the
-shares [RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)
-lets the caller see.
+([RFC 17 §3.1](rfc-17-vfs.md#3.1%20Operations)): `MNT` is `Root` with the
+share's path that prefixes its dirpath, then `Lookup` of each component past
+it, and returns the directory the path names, its handle and the share's
+flavours; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing; `EXPORT` is
+`ListShares`, the shares
+[RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees) lets the
+caller see.
+
+`MNT` takes the share whose path is the longest prefix of the dirpath made of
+whole components: it calls `Root` with the dirpath, then with each shorter
+prefix that ends before a `/`, until one is a share's path, `Root` answering
+`ErrNotFound` for a prefix that is not. No share's path is an ancestor of
+another's ([RFC 16 §2.3.1](rfc-16-metadata-store.md#2.3.1%20Share%20names%2C%20paths%20and%20state)),
+so at most one prefix is a share's, and the first found is the longest. `MNT`
+then looks up each component past the share's path in turn, under the call's
+own identity, each one a directory, and returns the last one's handle with
+the share's flavours: a client mounts a directory below a share as it mounts
+one below an export of knfsd. A component its directory does not hold is
+`MNT3ERR_NOENT`, a component that is no directory, the last included,
+`MNT3ERR_NOTDIR`, and a step the caller may not traverse `MNT3ERR_ACCES`. A
+dirpath no share's path prefixes is `MNT3ERR_ACCES`, as knfsd answers a path
+it does not export, and so is one with an empty, `.` or `..` component past
+the share's path, since `MNT` matches the path as the client sent it, as
+`Root` does ([RFC 17 §3.0](rfc-17-vfs.md#3.0%20Value%20types)).
+
+> decision: a directory below a share's root mounts, as knfsd mounts one below
+> an export, and NFSv4 reaches the same directory with `LOOKUP` under the same
+> admission, so the mount gives no access a lookup from the root does not.
+> Overturned if a share must be mountable at its root alone, which would then
+> be a setting of its export policy.
 
 `EXPORT`'s reply is a list the request does not size: it carries no count and
 the protocol has no paging, so nothing in the request bounds it, and its row
@@ -1764,8 +1789,9 @@ the number of shares left out ([RFC 25 §5.2](rfc-25-observability.md#5.2%20Volu
 and keeps no counter, as a cut list is a noisy event and not a per-request count. A share left out is
 still mounted by path, as `MNT` resolves the path and does not read the list.
 
-`MNT` and `EXPORT` are admitted on the share's state and its client rules only,
-without the `MinProof` and `MinProtection` step, as they set `HostCall`
+`MNT`, its lookups below the share's root included, and `EXPORT` are admitted
+on the share's state and its client rules only, without the `MinProof` and
+`MinProtection` step, as they set `HostCall`
 ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)), so a Kerberos-only share can
 return its flavours to a client whose mount daemon sends `MNT` as `AUTH_UNIX`.
 The handle `MNT` returns is gated like any other on every later call.
@@ -1774,10 +1800,52 @@ The handle `MNT` returns is gated like any other on every later call.
 > Linux client sends `MNT` as `AUTH_UNIX` even for `sec=krb5`, and every NFSv3
 > Kerberos mount of a Kerberos-only share would otherwise be refused before the
 > client learns the share's flavours. The ceiling is what an `AUTH_SYS` `MNT`
-> learns: the share's flavours and its root handle, which is a bearer token over
-> NFSv3, but every call made with it meets `MinProof` and is refused. Overturned
-> if a supported client is shown to send `MNT` over `RPCSEC_GSS`, or a root handle
-> is shown to reach anything without a later admitted call.
+> learns: the share's flavours and a directory's handle, which is a bearer token
+> over NFSv3, but every call made with it meets `MinProof` and is refused.
+> Overturned if a supported client is shown to send `MNT` over `RPCSEC_GSS`, or a
+> handle is shown to reach anything without a later admitted call.
+
+> decision: the lookups below a share's root run under the admission `MNT`
+> already has, without the share's `MinProof` and `MinProtection`, as `MNT`'s
+> `Root` does: a client that sends `MNT` as `AUTH_UNIX` for `sec=krb5` would
+> otherwise mount a Kerberos-only share at its root alone, while the NFS calls
+> after the mount still meet both minimums. The ceiling is what an `AUTH_SYS`
+> `MNT` learns below the root: whether each component exists and is a
+> directory, for the names its claimed caller may traverse, and the directory's
+> handle, with which every later call meets the minimums. Overturned if that
+> disclosure is found to matter on a Kerberos-only share: the lookups then meet
+> the minimums, and such a share mounts over NFSv3 at its root alone.
+
+> decision: the lookups act as the caller the share maps the call to, its
+> squash applied, so a root caller on a share that squashes root looks up as
+> the share's anonymous principal, as every NFS call with the handle then
+> acts; knfsd's mount daemon resolves the path as root instead. A mount so
+> reaches no directory the client's own calls could not. Overturned if a
+> client is found to need a mount, sent as root, of a directory only root may
+> traverse.
+
+A share this node has recorded but not yet bound, which a node holds between
+the share's create and the reconcile pass that binds it
+([RFC 23 §2.3](rfc-23-control-plane.md#2.3%20The%20node%20reconciles%3B%20it%20does%20not%20take%20orders)),
+and a quiesced share both meet `MNT` with `ErrDelay` (`DelayFrozen`,
+[RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)).
+MOUNT has no status that asks for a retry and is served over TCP alone (§2.2),
+where a client left unanswered waits out its own timeout, or for good where
+its RPC layer does not resend; so `MNT` always answers. While the service
+answers it a delay, `MNT` tries again every 100 ms, up to 3 s, and answers the
+mount once the share is served; a delay that outlasts the wait is
+`MNT3ERR_ACCES` (§11.5). A quiesce shorter than the wait mounts; a longer one
+is refused rather than left silent.
+
+> decision: the wait is 3 s, three of a node's reconcile intervals. A node
+> reads the share list's version once a second, and at once after a share
+> create made on it; a pass already running when the create commits does not
+> see the share, the next, within the second, binds it, and the third second
+> covers that binding's store calls. So a `MNT` sent straight after a create
+> is answered the mount, not an error, and a client that is answered no reply
+> never hangs. Overturned if a node is seen taking longer to serve a share it
+> has read, or the service signals a delay's end, which `MNT` would then wait
+> on instead of trying again.
 
 ## 7. Names, handles and directories
 
@@ -3032,16 +3100,20 @@ lock never loops on it.
 **MOUNT's own column.** RFC 1813 §5.1.5 gives MOUNT `mountstat3` values and no
 per-operation table; MOUNT's error table maps the service errors `MNT` and
 `EXPORT` meet to them as the NFSv3 column maps them, and answers everything
-else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`, a path no
-share has, `MNT3ERR_ACCES`, as the Linux server answers any path it does not
-export, a share being removed or retired (`ErrStale`) `MNT3ERR_ACCES` too,
-since its path no longer mounts, `ErrAccess`
+else the fault, the RPC accept state `SYSTEM_ERR`: `ErrNotFound`, a component
+below a share's path its directory does not hold, `MNT3ERR_NOENT`, while a
+path no share's path prefixes is `MNT3ERR_ACCES`, answered by `MNT` itself
+(§6.3), as the Linux server answers any path it does not export; a share
+being removed or retired (`ErrStale`) `MNT3ERR_ACCES` too, since its path no
+longer mounts, `ErrAccess`
 `MNT3ERR_ACCES`, `ErrNotDir` `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`,
 `ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO` and `ErrInconsistent`
-`MNT3ERR_IO`. `ErrDelay` — a quiesced share — is answered no reply, since
-MOUNT has no retry status: the client's RPC layer retransmits until the
-quiesce ends, a mount waiting out its RPC timeout per retry; overturned if a
-client is seen giving up on the silence before the quiesce ends. Only `MNT`'s
+`MNT3ERR_IO`. `ErrDelay` is never answered no reply: `MNT` waits up to 3 s
+for a share not yet served or quiesced (§6.3), and a delay that outlasts the
+wait, or a reply reservation past its deadline, is `MNT3ERR_ACCES`, the
+status the Linux server answers a path it does not export, which such a path
+is not yet, or not for now; overturned if a supported client is found to
+retry a mount on another status. Only `MNT`'s
 result carries a `mountstat3`: `EXPORT`, `DUMP` and the void procedures carry
 none, so a service error they map is answered as an empty reply — `EXPORT` an
 empty list.
@@ -3255,8 +3327,8 @@ the members' table every refusal of `core`'s but `ErrTooLong`, which refuses a
 `COMPOUND` whole, a procedure it lacks, arguments that do not decode, a
 `COMPOUND` past its cap or its reply's bound, the drain's two refusals, an
 expired credential on `NULL` and a reply reservation past its deadline
-(`NFS4ERR_DELAY`). MOUNT's takes what `MNT`'s `Root` and `EXPORT`'s
-`ListShares` return; NSM's one error for any failed `SM_NOTIFY`, whose result
+(`NFS4ERR_DELAY`). MOUNT's takes what `MNT`'s `Root` and `Lookup` and
+`EXPORT`'s `ListShares` return; NSM's one error for any failed `SM_NOTIFY`, whose result
 is void, and answers it `SYSTEM_ERR`; the control procedures' table the
 budget's refusal of a context. Each table of the NFSv3 family and the control
 table takes `core`'s refusals that reach any table: an operation it lacks,
@@ -3690,7 +3762,7 @@ method then calls below is
 | `FSSTAT` | `StatFS` | |
 | `FSINFO`, `PATHCONF` | `StatFS` | `time_delta` (`Capabilities.TimeGranularity`), the `LINK` property (`Capabilities.Links`), and `case_insensitive`, `case_preserving` and `name_max` (`Capabilities.CaseSensitive`, `CasePreserving`, `MaxNameBytes`) are the share's, which only `StatFS` reports, so a stale handle is `NFS3ERR_STALE`; the transfer sizes are the adapter's constants ([§2.3](#2.3%20Transfer%20sizes)), `rtmult` and `wtmult` 4 KiB, `linkmax` 2^32 − 1, `no_trunc` and `chown_restricted` true |
 | `COMMIT` | `Commit` | |
-| MOUNT `MNT` | `Root` with the path | the reply's flavours are `ShareInfo.Flavors` |
+| MOUNT `MNT` | `Root` with the longest share's path prefixing the path, then `Lookup` of each component past it (§6.3) | the reply's handle is the last directory's; its flavours are `ShareInfo.Flavors` |
 | MOUNT `EXPORT` | `ListShares` | each entry's path is `ShareInfo.Path`; sorted by it in byte order and cut to 64 KiB (§6.3); a share with no path, or one past a `dirpath`'s 1024 bytes, cannot be mounted and is not listed |
 | MOUNT `UMNT`, `UMNTALL`, `DUMP` | none (adapter only) | no mount table ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
 | NLM `TEST` | `TestLock` on an anonymous open | |
