@@ -88,7 +88,7 @@ type try struct {
 
 	// Whether a get try yielded anything, a chunk or an error: written
 	// under the half's lock on the caller's goroutine, which reads it
-	// without; the watchdog's goroutine reads it under the lock. No rule
+	// without; the try's supervisor, watch, reads it under the lock. No rule
 	// cuts a try that yielded at the first-byte bound or as a slow tail:
 	// the caller's time with what it was given is not the store's, and a
 	// get that yielded is never retried.

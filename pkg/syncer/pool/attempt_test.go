@@ -1182,9 +1182,9 @@ func TestUploadRecordsAFirstByteReadyAtTheReturn(t *testing.T) {
 	})
 }
 
-// A try's ctx is released as its call returns: an Upload whose try stores
-// the block leaves no child in its caller's ctx, which outlives it.
-func TestUploadReleasesEachTrysCtx(t *testing.T) {
+// A try's ctx is released as its call returns: an Upload whose one try
+// stores the block leaves no child in its caller's ctx, which outlives it.
+func TestUploadReleasesItsTrysCtx(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
 		e, _ := loopEnv(t, 1)
