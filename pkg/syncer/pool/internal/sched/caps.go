@@ -175,7 +175,7 @@ func (s *Sched) flowGated(fc *flowClass) bool {
 // wheel is first credited the quanta its rounds gave, as its turn would have.
 func (s *Sched) capFlow(fc *flowClass) {
 	if fc.where == inWheel {
-		s.release(fc, s.cls[fc.sc.c].quantum(), 0)
+		s.release(fc, s.roundQuantum(fc.sc), 0)
 		fc.paid = fc.sc.round + 1
 	}
 
