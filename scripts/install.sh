@@ -6,6 +6,19 @@ set -e
 REPO="cubbit/dittofs"
 INSTALL_DIR="/usr/local/bin"
 
+# install_program SRC NAME puts the program SRC at $INSTALL_DIR/NAME, with sudo
+# when the folder is not writable. It creates the folder when it is missing,
+# which it is after a package removal took it.
+install_program() {
+  [ -d "$INSTALL_DIR" ] || mkdir -p "$INSTALL_DIR" 2>/dev/null || sudo mkdir -p "$INSTALL_DIR"
+  if [ -w "$INSTALL_DIR" ]; then
+    install -m 755 "$1" "$INSTALL_DIR/$2"
+  else
+    echo "Installing $2 to $INSTALL_DIR (requires sudo)..."
+    sudo install -m 755 "$1" "$INSTALL_DIR/$2"
+  fi
+}
+
 # Detect OS
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$OS" in
@@ -130,13 +143,7 @@ for BINARY in dfs dfsctl; do
     unzip -q "$TMP_DIR/$ARCHIVE" -d "$EXTRACT_DIR"
   fi
 
-  # Install binary
-  if [ -w "$INSTALL_DIR" ]; then
-    install -m 755 "$EXTRACT_DIR/$BINARY" "$INSTALL_DIR/$BINARY"
-  else
-    echo "Installing ${BINARY} to $INSTALL_DIR (requires sudo)..."
-    sudo install -m 755 "$EXTRACT_DIR/$BINARY" "$INSTALL_DIR/$BINARY"
-  fi
+  install_program "$EXTRACT_DIR/$BINARY" "$BINARY"
 
   echo "${BINARY} installed."
 done
