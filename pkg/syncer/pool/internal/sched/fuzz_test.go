@@ -30,7 +30,9 @@ func FuzzSched(f *testing.F) {
 
 // The FuzzSched seeds this fix committed reach the rule each was found on:
 // 4745059b13ec87c3 a park that owes a flow its release round, 5db4edc6ccf48be6
-// a release at a flow's cap, which keeps no head's charge.
+// a release at a flow's cap, which keeps no head's charge, cb6940b73d4a8173
+// a cap release of a flow cumulative exempts, and 38aef34ef10dc96b a head
+// removed from a parked flow.
 func TestFuzzSeedsReachTheCreditRules(t *testing.T) {
 	for _, tc := range []struct {
 		name, rule string
@@ -38,6 +40,8 @@ func TestFuzzSeedsReachTheCreditRules(t *testing.T) {
 	}{
 		{"4745059b13ec87c3", "an owed park", func(r *run) int { return r.m.owes }},
 		{"5db4edc6ccf48be6", "a release at a cap", func(r *run) int { return r.m.capReleases }},
+		{"cb6940b73d4a8173", "an exempt release at a cap", func(r *run) int { return r.m.capExempt }},
+		{"38aef34ef10dc96b", "a parked flow's head removed", func(r *run) int { return r.m.parkedHeads }},
 	} {
 		raw, err := os.ReadFile(filepath.Join("testdata", "fuzz", "FuzzSched", tc.name))
 		if err != nil {

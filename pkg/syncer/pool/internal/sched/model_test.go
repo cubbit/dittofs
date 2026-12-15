@@ -140,6 +140,9 @@ type model struct {
 	// those rules, read by the rows that check it.
 	owes, paidSkips int
 	capReleases     int // releases at a cap, which keep nothing
+	// capExempt counts the cap releases lostAt exempts with cumulative,
+	// parkedHeads the heads removed from a parked flow.
+	capExempt, parkedHeads int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -703,6 +706,7 @@ func (m *model) remove(e *sched.Entry) bool {
 			// Remove re-judges nothing (the decision: at Remove): it stays
 			// parked for the rounds the removed head needed.
 			me.fc.slack = true
+			m.parkedHeads++
 		}
 	}
 
@@ -2422,11 +2426,14 @@ func (r *run) lostAt(fc *mFC, loss, relQ int64, turn bool) {
 		return
 	}
 
-	// Both bounds below hold only where cumulative's do: a flow exempt from
-	// it parked in quanta its rounds did not give, so a release may drop
-	// what those rounds gave past its debt, at its turn or at its cap.
+	// cumulative's exemption: such a flow parked in quanta its rounds did
+	// not give.
 	q := r.m.quantum(r.m.cls[fc.sc.c])
 	if !fc.cumOn || fc.cumQ != q || own(fc.sc.st) != q {
+		if !turn {
+			r.m.capExempt++
+		}
+
 		return
 	}
 

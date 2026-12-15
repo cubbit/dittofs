@@ -480,7 +480,9 @@ func (s *Sched) Add(e *Entry) (victims []*Entry, err error) {
 // charge left uncovered keeps its flow on the ring, in debt past a quantum,
 // until its turn parks it, so meanwhile the flow counts as work waiting and
 // can cap another store for one visit. Re-judging at Remove would re-park the
-// flow on a cancellation, one more wheel step on a path that has none.
+// flow on a cancellation, one more wheel step on a path that has none. A
+// parked flow likewise stays parked for the removed head's rounds, and its
+// release drops what they gave past its debt and a quantum.
 // Revisit if a profile shows stores capped beside flows that then park.
 func (s *Sched) Remove(e *Entry) (queued bool) {
 	if e.state != waiting {
