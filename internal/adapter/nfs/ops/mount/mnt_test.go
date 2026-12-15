@@ -3,6 +3,7 @@ package mount
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -209,7 +210,10 @@ func TestMntBelowTheShareRootWithTheCallersRights(t *testing.T) {
 // RFC 21 section 6.3: the lookups below a share's root are admitted as MNT
 // is, meeting none of the share's minimums, since a client sends MNT over
 // AUTH_SYS whatever flavour it mounts with; the share's flavours in the
-// reply hold the client to them on every call after.
+// reply hold the client to them on every call after. That is the exemption's
+// ceiling: the next NFSv3 call with the handle MNT returned, a GETATTR, is
+// refused ErrWrongSecurity over AUTH_SYS and answered over Kerberos with
+// privacy (RFC 17 section 4.9).
 func TestMntBelowTheShareRootPastTheMinimums(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	tab := Table(&Handlers{VFS: rn.Rec})
@@ -220,6 +224,19 @@ func TestMntBelowTheShareRootPastTheMinimums(t *testing.T) {
 	s, got := mntAs(t, rn, tab, sys, "/data/d")
 	if want := []uint32{wire.AuthKrb5p}; s != wire.MNT3OK || !bytes.Equal(got.Handle, d) || !slices.Equal(got.Flavors, want) {
 		t.Errorf("an AUTH_SYS MNT of /data/d on a share asking Kerberos with privacy answered status %d, handle %x, flavours %v; want MNT3_OK, %x and %v", s, got.Handle, got.Flavors, d, want)
+	}
+
+	// The route states NFSv3Caps on every NFSv3 procedure, so the GETATTR
+	// meets both minimums.
+	nfs3 := sys
+	nfs3.Caps = vfs.NFSv3Caps
+	if _, err := rn.Rec.GetAttr(t.Context(), nfs3, got.Handle); !errors.Is(err, vfs.ErrWrongSecurity) {
+		t.Errorf("an AUTH_SYS NFSv3 GETATTR with the handle MNT returned for /data/d: %v, want ErrWrongSecurity", err)
+	}
+	krb5p := rn.Mem.Admin()
+	krb5p.Caps = vfs.NFSv3Caps
+	if _, err := rn.Rec.GetAttr(t.Context(), krb5p, got.Handle); err != nil {
+		t.Errorf("an NFSv3 GETATTR over Kerberos with privacy with the handle MNT returned for /data/d: %v, want it answered", err)
 	}
 }
 
