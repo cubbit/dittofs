@@ -321,10 +321,17 @@ already state with their two exceptions.
     flow is released: it is served within one round. `RemoveStore` therefore finds the store, whose
     flows are all closed, off both wheels, and asserts it.
   - A flow or store released from a wheel is credited, at its own turn, the quantum sum now less
-    the sum it recorded, capped at its debt plus one quantum: the quanta its rounds actually gave,
+    the sum it recorded, capped at its debt plus one quantum plus its head's charge: the quanta its rounds actually gave,
     so a slow store whose leaving its bucket lowered the quantum pays its debt in those smaller
     quanta, not at the quantum current when it returns. Still short, it parks again for the rounds
-    still needed, one more O(1) step. Likewise a flow whose turn a cap cuts short keeps at most one
+    still needed, one more O(1) step. A flow parked before its turn in a round is owed that
+    round: its release also credits its release round, at the quantum then, and it parks for the
+    rounds net of that one. Between refills each round a flow waits with work credits it once: a
+    flow already credited in a round, put back on its ring in it, takes no second quantum; a flow
+    that joins its ring, or parks at its refill, past the round's last turn is owed nothing for
+    it; a release at its cap keeps none past its debt and a quantum, and the flow takes no turn's
+    quantum again that round. A flow whose queue emptied is credited afresh at its refill, since
+    R17 drops its credit when the queue empties (the fix of #8141). Likewise a flow whose turn a cap cuts short keeps at most one
     quantum of its own store, the quantum it parks in, so repeated cuts cannot build credit past it
     (added by T3.8, which found S22 broken without it).
   - For class order, a class whose store wheel is not empty has work waiting. When its store ring is
@@ -1169,6 +1176,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
     starts within one round, and while B has work waiting no dispatch takes A past its cap (D13).
   - Worker-time per flow within one quantum when one flow's transfers take four times as long per
     byte, and bytes per flow within one quantum when they do not.
+    The measure: worker-time credited per flow (held time plus deficit minus the running
+    transfers' overrun) stays within one quantum; held time is logged.
   - "Store level": the healthy store's flow within one round, and while the healthy store has work
     waiting no dispatch takes the slow store past its cap (D13); with the slow store
     at its cap and the healthy one holding none, the next free worker to the healthy store.
@@ -1184,6 +1193,11 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   `export_test.go`. Each row is verified by building the design it names: a byte-charging
   scheduler (four times the workers to the slow flow), no store level, caps on configured stores, a
   global queue within the upload half, which delays B's upload past one round (rule 10). `Link`, never an instant store (R35).
+
+- **Deferred from T3.9:** the pool-level "§2.9 fair by worker-time" row and its "bytes per
+  flow within one quantum" half. The scheduler row `TestWorkerTimeEvenWhenOneFlowOverruns`
+  holds the fix of #8141; over the pool the learned rate moves the quantum during the run and
+  skews worker-time about 5% (#8202), which the pool row waits on.
 
 ### T3.10 The bound rows and the scheduler counts
 
@@ -1203,6 +1217,8 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
 - **Tests:** through `export_test.go`'s half over the in-memory store under `Link` and `Hold`, in a
   bubble. Each row's wrong design built once to watch it fail: a second limiter at half the pool,
   an unbounded queue, a bound with no share, eviction off. Under `internal/prof`'s leak check.
+- **Note:** §8.2's "`ctx` cancelled while queued" is `TestUploadCancelledWhileQueuedLeavesItsQueue`
+  in `pkg/syncer/pool/half_test.go`, landed with T3.5, and not repeated in `bounds_test.go`.
 
 ## 7. Order of work
 

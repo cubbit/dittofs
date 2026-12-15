@@ -1902,3 +1902,462 @@ func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
 		}
 	}
 }
+
+// Two backlogged flows on one store, pool 8 with a cap of 8 so no cap binds,
+// both charged 2 MiB at 13.5 MB/s, about 155 ms: flow 1's transfers hold
+// their worker 105 ms, flow 2's 420 ms, so flow 2 overruns every charge and
+// parks after most of its ends. Over a minute the worker-time each was
+// credited stays within one quantum: every round a flow waits with work
+// credits it once, whether it waited on its ring or parked. Credited by turns
+// alone, the overrunning flow held 3m37s to the other's 4m23s. Of the credit
+// rules, this row fails on owe reverted alone (38.92 s apart) and on keep
+// reverted alone (6.58 s); paid, the refill past the round's end and paid at
+// the cap are each held by a row below.
+func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
+	const (
+		pool   = 8
+		size   = 2 << 20
+		rate   = 13_500_000
+		window = time.Minute
+	)
+	hold := map[FlowKey]time.Duration{1: 105 * time.Millisecond, 2: 420 * time.Millisecond}
+	s := New(Config{Pool: pool, Cap: pool, QueueLen: 4 * pool, Waiters: 8 * pool, MaxBlock: size})
+	s.AddStore(1, rate)
+	s.AddFlow(1, 1)
+	s.AddFlow(1, 2)
+
+	add := func(f FlowKey) {
+		if _, err := s.Add(&Entry{Flow: f, Class: Background, Size: size}); err != nil {
+			t.Fatalf("Add on flow %d = %v, want nil", f, err)
+		}
+	}
+	for range 2 * pool {
+		add(1)
+		add(2)
+	}
+
+	type running struct {
+		e          *Entry
+		start, end time.Duration
+	}
+	var (
+		now  time.Duration
+		runs []running
+		held = map[FlowKey]time.Duration{}
+	)
+	for now < window {
+		for e := s.Next(); e != nil; e = s.Next() {
+			runs = append(runs, running{e, now, now + hold[e.Flow]})
+		}
+		if len(runs) == 0 {
+			t.Fatalf("at %v nothing runs and Next dispatches nothing, with both flows backlogged", now)
+		}
+		i := slices.IndexFunc(runs, func(r running) bool {
+			return !slices.ContainsFunc(runs, func(o running) bool { return o.end < r.end })
+		})
+		r := runs[i]
+		runs = slices.Delete(runs, i, i+1)
+		now = r.end
+		held[r.e.Flow] += hold[r.e.Flow]
+		s.Done(r.e, hold[r.e.Flow])
+		add(r.e.Flow)
+	}
+
+	// The worker-time each flow was credited is what it held, plus its
+	// deficit, less what its running transfers held past their charges so
+	// far: held = credited - deficit + (elapsed - charge) over the running.
+	// Credit is what the rounds hand out, so it is what stays within one
+	// quantum; held differs from it at the cut by each flow's unspent credit
+	// or unpaid debt and its running transfers' partial time, either side.
+	credited := map[FlowKey]time.Duration{}
+	for f := range hold {
+		credited[f] = held[f] + time.Duration(s.flows[f].fc[Background].deficit)
+	}
+	for _, r := range runs {
+		held[r.e.Flow] += now - r.start
+		credited[r.e.Flow] += time.Duration(r.e.charge)
+	}
+	qu := time.Duration(s.cls[Background].quantum())
+	t.Logf("over %v: flow 1 held %v, credited %v; flow 2 held %v, credited %v; quantum %v", now, held[1], credited[1], held[2], credited[2], qu)
+	if d := credited[1] - credited[2]; d > qu || d < -qu {
+		t.Errorf("worker-time credited over %v: flow 1 %v, flow 2 %v, %v apart; want within one quantum, %v",
+			now, credited[1], credited[2], d, qu)
+	}
+}
+
+// A flow put back on its ring after its cap, in the round it was already
+// credited in, takes no second quantum there. Pool 2 and a cap of one: flow
+// 1's one-byte entry takes it to its cap beside flow 2, whose block then
+// runs; flow 1's end puts it back behind flow 2, whose turn ends unable to
+// cover its next block, so flow 1's next turn falls in the same round. It
+// carries the one quantum that round gave less two one-byte charges, not two
+// quanta.
+func TestUncappedFlowTakesNoSecondQuantumInARound(t *testing.T) {
+	r := newRig(t, 2, 1)
+	r.store(1, 1, 2)
+	r.add(1, Background, 1, 4)
+	r.add(2, Background, block, 4)
+
+	first := r.next()
+	if b := r.next(); first.Flow != 1 || b.Flow != 2 {
+		t.Fatalf("first dispatches = flows %d and %d, want flow 1 then flow 2", first.Flow, b.Flow)
+	}
+
+	round := r.sc(1, Background).round
+	r.s.Done(first, time.Duration(first.charge))
+
+	if e := r.next(); e.Flow != 1 || r.sc(1, Background).round != round {
+		t.Fatalf("after flow 1's end: Next = flow %d at flow round %d, want flow 1 in round %d", e.Flow, r.sc(1, Background).round, round)
+	}
+
+	if got, want := r.fc(1, Background).deficit, q-2; got != want {
+		t.Errorf("flow 1's deficit after its second turn in one round = %d, want %d, the round's one quantum less two charges", got, want)
+	}
+}
+
+// released is what releaseRow saw of flow 1: its deficit just after it
+// parked and just after its release dispatched its next block, the rounds
+// it parked for and the debt and head they were to cover, the quanta its
+// store's rounds gave between, the quantum at the release and the block's
+// charge.
+type released struct {
+	parked, after  int64
+	parkLen        uint64
+	need           int64
+	gave, relQ, ch int64
+}
+
+// releaseRow parks flow 1 behind flow 3 on one store, by an overrun of its
+// first block's end, and serves flow 3 until flow 1 dispatches its next
+// block. before puts flow 3 ahead of flow 1 on the ring and ends flow 1's
+// first turn's round before the overrun lands, so flow 1 parks before its
+// turn in a round.
+func releaseRow(t *testing.T, before bool, over time.Duration) released {
+	t.Helper()
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 3)
+
+	if before {
+		r.add(3, Background, block, 100)
+	}
+	es := r.add(1, Background, block, 3)
+	if !before {
+		r.add(3, Background, block, 100)
+	}
+
+	var first *Entry
+	for first == nil {
+		if e := r.next(); e == es[0] {
+			first = e
+		} else {
+			r.s.Done(e, time.Duration(e.charge))
+		}
+	}
+
+	if before { // serve flow 3 into the next round before flow 1's turn in it
+		for round := r.sc(1, Background).round; r.sc(1, Background).round == round; {
+			e := r.next()
+			r.s.Done(e, time.Duration(e.charge))
+		}
+	}
+
+	r.s.Done(first, time.Duration(first.charge)+over)
+	fc, sc := r.fc(1, Background), r.sc(1, Background)
+	if fc.where != inWheel {
+		t.Fatalf("flow 1 after its overrun: where %d, want parked", fc.where)
+	}
+	out := released{parked: fc.deficit, parkLen: fc.due - sc.round, need: r.s.charge(sc.st, block) - fc.deficit}
+	sum := sc.qsum
+
+	for range 1000 {
+		e := r.next()
+		if e == es[1] {
+			out.after, out.gave, out.relQ, out.ch = fc.deficit, int64(sc.qsum-sum), r.s.cls[Background].quantum(), e.charge
+			return out
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("flow 1 never dispatched its second block")
+	return out
+}
+
+// A flow released at its turn after rounds that gave more than its debt and
+// a quantum keeps what they gave past both, up to its head's charge, as a
+// flow on its ring keeps a turn's leftover: a debt of one and a half quanta
+// with a block at its head parks it three rounds, and all three are its.
+func TestReleaseAtTurnKeepsWhatItsRoundsGave(t *testing.T) {
+	got := releaseRow(t, false, time.Duration(q+q/2+1))
+	if got.gave <= -got.parked+got.relQ {
+		t.Fatalf("rounds while parked gave %d, not past its debt %d and a quantum %d: the row no longer reaches the case",
+			got.gave, -got.parked, got.relQ)
+	}
+	if want := got.parked + got.gave - got.ch; got.after != want {
+		t.Errorf("flow 1's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, %d the block's charge (quantum %d)",
+			got.after, want, got.parked, got.gave, got.ch, got.relQ)
+	}
+}
+
+// A flow parked before its turn in a round is owed that round: it parks for
+// one round less than its debt and head need, and at its release it is
+// credited the rounds its sums count and its release round's quantum too.
+// The overrun leaves half a quantum past a whole number of them.
+func TestParkedBeforeItsTurnIsOwedItsReleaseRound(t *testing.T) {
+	got := releaseRow(t, true, time.Duration(3*q+q/2))
+	if want := uint64((got.need-1)/q+1) - 1; got.parkLen != want {
+		t.Errorf("flow 1 parked for %d rounds, want %d: its debt and head of %d need %d rounds of %d, less the release round it is owed",
+			got.parkLen, want, got.need, want+1, q)
+	}
+	if want := got.parked + got.gave + got.relQ - got.ch; got.after != want {
+		t.Errorf("flow 1's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, the release round's %d, %d the block's charge",
+			got.after, want, got.parked, got.gave, got.relQ, got.ch)
+	}
+}
+
+// A flow that refills in debt after its store's round has passed its last
+// flow parks at once, and is not owed the round it joined in: its first turn
+// was the next round's. Flow 1's two entries empty its queue with the first
+// still running; that one's overrun leaves the debt, and the refill comes
+// with the cursor past flow 1, the ring's last flow.
+func TestRefillPastTheRoundsEndIsNotOwedIt(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 3, 1)
+	r.add(3, Background, block, 100)
+	a := r.add(1, Background, block, 1)[0]
+	r.add(1, Background, 1, 1)
+
+	for got := 0; got < 2; {
+		if e := r.next(); e.Flow == 1 {
+			got++
+		} else {
+			r.s.Done(e, time.Duration(e.charge))
+		}
+	}
+
+	sc := r.sc(1, Background)
+	if sc.cur != &sc.ring || sc.ring.empty() {
+		t.Fatal("the cursor is not past the ring's last flow with flow 3 on the ring")
+	}
+
+	r.s.Done(a, time.Duration(a.charge+2*q))
+	c := r.add(1, Background, block, 2)[0] // the second keeps its queue, and credit, after c
+	fc := r.fc(1, Background)
+	if fc.where != inWheel {
+		t.Fatalf("flow 1 refilled in debt: where %d, want parked", fc.where)
+	}
+	parked, sum := fc.deficit, sc.qsum
+
+	for range 1000 {
+		e := r.next()
+		if e == c {
+			gave := int64(sc.qsum - sum)
+			if want := parked + gave - e.charge; fc.deficit != want {
+				t.Errorf("flow 1's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, %d the block's charge; no round owed for the one it joined in",
+					fc.deficit, want, parked, gave, e.charge)
+			}
+			return
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("flow 1 never dispatched its refill")
+}
+
+// A flow released from its wheel at a turn that finds it at its cap is
+// credited there, and once put back on its ring in that round takes no second
+// quantum. Pool 4, a cap of 3: flow 1 parks in background debt, then holds
+// three demand workers while flow 2 turns the rounds; in the round its slot
+// is spliced, flow 3 joins behind it, its turn caps it, a demand end puts it
+// back behind flow 3 mid-turn, and its next turn falls in the same round.
+func TestReleasedAtItsCapTakesNoSecondQuantumInARound(t *testing.T) {
+	r := newRig(t, 4, 3)
+	r.store(1, 1, 2, 3)
+	f1, sc := r.fc(1, Background), r.sc(1, Background)
+
+	x := r.add(1, Background, block, 3) // the third keeps its queue, and credit, after x[1]
+	r.add(2, Background, block, 2)
+	if e := r.next(); e != x[0] {
+		t.Fatalf("first Next = flow %d, want flow 1's first block", e.Flow)
+	}
+	r.s.Done(x[0], time.Duration(x[0].charge+2*q))
+	if f1.where != inWheel {
+		t.Fatalf("flow 1 after its overrun: where %d, want parked", f1.where)
+	}
+
+	demand := r.add(1, Demand, 1, 3)
+	for range demand {
+		if e := r.next(); e.Class != Demand {
+			t.Fatalf("Next with flow 1's demand queued = class %d, want demand", e.Class)
+		}
+	}
+
+	// Flow 2, two blocks queued, turns a round a Next until flow 1's slot is
+	// spliced behind it.
+	for due := f1.due; sc.round < due; {
+		e := r.next()
+		if e.Flow != 2 {
+			t.Fatalf("Next with flow 1 parked = flow %d, want flow 2", e.Flow)
+		}
+		r.s.Done(e, time.Duration(e.charge))
+		r.add(2, Background, block, 1)
+	}
+
+	r.add(3, Background, block, 2) // behind flow 1, and mid-turn after its first
+	z := r.next()
+	if f1.where != atCap || z.Flow != 3 {
+		t.Fatalf("flow 1's turn at its cap: where %d, Next = flow %d; want flow 1 at its cap, flow 3's block", f1.where, z.Flow)
+	}
+	round, credited := sc.round, f1.deficit
+
+	r.s.Done(z, time.Duration(z.charge))
+	r.s.Done(demand[0], time.Duration(demand[0].charge))
+	e := r.next()
+	if e != x[1] || sc.round != round {
+		t.Fatalf("after a demand end: Next = %v in flow round %d, want flow 1's second block in round %d", e, sc.round, round)
+	}
+
+	if want := credited - e.charge; f1.deficit != want {
+		t.Errorf("flow 1's deficit after its turn back from its cap = %d, want %d: %d its release gave, less the block's %d, no second quantum",
+			f1.deficit, want, credited, e.charge)
+	}
+}
+
+// Pool 4, cap 3, flows 1 (A), 2 (B) and 3 (D) on one store. A dispatches
+// x[0] in round 0, then 2 demand entries take it to its cap, so gate caps its
+// background class (credited in round 0, paid = 1). B turns round 1 with A
+// at its cap the whole round. D joins behind B and its only entry empties it
+// at its turn: the cursor stops past the ring's last flow, round 1, with B
+// still on the ring. Then x[0] ends with an overrun: uncapFlow -> place ->
+// parkIfShort parks A. By the decision at release, A is never credited for a
+// round it sits at its cap, so at x[1]'s dispatch its deficit is what it
+// parked at plus the quanta its rounds gave less the charge, no owed round.
+func TestPlacedPastTheRoundsEndIsNotOwedIt(t *testing.T) {
+	r := newRig(t, 4, 3)
+	r.store(1, 1, 2, 3)
+	a, sc := r.fc(1, Background), r.sc(1, Background)
+
+	x := r.add(1, Background, block, 3) // the third keeps its queue, and credit, after x[1]
+	r.add(2, Background, block, 100)
+
+	if e := r.next(); e != x[0] {
+		t.Fatalf("first Next = flow %d, want A's x[0]", e.Flow)
+	}
+
+	demand := r.add(1, Demand, 1, 2)
+	for range demand {
+		if e := r.next(); e.Class != Demand {
+			t.Fatalf("Next with A's demand queued = class %d, want demand", e.Class)
+		}
+	}
+	if a.where != atCap {
+		t.Fatalf("A after its demand: where %d, want at its cap", a.where)
+	}
+
+	// B's round-0 block, then round 1 begins at B's next turn.
+	b := r.next()
+	if b.Flow != 2 {
+		t.Fatalf("Next with A at its cap = flow %d, want B", b.Flow)
+	}
+	r.s.Done(b, time.Duration(b.charge))
+	b = r.next()
+	if b.Flow != 2 || sc.round != 1 {
+		t.Fatalf("Next = flow %d in round %d, want B in round 1", b.Flow, sc.round)
+	}
+	r.s.Done(b, time.Duration(b.charge))
+
+	// D joins behind B and empties at its turn in round 1.
+	d := r.add(3, Background, block, 1)[0]
+	if e := r.next(); e != d {
+		t.Fatalf("Next after D joined = flow %d, want D's only entry", e.Flow)
+	}
+	if sc.cur != &sc.ring || sc.ring.empty() || sc.round != 1 || a.where != atCap {
+		t.Fatalf("setup: cursor past the ring's last flow %v, ring empty %v, round %d, A where %d; want true, false, 1, at its cap",
+			sc.cur == &sc.ring, sc.ring.empty(), sc.round, a.where)
+	}
+
+	r.over(x[0], 2)
+	if a.where != inWheel {
+		t.Fatalf("A after x[0]'s overrun: where %d, want parked", a.where)
+	}
+	parked, sum := a.deficit, sc.qsum
+
+	r.s.Done(d, time.Duration(d.charge))
+	for range 1000 {
+		e := r.next()
+		if e == x[1] {
+			gave := int64(sc.qsum - sum)
+			if want := parked + gave - e.charge; a.deficit != want {
+				t.Errorf("A's deficit after its release dispatched x[1] = %d, want %d: %d when parked, %d its rounds gave, %d the charge; no round owed for round 1, spent at its cap (released in round %d)",
+					a.deficit, want, parked, gave, e.charge, sc.round)
+			}
+
+			return
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("A never dispatched x[1]")
+}
+
+// Pool 4, cap 3. Slow store S (rate/8, own quantum 8q) alone on the ring:
+// flows S1, S2, S3 take its 4 workers, S2's block in round 0, S1's second in
+// round 1. Fast store F (rate, quantum q) joins. S2's block ends with an
+// overrun: the Done leaves S at its cap beside F, so S leaves the class ring
+// and the class quantum drops to q, and correct parks S2, which has not had
+// its round-1 turn: it is owed its release round.
+func TestOwedParkIsShortenedInItsOwnQuantum(t *testing.T) {
+	r := newRig(t, 4, 3)
+	r.s.AddStore(1, rate/8)
+	for _, f := range []FlowKey{1, 2, 3} {
+		r.s.AddFlow(1, f)
+	}
+	s1 := r.add(1, Background, block, 4)
+	s2 := r.add(2, Background, block, 4)
+	s3 := r.add(3, Background, block, 4)
+	sc, f2 := r.sc(1, Background), r.fc(2, Background)
+	own := ownQuantum(sc.st)
+
+	got := []*Entry{r.next(), r.next(), r.next(), r.next()}
+	if got[0] != s1[0] || got[1] != s2[0] || got[2] != s3[0] || got[3] != s1[1] || sc.round != 1 {
+		t.Fatalf("setup dispatches = flows %d %d %d %d in round %d, want 1 2 3 1 ending in round 1",
+			got[0].Flow, got[1].Flow, got[2].Flow, got[3].Flow, sc.round)
+	}
+
+	r.s.AddStore(2, rate)
+	r.s.AddFlow(2, 4)
+	r.add(4, Background, block, 400)
+
+	// S2's overrun leaves its debt and head needing 12q, 1.5 of S's quanta.
+	over := time.Duration(12*q - r.s.charge(sc.st, block) + f2.deficit)
+	r.s.Done(s2[0], time.Duration(s2[0].charge)+over)
+	if sc.where != atCap || f2.where != inWheel {
+		t.Fatalf("after S2's overrun: S where %d, S2 where %d; want S at its cap, S2 parked", sc.where, f2.where)
+	}
+	ch := r.s.charge(sc.st, block)
+	need := ch - f2.deficit
+	parkLen := f2.due - sc.round
+	if want := rounds(need, own) - 1; parkLen != want {
+		t.Errorf("S2, owed its release round, parked %d rounds, want %d: its need of %d is %d rounds of its own %d, less the owed one",
+			parkLen, want, need, want+1, own)
+	}
+	parked, sum := f2.deficit, sc.qsum
+
+	for _, e := range []*Entry{got[0], got[2], got[3]} {
+		r.s.Done(e, time.Duration(e.charge))
+	}
+	for range 2000 {
+		e := r.next()
+		if e == s2[1] {
+			gave, relQ := int64(sc.qsum-sum), r.s.cls[Background].quantum()
+			if want := parked + gave + relQ - e.charge; f2.deficit != want {
+				t.Errorf("S2's deficit after its release dispatched its block = %d, want %d: %d when parked, %d its rounds gave, the release round's %d, %d the charge; %d dropped by the cap",
+					f2.deficit, want, parked, gave, relQ, e.charge, want-f2.deficit)
+			}
+
+			return
+		}
+		r.s.Done(e, time.Duration(e.charge))
+	}
+
+	t.Fatal("S2 never dispatched its second block")
+}
