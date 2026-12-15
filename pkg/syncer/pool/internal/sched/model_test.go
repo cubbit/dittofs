@@ -1077,6 +1077,10 @@ func (m *model) runnable(fc *mFC) {
 		fc.paid = sc.round + 1
 	}
 
+	// A flow released from a hold keeps its paid: credited in this round
+	// before the hold, it is not owed the round again.
+	credited := fc.paid == sc.round+1
+
 	// The check counts from the store's sum once it has caught up: rounds
 	// its store sat out before the refill are not owed the flow.
 	if !m.parkIfShort(fc) {
@@ -1085,7 +1089,7 @@ func (m *model) runnable(fc *mFC) {
 	}
 
 	fc.cumBase = sc.qsum
-	if behind {
+	if credited {
 		fc.cumBase += uint64(fc.cumQ)
 	}
 }
