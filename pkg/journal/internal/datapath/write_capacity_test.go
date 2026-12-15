@@ -2030,3 +2030,109 @@ func TestWriteAt_AReservationDrawCannotSpendACoveredClaim(t *testing.T) {
 		}
 	})
 }
+
+// TestWriteAt_ACoveredTakeProtectsItselfBehindAnOpenSpareHolder pins the
+// other ordering of the covered window: the reservation-drawn writer takes
+// and counts as a spare-holder first, so the covered take that follows
+// protects itself. The drawn writer then lands its first piece in the
+// covered claim, the free ready set is drained, and the covered write must
+// still answer whole on the spare its own admission held.
+func TestWriteAt_ACoveredTakeProtectsItselfBehindAnOpenSpareHolder(t *testing.T) {
+	var armed, thiefBefore, claimerBefore, thiefAfter atomic.Bool
+	thiefAtAppend, claimerAtAppend := make(chan struct{}), make(chan struct{})
+	thiefGo, claimerGo := make(chan struct{}), make(chan struct{})
+	thiefLanded, thiefDone := make(chan struct{}), make(chan struct{})
+	c, seam := newTestCore(t, func(o *coreOptions) {
+		o.beforeAppend = func() {
+			if !armed.Load() {
+				return
+			}
+			switch {
+			case thiefBefore.CompareAndSwap(false, true):
+				close(thiefAtAppend)
+				<-thiefGo
+			case claimerBefore.CompareAndSwap(false, true):
+				close(claimerAtAppend)
+				<-claimerGo
+			}
+		}
+		o.afterAppend = func() {
+			if armed.Load() && thiefAfter.CompareAndSwap(false, true) {
+				close(thiefLanded)
+				<-thiefDone
+			}
+		}
+	})
+	letThief := releaser(t, thiefGo)
+	letClaimer := releaser(t, claimerGo)
+	letThiefDone := releaser(t, thiefDone)
+	s := mustShare(t, c, 1)
+	warm, claimer, thief := testFile(1), testFile(3), testFile(5)
+	for _, f := range []core.FileID{warm, claimer, thief} {
+		if streamOf(c, f) != streamOf(c, warm) {
+			t.Fatal("the fixture's files must share one stream")
+		}
+	}
+	ctx := context.Background()
+	awaitSettledSpares(t, c, 2*testStreams+testOpeningSpares)
+	if _, err := c.WriteAt(ctx, s, warm, 0, make([]byte, 8), 1); err != nil {
+		t.Fatalf("the warm-up write: %v", err)
+	}
+	awaitSettledSpares(t, c, 2*testStreams)
+	room := c.Streams().For(warm).Room()
+	claimAsk := room - 512
+	claim := recordBytes(claimAsk) + format.CatalogEntrySize
+	thiefLeft := room - claim
+	if thiefLeft <= 0 || thiefLeft >= room {
+		t.Fatalf("the claimer leaves %d of room %d, want a partly covered thief", thiefLeft, room)
+	}
+	thiefAsk := thiefLeft + 120
+	if err := seam.Schedule(kit.Failing(kit.OpAllocate, "*", 0, errMakeSpares)); err != nil {
+		t.Fatalf("Schedule: %v", err)
+	}
+	r := reserve(t, c, s, capacity.WriteCharge(thiefAsk, testSegmentCap), 1)
+	t.Cleanup(r.Release)
+
+	armed.Store(true)
+	thiefErr := make(chan error, 1)
+	go func() {
+		_, err := c.WriteReserved(ctx, s, r, thief, 0, make([]byte, thiefAsk), 1)
+		thiefErr <- err
+	}()
+	within(t, thiefAtAppend, "the drawn writer reaching its append")
+	claimerErr := make(chan error, 1)
+	go func() {
+		_, err := c.WriteAt(ctx, s, claimer, 0, make([]byte, claimAsk), 1)
+		claimerErr <- err
+	}()
+	within(t, claimerAtAppend, "the covered take reaching its append")
+
+	letThief()
+	within(t, thiefLanded, "the drawn writer landing its first piece")
+	var leftover *segment.Hold
+	if n := int(c.pool.ReadyContent()); n > 0 {
+		drain, derr := c.pool.Hold(n, 0)
+		if derr != nil {
+			t.Fatalf("draining the leftover ready spares: %v", derr)
+		}
+		leftover = drain
+	}
+	if leftover != nil {
+		defer leftover.Close()
+	}
+
+	letClaimer()
+	errClaim := <-claimerErr
+	if errClaim != nil {
+		if recs := fileWrites(t, seam, claimer); len(recs) > 0 {
+			t.Fatalf("the claiming write was refused mid-flight past %d landed records: %v", len(recs), errClaim)
+		}
+		t.Fatalf("the claiming write: %v, want nil", errClaim)
+	}
+	letThiefDone()
+	if err := <-thiefErr; err != nil {
+		t.Fatalf("the drawn write: %v", err)
+	}
+	readBack(t, c, claimer, 0, claimAsk)
+	readBack(t, c, thief, 0, thiefAsk)
+}

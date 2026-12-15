@@ -182,6 +182,13 @@ func TestUnreservedTakesBorrowAgainstAnOpenSlackHold(t *testing.T) {
 	}
 }
 
+// emptyHandle is a covered write's handle in its own storage.
+func emptyHandle(p *Pool) *Hold {
+	h := new(Hold)
+	p.HandleInto(h)
+	return h
+}
+
 // TestATransferredSlackSpareServesTheReceivingHold checks the covered
 // write's protection: a spare-holding take can hand one borrowed spare to
 // an empty handle, and the receiver's roll takes it ahead of every
@@ -193,7 +200,7 @@ func TestATransferredSlackSpareServesTheReceivingHold(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Hold(2,1): %v", err)
 	}
-	to := pool.Handle()
+	to := emptyHandle(pool)
 	if to == nil {
 		t.Fatal("Handle returned nil on a started pool")
 	}
@@ -234,7 +241,7 @@ func TestHoldIsEmptyOnlyUntilATransferFillsIt(t *testing.T) {
 	if real.IsEmpty() {
 		t.Fatal("a real hold is empty, want it classified as a hold")
 	}
-	empty := pool.Handle()
+	empty := emptyHandle(pool)
 	if !empty.IsEmpty() {
 		t.Fatal("a fresh handle is not empty")
 	}

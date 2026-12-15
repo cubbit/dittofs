@@ -441,14 +441,18 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	// decision: the grant borrows the reservation's hold rather than closing
 	// it when the write returns, because the spares it carries belong to the
 	// reservation and serve its later writes: a write that rolls hands one
-	// over, and the rest stay held until Release. It names no stream and holds
-	// no room: a reservation's writes land on their files' own streams, and
-	// its ask was charged to the journal's maximum rather than to a stream's
-	// room.
-	return &Grant{
+	// over, and the rest stay held until Release. Draw names no stream and
+	// holds no room: a reservation's writes land on their files' own streams,
+	// and its ask was charged to the journal's maximum rather than to a
+	// stream's room. The datapath's Cover attaches the stream's lane to the
+	// grant it returns, so the draw can protect the covered claims it may
+	// displace.
+	g := &Grant{
 		c: r.c, tag: r.tag, bytes: bytes, left: bytes,
-		hold: r.hold, version: v, reservation: r, heldEntries: int64(pieces),
-	}, nil
+		version: v, reservation: r, heldEntries: int64(pieces),
+	}
+	g.hold.Store(r.hold)
+	return g, nil
 }
 
 // WriteCharge is the record bytes one write of payload bytes can append into

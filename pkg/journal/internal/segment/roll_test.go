@@ -441,7 +441,8 @@ func TestRollRefusedWithAnEmptyPoolMakesNoSeamCall(t *testing.T) {
 
 	// An empty hold is the covered write's handle: its roll answers exactly
 	// as the unreserved one above, never as a hold's miss.
-	empty := e.pool.Handle()
+	empty := new(segment.Hold)
+	e.pool.HandleInto(empty)
 	leads, err = e.s.AppendRoll(h, body, segment.Roll{Hold: empty})
 	empty.Close()
 	assertJournalRefusal(t, "the refused roll under an empty hold", err, 4096)

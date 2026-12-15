@@ -827,12 +827,6 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 	return &Hold{p: p, left: n, slack: slack}, nil
 }
 
-// Handle returns an empty hold: a covered write's seat for a spare a
-// spare-holding take may transfer to it. It holds nothing, so its Take
-// answers as an unreserved one until a transfer fills it. A stopped pool
-// answers at the take, as it does for any hold.
-func (p *Pool) Handle() *Hold { return &Hold{p: p, empty: true} }
-
 // HandleInto seats a covered write's empty handle in the caller's own
 // storage, so a grant carries it without an allocation of its own.
 func (p *Pool) HandleInto(h *Hold) { *h = Hold{p: p, empty: true} }

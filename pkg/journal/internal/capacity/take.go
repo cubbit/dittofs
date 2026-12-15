@@ -16,7 +16,6 @@ import (
 	"context"
 	"errors"
 	"math"
-	"sync"
 	"sync/atomic"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -360,13 +359,18 @@ func (c *Capacity) SetTakeHook(h func()) {
 // Grant is one admitted write's reservation: the record bytes held against
 // the share's limit and the journal's maximum, the room granted on its
 // stream, and the content spares held for the bytes beyond that room. The
-// append that asked for it owns it; a spare-holding take may top up its
-// hold from another goroutine, which holdMu orders.
+// append that asked for it owns it; a spare-holding take may top up a
+// covered grant's hold from another goroutine, which the grant's atomic
+// life and hold pointer order.
 //
-// decision: a Grant carries one lock of its own, holdMu, because a
-// spare-holding take tops up a covered grant's hold while that grant's
-// append may release it. Every other field moves under its Capacity's
-// mutex, whose domain the grant's stream shares.
+// decision: the hold's protection state is atomic rather than guarded by a
+// grant mutex, so no capacity-domain lock is acquired under one: the pool's
+// lock and the lane's are the capacity domain's (RFC 1 §8.3), and a grant
+// lock held across either would be a second lock of that domain. The
+// protector and Release each set their bit with one atomic read-modify-write;
+// the second to run sees the first's bit and closes the handle, so a
+// transferred spare is never stranded. Overturned by a lock order that can
+// move a grant's hold under the capacity mutex instead.
 type Grant struct {
 	c      *Capacity
 	tag    core.ShareTag
@@ -397,19 +401,15 @@ type Grant struct {
 	handle segment.Hold
 	// hold is the pool's hold for the spares, nil when the write fit the
 	// room. A covered grant carries its empty handle here, so a
-	// spare-holding take can transfer a borrowed spare into it.
-	hold *segment.Hold
-	// holdMu guards hold, protected and released against a spare-holding
-	// take topping the grant up while its write releases. It is a leaf: no
-	// capacity-domain lock is taken under it; the pool's own mutex is
-	// another domain.
-	holdMu sync.Mutex
-	// protected marks a covered grant whose hold carries a transferred
-	// spare; guarded by holdMu. spareHolder marks a grant counted in its
-	// lane's spareHolders, and coveredReg one seated in the lane's covered
-	// registry; a protected covered grant is both. spareHolder is guarded
-	// by holdMu, coveredReg is written before the grant is published.
-	protected   bool
+	// spare-holding take can transfer a borrowed spare into it. Atomic
+	// because a protector and Release read it while self-protection
+	// replaces it.
+	hold atomic.Pointer[segment.Hold]
+	// life carries grantReleased, grantProtected and grantProtecting.
+	life atomic.Uint32
+	// spareHolder marks a grant counted in its lane's spareHolders, and
+	// coveredReg one seated in the lane's covered registry. Both are set
+	// before the grant is published and read by its own release.
 	spareHolder bool
 	coveredReg  bool
 
@@ -428,10 +428,50 @@ type Grant struct {
 	// pendingEntries its Take reserved. Either way a plain write beside it sees
 	// them spent only once the index holds the piece.
 	heldEntries int64
-
-	// released reports the first Release, making the later ones no-ops.
-	released bool
 }
+
+const (
+	grantReleased uint32 = 1 << iota
+	grantProtected
+	grantProtecting
+)
+
+// claimProtection wins the one protection of a covered grant. It answers
+// false when the grant is released, already protected, or another
+// protector is filling its hold.
+func (g *Grant) claimProtection() (*segment.Hold, bool) {
+	for {
+		st := g.life.Load()
+		if st&(grantReleased|grantProtected|grantProtecting) != 0 {
+			return nil, false
+		}
+		if g.life.CompareAndSwap(st, st|grantProtecting) {
+			return g.hold.Load(), true
+		}
+	}
+}
+
+// finishProtection settles a claim: a transferred spare is the grant's
+// protection, and one transferred after Release has read the grant is
+// returned here. The caller holds no lock.
+func (g *Grant) finishProtection(to *segment.Hold, transferred bool) {
+	if !transferred {
+		g.life.And(^grantProtecting)
+		return
+	}
+	old := g.life.Or(grantProtected)
+	g.life.And(^grantProtecting)
+	if old&grantReleased != 0 {
+		to.Close()
+	}
+}
+
+// isProtected reports whether the grant's hold carries a transferred or
+// self-held spare.
+func (g *Grant) isProtected() bool { return g.life.Load()&grantProtected != 0 }
+
+// isReleased reports whether Release has begun.
+func (g *Grant) isReleased() bool { return g.life.Load()&grantReleased != 0 }
 
 // Take is the one admission function: it reserves r's record bytes against
 // the share's limit, the journal's maximum and the stream's room in one
@@ -676,14 +716,13 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// exceed the pieces sized here.
 	roomLeft := roomNow - ln.room.Load()
 	var (
-		roomPart     int64 // the room bytes this grant covers
-		sparesN      int   // the spares the pieces beyond the room need, slack included
-		slack        int   // the spares of them beyond the split: held, never seated against the maximum
-		covered      bool  // the whole write sits in the room: a spare-holder can displace it
-		selfProtect  bool
-		spareHolder  bool // the grant holds spares: it can displace a covered claim
-		victims      []*Grant
-		protectCover int // the pool's free spares the protection may draw, snapshotted in the section
+		roomPart    int64 // the room bytes this grant covers
+		sparesN     int   // the spares the pieces beyond the room need, slack included
+		slack       int   // the spares of them beyond the split: held, never seated against the maximum
+		covered     bool  // the whole write sits in the room: a spare-holder can displace it
+		selfProtect bool
+		spareHolder bool // the grant holds spares: it can displace a covered claim
+		victims     []*Grant
 	)
 	switch {
 	case r.Payload <= roomLeft:
@@ -696,19 +735,22 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		// room, and two takes can never grant one window; clamped at the
 		// room left, the ledger claims no window an earlier grant holds.
 		// The spare count and the journal-maximum seats below keep no
-		// slack either: the piece a displaced write draws beyond them is
-		// the unreserved roll of the window above.
+		// slack of their own: a covered write's protection is borrowed
+		// only while a spare-holder is open on its lane.
 		//
 		// decision: a covered write carries an empty hold, not a spare. A
 		// spare-holding take transfers one borrowed spare into each
 		// covered claim open on its lane, so the roll a displaced covered
 		// write draws is reserved; a covered take that finds a
-		// spare-holder already open holds the spare itself. The
-		// protection rides only while the pool's snapshot can serve the
-		// whole hold: in the tight regime the grant stays empty and the
-		// window stays open, the same waiver the spare-holder's own
-		// slack takes. Withdrawn when an admission may take the
-		// protection from holds ahead of an unreserved take instead.
+		// spare-holder already open holds the spare itself. A pool that
+		// cannot serve the protection refuses the take or the displacer
+		// at admission, so the window is closed in the tight regime too.
+		//
+		// decision: while a spare-holder is open, every covered take on
+		// its lane borrows one free content spare, so a run of covered
+		// writes can borrow the pool's whole free content stock; a pool
+		// with none left refuses those takes. Withdrawn when admission
+		// can bound the borrows a lane has outstanding.
 		roomPart = min64(bytes+format.CatalogEntrySize, max(roomLeft, 0))
 	case roomLeft > 0:
 		spareHolder = true
@@ -725,11 +767,10 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		// is held for that one piece and returns with the grant's at
 		// Release when nothing displaced the write; a held spare costs
 		// the pool only while the write is in flight. The whole-record
-		// covered case above keeps none: a claim the room covers whole
-		// dies only with the segment whole, and the window that leaves —
-		// its piece landing after a seal — draws on the spare pool at the
-		// moment it landed, an amount the sealer's own accounting names
-		// and no admission can hold for the write in flight.
+		// covered case above holds none of its own: its protection is a
+		// borrowed spare transferred only while a spare-holder is open
+		// on its lane, and it is likewise never seated against the
+		// journal's maximum.
 		//
 		// The slack spare is held but never seated against the journal's
 		// maximum below: the pool excludes it from its content goal, so the
@@ -1008,29 +1049,28 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 		g = &Grant{
 			c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
 			bytes: bytes, left: bytes, roomPart: roomPart, version: v, heldEntries: adds,
-			coveredReg: true,
 		}
-		if c.cfg.HandleInto != nil {
+		if c.cfg.HandleInto != nil && c.cfg.TransferSlack != nil {
 			c.cfg.HandleInto(&g.handle)
-			g.hold = &g.handle
+			g.hold.Store(&g.handle)
+			g.coveredReg = true
+			// The claim and its registration are one step: a thief that takes
+			// after this section sees the grant, and one that took before it is
+			// already counted in spareHolders.
+			if ln.covered == nil {
+				ln.covered = map[*Grant]struct{}{}
+			}
+			ln.covered[g] = struct{}{}
+			selfProtect = ln.spareHolders.Load() > 0
 		}
-		// The claim and its registration are one step: a thief that takes
-		// after this section sees the grant, and one that took before it is
-		// already counted in spareHolders.
-		if ln.covered == nil {
-			ln.covered = map[*Grant]struct{}{}
-		}
-		ln.covered[g] = struct{}{}
-		selfProtect = ln.spareHolders > 0
 	}
 	if spareHolder {
 		// The take can displace every covered claim open on the lane, so
 		// it names them now and protects them once its own hold is served.
-		ln.spareHolders++
-		for v := range ln.covered {
-			victims = append(victims, v)
+		ln.spareHolders.Add(1)
+		for victim := range ln.covered {
+			victims = append(victims, victim)
 		}
-		protectCover = max(readySnap-c.pendingSeats, 0)
 	}
 	ln.room.Add(roomPart)
 	c.reserved.Add(bytes)
@@ -1051,17 +1091,11 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 
 	if spareHolder {
 		victims = unprotected(victims)
-		// decision: the victims' spares ride the hold only while the
-		// pool's snapshot can serve the whole of it, all or nothing: one
-		// victim more than the pool can serve drops the protection for
-		// every one of them, and the thief takes exactly as before. A
-		// tight pool waives it, and the covered grants it could displace
-		// keep the window the covered case names. Withdrawn when an
-		// admission may take the protection from holds ahead of an
-		// unreserved take instead.
-		if readySpares(protectCover, sparesN+len(victims)) < sparesN+len(victims) {
-			victims = nil
-		}
+		// decision: the victims' spares ride the hold all or nothing. A
+		// pool that cannot serve the whole hold refuses the displacer at
+		// admission, before it lands a byte, rather than let it spend a
+		// covered claim it cannot protect. A hold that loses a race is
+		// retried whole and then refuses the take the same way.
 	}
 
 	// The spares the bytes need, held after the section released. A granted
@@ -1077,18 +1111,15 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if sparesN > 0 {
 		hold, err := c.cfg.Hold(sparesN+len(victims), slack+len(victims))
 		if err != nil && len(victims) > 0 {
-			// The protection's hold can lose a race to another hold:
-			// retry the write's own split alone rather than refuse the
-			// write whole for a spare it could have done without.
-			victims = nil
-			hold, err = c.cfg.Hold(sparesN, slack)
+			// The protection's hold can lose a race to another hold. Retry
+			// it whole: a displacer that cannot protect the covered claims
+			// it would spend must not proceed without their spares.
+			hold, err = c.cfg.Hold(sparesN+len(victims), slack+len(victims))
 		}
 		c.clearSeats(seats)
 		if err != nil {
 			if spareHolder {
-				ln.mu.Lock()
-				ln.spareHolders--
-				ln.mu.Unlock()
+				ln.spareHolders.Add(-1)
 			}
 			c.releaseReservation(ln, r.Tag, roomPart, bytes, r.ShareLimit > 0)
 			// The entries this take admitted are refused with it: they never
@@ -1105,26 +1136,22 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			}
 			return nil, err
 		}
-		for _, v := range victims {
-			v.holdMu.Lock()
-			if !v.released && !v.protected && v.hold != nil && c.cfg.TransferSlack != nil {
-				if c.cfg.TransferSlack(hold, v.hold) {
-					v.protected = true
-					c.countSpareHolder(v)
-				}
-			}
-			v.holdMu.Unlock()
-		}
-		return &Grant{
+		c.protect(hold, victims)
+		g := &Grant{
 			c: c, tag: r.Tag, stream: r.Stream, lane: ln, limited: r.ShareLimit > 0,
-			bytes: bytes, left: bytes, roomPart: roomPart, spares: sparesN, hold: hold,
+			bytes: bytes, left: bytes, roomPart: roomPart, spares: sparesN,
 			version: v, heldEntries: adds, spareHolder: spareHolder,
-		}, nil
+		}
+		g.hold.Store(hold)
+		return g, nil
 	}
 
 	if covered {
 		if selfProtect {
-			c.selfProtect(g)
+			if err := c.selfProtect(g); err != nil {
+				c.abortCovered(ctx, g, adds, err)
+				return nil, err
+			}
 		}
 		return g, nil
 	}
@@ -1138,60 +1165,99 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 
 // selfProtect holds one borrowed spare for a covered grant.
 //
-// decision: a covered take that finds a spare-holder open protects itself
-// only while the pool can serve the spare. A tight pool leaves it
-// unprotected, the same waiver a spare-holding take's protection takes,
-// and the window the covered case names stays open. Withdrawn when an
-// admission may take the protection from holds ahead of an unreserved
-// take instead.
-func (c *Capacity) selfProtect(g *Grant) {
-	if c.cfg.ReadySpares() < 1 {
-		return
-	}
+// decision: a covered take that finds a spare-holder open must hold its
+// own spare; a pool that cannot serve it refuses the take at admission,
+// before a byte lands, rather than leave it an unreserved roll. The
+// protection is what makes the covered case's guarantee hold in the tight
+// regime too.
+func (c *Capacity) selfProtect(g *Grant) error {
 	h, err := c.cfg.Hold(1, 1)
 	if err != nil {
-		return
+		// A hold that lost a race is retried whole; a second failure
+		// refuses the covered take rather than leave it an unreserved
+		// roll behind an open spare-holder.
+		h, err = c.cfg.Hold(1, 1)
+		if err != nil {
+			return err
+		}
 	}
-	g.holdMu.Lock()
-	if g.protected {
-		g.holdMu.Unlock()
-		h.Close()
-		return
+	for {
+		st := g.life.Load()
+		if st&(grantReleased|grantProtected|grantProtecting) != 0 {
+			h.Close()
+			return nil
+		}
+		if g.life.CompareAndSwap(st, st|grantProtecting) {
+			break
+		}
 	}
-	old := g.hold
-	g.hold = h
-	g.protected = true
-	c.countSpareHolder(g)
-	g.holdMu.Unlock()
+	old := g.hold.Swap(h)
+	g.life.Or(grantProtected)
+	g.life.And(^grantProtecting)
 	if old != nil {
 		old.Close()
 	}
+	return nil
 }
 
-// countSpareHolder marks g as a spare-holder and counts it on its lane,
-// once. The caller holds g.holdMu.
-func (c *Capacity) countSpareHolder(g *Grant) {
-	if g.spareHolder {
+// protect transfers one borrowed spare from hold into each victim still
+// open and unprotected. The transfer runs outside the victim's state
+// atomics because the pool's lock is of the capacity domain (RFC 1 §8.3);
+// the claim bit keeps two protectors from filling one hold, and Release's
+// bit makes the loser of the race close the handle.
+func (c *Capacity) protect(hold *segment.Hold, victims []*Grant) {
+	if c.cfg.TransferSlack == nil {
 		return
 	}
-	g.spareHolder = true
-	g.lane.mu.Lock()
-	g.lane.spareHolders++
-	g.lane.mu.Unlock()
+	for _, v := range victims {
+		to, ok := v.claimProtection()
+		if !ok {
+			continue
+		}
+		if to == nil {
+			v.finishProtection(nil, false)
+			continue
+		}
+		v.finishProtection(to, c.cfg.TransferSlack(hold, to))
+	}
 }
 
 // unprotected returns the grants a spare-holding take can still protect:
-// open and not already carrying a transferred spare.
+// open, not already carrying a transferred spare, and not being filled by
+// another protector.
 func unprotected(victims []*Grant) []*Grant {
 	open := victims[:0]
 	for _, v := range victims {
-		v.holdMu.Lock()
-		if !v.released && !v.protected {
+		if v.life.Load()&(grantReleased|grantProtected|grantProtecting) == 0 && v.hold.Load() != nil {
 			open = append(open, v)
 		}
-		v.holdMu.Unlock()
 	}
 	return open
+}
+
+// abortCovered undoes a covered take whose protection could not be
+// installed: no byte was appended, so the room, the reservation and the
+// entries go back, and the handle is closed against a protector that may
+// have filled it.
+func (c *Capacity) abortCovered(ctx context.Context, g *Grant, adds int64, err error) {
+	g.life.Or(grantReleased)
+	h := g.hold.Swap(nil)
+	if h != nil {
+		h.Close()
+	}
+	ln := g.lane
+	ln.mu.Lock()
+	delete(ln.covered, g)
+	ln.mu.Unlock()
+	c.releaseReservation(ln, g.tag, g.roomPart, g.bytes, g.limited)
+	if adds > 0 {
+		c.mu.Lock()
+		c.pendingEntries.Store(max(c.pendingEntries.Load()-adds, 0))
+		c.mu.Unlock()
+	}
+	if ns := asNoSpace(err); ns != nil {
+		_ = c.refuse(ctx, *ns)
+	}
 }
 
 // Cover makes g, a grant drawn from a reservation, a spare-holder on its
@@ -1199,43 +1265,47 @@ func unprotected(victims []*Grant) []*Grant {
 // a spare-holder until its Release, so a covered take that arrives while
 // it is in flight protects itself.
 //
-// decision: the draw's protection rides only while the pool can serve the
-// whole of it. A tight pool waives it and the draw takes as before, and
-// the covered grants it could displace keep the window the covered case
-// names. Withdrawn when an admission may take the protection from holds
-// ahead of an unreserved take instead.
-func (c *Capacity) Cover(g *Grant, stream int) {
+// decision: the draw's protection rides only while the pool's snapshot
+// can serve the whole of it. A reservation's writes are promised against
+// every limit once the reservation holds enough, so a tight pool waives
+// the protection rather than refuse the draw; a hold that passes the
+// snapshot but loses a race is retried whole and then refuses the draw.
+// The waived window is the covered case's, and only the reservation's
+// contract keeps it open.
+func (c *Capacity) Cover(g *Grant, stream int) error {
 	c.mu.Lock()
 	ln := c.ensureLane(stream)
 	c.mu.Unlock()
 	ln.mu.Lock()
-	ln.spareHolders++
+	if !g.spareHolder {
+		g.spareHolder = true
+		ln.spareHolders.Add(1)
+	}
 	victims := make([]*Grant, 0, len(ln.covered))
 	for v := range ln.covered {
 		victims = append(victims, v)
 	}
 	ln.mu.Unlock()
 	g.lane = ln
-	g.spareHolder = true
+	if c.cfg.TransferSlack == nil {
+		return nil
+	}
 	victims = unprotected(victims)
 	if len(victims) == 0 || c.cfg.ReadySpares() < len(victims) {
-		return
+		return nil
 	}
 	h, err := c.cfg.Hold(len(victims), len(victims))
 	if err != nil {
-		return
-	}
-	for _, v := range victims {
-		v.holdMu.Lock()
-		if !v.released && !v.protected && v.hold != nil && c.cfg.TransferSlack != nil {
-			if c.cfg.TransferSlack(h, v.hold) {
-				v.protected = true
-				c.countSpareHolder(v)
-			}
+		// Retry the protection whole; a second failure refuses the draw
+		// rather than let it displace a covered claim unprotected.
+		h, err = c.cfg.Hold(len(victims), len(victims))
+		if err != nil {
+			return err
 		}
-		v.holdMu.Unlock()
 	}
+	c.protect(h, victims)
 	h.Close()
+	return nil
 }
 
 // seedFor seeds tag's own record-byte figure from the set's pair once per
@@ -1398,7 +1468,7 @@ func (c *Capacity) RetiredEverySeeded() {
 // hold each write's n plus RecordBytes(0), when the clamp never fires, or by
 // an exact-size signal the write can pass.
 func (g *Grant) Wrote(n int64) {
-	if g.released || n <= 0 {
+	if g.isReleased() || n <= 0 {
 		return
 	}
 	left := min(n, g.left)
@@ -1489,21 +1559,17 @@ func (c *Capacity) Landed(tag core.ShareTag, n int64) {
 // the reservation's, and its later writes draw on them. It is idempotent — a
 // second Release does nothing.
 func (g *Grant) Release() {
-	g.holdMu.Lock()
-	if g.released {
-		g.holdMu.Unlock()
+	if g.life.Or(grantReleased)&grantReleased != 0 {
 		return
 	}
-	g.released = true
 	counted, registered := g.spareHolder, g.coveredReg
-	g.holdMu.Unlock()
 	if g.lane != nil && (counted || registered) {
 		g.lane.mu.Lock()
 		if registered {
 			delete(g.lane.covered, g)
 		}
 		if counted {
-			g.lane.spareHolders--
+			g.lane.spareHolders.Add(-1)
 		}
 		g.lane.mu.Unlock()
 	}
@@ -1512,12 +1578,8 @@ func (g *Grant) Release() {
 		return
 	}
 	g.c.releaseReservation(g.lane, g.tag, g.roomPart, g.left, g.limited)
-	g.holdMu.Lock()
-	h := g.hold
-	protected := g.protected
-	g.hold = nil
-	g.holdMu.Unlock()
-	if h != nil && (counted || protected) {
+	h := g.hold.Swap(nil)
+	if h != nil && (counted || g.isProtected()) {
 		h.Close()
 	}
 	// The entries this write's pieces never published go back to the pending
@@ -1633,7 +1695,7 @@ func (g *Grant) releaseEntries() {
 // Hold returns the pool's hold the grant carries: an empty handle for a
 // covered grant, which a spare-holding take may fill; the reservation's
 // hold for a drawn grant; and nil for a rig that wires no pool.
-func (g *Grant) Hold() *segment.Hold { return g.hold }
+func (g *Grant) Hold() *segment.Hold { return g.hold.Load() }
 
 // Drawn reports whether the grant was drawn from a reservation rather than
 // taken by the admission: a drawn grant's write appends against a hold that

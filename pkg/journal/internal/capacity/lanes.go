@@ -58,9 +58,11 @@ type lane struct {
 	// covered is the lane's open covered grants: the writes a
 	// spare-holding take can displace and must protect. Guarded by mu.
 	covered map[*Grant]struct{}
-	// spareHolders counts the lane's open grants that hold spares: while
-	// one is open, a covered take protects itself. Guarded by mu.
-	spareHolders int
+	// spareHolders counts the lane's open grants that can displace a
+	// covered claim: a take whose bytes pass the room, and a reservation
+	// draw. While one is open, a covered take protects itself. It is atomic
+	// because a grant's release moves it without the lane lock.
+	spareHolders atomic.Int64
 
 	// versions is the version credit the lane holds, counted in
 	// heldVersions; drawn is what the lane's takes drew of it since the last
@@ -263,6 +265,14 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 		ln.mu.Unlock()
 		return nil, pre, nil
 	}
+	// A covered take behind an open spare-holder protects itself, which
+	// needs the section's cleanup if the protection cannot be installed:
+	// leave the lane to it. A thief that opens after this section sees the
+	// registration below and protects the grant itself.
+	if c.cfg.HandleInto != nil && c.cfg.TransferSlack != nil && ln.spareHolders.Load() > 0 {
+		ln.mu.Unlock()
+		return nil, pre, nil
+	}
 	v, err := c.cfg.DrawVersion()
 	if err != nil {
 		// The counter refused under the lane's credit: a limit lowered since
@@ -279,20 +289,20 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	roomPart := min64(bytes+format.CatalogEntrySize, roomLeft)
 	g := &Grant{
 		c: c, tag: r.Tag, stream: r.Stream, lane: ln, bytes: bytes, left: bytes,
-		roomPart: roomPart, version: v, heldEntries: adds, coveredReg: true,
+		roomPart: roomPart, version: v, heldEntries: adds,
 	}
-	if c.cfg.HandleInto != nil {
+	if c.cfg.HandleInto != nil && c.cfg.TransferSlack != nil {
 		c.cfg.HandleInto(&g.handle)
-		g.hold = &g.handle
+		g.hold.Store(&g.handle)
+		g.coveredReg = true
+		// The claim and its registration are one step: a thief that takes
+		// after this section sees the grant, and one that took before it is
+		// already counted in spareHolders.
+		if ln.covered == nil {
+			ln.covered = map[*Grant]struct{}{}
+		}
+		ln.covered[g] = struct{}{}
 	}
-	// The claim and its registration are one step: a thief that takes
-	// after this section sees the grant, and one that took before it is
-	// already counted in spareHolders.
-	if ln.covered == nil {
-		ln.covered = map[*Grant]struct{}{}
-	}
-	ln.covered[g] = struct{}{}
-	selfProtect := ln.spareHolders > 0
 	ln.room.Add(roomPart)
 	ln.versions.Add(^uint64(0))
 	ln.drawn++
@@ -300,8 +310,5 @@ func (c *Capacity) takeLane(ctx context.Context, r Request) (*Grant, indexCheck,
 	ln.mu.Unlock()
 	c.reserved.Add(bytes)
 	c.reservedTagged.Add(r.Tag, bytes)
-	if selfProtect {
-		c.selfProtect(g)
-	}
 	return g, indexCheck{}, nil
 }
