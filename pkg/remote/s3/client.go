@@ -268,7 +268,8 @@ func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters
 }
 
 // uriEncode escapes every byte of s but the unreserved ones, as the SDK's rules
-// escape a bucket on the path.
+// escape a bucket on the path, but always in two hex digits, which the SDK's
+// rules drop below 0x10.
 func uriEncode(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
