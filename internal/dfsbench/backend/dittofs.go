@@ -97,8 +97,7 @@ const (
 	dittofsAdminPass = "dfsbench-admin-pw"
 	// The node's identity and the passphrase of its key files, fixed
 	// literals by the same convention: the setup wipes the state every run,
-	// so no two runs share an installation. dfs init still refuses a file
-	// without node.id ("node.id is not set").
+	// so no two runs share an installation.
 	dittofsNodeID        = "0b9f6a1e-3c2d-4e5f-8a7b-1c2d3e4f5a6b"
 	dittofsKeyPassphrase = "dfsbench-key-passphrase"
 )

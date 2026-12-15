@@ -118,20 +118,16 @@ Rules that catch people out:
 
 ## Not working as documented yet
 
-> **Not working as documented yet.** Four keys behave differently from
+> **Not working as documented yet.** Three keys behave differently from
 > [the table below](#the-keys) on this version:
 >
 > - `dfs config validate` refuses a file without `keys.protocol`, while `dfs init`
 >   and `dfs start` run without it.
-> - `dfs init` refuses a file without `node.id`, with `node.id is not set`,
->   because it opens the metadata store under that identity before it creates
->   one. `dfs start` and `dfs reset-admin` take it from the journals' `node-id`
->   files.
 > - `dfs start` fails on `metrics.listen: off`, because it tries to bind `off` as an
 >   address.
 > - `api.listen` takes one address: the node refuses to start with a second.
 >
-> `dfs config validate` passes the last three of these, and also passes overlapping
+> `dfs config validate` passes the last two of these, and also passes overlapping
 > `adapters.listen` entries: only `dfs start` refuses them. So a clean `validate`
 > does not yet promise a clean start.
 
@@ -143,7 +139,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 
 | Key | Type | Default | What it sets |
 | --- | --- | --- | --- |
-| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. `dfs init` needs it today: see [above](#not-working-as-documented-yet). |
+| `node.id` | UUID | none; the journals' `node-id` files remember it | The node's identity. Generate it once and never change it. Left unset, `dfs init` generates it and writes it to every journal's `node-id` file; `dfs start --initialise-if-empty` still refuses an unset one on empty storage. |
 | `node.roles` | list of `protocol`, `storage` | `[protocol, storage]` | The node's roles. Both is the only accepted value today; a repeated role is refused. |
 | `metadata.backend` | `badger` or `foundationdb` | `badger` | Which metadata store to use. Only the block it names is read; a key of the other block is refused. |
 | `metadata.badger.path` | path | `metadata` in the state directory | Badger's directory. Put it on a filesystem apart from every journal: `dfs start` warns of a Badger directory on a journal's filesystem, since a journal that fills the filesystem would crash the store, and a journal has no maximum to set yet that would keep it from filling it. |
