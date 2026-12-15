@@ -261,7 +261,7 @@ so that subtasks and tests can cite them. A section cited with no RFC named is R
 | R18 | "§9.1 loss verifier": unstable writes, the sync window holding them failed, then `COMMIT` succeeds with a verifier different from the writes', the client resends and the data reads back | test row | §13 | T16.2 |
 | R19 | "§9.1 failed stable write *(1 node)*" on the composed node: the journal sync failed under a `FILE_SYNC` `WRITE` is `NFS4ERR_DELAY` / `NFS3ERR_JUKEBOX`, and the resent `WRITE` succeeds and reads back | test row | §13 | T16.2 |
 | R20 | "§11.5 full journal"'s steps a single node without a remote tier can run, for the journal full and for one share's journal limit reached alike, as RFC 8 §10.2's table answers both: while the share's sync and repack can free room, bytes an overwrite or a removal left unreclaimed, `NFS4ERR_DELAY` (v4) and `NFS3ERR_JUKEBOX` (v3), never turned into `NOSPC` because a deadline ran out, and the writes succeed once room returns; with nothing either can free, every held byte live data, `NFS4ERR_NOSPC` / `NFS3ERR_NOSPC` at once; a user quota exceeded `NFS4ERR_DQUOT` at once, a project and a share-wide quota `NFS4ERR_NOSPC` at once | test row | §13; RFC 8 §10.2 | T16.2 |
-| R21 | N17 on one node: a stability reply waits for its range's journal sync, for the existence commit of every pending overwrite of committed content in it, never for an append's or hole fill's, and, where its range covers committed content, for a recorded sync mark covering the sync; a transient capacity refusal is retry-later as long as it lasts, never "no space" because a deadline passed; only a logical quota or a permanent cause is answered at once | invariant | §12 (N17) | T16.2 |
+| R21 | N17 on one node: a stability reply waits for its range's journal sync, for the existence commit of every pending overwrite of committed content in it, never for an append's or hole fill's, and, where its range covers committed content, for a recorded sync mark covering the sync; a transient capacity refusal is retry-later as long as it lasts, never "no space" because a deadline passed; only a logical quota or a permanent cause is answered at once; a `SETATTR` that grows a file is answered once its journal record is durable, its existence commit following lazily | invariant | §12 (N17) | T16.2 |
 | R22 | N23: a loss of unstable writes reaches the next `COMMIT` as a changed verifier, never a success under the old one | invariant | §12 (N23) | T16.2 |
 
 **Identity and authorization over NFSv4 on the composed node**
@@ -541,9 +541,13 @@ in a subtask (§9, gap 8).
   stable reply before the sync, R17); 10^4 `FILE_SYNC` appends under a held KV commit, every reply
   arriving (catches an append waiting on a metadata transaction, R21); an overwrite under the held
   commit answered only after release (catches an overwrite answered before its existence commit,
-  R21); a `FILE_SYNC` overwrite of committed bytes answered, then `Crash`, reading back the new
-  bytes (catches a reply before the sync mark covering it is recorded, R21); a failed sync window then `COMMIT` (catches a loss answered as an error or under the old
-  verifier, R18, R22); a failed sync under `FILE_SYNC` (R19); the journal filled, a write answered
+  R21); a `SETATTR` of `size` growing a file with no group commit of its own in flight, under
+  the held commit and before the self-fence threshold, answered before release, and reading back
+  the new size after a `Crash` (catches a grow waiting for its existence commit, or answered
+  before its journal record is durable, R21); a `FILE_SYNC` overwrite of committed bytes
+  answered, then `Crash`, reading back the new bytes (catches a reply before the sync mark
+  covering it is recorded, R21); a failed sync window then `COMMIT` (catches a loss answered as
+  an error or under the old verifier, R18, R22); a failed sync under `FILE_SYNC` (R19); the journal filled, a write answered
   `NFS4ERR_DELAY` and `NFS3ERR_JUKEBOX` with the clock past the deadline (catches "no space" at a
   deadline, R20, R21); the journal filled with every held byte live, a write answered `NOSPC` at
   once (catches a refusal nothing can free answered retry, R20); each quota (catches a quota

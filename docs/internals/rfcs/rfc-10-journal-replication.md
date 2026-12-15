@@ -319,7 +319,7 @@ does not replicate.
 | **replica set** | the primary and its replicas |
 | **learner** | a replica that joined at a **join point** and has not yet been given the shard's older content ([§7.3](#7.3%20Joining)) |
 | **holds durably** | a node holds an operation durably once its journal has synced the record of it to the journal's device ([RFC 1 §5.2](rfc-1-journal.md#5.2%20Syncing)), so the operation survives a crash or power loss of that node. It says nothing of the remote tier: content synced there is *offloaded* |
-| **acknowledged** | answered to the client as done — a write's reply, a stable write, a flush or a synchronous metadata operation. Only what the client was told counts; an operation the primary assigned but did not answer is not acknowledged |
+| **acknowledged** | answered to the client as done: a write's or a truncate up's reply, a stable write, a flush or a synchronous metadata operation. Only what the client was told counts; an operation the primary assigned but did not answer is not acknowledged |
 | **epoch** | the shard's **ownership epoch**: a number in the shard record, carried by every version and message ([§6](#6.%20Fencing)). **This is the one statement of what raises it; every other RFC cites it.** It is raised by every change to the record that must fence a sender: a takeover, a handover, a relinquish ([§7.2](#7.2%20Removal)), a replica joining or removed, a learner cleared, and the raise before a move. Two record changes raise none, because nothing else can hold the shard: a node's re-claim of a shard with no replica ([§10](#10.%20A%20single%20node)) and a journal attach on one node ([RFC 0 §1.4](rfc-0-data-lifecycle.md#1.4%20The%20single-node%20profile)); both raise the shard incarnation only. Others raise neither, because they change no member and fence no sender: an override of the shard's replica count or floor ([§7.1](#7.1%20Count%2C%20floor%20and%20placement)), and an operator's acknowledgement that a relinquished shard's replicas are lost ([§7.2](#7.2%20Removal)); each is a compare-and-swap on the record, and the claim or write that relies on it reads it there |
 | **shard incarnation** | a second number in the shard record, raised every time a node or journal begins serving the shard as primary, the re-claim included, and by nothing else. It fences nothing; it is an input of the write verifier ([RFC 11 §7](rfc-11-ownership.md#7.%20Protocol%20state)). A start that lost the shard's open state, a handover whose table never arrived included, copies it into the record's `GraceInstance`, which names the grace instance; a handover that ships the table raises the incarnation and leaves `GraceInstance` alone ([RFC 14 §4.4](rfc-14-open-state.md#4.4%20Grace%20is%20per%20shard)) |
 | **join incarnation** | raised each time a node joins a shard as a replica; with the node and its journal identity it names one membership, so a node that left and returned is never taken for the copy that left ([§7.3](#7.3%20Joining)) |
@@ -704,15 +704,18 @@ and one replica waits for the other rather than serving.
 journal is its authority ([RFC 6 §3.4](rfc-6-block-metadata.md#3.4%20Ordering%20against%20the%20journal)). The primary group-commits existence within
 its bounded age, and at a stability point only for overwrites of committed
 content ([RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write)); it **MUST** include only operations the whole replica set holds.
-A truncate, deallocate, release or clone is a synchronous metadata operation: its
+A truncate down, deallocate, release or clone is a synchronous metadata operation: its
 journal operation **MUST** be held by the whole replica set before its metadata
 commit, and the client is acknowledged after that commit. Recorded first, a crash
 of the primary leaves metadata describing an operation no surviving journal holds.
+A truncate up is not a synchronous metadata operation: it is acknowledged at step 4,
+once the whole replica set holds its record durably, and its existence is
+group-committed as a write's is.
 
 **A client's flush** ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)) is answered once every node of the replica set
 has synced the file's operations and the existence of those that overwrite
 committed content is committed, and, where its extent covers committed content,
-once the primary's recorded sync mark covers the sync; appends and hole fills keep the bounded age of
+once the primary's recorded sync mark covers the sync; appends, hole fills and truncates up keep the bounded age of
 [RFC 0 §5.1](rfc-0-data-lifecycle.md#5.1%20Write), so the store need not yet reflect them.
 
 **The committed point** ([§2.1](#2.1%20Terms)) rides on every batch. A replica persists it

@@ -545,9 +545,8 @@ A suggestion only: one pull request per subtask works as well.
 RFC gaps go to the RFC, not here; each is listed until its RFC change merges.
 
 1. **RFC gap: truncate up reads the committed size** (D4): one store read per truncate and a
-   method added to E1's frozen `Deps.Existence`, which the filesystem service could spare by
-   passing the size it holds. RFC 8 §12.1's `Truncate` takes only the new size; RFC 8 or RFC
-   17 §5.5 should say which. No RFC change yet.
+   method added to E1's frozen `Deps.Existence`. RFC 8 §11.2 now says a truncate up reads the
+   committed size; RFC 8 §12.1's `Truncate` entry does not say so yet.
 2. **Journal blocker: no read-only state**, so RFC 8 §8.1 step 1's exception (a release
    failing before phase 1, its `ErrUnavailable`, the mark kept until the process ends) is
    untested here.

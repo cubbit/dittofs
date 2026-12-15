@@ -43,7 +43,7 @@ Epic 7 decides what a client hears when the node runs out of room or out of a me
 store. A write the journal refuses for space is never answered as an I/O error and never
 as a false disk-full: the engine repacks the scope the refusal names, syncs and seals it if
 that freed nothing, and answers retry-later while something can still be freed, no space at
-once when nothing can. A store that commits nothing for 30 s fences the node: writes and
+once when nothing can. A store that commits nothing for 30 s fences the node: writes, truncates up and
 stability points answer retry-later, reads go on, and the first commit lifts it. `Stats`
 reports every share and journal with the conditions each epic raises.
 
@@ -243,7 +243,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R20 | The engine records when the last write transaction any of its components issued committed | invariant | §11.2, RFC 0 §1.4 | T7.2 |
-| R21 | Once a write transaction is outstanding or failing and none has committed for 30 s, the engine fences the node: writes and stability points answer `ErrDelay` with `DelayCommit`, reads continue, and `node_fenced` names the store | invariant | §11.2, RFC 0 §1.4, RFC 17 §4.3, RFC 25 §3.9 | T7.2 |
+| R21 | Once a write transaction is outstanding or failing and none has committed for 30 s, the engine fences the node: writes, truncates up and stability points answer `ErrDelay` with `DelayCommit`, reads continue, and `node_fenced` names the store | invariant | §11.2, RFC 0 §1.4, RFC 17 §4.3, RFC 25 §3.9 | T7.2 |
 | R22 | The fence counts commits, not answers: a store whose writes fail at once while its reads complete trips it; a node with no write transaction outstanding or failing never fences | invariant | §11.2 | T7.2 |
 | R23 | The first write transaction to commit clears the fence, with no new node epoch, no grace and the verifier unchanged | invariant | §11.2, RFC 0 §1.4, §15.2 | T7.2 |
 | R24 | The fence is a local fault of the node, never a lease loss: open state, the shards' incarnations and the grace instance are untouched while it holds and when it clears | invariant | §11.2, RFC 0 §1.4 | T7.2 |
@@ -336,7 +336,7 @@ subtasks and tests can cite them. Sections are RFC 8's unless named.
   finding the last commit a minute old. That moment is the change of the node's state, not
   a count leaving zero: a failing owner's count leaves zero at each retry, so a store that
   errors would otherwise never fence. The fence is evaluated where it is read: at the gate
-  of every write and stability point, and in `Stats`. The first reader past 30 s flips it,
+  of every write, truncate up and stability point, and in `Stats`. The first reader past 30 s flips it,
   counts it and logs it, by compare-and-swap; the first commit clears it, and so does D7's
   second way out. `Elapsed`, not the store's time: no engine view returns the store's `Now`,
   and §2.1 sizes every wait on `Elapsed` (§9 point 2).
@@ -611,14 +611,14 @@ would split one condition's cause from its raise.
   D6 and D7 follow (#3654).
 - **Covers:** R20 to R26.
 - **Deliverables:** `fence.go`: the recorder of D5 wrapping `Existence`, `Content` and
-  `Lifecycle` at `New`; D6's evaluation at the gate of `Write`, `Commit` and every
+  `Lifecycle` at `New`; D6's evaluation at the gate of `Write`, a growing `Truncate`, `Commit` and every
   stability point, and in `Stats`; D7's failing; `node_fenced` naming the store and its last
   error; `engine_self_fences_total{reason="store"}`; the log lines.
 - **Acceptance criteria:**
   - No goroutine and no timer: the fence is computed where it is read.
   - Reads never consult the fence.
 - **Tests:** over the real `kvstore` on T2.3's `kv.KV` and the test clock, the §15.2 rows
-  over E2's fixture: a stall of 10 s, writes acknowledged; 31 s, writes and stability points
+  over E2's fixture: a stall of 10 s, writes acknowledged; 31 s, writes, truncates up and stability points
   `ErrDelay` with `DelayCommit`, reads served, `node_fenced` raised; the stall lifted, the
   next write acknowledged with the same verifier (§15's "self-fence threshold", R21, R23);
   every write transaction failing at once while reads succeed: fenced after 30 s and cleared
