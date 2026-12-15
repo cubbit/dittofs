@@ -5,7 +5,8 @@
 # 1. Create secrets: kubectl apply -f dittofs_secrets.yaml
 #
 # After deployment:
-# 1. Login: dfsctl login --server http://localhost:8080 --username admin
+# 1. Login: kubectl port-forward -n dittofs svc/dittoserver-aws-s3-api 8080:8080, then in
+#    another shell dfsctl login --server http://127.0.0.1:8080 --username admin
 # 2. Create metadata store: dfsctl store metadata add --name meta --type badger \
 #    --db-path /data/store/metadata
 # 3. Create S3 block store: dfsctl store block add --name s3-content --type s3 \
