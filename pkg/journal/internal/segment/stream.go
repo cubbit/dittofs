@@ -1295,7 +1295,11 @@ func (s *Stream) AppendRoll(h format.RecordHeader, body format.RecordBody, r Rol
 		// lock of the stream's held — never under appendMu. Overhead is the
 		// record's whole size less its payload, the length the index counts held
 		// or retained for it; a kind with no payload placed 0.
-		if err := s.set.AddRecord(id, h.Tag, size, size-placed); err != nil {
+		charge := s.set.AddRecord
+		if r.Repack {
+			charge = s.set.AddRepackRecord
+		}
+		if err := charge(id, h.Tag, size, size-placed); err != nil {
 			if r.Pin != nil {
 				r.Pin.Unpin(id) // the caller never learns the record, so it releases nothing
 			}
@@ -1522,8 +1526,13 @@ func (s *Stream) roll(hasPayload bool, r Roll, opening bool) (err error) {
 		return unwind(Ref{}, err)
 	}
 	// The set learns whose segment this is outside the append lock: its own
-	// lock ranks above that one's, so it is never taken under it.
+	// lock ranks above that one's, so it is never taken under it. A repack
+	// roll's segment stays marked as repack's own until an ordinary record
+	// lands in it, so a zero-scope seal does not re-seal repack's output.
 	s.set.SetStream(id, s.no)
+	if r.Repack {
+		s.set.MarkRepackOnly(id)
+	}
 	buf := format.AppendSegmentHeader(nil, format.SegmentHeader{
 		Identity:    s.identity,
 		ID:          id,
