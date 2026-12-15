@@ -1444,10 +1444,10 @@ func TestSelfFenceNotOnAFileWhoseWritesTheBatchDropped(t *testing.T) {
 	done := make(chan struct{})
 	go func() { _ = u.e.CommitExistence(ctx, u.share.ID, a); close(done) }() // the cancel ends it
 	eventually(t, "the batch failing at the store", func() bool {
-		_, ok := u.logged(slog.LevelWarn, "existence_commit_failing")
+		_, ok := u.logged(slog.LevelError, "existence_commit_failing")
 		return ok
 	})
-	// The warning comes before the batch settles the file: wait for the settle.
+	// The line comes before the batch settles the file: wait for the settle.
 	if err := u.e.WaitBatch(context.Background(), a); err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -243,50 +244,126 @@ type condKey struct {
 	of   any
 }
 
-// raisedCondition is a condition in the set, and when it lapses: zero, never.
+// journalSubject is the journal a condition raised as the engine runs is
+// about, by its directory; Stats adds its identity.
+func (e *Engine) journalSubject() Subject {
+	return Subject{Scope: ScopeJournal, Name: e.d.Devices[0]}
+}
+
+// raising is one raise of a condition, and what its lines carry beside it.
+type raising struct {
+	Condition
+	level slog.Level    // the raise's line: Error for an unhealthy condition, Warn for a degraded one
+	held  time.Duration // how long its cause had held before this raise
+	lapse time.Duration // how long it stands after the latest raise; zero: until cleared
+	// lines limits the lines of a condition that comes and goes to one raise a
+	// minute, its clear with it (RFC 25 §5.2); nil logs every one.
+	lines *refusalLimiter
+	attrs []any // more of what it names, as a file, on both lines
+}
+
+// raisedCondition is a condition in the set. Its times are the clock's Elapsed.
 type raisedCondition struct {
-	c     Condition
-	until time.Time
+	raising
+	at    time.Duration // when it was raised
+	end   time.Duration // when it lapses; zero: never
+	quiet bool          // its raise was not logged, so its clear is not
 }
 
 // conditionSet is the conditions the engine raises and clears as it runs.
-// Its lock is taken last and held for no call, so a raise under a group
-// commit's or a removal loop's lock waits on nothing else, and Stats, which
-// takes only this one, waits on no content call.
+// Its lock is taken last and held for no call but the log line of a raise or
+// a clear, so the lines come in the order of the changes. A raise under a
+// group commit's or a removal loop's lock waits on nothing else, and Stats,
+// which takes only this one, waits on no content call.
 type conditionSet struct {
 	mu  sync.Mutex
 	set map[condKey]raisedCondition
 }
 
-// raise raises c under k, replacing what k held; it lapses at until, unless
-// that is zero.
-func (s *conditionSet) raise(k condKey, c Condition, until time.Time) {
+// raiseCondition raises r under k and logs it once: raised again while it stands, it
+// takes r's cause and detail and logs nothing (RFC 25 §3.4).
+func (e *Engine) raiseCondition(k condKey, r raising) {
+	s := &e.conds
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := e.d.Clock.Elapsed()
+	e.lapseLocked(k, now)
+	old, stands := s.set[k]
+	n := raisedCondition{raising: r, at: now}
+	if r.lapse != 0 {
+		n.end = now + r.lapse
+	}
+	if stands {
+		n.at, n.quiet = old.at, old.quiet
+	} else {
+		suppressed := int64(0)
+		if r.lines != nil {
+			var logged bool
+			logged, suppressed = r.lines.take(now)
+			n.quiet = !logged
+		}
+		if !n.quiet {
+			attrs := n.line(r.held)
+			if suppressed > 0 {
+				attrs = append(attrs, "suppressed", suppressed)
+			}
+			e.d.Logger.Log(context.Background(), r.level, r.Name, append(attrs, "detail", r.Detail)...)
+		}
+	}
 	if s.set == nil {
 		s.set = map[condKey]raisedCondition{}
 	}
-	s.set[k] = raisedCondition{c: c, until: until}
+	s.set[k] = n
 }
 
-// clear clears what k holds.
-func (s *conditionSet) clear(k condKey) {
+// clearCondition clears what k holds, if anything, and logs it with how long it stood.
+func (e *Engine) clearCondition(k condKey) {
+	s := &e.conds
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.set, k)
+	now := e.d.Clock.Elapsed()
+	e.lapseLocked(k, now)
+	if c, ok := s.set[k]; ok {
+		e.clearLocked(k, c, now)
+	}
 }
 
-// current is the conditions standing at now, those lapsed dropped.
-func (s *conditionSet) current(now time.Time) []Condition {
+// lapseLocked clears what k holds if it lapsed by now, as at its lapse; the
+// caller holds the set's lock.
+func (e *Engine) lapseLocked(k condKey, now time.Duration) {
+	if c, ok := e.conds.set[k]; ok && c.end != 0 && now >= c.end {
+		e.clearLocked(k, c, c.end)
+	}
+}
+
+// clearLocked clears c, held by k, as of at; the caller holds the set's lock.
+func (e *Engine) clearLocked(k condKey, c raisedCondition, at time.Duration) {
+	delete(e.conds.set, k)
+	if !c.quiet {
+		e.d.Logger.Info(c.Name+" cleared", c.line(at-c.at)...)
+	}
+}
+
+// line is what both of c's lines carry: the fields RFC 25 §3.4 names, and
+// what else c names.
+func (c raisedCondition) line(d time.Duration) []any {
+	return append([]any{
+		"condition", c.Name, "subject", cmp.Or(c.Subject.ID, c.Subject.Name), "cause", c.Cause, "duration", d,
+	}, c.attrs...)
+}
+
+// conditions is the conditions standing now, those lapsed cleared.
+func (e *Engine) conditions() []Condition {
+	s := &e.conds
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := e.d.Clock.Elapsed()
 	var out []Condition
-	for k, r := range s.set {
-		if !r.until.IsZero() && !now.Before(r.until) {
-			delete(s.set, k)
-			continue
+	for k := range s.set {
+		e.lapseLocked(k, now)
+		if c, ok := s.set[k]; ok {
+			out = append(out, c.Condition)
 		}
-		out = append(out, r.c)
 	}
 	slices.SortFunc(out, func(a, b Condition) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Subject.ID, b.Subject.ID), cmp.Compare(a.Detail, b.Detail))

@@ -414,7 +414,7 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
 // which no content call takes, the condition set's, which is held for no
 // call, and each removal loop's, held for no run and no store call (a log
-// write can make it wait); it reads the share table and the counters
+// write can make either of the last two wait); it reads the share table and the counters
 // without a lock and makes no I/O beyond each journal's Stats.
 func (e *Engine) Stats() Stats {
 	e.mu.Lock()
@@ -423,7 +423,7 @@ func (e *Engine) Stats() Stats {
 	e.mu.Unlock()
 
 	table := e.table()
-	conds := e.conds.current(e.d.Clock.Now())
+	conds := e.conditions()
 
 	for _, j := range js { // Start serves one device: journals[0] is Devices[0]'s
 		dir := e.d.Devices[0]

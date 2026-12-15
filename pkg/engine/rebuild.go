@@ -245,6 +245,7 @@ func (e *Engine) rebuildRemoval(o *opened, b *binding, f entity.FileID, u entity
 // Close returned.
 func (e *Engine) awaitServed(c *cloneRun, it *loopItem) {
 	l := c.db.gc.removals
+	it.since = e.d.Clock.Elapsed()
 
 	for rounds := 1; ; rounds++ {
 		err := e.servedRound(l.ctx, c.sb.share.Shard)

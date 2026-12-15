@@ -59,6 +59,7 @@ type loopItem struct {
 	queued    time.Time // when it was first enqueued
 	notBefore time.Time
 	fails     int
+	since     time.Duration // the clock's Elapsed at the first of its failures in a row, or at its wait's start
 	// stalled is written by the loop while the item runs, outside l.mu, or by
 	// halt or dropShare once the item left the loop, and read by stalledOn.
 	// It is set after the removal_stalled condition is raised and cleared
@@ -233,17 +234,20 @@ func (l *removalLoop) joinRunning(ctx context.Context, s entity.ShareID) error {
 	}
 }
 
-// raiseStall logs removal_stalled for it and raises its condition, with
-// why as the detail's reason. The caller records the stall afterwards, so
+// raiseStall raises removal_stalled for it, with why as the detail's reason. The caller records the stall afterwards, so
 // a reader that sees it finds the condition in Stats.
 func (l *removalLoop) raiseStall(it *loopItem, why string) {
-	l.e.d.Logger.Log(l.ctx, stallLevel(it.kind), "removal_stalled", "file", it.f, "kind", it.kind)
-	l.e.conds.raise(condKey{conditionRemovalStalled, it}, Condition{
-		Name:    conditionRemovalStalled,
-		Subject: Subject{Scope: ScopeShare, ID: it.b.share.ID.String()},
-		Cause:   errRemovalStalled,
-		Detail:  "file " + it.f.String() + ", kind " + it.kind.String() + ": " + why,
-	}, time.Time{})
+	l.e.raiseCondition(condKey{conditionRemovalStalled, it}, raising{
+		Condition: Condition{
+			Name:    conditionRemovalStalled,
+			Subject: Subject{Scope: ScopeShare, ID: it.b.share.ID.String()},
+			Cause:   errRemovalStalled,
+			Detail:  "file " + it.f.String() + ", kind " + it.kind.String() + ": " + why,
+		},
+		level: stallLevel(it.kind),
+		held:  l.e.d.Clock.Elapsed() - it.since,
+		attrs: []any{"file", it.f, "kind", it.kind},
+	})
 }
 
 // step runs it once, under a root span, and puts it back at the loop's end
@@ -264,6 +268,9 @@ func (l *removalLoop) step(it *loopItem) {
 		l.unstall(it)
 		it.fails, backoff = 0, 0
 	case itemRetry:
+		if it.fails == 0 {
+			it.since = l.e.d.Clock.Elapsed()
+		}
 		it.fails++
 		if it.fails >= stallAfter && !it.stalled.Load() {
 			l.raiseStall(it, "retried at its backoff")
@@ -292,8 +299,7 @@ func (l *removalLoop) unstall(it *loopItem) {
 	if !it.stalled.Swap(false) {
 		return
 	}
-	l.e.d.Logger.Info("removal_stalled cleared", "file", it.f, "kind", it.kind)
-	l.e.conds.clear(condKey{conditionRemovalStalled, it})
+	l.e.clearCondition(condKey{conditionRemovalStalled, it})
 }
 
 // forget ends the self-fence's store failure of the item's file once it left the
@@ -538,8 +544,7 @@ func (l *removalLoop) waiting(it *loopItem, stalled bool, why string) {
 	case stalled && !was:
 		l.raiseStall(it, why)
 	case !stalled && was:
-		l.e.d.Logger.Info("removal_stalled cleared", "file", it.f, "kind", it.kind)
-		l.e.conds.clear(condKey{conditionRemovalStalled, it})
+		l.e.clearCondition(condKey{conditionRemovalStalled, it})
 	}
 	if stalled {
 		if l.waits == nil {

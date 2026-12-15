@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -153,6 +154,14 @@ func TestAnItemStallsAfterFiveFailures(t *testing.T) {
 	if !l.stalledOn(f) {
 		t.Fatal("not stalled after five failures")
 	}
+	// The raise says how long the failures had gone on: four backoffs at least.
+	m := regexp.MustCompile(`msg=removal_stalled .*duration=(\S+)`).FindStringSubmatch(log.String())
+	if m == nil {
+		t.Fatalf("no removal_stalled line with a duration: %s", log.String())
+	}
+	if d, err := time.ParseDuration(m[1]); err != nil || d < (stallAfter-1)*loopBackoff {
+		t.Errorf("removal_stalled raised with duration %s, want at least %v", m[1], (stallAfter-1)*loopBackoff)
+	}
 	step()
 	// The step returns once the finishing run has answered, and the loop logs
 	// the clearing after that, on its own goroutine: wait for the log line.
@@ -204,7 +213,7 @@ func TestAStallHoldsWhileItsRetryRuns(t *testing.T) {
 	if !l.stalledOn(f) {
 		t.Error("stalledOn is false while the stalled item's retry runs, want true until a run finishes or advances it")
 	}
-	if !slices.ContainsFunc(e.conds.current(clock.Now()), func(c Condition) bool { return c.Name == conditionRemovalStalled }) {
+	if !slices.ContainsFunc(e.conditions(), func(c Condition) bool { return c.Name == conditionRemovalStalled }) {
 		t.Error("the removal_stalled condition is cleared while the stalled item's retry runs, want raised until a run finishes or advances it")
 	}
 }

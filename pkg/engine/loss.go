@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/cubbit/dittofs/pkg/journal"
@@ -298,12 +299,16 @@ func (e *Engine) drain(b *binding) journal.ReadOnlyState {
 		}
 	}
 	if windowFailed {
-		e.conds.raise(condKey{conditionJournalSyncFailed, b.gc}, Condition{
-			Name:    conditionJournalSyncFailed,
-			Subject: Subject{Scope: ScopeJournal},
-			Cause:   errSyncWindowFailed,
-			Detail:  "acknowledged writes were lost in a failed sync window; clears an hour after the latest",
-		}, e.d.Clock.Now().Add(syncFailedFor))
+		e.raiseCondition(condKey{conditionJournalSyncFailed, b.gc}, raising{
+			Condition: Condition{
+				Name:    conditionJournalSyncFailed,
+				Subject: e.journalSubject(),
+				Cause:   errSyncWindowFailed,
+				Detail:  "acknowledged writes were lost in a failed sync window; clears an hour after the latest",
+			},
+			level: slog.LevelError,
+			lapse: syncFailedFor,
+		})
 	}
 	if h := e.hooks.drained.Load(); h != nil {
 		(*h)()

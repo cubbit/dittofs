@@ -336,13 +336,13 @@ func TestALostDeviceLogsEachFailingFileCleared(t *testing.T) {
 	}
 	u.e.LostWhole(u.rec)
 	cleared := 0
-	for _, r := range logs.warnings() {
-		if r.Message == "existence_commit_failing cleared" {
+	for _, r := range logs.records() {
+		if r.Level == slog.LevelInfo && r.Message == "existence_commit_failing cleared" {
 			cleared++
 		}
 	}
 	if cleared != 1 {
-		t.Errorf("%d cleared warnings after the device was lost, want one for the failing file", cleared)
+		t.Errorf("%d cleared lines at Info after the device was lost, want one for the failing file", cleared)
 	}
 }
 
