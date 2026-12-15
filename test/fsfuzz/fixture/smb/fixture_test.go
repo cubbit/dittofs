@@ -49,6 +49,24 @@ func TestMountOptionsDrawVers(t *testing.T) {
 	}
 }
 
+// The client-side symlink and special-file encodings are drawn as bare
+// mount tokens, and the fixed set carries neither.
+func TestMountOptionsDrawSymlinkAndSFU(t *testing.T) {
+	c := Config{Auth: "ntlm", Profile: "sd"}
+	o := c.mountOpts(445, map[string]string{"mfsymlinks": "yes", "sfu": "yes"})
+	for _, want := range []string{"mfsymlinks", "sfu"} {
+		if !strings.Contains(","+o+",", ","+want+",") {
+			t.Errorf("missing %s in %s", want, o)
+		}
+	}
+	fixed := c.mountOpts(445, nil)
+	for _, gone := range []string{"mfsymlinks", "sfu"} {
+		if strings.Contains(","+fixed+",", ","+gone+",") {
+			t.Errorf("%s in the fixed set %s", gone, fixed)
+		}
+	}
+}
+
 // The reference serves the lowest dialect RFC 22 has the node serve, so the
 // three older dialects the generator draws are not refused by the fixture.
 func TestRefMinProtocolIsSMB2_10(t *testing.T) {

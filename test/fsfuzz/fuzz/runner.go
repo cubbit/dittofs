@@ -542,6 +542,9 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	if !tree && !pr.Can(s.Op) {
 		return nil, fmt.Errorf("protocol %s expresses no %s", proto, s.Op)
 	}
+	if g := pr.Gated(s.Op); !tree && g != nil && g.Needs != nil && !g.Needs(pr.Effective(r.mountedOpts())) {
+		return nil, fmt.Errorf("%s needs the mount option that carries it", s.Op)
+	}
 	req := &Request{Step: n, Side: side, Op: s.Op, Seed: round}
 	a := s.Args
 	abs := func(p string) string {
@@ -555,6 +558,15 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 	}
 	if p, ok := a["path2"]; ok {
 		req.Path2 = abs(p)
+	}
+	if t, ok := a["target"]; ok {
+		if t == "" || len(t) > maxSymlinkTarget {
+			err = fmt.Errorf("symlink target %q", t)
+		} else if e := planPath(t); e != nil {
+			err = e
+		} else {
+			req.Target = t
+		}
 	}
 	if v, ok := a["slot"]; ok {
 		req.Slot = side + ":" + v
@@ -588,6 +600,12 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 			return nil, fmt.Errorf("mode %q", v)
 		}
 		req.Mode = uint32(m)
+		if s.Op == "mknod" {
+			if a["type"] != "fifo" {
+				return nil, fmt.Errorf("mknod type %q", a["type"])
+			}
+			req.Mode |= unix.S_IFIFO
+		}
 	}
 	flagsOf := func(v string, t []flagName) (int, error) {
 		x, e := parseFlags(v, t)
@@ -699,8 +717,17 @@ func (r *Runner) resolveStep(round uint64, dir, side string, n int, s Step, tree
 		req.XValue = make([]byte, n)
 		Pattern(pat, round, n, req.XValue)
 	}
+	// Under sfu an SFU FIFO is a SYSTEM file, so a plain open of one waits
+	// for a peer that no step will supply. Bounded opens are the guard.
+	if s.Op == "open" && r.mountedOpts()["sfu"] == "yes" {
+		req.NoBlock = true
+	}
 	return req, err
 }
+
+// maxSymlinkTarget is CIFS_MF_SYMLINK_LINK_MAXLEN, the longest target an
+// mfsymlinks file can carry.
+const maxSymlinkTarget = 1024
 
 // planPath checks a path a plan names. A plan file can come from outside the
 // run, so a path must be relative and have no ".." component: joined to the
@@ -1224,7 +1251,7 @@ func sweepFatal(res *Result, sr StepResult) bool {
 // unchanging are the operations that change nothing a later step sees. lseek
 // is not one: it moves the slot's offset, which a later write uses.
 var unchanging = map[string]bool{
-	"pread": true, "readdir": true, "statfs": true, "stat": true, "lstat": true, "fstat": true,
+	"pread": true, "readdir": true, "readlink": true, "statfs": true, "stat": true, "lstat": true, "fstat": true,
 	"getdosattr": true, "getbtime": true, "getxattr": true, "listxattr": true, "getacl": true,
 	"testlock": true,
 }

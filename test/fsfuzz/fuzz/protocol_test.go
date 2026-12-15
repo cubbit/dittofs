@@ -5,6 +5,8 @@ package fuzz
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // narrowProtocol is a protocol table that expresses only stat, so the
@@ -58,6 +60,151 @@ func TestParseRefusesOpOutsideProtocol(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "expresses no "+op) {
 			t.Errorf("%s: %v, want the operation refused", op, err)
 		}
+	}
+}
+
+// A gated operation is refused unless the plan's generator and mount
+// options can draw it.
+func TestParseRefusesUngatedOp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		head  string
+		step  string
+		valid bool
+	}{
+		{"gen 3 symlink", "# fsfuzz plan gen=3 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=f1", false},
+		{"gen 4 symlink without mfsymlinks", "# fsfuzz plan gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+		{"gen 4 symlink with mfsymlinks", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=f1", true},
+		{"gen 4 mknod without sfu", "# fsfuzz plan gen=4 round=1 root=open", "01 alice mknod f0 0644 type=fifo", false},
+		{"gen 4 mknod with sfu", "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes", "01 alice mknod f0 0644 type=fifo", true},
+		{"nfs symlink", "# fsfuzz plan proto=nfs gen=4 round=1 root=open", "01 alice symlink f0 target=f1", false},
+		{"empty target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=", false},
+		{"overlong target", "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes", "01 alice symlink f0 target=" + strings.Repeat("x", maxSymlinkTarget+1), false},
+	} {
+		_, err := ParsePlan(strings.NewReader(tc.head + "\n" + tc.step + "\n"))
+		if tc.valid && err != nil {
+			t.Errorf("%s: %v, want it accepted", tc.name, err)
+		}
+		if !tc.valid && err == nil {
+			t.Errorf("%s: accepted, want it refused", tc.name)
+		}
+	}
+}
+
+// A node type outside the domain is refused at parse, not at run time.
+func TestParseRefusesMknodTypeOutsideDomain(t *testing.T) {
+	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=sfu=yes\n"
+	if _, err := ParsePlan(strings.NewReader(head + "01 alice mknod f0 0644 type=sock\n")); err == nil {
+		t.Fatal("type=sock parsed, want it refused")
+	}
+}
+
+// StepAllowed keeps the generator gate apart from the mount gate.
+func TestStepAllowedNeedsBothGenerationAndOption(t *testing.T) {
+	opts := map[string]string{"mfsymlinks": "yes"}
+	if smbProtocol.StepAllowed("symlink", 3, opts) {
+		t.Error("generator 3 allowed a symlink")
+	}
+	if !smbProtocol.StepAllowed("symlink", 4, opts) {
+		t.Error("generator 4 refused a symlink with mfsymlinks")
+	}
+	if smbProtocol.StepAllowed("symlink", 4, nil) {
+		t.Error("generator 4 allowed a symlink without mfsymlinks")
+	}
+}
+
+// A gated operation resolved against a mount that does not carry it is
+// refused, so a plan built in code cannot smuggle one past the parser.
+func TestResolveRefusesGatedOpWithoutOption(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "f0", "target": "f1"}},
+		{Op: "mknod", Args: map[string]string{"path": "f0", "mode": "0644", "type": "fifo"}},
+	} {
+		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+			t.Errorf("%s resolved without its option, want it refused", s.Op)
+		}
+	}
+}
+
+// A gated operation resolves with its option mounted, and mknod carries the
+// FIFO type bits.
+func TestResolveGatedOpsWithOption(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"mfsymlinks": "yes", "sfu": "yes"})
+	req, err := r.resolve(1, "r1", SideRef, 1, Step{Op: "symlink", Args: map[string]string{"path": "f1", "target": "f0"}})
+	if err != nil || req.Target != "f0" {
+		t.Fatalf("symlink: %+v, %v", req, err)
+	}
+	req, err = r.resolve(1, "r1", SideRef, 1, Step{Op: "mknod", Args: map[string]string{"path": "p0", "mode": "0644", "type": "fifo"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Mode&unix.S_IFIFO == 0 || req.Mode&0o777 != 0o644 {
+		t.Fatalf("mknod mode %#o, want 0644|S_IFIFO", req.Mode)
+	}
+}
+
+// A node type outside the domain is also refused at resolve.
+func TestResolveRefusesMknodTypeOutsideDomain(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"sfu": "yes"})
+	s := Step{Op: "mknod", Args: map[string]string{"path": "f0", "mode": "0644", "type": "sock"}}
+	if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+		t.Fatal("type=sock resolved, want it refused")
+	}
+}
+
+// A link target cannot escape the round directory, at parse or at resolve.
+func TestParseRefusesEscapingLinkTarget(t *testing.T) {
+	head := "# fsfuzz plan gen=4 round=1 root=open mount-options=mfsymlinks=yes\n"
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"mfsymlinks": "yes"})
+	for _, target := range []string{"../x", "/etc/passwd", "d0/../../x"} {
+		step := "01 alice symlink f0 target=" + target + "\n"
+		if _, err := ParsePlan(strings.NewReader(head + step)); err == nil {
+			t.Errorf("%s: parsed, want it refused", target)
+		}
+		s := Step{User: "alice", Op: "symlink", Args: map[string]string{"path": "f0", "target": target}}
+		if _, err := r.resolve(1, "r1", SideRef, 1, s); err == nil {
+			t.Errorf("%s: resolved, want it refused", target)
+		}
+	}
+}
+
+// The minimiser never removes an option a remaining step needs.
+func TestMountOptionShrinksKeepGatedOps(t *testing.T) {
+	p := &Plan{Proto: "smb", Gen: 4, Root: "open",
+		MountOptions: map[string]string{"mfsymlinks": "yes", "rsize": "4096"},
+		Steps:        []Step{{User: "alice", Op: "symlink", Args: map[string]string{"path": "f0", "target": "f1"}}}}
+	for _, cand := range mountOptionShrinks(p) {
+		if _, ok := cand.MountOptions["mfsymlinks"]; !ok {
+			t.Fatalf("shrank away mfsymlinks while a symlink step remains: %v", cand.MountOptions)
+		}
+	}
+}
+
+// Under sfu every open is bounded: an SFU FIFO is a SYSTEM file, so a
+// blocking open could wait for a peer the plan never supplies.
+func TestResolveBoundsOpensUnderSFU(t *testing.T) {
+	r := &Runner{env: Env{Proto: "smb", RefRoot: t.TempDir(), DutRoot: t.TempDir()}, resolver: testResolver()}
+	r.mount.done(map[string]string{"sfu": "yes"})
+	req, err := r.resolve(1, "r1", SideRef, 1, Step{Op: "open", Args: map[string]string{
+		"path": "f0", "flags": "O_RDONLY", "mode": "0644"}, Out: "alice.h0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !req.NoBlock {
+		t.Error("open under sfu is not bounded")
+	}
+	r.mount.done(map[string]string{"sfu": "no"})
+	req, err = r.resolve(1, "r1", SideRef, 1, Step{Op: "open", Args: map[string]string{
+		"path": "f0", "flags": "O_RDONLY", "mode": "0644"}, Out: "alice.h0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.NoBlock {
+		t.Error("open without sfu is bounded")
 	}
 }
 

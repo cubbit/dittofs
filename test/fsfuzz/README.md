@@ -16,7 +16,8 @@ Linux only, as root. SMB needs `docker` (or `podman`), `mount.cifs` and `keyutil
 `nfs-common` and `rpcbind`. The NFS fixture starts `rpc.statd` when the host has none and
 leaves it running, as a host service; it stops only the nfsd and mountd it started.
 It must see the host PID namespace: the nfsd kernel threads it records live in `/proc`.
-The mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later. A second
+The NFS mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or later; the SMB
+mount does not, so a symlink target is always relative and has no `..` (DESIGN §6.10). A second
 `fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
 `fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
 An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount
@@ -56,8 +57,9 @@ the fixture's state (`/var/tmp/fsfuzz`, or `/var/tmp/fsfuzz-nfs` for `--proto nf
 unless `--state`; its parent must already exist, and be owned by root or by you). `run --junit FILE` also writes one
 JUnit test case per round, which is how `dt` reports each round (DESIGN.md §12.3).
 
-Generator 3, the default, also draws the client's mount options from the round's seed — for
-SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) — and
+Generator 4, the default, also draws the client's mount options from the round's seed — for
+SMB including an older dialect (`vers=2.1`, `3.0` or `3.02`; `3.1.1` stays the default) and the
+`mfsymlinks`/`sfu` encodings under which plans draw `symlink`, `readlink` and `mknod` — and
 prints them in the plan header (`mount-options=...`); both shares mount with the same set,
 and the set changes once per `MountEpoch` rounds so a run does not remount every round. At
 the end of a run the coverage of every option value the run's generator can draw is written

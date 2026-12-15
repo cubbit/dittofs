@@ -199,6 +199,14 @@ func statOut(st *unix.Statx_t) *StatOut {
 		typ = "dir"
 	case unix.S_IFLNK:
 		typ = "symlink"
+	case unix.S_IFIFO:
+		typ = "fifo"
+	case unix.S_IFSOCK:
+		typ = "socket"
+	case unix.S_IFCHR:
+		typ = "char"
+	case unix.S_IFBLK:
+		typ = "block"
 	}
 	return &StatOut{
 		Type: typ, Size: int64(st.Size), Nlink: st.Nlink, Ino: st.Ino,
@@ -241,6 +249,40 @@ func aclXattr(part string) string {
 	return "system.cifs_ntsd"
 }
 
+// openRequest opens r.Path. A bounded open avoids waiting for a FIFO's peer,
+// then restores the requested blocking mode on anything that is not a FIFO.
+func openRequest(r *Request) (int, error) {
+	flags := r.Flags | unix.O_CLOEXEC
+	if r.NoBlock {
+		flags |= unix.O_NONBLOCK
+	}
+	fd, err := unix.Open(r.Path, flags, r.Mode)
+	if err != nil {
+		return -1, err
+	}
+	if !r.NoBlock {
+		return fd, nil
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	if st.Mode&unix.S_IFMT == unix.S_IFIFO {
+		return fd, nil
+	}
+	fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
+	if err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFL, fl&^unix.O_NONBLOCK); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
 func (w *worker) exec(r *Request) (*Output, error) {
 	switch r.Op {
 	case "open":
@@ -248,7 +290,7 @@ func (w *worker) exec(r *Request) (*Output, error) {
 			_ = unix.Close(old)
 			delete(w.slots, r.Slot2)
 		}
-		fd, err := unix.Open(r.Path, r.Flags|unix.O_CLOEXEC, r.Mode)
+		fd, err := openRequest(r)
 		if err != nil {
 			return nil, err
 		}
@@ -369,6 +411,17 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		return nil, unix.Renameat2(unix.AT_FDCWD, r.Path, unix.AT_FDCWD, r.Path2, uint(r.Flags))
 	case "link":
 		return nil, unix.Link(r.Path, r.Path2)
+	case "symlink":
+		return nil, unix.Symlink(r.Target, r.Path)
+	case "readlink":
+		buf := make([]byte, maxSymlinkTarget)
+		n, err := unix.Readlink(r.Path, buf)
+		if err != nil {
+			return nil, err
+		}
+		return &Output{Bytes: buf[:n]}, nil
+	case "mknod":
+		return nil, unix.Mknod(r.Path, r.Mode, 0)
 	case "statfs":
 		var st unix.Statfs_t
 		return nil, unix.Statfs(r.Path, &st)
@@ -384,10 +437,14 @@ func (w *worker) exec(r *Request) (*Output, error) {
 		}
 		return nil, nil
 	case "readdir":
-		f, err := os.Open(r.Path)
+		// Bounded: a FIFO a plan made must fail at getdents with ENOTDIR
+		// rather than wait for a peer. O_DIRECTORY is not used because it
+		// would answer before the server's permission check.
+		fd, err := unix.Open(r.Path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 		if err != nil {
 			return nil, err
 		}
+		f := os.NewFile(uintptr(fd), r.Path)
 		defer func() { _ = f.Close() }() // a directory read: a failed close loses nothing
 		ents, err := f.ReadDir(-1)
 		if err != nil {
@@ -403,6 +460,16 @@ func (w *worker) exec(r *Request) (*Output, error) {
 				t = "file"
 			case e.Type()&os.ModeSymlink != 0:
 				t = "symlink"
+			case e.Type()&os.ModeNamedPipe != 0:
+				t = "fifo"
+			case e.Type()&os.ModeSocket != 0:
+				t = "socket"
+			case e.Type()&os.ModeDevice != 0:
+				if e.Type()&os.ModeCharDevice != 0 {
+					t = "char"
+				} else {
+					t = "block"
+				}
 			}
 			o.Dir = append(o.Dir, DirEnt{Name: e.Name(), Type: t})
 		}

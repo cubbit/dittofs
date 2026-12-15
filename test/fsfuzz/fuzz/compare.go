@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	pathpkg "path"
 	"slices"
 	"strings"
 
@@ -28,31 +29,35 @@ type Divergence struct {
 // comparer compares one round's results, keeping the per-side state the
 // relative comparisons need (DESIGN.md §9.4).
 type comparer struct {
-	profile   string
-	ownerBits bool // compare uid, gid and permissions
-	cached    bool // the drawn mount options let the client cache attributes
-	fold      bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
-	res       *sd.Resolver
-	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
-	ino       [2]map[string]uint64 // side -> path -> inode
-	slotPath  map[string]string
-	dirty     map[string]bool            // path written since its last attribute look
-	written   map[string]bool            // path whose data a step wrote this round
-	links     map[string]map[string]bool // path -> other names of the same object
+	profile    string
+	ownerBits  bool // compare uid, gid and permissions
+	cached     bool // the drawn mount options let the client cache attributes
+	fold       bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
+	res        *sd.Resolver
+	prev       [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
+	ino        [2]map[string]uint64 // side -> path -> inode
+	slotPath   map[string]string
+	dirty      map[string]bool            // path written since its last attribute look
+	written    map[string]bool            // path whose data a step wrote this round
+	links      map[string]map[string]bool // path -> other names of the same object
+	symlink    map[string]string          // link path -> the path its target names
+	symlinkRaw map[string]string          // link path -> the target as written
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
 	c := &comparer{
-		profile:   profile,
-		ownerBits: proto == "nfs" || profile == "posix",
-		fold:      proto != "nfs",
-		res:       res,
-		prev:      [2]map[string]int64{{}, {}},
-		ino:       [2]map[string]uint64{{}, {}},
-		slotPath:  map[string]string{},
-		dirty:     map[string]bool{},
-		written:   map[string]bool{},
-		links:     map[string]map[string]bool{},
+		profile:    profile,
+		ownerBits:  proto == "nfs" || profile == "posix",
+		fold:       proto != "nfs",
+		res:        res,
+		prev:       [2]map[string]int64{{}, {}},
+		ino:        [2]map[string]uint64{{}, {}},
+		slotPath:   map[string]string{},
+		dirty:      map[string]bool{},
+		written:    map[string]bool{},
+		links:      map[string]map[string]bool{},
+		symlink:    map[string]string{},
+		symlinkRaw: map[string]string{},
 	}
 	if len(opts) > 0 {
 		if pr, err := ProtocolFor(proto); err == nil {
@@ -89,6 +94,53 @@ func (c *comparer) takeDirty(path string) bool {
 	return dirty
 }
 
+// samePath reports whether p and q name the same entry, not the same
+// subtree: a directory is not a symlink because a link sits below it.
+func (c *comparer) samePath(p, q string) bool {
+	if p == q {
+		return true
+	}
+	return c.fold && strings.EqualFold(p, q)
+}
+
+// linkTarget returns the path p's link names, matching a case alias and a
+// hard link of the link too. A hard link in another directory resolves the
+// same relative target below its own directory.
+func (c *comparer) linkTarget(p string) (string, bool) {
+	if t, ok := c.symlink[p]; ok {
+		return t, true
+	}
+	for l, t := range c.symlink {
+		if c.samePath(l, p) {
+			return t, true
+		}
+	}
+	for q := range c.links[c.linkKey(p)] {
+		l, t, ok := c.symlinkAt(q)
+		if !ok {
+			continue
+		}
+		if raw, ok := c.symlinkRaw[l]; ok && pathpkg.Dir(p) != pathpkg.Dir(l) {
+			return joinRel(pathpkg.Dir(p), raw), true
+		}
+		return t, true
+	}
+	return "", false
+}
+
+// symlinkAt returns the link entry at q, exactly or by case alias.
+func (c *comparer) symlinkAt(q string) (string, string, bool) {
+	if t, ok := c.symlink[q]; ok {
+		return q, t, true
+	}
+	for l, t := range c.symlink {
+		if c.samePath(l, q) {
+			return l, t, true
+		}
+	}
+	return "", "", false
+}
+
 // wasWritten reports whether the object path names had its data written this
 // round. Only such a path can show a flush-timing difference; a path that was
 // never written and reports a moved mtime is a server fact.
@@ -105,6 +157,14 @@ func (c *comparer) wasWritten(path string) bool {
 	}
 	for q := range c.links[c.linkKey(path)] {
 		if c.written[q] {
+			return true
+		}
+	}
+	if t, ok := c.linkTarget(path); ok && c.written[t] {
+		return true
+	}
+	for l, t := range c.symlink {
+		if c.samePath(t, path) && c.written[l] {
 			return true
 		}
 	}
@@ -190,6 +250,21 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 				c.dirty[q], c.written[q] = true, true
 				c.markAliases(q)
 			}
+			// A write through a symlink is a write to its target, and a
+			// direct write to a target is seen through its link.
+			if t, ok := c.linkTarget(p); ok {
+				c.dirty[t], c.written[t] = true, true
+				c.markAliases(t)
+				for q := range c.links[c.linkKey(t)] {
+					c.dirty[q], c.written[q] = true, true
+					c.markAliases(q)
+				}
+			}
+			for l, t := range c.symlink {
+				if c.samePath(t, p) {
+					c.dirty[l], c.written[l] = true, true
+				}
+			}
 		}
 	}
 	// strict keeps the next look strict without making the path one a flush
@@ -222,6 +297,9 @@ func (c *comparer) markWrites(s Step, okv ...bool) {
 		data(c.slotPath[s.Args["slot2"]])
 	case "mkdir", "rmdir", "unlink":
 		strict(parentOf(c.pathOf(s)))
+	case "symlink", "mknod":
+		strict(s.Args["path"])
+		strict(parentOf(s.Args["path"]))
 	case "link":
 		// path is the source, path2 the new name in the directory that
 		// changes (DESIGN.md §7.4). Both names are the same object, so both
@@ -371,6 +449,33 @@ func (c *comparer) forget(paths ...string) {
 				}
 			}
 		}
+		// A stat of a link follows it to the target's inode, so a name that
+		// went away must not leave the other end related to a reused number.
+		for l, t := range c.symlink {
+			if c.sameObject(l, p) {
+				delete(c.symlink, l)
+				delete(c.symlinkRaw, l)
+				continue
+			}
+			if !c.sameObject(t, p) {
+				continue
+			}
+			// The link still names the path, but its borrowed number was
+			// the target's, and the target is gone: a reused number must
+			// not be related to the link.
+			for i := range c.ino {
+				for k := range c.ino[i] {
+					if c.sameObject(k, l) {
+						delete(c.ino[i], k)
+					}
+				}
+				for k := range c.prev[i] {
+					if kp, _, _ := strings.Cut(k, "|"); c.sameObject(kp, l) {
+						delete(c.prev[i], k)
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -405,6 +510,8 @@ func (c *comparer) move(from, to string) {
 	// source's case aliases (so a rename does not leave a stale inode
 	// relation), but a write before the rename is still a write after it.
 	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
+	symlinks := maps.Clone(c.symlink)
+	raws := maps.Clone(c.symlinkRaw)
 	// Only the source's state survives. The replaced target's marks and
 	// groups must not be carried onto the new name, and a case alias of the
 	// source that is not the source itself is dropped like forget does.
@@ -494,6 +601,27 @@ func (c *comparer) move(from, to string) {
 		}
 	}
 	c.links = nl
+	// A link names a path, not an object: renaming the target does not
+	// re-point it. Only the link's own name moves, and a name the rename
+	// replaced stops being a link.
+	ns, nr := map[string]string{}, map[string]string{}
+	for l, t := range symlinks {
+		np, moved := under(l, from, to)
+		if !moved {
+			np = l
+			if l != from && drop(l) {
+				continue
+			}
+		}
+		// A link names a relative path: moving the link or its directory
+		// re-resolves it, moving only the target does not.
+		if raw, ok := raws[l]; ok {
+			t = joinRel(pathpkg.Dir(np), raw)
+			nr[np] = raw
+		}
+		ns[np] = t
+	}
+	c.symlink, c.symlinkRaw = ns, nr
 }
 
 // cloneLinks copies a link-group map for a move to rebuild.
@@ -560,6 +688,9 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		c.forget(path)
 	case "link":
 		c.addLink(s.Args["path"], s.Args["path2"])
+	case "symlink":
+		c.symlink[s.Args["path"]] = joinRel(pathpkg.Dir(s.Args["path"]), s.Args["target"])
+		c.symlinkRaw[s.Args["path"]] = s.Args["target"]
 	case "rename":
 		c.move(path, s.Args["path2"])
 	case "utimensat":
@@ -614,6 +745,10 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 	case "readdir":
 		if rd, dd := sillyNames(ro.Dir), sillyNames(do.Dir); !slices.Equal(rd, dd) {
 			return div(s, "listing", fmtDir(rd), fmtDir(dd)), nil
+		}
+	case "readlink":
+		if !slices.Equal(ro.Bytes, do.Bytes) {
+			return div(s, "target", fmt.Sprintf("%q", ro.Bytes), fmt.Sprintf("%q", do.Bytes)), nil
 		}
 	case "stat", "lstat", "fstat":
 		if ro.Stat == nil || do.Stat == nil {
@@ -731,7 +866,13 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		dirty = c.takeDirty(path)
 		written = c.wasWritten(path)
 	}
-	if dv := c.compareTime(s, path, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
+	// A stat follows a link and an lstat does not, so the two are different
+	// objects and cannot share a remembered time.
+	timePath := path
+	if _, ok := c.linkTarget(path); ok && s.Op == "lstat" {
+		timePath += "|lstat"
+	}
+	if dv := c.compareTime(s, timePath, "mtime", r.Mtime, d.Mtime, 100); dv != nil {
 		if note, ok := c.cachingNote(s, dv, dirty, written); ok {
 			notes = append(notes, note)
 		} else {
@@ -748,7 +889,7 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 		return div(s, "btime", fmt.Sprint(r.HasBtime), fmt.Sprint(d.HasBtime)), nil
 	}
 	if r.HasBtime {
-		if dv := c.compareTime(s, path, "btime", r.Btime, d.Btime, 100); dv != nil {
+		if dv := c.compareTime(s, timePath, "btime", r.Btime, d.Btime, 100); dv != nil {
 			return dv, nil
 		}
 	}
@@ -775,6 +916,12 @@ func (c *comparer) compareStat(s Step, path string, r, d *StatOut) (*Divergence,
 			return div(s, "inode", fmt.Sprintf("same as %s: %v", other, ri == r.Ino),
 				fmt.Sprintf("same as %s: %v", other, di == d.Ino)), nil
 		}
+	}
+	// A stat follows a symlink, so the link and its target name one inode.
+	// A stat or fstat follows a symlink, so the link and its target name one
+	// inode. An lstat does not: it reports the link's own.
+	if t, ok := c.linkTarget(path); ok && s.Op != "lstat" {
+		c.ino[0][t], c.ino[1][t] = r.Ino, d.Ino
 	}
 	if (r.Blocks == 0) != (d.Blocks == 0) || r.Blocks != d.Blocks {
 		notes = append(notes, fmt.Sprintf("blocks: ref %d, dut %d (allocation-dependent)", r.Blocks, d.Blocks))

@@ -182,11 +182,22 @@ func mountOptionShrinks(p *Plan) []*Plan {
 	for _, k := range sortedKeys(p.MountOptions) {
 		cand := p.Clone()
 		delete(cand.MountOptions, k)
-		if pr == nil || pr.ValidMountOptions(cand.MountOptions) {
+		if pr == nil || (pr.ValidMountOptions(cand.MountOptions) && stepsAllowed(pr, cand)) {
 			out = append(out, cand)
 		}
 	}
 	return out
+}
+
+// stepsAllowed reports whether every step of p is drawable under p's
+// generator and option set.
+func stepsAllowed(pr *Protocol, p *Plan) bool {
+	for _, s := range p.Steps {
+		if !pr.StepAllowed(s.Op, p.Gen, p.MountOptions) {
+			return false
+		}
+	}
+	return true
 }
 
 func sortedKeys(m map[string]string) []string {

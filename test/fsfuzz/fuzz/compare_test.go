@@ -9,6 +9,218 @@ import (
 	"testing"
 )
 
+// Creating a link or a node changes its parent's attributes and makes the
+// next look at both names strict, though no data was written.
+func TestMarkWritesLinkAndNode(t *testing.T) {
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}},
+		{Op: "mknod", Args: map[string]string{"path": "d0/p0", "type": "fifo"}},
+	} {
+		c := newComparer("smb", "sd", testResolver())
+		c.markWrites(s, true)
+		if !c.dirty[s.Args["path"]] || !c.dirty["d0"] {
+			t.Errorf("%s: names not marked dirty: %v", s.Op, c.dirty)
+		}
+		if c.written[s.Args["path"]] {
+			t.Errorf("%s: marked as a data write", s.Op)
+		}
+	}
+}
+
+// readlink changes nothing a later step sees, so a known divergence at it
+// must not end the round.
+func TestReadlinkIsUnchanging(t *testing.T) {
+	if !unchanging["readlink"] {
+		t.Fatal("readlink is not in unchanging")
+	}
+}
+
+// A stat relates a link to its target's inode; an lstat does not; and when
+// the target goes, the link's borrowed number goes with it.
+func TestSymlinkInodeRelation(t *testing.T) {
+	stat := func(op, p string, ino uint64) (Step, Reply) {
+		return Step{Op: op, Args: map[string]string{"path": p}},
+			Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: ino}}}
+	}
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	s, r := stat("stat", "f1", 10)
+	d, _ := c.compare(s, r, Reply{Out: &Output{Stat: &StatOut{Type: "file", Ino: 100}}})
+	if d != nil {
+		t.Fatal(d)
+	}
+	if c.ino[0]["f0"] != 10 || c.ino[1]["f0"] != 100 {
+		t.Fatalf("target not related: %v %v", c.ino[0], c.ino[1])
+	}
+	c.forget("f0")
+	if _, ok := c.ino[0]["f1"]; ok {
+		t.Fatal("link kept the gone target's number")
+	}
+
+	c = newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	s, _ = stat("lstat", "f1", 11)
+	lr := Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}}
+	if d, _ := c.compare(s, lr, lr); d != nil {
+		t.Fatalf("lstat: %+v", d)
+	}
+	if _, ok := c.ino[0]["f0"]; ok {
+		t.Fatal("lstat related the target's inode")
+	}
+}
+
+// A link names a path: renaming the target does not re-point it, and a file
+// renamed over the link stops being a link.
+func TestSymlinkMapAcrossRename(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	c.move("f0", "d0/f0")
+	if got := c.symlink["f1"]; got != "f0" {
+		t.Fatalf("target rename re-pointed the link to %q", got)
+	}
+	c.move("f2", "f1")
+	if _, ok := c.symlink["f1"]; ok {
+		t.Fatal("a file renamed over a link kept the link")
+	}
+}
+
+// A case alias of a link names the same link; removing the target keeps the
+// path the link names but drops the number it borrowed.
+func TestSymlinkAliasesAndTargetRemoval(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["d0/f1"] = "d0/f0"
+	if got, ok := c.linkTarget("D0/F1"); !ok || got != "d0/f0" {
+		t.Fatalf("case alias not matched: %q %v", got, ok)
+	}
+	c.ino[0]["d0/F1"], c.ino[1]["d0/F1"] = 10, 100
+	c.forget("d0/f0")
+	if _, ok := c.linkTarget("d0/f1"); !ok {
+		t.Fatal("removing the target dropped the link")
+	}
+	if _, ok := c.ino[0]["d0/F1"]; ok {
+		t.Fatal("link kept the removed target's number")
+	}
+}
+
+// A link renamed into another directory re-resolves its relative target,
+// and a hard link of it in another directory names that directory's target.
+func TestSymlinkRenamedAcrossDirectories(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"], c.symlinkRaw["f1"] = "f0", "f0"
+	c.move("f1", "d0/f1")
+	if got := c.symlink["d0/f1"]; got != "d0/f0" {
+		t.Fatalf("moved link names %q, want d0/f0", got)
+	}
+	c.addLink("d0/f1", "f2")
+	if got, ok := c.linkTarget("f2"); !ok || got != "f0" {
+		t.Fatalf("hard link in another directory names %q, want f0", got)
+	}
+}
+
+// A link moved with its directory keeps resolving below the new name.
+func TestSymlinkMovesWithItsDirectory(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["d0/f1"], c.symlinkRaw["d0/f1"] = "d0/f0", "f0"
+	c.move("d0", "d1")
+	if got := c.symlink["d1/f1"]; got != "d1/f0" {
+		t.Fatalf("moved link names %q, want d1/f0", got)
+	}
+}
+
+// stat and lstat of a link are different objects and keep separate times.
+func TestSymlinkStatAndLstatKeepSeparateTimes(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"] = "f0"
+	reply := func(mtime int64) Reply {
+		return Reply{Out: &Output{Stat: &StatOut{Type: "file", Mtime: mtime}}}
+	}
+	stat := Step{Op: "stat", Args: map[string]string{"path": "f1"}}
+	lstat := Step{Op: "lstat", Args: map[string]string{"path": "f1"}}
+	if d, _ := c.compare(stat, reply(0), reply(0)); d != nil {
+		t.Fatal(d)
+	}
+	if d, _ := c.compare(lstat, reply(1e12), reply(1e12)); d != nil {
+		t.Fatal(d)
+	}
+	// The target moves on both sides; if the link shared the stat key, only
+	// one side would look advanced.
+	if d, _ := c.compare(stat, reply(2e12), reply(1e12)); d != nil {
+		t.Fatalf("lstat shared stat's time: %+v", d)
+	}
+}
+
+// Unlinking a link drops its entry, so a later file at the same name does
+// not mark the old target written.
+func TestUnlinkedSymlinkDropsItsEntry(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}},
+		{Op: "unlink", Args: map[string]string{"path": "d0/f1"}},
+	} {
+		if d, _ := c.compare(s, Reply{}, Reply{}); d != nil {
+			t.Fatal(d)
+		}
+	}
+	c.slotPath["alice.h0"] = "d0/f1"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "alice.h0"}}, true)
+	if c.wasWritten("d0/f0") {
+		t.Fatal("a file at the unlinked link's name marked the old target written")
+	}
+	if c.dirty["d0/f0"] {
+		t.Fatal("a file at the unlinked link's name marked the old target dirty")
+	}
+}
+
+// A write through a symlink marks the target as written, and a direct write
+// to the target marks the link, so a cached mtime is excused on either name.
+func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	link := Step{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}}
+	if d, _ := c.compare(link, Reply{}, Reply{}); d != nil {
+		t.Fatal(d)
+	}
+	c.slotPath["alice.h0"] = "d0/f1"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "alice.h0"}}, true)
+	if !c.wasWritten("d0/f0") || !c.dirty["d0/f0"] {
+		t.Fatal("write through the link did not mark the target")
+	}
+	if !c.wasWritten("d0/f1") || !c.dirty["d0/f1"] {
+		t.Fatal("write through the link did not mark the link")
+	}
+	c2 := newComparer("smb", "sd", testResolver())
+	c2.symlink["d0/f1"] = "d0/f0"
+	c2.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
+	if !c2.wasWritten("d0/f1") || !c2.dirty["d0/f1"] {
+		t.Fatal("write to the target did not mark its link")
+	}
+	// A link created after the target was written still sees the write.
+	c3 := newComparer("smb", "sd", testResolver())
+	c3.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
+	c3.symlink["d0/f1"] = "d0/f0"
+	if !c3.wasWritten("d0/f1") {
+		t.Fatal("a later link did not see the target's write")
+	}
+	// A directory above the target is not the link.
+	if got, ok := c3.linkTarget("d0"); ok {
+		t.Fatalf("directory d0 matched link target %q", got)
+	}
+	if c3.wasWritten("d0") {
+		t.Fatal("writing below d0 marked d0 as written")
+	}
+}
+
+func TestCompareReadlink(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	s := Step{Op: "readlink", Args: map[string]string{"path": "f1"}}
+	d, _ := c.compare(s, Reply{Out: &Output{Bytes: []byte("f0")}}, Reply{Out: &Output{Bytes: []byte("f2")}})
+	if d == nil || d.Sig != "readlink:target" || d.Ref != `"f0"` || d.Dut != `"f2"` {
+		t.Fatalf("got %+v", d)
+	}
+	if d, _ := c.compare(s, Reply{Out: &Output{Bytes: []byte("f0")}}, Reply{Out: &Output{Bytes: []byte("f0")}}); d != nil {
+		t.Fatalf("equal targets: got %+v", d)
+	}
+}
+
 func TestGetbtimeAllOnesIsNotZero(t *testing.T) {
 	all := bytes.Repeat([]byte{0xFF}, 8)
 	zero := make([]byte, 8)

@@ -15,9 +15,13 @@ import (
 // plan is parsed and again when it is resolved, so a hand-written or
 // minimised plan cannot smuggle one in.
 type Protocol struct {
-	Name  string
-	Ops   []WeightedChoice[string]
-	Roots []WeightedChoice[string]
+	Name string
+	// Ops are the operations every plan of this protocol may draw. GatedOps
+	// are drawn only when the round's mount options make them reach the
+	// server, so drawing the option exercises something.
+	Ops      []WeightedChoice[string]
+	GatedOps []GatedOp
+	Roots    []WeightedChoice[string]
 	// MountOptions names the client mount options a round may draw from, the
 	// values each can take and how each value changes the mount. It is data
 	// only: the plan carries the options it drew, and a fixture renders them
@@ -59,14 +63,69 @@ type MountEdit struct {
 	Add  []string
 }
 
-// Can reports whether the protocol's plans may draw op.
+// GatedOp is an operation a protocol draws only under the mount options that
+// make it reach the server.
+type GatedOp struct {
+	Op    WeightedChoice[string]
+	Since int // the first generator that may draw it
+	// Needs reports whether the effective mount options serve the operation.
+	Needs func(eff map[string]string) bool
+}
+
+// Can reports whether the protocol expresses op at all, drawn or gated.
 func (p *Protocol) Can(op string) bool {
 	for _, o := range p.Ops {
 		if o.V == op {
 			return true
 		}
 	}
+	for _, g := range p.GatedOps {
+		if g.Op.V == op {
+			return true
+		}
+	}
 	return false
+}
+
+// OpsFor returns the operations a plan of generator gen may draw under opts:
+// the protocol's fixed operations and the gated ones the options serve.
+func (p *Protocol) OpsFor(gen int, opts map[string]string) []WeightedChoice[string] {
+	out := append([]WeightedChoice[string](nil), p.Ops...)
+	eff := p.Effective(opts)
+	for _, g := range p.GatedOps {
+		if g.Since > gen {
+			continue
+		}
+		if g.Needs != nil && !g.Needs(eff) {
+			continue
+		}
+		out = append(out, g.Op)
+	}
+	return out
+}
+
+// Gated reports the gate on op, or nil when op is a fixed operation.
+func (p *Protocol) Gated(op string) *GatedOp {
+	for i := range p.GatedOps {
+		if p.GatedOps[i].Op.V == op {
+			return &p.GatedOps[i]
+		}
+	}
+	return nil
+}
+
+// StepAllowed reports whether a plan of generator gen under opts may contain
+// op. A fixed operation is always allowed; a gated one needs its generator
+// and its mount options.
+func (p *Protocol) StepAllowed(op string, gen int, opts map[string]string) bool {
+	eff := p.Effective(opts)
+	for _, g := range p.GatedOps {
+		if g.Op.V != op {
+			continue
+		}
+		return g.Since <= gen && (g.Needs == nil || g.Needs(eff))
+	}
+	return p.Can(op)
 }
 
 // smbMountOptions are the cifs options a round may draw.
@@ -85,6 +144,13 @@ func (p *Protocol) Can(op string) bool {
 // profile, not the round. decision: serverino, nosharesock and soft stay
 // fixed because the inode relation (§9.4) and the hung-server error (§9.5)
 // depend on them.
+//
+// decision: mfsymlinks and sfu are drawn from generator 4 because the plans
+// of that version create symlinks and FIFOs, which only those client
+// encodings send. decision: unix (posix) is not drawable: RFC 22 §12.2 has
+// the node not offer the SMB 3.1.1 POSIX extensions, so a unix mount fails at
+// mount time, and RFC 29 R10 would then grade every such epoch not run;
+// nounix is the SMB2+ default and drawing it changes nothing.
 var smbMountOptions = []MountOption{
 	{Name: "cache", Default: "none", Values: []MountValue{
 		{V: "none", Drop: []string{"cache"}, Add: []string{"cache=none"}, W: 1},
@@ -127,12 +193,36 @@ var smbMountOptions = []MountOption{
 		{V: "3.02", Drop: []string{"vers"}, Add: []string{"vers=3.02"}, W: 1},
 		{V: "3.1.1", Drop: []string{"vers"}, Add: []string{"vers=3.1.1"}, W: 1},
 	}},
+	{Name: "mfsymlinks", Default: "no", Since: 4, Values: []MountValue{
+		{V: "no", Drop: []string{"mfsymlinks"}, W: 1},
+		{V: "yes", Drop: []string{"mfsymlinks"}, Add: []string{"mfsymlinks"}, W: 1},
+	}},
+	{Name: "sfu", Default: "no", Since: 4, Values: []MountValue{
+		{V: "no", Drop: []string{"sfu"}, W: 1},
+		{V: "yes", Drop: []string{"sfu"}, Add: []string{"sfu"}, W: 1},
+	}},
 }
 
 var smbProtocol = Protocol{
-	Name:         "smb",
-	Ops:          opWeights,
-	Roots:        roundRootWeights,
+	Name:  "smb",
+	Ops:   opWeights,
+	Roots: roundRootWeights,
+	GatedOps: []GatedOp{
+		// A symlink is sent as a native reparse point unless mfsymlinks
+		// makes the client store it as an XSym file, which is what the
+		// reference serves.
+		{Op: WeightedChoice[string]{"symlink", 5}, Since: 4, Needs: func(eff map[string]string) bool {
+			return eff["mfsymlinks"] == "yes"
+		}},
+		{Op: WeightedChoice[string]{"readlink", 3}, Since: 4, Needs: func(eff map[string]string) bool {
+			return eff["mfsymlinks"] == "yes"
+		}},
+		// sfu is the client encoding that turns a FIFO into a SYSTEM file
+		// with an LnxFIFO header.
+		{Op: WeightedChoice[string]{"mknod", 4}, Since: 4, Needs: func(eff map[string]string) bool {
+			return eff["sfu"] == "yes"
+		}},
+	},
 	MountOptions: smbMountOptions,
 }
 

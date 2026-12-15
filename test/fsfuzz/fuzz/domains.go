@@ -150,6 +150,18 @@ func EvalSize(expr string) (int64, error) {
 // Modes (DESIGN.md §6.5).
 var Modes = []string{"0000", "0400", "0444", "0600", "0640", "0644", "0700", "0750", "0755", "0777"}
 
+// LinkTargets (DESIGN.md §6.10). A target is relative to the link's own
+// directory and never has a ".." component, so resolving it cannot leave the
+// round directory; "nx" names nothing, so the link dangles.
+var LinkTargets = []WeightedChoice[string]{
+	{"f0", 25}, {"f1", 15}, {"d0", 15}, {"d0/f0", 15}, {"nx", 30},
+}
+
+// NodeTypes (DESIGN.md §6.10): the special files a plan may make. Only a
+// FIFO: socket support in the client has varied by kernel, and character and
+// block devices need CAP_MKNOD.
+var NodeTypes = []string{"fifo"}
+
 // DataPatterns (DESIGN.md §6.6).
 var DataPatterns = []string{"zero", "ones", "seq", "rand"}
 
