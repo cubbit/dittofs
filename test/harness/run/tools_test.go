@@ -295,9 +295,9 @@ func TestRegistryNamesItsTools(t *testing.T) {
 	// arguments before its selection and what a run naming no tests selects.
 	type pynfs struct{ bin, minor, security, before, all string }
 	want := map[string]pynfs{
-		"/0":        {"pynfs-4.0", "0", "sys", "", "all delegations writedelegations fairlocks noREBT8"},
+		"/0":        {"pynfs-4.0", "0", "sys", "", "all delegations writedelegations fairlocks noREBT8 CIDCF2 LKU6c LOCK11g LOCK13a LOCK8c LOOKP6 RD13 RD4 RD9g SATT1a SATT1s SATT9 WRT10g"},
 		"/1":        {"pynfs-4.1", "1", "sys", "", "all courteous destroy_session callback exchange_id"},
-		"minor-2/2": {"pynfs-4.1", "2", "sys", "", "all courteous destroy_session callback exchange_id"},
+		"minor-2/2": {"pynfs-4.1", "2", "sys", "", "all courteous destroy_session callback exchange_id COPY5"},
 		"kerberos/": {"pynfs-4.0", "0", "krb5", "", "all gss noGSS6"},
 		"reboot/0":  {"pynfs-4.0", "0", "sys", "--serverhelper /fixture/restart ", "reboot"},
 		"reboot/1":  {"pynfs-4.1", "1", "sys", "--serverhelper /fixture/restart ", "reboot"},

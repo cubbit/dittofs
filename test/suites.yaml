@@ -790,11 +790,13 @@ suites:
     # (delegations and writedelegations in the nfs4.0 tree, courteous and exchange_id in the nfs4.1
     # one), and those the node serves (fairlocks in the nfs4.0 tree, destroy_session and callback in
     # the nfs4.1 one). Each tree refuses the other's flags. A leading no excludes a code: REBT8, a
-    # delegation test, needs the server restarted while it runs.
+    # delegation test, needs the server restarted while it runs. A bare code selects one test no flag
+    # here does; known.yaml says why each of the others is left out.
     cmd:
       sh: >-
         set -- {names}; if [ "$*" = all ]; then case {minor} in
-        0) set -- all delegations writedelegations fairlocks noREBT8 ;;
+        0) set -- all delegations writedelegations fairlocks noREBT8
+        CIDCF2 LKU6c LOCK11g LOCK13a LOCK8c LOOKP6 RD13 RD4 RD9g SATT1a SATT1s SATT9 WRT10g ;;
         1) set -- all courteous destroy_session callback exchange_id ;; esac; fi;
         exec {tools}/pynfs/bin/pynfs-4.{minor} {server}:{nfs-port}/export --minorversion {minor}
         --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml "$@"
@@ -831,11 +833,11 @@ suites:
       # The nfs4.1 tree at minor 2, which runs the NFSv4.2 tests (XATT*, ALLOC*) the minor-1
       # cell skips. An option with its own command, as the flake builds no pynfs-4.2 for the
       # suite's command to call. A run that names no tests selects the
-      # flags minor 1 does.
+      # flags minor 1 does, and COPY5, which needs COPY.
       minor-2:
         cmd:
           sh: >-
-            set -- {names}; if [ "$*" = all ]; then set -- all courteous destroy_session callback exchange_id; fi;
+            set -- {names}; if [ "$*" = all ]; then set -- all courteous destroy_session callback exchange_id COPY5; fi;
             exec {tools}/pynfs/bin/pynfs-4.1 {server}:{nfs-port}/export --minorversion {minor}
             --security sys --uid 0 --gid 0 --rundeps --maketree --xml {out}/junit.xml "$@"
         matrix: { profile: [badger], minor: ["2"] }

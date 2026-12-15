@@ -174,7 +174,7 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: the user spoofing tests'' flags (spoof) don''t include all, which the run selects'
+  reason: 'Not selected: SPOOF1 joins a bytes path as str and fails in pynfs, and SPOOF2 and SPOOF3 need the file handle --usefh names, which the cell does not set.'
   where: {minor: ["0"]}
 - test: ALLOC*
   status: skip
@@ -225,34 +225,28 @@
   category: env
   reason: 'The test keeps its first client alive with one SEQUENCE every 60 s, longer than the cell''s 30 s lease, so that client''s session is gone (NFS4ERR_BADSESSION) before the test reaches its check.'
   where: {minor: ["1", "2"]}
-- test: CIDCF2
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
 - test: COMP3
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (compound, ganesha, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a COMPOUND tag that is not UTF-8 refused with NFS4ERR_INVAL, and the tag is echoed unread (RFC 21 §11.5).'
 - test: COPY5
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (copy) don''t include all, which the run selects'
-  where: {minor: ["1", "2"]}
+  reason: 'Not selected at minor 1: COPY is an NFSv4.2 operation.'
+  where: {minor: ["1"]}
 - test: CSESS20
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a CB_NULL on the new session''s back channel, and the server sends none.'
   where: {minor: ["1", "2"]}
 - test: CSESS21
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a CB_NULL on the new session''s back channel, and the server sends none.'
   where: {minor: ["1", "2"]}
 - test: CSID7
   status: skip
@@ -282,131 +276,65 @@
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, link, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
   where: {minor: ["0"]}
 - test: LKPP4
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
+  reason: 'Not selected: it looks up the path --usespecial names, which the cell does not set.'
   where: {minor: ["1", "2"]}
-- test: LKU6c
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: LOCK11g
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: LOCK13a
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: LOCK8c
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: it has no flag, and the run selects all'
-  where: {minor: ["0"]}
 - test: LOOK7
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, lookup, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
   where: {minor: ["0"]}
 - test: LOOKP5
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (special) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: LOOKP6
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha, special) don''t include all, which the run selects'
+  reason: 'Not selected: it looks up the path --usespecial names, which the cell does not set.'
   where: {minor: ["0"]}
 - test: OPEN13
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, open, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
   where: {minor: ["0"]}
 - test: PUTFH3
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, putfh) don''t include all, which the run selects'
+  reason: 'Not selected: it wants PUTFH itself to refuse a removed file''s handle, which the next operation refuses instead; pynfs''s own comment says accepting it is not necessarily a violation.'
   where: {minor: ["0"]}
 - test: RD12
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (read) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: RD13
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (read) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: RD4
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: RD9g
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
+  reason: 'Not selected: pynfs fails before its READ, packing a str machine name its XDR packer refuses.'
   where: {minor: ["0"]}
 - test: RM5
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, remove, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
   where: {minor: ["0"]}
 - test: RNM8
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
 - test: RNM9
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, rename, utf8) don''t include all, which the run selects'
-- test: SATT1a
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: it has no flag, and the run selects all'
-  where: {minor: ["0"]}
-- test: SATT1s
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha, setattr, socketall) don''t include all, which the run selects'
-  where: {minor: ["0"]}
-- test: SATT9
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha, setattr, utf8) don''t include all, which the run selects'
-  where: {minor: ["0"]}
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
 - test: SEC6
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, secinfo, utf8) don''t include all, which the run selects'
+  reason: 'Not selected: it wants a name that is not UTF-8 refused with NFS4ERR_INVAL, and a case-sensitive posix share stores such names (RFC 21 §7.3).'
   where: {minor: ["0"]}
 - test: SEC7
   status: skip
@@ -414,23 +342,17 @@
   category: env
   reason: 'pynfs omits it: its flags (gss, secinfo) don''t include all, which the run selects'
   where: {minor: ["0"]}
-- test: WRT10g
-  status: skip
-  fix: wontfix
-  category: env
-  reason: 'pynfs omits it: its flags (ganesha) don''t include all, which the run selects'
-  where: {minor: ["0"]}
 - test: WRT16
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
+  reason: 'Not selected: pynfs fails before its WRITE, multiplying bytes by a float size.'
   where: {minor: ["0"]}
 - test: WRT17
   status: skip
   fix: wontfix
   category: env
-  reason: 'pynfs omits it: its flags (ganesha, write) don''t include all, which the run selects'
+  reason: 'Not selected: pynfs fails before its WRITE, passing range a float.'
   where: {minor: ["0"]}
 # The Kerberos option's skips: the nfs4.0 tree over krb5, selecting all and gss and excluding
 # GSS6, so the delegation tests, the reboot tests and the other flag groups are not selected.
