@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"syscall"
@@ -259,19 +260,26 @@ func (e *Engine) journalErr(err error) error {
 	return fmt.Errorf("engine: %v: %w", err, vfserr.ErrUnavailable)
 }
 
-// noteReadOnly logs at Error, once per transition, the journal turning
-// read-only, cause what entered the state, as journal_read_only is an
-// unhealthy condition (RFC 25 §3.4); ro false clears the mark, so a journal
-// turned read-only again is logged again. A write's refusal and every sync's
-// drain report the state.
+// noteReadOnly logs journal_read_only at Error when the journal turns
+// read-only, cause what entered the state, and its clear at Info once it takes
+// writes again (RFC 25 §3.4). A write's refusal and every sync's drain report
+// the state.
 //
 // ponytail: one mark for the engine, as Start serves one journal. Key it by
 // journal once Start serves several.
 func (e *Engine) noteReadOnly(ro bool, cause error) {
-	if e.readOnlyLogged.Swap(ro) || !ro {
+	k := condKey{name: conditionJournalReadOnly}
+	if ro {
+		c, _ := readOnlyCondition(journal.ReadOnlyState{ReadOnly: true, Err: cause}, e.d.Devices[0], journal.JournalID{})
+		c.Subject = e.journalSubject()
+		e.raiseCondition(k, raising{Condition: c, level: slog.LevelError, logged: true})
+		e.readOnlyLogged.Store(true) // after the raise, so the clear below finds it
 		return
 	}
-	e.d.Logger.Error("journal turned read-only: it refuses writes until it is reopened", "err", cause)
+	// A load first: every sync's drain comes here, nearly always with no mark.
+	if e.readOnlyLogged.Load() && e.readOnlyLogged.CompareAndSwap(true, false) {
+		e.clearCondition(k)
+	}
 }
 
 // journalReadErr is journalErr for the journal's answer to a read: the

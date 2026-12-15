@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -152,4 +153,75 @@ func TestJournalFullsLinesAreLimited(t *testing.T) {
 	if got := attr(lines[2], "suppressed"); got != "2" {
 		t.Errorf("the raise a minute later: suppressed = %q, want %d", got, flaps-1)
 	}
+}
+
+// A journal_full that comes back within the minute and stays is logged once
+// the minute is up, though no refusal raises it again, and so is its clear.
+func TestAJournalFullThatStaysIsLogged(t *testing.T) {
+	logs := newLogRecorder()
+	u := newUnit(t, func(d *engine.Deps) { d.Logger = slog.New(logs) })
+	u.e.RaiseFullForTest(u.share.ID)
+	u.e.AcceptedWriteForTest(u.share.ID)
+	u.clock.Advance(time.Second)
+	u.e.RaiseFullForTest(u.share.ID) // suppressed, and stays
+
+	const name = "journal_full"
+	u.clock.Advance(58 * time.Second)
+	u.e.Stats()
+	if n := len(conditionLines(logs, name)); n != 2 {
+		t.Fatalf("%d lines of %s within the minute, want the first raise and its clear", n, name)
+	}
+	u.clock.Advance(time.Second)
+	u.e.Stats()
+	u.e.Stats() // a second read logs no second raise
+	u.clock.Advance(time.Hour)
+	u.e.AcceptedWriteForTest(u.share.ID)
+
+	lines := conditionLines(logs, name)
+	if len(lines) != 4 {
+		t.Fatalf("%d lines of %s, want the raise that stayed and its clear after the first two", len(lines), name)
+	}
+	checkLine(t, lines[2], name, slog.LevelError, false, "unit", 59*time.Second)
+	if got := attr(lines[2], "suppressed"); got != "" {
+		t.Errorf("the late raise: suppressed = %q, want none, as it is the one that waited", got)
+	}
+	checkLine(t, lines[3], name, 0, true, "unit", time.Hour+59*time.Second)
+}
+
+// A journal turned read-only logs journal_read_only once at Error, however
+// many writes it refuses, and its clear at Info; Stats reports it once, from
+// the journal's own state.
+func TestAReadOnlyJournalsConditionIsLogged(t *testing.T) {
+	logs := newLogRecorder()
+	u := newUnit(t, func(d *engine.Deps) { d.Logger = slog.New(logs) })
+	f := u.create(t, "a")
+	u.j.ReadOnly(syscall.EIO)
+	for range 3 {
+		if _, err := u.e.Write(t.Context(), u.share.ID, f, 0, []byte("x"), engine.WriteOpts{Done: func() {}}); err == nil {
+			t.Fatal("a write to a read-only journal succeeded")
+		}
+	}
+
+	const name = "journal_read_only"
+	reported := 0
+	for _, j := range u.e.Stats().Journals {
+		for _, c := range j.Conditions {
+			if c.Name == name {
+				reported++
+			}
+		}
+	}
+	if reported != 1 {
+		t.Errorf("Stats reports %s %d times, want once", name, reported)
+	}
+	u.clock.Advance(time.Minute)
+	u.e.NoteWritableForTest()
+	u.e.NoteWritableForTest() // a later drain logs no second clear
+
+	lines := conditionLines(logs, name)
+	if len(lines) != 2 {
+		t.Fatalf("%d lines of %s, want its raise and its clear", len(lines), name)
+	}
+	checkLine(t, lines[0], name, slog.LevelError, false, "unit", 0)
+	checkLine(t, lines[1], name, 0, true, "unit", time.Minute)
 }

@@ -1046,7 +1046,7 @@ fixture; RFC 8 E12 and E21 hold.
   establish included, and failing as `stranded_export_failed` without a master key; `Forget` only
   after the export succeeds (RFC 1 §3).
 - RFC 1 §3's start-time check that `salvage.path` shares no device or filesystem with a journal.
-- The `Warn` logs RFC 8 §14 names for health changes and backed-off files.
+- The log lines RFC 8 §14 names for health changes and backed-off files.
 
 ### Epic 21 — Integration: the node composes offload
 

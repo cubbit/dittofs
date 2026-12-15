@@ -82,7 +82,7 @@ type Engine struct {
 	splits          atomic.Int64                                    // engine_group_commit_splits_total
 	stabilityPoints atomic.Int64                                    // engine_stability_points_total
 	pendingApplied  atomic.Int64                                    // engine_pending_existence_ops: operations committed
-	readOnlyLogged  atomic.Bool                                     // the journal's turn read-only was logged: see noteReadOnly
+	readOnlyLogged  atomic.Bool                                     // journal_read_only's raise was logged: see noteReadOnly
 	hooks           struct{ taken, drained atomic.Pointer[func()] } // a test's seams: after a batch's take and a drain's read of the ring
 	beforeTake      atomic.Pointer[func()]                          // a test's seam: run before each take of a group commit's loop
 	fullChecked     atomic.Pointer[func()]                          // a test's seam: run each time a group commit's loop judged journal_full's room
@@ -413,7 +413,7 @@ func (e *Engine) startOver(ctx context.Context, shares []Share, u *undo) (opened
 //
 // It is a read: of the engine's locks it takes only the lifecycle mutex,
 // which no content call takes, the condition set's, which is held for no
-// call, and each removal loop's, held for no run and no store call (a log
+// call but a condition's log line, and each removal loop's, held for no run and no store call (a log
 // write can make either of the last two wait); it reads the share table and the counters
 // without a lock and makes no I/O beyond each journal's Stats.
 func (e *Engine) Stats() Stats {

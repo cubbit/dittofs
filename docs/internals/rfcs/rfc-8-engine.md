@@ -4257,11 +4257,12 @@ unsampled request's content calls allocate nothing for tracing
 ([RFC 25 §6.1](rfc-25-observability.md#6.1%20Spans), [§6.3](rfc-25-observability.md#6.3%20Sampling%20and%20cost)).
 
 A **Lost** or corrupt read logs the file and extent at `Error`, once per extent.
-Each condition of [§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included) logs its raise and its clear as [RFC 25 §3.4](rfc-25-observability.md#3.4%20A%20condition%20is%20derived%2C%20never%20latched) says:
+A condition of [§11.1](#11.1%20Health%20is%20derived%20from%20recent%20outcomes%2C%20offload%20included) raised as the engine runs logs its raise and its clear as [RFC 25 §3.4](rfc-25-observability.md#3.4%20A%20condition%20is%20derived%2C%20never%20latched) says:
 a raise at `Warn`, or `Error` for an unhealthy one, a file backed off as failing
 among them, and a clear at `Info`. `journal_full`, which one accepted write can
-clear, logs at most one raise a minute, with the count suppressed, and the clear
-of a raise it logged ([RFC 25 §5.2](rfc-25-observability.md#5.2%20Volume%20is%20bounded%20per%20incident%2C%20not%20per%20request)). A refused write logs at `Warn`, rate-limited.
+clear, logs at most one raise a minute, with the count suppressed, the clear of
+a raise it logged, and one still standing at the minute's end then ([RFC 25 §5.2](rfc-25-observability.md#5.2%20Volume%20is%20bounded%20per%20incident%2C%20not%20per%20request)).
+One found at start shows in `Stats`, and the share it refuses logs at `Warn`. A refused write logs at `Warn`, rate-limited.
 A ledger mismatch logs the file and extent at `Warn`.
 
 ## 15. Conformance

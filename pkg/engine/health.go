@@ -257,9 +257,13 @@ type raising struct {
 	held  time.Duration // how long its cause had held before this raise
 	lapse time.Duration // how long it stands after the latest raise; zero: until cleared
 	// lines limits the lines of a condition that comes and goes to one raise a
-	// minute, its clear with it (RFC 25 §5.2); nil logs every one.
+	// minute, its clear with it, one still standing at the minute's end then
+	// (RFC 25 §5.2); nil logs every one.
 	lines *refusalLimiter
 	attrs []any // more of what it names, as a file, on both lines
+	// logged keeps it out of Stats, which derives the condition itself: it
+	// is in the set for its lines alone.
+	logged bool
 }
 
 // raisedCondition is a condition in the set. Its times are the clock's Elapsed.
@@ -267,7 +271,7 @@ type raisedCondition struct {
 	raising
 	at    time.Duration // when it was raised
 	end   time.Duration // when it lapses; zero: never
-	quiet bool          // its raise was not logged, so its clear is not
+	quiet bool          // its raise is not logged yet, so neither would its clear be
 }
 
 // conditionSet is the conditions the engine raises and clears as it runs.
@@ -280,8 +284,8 @@ type conditionSet struct {
 	set map[condKey]raisedCondition
 }
 
-// raiseCondition raises r under k and logs it once: raised again while it stands, it
-// takes r's cause and detail and logs nothing (RFC 25 §3.4).
+// raiseCondition raises r under k and logs it once: raised again while it
+// stands, it takes r's cause and detail and logs nothing more (RFC 25 §3.4).
 func (e *Engine) raiseCondition(k condKey, r raising) {
 	s := &e.conds
 	s.mu.Lock()
@@ -293,21 +297,17 @@ func (e *Engine) raiseCondition(k condKey, r raising) {
 	if r.lapse != 0 {
 		n.end = now + r.lapse
 	}
-	if stands {
-		n.at, n.quiet = old.at, old.quiet
-	} else {
-		suppressed := int64(0)
-		if r.lines != nil {
-			var logged bool
-			logged, suppressed = r.lines.take(now)
-			n.quiet = !logged
-		}
-		if !n.quiet {
-			attrs := n.line(r.held)
-			if suppressed > 0 {
-				attrs = append(attrs, "suppressed", suppressed)
-			}
-			e.d.Logger.Log(context.Background(), r.level, r.Name, append(attrs, "detail", r.Detail)...)
+	switch {
+	case stands:
+		n.at, n.quiet, n.held = old.at, old.quiet, old.held
+		e.logLateLocked(&n, now)
+	case r.lines == nil:
+		e.logRaise(n, now, 0)
+	default:
+		logged, suppressed := r.lines.take(now)
+		n.quiet = !logged
+		if logged {
+			e.logRaise(n, now, suppressed)
 		}
 	}
 	if s.set == nil {
@@ -316,7 +316,30 @@ func (e *Engine) raiseCondition(k condKey, r raising) {
 	s.set[k] = n
 }
 
-// clearCondition clears what k holds, if anything, and logs it with how long it stood.
+// logRaise logs c's raise with how long its cause has held by now, and how
+// many raises before it were not logged.
+func (e *Engine) logRaise(c raisedCondition, now time.Duration, suppressed int64) {
+	attrs := c.line(c.held + now - c.at)
+	if suppressed > 0 {
+		attrs = append(attrs, "suppressed", suppressed)
+	}
+	e.d.Logger.Log(context.Background(), c.level, c.Name, append(attrs, "detail", c.Detail)...)
+}
+
+// logLateLocked logs the raise of c, still standing, that its limit held back,
+// once the limit lets a line through, so a condition that comes back within
+// the minute and stays is logged. The caller holds the set's lock.
+func (e *Engine) logLateLocked(c *raisedCondition, now time.Duration) {
+	if !c.quiet || !c.lines.due(now) {
+		return
+	}
+	_, suppressed := c.lines.take(now)
+	c.quiet = false
+	e.logRaise(*c, now, suppressed-1) // c's own raise was counted among them
+}
+
+// clearCondition clears what k holds, if anything, and logs it with how long
+// it stood.
 func (e *Engine) clearCondition(k condKey) {
 	s := &e.conds
 	s.mu.Lock()
@@ -352,7 +375,9 @@ func (c raisedCondition) line(d time.Duration) []any {
 	}, c.attrs...)
 }
 
-// conditions is the conditions standing now, those lapsed cleared.
+// conditions is the conditions standing now that Stats does not derive
+// itself, those lapsed cleared and those whose raise waited for its limit
+// logged.
 func (e *Engine) conditions() []Condition {
 	s := &e.conds
 	s.mu.Lock()
@@ -361,7 +386,15 @@ func (e *Engine) conditions() []Condition {
 	var out []Condition
 	for k := range s.set {
 		e.lapseLocked(k, now)
-		if c, ok := s.set[k]; ok {
+		c, ok := s.set[k]
+		if !ok {
+			continue
+		}
+		if c.quiet {
+			e.logLateLocked(&c, now)
+			s.set[k] = c
+		}
+		if !c.logged {
 			out = append(out, c.Condition)
 		}
 	}

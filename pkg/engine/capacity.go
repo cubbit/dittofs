@@ -110,6 +110,13 @@ func (l *refusalLimiter) take(now time.Duration) (bool, int64) {
 	}
 }
 
+// due reports whether take would log a line at now, counting nothing.
+func (l *refusalLimiter) due(now time.Duration) bool {
+	last := l.last.Load()
+
+	return last == 0 || now-time.Duration(last-1) >= refusalLogEvery
+}
+
 // unknownRow is the answer to a limit the table has no row for: retry-later
 // for capacity, never an I/O error and never a false disk full.
 var unknownRow = row{delay: vfserr.DelayCapacity}
