@@ -217,10 +217,10 @@ suites:
       # The transforms' allocation checks, which skip under -race, run by name.
       transform-allocs:
         cmd: go test -timeout=5m -run=^TestAllocs ./pkg/transform/...
-      # The remote tier's and the transforms' allocation checks, their recorders' and the block
-      # codec's, which skip under -race.
+      # The remote tier's and the transforms' allocation checks, their recorders', the block
+      # codec's and the S3 client's per request, which skip under -race.
       remote-allocs:
-        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/
+        cmd: go test -timeout=5m -run=^TestAllocs ./internal/node/content/ ./pkg/remote/codec/ ./pkg/remote/s3/
       # The filesystem service's payload allocation gate, which skips under -race and -short:
       # a Write and a Read of 1 MiB allocate as many objects as of 4 KiB (RFC 17 §8). And the
       # name digest every lookup computes, which allocates nothing, and the store's decode of a

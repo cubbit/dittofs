@@ -13,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -20,7 +22,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyauth "github.com/aws/smithy-go/auth"
+	smithyendpoints "github.com/aws/smithy-go/endpoints"
 	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
@@ -198,11 +204,13 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 		rt = d.Transport(rt)
 	}
 
+	base, _ := endpoint.Shape(cfg.Endpoint) // Check accepted it above
+
 	c.api = s3.New(s3.Options{
-		BaseEndpoint: aws.String(cfg.Endpoint),
-		Region:       cfg.Region,
-		UsePathStyle: true,
-		Credentials:  creds,
+		EndpointResolverV2: pathEndpoint{base},
+		Region:             cfg.Region,
+		UsePathStyle:       true,
+		Credentials:        creds,
 		HTTPClient: &http.Client{
 			Transport: rt,
 			// A 3xx reaches the table as cause access, and the signed request
@@ -226,6 +234,53 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 	}
 
 	return c, nil
+}
+
+// pathEndpoint resolves every request to the configured endpoint with the
+// bucket on its path, and the SigV4 option the SDK's own rules give for it:
+// service s3 in the request's region, the path signed as sent. Those rules
+// match the region against every AWS partition's pattern on each request when
+// no partition lists it.
+//
+// decision: FIPS, dual-stack and accelerate are not honoured: the client sets
+// none of them, and each names an AWS host that the configured endpoint
+// replaces. Withdraw it if the client ever addresses AWS by region rather than
+// by a configured endpoint.
+type pathEndpoint struct{ base *url.URL }
+
+func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters) (smithyendpoints.Endpoint, error) {
+	u := e.base
+	if b := aws.ToString(p.Bucket); b != "" {
+		var err error
+		if u, err = url.Parse(strings.TrimSuffix(e.base.String(), "/") + "/" + uriEncode(b)); err != nil {
+			return smithyendpoints.Endpoint{}, err
+		}
+	}
+
+	// A fresh option each request: the SDK merges its own properties into it.
+	var sp, props smithy.Properties
+	smithyhttp.SetDisableDoubleEncoding(&sp, true)
+	smithyhttp.SetSigV4SigningName(&sp, "s3")
+	smithyhttp.SetSigV4SigningRegion(&sp, aws.ToString(p.Region))
+	smithyauth.SetAuthOptions(&props, []*smithyauth.Option{{SchemeID: "sigv4", SignerProperties: sp}})
+
+	return smithyendpoints.Endpoint{URI: *u, Properties: props}, nil
+}
+
+// uriEncode escapes every byte of s but the unreserved ones, as the SDK's rules
+// escape a bucket on the path, but always in two hex digits, which the SDK's
+// rules drop below 0x10.
+func uriEncode(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-_.~", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+
+	return b.String()
 }
 
 // Close closes the client's idle connections. Its holder calls it once, after
