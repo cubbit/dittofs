@@ -57,7 +57,15 @@ func (o *outcomes) list() []pool.Outcome {
 // Inside a bubble, build it there.
 func loopEnv(t *testing.T, up int) (*env, *outcomes) {
 	t.Helper()
-	e := newEnv(t, up, 1, envMax)
+	return loopEnvOver(t, up, remote.ChecksumNone)
+}
+
+// loopEnvOver is loopEnv over a store taking the checksum sum. A store that
+// checks a checksum refuses a corrupt body, so the codec makes no try of a
+// Put wait for another, and only the syncer orders overlapping tries.
+func loopEnvOver(t *testing.T, up int, sum remote.Checksum) (*env, *outcomes) {
+	t.Helper()
+	e := newEnvOver(t, up, 1, envMax, sum)
 	o := &outcomes{}
 	pool.SetOutcomeHook(e.s, pool.UploadHalf, o.hook)
 	e.register(t)
@@ -145,15 +153,17 @@ func TestUploadRetriesALostReplyUnderTheSameName(t *testing.T) {
 	})
 }
 
-// A slow-tail try that ignores its cancel, held inside the store's put until
-// its retry has entered the store, overlaps the retry: the store's record
-// shows both in flight, and Upload returns only once both calls returned,
-// nil since the retry stored the block. A first upload seeds the store's
-// first-byte window, so the held try is slow beside it.
+// A slow-tail try that ignores its cancel, held inside the store's put past
+// its retry's return, overlaps the retry: the store's record shows both in
+// flight, and Upload returns only once both calls returned, nil since the
+// retry stored the block. The store takes a checksum, so the codec makes
+// neither try wait for the other: Upload's wait for the held try is the
+// syncer's alone. A first upload seeds the store's first-byte window, so the held
+// try is slow beside it.
 func TestUploadWaitsForASlowTailTryBesideItsRetry(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		e, o := loopEnv(t, 1)
+		e, o := loopEnvOver(t, 1, remote.ChecksumCRC32C)
 		se := e.suite(t)
 		seed := blockOf(se, 1, 1, 100)
 		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
@@ -184,6 +194,10 @@ func TestUploadWaitsForASlowTailTryBesideItsRetry(t *testing.T) {
 		if got := r.entered.Load(); got != 2 {
 			release()
 			t.Fatalf("calls of attempt while the first is held = %d, want 2", got)
+		}
+		if got := r.returned.Load(); got != 1 {
+			release()
+			t.Fatalf("calls returned while the first is held = %d, want 1: the retry, held by no codec wait", got)
 		}
 		if got := e.mem.Load().Peak; got != 2 {
 			t.Errorf("the store's peak in flight = %d, want 2: the try and its retry", got)
@@ -534,7 +548,7 @@ func TestUploadBudgetIsPerStoreAndDirection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, _ := loopEnv(t, 4)
 		se := e.suite(t)
-		b := newCodec(t, envMax)
+		b := newCodec(t, envMax, remote.ChecksumNone)
 		bid := registerStore(t, e.s, "b", b.codec)
 		bf := openFlow(t, e.s, bid)
 		full := pool.BudgetTenths(e.s, pool.UploadHalf, e.id)
@@ -898,14 +912,16 @@ func TestUploadFoldsTriesThatStopTheWatchdog(t *testing.T) {
 }
 
 // A try the slow-tail rule cut is charged to its store once, at its cut:
-// held past its cut, beside its retry, it charges nothing more as it
-// returns, so the store's windows hold no time for it after the cut. Every
-// other try here takes no time on the clock.
+// held past its cut, it charges nothing more as it returns, where a second
+// charge would add the time it was held. The store takes a checksum, so its
+// retry, the same Put's next Attempt, stores the block and returns at once;
+// Upload still waits for the cut try. Every other try here takes no time on
+// the clock.
 func TestUploadChargesACutTryOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
-		const held = 500 * time.Millisecond // the cut try runs on this long past its retry
-		e, _ := loopEnv(t, 1)
+		const held = 500 * time.Millisecond // the cut try is held this long past its retry's return
+		e, _ := loopEnvOver(t, 1, remote.ChecksumCRC32C)
 		se := e.suite(t)
 		seed := blockOf(se, 1, 1, 100)
 		if err := e.f.Upload(t.Context(), seed.Name, 1, seed.Attempt); err != nil {
@@ -915,21 +931,40 @@ func TestUploadChargesACutTryOnce(t *testing.T) {
 
 		release, _ := se.Faults.Hold(remote.DirPut, 0, 1)
 		p := blockOf(se, 2, 1, 100)
-		var r recorder
-		errs := uploadAsync(t.Context(), e.f, p, r.wrap(func(ctx context.Context, m remote.Meter) error {
-			if r.entered.Load() == 1 {
+		var calls atomic.Int32
+		retried := make(chan struct{})
+		errs := uploadAsync(t.Context(), e.f, p, func(ctx context.Context, m remote.Meter) error {
+			switch calls.Add(1) {
+			case 1:
 				return p.Attempt(context.WithoutCancel(ctx), m) // runs on past its cut, until released
+			case 2:
+				defer close(retried)
 			}
 			return p.Attempt(ctx, m)
-		}))
+		})
+		select {
+		case <-retried:
+		case err := <-errs:
+			t.Fatalf("Upload = %v before its retry returned, want the held try cut and retried", err)
+		case <-time.After(time.Minute): // backstop: the cut and its backoff take well under a second
+			t.Fatalf("no retry of the held try returned within a minute, want it cut as a slow tail and retried")
+		}
 		time.Sleep(held)
 		synctest.Wait()
-		if got, back := r.entered.Load(), r.returned.Load(); got != 2 || back != 1 {
-			t.Fatalf("calls of attempt with the cut try held = %d entered, %d returned, want 2 and 1", got, back)
+		select {
+		case err := <-errs:
+			t.Fatalf("Upload returned %v with its cut try held, want it waiting", err)
+		default:
 		}
 		release()
 		if err := <-errs; err != nil {
 			t.Fatalf("Upload = %v, want nil", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls of attempt = %d, want 2: the cut try and its retry", got)
+		}
+		if got := storeStats(t, e.s, e.id, pool.UploadHalf).Retries.SlowTail; got != 1 {
+			t.Fatalf("slow-tail retries = %d, want 1: the held try cut as a slow tail", got)
 		}
 		time.Sleep(time.Second) // past the second the cut try's return would be charged in
 		next := blockOf(se, 3, 1, 100)
@@ -937,7 +972,7 @@ func TestUploadChargesACutTryOnce(t *testing.T) {
 			t.Fatalf("Upload after the cut = %v, want nil", err)
 		}
 		if got := pool.InFlightTime(e.s, pool.UploadHalf, e.id); got >= held {
-			t.Errorf("time in flight = %v, want under the %v the cut try ran on past its cut", got, held)
+			t.Errorf("time in flight = %v, want under the %v the cut try was held past its cut: it is charged only up to its cut", got, held)
 		}
 	})
 }
