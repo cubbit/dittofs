@@ -526,3 +526,10 @@ func (n *Node) FailLimitRebinds(k int, err error) (failed func() int) {
 		return fired
 	}
 }
+
+// HoldApplying takes the lock an apply of the provisioning file holds, as a
+// signal's apply would, and returns the call that releases it.
+func (n *Node) HoldApplying() (release func()) {
+	n.prov.applying.Lock()
+	return n.prov.applying.Unlock
+}

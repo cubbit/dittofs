@@ -180,6 +180,7 @@ var baseRoutes = []route{
 	{method: http.MethodGet, pattern: "/api/v1/nodes", kind: entity.ResourceNode, right: auth.View, serve: list(nodes)},
 	{method: http.MethodGet, pattern: "/api/v1/nodes/{id}", kind: entity.ResourceNode, right: auth.View, serve: read(node)},
 	{method: http.MethodGet, pattern: "/api/v1/nodes/{id}/connections", kind: entity.ResourceNode, right: auth.View, serve: nodeConnections},
+	{method: http.MethodPost, pattern: "/api/v1/nodes/{id}", verb: "reload-provisioning", kind: entity.ResourceNode, right: auth.Installation, starts: apiv1.OpReloadProvisioning, serve: reloadProvisioning},
 	{method: http.MethodGet, pattern: "/api/v1/audit", kind: entity.ResourceInstallation, right: auth.Audit, serve: list(audit), params: auditFilters},
 	{method: http.MethodGet, pattern: "/api/v1/shares", kind: entity.ResourceShare, right: auth.View, serve: list(shares), params: shareFilters},
 	{method: http.MethodPost, pattern: "/api/v1/shares", kind: entity.ResourceShare, right: auth.Shares, serve: write(newShares, nil, routed(createShare))},

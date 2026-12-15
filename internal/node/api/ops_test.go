@@ -159,7 +159,7 @@ func TestCancel(t *testing.T) {
 	}
 	kinds := []apiv1.OpKind{apiv1.OpRotateSigningKey, apiv1.OpResolvePrincipal, apiv1.OpTestDirectory,
 		apiv1.OpJoinDomain, apiv1.OpRotateMachinePassword, apiv1.OpShareDelete, apiv1.OpUserDelete,
-		apiv1.OpGroupDelete, apiv1.OpNTHashDelete}
+		apiv1.OpGroupDelete, apiv1.OpNTHashDelete, apiv1.OpReloadProvisioning}
 	ids := map[apiv1.OpKind]entity.OperationID{}
 	for _, k := range kinds {
 		op := s.putOp(t, newOp(k, entity.Principal{}), 0)
@@ -178,7 +178,8 @@ func TestCancel(t *testing.T) {
 	for _, tc := range []struct {
 		kind apiv1.OpKind
 		want int
-	}{{apiv1.OpShareDelete, http.StatusConflict}, {apiv1.OpRotateSigningKey, http.StatusForbidden}, {apiv1.OpNTHashDelete, http.StatusForbidden}} {
+	}{{apiv1.OpShareDelete, http.StatusConflict}, {apiv1.OpRotateSigningKey, http.StatusForbidden}, {apiv1.OpNTHashDelete, http.StatusForbidden},
+		{apiv1.OpReloadProvisioning, http.StatusForbidden}} {
 		if r := cancel(ids[tc.kind]); r.status != tc.want {
 			t.Errorf("operator cancelling %s: answered %d %s, want %d", tc.kind, r.status, r.body, tc.want)
 		}
@@ -205,7 +206,7 @@ func TestCancel(t *testing.T) {
 		}
 	}
 	recs := s.audits(t)
-	if want := len(kinds) + 8; len(recs) != want {
+	if want := len(kinds) + 9; len(recs) != want {
 		t.Fatalf("cancels audited: %d records %q, want %d", len(recs), outcomes(recs), want)
 	}
 	if !strings.HasPrefix(string(recs[0].Outcome), "refused: not_cancellable") || recs[0].Target.Kind != entity.ResourceOperation {

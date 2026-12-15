@@ -366,7 +366,8 @@ Start the DittoFS server
 Start the DittoFS server in the foreground with the specified configuration.
 
 The server runs until it receives SIGINT or SIGTERM, then stops and exits
-zero once every part stopped. A start that fails for its own reason exits
+zero once every part stopped. SIGHUP applies the provisioning file again,
+as dfs start applies it, with the host as actor. A start that fails for its own reason exits
 non-zero, even when a signal arrived while it failed. Run it under a
 process supervisor (systemd, Docker) to keep it in the background.
 
@@ -499,6 +500,7 @@ Global flags:
   - [`dfsctl node`](#dfsctl-node) — List the installation's nodes
     - [`dfsctl node get`](#dfsctl-node-get) — Show a node
     - [`dfsctl node list`](#dfsctl-node-list) — List nodes
+    - [`dfsctl node reload-provisioning`](#dfsctl-node-reload-provisioning) — Reload a node's provisioning file
   - [`dfsctl operation`](#dfsctl-operation) — Follow long-running operations
     - [`dfsctl operation cancel`](#dfsctl-operation-cancel) — Cancel an operation
     - [`dfsctl operation get`](#dfsctl-operation-get) — Show an operation
@@ -1892,7 +1894,8 @@ Global flags:
 List the installation's nodes
 
 List and read the installation's nodes: the address each serves on, the
-binary it runs, its failure domain, and whether a takeover marked it lapsed.
+binary it runs, its failure domain, and whether a takeover marked it lapsed;
+and reload a node's provisioning file.
 
 ```
 dfsctl node [flags]
@@ -1928,6 +1931,34 @@ List nodes
 
 ```
 dfsctl node list [flags]
+```
+
+Global flags:
+
+```
+      --no-color[=true|false]   Disable colored output
+  -o, --output string           Output format (table|json|yaml) (default "table")
+  -v, --verbose[=true|false]    Enable verbose output
+```
+
+### `dfsctl node reload-provisioning`
+
+Reload a node's provisioning file
+
+Reload the provisioning file the node's bootstrap names, as the node
+applies it at start: an operation the node runs, which ends succeeded with
+the source, revision and hash it applied, or failed naming the refusal, the
+records left as they were. The command prints the operation's ID, or, with
+--wait, follows it to its end.
+
+```
+dfsctl node reload-provisioning <id> [flags]
+```
+
+Flags:
+
+```
+      --wait[=true|false]   Follow the operation the command starts to its end
 ```
 
 Global flags:

@@ -91,6 +91,7 @@ var leastRole = func() map[string]entity.APIRole {
 			"GET /api/v1/audit", "DELETE /api/v1/installation/keytab", "PUT /api/v1/installation/keytab",
 			"POST /api/v1/installation:join-domain", "POST /api/v1/installation:leave-domain",
 			"POST /api/v1/installation:rotate-machine-password", "POST /api/v1/installation:rotate-signing-key", "POST /api/v1/installation:test-directory",
+			"POST /api/v1/nodes/{id}:reload-provisioning",
 			"POST /api/v1/stores/{id}:verify-escrow",
 		},
 	}

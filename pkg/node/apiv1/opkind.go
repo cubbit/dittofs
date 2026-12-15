@@ -17,6 +17,7 @@ const (
 	OpUserDelete            OpKind = "user.delete"
 	OpGroupDelete           OpKind = "group.delete"
 	OpNTHashDelete          OpKind = "identity.nt-hash-delete"
+	OpReloadProvisioning    OpKind = "node.reload-provisioning"
 )
 
 // opKinds is the closed set of operation kinds, each once.
@@ -31,4 +32,5 @@ var opKinds = []OpKind{
 	OpUserDelete,
 	OpGroupDelete,
 	OpNTHashDelete,
+	OpReloadProvisioning,
 }

@@ -414,6 +414,7 @@ func build(cfg Config, in seams) (_ *Node, err error) {
 	steps[string(apiv1.OpResolvePrincipal)] = stepRow{run: n.identity.ResolvePrincipalStep, progress: n.identity.ResolvePrincipalProgress}
 	steps[string(apiv1.OpTestDirectory)] = stepRow{run: n.identity.TestDirectoryStep, progress: n.identity.TestDirectoryProgress}
 	steps[string(apiv1.OpNTHashDelete)] = stepRow{run: n.identity.NTHashDeleteStep, progress: n.identity.NTHashDeleteProgress}
+	steps[string(apiv1.OpReloadProvisioning)] = stepRow{run: n.reloadStep, progress: reloadProgress}
 	n.runner = newRunner(n.meta.ControlPlane(), cfg.Clock, cfg.Bootstrap.Node.ID, cfg.Logger, steps)
 	n.watchdog = monitor.NewWatchdog(cfg.Clock)
 	n.sidecars = sidecar.New(rpcbind.New(cfg.Bootstrap.Sidecars.RPCBind.Socket))

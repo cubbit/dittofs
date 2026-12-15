@@ -46,6 +46,14 @@ func installationRows() []row {
 				}
 			}
 		}},
+		{name: "node reload-provisioning --wait ends failed on a node naming no provisioning file", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, _ *client.Client) {
+			id := uuid.UUID(s.Harness.NodeID()).String()
+			errOut, status := s.waited(t, run, "node", "reload-provisioning", id)
+			if status == 0 || !strings.Contains(errOut, "dfsctl node reload-provisioning: operation ") || !strings.Contains(errOut, " failed") ||
+				!strings.Contains(errOut, "names no provisioning file") {
+				t.Errorf("dfsctl node reload-provisioning %s --wait: status %d, stderr %q, want non-zero and its operation failed naming no provisioning file", id, status, errOut)
+			}
+		}},
 		{name: "audit list --actor shows the records of the actor's changes and of no one else's", harnessOnly: true, run: func(t *testing.T, run Runner, s Server, c *client.Client) {
 			mine, err := c.Groups().Create(t.Context(), apiv1.GroupSpec{Name: "g-" + uuid.NewString()[:8]})
 			if err != nil {
