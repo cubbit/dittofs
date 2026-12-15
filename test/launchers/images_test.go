@@ -16,7 +16,6 @@ import (
 const (
 	unitFile     = "../../scripts/packaging/dfs.service"
 	healthTarget = "https://localhost:8080/health/live"
-	unitStart    = "ExecStart=/usr/local/bin/dfs start"
 )
 
 // theImages lists the three Dockerfiles that run the server.
@@ -242,11 +241,13 @@ func TestImagesShipNoCertOrKey(t *testing.T) {
 	}
 }
 
-// TestUnitStartsAndNeverInits pins the unit's ExecStart to `dfs start`, and
-// refuses any Exec line that calls init: initialisation is an explicit step
-// before the unit is enabled.
+// TestUnitStartsAndNeverInits pins the unit's ExecStart to `dfs start` in the
+// folder the dfs package installs to, and refuses any Exec line that calls
+// init: initialisation is an explicit step before the unit is enabled.
 func TestUnitStartsAndNeverInits(t *testing.T) {
 	var starts []string
+
+	unitStart := "ExecStart=" + packageBindir(t, "dfs") + "/dfs start"
 
 	for _, line := range strings.Split(string(readFile(t, unitFile)), "\n") {
 		line = strings.TrimSpace(line)
