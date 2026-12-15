@@ -1364,10 +1364,9 @@ func copySealPending(t *testing.T, f *journaltest.Fixture, s endingOpen) bool {
 }
 
 // copyNames returns the segments other than the ended one that hold its
-// record, durably or, when sound is false, written and not yet durable. A
-// listed name the journal moved or added since the listing answers for itself:
-// a name retired between the listing and the read is skipped, and a name the
-// crash view does not hold yet holds the record durably by no reading of it.
+// record, durably or, when sound is false, written and not yet durable. A name
+// absent from the crash view has no durable copy; an unsound copy must still
+// be present in the live view.
 func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) []string {
 	t.Helper()
 
@@ -1377,14 +1376,18 @@ func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) [
 			continue
 		}
 
-		live, ok := segmentImage(t, f, n, true)
-		if !ok {
-			continue
-		}
-
 		dur, durable := segmentImage(t, f, n, false)
 		hasDurable := durable && bytes.Contains(dur, s.a)
-		if hasDurable == sound && (sound || bytes.Contains(live, s.a)) {
+		if sound {
+			if hasDurable {
+				names = append(names, n)
+			}
+			continue
+		}
+		if hasDurable {
+			continue
+		}
+		if live, ok := segmentImage(t, f, n, true); ok && bytes.Contains(live, s.a) {
 			names = append(names, n)
 		}
 	}
