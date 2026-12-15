@@ -195,6 +195,12 @@ tests can cite them.
   Prior art: the harness's `DITTOFS_TEST_KMIP_*` variables (`test/harness/needs/needs.go`,
   checked); rclone's integration tests take one remote per run from its configuration (from
   memory).
+  *Amended by T9.6:* a run is started by `test/remote/run.sh CMD`, with `_SERVICE`, `_ENDPOINT`,
+  `_REGION` and the keys set. The keys come from `DITTOFS_TEST_S3_PROFILE` (`aws:PROFILE` or `scw`),
+  loaded into each process's own memory, or from the two key variables; naming both is refused.
+  `run.sh` creates the run's `dittofs-run-<hex>` bucket, sets `_BUCKET` to it and
+  `DITTOFS_TEST_S3_LEDGER` to a ledger under `${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run/`,
+  and a production target without the ledger fails naming `run.sh`.
 - **D2. Rows choose their service through `s3fault.Service`.** E4's, E5's and E6's §7.1 rows and
   E4's run of E2's suite call `Service(tb)` and build their client from its fields, so one body
   runs on the emulator in `integration` and on a production service in `remote-service` (R1, R7).
@@ -248,6 +254,10 @@ tests can cite them.
   `service:` entry, which RFC 29 §4.5 keeps for what `dt services` starts. A `decision:` comment on
   the entry names the ledger row that moves it to `nightly`. Prior art: `journal-bench`'s guard
   and its `sh` form (checked).
+  *Amended by T9.6:* the cell also exits 2 without `DITTOFS_TEST_S3_LEDGER`, naming
+  `test/remote/run.sh`, which sets it; it runs no sweep (D10's amendment); and the output's check
+  is `s3run check`, which loads the keys as the tests do and searches for them raw and URL-encoded,
+  for a signature and for `$DITTOFS_TEST_S3_PLANT`, in place of a `grep` of variables.
 - **D5. A result names its conditions.** What varies inside a run is a key of the sub-benchmark's
   name, `block=<size>/workers=<n>/impl=<store|raw>`; what is fixed for a run is a configuration
   line Go's benchmark format reads: `go test`'s own `goos`, `goarch` and `cpu`, and `service:`,
@@ -313,6 +323,12 @@ tests can cite them.
   10 min more than the longest `go test -timeout` a production run may carry, through an
   unexported sweep `Service` runs once per test binary. A `dittofs-test-*` bucket of another
   shape or region is kept. Prior art: none found.
+  *Amended by T9.6:* a production run no longer sweeps. `test/remote/run.sh` keeps a ledger under
+  `${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run/`, where its own bucket and each bucket
+  `FreshBucket` makes are recorded before they are made, and on every exit, a signal among them,
+  `s3run remove` removes each listed bucket, in a shape a run makes, and nothing else; a removal that
+  fails exits non-zero and keeps the ledger. A run killed past that leaves the ledger, whose path it
+  printed, for `s3run remove LEDGER` by hand. `Service` sweeps only on LocalStack.
 
 ## 5. Target tree
 
@@ -390,6 +406,10 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
     than the longest `go test -timeout` a production run may carry, is gone after the next
     `Service` call; a younger one, another run's, is kept, and so is a `dittofs-test-*` bucket of
     another shape or region.
+  - *Amended by T9.6:* a production target also needs `DITTOFS_TEST_S3_LEDGER`, which
+    `test/remote/run.sh` sets, and its keys may come from `DITTOFS_TEST_S3_PROFILE` in place of the
+    key variables; the sweep criterion holds on LocalStack only, since a run keeping a ledger runs
+    no sweep.
 - **Tests:** the variables read by an unexported function of a lookup function, table-tested with
   a map (catches a missing variable taken for LocalStack, R6); `FreshBucket` and the sweep in
   `integration` on LocalStack, the sweep's age taken from the injected clock (kind 1), and in
@@ -459,6 +479,9 @@ docs/internals/testing.md  T9.3  remote-service's row in the suite list; T9.4 re
     printing nothing else.
   - A second run with the same commit and variables contacts the service again: no `(cached)`
     line, and the sweep runs.
+  - *Amended by T9.6:* the cell exits 2 without `DITTOFS_TEST_S3_LEDGER` too, naming
+    `test/remote/run.sh`, which runs it; its output is searched by `s3run check` holding the keys in
+    its own memory, not a `grep` of variables; and no run on a production target sweeps.
 - **Tests:** the switched rows themselves on both targets. The grep is checked by a
   `remote_service` test that passes and logs a fixed canary through `t.Log`, the path a row's
   output takes. The cell is run once with the real credentials and `DITTOFS_TEST_S3_PLANT` set to

@@ -2168,9 +2168,9 @@ validates no signature.
 | `HeadBucket` / 0-byte put, median of 20 | 50 ms / 122 ms | 1.2 s / 945 ms | — | 2.5 ms / 2.7 ms | not measured | not measured |
 | Versioning enabled, then two puts of one key | not measured | not measured | two versions, distinct version IDs | not measured | not measured | not measured |
 | Lifecycle rule expiring every object after 1 day | not measured | not measured | read back as written | not measured | not measured | not measured |
-| Intelligent-tiering configuration with an `ARCHIVE_ACCESS` tier | not measured | not measured | read back as written | not measured | not measured | not measured |
+| Intelligent-tiering configuration with an `ARCHIVE_ACCESS` tier | refused, `405 NotImplemented`, and its read answered the same | refused, `501 NotImplemented` | read back as written | not measured | not measured | not measured |
 | Default encryption of a new bucket, nothing applied | not measured | not measured | SSE-S3: a get reports `AES256`, ETag the MD5 of the stored bytes; after `DeleteBucketEncryption` no default is left, a get reporting no encryption | not measured | not measured | not measured |
-| SSE-KMS default encryption applied, then SSE-S3 over it | not measured | not measured | a get reports `aws:kms` and a key ID, then `AES256` and none; the ETag stays the MD5 under both, so a broken ETag proof cannot be shown here | not measured | not measured | not measured |
+| SSE-KMS default encryption applied, then SSE-S3 over it | SSE-KMS refused, `400 InvalidArgument`: it needs a key of the service's own key manager; SSE-S3 alone held, the ETag the MD5 | both refused, `501 NotImplemented` | a get reports `aws:kms` and a key ID, then `AES256` and none; the ETag stays the MD5 under both, so a broken ETag proof cannot be shown here | not measured | not measured | not measured |
 | Put in `GLACIER` or `DEEP_ARCHIVE` | not measured | not measured | stored; get `403 InvalidObjectState`, head reports the class | not measured | not measured | not measured |
 | Get with `x-amz-checksum-mode: ENABLED` of a put sent with `x-amz-checksum-crc32c` | not measured | not measured | the stored CRC32C returned; none without the mode | not measured | not measured | not measured |
 | Compliance-mode put with a retain-until above a bucket-policy cap on `s3:object-lock-remaining-retention-days`, and how the cap's whole days round | provoked at every location record's creation ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)); lab run not yet made | same | same | same | same | same |
@@ -2230,7 +2230,7 @@ either runs on a service this set has not checked.
 
 **The production row by hand, 2026-12-14 and 2026-12-15.** [§7.4](#7.4%20Services)'s
 production row (`dt run remote-service`) and [§7.5](#7.5%20Benchmarks%20and%20targets)'s benchmarks
-(`dt run remote-bench`) were run by hand, with #8221, against Cubbit DS3 (`s3.cubbit.eu`,
+(`dt run remote-bench`) were run by hand, with #8221, each at the commit of its branch the run table names, against Cubbit DS3 (`s3.cubbit.eu`,
 `eu-west-1`) and Scaleway (`fr-par`), with aws-sdk-go-v2 `service/s3` v1.117.1
 and Go 1.27.4, on one Apple M1 Max box with 32 GiB under macOS 26.7.1. This is
 not the reference box, so no proposed target is replaced. Each run ran in a
@@ -2242,9 +2242,9 @@ which waits for CI to hold credentials.
 
 | Run | Cubbit DS3 | Scaleway |
 | --- | --- | --- |
-| `remote-service` | 2026-12-14, 20:49–23:34 UTC: 1,322 passed, 38 skipped, 2 failed | 2026-12-15, 01:16–01:47 UTC: 1,336 passed, 29 skipped, 2 failed |
-| Rows rerun alone | `TestConformance/one_name/ListWalk`, 2026-12-15: passed (1,239 s) | `TestHealthUnderAPrefixRevoke`, 2026-12-15 02:41 UTC: passed (56 s) |
-| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC: passed, without `list`; the put group again at `-benchtime=64x`, 2026-12-15 00:30–00:36 UTC | 2026-12-15, 01:48–02:21 UTC: every group's figures, the cell failed on `list`'s cleanup; `list` again 02:22–02:39 UTC: passed, its cleanup of 100,000 keys done |
+| `remote-service` | 2026-12-14, 20:49–23:34 UTC, at `b5087170a`: 1,322 passed, 38 skipped, 2 failed | 2026-12-15, 01:16–01:47 UTC, at `1ee7a62da`: 1,336 passed, 29 skipped, 2 failed |
+| Rows rerun alone | `TestConformance/one_name/ListWalk`, 2026-12-15: passed (1,239 s) | `TestHealthUnderAPrefixRevoke`, 2026-12-15 02:41 UTC, at `3bf19490a`: passed (56 s) |
+| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC, at `1c678f73c`: passed, without `list`; the put group again at `-benchtime=64x`, 2026-12-15 00:30–00:36 UTC | 2026-12-15, 01:48–02:21 UTC, at `1ee7a62da`: every group's figures, the cell failed on `list`'s cleanup; `list` again 02:22–02:39 UTC, at `3bf19490a`: passed, its cleanup of 100,000 keys done |
 
 What each failure was, and what was left out:
 
@@ -2375,9 +2375,11 @@ these, and drops `DeleteObjects`:
 For every bucket-setting read — versioning, lifecycle, intelligent tiering and
 default encryption — "no configuration" (`404` with the service's not-found
 code) passes, `501 NotImplemented` passes (a service without the feature cannot
-have it enabled), and `403` refuses: the credential must be allowed to read each
-setting, or the check cannot tell. Those two pass only where the setting must
-be absent: an immutable store treats an absent setting it requires (versioning,
+have it enabled), `405` with the code `NotImplemented` passes for the same
+reason (Scaleway answers so for a setting it does not offer), and `403` refuses:
+the credential must be allowed to read each setting, or the check cannot tell. A
+bare `405`, or a `400 NotImplemented`, fails the read. Those three pass only
+where the setting must be absent: an immutable store treats an absent setting it requires (versioning,
 object lock, the lifecycle rules) as missing, and refuses ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)).
 `Recheck` re-reads the same settings under the same rules.
 
