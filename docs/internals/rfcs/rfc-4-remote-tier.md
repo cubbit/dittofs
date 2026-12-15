@@ -2259,7 +2259,9 @@ What each failure was, and what was left out:
   at 1 MiB against the row's 768 KiB, where DS3 allocates 370 KB. The SDK
   compiles its partition regular expressions on every request for a region it
   does not know, as `fr-par` is and `eu-west-1` is not; no block is held
-  (#8220).
+  (#8220). The store's client now resolves its configured endpoint itself, so
+  a get on a local server allocates the same in `fr-par` as in `eu-west-1`; the
+  row waits for a rerun on Scaleway.
 - **Scaleway, `TestHealthUnderAPrefixRevoke`:** in the full run the service
   answered a delete `500 InternalError`; the row passed run alone, as it had
   before the full run. As for DS3's throttle, the store's client does not retry
