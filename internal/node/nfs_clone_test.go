@@ -827,17 +827,21 @@ func fillPattern(off, n int64, seed byte) []byte {
 const fillChunk = 4 << 20
 
 // fill lays n bytes of pattern seed at off of h through the service, in
-// writes of fillChunk, so a large file is written without holding it. A
-// write refused for capacity while the journal makes its first spares is
-// retried, as the engine answers retry-later until they are made.
+// writes of fillChunk, so a large file is written without holding it. Each
+// write rolls onto content spares the journal's pool makes back in real
+// time, so the engine answers retry-later until they are made and the write
+// is sent again. Each write's wait is its own, bounded by heldBackstop: the
+// fill as a whole takes as long as the device does, and a write the pool
+// leaves refused for the backstop fails the row.
 func (n *cloneNode) fill(t *testing.T, h vfs.Handle, off, size int64, seed byte) {
 	t.Helper()
 	fs := n.h.Node().Service()
-	deadline := time.Now().Add(60 * time.Second)
 	for at := int64(0); at < size; at += fillChunk {
 		k := min(int64(fillChunk), size-at)
+		p := fillPattern(off+at, k, seed)
+		deadline := time.Now().Add(heldBackstop)
 		for {
-			_, err := fs.Write(t.Context(), rootCall(), vfs.Anonymous(h), off+at, fillPattern(off+at, k, seed), vfs.FileSync)
+			_, err := fs.Write(t.Context(), rootCall(), vfs.Anonymous(h), off+at, p, vfs.FileSync)
 			var delay *vfserr.Delay
 			if !errors.As(err, &delay) || delay.Cause != vfserr.DelayCapacity {
 				if err != nil {
@@ -846,7 +850,7 @@ func (n *cloneNode) fill(t *testing.T, h vfs.Handle, off, size int64, seed byte)
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("write %d bytes at %d was retried-later for 60s for capacity: %v", k, off+at, err)
+				t.Fatalf("write %d bytes at %d was refused retry-later for capacity for %v, want the journal's spares made within it: %v", k, off+at, heldBackstop, err)
 			}
 			time.Sleep(time.Millisecond)
 		}
