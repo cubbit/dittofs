@@ -463,14 +463,8 @@ func jbRetrySpareSustained(ctx context.Context, pool journaltest.SparesWait, op 
 	}
 }
 
-// jbWriteWait puts p at off of id through h, waiting out a refusal for want
-// of a spare on the pool's settle. A write that crosses a segment boundary
-// asks the pool for a spare and is refused `spare` while its refill is in
-// flight; the engine answers that refusal retry-later and the client
-// retries, so the row waits for the refill in the client's place, and any
-// other refusal returns at once. A row that builds a journal untimed uses it
-// so a refill slower than its writes does not fail the row; a timed row
-// includes the wait in the operation it measures and reports it.
+// jbWriteWait writes p at off, waiting on the pool's settle for a spare the
+// engine refuses retry-later; the row waits in the client's place.
 func jbWriteWait(ctx context.Context, pool journaltest.SparesWait, h *journal.Handle, id journal.FileID, off int64, p []byte) (parked time.Duration, waits int64, err error) {
 	_, err = h.WriteAt(ctx, id, off, p, 0)
 	if err == nil {
