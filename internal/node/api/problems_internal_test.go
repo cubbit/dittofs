@@ -16,10 +16,12 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/cubbit/dittofs/internal/node/api/auth"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 	"github.com/cubbit/dittofs/pkg/transform/keys"
 	"github.com/cubbit/dittofs/pkg/vfs"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
@@ -149,6 +151,10 @@ func TestProblemDetail(t *testing.T) {
 		{merrs.NewInvalidArgumentError(secret), ""},
 		{&refusal{code: apiv1.CodeForbidden, detail: "no"}, "no"},
 		{fmt.Errorf("%s: %w", secret, &fieldError{field: "name", detail: "unknown field"}), "unknown field"},
+		{fmt.Errorf("%w: %w", auth.ErrNoProtocolKey, secreterr.ErrNoRoleKey), auth.ErrNoProtocolKey.Error()},
+		{fmt.Errorf("%w: %s", secreterr.ErrNoRoleKey, secret), "keys.protocol is not set: the secret is sealed under it; set it"},
+		// A store failure beside a missing key answers 503, so the key's detail stays out.
+		{fmt.Errorf("%w: %w", vfserr.ErrUnavailable, fmt.Errorf("%w: %w", auth.ErrNoProtocolKey, secreterr.ErrNoRoleKey)), ""},
 	} {
 		p, _ := problemOf(tc.err)
 		if p.Detail != tc.detail || strings.Contains(fmt.Sprint(p), secret) {
@@ -217,7 +223,7 @@ func TestProblemAnswers(t *testing.T) {
 			"not_empty", "read_only", "no_space", "quota", "range_not_locked", "delete_pending", "state", "cross", "incomplete",
 			"already_exists", "quota_exceeded", "stale_handle", "newer_schema", "bound_setting", "format_version",
 			"unproven", "wrong_kind", "kind_changed", "nsm_not_raised", "file_held", "open_gen_moved",
-			"material_destroyed", "not_escrowed", "wrap_limit"},
+			"material_destroyed", "not_escrowed", "wrap_limit", "no_role_key", "no_protocol_key"},
 		{status: 409, retryable: true}: {"operation_running", "record_changed", "delay", "moving", "rehoming", "locked", "share_violation", "blocked",
 			"deadlock", "lock_conflict", "conflict"},
 		{status: 412}:                  {"generation_mismatch"},

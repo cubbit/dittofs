@@ -24,7 +24,7 @@ var (
 	ErrNotResettable = errors.New("install: the account cannot be reset")
 	// ErrNoProtocolKey refuses a reset that must seal an NT hash when the
 	// bootstrap names no protocol key.
-	ErrNoProtocolKey = errors.New("keys.protocol is not set: this account's NT hash is sealed under it; set it or turn NTLM off")
+	ErrNoProtocolKey = auth.ErrNoProtocolKey
 )
 
 // ResetDeps is what one break-glass reset of an administrator reads and

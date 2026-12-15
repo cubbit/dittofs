@@ -18,6 +18,7 @@ import (
 
 	"github.com/cubbit/dittofs/internal/node"
 	"github.com/cubbit/dittofs/internal/node/nodetest"
+	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/metadata/kv"
@@ -624,4 +625,35 @@ func TestSetPasswordOfAManagedUser(t *testing.T) {
 		t.Errorf("pat after :set-password: mark %+v (%v), want %+v", u.Managed, err, mark)
 	}
 	s.tokens(t, "pat", "set by the admin")
+}
+
+// A node whose bootstrap names no protocol key holds no key to seal an NT
+// hash under, so with NTLM on a password set or change for a user holding a
+// uid is refused 409 no_protocol_key, not retryable, naming keys.protocol, and
+// the account's password stays as it was: the same request cannot succeed
+// until the operator sets the key or turns NTLM off.
+func TestPasswordWithNoProtocolKey(t *testing.T) {
+	s := newAuthNode(t, nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
+		cfg.Bootstrap.Keys.Protocol = bootstrap.WrappingKey{}
+		return node.New(cfg)
+	}))
+	admin := s.tokens(t, "admin", adminPassword).Access
+	p := fileAccount(t, s, "pat", "pat's password", entity.RoleViewer).Principal
+	before := s.stored(t, p)
+	version := versionOf(t, s, before.Password)
+	tk := s.tokens(t, "pat", "pat's password")
+	refused := func(what string, r authReply) {
+		t.Helper()
+		wantStatus(t, what, r, http.StatusConflict, "no_protocol_key")
+		if p := r.problem(t); p.Retryable || !strings.Contains(p.Detail, "keys.protocol is not set") {
+			t.Errorf("%s: retryable %v, detail %q; want not retryable, naming keys.protocol", what, p.Retryable, p.Detail)
+		}
+		if after := s.stored(t, p); after.Generation != before.Generation || after.NTHash != before.NTHash || versionOf(t, s, after.Password) != version {
+			t.Errorf("pat after the refused %s: generation %d, password version %d, NT hash %v; want %d, %d and %v unchanged", what,
+				after.Generation, versionOf(t, s, after.Password), uuid.UUID(after.NTHash), before.Generation, version, uuid.UUID(before.NTHash))
+		}
+	}
+	refused(":set-password", s.setPassword(t, admin, p, "set by the admin"))
+	refused("a password change", s.changePassword(t, tk.Access, "pat's password", "pat's next password"))
+	s.tokens(t, "pat", "pat's password")
 }

@@ -2,18 +2,11 @@ package secrets
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	merrs "github.com/cubbit/dittofs/pkg/metadata/errors"
 )
-
-// errNoRoleKey is a call naming a role whose wrapping key this node does not
-// hold. RFC 13 §7 has Resolve fail this way and names no error; Seal refuses
-// the same, and none of the exported errors means it, since the role is the
-// right one for the kind.
-var errNoRoleKey = errors.New("secrets: this node holds no key of the role")
 
 // Seal wraps value with role's wrapping key as the next version of ref and
 // returns it unwritten; a new version of an existing ref keeps its kind and

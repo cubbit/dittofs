@@ -12,6 +12,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
@@ -28,6 +29,12 @@ var (
 	errAccountMoved = fmt.Errorf("%w: the account changed while its password was sealed; retry", vfserr.ErrUnavailable)
 	errNTLMMoved    = fmt.Errorf("%w: identity.ntlm changed while the password was sealed; retry", vfserr.ErrUnavailable)
 )
+
+// ErrNoProtocolKey refuses a password whose NT hash must be sealed on a
+// node that holds no protocol key, the key RFC 13 §7 seals NT hashes under.
+// SealPassword returns it wrapping the provider's secreterr.ErrNoRoleKey, so
+// the same request cannot succeed until the key is set or NTLM is turned off.
+var ErrNoProtocolKey = errors.New("keys.protocol is not set: this account's NT hash is sealed under it; set it or turn NTLM off")
 
 // sealTries bounds how many times a password change seals again after
 // identity.ntlm moved under it.
@@ -105,7 +112,8 @@ func orNew(ref entity.SecretRef) entity.SecretRef {
 // and the NT hash when NewHashes derives one, each as the next version of
 // the reference u holds or of a new one. It writes nothing. An empty
 // password, one that is not UTF-8 and a directory principal's are refused
-// ErrInvalid; what the sealer refuses is returned as it is.
+// ErrInvalid; a missing protocol key is ErrNoProtocolKey, and what else the
+// sealer refuses is returned as it is.
 func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte, ntlm identity.NTLMSetting) (PasswordSet, error) {
 	if err := newPassword(password); err != nil {
 		return PasswordSet{}, err
@@ -122,6 +130,9 @@ func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte,
 	}
 	if h.NTHash != nil {
 		if ps.nt, err = s.Seal(ctx, entity.SecretNTHash, entity.UserSecretOwner(id, entity.UserNTHashKey), orNew(u.NTHash), h.NTHash); err != nil {
+			if errors.Is(err, secreterr.ErrNoRoleKey) {
+				err = fmt.Errorf("%w: %w", ErrNoProtocolKey, err)
+			}
 			return PasswordSet{}, err
 		}
 	}
@@ -129,8 +140,9 @@ func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte,
 }
 
 // SealPassword seals password for u as SealPassword does, under
-// identity.ntlm as the store holds it now; a store or a sealer that cannot
-// answer is ErrUnavailable.
+// identity.ntlm as the store holds it now; a missing protocol key is
+// ErrNoProtocolKey, and a store or a sealer that cannot answer is
+// ErrUnavailable.
 func (s *Service) SealPassword(ctx context.Context, u entity.User, password []byte) (PasswordSet, error) {
 	ntlm, err := ReadNTLM(ctx, s.d.Store)
 	if err != nil {
@@ -319,7 +331,12 @@ func (s *Service) ChangePassword(ctx context.Context, rec entity.AuditRecord, in
 			return apiv1.Tokens{}, AuditedRefused, err
 		}
 		if err != nil {
-			return apiv1.Tokens{}, AuditedNothing, unavailable(errors.Join(err, unreserve(ctx, s.d.Store, cnt)))
+			// A raise left in place is the store failing, 503, even when
+			// the seal's own refusal is final.
+			if uerr := unreserve(ctx, s.d.Store, cnt); uerr != nil {
+				err = fmt.Errorf("%w: %w", vfserr.ErrUnavailable, errors.Join(err, uerr))
+			}
+			return apiv1.Tokens{}, AuditedNothing, unavailable(err)
 		}
 		out := rec
 		err = s.d.Store.Write(ctx, entity.WriteMeta{Audit: &out}, func(tx entity.ControlPlaneTx) error {

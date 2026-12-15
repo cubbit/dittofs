@@ -138,6 +138,9 @@ var components = []struct {
 	{vfserr.ErrLogonFailure, answerOf{http.StatusUnauthorized, apiv1.CodeUnauthenticated, false}},
 	// A sign-in past its wait, answered with the wait it carries.
 	{auth.ErrThrottled, answerOf{http.StatusTooManyRequests, apiv1.CodeThrottled, true}},
+	// A password whose NT hash this node holds no key to seal, answered as
+	// the missing role key below is, by its own name.
+	{auth.ErrNoProtocolKey, answerOf{http.StatusConflict, "no_protocol_key", false}},
 	// A spelling no principal holds is a refused value, the name the write
 	// carried, not a missing resource.
 	{vfserr.ErrUnknownPrincipal, answerOf{http.StatusBadRequest, "unknown_principal", false}},
@@ -178,6 +181,13 @@ var components = []struct {
 	{secreterr.ErrWrongKind, answerOf{http.StatusConflict, "wrong_kind", false}},
 	{secreterr.ErrKindChanged, answerOf{http.StatusConflict, "kind_changed", false}},
 	{secreterr.ErrUnproven, answerOf{http.StatusConflict, "unproven", false}},
+	// decision: a role key the bootstrap does not name is 409, not
+	// retryable, never RFC 23 §4.7's 503, which names only the store, a node
+	// starting and the API at its bound: RFC 13 §7 has every node hold both
+	// keys, so the request waits on the operator setting the key, as a spent
+	// master key waits on a rotation. Withdraw it if §4.7 gains a row of its
+	// own for a node's configuration.
+	{secreterr.ErrNoRoleKey, answerOf{http.StatusConflict, "no_role_key", false}},
 	// A store or component call whose body is not built yet answers that
 	// the node cannot serve it, and that the same request will not succeed
 	// on this build.
@@ -251,8 +261,9 @@ func (r *refusal) RetryAfter() time.Duration { return r.wait }
 // problemOf is err's problem body, without its request ID, and whether the
 // table names err: an error it does not name is a 500 with no code, since no
 // code of the closed set names it, which the caller counts and logs. Only a
-// refusal's or a refused field's text reaches the detail; any other error's
-// text stays in the log, since it may carry what no caller should read.
+// refusal's, a refused field's or a missing key's fixed text reaches the
+// detail; any other error's text stays in the log, since it may carry what
+// no caller should read.
 func problemOf(err error) (apiv1.Problem, bool) {
 	a, ok := lookup(err)
 	if !ok {
@@ -275,6 +286,10 @@ func problemOf(err error) (apiv1.Problem, bool) {
 		p.Field, p.Detail = f.field, f.detail
 	case errors.As(err, &comp):
 		p.Field, p.Rule, p.Detail = comp.field, comp.rule, comp.detail
+	case a.code == "no_protocol_key":
+		p.Detail = auth.ErrNoProtocolKey.Error()
+	case a.code == "no_role_key":
+		p.Detail = "keys.protocol is not set: the secret is sealed under it; set it"
 	case errors.As(err, &running):
 		p.Detail, p.Names = "an operation of this kind runs on this target", []string{idString(running.ID)}
 	}
