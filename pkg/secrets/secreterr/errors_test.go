@@ -17,6 +17,7 @@ func TestRefusalsAreDistinct(t *testing.T) {
 		"ErrWrongKind":   secreterr.ErrWrongKind,
 		"ErrKindChanged": secreterr.ErrKindChanged,
 		"ErrUnproven":    secreterr.ErrUnproven,
+		"ErrNoRoleKey":   secreterr.ErrNoRoleKey,
 	}
 	for name, err := range refusals {
 		wrapped := fmt.Errorf("putting a secret: %w", err)
