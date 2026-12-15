@@ -69,8 +69,6 @@ func (f *flow) fetch(ctx context.Context, c sched.Class, name remote.Name, want 
 // error is yielded as it comes, and the stream goes on as the store's Get
 // decides. It returns the last error it yielded, with l.passed set, once the
 // stream ends or the caller leaves the loop.
-// A get is retried only while it has yielded nothing, so a reader never sees
-// a chunk twice.
 func (l *loop) get(ctx context.Context, m remote.Meter, want []remote.ChunkRange, yield func(remote.Chunk, error) bool) error {
 	h, tr := l.h, l.lastTry
 	l.passed = false
@@ -84,12 +82,12 @@ func (l *loop) get(ctx context.Context, m remote.Meter, want []remote.ChunkRange
 		if err != nil && (ctx.Err() != nil || !l.yielded && classify(err, remote.DirGet).retry != noRetry) {
 			return err
 		}
-		if !h.pause(tr) {
+		if !h.pauseWindow(tr) {
 			return ctx.Err()
 		}
 		l.yielded = true
 		ok := yield(ch, err)
-		h.resume(tr)
+		h.resumeWindow(tr)
 		pulled = h.clock.Elapsed()
 		if err != nil {
 			last = err

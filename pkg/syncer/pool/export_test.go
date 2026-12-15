@@ -240,5 +240,6 @@ const (
 	FloorRate            = floorRate
 	FloorSlots           = floorSlots
 	MaxThrottledAttempts = maxThrottledAttempts
+	BackoffBase          = backoffBase
 	TokenTenths          = tokenTenths
 )

@@ -370,7 +370,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 // kernel and HTTP buffers keep receiving while the loop body runs, so the
 // rate it gives is an upper bound when the body overlaps the transfer; the
 // flow's correction by the whole hold bounds what that costs other flows.
-func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
+func (h *half) done(cl *call, moved int64, inStore *time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
@@ -378,7 +378,7 @@ func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	h.hold(cl, -1)
 	store := held
 	if inStore != nil {
-		store = inStore()
+		store = *inStore
 	}
 	if store > 0 && moved > 0 {
 		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, store))

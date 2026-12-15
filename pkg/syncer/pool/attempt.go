@@ -44,6 +44,11 @@ const (
 // errSlowTail is the cause a try the slow-tail rule cancels ends with.
 var errSlowTail = errors.New("syncer: cancelled as a slow tail")
 
+// errAbandoned is the end of a fetch whose caller's loop body panicked: the
+// transfer is counted failed, and its try and worker are given back as the
+// panic unwinds, so a caller that recovers it leaks neither.
+var errAbandoned = errors.New("syncer: abandoned by a panic in the caller's loop body")
+
 // tripCause is the cause a try a time rule ends is cancelled with: the rule,
 // and whether the trip counts toward health.
 type tripCause struct {
@@ -78,8 +83,12 @@ type try struct {
 	returned atomic.Bool
 
 	// Under the half's lock: the try's floor window, which the watchdog
-	// folds.
-	own window
+	// folds, and whether a get try yielded anything, a chunk or an error.
+	// No rule cuts a try that yielded at the first-byte bound or as a slow
+	// tail: the caller's time with what it was given is not the store's,
+	// and a get that yielded is never retried.
+	own     window
+	yielded bool
 }
 
 // tripped is the time rule that cancelled tr, or nil when none did.
@@ -169,16 +178,19 @@ func (h *half) transfer(ctx context.Context, f *flow, c sched.Class, size int64,
 	cl.sh.tail.dispatched(l.since)
 	h.mu.Unlock()
 
-	err = l.run(ctx)
-	if l.holding {
-		var inStore func() time.Duration
-		if l.dir == remote.DirGet {
-			inStore = func() time.Duration { return l.inStore }
+	err = errAbandoned
+	defer func() {
+		if l.holding {
+			var inStore *time.Duration
+			if l.dir == remote.DirGet {
+				inStore = &l.inStore
+			}
+			h.done(cl, l.moved.Load()-l.movedAt, inStore)
 		}
-		h.done(cl, l.moved.Load()-l.movedAt, inStore)
-	}
-	l.wg.Wait()
-	l.end(err)
+		l.wg.Wait()
+		l.end(err)
+	}()
+	err = l.run(ctx)
 	return err
 }
 
@@ -274,7 +286,7 @@ func (l *loop) run(ctx context.Context) error {
 		// never stored: its put raced the cancel, and on a store that checks
 		// no checksum a later try's put may land after it. A get's nil is its
 		// stream's end: every chunk it yielded was verified, and none is
-		// yielded once a rule cut it (see pause).
+		// yielded once a rule cut it (see pauseWindow).
 		err := tr.err
 		if err == nil && (l.dir == remote.DirGet || tr.tripped() == nil) {
 			l.hand(outcome{dir: l.dir, ok: true})
@@ -496,10 +508,10 @@ func (l *loop) hand(o outcome) {
 }
 
 // start makes the next try, tracked by the watchdog, and returns it with
-// whether the slow-tail rule watches it, or nil once the flow is closed. The flag is read under the half's lock, which Flow.Close
-// and Close take after setting it, as admit reads it: a try starts before
-// the close has taken effect or not at all, and one already running
-// finishes.
+// whether the slow-tail rule watches it, or nil once the flow is closed. The
+// flag is read under the half's lock, which Flow.Close and Close take after
+// setting it, as admit reads it: a try starts before the close has taken
+// effect or not at all, and one already running finishes.
 func (l *loop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 	h := l.h
 	h.mu.Lock()
@@ -537,8 +549,13 @@ func (l *loop) try(tr *try, slow *time.Duration) (cut bool) {
 	if l.dir == remote.DirGet {
 		c := make(chan bool, 1)
 		go func() { c <- l.watch(tr, slow) }()
-		l.finish(tr, l.attempt(tr.ctx, m))
-		return <-c
+		err := errAbandoned
+		defer func() {
+			l.finish(tr, err)
+			cut = <-c
+		}()
+		err = l.attempt(tr.ctx, m)
+		return false
 	}
 	l.wg.Go(func() { l.finish(tr, l.attempt(tr.ctx, m)) })
 	return l.watch(tr, slow)
@@ -614,7 +631,7 @@ func (l *loop) watch(tr *try, slow *time.Duration) (cut bool) {
 			// A first-byte trip counts as a stall does: only with the
 			// store's aggregate below the floor.
 			h.mu.Lock()
-			if !tr.returned.Load() {
+			if !tr.returned.Load() && !tr.yielded {
 				tr.cancel(&tripCause{rule: rule, counts: tr.sh.bytesWin.sum < floorBytes})
 			}
 			h.mu.Unlock()
@@ -650,9 +667,9 @@ func (l *loop) slowTail(tr *try) bool {
 	}
 	h := l.h
 	h.mu.Lock()
-	// The first byte is read again under the lock, which a get takes before
-	// it yields a chunk, so a get granted a cut has yielded nothing.
-	granted := !tr.returned.Load() && !tr.any.Load() && tr.sh.tail.allow(h.clock.Elapsed()) // now read under the lock
+	// A get marks what it yields under the lock, so one granted a cut has
+	// yielded nothing: an error the store gave before any byte included.
+	granted := !tr.returned.Load() && !tr.yielded && tr.sh.tail.allow(h.clock.Elapsed()) // now read under the lock
 	if granted {
 		// It runs on without the slot, so it leaves the tries the
 		// watchdog folds, charged up to its cut, and is no longer judged:
@@ -732,26 +749,28 @@ func (h *half) chargeInflight(tr *try, now time.Duration) {
 	}
 }
 
-// pause stops tr's window, and its time in flight, while a chunk it fetched
-// is with its caller (RFC 3 §2.4), and reports whether the chunk may be
-// yielded: not once a rule or the caller's ctx ended the try. A trip and the
+// pauseWindow stops tr's window, and its time in flight, while what it
+// fetched is with its caller (RFC 3 §2.4), marks tr as having yielded, and
+// reports whether it may be yielded: not once a rule or the caller's ctx
+// ended the try, even with a chunk read before the end. A trip and the
 // slow-tail rule's cut are made under the same lock, so a try they ended
-// yields nothing after it. The bytes it moved stay its own, carried into its
-// window's next unpaused fold.
-func (h *half) pause(tr *try) bool {
+// yields nothing after it, and one that yielded is never cut as a slow tail.
+// The bytes it moved stay its own, carried into its window's next unpaused
+// fold.
+func (h *half) pauseWindow(tr *try) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if tr.ctx.Err() != nil {
 		return false
 	}
 	h.chargeInflight(tr, h.clock.Elapsed())
-	tr.own.paused = true
+	tr.own.paused, tr.yielded = true, true
 	return true
 }
 
-// resume restarts tr's window and its time in flight once its caller handed
+// resumeWindow restarts tr's window and its time in flight once its caller handed
 // the chunk back.
-func (h *half) resume(tr *try) {
+func (h *half) resumeWindow(tr *try) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	tr.own.paused = false
