@@ -1206,7 +1206,7 @@ running.
    closing, by a failed `Bind` or the metadata reconcile, is not closed here: once
    no lifecycle call is in progress, `Close` joins that handle's own `Close`, as a
    retried `Bind` waits for it, within the stop bound (step 5: past it, that handle
-   and its journal are left open and reported in the error), and closes the rest. Once every journal has closed without error, it deletes through `Lifecycle` each re-initialisation marker it found standing at step 1 or at an attach, and no other ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), and a join that step 5 leaves open skips that delete, so the marker stands. A component **MUST NOT** be closed while any work
+   and its journal are left open and reported in the error), and closes the rest. Once every journal has closed without error, it deletes through `Lifecycle` each re-initialisation marker it found standing at step 1 or at an attach, for a journal that opened in this process with a share attached to it, and no other: the marker of a journal whose open failed or was refused and that no retry opened, or whose shares are all refused, stands ([§5.1](#5.1%20Commit%20is%20answered%20by%20the%20journal)), and a join that step 5 leaves open skips that delete, so the marker stands. A component **MUST NOT** be closed while any work
    that uses it is still running ([RFC 1 §8.7](rfc-1-journal.md#8.7%20Shutdown)).
 5. A join that does not complete within its bound **MUST** leave the components
    it depends on open and report the failure, rather than close them under a
@@ -1824,18 +1824,18 @@ after a loss, each client resends its recent unstable writes once.
   ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)).
   A start knows it by the marker the re-initialisation's `RecordJournal` writes under the new
   journal ([RFC 16 §3.2](rfc-16-metadata-store.md#3.2%20How%20it%20is%20assembled)), read through `Lifecycle` at step 1 and at each attach.
-  A clean `Close` of an engine that found the marker deletes it through `Lifecycle` at step 4 of Stop ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), and until then
-  each start that finds it starts the floor at 1; one written while an engine runs that never reads it stands for the next start. The sequence is a process's own and open state
+  A clean `Close` deletes it through `Lifecycle` at step 4 of Stop only for a journal that opened in this process with a share attached to it, and only if the engine found it ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), and until then
+  each start that finds it starts the floor at 1; one written while an engine runs that never reads it stands for the next start, and so does that of a journal that did not open or has no share attached. The sequence is a process's own and open state
   reinstates a persistent open with `LossSeen` 0
   ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), so while the marker stands each persistent open fails
   one more flush at every start that finds it, one opened after the re-initialisation included, and a crash
   before the delete leaves it to the next start. Once a clean `Close` has deleted it the floor is 0.
 
   > decision: a persistent open from before the loss that reconnects but does not flush
-  > before that clean `Close` is never failed, since after the delete its reinstated
+  > before the clean `Close` that deletes the marker is never failed, since after the delete its reinstated
   > `LossSeen` 0 equals the floor 0. The loss sequence and `LossSeen` are per process
   > ([RFC 14 §8.1](rfc-14-open-state.md#8.1%20SMB%20durable%20and%20persistent%20opens)), so nothing durable says which open was across the loss, and the window ends
-  > at the first clean `Close`. Keeping the marker instead would fail
+  > at the clean `Close` that deletes the marker. Keeping the marker instead would fail
   > every persistent open once at every start, those made after the re-initialisation
   > included. Withdrawn if such a miss or a spurious flush failure is reported.
 

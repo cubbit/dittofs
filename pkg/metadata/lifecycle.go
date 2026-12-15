@@ -253,8 +253,9 @@ func (l Lifecycle) SyncMarks(ctx context.Context, j [16]byte) (marks []entity.Sy
 //
 // decision: a re-initialised device rewrites no shard record, because no
 // shard record names its primary's journal yet. Withdraw this when the shard
-// record carries that identity: this call must then rewrite it in the same
-// transaction.
+// record carries that identity: this call must then rewrite it in
+// transactions of at most K keys each, the last of which writes the new
+// identity and the re-initialisation marker (RFC 16 §3.2).
 func (s *Store) RecordJournal(
 	ctx context.Context,
 	id [16]byte,

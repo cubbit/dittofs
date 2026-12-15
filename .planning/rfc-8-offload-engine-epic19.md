@@ -193,7 +193,7 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
 | R25 | It applies only to that recorded journal, never to one not recorded, and is consumed when the new journal's `RecordJournal` commits or the recorded journal opens, so it never acknowledges a later loss on the same device | MUST | RFC 8 §2.5 | T19.8 |
 | R26 | Until acknowledged, every share on a device whose recorded journal is missing or foreign is refused, each named, and the directory is never opened as a new journal; a retried open that finds the journal missing or foreign is gated the same way and raises `journal_lost` | MUST NOT | RFC 8 §2.5 step 1 | T19.8 |
 | R27 | After the acknowledgement, the shares' content that was never offloaded resolves **Lost**, never zeros | MUST | RFC 8 §2.5 step 1, §7.1 | T19.8 |
-| R28 | At a start past an acknowledged loss each file of a share attached to that journal starts its loss sequence at 1 rather than 0 | MUST | RFC 8 §5.1 | T19.8 |
+| R28 | At a start past an acknowledged loss each file of a share attached to that journal starts its loss sequence at 1 rather than 0, until the clean `Close` that deletes the marker, which only a journal that opened with a share attached gets | MUST | RFC 8 §5.1, §2.5 step 4 | T19.8 |
 | R29 | The operator gate binds every shard with no replica, which on a single node is every shard | invariant | RFC 8 §2.5 step 1, §13 E36 | T19.8 |
 | R30 | §2.5 journal gone and §2.5 attach after a device loss, their acknowledgement legs | test row | RFC 8 §15.1 | T19.8 |
 
@@ -352,18 +352,18 @@ rows' own assertions are RFC 8 §15's text; a row's requirement here names the l
   once acknowledged, which gives `Deps` an `Init` and a `RecordJournal` and amends RFC 1 §3, RFC 8
   §2.1 and RFC 16 §3.2. Prior art: RFC 16 §3.2's proposal that the re-initialisation calls
   `RecordJournal` (checked).
-- **D7, a re-initialised journal starts its loss floor at 1 until a clean close.** A start past an
+- **D7, a re-initialised journal starts its loss floor at 1 until the clean close that deletes its marker.** A start past an
   acknowledged loss attaches a re-initialised journal whose acknowledgement the re-initialisation
   already consumed, so nothing in memory names the loss. So `RecordJournal`, when it replaces a
   device's identity, also writes an empty `J‖journal‖reinit` marker under the new journal, and the
   engine starts that journal's loss floor (RFC 8 §5.1's `ponytail:`) at 1 at every attach that finds
-  the marker; a clean `Close` of an engine that found it deletes it at its step 4, once every journal closed
+  the marker; the clean `Close` that RFC 8 §5.1 names deletes it at its step 4, for a journal that opened with a share attached and once every journal closed
   without error, through `Lifecycle.ClearReinitialised`, and skips the delete when step 5's join
   leaves one open. A crash before that keeps the floor at 1 at the next start too: each persistent
   open fails one more flush at every start that finds the marker, since `LossSeen` restarts at 0 in
   each process (RFC 14 §8.1); a floor derived from the tags the journal holds would fall back to 0
   after a crash once the first attach had written them. `Lifecycle` reads the marker beside
-  `LossAcknowledged`. A `decision:` at the floor says a clean close ends it, so a persistent open
+  `LossAcknowledged`. A `decision:` at the floor says the clean close that deletes the marker ends it, so a persistent open
   from before the loss that reconnects and does not flush before that close is never failed, withdrawn
   if such a miss or a spurious flush failure is reported. Rejected: a durable per-open mark, or an
   `OpenID` watermark, since nothing on develop backs a durable per-open field and both need a
@@ -412,7 +412,7 @@ pkg/metadata/kvstore/
   inspect.go              T19.2  the Inspect view and its Refs
   blocks.go               T19.5  AbandonShardIntents paged within K
   shards.go, shares.go    T19.6  the shard's journal identity, written at creation
-  lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck
+  lifecycle.go            T19.6  Tags' journals, ShareJournals, RecordJournal's rewrite; T19.8 AcknowledgeLoss, LossAcknowledged, ConsumeLossAck, Reinitialised, ClearReinitialised, the marker write
   versions.go             T19.9  Existence.Versions
   kvstoretest/            T19.1, T19.2, T19.6, T19.8, T19.9  each view's rows over every backend
 pkg/engine/
@@ -666,12 +666,12 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
 
 - **Track:** C. **Depends on:** T19.7.
 - **Covers:** R24, R25, R26, R27, R28, R29, R30.
-- **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), the
-  marker key deleted by `RecordJournal` with its journal's records;
+- **Deliverables:** in `kvstore`, `AcknowledgeLoss`, `LossAcknowledged` and `ConsumeLossAck` (D6), `Reinitialised` and `ClearReinitialised` (D7), the
+  marker written by `RecordJournal` in the transaction that writes the new identity, and deleted with its journal's records;
   `Lifecycle` in `deps.go` gains `LossAcknowledged` and `ConsumeLossAck` (D6), and a read, `Reinitialised`, and a delete, `ClearReinitialised` (D7); a lost journal's open retried every 30 s by the first
   part's retry loop, widened to a missing or foreign journal, reading the
   acknowledgement at each retry, `journal_lost` cleared once acknowledged, the acknowledgement consumed
-  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by the clean `Close` of an engine that found it, and the
+  when the recorded journal opens; `RecordJournal`'s `J‖journal‖reinit` marker, read at attach and deleted by the clean `Close` that RFC 8 §5.1 names, and the
   journal's loss floor at 1 while it stands (D7), with its `decision:`;
   `AcknowledgeLoss(dir)` in `enginetest` made real; the two rows' entries removed, the "journal gone"
   leg re-initialising the device as the operator's step, and RFC 8 §15.1's "§2.5 journal gone" row
@@ -689,7 +689,7 @@ handle" (`TestRFC8A_BindTakesOverTheReconcilesHandle`) and "§2.3 removal during
   `Stats`, an acknowledgement naming another journal keeping the shares refused (catches a device-wide
   acknowledgement, R25); at `Commit`, the loss sequence after the re-initialised attach (catches a floor
   left at 0, R28), again after a crash following that attach (catches a floor lost to a crash, R28),
-  and after a clean `Close` and a restart, a floor of 0 (catches a marker left by a clean close, which would fail an open made after the re-initialisation, R28), and with a join that step 5 leaves open, the marker still standing (catches a delete before the journals closed, R28); and a marker written while the engine runs and never read by it still standing after its clean `Close` (catches a delete of a marker never read, R28).
+  and after a clean `Close` and a restart, a floor of 0 (catches a marker left by a clean close, which would fail an open made after the re-initialisation, R28), and with a join that step 5 leaves open, the marker still standing (catches a delete before the journals closed, R28); and a marker written while the engine runs and never read by it still standing after its clean `Close` (catches a delete of a marker never read, R28), and a marker of a journal whose open failed or was refused and that no retry opened, and one of a journal whose shares are all refused, still standing after a clean `Close` (catches a delete of a marker whose journal never attached and served, R28).
   Doubles: the injected clock and the crash seam.
 - **Rules:** rule 9, D7's marker.
 

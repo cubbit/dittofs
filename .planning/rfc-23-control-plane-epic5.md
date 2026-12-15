@@ -427,11 +427,11 @@ docs/guide/cli.md                          T5.4, T5.10  regenerated
     directory, and with none to initialise it refuses as today. `dfs init`'s help, which says it
     refuses a finished installation, and `docs/guide/cli.md` regenerated.
   - **Acceptance criteria:** the rerun writes that journal, its identity copy and what
-    `RecordJournal` writes in the store for that device (RFC 16 §3.2), and nothing else (R43).
+    what `RecordJournal` writes (RFC 16 §3.2): the device's journal record, the rewrite of the no-replica shards that named the old journal and the re-initialisation marker, and nothing else (R43).
   - **Tests:** over two journal directories, both replaced by empty ones and one loss
     acknowledged, with the host's file naming the node's identity, only that one initialised
     (catches a rerun that initialises every empty recorded directory); a raw-key snapshot of the
-    store before and after differing only by what `RecordJournal` writes for that device; with no
+    store before and after differing only by what `RecordJournal` writes (RFC 16 §3.2), the shard records it rewrites included; with no
     acknowledgement, the rerun refused and nothing written; a rerun stopped after the journal's
     `Init`, and after its `node-id`, and run again, finishing (catches a rerun that accepts only
     an empty directory); an acknowledged device whose directory holds an unrecorded journal of
