@@ -129,7 +129,7 @@ func jbOfferFile(b *testing.B, sink jbJournal, id journal.FileID, shape jbOfferS
 
 	p := make([]byte, shape.block)
 	for i := range shape.extents {
-		if _, err := sink.h.WriteAt(b.Context(), id, int64(i)*shape.stride, p, 0); err != nil {
+		if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*shape.stride, p); err != nil {
 			b.Fatalf("bench: build the offer file, extent %d: %v", i, err)
 		}
 	}
@@ -198,7 +198,7 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 			id := journaltest.File(0)
 			p := make([]byte, jbPointExtent)
 			for i := range n {
-				if _, err := sink.h.WriteAt(b.Context(), id, int64(i)*jbPointStride, p, 0); err != nil {
+				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, int64(i)*jbPointStride, p); err != nil {
 					b.Fatalf("bench: build the index, extent %d: %v", i, err)
 				}
 			}
@@ -207,7 +207,7 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 			next := int64(n) * jbPointStride
 			b.ResetTimer()
 			for range b.N {
-				if _, err := sink.h.WriteAt(b.Context(), id, next, p, 0); err != nil {
+				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, next, p); err != nil {
 					b.Fatalf("bench: insert at %d: %v", next, err)
 				}
 				next += jbPointStride
@@ -534,7 +534,7 @@ func BenchmarkJ7_Reseed(b *testing.B) {
 			id := journaltest.File(0)
 			p := make([]byte, 4096)
 			for off := int64(0); off < int64(extents)*4096; off += int64(len(p)) {
-				if _, err := sink.h.WriteAt(b.Context(), id, off, p, 0); err != nil {
+				if err := jbWriteWait(b.Context(), sink.pool, sink.h, id, off, p); err != nil {
 					b.Fatalf("bench: write at %d: %v", off, err)
 				}
 			}
