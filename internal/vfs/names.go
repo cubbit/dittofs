@@ -667,7 +667,8 @@ func (fs *Filesystem) unlinkDurable(ctx context.Context, f vfs.File, remove func
 // releaseOrphan runs f's release when a change left it orphan, with no name
 // and no open, holding f's admission lock. The change has committed, so the
 // call succeeds whatever the release answers (RFC 17 §5.3): a failure is
-// logged, and f's pending release is left for the next start's recovery.
+// logged, and f's pending release is left for the shard's rescan, or for the
+// next start's recovery when its mark is kept.
 func (fs *Filesystem) releaseOrphan(ctx context.Context, f vfs.File, orphan metadata.Orphaned) {
 	if orphan.File.IsZero() {
 		return

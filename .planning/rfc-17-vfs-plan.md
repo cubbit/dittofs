@@ -351,8 +351,8 @@ its §5.9 row (an `Incomplete` source) waits for RFC 12's snapshot view.
    drawing a share's shard number at its creation (RFC 16 §2.3.1); opens, with `DELETE` and `MAXIMUM_ALLOWED` granted through `via` (§4.6), and a
    `MAXIMUM_ALLOWED` open on a read-only share granted with every right outside RFC 19's read row
    stripped, a `DELETE` its parent grants through `via` included (RFC 22 §16.5); deny modes,
-   delete on close and the four moments of release; the pending releases a shard holds run when
-   its grace ends (`Sink.GraceEnded`); `vfs_deferred_unlink_refusals_total`.
+   delete on close and the five moments of release; the pending releases a shard holds run when
+   its grace ends (`Sink.GraceEnded`) and on each rescan after; `vfs_deferred_unlink_refusals_total`.
    - The `Call.Client` check, with a case per rule: client B signed in as A's user closing A's
      open is `NotYours` over SMB and NFSv4.1 (V8). I/O through A's grant by B is V24's (→10),
      and over NFSv4.0, where the opener is the whole check (RFC 14 §2.2), A's open stateid quoted

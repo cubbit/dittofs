@@ -924,8 +924,8 @@ func TestARenameToTheSameSpellingRecallsNoLease(t *testing.T) {
 }
 
 // An unlink, and a rename over a file, whose release fails still succeed:
-// the name is gone. The file's pending release stays for the next start,
-// whose recovery runs it.
+// the name is gone. The file's pending release stays, for a rescan or the
+// next start's recovery to run.
 func TestARemovedNameSucceedsWhateverItsReleaseAnswers(t *testing.T) {
 	n := newNames(t)
 	ctx := t.Context()
@@ -1032,7 +1032,8 @@ func TestAPendingReleasesOutcomeDecidesItsMark(t *testing.T) {
 }
 
 // RFC 17 §5.3: a release that fails within its call keeps its mark unless a
-// holder aborted it, and the name's removal succeeds either way.
+// holder aborted it or it was refused retry-later, having dropped nothing,
+// and the name's removal succeeds either way.
 func TestAReleaseFailingWithinItsCallKeepsItsMark(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -1040,6 +1041,7 @@ func TestAReleaseFailingWithinItsCallKeepsItsMark(t *testing.T) {
 		marks []bool
 	}{
 		{"aborted by a holder", vfserr.ErrFileOpen, []bool{false}},
+		{"refused retry-later", &vfs.Delay{Cause: vfs.DelayCommit}, []bool{false}},
 		{"failed", errors.New("the journal is read-only"), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
