@@ -102,7 +102,8 @@ PR's goal in a sentence and why the project does not need it; note whether
 any RFC, plan or issue asks for that goal. The author and the objector settle
 it, live rather than in the thread, bringing in whoever else owns the area.
 If the PR is kept, the objection is withdrawn and the review continues under
-§2. If it is closed, the thread records why.
+§2; the objector's approval, once that review is done, releases the hold. If
+it is closed, the thread records why.
 
 An objection to a goal that an RFC, plan or accepted issue already sets is
 not this: it is a disagreement with that source, and goes to a ruling (§5).
@@ -110,10 +111,10 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
 ## 3. Rounds: review the delta, not the PR again
 
 - Every review you post is a checkpoint: an Approve, a Request changes or a
-  Comment. Your next round covers what changed since, plus your threads
-  still open. The approved SHA is the commit your latest review names on
-  GitHub. Your next round covers only what changed since:
-  `git diff <approved-sha>..<pr-head>`. If the PR was rebased since, use
+  Comment. Your next round covers what changed since, plus your blocking
+  points, resolved or not, and your other threads still open. The approved
+  SHA is the commit your latest review names on GitHub; the change since
+  is `git diff <approved-sha>..<pr-head>`. If the PR was rebased since, use
   `git range-diff <approved-base>..<approved-sha> <base>..<pr-head>`, where
   `<approved-base>` is the commit just below the PR's own commits at the
   approved SHA (`<approved-sha>~<n>` for its `n` commits), not a merge-base,
@@ -122,15 +123,28 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   still block: a break (§2.2), and a contradiction the delta creates,
   wherever its other side lives. Any other point outside the delta is a
   follow-up issue.
-- A push after an approval needs a new approval, and an open
-  `issue (blocking)` thread holds the merge. The author resolves an
-  answered thread that is not an `issue (blocking)`, an `objection
-  (blocking)` or a §2 thread: a suggestion, question, nitpick, praise or
-  untagged one. An `issue (blocking)` thread is resolved by its reviewer,
-  or by a writer who checked the fix when the reviewer is a bot; an
-  `objection (blocking)` by its objector; a §2 thread by a maintainer. A push whose
-  `git range-diff` shows no change to the PR's own commits, such as a
-  rebase, needs no new round: the reviewer re-approves the new head. This
+- A push after an approval needs a new approval, and a blocking point
+  holds the merge until its reviewer approves after raising it, whether it
+  stands in a review's body or a thread's first comment, and whether the
+  thread is resolved or not. Two exceptions. A dismissed review holds
+  nothing, neither its body nor a thread it opened: dismissing takes write
+  access and a stated reason, and is how a writer lifts a point its
+  reviewer cannot settle. GitHub dismisses only a review that approved or
+  requested changes, so for such a point in a comment review a maintainer
+  checks the fix and arms the PR by hand, with the reason in a comment. And
+  an approving review settles a point in its own body or threads, unless
+  the thread comment is edited after it. The author
+  addresses a review, resolves each thread they answered or fixed, an
+  `issue (blocking)` one included, and then asks for the next round; the
+  reviewer resolves none, and raises again in that round a fix or an answer
+  they do not accept. Three threads stay with others: a bot's
+  `issue (blocking)` is resolved by a writer other than the author, who
+  checked the fix, since a bot never approves; an `objection (blocking)` by
+  its objector; and a §2 thread by a maintainer. Resolving one settles the
+  thread, not a person's tag in it, which holds until they approve after it.
+  A push whose `git range-diff` shows no change to the PR's own commits, such as a
+  rebase, needs no new round: the reviewer re-approves the new head, if
+  nothing of theirs still blocks. This
   is a convention: branch protection does not enforce it, so an approval
   at an older head still counts and auto-merge can take a pushed head
   before any delta round. So an author disarms auto-merge before any push

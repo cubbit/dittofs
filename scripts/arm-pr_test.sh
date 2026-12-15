@@ -16,8 +16,12 @@ OLD=0ld
 # HEAD. REVIEWS is a JSON array of [login, type, state, body, at, commit] with
 # an optional seventh element, the body's last edit. The writers' latest
 # verdicts are each User's last non-comment review, as GitHub's
-# latestOpinionatedReviews gives them. THREADS is a JSON array of isResolved
-# values. EXTRA is a jq update applied last.
+# latestOpinionatedReviews gives them. THREADS is a JSON array of threads, each
+# an isResolved value, or [isResolved, login, type, first comment, at,
+# resolved by] with an optional seventh element, the comment's last edit,
+# eighth, the state of the review it was posted in, and ninth, when that review
+# was submitted; a null login is an account that is gone. EXTRA is a jq update
+# applied last.
 answer() {
 	jq -n --arg h "$HEAD" --argjson rv "$1" --argjson th "$2" '
 		[$rv[] | {author: {__typename: .[1], login: .[0]}, state: .[2], body: .[3], submittedAt: .[4], lastEditedAt: .[6], commit: {oid: .[5]}}] as $all
@@ -26,7 +30,11 @@ answer() {
 			latestOpinionatedReviews: {nodes: [$all | map(select(.author.__typename == "User" and .state != "COMMENTED"))
 				| group_by(.author.login)[] | max_by(.submittedAt) | {state, commit}]},
 			reviews: {totalCount: ($all | length), nodes: [$all[] | del(.commit)]},
-			reviewThreads: {totalCount: ($th | length), nodes: [$th[] | {isResolved: .}]}}}}}
+			reviewThreads: {totalCount: ($th | length), nodes: [$th[] | if type == "boolean" then {isResolved: .} else
+				{isResolved: .[0], resolvedBy: (if .[5] then {login: .[5]} else null end),
+				 comments: {nodes: [{author: (if .[1] then {__typename: .[2], login: .[1]} else null end),
+					body: .[3], createdAt: .[4], lastEditedAt: .[6],
+					pullRequestReview: (if .[7] then {state: .[7], submittedAt: .[8]} else null end)}]}} end]}}}}}
 		| '"${3:-.}"
 }
 
@@ -97,6 +105,64 @@ check "a body edited to block after the approval blocks" '{"approved":true,"open
 check "reviews past the page never arm" '{"approved":true,"open":0,"blocked":["(reviews not fetched)"]}' "[$APPROVED]" '[]' \
 	'.data.repository.pullRequest.reviews.totalCount = 101'
 
+# The author resolves the threads it answered, so a thread's tag holds as a
+# body's does, resolved or not, until its reviewer approves after it, on any
+# head.
+TAGGED='"**issue (blocking):** the cap","2026-12-10T09:00:00Z"'
+check "a resolved thread naming a blocking point blocks its reviewer" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED]" "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "an open thread naming a blocking point blocks and counts open" '{"approved":true,"open":1,"blocked":["simone"]}' \
+	"[$APPROVED]" "[[false,\"simone\",\"User\",$TAGGED,null]]"
+check "an objection (blocking) in a thread blocks" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED]" '[[true,"simone","User","objection (blocking): the goal","2026-12-10T09:00:00Z","author"]]'
+check "the thread's reviewer approving later clears it" "$READY" \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$HEAD'"]]' "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "an untagged resolved thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","suggestion: a name","2026-12-10T09:00:00Z","author"]]'
+check "the author's own tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"author","User","issue (blocking): quoting the reviewer","2026-12-10T09:00:00Z","author"]]'
+check "a bot's tagged thread the author resolved blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"author\"]]"
+check "a bot's tagged thread another writer resolved clears it" "$READY" \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"rif\"]]"
+
+check "a thread comment edited after the approval blocks" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$HEAD'"]]' \
+	'[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author","2026-12-10T13:00:00Z"]]'
+check "an approval of an older head after the point clears it" "$READY" \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T09:30:00Z","'$OLD'"]]' "[[true,\"simone\",\"User\",$TAGGED,\"author\"]]"
+check "a dismissed review's tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author",null,"DISMISSED"]]'
+check "an approving review's own tagged thread blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","issue (blocking): x","2026-12-10T09:00:00Z","author",null,"APPROVED","2026-12-10T09:00:00Z"]]'
+check "a tag edited into an approving review's thread after it blocks" '{"approved":true,"open":0,"blocked":["simone"]}' \
+	"[$APPROVED]" '[[true,"simone","User","issue (blocking): my approval missed this","2026-12-10T09:00:00Z","author","2026-12-10T13:00:00Z","APPROVED","2026-12-10T09:00:00Z"]]'
+check "and a later approval of theirs clears that edit" "$READY" \
+	"[$APPROVED"',["simone","User","APPROVED","","2026-12-10T14:00:00Z","'$HEAD'"]]' \
+	'[[true,"simone","User","issue (blocking): my approval missed this","2026-12-10T09:00:00Z","author","2026-12-10T13:00:00Z","APPROVED","2026-12-10T09:00:00Z"]]'
+check "a bot's tagged thread resolved by nobody blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,null]]"
+check "a bot's open tagged thread blocks and counts open" '{"approved":true,"open":1,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[false,\"copilot\",\"Bot\",$TAGGED,null]]"
+check "a bot's tagged thread the bot resolved blocks" '{"approved":true,"open":0,"blocked":["copilot"]}' \
+	"[$APPROVED]" "[[true,\"copilot\",\"Bot\",$TAGGED,\"copilot\"]]"
+check "a tag in a reply blocks nothing" "$READY" \
+	"[$APPROVED]" '[[true,"simone","User","suggestion: a name","2026-12-10T09:00:00Z","author"]]' \
+	'.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes += [{author: {__typename: "User", login: "simone"}, body: "issue (blocking): x", createdAt: "2026-12-10T10:00:00Z"}]'
+
+# GitHub answers a deleted account as the User "ghost".
+check "a deleted account's tagged thread the author resolved blocks, named" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"author\"]]"
+check "a deleted account's tagged thread a writer resolved clears it" "$READY" \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"rif\"]]"
+check "a deleted account's tagged thread blocks when the PR's author is gone too" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,null]]" '.data.repository.pullRequest.author = {login: "ghost"}'
+check "a thread a deleted account resolved stays held" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,\"ghost\",\"User\",$TAGGED,\"ghost\"]]"
+notblocking "a deleted account's body blocks nothing" '["ghost","User","COMMENTED","issue (blocking): x","2026-12-10T09:00:00Z","'$OLD'"]'
+check "an account answered as null is held the same way" '{"approved":true,"open":0,"blocked":["(a deleted account)"]}' \
+	"[$APPROVED]" "[[true,null,null,$TAGGED,\"author\"]]"
+
 # An answer that yields no verdict exits 2 and prints nothing.
 for input in "" "not json" '{"data":null}'; do
 	out=$(printf '%s' "$input" | "$SCRIPT" --verdict 2>/dev/null)
@@ -106,6 +172,24 @@ for input in "" "not json" '{"data":null}'; do
 		echo "FAIL: no verdict from \"$input\": exit $status, printed $out; want exit 2 and nothing"
 	else
 		echo "ok: no verdict from \"$input\""
+	fi
+done
+
+# Nor does an answer without a count, which cannot show that all was fetched,
+# or a thread's first comment without its time, which no approval could follow.
+for missing in "the reviewThreads count" "the reviews count" "a comment's time"; do
+	case "$missing" in
+	"the reviewThreads count") in=$(answer "[$APPROVED]" '[]' '.data.repository.pullRequest.reviewThreads.totalCount = null') ;;
+	"the reviews count") in=$(answer "[$APPROVED]" '[]' '.data.repository.pullRequest.reviews.totalCount = null') ;;
+	*) in=$(answer "[$APPROVED]" '[[true,"simone","User","issue (blocking): x",null,"author"]]') ;;
+	esac
+	out=$(printf '%s' "$in" | "$SCRIPT" --verdict 2>/dev/null)
+	status=$?
+	if [ "$status" -ne 2 ] || [ -n "$out" ]; then
+		FAILURES=$((FAILURES + 1))
+		echo "FAIL: no verdict without $missing: exit $status, printed $out; want exit 2 and nothing"
+	else
+		echo "ok: no verdict without $missing"
 	fi
 done
 

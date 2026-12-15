@@ -170,18 +170,27 @@ The check counts each writer's latest verdict, so an approval from an account wi
 access does not count, and neither does one followed by a request for changes. It counts any
 thread it did not fetch as open. It is necessary, not sufficient: it matches only the tag, in any
 case and with any white space between its two words, wherever it stands in a body, a quote or a
-code block too, and reads no bot's review body, none of the PR author's own review bodies, no body of an
-`APPROVED` review and no Conversation-tab comment, so read those for a blocking point before you
-arm. Resolve each answered thread that is not an
-`issue (blocking)`, `objection (blocking)` or §2 thread, as [`REVIEW.md`](../../REVIEW.md) §3 lets
-the author. An `issue (blocking)` thread, outdated or not, is resolved by its reviewer, or by a
-writer who checked the fix when the reviewer is a bot; a §2 thread by a maintainer. An `objection (blocking)` thread is
-resolved by its objector (`REVIEW.md` §2a). The script reads the bodies too: it refuses while
-a person, on any head, has a review naming an `issue (blocking)` or `objection (blocking)` that
-no later approval of theirs follows, a body edited after that approval counting from its edit; a
-re-requested reviewer still counts, and a dismissed review does not. A bot never approves, so its blocking points reach the check as threads
-instead. Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review
-body and thread yourself, check that a writer's latest review approves the current head and no
+code block too, and reads no bot's review body, none of the PR author's own review bodies or
+threads, no body of an `APPROVED` review, of a thread only its first comment, and no
+Conversation-tab comment, so read those for a blocking point before you arm.
+
+After you address a review, resolve each thread you answered or fixed, an `issue (blocking)`
+one included, outdated or not, then ask for the next round, as [`REVIEW.md`](../../REVIEW.md) §3
+says: the reviewer resolves none. Leave a bot's `issue (blocking)` thread to another writer, who
+checks the fix, an `objection (blocking)` thread to its objector (`REVIEW.md` §2a), and a §2
+thread to a maintainer. The script reads the tags too: it refuses while a person, on any head, has
+a review body or a thread's first comment, the thread resolved or not, naming an
+`issue (blocking)` or `objection (blocking)` that no later approval of theirs follows, a body or
+comment edited after that approval counting from its edit; a re-requested reviewer still counts.
+Neither a dismissed review nor any thread it opened holds anything. An approving review's body
+holds nothing, and a thread it opened holds only from an edit made after that approval. An
+approval counts by time, whatever head it names: the head gate is the writer's approval of the
+current head above. A bot never approves, so its tagged thread holds until someone other than
+the PR's author or the bot resolves it. GitHub lets only the PR's author and writers resolve a
+thread, so that is a writer; whether they checked the fix, the check cannot tell. A deleted
+account, which GitHub answers as `ghost`, is held as a bot is, and its resolve settles nothing.
+Past 100 threads or 100 reviews it never arms, which fails closed. Then read every review body
+and thread yourself, check that a writer's latest review approves the current head and no
 writer's latest review requests changes, and arm with
 `gh pr merge <PR> --auto --match-head-commit <head>`, where `<head>` is the `head` the script
 printed. Taking it from that same answer, not from a later `gh pr view`, keeps a push made while you
@@ -190,7 +199,8 @@ read from being armed unread.
 Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
 (`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new
 head and no thread is open. After a rebase whose `git range-diff` shows no change to the PR's
-own commits, the reviewer re-approves without a new round (`REVIEW.md` §3). GitHub sends the
+own commits, the reviewer re-approves without a new round, if nothing of theirs still blocks
+(`REVIEW.md` §3). GitHub sends the
 reviewer no notice of a rebase, so ask for it: `gh pr edit <PR> --add-reviewer <login>`, with the
 approved SHA and the new head in a comment, so the reviewer can run the `git range-diff`.
 
@@ -199,5 +209,9 @@ an approving review, green checks and signed commits, but not resolved threads. 
 armed at open, or before a delta round, merges on a stale approval or with a thread still
 open. Arming on the approved head with no open thread narrows both gaps; a thread opened
 while the PR is armed still merges open, so disarm the PR when one opens. A thread naming a
-security finding's class (`REVIEW.md` §2) stays open, and holds the PR, until a maintainer
-resolves it.
+security finding's class (`REVIEW.md` §2) stays open until a maintainer resolves it, and a
+person's blocking tag in it holds the PR until they approve after it; a maintainer's resolve
+settles the thread, not that tag, while a bot's tag goes with its thread, as above. When the
+reviewer cannot approve, a writer dismisses that review, with its reason. GitHub dismisses only a
+review that approved or requested changes, so for a tag in a comment review a maintainer checks
+the fix and arms by hand, as above, with the reason in a comment.
