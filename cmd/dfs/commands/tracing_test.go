@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -158,8 +159,9 @@ func TestDevTracingExporterErrorHidesTheValue(t *testing.T) {
 }
 
 // The provider's shutdown is bounded: a collector that accepts connections
-// and never answers cannot hold the unwinding start, so the flush fails and
-// the shutdown returns within the bound and its slack.
+// and never answers cannot hold the unwinding start, so the shutdown gives up
+// at its bound with the deadline's error. Unbounded, it ends on the exporter's
+// own timeout and answers nil. The bound is the test's, so no wall time is read.
 func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	block := make(chan struct{})
 	defer close(block)
@@ -169,19 +171,21 @@ func TestDevTracingShutsDownWithinItsBound(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	t.Setenv("DITTOFS_OTLP_ENDPOINT", srv.URL)
-	tracer, stop, err := devTracing(shutdownBound)
+
+	tracer, stop, err := devTracing(time.Millisecond)
 	if err != nil {
 		t.Fatalf("devTracing over the silent collector: %v", err)
 	}
 	_, span := tracer.Start(t.Context(), "the span the test traces")
 	span.End()
 
-	started := time.Now()
-	if err := stop(context.Background()); err == nil {
-		t.Error("the shutdown over a collector that never answers: nil, want the flush's failure")
-	}
-	if took := time.Since(started); took >= 2*shutdownBound {
-		t.Errorf("the shutdown waited %v over a collector that never answers, want it bounded at %v", took, shutdownBound)
+	err = stop(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf(
+			"the shutdown over a collector that never answers: %v, want %v at its bound",
+			err,
+			context.DeadlineExceeded,
+		)
 	}
 }
 
