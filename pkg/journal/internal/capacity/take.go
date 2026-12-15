@@ -920,12 +920,15 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			k := int64(c.pendingSeats + uncovered)
 			headroom := c.cfg.MaxBytes - footSnap - c.reservedAsk
 			if k > headroom/c.cfg.SegmentCap {
-				// A make in flight can still cover this write once it lands, so
-				// the refusal names the spare pool (retry-later), not the
-				// journal's maximum. Where the make's cap was not in the
-				// footprint snapshot, the answer is transient: the next
-				// attempt re-reads both and may name the maximum. A make
-				// that fails is seen by the next attempt.
+				// decision: a make counted before it reserves its cap can
+				// name the spare pool here where the journal's maximum
+				// would refuse once the make lands and its cap takes the
+				// room: the pool counts a make before reserving and the
+				// two snapshots cannot share one lock. It fails safe to
+				// retry-later; the next attempt re-reads both and names
+				// the maximum, or sees a failed make gone. Overturned by
+				// one snapshot reading both the pool's makes and the
+				// ledger's footprint together.
 				if k-int64(makingSnap) <= headroom/c.cfg.SegmentCap {
 					ln.mu.Unlock()
 					c.mu.Unlock()

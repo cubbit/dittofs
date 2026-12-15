@@ -2512,6 +2512,16 @@ func (s *Stream) watchIdle(c core.Clock) {
 func (s *Stream) idleDueLocked(now time.Duration, threshold int64) (due bool, wait time.Duration) {
 	// The candidate: a live stream with an open segment holding more than
 	// the threshold beyond its last catalogued point.
+	//
+	// decision: a segment at or under the threshold never seals idle, even
+	// one holding only header-only records. At the defaults the whole
+	// headroom is below the 16 MiB threshold, so a headroom segment a
+	// bounded journal rolls stays active until a repack pass's zero-scope
+	// seal reaches it, and that seal skips a header-only segment whose
+	// records are still live. Overturned by a bounded journal at its limit
+	// under removals whose headroom segments stay active with no pass asked;
+	// an idle seal that may close a header-only segment under the threshold
+	// replaces the rule.
 	if s.closed || s.id == 0 || s.sealState != sealOpen ||
 		s.next-format.SegmentHeaderSize <= threshold {
 		return false, -1

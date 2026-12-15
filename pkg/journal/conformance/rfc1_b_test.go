@@ -1467,10 +1467,11 @@ func TestRFC1B_RepackAtTheLimitRecoversTheHeadroom(t *testing.T) {
 	}
 
 	// While the deletes are unsettled their records are live, and the
-	// segments holding them are repacked by carrying them. The pass seals the
-	// active segments it can reclaim first, so a carried record lands only
-	// through a roll, which for a repack copy takes a repack-reserve spare: a
-	// segment that appears during the passes is that roll's.
+	// segments holding them are repacked by carrying them. A pass seals the
+	// active segments it can reclaim first; a carry into a sealed or full
+	// active segment rolls onto a repack-reserve spare, which is what a new
+	// segment appearing during the passes means. A carry into an active
+	// segment the seal skipped and that still has room adds no segment.
 	before := map[journal.SegmentID]bool{}
 	for _, seg := range f.J.Inspect().Segments() {
 		before[seg.ID] = true

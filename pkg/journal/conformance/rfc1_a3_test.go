@@ -139,8 +139,10 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	// without its marker covered; zero after it names the relay's own
 	// spend. The copy's segment itself — the stream's active one, holding
 	// no more than the copy's header past its last catalogued point —
-	// sits below the idle sealer's threshold and never seals within this
-	// row's window, so no retirement of it can be the settle's proof.
+	// sits below the idle sealer's threshold, so no idle seal retires it
+	// before the settle and spends the copy's registration in place of the
+	// relay; the zero-scope pass after the settle is what seals and reclaims
+	// it.
 	// The Retired bit is set in the retirer's hook, before the durable
 	// signal that releases the source's own registration, so the count is
 	// polled, bounded, until it names the one copy. A second carried copy
