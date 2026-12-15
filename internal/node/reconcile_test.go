@@ -309,6 +309,17 @@ func TestReconcileRefusesAShareWithNoRemoteStore(t *testing.T) {
 		refused[0].Generation != b.Position || !strings.Contains(string(refused[0].Error), "share nowhere") {
 		t.Errorf("refused records: got %s, want share nowhere at generation %d, its error naming it", describe(refused), b.Position)
 	}
+	// The benchmark's check of a bound share passes the one bound and, for
+	// the one refused, names the error its refusal records.
+	if got := unbound(h, a.ID, entity.ShareEnabled); got != "" {
+		t.Errorf("the bench's check of the bound share: got %q, want it passed", got)
+	}
+	if got, want := unbound(h, b.ID, entity.ShareEnabled), "its namespace names no remote store"; !strings.Contains(got, want) {
+		t.Errorf("the bench's check of the refused share: got %q, want it naming %q", got, want)
+	}
+	if got, want := unbound(h, entity.NewShareID(), entity.ShareEnabled), "none recorded"; !strings.Contains(got, want) {
+		t.Errorf("the bench's check of a share never listed: got %q, want %q, no other share's refusal", got, want)
+	}
 
 	// The refusal is not retried: with the namespaces' scan held, turns
 	// that move no counter run no share pass, and the settings change that
@@ -341,6 +352,30 @@ func describe(refused []entity.RefusedRecord) string {
 		fmt.Fprintf(&b, "{%s %x generation %d error %s} ", r.Record.Kind, r.Record.ID, r.Generation, r.Error)
 	}
 	return b.String()
+}
+
+// unbound is empty when reconcile bound share id in state, and otherwise
+// says how it is bound and what the node recorded refusing it, so a failure
+// names the error that kept the share unbound.
+func unbound(h *nodetest.Harness, id entity.ShareID, state entity.ShareState) string {
+	// Refused is read first, so a refusal shown was recorded no later than
+	// the binding read beside it.
+	refused := h.Node().Refused()
+	got, ok := h.Node().Bound(id)
+	if ok && got == state {
+		return ""
+	}
+	var mine []entity.RefusedRecord
+	for _, r := range refused {
+		if r.Record.Kind == entity.ResourceShare && entity.ShareID(r.Record.ID) == id {
+			mine = append(mine, r)
+		}
+	}
+	why := "none recorded"
+	if len(mine) > 0 {
+		why = describe(mine)
+	}
+	return fmt.Sprintf("share %s after the pass: bound %v in %v, want bound in %v; its refusal: %s", id, ok, got, state, why)
 }
 
 // faulted builds a harness whose node runs over a FaultKV, each prep
