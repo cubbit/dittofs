@@ -1,0 +1,11 @@
+# The syncer's fairness rows that fail today, one entry per test, each naming the issue
+# expected to turn it green. A test that starts to pass fails the run: remove its entry in the
+# change that turned it green. Each entry's message is the failure it is known by: a test
+# failing for any other reason is unexpected.
+- test: TestFairWorkerTimePerFlow
+  message: 'worker-time credited: the fast flow'
+  status: fail
+  fix: planned
+  category: bug
+  reason: 'With each transfer an eighth of the largest block, a turn dispatches several and the pool fills mid-turn, and the slow flow, whose transfers overrun their charges, is credited about 23 s more of 2 min than the fast one, some forty quanta, where RFC 3 section 7.2 wants one. It stays above fifteen quanta with the per-flow cap lifted to the pool, so the binding cap is not its only cause. With transfers the size of the largest block the same row lands within two and a half quanta, on about half the runs within one.'
+  issue: '#8275'

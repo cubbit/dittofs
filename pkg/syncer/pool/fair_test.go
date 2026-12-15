@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -85,6 +86,11 @@ type ledger struct {
 	exempt map[syncer.FlowID]bool
 	log    []change
 	past   []string
+
+	// ran is each flow's worker-time held by its ended calls plus its
+	// running calls' charges, and quantum the largest quantum seen.
+	ran     map[syncer.FlowID]time.Duration
+	quantum time.Duration
 }
 
 // watch starts a ledger on half i of s, its stores' calls read from mems.
@@ -94,7 +100,7 @@ func watch(s syncer.Syncer, i int, mems map[syncer.StoreID]*memory.Store) *ledge
 	if i == pool.FetchHalf {
 		n = s.Stats().Fetch.Workers
 	}
-	l := &ledger{cap: pool.WorkerCap(n), start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, mems: mems, exempt: map[syncer.FlowID]bool{}}
+	l := &ledger{cap: pool.WorkerCap(n), start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, mems: mems, exempt: map[syncer.FlowID]bool{}, ran: map[syncer.FlowID]time.Duration{}}
 	pool.SetHeldHook(s, i, l.record)
 	return l
 }
@@ -112,8 +118,12 @@ func (l *ledger) record(h pool.Held) {
 	defer l.mu.Unlock()
 	l.flows[h.Flow] += h.Delta
 	l.stores[h.Store] += h.Delta
+	l.quantum = max(l.quantum, h.Quantum)
 	if h.Delta > 0 {
 		delete(l.exempt, h.Flow)
+		l.ran[h.Flow] += h.Charge
+	} else {
+		l.ran[h.Flow] += h.Took - h.Charge
 	}
 	c := change{Held: h, at: time.Since(l.start), flowAt: l.flows[h.Flow], storeAt: l.stores[h.Store]}
 	if mem := l.mems[h.Store]; mem != nil {
@@ -597,12 +607,128 @@ func TestFairClassesInOrder(t *testing.T) {
 	})
 }
 
+// "§2.9 fair by worker-time", its bytes half: two flows on one store, kept
+// backlogged on one link, one uploading largest blocks and the other blocks a
+// sixteenth of that. The bytes each was credited stay within one quantum's
+// bytes, a byte being xferPerByte of worker-time on the link. A scheduler
+// charging requests gives the large-block flow every worker its cap allows,
+// about three times the other's bytes here.
+//
+// What a flow was credited is the worker-time it held, plus its credit not
+// yet spent, less what its running transfers held past their charges so far;
+// held alone differs from it at the cut by up to a quantum each side.
+func TestFairBytesPerFlow(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	cfg, largest := fairConfig(t)
+	synctest.Test(t, func(t *testing.T) {
+		credited, moved, quantum := fairRun(t, cfg, [2]int64{largest, largest / 16}, [2]time.Duration{xferPerByte, xferPerByte})
+		bytes := [2]int64{int64(credited[0] / xferPerByte), int64(credited[1] / xferPerByte)}
+		t.Logf("bytes credited %v, moved %v, largest quantum %v", bytes, moved, quantum)
+		if d, within := max(bytes[0]-bytes[1], bytes[1]-bytes[0]), int64(quantum/xferPerByte); d > within {
+			t.Errorf("bytes credited: the largest-block flow %d, the small-block flow %d, %d apart; want within one quantum's bytes, %d", bytes[0], bytes[1], d, within)
+		}
+	})
+}
+
+// fairConfig is the fairness runs' config, with the smallest largest block it
+// admits so a run moves few bytes, and that block's size.
+func fairConfig(t *testing.T) (pool.Config, int64) {
+	t.Helper()
+	cfg := validConfig()
+	cfg.Max, cfg.MaxDecodeLen, cfg.HeaderCap, cfg.BlockTarget, cfg.MaxChunks = 1<<20, 1<<20, 1, 1<<20, 1
+	largest, err := pool.LargestBlock(cfg)
+	if err != nil {
+		t.Fatalf("LargestBlock(%+v) = %v, want nil", cfg, err)
+	}
+	return cfg, largest
+}
+
+// fairWindow is how long the fairness run keeps both flows backlogged.
+const fairWindow = 15 * time.Second
+
+// fairRun keeps two flows on one store backlogged in the upload half for
+// fairWindow, flow i uploading size[i] bytes at perByte[i] a byte, and
+// returns at the cut the worker-time each was credited, the bytes each moved
+// in its ended uploads, and the largest quantum the run used. Both flows
+// queue before either is dispatched: a gate store's held puts hold the whole
+// pool until then, so neither is credited while the other has nothing
+// waiting. Inside a bubble, call it there.
+func fairRun(t *testing.T, cfg pool.Config, size [2]int64, perByte [2]time.Duration) (credited [2]time.Duration, moved [2]int64, quantum time.Duration) {
+	clock := pool.NewBubbleClock()
+	cfg.UploadWorkers, cfg.FetchWorkers, cfg.Clock = pool8, 1, clock
+	r := newRigOf(t, cfg)
+	l := watch(r.s, pool.UploadHalf, map[syncer.StoreID]*memory.Store{r.id: r.mem})
+	flows := [2]syncer.Flow{r.f, openFlow(t, r.s, r.id)}
+
+	// Each flow keeps two pools' worth of uploads waiting or running, each
+	// its own name, put again at each end.
+	const perFlow = 2 * pool8
+	errs := make(chan error, pool8+2*perFlow)
+	gate := openFlow(t, r.s, register(t, r.s, "gate"))
+	_, gw := remoteStore()
+	holds := holdEach(gw, heldFrom, heldFrom+pool8)
+	for i := range pool8 {
+		r.sized(t.Context(), gw, gate, heldFrom+i, errs)
+	}
+	synctest.Wait()
+
+	var (
+		stop  atomic.Bool
+		mu    sync.Mutex
+		bytes [2]int64
+	)
+	for i, f := range flows {
+		w := memory.Wrap(r.mem)
+		w.Inject(memory.Rule{Op: "put"}, memory.Link(clock, 0, perByte[i]))
+		body := make([]byte, size[i])
+		for j := range perFlow {
+			name := blockName(i*perFlow + j)
+			go func() {
+				for !stop.Load() {
+					if err := pool.RunInHalf(pool.UploadHalf, f, t.Context(), pool.Background, size[i], put(w, name, body)); err != nil {
+						errs <- err
+						return
+					}
+					mu.Lock()
+					bytes[i] += size[i]
+					mu.Unlock()
+				}
+				errs <- nil
+			}()
+		}
+	}
+	synctest.Wait()
+	for _, h := range holds {
+		close(h)
+	}
+
+	time.Sleep(fairWindow)
+	// Nothing moves at the cut: every goroutine is blocked until time does.
+	synctest.Wait()
+	for i, f := range flows {
+		credited[i] = pool.Credit(r.s, pool.UploadHalf, f, pool.Background)
+	}
+	l.mu.Lock()
+	for i, f := range flows {
+		credited[i] += l.ran[f.ID()]
+	}
+	quantum = l.quantum
+	l.mu.Unlock()
+	mu.Lock()
+	moved = bytes
+	mu.Unlock()
+
+	stop.Store(true)
+	collect(t, errs, pool8+2*perFlow, "an upload", isNil)
+	return credited, moved, quantum
+}
+
 // The ledger's excuse lasts only until the excused flow's next dispatch: a
 // flow put in debt on purpose binds no cap while parked, and binds it again
 // once it runs. Fed the half's records directly: flow 2's dispatch ends its
 // excuse, so flow 1 passing its cap beside flow 2's queued work is counted.
 func TestLedgerExcuseEndsAtTheFlowsNextDispatch(t *testing.T) {
-	l := &ledger{cap: cap8, start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, exempt: map[syncer.FlowID]bool{2: true}}
+	l := &ledger{cap: cap8, start: time.Now(), flows: map[syncer.FlowID]int{}, stores: map[syncer.StoreID]int{}, exempt: map[syncer.FlowID]bool{2: true}, ran: map[syncer.FlowID]time.Duration{}}
 	waiting := pool.Queued{Store: 1}
 	waiting.N[pool.Background] = 1
 	queued := map[syncer.FlowID]pool.Queued{2: waiting}

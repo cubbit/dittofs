@@ -127,13 +127,18 @@ func QueuedSizes(s syncer.Syncer, i int) []int64 {
 
 // Held is one change in a half's workers, seen under its lock: the call's
 // flow, store and class, Delta +1 as it takes a worker and -1 as it gives one
-// back, and the flows with calls still queued then.
+// back, and the flows with calls still queued then. Charge is the worker-time
+// the call was charged at its dispatch, Took the time it has held its worker,
+// and Quantum its class's quantum after the change.
 type Held struct {
-	Flow   syncer.FlowID
-	Store  syncer.StoreID
-	Class  int
-	Delta  int
-	Queued map[syncer.FlowID]Queued
+	Flow    syncer.FlowID
+	Store   syncer.StoreID
+	Class   int
+	Delta   int
+	Queued  map[syncer.FlowID]Queued
+	Charge  time.Duration
+	Took    time.Duration
+	Quantum time.Duration
 }
 
 // Queued is one flow's calls queued in a half, by class, and its store.
@@ -161,8 +166,21 @@ func SetHeldHook(s syncer.Syncer, i int, hook func(Held)) {
 			n.N[w.e.Class]++
 			q[w.f.id] = n
 		}
-		hook(Held{Flow: cl.f.id, Store: cl.f.store.id, Class: int(cl.e.Class), Delta: int(delta), Queued: q})
+		hook(Held{
+			Flow: cl.f.id, Store: cl.f.store.id, Class: int(cl.e.Class), Delta: int(delta), Queued: q,
+			Charge: cl.e.Charge(), Took: h.clock.Elapsed() - cl.start, Quantum: time.Duration(h.s.Quantum(cl.e.Class)),
+		})
 	}
+}
+
+// Credit is flow f's worker-time credited in class c of half i and not yet
+// dispatched: its deficit, negative in debt, and what its store's rounds gave
+// it since it parked.
+func Credit(s syncer.Syncer, i int, f syncer.Flow, c int) time.Duration {
+	h := s.(*pool).halves[i]
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.s.Credit(sched.FlowKey(f.ID()), sched.Class(c))
 }
 
 // Outcome is one ended try as the half hands it to health: its direction,
