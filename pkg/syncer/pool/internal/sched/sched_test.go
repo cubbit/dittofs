@@ -301,8 +301,9 @@ func (r *rig) opsOf() uint64 {
 
 // One Next costs the same operations at 1, 10, 100 and 1,000 waiting flows
 // on one store, and stores of one flow each, every flow fresh and every flow
-// in debt, parked to one round: no scan, no skip past a flow in debt, and a
-// rejoin that splices a wheel slot in one step.
+// in debt, parked to one round, or as many flows held in backoff beside
+// them: no scan, no skip past a flow in debt or held, and a rejoin that
+// splices a wheel slot in one step.
 func TestOperationsPerNextAreFlat(t *testing.T) {
 	setups := []struct {
 		name string
@@ -383,6 +384,31 @@ func TestOperationsPerNextAreFlat(t *testing.T) {
 			r.add(1<<20, Background, block, 1)
 
 			return r.opsOf()
+		}},
+		{"flows held among them", func(r *rig, n int) uint64 {
+			// n flows each have one entry requeued, in backoff, and two
+			// queued behind it; n fresh flows on the same store wait.
+			r.s.AddStore(1, rate)
+			for f := range n {
+				r.s.AddFlow(1, FlowKey(f))
+				r.add(FlowKey(f), Background, block, 3)
+			}
+
+			for _, e := range r.nexts(n) {
+				r.s.Requeue(e)
+			}
+
+			for f := n; f < 2*n; f++ {
+				r.s.AddFlow(1, FlowKey(f))
+				r.add(FlowKey(f), Background, block, 3)
+			}
+
+			before := r.s.ops
+			if e := r.next(); e.Flow < FlowKey(n) {
+				r.t.Fatalf("Next beside %d held flows dispatched held flow %d's entry, want a fresh flow's", n, e.Flow)
+			}
+
+			return r.s.ops - before
 		}},
 		{"stores in debt", func(r *rig, n int) uint64 {
 			for i := range n {
