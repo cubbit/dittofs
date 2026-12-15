@@ -749,6 +749,37 @@ type syncedRemoval struct {
 // mark adoption.
 const markOrderHistory = 128
 
+// removalProofHistory bounds the completed-removal proofs a stream keeps for
+// fallback marks.
+const removalProofHistory = 1024
+
+// removalProofRef is one queue entry of a completed removal proof.
+type removalProofRef struct {
+	file core.FileID
+	loc  segment.Location
+	seq  core.Seq
+}
+
+// noteRemovalLocked records a completed removal record's proof for file. The
+// caller holds mu.
+func (st *stream) noteRemovalLocked(file core.FileID, loc segment.Location, seq core.Seq) {
+	cur, ok := st.removals[file]
+	if ok && cur.seq == seq && cur.loc == loc {
+		return
+	}
+	if st.removalsLen == removalProofHistory {
+		ev := st.removalsRing[st.removalsHead]
+		if old, ok := st.removals[ev.file]; ok && old.seq == ev.seq && old.loc == ev.loc {
+			delete(st.removals, ev.file)
+		}
+	} else {
+		st.removalsLen++
+	}
+	st.removalsRing[st.removalsHead] = removalProofRef{file: file, loc: loc, seq: seq}
+	st.removalsHead = (st.removalsHead + 1) % removalProofHistory
+	st.removals[file] = syncedRemoval{loc: loc, seq: seq}
+}
+
 // noteSegmentLocked records the order in which the stream first saw seg. The
 // caller holds mu.
 func (st *stream) noteSegmentLocked(seg core.SegmentID) {
@@ -801,10 +832,16 @@ type stream struct {
 	// synced is the largest offset a sync reported, per segment.
 	synced map[core.SegmentID]int64
 	// removals holds, per file, the newest removal record a sync completed:
-	// its final place and sequence number. A completed record leaves the
-	// ledger and its segment's synced offset is swept once the stream moves
-	// on, so this is the durable proof a fallback mark names.
-	removals map[core.FileID]syncedRemoval
+	// its final place and sequence number, bounded by removalProofHistory.
+	// A completed record leaves the ledger and its segment's synced offset is
+	// swept once the stream moves on, so this is the durable proof a fallback
+	// mark names. The bounded queue evicts the oldest proof; a live removal
+	// older than the horizon loses its fallback mark until a newer one
+	// completes, the same fail-closed ceiling as the segment-order history.
+	removals     map[core.FileID]syncedRemoval
+	removalsRing [removalProofHistory]removalProofRef
+	removalsHead int
+	removalsLen  int
 	// segOrder orders the stream's recent segments by when they were first
 	// seen, so a mark raised after the stream moved past its segment can
 	// still order against an older mark. segOrderRing keeps the history

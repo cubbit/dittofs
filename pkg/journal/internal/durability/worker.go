@@ -180,7 +180,7 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 	// record no sync of the newer one can cover.
 	if seg != 0 {
 		st.noteSegmentLocked(seg)
-		if !st.haveLast || seg > st.lastSeg {
+		if !st.haveLast || st.segOrder[seg] > st.segOrder[st.lastSeg] {
 			st.lastSeg, st.haveLast = seg, true
 		}
 	}
@@ -292,10 +292,7 @@ func (d *Durability) complete(st *stream) {
 			st.ledger[i].done = true
 		}
 		if w.Kind.IsRemoval() {
-			cur, ok := st.removals[w.File]
-			if !ok || w.Seq > cur.seq || (w.Seq == cur.seq && w.Loc != cur.loc) {
-				st.removals[w.File] = syncedRemoval{loc: w.Loc, seq: w.Seq}
-			}
+			st.noteRemovalLocked(w.File, w.Loc, w.Seq)
 		}
 		st.mu.Unlock()
 		unlock()

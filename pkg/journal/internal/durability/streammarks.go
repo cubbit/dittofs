@@ -77,18 +77,19 @@ func (d *Durability) RaiseMarks(marks []core.SyncMark) {
 // sealing or sealed and reports no open segment, a mark naming that last
 // segment is still later than one of a segment before it: a removal record
 // proved while its segment seals must not be dropped. When neither mark is
-// the open segment or the stream's last one, nothing orders them: the entry
-// the figure holds stays, and the stream's next sync in its open segment
-// raises it.
+// the open segment nor the stream's last one, the stream's first-seen segment
+// order places them within its history; beyond that horizon, nothing orders
+// them and the entry the figure holds stays.
 //
 // decision: neither segment ids nor sequence numbers order marks across
 // segments. An id says when a segment was made, not when its records were
 // appended, a spare made early being used after a copy segment made later;
 // and a re-appended copy keeps its record's number, so a copy's mark carries a
-// lower one than the ended segment's last. A mark that the open segment or
-// the last segment cannot place is therefore never taken over what is held.
-// Overturned if a stream can append to a segment other than the one it
-// reports open.
+// lower one than the ended segment's last. The stream's own segment order
+// (markOrderHistory segments, oldest evicted) orders a mark across segments
+// where it remembers both; a pair beyond the history is left on the entry the
+// figure holds. Overturned if a stream can append to a segment other than the
+// one it reports open.
 func (d *Durability) markNewer(a, b core.SyncMark) bool {
 	if a.Segment == b.Segment {
 		if a.Through != b.Through {

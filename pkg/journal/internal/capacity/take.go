@@ -1584,6 +1584,15 @@ func (g *Grant) WrotePiece(n, rest int64) {
 // its next append, keeping the claim visible to a take that could claim the
 // segment room the append is about to lower. A grant already holding at
 // least that claim changes nothing.
+//
+// decision: the extension is capped at the next piece's record room, one
+// empty-segment record plus its footer entry, not the whole remaining split.
+// While a split write is in flight, a concurrent same-stream covered take can
+// therefore see the room claimed and, behind an open spare-holder, need a
+// protection spare or be refused at admission: the fail-closed cost of
+// holding a displaced tail's room. Overturned by a stream that reserves the
+// tail's room without charging the lane for it, or by spare_refusals showing
+// same-stream takes starved behind one large write's claim.
 func (g *Grant) Prepare(rest int64) {
 	if g.isReleased() || g.lane == nil || rest <= 0 {
 		return

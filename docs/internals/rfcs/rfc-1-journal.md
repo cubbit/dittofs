@@ -2512,7 +2512,11 @@ against the share's limit and against the free space left in their stream's
 allocated segments, taking the next spare when the current segment cannot hold
 the record and allocating a new spare against the maximum. `ReservedBytes` is
 what these reservations hold and the records have not yet filled. The reservation
-**MUST** be atomic with respect to other reservations.
+**MUST** be atomic with respect to other reservations. A split write whose first
+piece leaves payload behind extends its room claim to cover the record bytes and
+footer entry the next piece may consume, bounded by one segment's record room,
+so a displaced tail cannot spend a later grant's claim; the extension fails
+closed against concurrent takes on the same stream.
 
 **A caller can reserve ahead.** `(*Handle).Reserve(n int64, writes int) (*Reservation, error)` takes,
 at once and refused as above, everything `writes` writes of `n` record bytes in

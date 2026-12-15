@@ -260,3 +260,41 @@ func TestHoldIsEmptyOnlyUntilATransferFillsIt(t *testing.T) {
 	real.Close()
 	empty.Close()
 }
+
+// TestLendSpareAddsAReplacementToTheRefillGoal checks a lent protection spare
+// is a real debt, not slack: the pool's content goal rises so its refill makes
+// the replacement that keeps the reservation's own spares backed.
+func TestLendSpareAddsAReplacementToTheRefillGoal(t *testing.T) {
+	pool := slackPool(t, 1, 16<<10)
+	from, err := pool.Hold(1, 0)
+	if err != nil {
+		t.Fatalf("Hold(1,0): %v", err)
+	}
+	to := emptyHandle(pool)
+	pool.mu.Lock()
+	before := pool.contentGoalLocked()
+	pool.mu.Unlock()
+	if !pool.LendSpare(from, to) {
+		t.Fatal("LendSpare refused an open holds pair")
+	}
+	pool.mu.Lock()
+	after, slack, held := pool.contentGoalLocked(), pool.slack, pool.held.Load()
+	pool.mu.Unlock()
+	if after != before+1 {
+		t.Fatalf("content goal after lend = %d, want %d: the loan must ask the refill for a replacement", after, before+1)
+	}
+	if slack != 0 || held != 2 {
+		t.Fatalf("after lend slack=%d held=%d, want slack 0 and held 2", slack, held)
+	}
+	waitUntil(t, "the refill to make the loan replacement", func() bool {
+		return pool.Counters().Spares >= int64(after)
+	})
+	if _, err := to.Take(); err != nil {
+		t.Fatalf("the protected hold's take: %v", err)
+	}
+	if _, err := from.Take(); err != nil {
+		t.Fatalf("the reservation's own take: %v", err)
+	}
+	from.Close()
+	to.Close()
+}

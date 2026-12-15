@@ -854,3 +854,30 @@ func TestResolveRemovalTargetAfterSyncedOffsetSwept(t *testing.T) {
 		t.Fatalf("removal target resolved dropped=%v along=%d, want covered through %d", cs[0].dropped, cs[0].along, loc.Off+loc.Len)
 	}
 }
+
+// TestRemovalProofsStayBounded checks the completed-removal proof map is
+// bounded by removalProofHistory and keeps the newest proofs.
+func TestRemovalProofsStayBounded(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	var last core.FileID
+	for i := 0; i < removalProofHistory+50; i++ {
+		var b [16]byte
+		b[0], b[1] = byte(i), byte(i>>8)
+		f := core.NewFileID(b)
+		loc := segment.Location{Segment: core.SegmentID(1 + i/8), Off: int64(i%8) * format.RecordHeaderSize, Len: format.RecordHeaderSize}
+		st.mu.Lock()
+		st.noteRemovalLocked(f, loc, core.Seq(i+1))
+		st.mu.Unlock()
+		last = f
+	}
+	st.mu.Lock()
+	got := len(st.removals)
+	_, keptLast := st.removals[last]
+	st.mu.Unlock()
+	if got > removalProofHistory {
+		t.Fatalf("removal proofs = %d, want at most %d", got, removalProofHistory)
+	}
+	if !keptLast {
+		t.Fatal("the newest removal proof was evicted")
+	}
+}
