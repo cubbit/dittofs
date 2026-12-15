@@ -329,7 +329,7 @@ func TestByShareCountsEveryItemOnceAndTheOldestAge(t *testing.T) {
 	if it, _ := l.next(); it == nil || it.b.share.ID != a {
 		t.Fatalf("next took %+v, want share a's first item", it)
 	}
-	l.waiting(item(b), true) // held back, never queued
+	l.waiting(item(b), true, "held back by the test") // held back, never queued
 	clock.Advance(5 * time.Second)
 
 	got := l.byShare()

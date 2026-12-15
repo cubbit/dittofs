@@ -178,7 +178,7 @@ func runSeal(ctx context.Context, deps Deps, rd *reader, st *State, expect core.
 		}
 		if cutErr == nil && fate.Kind == fateTornTail {
 			_, serr := segment.WriteSeal(set, ref, expect, fate.ID, marker, entries, true,
-				func(core.SegmentID, int64) {})
+				func(core.SegmentID, int64) {}, nil)
 			if serr != nil {
 				if errors.Is(serr, segment.ErrSegmentEnded) {
 					// The writer already ended the row after the failure of

@@ -329,6 +329,9 @@ func (h *Headroom) Admit(c RecordClass) (Draw, error) {
 // the headroom_draws counter, raised for every draw that moved the ledger,
 // so the two agree whichever way the footprint moved after the admission,
 // and the segment's share of the ledger, which its retirement credits back.
+// A roll's seal raises the counter too, through SealDrawn, without moving
+// the ledger: headroom_draws counts the records and seals appended at the
+// limit, the ledger the admitted draws alone.
 // A record that drew nothing — below the limit, a repack copy, an Offloaded
 // never appended — counts nothing. Every draw is attributed to the segment
 // it appended into, an open's draw on the open reserve included, so its
@@ -348,6 +351,27 @@ func (h *Headroom) Drawn(d Draw, seg core.SegmentID) {
 	h.mu.Lock()
 	h.bySeg[seg] += RecordCharge
 	h.mu.Unlock()
+}
+
+// SealDrawn counts one roll's seal marker and footer appended while the
+// journal was at its limit: the headroom_draws counter alone.
+//
+// decision: a roll's or an acknowledgement's seal is mandatory — the
+// successor may not be taken, or the segment retired, until it is durable
+// — and RFC 1 §6 reserves one seal marker and footer per open stream
+// beside headroom_records, so it counts here without drawing the
+// header-only ledger: charging it would make those records pay for a
+// reserve already set aside. The idle and repack
+// seals are optional work, so they take an admission, which draws that
+// ledger and is refused once only the open reserve is left. Overturn if
+// seals at the limit can outnumber one per open stream between
+// retirements, which the reserve would not cover. A journal with no
+// headroom reserved counts nothing, as Admit draws nothing.
+func (h *Headroom) SealDrawn() {
+	if h.cfg.Records <= 0 || !h.atLimit() {
+		return
+	}
+	h.draws.Add(1)
 }
 
 // Credit returns to the headroom the draws that appended into seg, once seg
@@ -396,8 +420,8 @@ func (h *Headroom) atLimit() bool {
 	return h.cfg.MaxBytes > 0 && h.cfg.Footprint()+h.cfg.SegmentCap > h.cfg.MaxBytes
 }
 
-// Draws returns the headroom_draws counter: the records appended while the
-// journal was at its limit.
+// Draws returns the headroom_draws counter: the records and seals appended
+// while the journal was at its limit.
 func (h *Headroom) Draws() uint64 {
 	return h.draws.Load()
 }

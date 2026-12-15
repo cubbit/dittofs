@@ -253,18 +253,18 @@ func (e *Engine) awaitServed(c *cloneRun, it *loopItem) {
 		}
 
 		if l.ctx.Err() != nil {
-			l.waiting(it, false)
+			l.waiting(it, false, "")
 			it.end()
 
 			return
 		}
 
 		if rounds == stallAfter {
-			l.waiting(it, true)
+			l.waiting(it, true, "waiting for its source shard")
 		}
 	}
 
-	l.waiting(it, false)
+	l.waiting(it, false, "")
 	l.enqueue(it)
 }
 

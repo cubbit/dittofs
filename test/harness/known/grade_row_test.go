@@ -23,9 +23,10 @@ func TestGradeCoversAKnownRowWithNoisyOutput(t *testing.T) {
 	// (TestRFC28C_TrailerTorn, "stub: Inspect.Verify") green too, so the pin
 	// moved again the same way. The net-of-overhead candidacy floor turned the
 	// row it named next (TestRFC1B_IndexBoundRefuses) green too, so the pin
-	// moved again. Re-pin it whenever the row it names lands.
-	const row = "TestRFC1B_RecordsWithoutBytesAtTheLimit"
-	const why = "over five records and a seal at the limit, want at least 6"
+	// moved again. The seal at the limit's headroom draws landed, so the pin
+	// moved to the zero-slot row. Re-pin it whenever the row it names lands.
+	const row = "TestRFC28A_AZeroSlotIsNotTheEnd"
+	const why = "the failed write's zero slot was reported as damage or a torn tail"
 
 	data, err := os.ReadFile("../../../test/journal/known.yaml")
 	if err != nil {

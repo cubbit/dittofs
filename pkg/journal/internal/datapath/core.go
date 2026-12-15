@@ -240,6 +240,11 @@ type coreOptions struct {
 	// builds, keeping Deps at the figure it carries — zero meaning none, the
 	// same reading Deps.HeadroomRecords itself carries.
 	headroomRecords int
+	// idleSealBytes is the idle sealer's threshold; zero builds none.
+	idleSealBytes int64
+	// wrapSink wraps the durability sink the streams are built with, so a
+	// test can fault a seal's syncs. Nil keeps the durability sink.
+	wrapSink func(*Core, func(uint32) segment.Sink) func(uint32) segment.Sink
 	// contentSpares overrides the pool's content target, so a test can hold a
 	// reservation wider than the target's few spares; zero keeps the test
 	// helper's own target.
@@ -927,7 +932,14 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		MaxBytes:       maxBytes,
 		SegmentCap:     state.Set.Cap(),
 	})
-	c.streams = segment.NewStreams(deps.Streams, deps.Identity, state.Set, c.pool, c.cache, d.Sink)
+	sink := d.Sink
+	if o.wrapSink != nil {
+		sink = o.wrapSink(c, sink)
+	}
+	c.streams = segment.NewStreams(deps.Streams, deps.Identity, state.Set, c.pool, c.cache, sink)
+	// A roll's seal takes no admission: it counts in headroom_draws alone
+	// (capacity.SealDrawn).
+	c.streams.OnRollSeal(func(core.SegmentID) { c.headroom.SealDrawn() })
 	var unnamed []core.SegmentID
 	for _, row := range state.Set.Snapshot() {
 		if _, named := state.SegmentStreams[row.ID]; !named {
@@ -1229,7 +1241,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 	c.addStop(c.retiring.Stop)
 
 	if deps.IdleSealBytes > 0 {
-		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.unread.Holds, deps.Log)
+		c.sealer = segment.NewIdleSealer(c.streams, deps.Clock, deps.IdleSealBytes, d.Admit, c.sealAdmission(), c.unread.Holds, deps.Log)
 		c.sealer.Start()
 		c.addStop(c.sealer.Stop)
 	}
@@ -1365,6 +1377,25 @@ func (c *Core) LossGeneration() uint64 { return c.dur.Generation() }
 // call needs the refusal ahead of its own Admit, since two gates on one
 // append would drift apart.
 func (c *Core) ReadOnlyRefusal() error { return c.dur.Admit() }
+
+// sealAdmission returns the idle sealer's admission of one seal's marker
+// and footer against the headroom. The idle seal is optional background
+// work, so it draws the ledger like a share-scoped repack's seal and is
+// refused once only the open reserve is left; a seal that wrote nothing
+// refunds the draw. The charge is the table's uniform RecordCharge, not
+// the marker's and footer's own bytes: every record without bytes is
+// charged as the largest of them, since a segment cannot seal until its
+// footer names every record in it.
+func (c *Core) sealAdmission() segment.SealAdmission {
+	return func() (func(core.SegmentID), func(), error) {
+		d, err := c.headroom.Admit(capacity.Seal)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func(seg core.SegmentID) { c.headroom.Drawn(d, seg) },
+			func() { c.headroom.Refund(d) }, nil
+	}
+}
 
 // Unread returns the set of records no read returned, which the repack
 // pass's reads mark and the per-segment rows report.

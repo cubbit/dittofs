@@ -11,6 +11,13 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
+// SealAdmission asks the headroom for one idle seal's marker and footer.
+// drawn records the admitted draw against the segment the seal closed, and
+// refund returns it when the seal wrote nothing. A non-nil error refuses
+// the seal: the sealer skips the stream for this pass. A nil admission
+// seals without accounting, the behaviour of a journal with no headroom.
+type SealAdmission func() (drawn func(core.SegmentID), refund func(), err error)
+
 // IdleSealer is the worker that seals early the active segment of any stream
 // that has taken no append for core.IdleSealAge while holding more than its
 // threshold beyond its last catalogued point (RFC 28 §3.1) — the rule that
@@ -22,7 +29,8 @@ type IdleSealer struct {
 	streams   *Streams
 	clock     core.Clock
 	threshold int64
-	admit     func() error // the read-only check; nil means writable (R89)
+	admit     func() error  // the read-only check; nil means writable (R89)
+	seal      SealAdmission // the headroom's admission of the seal; nil accounts nothing
 	// unread names the segments still holding a record no read returned,
 	// which an idle seal must never seal — the seal marker would prove a
 	// record synced that no read did (RFC 28 section 3.3's tail rule).
@@ -62,12 +70,13 @@ type IdleSealer struct {
 // overturn them.
 //
 // A nil streams or clock, or a negative threshold, is a caller bug and
-// panics. A nil admit means the journal is writable; a nil log discards. The
-// constructor installs the clock on every stream, so the idle stamp is live
-// from construction: a stream that idled before the sealer existed counts as
-// just active from the moment it starts being watched, never as stale. It
-// does not start the goroutine — Start does, and Stop joins it.
-func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit func() error, unread func(core.SegmentID) bool, log *slog.Logger) *IdleSealer {
+// panics. A nil admit means the journal is writable; a nil seal accounts
+// nothing; a nil log discards. The constructor installs the clock on every
+// stream, so the idle stamp is live from construction: a stream that idled
+// before the sealer existed counts as just active from the moment it starts
+// being watched, never as stale. It does not start the goroutine — Start
+// does, and Stop joins it.
+func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit func() error, seal SealAdmission, unread func(core.SegmentID) bool, log *slog.Logger) *IdleSealer {
 	if streams == nil {
 		panic("segment: an idle sealer needs its streams")
 	}
@@ -89,6 +98,7 @@ func NewIdleSealer(streams *Streams, clock core.Clock, threshold int64, admit fu
 		threshold: threshold,
 		unread:    unread,
 		admit:     admit,
+		seal:      seal,
 		log:       log,
 		idleCh:    make(chan struct{}),
 		passCh:    make(chan struct{}),
@@ -298,7 +308,32 @@ func (w *IdleSealer) pass() time.Duration {
 			}
 		}
 
-		sealed, res, err := s.sealIdle(now, w.threshold)
+		// The idle seal is optional work, so its marker and footer are
+		// admitted on the headroom before the seal: refused once only the
+		// open reserve is left, drawn when the seal lands, and refunded when
+		// it writes nothing.
+		var drawn func(core.SegmentID)
+		var refund func()
+		if w.seal != nil {
+			d, r, err := w.seal()
+			if err != nil {
+				w.log.Debug("segment: the idle seal was refused by the headroom",
+					"stream", i, "err", err)
+				continue
+			}
+			drawn, refund = d, r
+		}
+
+		sealed, res, err := s.sealIdle(now, w.threshold, drawn)
+		if !sealed || (err != nil && !errors.Is(err, ErrLedgerDisagrees)) {
+			// The re-check found nothing to seal, or the seal failed before
+			// its marker was durable: the admission is handed back. A
+			// ledger that disagreed stands past a durable marker, so its
+			// draw is kept.
+			if refund != nil {
+				refund()
+			}
+		}
 		switch {
 		case !sealed && err == nil:
 			// The re-check under the seal's own hold refused: an append

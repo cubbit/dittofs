@@ -321,6 +321,28 @@ func (r *rig) newFile2(t *testing.T, name string) entity.FileID {
 	return f
 }
 
+// A rebuilt clone waiting for its source's shard raises removal_stalled in
+// Stats after five rounds, and clears it once the shard is served.
+func TestARebuiltCloneWaitingForItsSourceRaisesRemovalStalled(t *testing.T) {
+	m := newRemovalCrash(t, false)
+	m.begin(t)
+	m.run()
+
+	m.until(t, "the rebuilt clone removal_stalled", func() bool { return m.e.RemovalStalled(m.dst) })
+	if !namesShare(m.e.Stats(), m.one.ID, "removal_stalled") {
+		t.Fatal("Stats does not name removal_stalled for the destination while the clone waits for its source shard")
+	}
+
+	m.serve(t)
+	m.until(t, "removal_stalled cleared once the source is served", func() bool {
+		return !namesShare(m.e.Stats(), m.one.ID, "removal_stalled")
+	})
+	if m.e.RemovalStalled(m.dst) {
+		t.Error("the clone is still removal_stalled after its source was served")
+	}
+	m.cloneDone(t, m.src, m.dst)
+}
+
 // A clone a crash cut short between its phases is rebuilt from its removal
 // record: a write into the source extent answers ErrDelay as the first call
 // after Start, and once open state serves the source's shard the clone's

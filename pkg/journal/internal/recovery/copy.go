@@ -227,7 +227,7 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 		// The seal's own syncs are the copy's proof: nothing of this open
 		// reports them further, for no durability layer runs at recovery, and
 		// the sealed target itself is what a later open reads whole.
-		_, err = segment.WriteSeal(set, ref, c.identity, id, marker, entries, false, func(core.SegmentID, int64) {})
+		_, err = segment.WriteSeal(set, ref, c.identity, id, marker, entries, false, func(core.SegmentID, int64) {}, nil)
 	}
 	ref.Release()
 	if serr := cache.Shutdown(); err == nil {

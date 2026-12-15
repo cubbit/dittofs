@@ -27,15 +27,17 @@ func removalAtTheLimit(t *testing.T) (*Core, *Share, core.FileID) {
 func TestRemovalDrainsTheHeadroom(t *testing.T) {
 	ctx := context.Background()
 	c, s, _ := removalAtTheLimit(t)
-	draws := c.headroom.Draws()
+	spent := c.headroom.Spent()
 	const n = 5
 	for i := 0; i < n; i++ {
 		if _, err := c.Deallocate(ctx, s, testFile(9), core.Extent{Off: 2 * int64(i), Len: 1}); err != nil {
 			t.Fatalf("deallocate %d of nothing held: %v", i+1, err)
 		}
 	}
-	if got := c.headroom.Draws(); got != draws+n {
-		t.Fatalf("headroom_draws = %d after %d removals, want %d", got, n, draws+n)
+	// The ledger, not headroom_draws: a removal that rolls also counts its
+	// roll's seal in headroom_draws, which draws no ledger charge.
+	if got := c.headroom.Spent(); got != spent+int64(n)*capacity.RecordCharge {
+		t.Fatalf("the ledger moved by %d bytes after %d removals, want %d", got-spent, n, int64(n)*capacity.RecordCharge)
 	}
 }
 
@@ -47,9 +49,10 @@ func TestRemovalDrainsTheHeadroom(t *testing.T) {
 func drainHeadroom(t *testing.T, c *Core, s *Share) {
 	t.Helper()
 	ctx := context.Background()
-	reserve := capacity.OpenReserveRecords(acceptanceRecords)
 	drain := testFile(9)
-	for i := 0; c.headroom.Draws() < uint64(acceptanceRecords-reserve); i++ {
+	// The ledger is what the admission reads; headroom_draws also counts a
+	// roll's seal, which draws no ledger charge, so it cannot pace this.
+	for i := 0; c.headroom.Unused() > 0; i++ {
 		if _, err := c.Deallocate(ctx, s, drain, core.Extent{Off: 2 * int64(i), Len: 1}); err != nil {
 			t.Fatalf("deallocate %d of nothing held, above the reserve: %v", i+1, err)
 		}
@@ -315,11 +318,11 @@ func TestRuntimeLossRefusedAtTheOpenReserveAnOpenLossDrawsIt(t *testing.T) {
 			AtOpen:  atOpen,
 		}
 	}
-	draws := c.headroom.Draws()
+	spent := c.headroom.Spent()
 	_, err := c.Durability().Lose(ctx, loss(false))
 	_ = refused(t, err, core.LimitHeadroom)
-	if got := c.headroom.Draws(); got != draws {
-		t.Fatalf("the refused runtime loss drew %d headroom records", got-draws)
+	if got := c.headroom.Spent(); got != spent {
+		t.Fatalf("the refused runtime loss drew %d bytes of the ledger", got-spent)
 	}
 
 	// The piece the refusal handed back: the same loss raised as an open's
@@ -332,7 +335,7 @@ func TestRuntimeLossRefusedAtTheOpenReserveAnOpenLossDrawsIt(t *testing.T) {
 	if ev == (core.LossEvent{}) {
 		t.Fatal("raising the refused loss returned the zero event: its piece stayed taken")
 	}
-	if got := c.headroom.Draws(); got != draws+1 {
-		t.Fatalf("headroom_draws = %d after the open's own loss, want %d: its draw went unrecorded", got, draws+1)
+	if got := c.headroom.Spent(); got != spent+capacity.RecordCharge {
+		t.Fatalf("the ledger moved by %d bytes after the open's own loss, want %d: its draw went unrecorded", got-spent, capacity.RecordCharge)
 	}
 }

@@ -77,7 +77,7 @@ func idleRigOver(t *testing.T, n int, cap int64, threshold int64, admit func() e
 		clock:   clock,
 		cap:     cap,
 	}
-	r.worker = NewIdleSealer(streams, clock, threshold, admit, nil, nil)
+	r.worker = NewIdleSealer(streams, clock, threshold, admit, nil, nil, nil)
 	t.Cleanup(func() { r.worker.Stop() })
 	return r
 }
@@ -85,7 +85,7 @@ func idleRigOver(t *testing.T, n int, cap int64, threshold int64, admit func() e
 // withLog replaces the rig's worker with one that logs to log, before any
 // start: the check that reads the level a verdict was logged at.
 func (r *idleRig) withLog(log *slog.Logger) *idleRig {
-	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, nil, log)
+	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, r.worker.seal, nil, log)
 	return r
 }
 
@@ -93,7 +93,7 @@ func (r *idleRig) withLog(log *slog.Logger) *idleRig {
 // unread, before any start: the check that holds a record unread and reads
 // the worker's answer.
 func (r *idleRig) withUnread(unread func(core.SegmentID) bool) *idleRig {
-	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, unread, nil)
+	r.worker = NewIdleSealer(r.worker.streams, r.worker.clock, r.worker.threshold, r.worker.admit, r.worker.seal, unread, nil)
 	return r
 }
 
@@ -199,9 +199,9 @@ func TestTheConstructorRefusesItsBugs(t *testing.T) {
 
 	r := idleRigOver(t, 1, 64<<10, 8, nil)
 	for name, call := range map[string]func(){
-		"a nil streams":        func() { _ = NewIdleSealer(nil, r.clock, 0, nil, nil, nil) },
-		"a nil clock":          func() { _ = NewIdleSealer(r.streams, nil, 0, nil, nil, nil) },
-		"a negative threshold": func() { _ = NewIdleSealer(r.streams, r.clock, -1, nil, nil, nil) },
+		"a nil streams":        func() { _ = NewIdleSealer(nil, r.clock, 0, nil, nil, nil, nil) },
+		"a nil clock":          func() { _ = NewIdleSealer(r.streams, nil, 0, nil, nil, nil, nil) },
+		"a negative threshold": func() { _ = NewIdleSealer(r.streams, r.clock, -1, nil, nil, nil, nil) },
 	} {
 		call := call
 		t.Run(name, func(t *testing.T) {

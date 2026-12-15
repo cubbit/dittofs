@@ -254,6 +254,21 @@ func (s *Stream) OnStop(fn func(error)) {
 	s.onStop = fn
 }
 
+// OnRollSeal registers the consumer of the seal a roll writes over the
+// segment it leaves: fn gets that segment's id once the seal's marker,
+// footer and trailer are durable. It is how the journal counts a roll's
+// seal, which takes no admission. It must be called before the first
+// append, and panics past one, as OnEnd does. A nil consumer (the default)
+// counts nothing.
+func (s *Stream) OnRollSeal(fn func(core.SegmentID)) {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	if s.started {
+		panic("segment: OnRollSeal after the stream started: the consumer is registered before the first append")
+	}
+	s.onRollSeal = fn
+}
+
 // End ends segment seg at the durability code's request after a failed sync,
 // with cause as its reason. The request names the segment it failed on, so
 // the stream's own routing decides what the request means: its active segment
