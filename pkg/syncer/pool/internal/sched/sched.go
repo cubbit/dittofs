@@ -345,10 +345,11 @@ func (s *Sched) Has(st StoreKey) bool {
 }
 
 // Credit is the worker-time f has been credited in class c and not yet
-// dispatched: its deficit, negative in debt, plus, until its release, what
-// its store's rounds gave it since it parked. A flow's credited worker-time
-// over a run is what it held plus its Credit plus its running entries'
-// charges, less their time held so far.
+// dispatched: its deficit, negative in debt, its bank, and, until its
+// release, what its store's rounds gave it since it parked, before the
+// release's cap. A flow's credited worker-time over a run is what it held
+// plus its Credit plus its running entries' charges, less their time held so
+// far.
 //
 // decision: only pool's tests call it, Charge and Quantum, to hold the pool to
 // fairness in worker-time credited rather than held; pool itself never asks.
@@ -360,7 +361,7 @@ func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
 	}
 
 	fc := &fl.fc[c]
-	credit := time.Duration(fc.deficit)
+	credit := time.Duration(fc.deficit + fc.bank)
 	if fc.where == inWheel { // parked, or spliced and not yet released
 		// Zero in its park round, whose credit is in its deficit already:
 		// given(0) then wraps below zero by that round's quantum.

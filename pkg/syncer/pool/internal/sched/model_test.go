@@ -1385,6 +1385,12 @@ func (m *model) forgive(fc *mFC) {
 	m.credit(fc, fc.deficit-was)
 	fc.due = sc.round
 	m.ringFlow(fc)
+
+	// It parked in this Next with no round of its store since, so the sums
+	// its park recorded give its release at its turn, next, nothing.
+	if g := m.given(fc, m.roundQuantum(sc)); g != 0 {
+		panic(fmt.Sprintf("model: flow %d forgiven with %d given since its park", fc.f.key, g))
+	}
 }
 
 func (m *model) resit(sc *mSC) {

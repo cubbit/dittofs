@@ -15,8 +15,7 @@ import (
 // link four times as long per byte as the other's. The worker-time each was
 // credited stays within one quantum, and the slow flow moves about a quarter
 // of the other's bytes. A scheduler charging bytes gives the slow flow four
-// times the workers. Each transfer is far below the quantum, so a turn
-// dispatches several and the pool fills mid-turn.
+// times the workers.
 func TestFairWorkerTimePerFlow(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	const slowBy = 4
