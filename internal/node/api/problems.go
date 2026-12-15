@@ -138,6 +138,9 @@ var components = []struct {
 	{vfserr.ErrLogonFailure, answerOf{http.StatusUnauthorized, apiv1.CodeUnauthenticated, false}},
 	// A sign-in past its wait, answered with the wait it carries.
 	{auth.ErrThrottled, answerOf{http.StatusTooManyRequests, apiv1.CodeThrottled, true}},
+	// A password whose NT hash this node holds no key to seal, answered as
+	// the missing role key below is, by its own name.
+	{auth.ErrNoProtocolKey, answerOf{http.StatusConflict, "no_protocol_key", false}},
 	// A spelling no principal holds is a refused value, the name the write
 	// carried, not a missing resource.
 	{vfserr.ErrUnknownPrincipal, answerOf{http.StatusBadRequest, "unknown_principal", false}},

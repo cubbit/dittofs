@@ -629,7 +629,7 @@ func TestSetPasswordOfAManagedUser(t *testing.T) {
 
 // A node whose bootstrap names no protocol key holds no key to seal an NT
 // hash under, so with NTLM on a password set or change for a user holding a
-// uid is refused 409 no_role_key, not retryable, naming keys.protocol, and
+// uid is refused 409 no_protocol_key, not retryable, naming keys.protocol, and
 // the account's password stays as it was: the same request cannot succeed
 // until the operator sets the key or turns NTLM off.
 func TestPasswordWithNoProtocolKey(t *testing.T) {
@@ -644,7 +644,7 @@ func TestPasswordWithNoProtocolKey(t *testing.T) {
 	tk := s.tokens(t, "pat", "pat's password")
 	refused := func(what string, r authReply) {
 		t.Helper()
-		wantStatus(t, what, r, http.StatusConflict, "no_role_key")
+		wantStatus(t, what, r, http.StatusConflict, "no_protocol_key")
 		if p := r.problem(t); p.Retryable || !strings.Contains(p.Detail, "keys.protocol is not set") {
 			t.Errorf("%s: retryable %v, detail %q; want not retryable, naming keys.protocol", what, p.Retryable, p.Detail)
 		}
