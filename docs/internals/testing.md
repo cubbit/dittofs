@@ -520,7 +520,8 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 **What a pull request runs.**
 
 - **The `pr` tier**, minus what the diff can't affect. A change to documentation alone (`.md` and
-  image files, anything under `docs/` but Go source and module files) plans no cells. The suites
+  image files, anything under `docs/` but Go source, module and workspace files and
+  `vendor/modules.txt`) plans no cells. The suites
   with `paths` (`e2e/kerberos` and `e2e/cross-protocol`) run only when the change touches their
   files. The `unit` cell tests only the packages the change touched.
 - **Always:** Repo Checks, ShellCheck and the secret scan (gitleaks).

@@ -574,12 +574,15 @@ func TestFlakyIssueFieldPlaceholders(t *testing.T) {
 		{"flaky: TestChmod: a mode is lost", "Test: `N/A`.\n"},
 		{"flaky: TestChown: the owner reads 0", "Test: none\n"},
 		{"flaky: a lookup misses", "Test: TestNone (./pkg/cache)\n"},
+		{"flaky: a rename races", "Test: - TestRename (./pkg/vfs)\n"},
+		{"flaky: an unlink races", "Test: * TestUnlink\n"},
 	} {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
 	}
 	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{
 		flaky("TestFsync", ""), flaky("TestMmap", ""), flaky("TestLink", ""), flaky("TestChmod", ""), flaky("TestChown", ""), flaky("TestNone", ""),
+		flaky("TestRename", ""), flaky("TestUnlink", ""),
 	}}
 	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
 	for i, is := range g.issues {
@@ -587,7 +590,7 @@ func TestFlakyIssueFieldPlaceholders(t *testing.T) {
 			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
 		}
 	}
-	if len(g.issues) != 6 {
+	if len(g.issues) != 8 {
 		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
 	}
 }
