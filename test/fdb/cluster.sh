@@ -163,7 +163,7 @@ smoke() {
     trap clean EXIT
     if [[ -n "$img" ]]; then
         mkdir -p "$blocks"
-        truncate -s 1G "$img"
+        truncate -s 4G "$img" # sparse; the journal's first stock below is 1.5 GiB of it
         mkfs.ext4 -q "$img"
         sudo mount -o loop "$img" "$blocks"
         # The bind mount hides the journal directory the image creates, and
@@ -175,6 +175,8 @@ smoke() {
     mkdir -p "$conf"
     cp "$DATA/fdb.cluster" "$conf/fdb.cluster"
     # An rpcbind socket that never exists: the smoke run registers nothing with a host's rpcbind.
+    # Two journal streams: the default 16 make a first stock of 34 segments, 8.5 GiB, before the
+    # node is ready, and an open refuses a device too small for it.
     cat >"$conf/config.yaml" <<EOF
 logging:
   output: stderr
@@ -186,6 +188,7 @@ metadata:
     cluster_file: /config/fdb.cluster
 journals:
   - path: /data/blocks/journal
+    streams: 2
 keys:
   storage:
     kind: local
