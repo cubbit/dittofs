@@ -74,20 +74,64 @@ runs:
         } | sudo tee -a /etc/nix/nix.conf
         echo "Nix will substitute from $NIX_CACHE_URL"
 
+        # Determinate Nix shallow-clones a locked git input whenever the lock
+        # records its revCount, ignoring shallow=0, and git.linux-nfs.org
+        # serves only dumb http. Reject a lock that carries revCount for those
+        # inputs, so a relock cannot silently break the host fallback.
+        if jq -e '.nodes[] | select(.locked.type == "git"
+              and ((.locked.url // "") | contains("git.linux-nfs.org"))
+              and (.locked | has("revCount")))' flake.lock >/dev/null; then
+          echo "flake.lock records revCount for a git.linux-nfs.org input;" >&2
+          echo "Determinate Nix would shallow-fetch it, which git's dumb http cannot serve." >&2
+          exit 1
+        fi
+
         # The flake's git inputs come from git.linux-nfs.org, a host with
         # outages. Determinate Nix fetches a git input from its host rather
         # than substituting it, but uses a store path that is already valid,
         # so copy each locked source in from the cache first, by the path its
         # narHash fixes. A source the cache does not hold yet is fetched
         # from the host as before.
+        #
+        # The cache answers 503 (SlowDown) while many jobs read it at once,
+        # and Nix's own download retries end after about a minute, so retry
+        # the copy here within a shared three-minute budget. A missing narinfo
+        # is a cache miss; an access refusal will not clear; any other failure
+        # may.
+        deadline=$((SECONDS + 180))
+        copy_source() {
+          local source=$1 name=${1##*/} narinfo status remaining delay=0
+          narinfo="${NIX_CACHE_URL%/}/${name%-source}.narinfo"
+          while :; do
+            sleep "$delay"
+            if nix copy --from "$NIX_CACHE_URL" \
+                --option extra-trusted-public-keys "$NIX_CACHE_PUBLIC_KEY" "$source"; then
+              echo "Copied $source from the cache"
+              return 0
+            fi
+            status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$narinfo" || true)
+            case "$status" in
+              404)
+                echo "$source is not in the cache; Nix will fetch it from its host" >&2
+                return 0
+                ;;
+              400|401|403)
+                echo "$source could not be copied from the cache (HTTP $status); Nix will fetch it from its host" >&2
+                return 0
+                ;;
+            esac
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+              break
+            fi
+            if [ "$delay" -eq 0 ]; then delay=10; else delay=$((delay * 2)); fi
+            if [ "$delay" -gt "$remaining" ]; then delay=$remaining; fi
+          done
+          echo "$source could not be copied from the cache; Nix will fetch it from its host" >&2
+        }
         for HASH in $(jq -r '.nodes[] | select(.locked.type == "git") | .locked.narHash' flake.lock); do
           SOURCE=$(nix-store --print-fixed-path --recursive sha256 "$HASH" source)
-          if nix copy --from "$NIX_CACHE_URL" \
-              --option extra-trusted-public-keys "$NIX_CACHE_PUBLIC_KEY" "$SOURCE"; then
-            echo "Copied $SOURCE from the cache"
-          else
-            echo "$SOURCE is not in the cache; Nix will fetch it from its host" >&2
-          fi
+          copy_source "$SOURCE"
         done
 
     - name: Push realized paths to the cache
