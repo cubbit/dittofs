@@ -29,33 +29,35 @@ type Divergence struct {
 // comparer compares one round's results, keeping the per-side state the
 // relative comparisons need (DESIGN.md §9.4).
 type comparer struct {
-	profile   string
-	ownerBits bool // compare uid, gid and permissions
-	cached    bool // the drawn mount options let the client cache attributes
-	fold      bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
-	res       *sd.Resolver
-	prev      [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
-	ino       [2]map[string]uint64 // side -> path -> inode
-	slotPath  map[string]string
-	dirty     map[string]bool            // path written since its last attribute look
-	written   map[string]bool            // path whose data a step wrote this round
-	links     map[string]map[string]bool // path -> other names of the same object
-	symlink   map[string]string          // link path -> the path its target names
+	profile    string
+	ownerBits  bool // compare uid, gid and permissions
+	cached     bool // the drawn mount options let the client cache attributes
+	fold       bool // names compare without case (SMB; NFS exports ext4, case-sensitive)
+	res        *sd.Resolver
+	prev       [2]map[string]int64  // side -> "path|field" -> last value, in 100 ns units
+	ino        [2]map[string]uint64 // side -> path -> inode
+	slotPath   map[string]string
+	dirty      map[string]bool            // path written since its last attribute look
+	written    map[string]bool            // path whose data a step wrote this round
+	links      map[string]map[string]bool // path -> other names of the same object
+	symlink    map[string]string          // link path -> the path its target names
+	symlinkRaw map[string]string          // link path -> the target as written
 }
 
 func newComparer(proto, profile string, res *sd.Resolver, opts ...map[string]string) *comparer {
 	c := &comparer{
-		profile:   profile,
-		ownerBits: proto == "nfs" || profile == "posix",
-		fold:      proto != "nfs",
-		res:       res,
-		prev:      [2]map[string]int64{{}, {}},
-		ino:       [2]map[string]uint64{{}, {}},
-		slotPath:  map[string]string{},
-		dirty:     map[string]bool{},
-		written:   map[string]bool{},
-		links:     map[string]map[string]bool{},
-		symlink:   map[string]string{},
+		profile:    profile,
+		ownerBits:  proto == "nfs" || profile == "posix",
+		fold:       proto != "nfs",
+		res:        res,
+		prev:       [2]map[string]int64{{}, {}},
+		ino:        [2]map[string]uint64{{}, {}},
+		slotPath:   map[string]string{},
+		dirty:      map[string]bool{},
+		written:    map[string]bool{},
+		links:      map[string]map[string]bool{},
+		symlink:    map[string]string{},
+		symlinkRaw: map[string]string{},
 	}
 	if len(opts) > 0 {
 		if pr, err := ProtocolFor(proto); err == nil {
@@ -102,7 +104,8 @@ func (c *comparer) samePath(p, q string) bool {
 }
 
 // linkTarget returns the path p's link names, matching a case alias and a
-// hard link of the link too.
+// hard link of the link too. A hard link in another directory resolves the
+// same relative target below its own directory.
 func (c *comparer) linkTarget(p string) (string, bool) {
 	if t, ok := c.symlink[p]; ok {
 		return t, true
@@ -113,11 +116,29 @@ func (c *comparer) linkTarget(p string) (string, bool) {
 		}
 	}
 	for q := range c.links[c.linkKey(p)] {
-		if t, ok := c.symlink[q]; ok {
-			return t, true
+		l, t, ok := c.symlinkAt(q)
+		if !ok {
+			continue
 		}
+		if raw, ok := c.symlinkRaw[l]; ok && pathpkg.Dir(p) != pathpkg.Dir(l) {
+			return joinRel(pathpkg.Dir(p), raw), true
+		}
+		return t, true
 	}
 	return "", false
+}
+
+// symlinkAt returns the link entry at q, exactly or by case alias.
+func (c *comparer) symlinkAt(q string) (string, string, bool) {
+	if t, ok := c.symlink[q]; ok {
+		return q, t, true
+	}
+	for l, t := range c.symlink {
+		if c.samePath(l, q) {
+			return l, t, true
+		}
+	}
+	return "", "", false
 }
 
 // wasWritten reports whether the object path names had its data written this
@@ -433,6 +454,7 @@ func (c *comparer) forget(paths ...string) {
 		for l, t := range c.symlink {
 			if c.sameObject(l, p) {
 				delete(c.symlink, l)
+				delete(c.symlinkRaw, l)
 				continue
 			}
 			if !c.sameObject(t, p) {
@@ -489,6 +511,7 @@ func (c *comparer) move(from, to string) {
 	// relation), but a write before the rename is still a write after it.
 	dirty, written, links := maps.Clone(c.dirty), maps.Clone(c.written), cloneLinks(c.links)
 	symlinks := maps.Clone(c.symlink)
+	raws := maps.Clone(c.symlinkRaw)
 	// Only the source's state survives. The replaced target's marks and
 	// groups must not be carried onto the new name, and a case alias of the
 	// source that is not the source itself is dropped like forget does.
@@ -581,27 +604,24 @@ func (c *comparer) move(from, to string) {
 	// A link names a path, not an object: renaming the target does not
 	// re-point it. Only the link's own name moves, and a name the rename
 	// replaced stops being a link.
-	ns := map[string]string{}
+	ns, nr := map[string]string{}, map[string]string{}
 	for l, t := range symlinks {
-		if np, ok := under(l, from, to); ok {
-			// The link moved with its directory: a relative target now
-			// resolves below the new name too.
-			if nt, ok := under(t, from, to); ok {
-				t = nt
+		np, moved := under(l, from, to)
+		if !moved {
+			np = l
+			if l != from && drop(l) {
+				continue
 			}
-			ns[np] = t
-			continue
 		}
-		if l != from && drop(l) {
-			continue
+		// A link names a relative path: moving the link or its directory
+		// re-resolves it, moving only the target does not.
+		if raw, ok := raws[l]; ok {
+			t = joinRel(pathpkg.Dir(np), raw)
+			nr[np] = raw
 		}
-		if l == from {
-			ns[to] = t
-			continue
-		}
-		ns[l] = t
+		ns[np] = t
 	}
-	c.symlink = ns
+	c.symlink, c.symlinkRaw = ns, nr
 }
 
 // cloneLinks copies a link-group map for a move to rebuild.
@@ -670,6 +690,7 @@ func (c *comparer) compare(s Step, ref, dut Reply) (*Divergence, []string) {
 		c.addLink(s.Args["path"], s.Args["path2"])
 	case "symlink":
 		c.symlink[s.Args["path"]] = joinRel(pathpkg.Dir(s.Args["path"]), s.Args["target"])
+		c.symlinkRaw[s.Args["path"]] = s.Args["target"]
 	case "rename":
 		c.move(path, s.Args["path2"])
 	case "utimensat":

@@ -60,7 +60,9 @@ func TestSymlinkInodeRelation(t *testing.T) {
 	c = newComparer("smb", "sd", testResolver())
 	c.symlink["f1"] = "f0"
 	s, r = stat("lstat", "f1", 11)
-	c.compare(s, r, Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}})
+	s.Op = "lstat"
+	c.compare(s, Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}},
+		Reply{Out: &Output{Stat: &StatOut{Type: "symlink", Ino: 11}}})
 	if _, ok := c.ino[0]["f0"]; ok {
 		t.Fatal("lstat related the target's inode")
 	}
@@ -99,10 +101,25 @@ func TestSymlinkAliasesAndTargetRemoval(t *testing.T) {
 	}
 }
 
+// A link renamed into another directory re-resolves its relative target,
+// and a hard link of it in another directory names that directory's target.
+func TestSymlinkRenamedAcrossDirectories(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	c.symlink["f1"], c.symlinkRaw["f1"] = "f0", "f0"
+	c.move("f1", "d0/f1")
+	if got := c.symlink["d0/f1"]; got != "d0/f0" {
+		t.Fatalf("moved link names %q, want d0/f0", got)
+	}
+	c.addLink("d0/f1", "f2")
+	if got, ok := c.linkTarget("f2"); !ok || got != "f0" {
+		t.Fatalf("hard link in another directory names %q, want f0", got)
+	}
+}
+
 // A link moved with its directory keeps resolving below the new name.
 func TestSymlinkMovesWithItsDirectory(t *testing.T) {
 	c := newComparer("smb", "sd", testResolver())
-	c.symlink["d0/f1"] = "d0/f0"
+	c.symlink["d0/f1"], c.symlinkRaw["d0/f1"] = "d0/f0", "f0"
 	c.move("d0", "d1")
 	if got := c.symlink["d1/f1"]; got != "d1/f0" {
 		t.Fatalf("moved link names %q, want d1/f0", got)
@@ -141,16 +158,16 @@ func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
 	}
 	c.slotPath["alice.h0"] = "d0/f1"
 	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "alice.h0"}}, true)
-	if !c.wasWritten("d0/f0") {
+	if !c.wasWritten("d0/f0") || !c.dirty["d0/f0"] {
 		t.Fatal("write through the link did not mark the target")
 	}
-	if !c.wasWritten("d0/f1") {
+	if !c.wasWritten("d0/f1") || !c.dirty["d0/f1"] {
 		t.Fatal("write through the link did not mark the link")
 	}
 	c2 := newComparer("smb", "sd", testResolver())
 	c2.symlink["d0/f1"] = "d0/f0"
 	c2.markWrites(Step{Op: "truncate", Args: map[string]string{"path": "d0/f0"}}, true)
-	if !c2.wasWritten("d0/f1") {
+	if !c2.wasWritten("d0/f1") || !c2.dirty["d0/f1"] {
 		t.Fatal("write to the target did not mark its link")
 	}
 	// A link created after the target was written still sees the write.
