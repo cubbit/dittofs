@@ -1478,7 +1478,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "Sign-in attempts by protocol, mechanism and outcome",
-      "description": "Sign-in attempts per second, by protocol, mechanism and outcome. These count attempts, not distinct users. ok is a successful sign-in; a rise in failure outcomes such as logon_failure, disabled, invalid, unknown_domain, throttled, replay or no_pac may indicate a client, directory or credential problem. unavailable means the store, directory or domain controller could not answer. No label carries a user or principal name. A series starts at its first attempt, so rate() cannot show a new outcome until it recurs.",
+      "description": "Sign-in attempts per second, by protocol, mechanism and outcome. These count attempts, not distinct users. ok is a successful sign-in; a rise in failure outcomes such as logon_failure, disabled, invalid, unknown_domain, throttled, replay or no_pac may indicate a client, directory or credential problem; throttled or replay can also mean password guessing or a replayed ticket. unavailable means the attempt could not be decided (a store, keytab, secret provider, directory or domain controller fault, or the node is not ready). Not filtered by the Protocol picker: sign-ins are labelled nfs or smb, and SMB sign-ins appear here too. No label carries a user or principal name. A series starts at its first attempt, so rate() cannot show a new outcome until it recurs.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

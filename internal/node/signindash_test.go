@@ -7,9 +7,9 @@ import (
 
 const signInAttemptsQuery = `sum by (protocol, mechanism, outcome) (rate(dittofs_identity_authentications_total{instance=~"$instance",pid=~"$node"}[$__rate_interval]))`
 
-// TestSignInAttemptsPanel fails when the VFS dashboard drops the sign-in
-// attempts panel or its query, labels or legend drift from the exported series.
-func TestSignInAttemptsPanel(t *testing.T) {
+// TestSignInAttemptsDashboardPanel fails when the VFS dashboard drops the
+// sign-in attempts panel or its query, legend or description changes.
+func TestSignInAttemptsDashboardPanel(t *testing.T) {
 	t.Parallel()
 	var panel *grafanaPanel
 	walkPanels(readDashboard(t, "80-vfs-nfs.json").Panels, func(p grafanaPanel) {
@@ -18,7 +18,6 @@ func TestSignInAttemptsPanel(t *testing.T) {
 		}
 		for _, target := range p.Targets {
 			if strings.Contains(target.Expr, "dittofs_identity_authentications_total") {
-				p := p
 				panel = &p
 				return
 			}
