@@ -67,7 +67,7 @@ func TestStoreListPagesTheStoresAlone(t *testing.T) {
 	}
 	slices.Sort(want)
 	last := storeAt(uuid.MustParse(want[1])) // the first page's last
-	s.putSetting(t, last, "remote.bucket", `"b"`)
+	s.putSetting(t, last, "remote.bucket", `"bucket"`)
 	s.putSetting(t, last, "remote.region", `"eu"`)
 	s.putSetting(t, storeAt(uuid.New()), "remote.region", `"us"`)
 	s.putSetting(t, installation, "gc.schedule", `"daily"`)

@@ -48,11 +48,12 @@ type Settings struct {
 	StorageClass string `json:"storage_class" class:"next write"`
 }
 
-// Validate refuses an endpoint endpoint.Check refuses, an empty region, bucket
-// or storage class, a storage class whose gets may need a restore, and trust
-// roots checkTrustRoots refuses. Each error names the field and the rule, never
-// the endpoint or the PEM text, and nothing is clamped or defaulted: an
-// explicit empty value is neither the default nor a value.
+// Validate refuses an endpoint endpoint.Check refuses, an empty region or
+// storage class, a bucket checkBucket refuses, a storage class whose gets may
+// need a restore, and trust roots checkTrustRoots refuses. Each error names the
+// field and the rule, never the endpoint or the PEM text, and nothing is
+// clamped or defaulted: an explicit empty value is neither the default nor a
+// value.
 func (s Settings) Validate() error {
 	if err := endpoint.Check(s.Endpoint); err != nil {
 		return fmt.Errorf("endpoint: %w", err)
@@ -60,8 +61,8 @@ func (s Settings) Validate() error {
 	if s.Region == "" {
 		return errors.New("region: is empty")
 	}
-	if s.Bucket == "" {
-		return errors.New("bucket: is empty")
+	if err := checkBucket(s.Bucket); err != nil {
+		return fmt.Errorf("bucket: %w", err)
 	}
 	if s.StorageClass == "" {
 		return errors.New("storage_class: is empty")
@@ -124,6 +125,63 @@ func checkPrefix(prefix string) error {
 		return fmt.Errorf("is %d bytes, so a block key under it is %d, past S3's %d-byte key limit", len(prefix), len(prefix)+longestSuffix, keyLimit)
 	}
 	return nil
+}
+
+// The shortest and longest bucket name S3 accepts, in bytes.
+const (
+	bucketMin = 3
+	bucketMax = 63
+)
+
+// checkBucket refuses a bucket name outside S3's naming rules for a general
+// purpose bucket: 3 to 63 bytes of lower-case letters, digits, dots and
+// hyphens, starting and ending with a letter or a digit, with no two dots in a
+// row, and not formatted as an IPv4 address.
+//
+// decision: the names S3 reserves by prefix or suffix (xn--, sthree-,
+// -s3alias, --x-s3 and the rest) are not refused. They are the service's own
+// and change with it; a directory bucket, the one EXPRESS_ONEZONE lives in, is
+// named with the --x-s3 suffix, and an access point's alias, which ends in
+// -s3alias or --ol-s3, stands in for a bucket name. A reserved name misused
+// fails at the service, as before. Refuse them here if a service's refusal of
+// one is ever read as anything but a configuration mistake.
+func checkBucket(name string) error {
+	isAlnum := func(r rune) bool { return 'a' <= r && r <= 'z' || '0' <= r && r <= '9' }
+	switch {
+	case name == "":
+		return errors.New("is empty")
+	case len(name) < bucketMin || len(name) > bucketMax:
+		return fmt.Errorf("is %d bytes, outside S3's %d to %d", len(name), bucketMin, bucketMax)
+	case strings.ContainsFunc(name, func(r rune) bool { return !isAlnum(r) && r != '.' && r != '-' }):
+		return errors.New("holds a character other than a lower-case letter, a digit, a dot or a hyphen")
+	case !isAlnum(rune(name[0])) || !isAlnum(rune(name[len(name)-1])):
+		return errors.New("does not start and end with a lower-case letter or a digit")
+	case strings.Contains(name, ".."):
+		return errors.New("holds two dots in a row")
+	case isIPv4Shaped(name):
+		return errors.New("is formatted as an IPv4 address")
+	}
+	return nil
+}
+
+// ipv4Groups is the dot-separated groups of digits an IPv4 address is written in.
+const ipv4Groups = 4
+
+// isIPv4Shaped reports whether name is written as an IPv4 address: four groups
+// of digits, leading zeros or values past 255 included, since S3 refuses the
+// shape, not only an address that parses. checkBucket has refused an empty
+// group before it asks.
+func isIPv4Shaped(name string) bool {
+	groups := strings.Split(name, ".")
+	if len(groups) != ipv4Groups {
+		return false
+	}
+	for _, g := range groups {
+		if strings.Trim(g, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // restoreFree reports whether class is one whose gets need no restore

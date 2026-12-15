@@ -89,7 +89,7 @@ func storeBody(extra string) string {
 	if extra != "" {
 		extra = "," + extra
 	}
-	return `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"` + extra +
+	return `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"` + extra +
 		`},"credential":{"value":"` + testCredential + `"}}}`
 }
 

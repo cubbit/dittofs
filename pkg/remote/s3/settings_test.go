@@ -39,7 +39,7 @@ func testCert(t *testing.T) string {
 
 // good is a Settings every rule accepts.
 func good() Settings {
-	return Settings{Endpoint: "https://s3.example.com", Region: "us-east-1", Bucket: "b", StorageClass: "STANDARD"}
+	return Settings{Endpoint: "https://s3.example.com", Region: "us-east-1", Bucket: "dittofs-data", StorageClass: "STANDARD"}
 }
 
 // Validate, the call the control plane makes, refuses each broken field
@@ -80,6 +80,7 @@ func TestSettingsValidate(t *testing.T) {
 		{"other region", func(s *Settings) { s.Region = "eu-west-1" }, nil},
 		{"empty region", func(s *Settings) { s.Region = "" }, []string{"region", "empty"}},
 		{"empty bucket", func(s *Settings) { s.Bucket = "" }, []string{"bucket", "empty"}},
+		{"upper-case bucket", func(s *Settings) { s.Bucket = "Dittofs-data" }, []string{"bucket", "other than a lower-case letter"}},
 		{"empty storage class", func(s *Settings) { s.StorageClass = "" }, []string{"storage_class", "empty"}},
 		{"lower-case class", func(s *Settings) { s.StorageClass = "standard" }, []string{"storage_class", "no restore"}},
 		{"one trust root", func(s *Settings) { s.TrustRoots = cert }, nil},
@@ -115,6 +116,44 @@ func TestSettingsValidate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// checkBucket takes the names S3's naming rules take and refuses each rule's
+// breach, naming the rule.
+func TestCheckBucket(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want string // a substring of the error; "" is accepted
+	}{
+		{"abc", ""},
+		{strings.Repeat("a", 63), ""},
+		{"my.bucket-2", ""},
+		{"1.2.3", ""},
+		{"zone--usw2-az1--x-s3", ""},
+		{"", "empty"},
+		{"ab", "2 bytes, outside S3's 3 to 63"},
+		{strings.Repeat("a", 64), "64 bytes, outside S3's 3 to 63"},
+		{"Bucket", "other than a lower-case letter"},
+		{"my_bucket", "other than a lower-case letter"},
+		{"my/bucket", "other than a lower-case letter"},
+		{"my bucket", "other than a lower-case letter"},
+		{"buck\u00e9t", "other than a lower-case letter"},
+		{"-bucket", "start and end"},
+		{"bucket.", "start and end"},
+		{"my..bucket", "two dots"},
+		{"192.168.5.4", "IPv4 address"},
+		{"192.168.05.4", "IPv4 address"},
+		{"1.2.3.4.5", ""},
+		{"logs.eu.example.com", ""},
+	} {
+		err := checkBucket(c.name)
+		switch {
+		case c.want == "" && err != nil:
+			t.Errorf("checkBucket(%q) = %v, want nil", c.name, err)
+		case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+			t.Errorf("checkBucket(%q) = %v, want an error naming %q", c.name, err, c.want)
+		}
 	}
 }
 
@@ -227,7 +266,7 @@ func TestEndpointRuleSharedWithNewClient(t *testing.T) {
 		s := good()
 		s.Endpoint = endpoint
 		verr := s.Validate()
-		c, cerr := NewClient(ClientConfig{Endpoint: endpoint, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1}, d)
+		c, cerr := NewClient(ClientConfig{Endpoint: endpoint, Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1}, d)
 		if c != nil {
 			_ = c.Close()
 		}
@@ -250,7 +289,7 @@ var endpointCases = []string{
 
 // The control plane and the open judge a prefix by the same rule.
 func TestPrefixRuleSharedWithOpen(t *testing.T) {
-	c, err := NewClient(ClientConfig{Endpoint: "https://127.0.0.1:1", Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1},
+	c, err := NewClient(ClientConfig{Endpoint: "https://127.0.0.1:1", Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1},
 		Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)

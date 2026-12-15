@@ -160,7 +160,7 @@ func TestATargetPrintsNoCredential(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	tg := Target{Service: "s", Endpoint: srv.URL, Region: "us-east-1", Bucket: "b", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec),
+	tg := Target{Service: "s", Endpoint: srv.URL, Region: "us-east-1", Bucket: "bucket", AccessKeyID: newSecret(key), SecretAccessKey: newSecret(sec),
 		Transport: srv.Client().Transport.(*http.Transport)}
 	if tg.AccessKeyID.Value() != key || tg.SecretAccessKey.Value() != sec {
 		t.Fatalf("Value of the credentials: got %q and %q, want %q and %q", tg.AccessKeyID.Value(), tg.SecretAccessKey.Value(), key, sec)
@@ -299,7 +299,7 @@ func TestATargetMasksAnEndpointHoldingACredential(t *testing.T) {
 		"https://" + key + ":/" + sec,
 		"https://s3.example.com/?X-Amz-Credential=" + key + "&X-Amz-Signature=" + sec,
 	} {
-		tg := Target{Service: "s", Endpoint: e, Region: "r", Bucket: "b"}
+		tg := Target{Service: "s", Endpoint: e, Region: "r", Bucket: "bucket"}
 		for _, v := range []any{tg, &tg, []Target{tg}} {
 			for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q", "%d", "%x", "%X", "%t", "%c", "%U", "%e", "%f", "%g", "%z", "%b", "%o"} {
 				if out := fmt.Sprintf(verb, v); leaks(out) {

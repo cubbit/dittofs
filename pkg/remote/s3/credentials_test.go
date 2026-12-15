@@ -39,7 +39,7 @@ func TestTheCredentialsNeverPrint(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 
-	cfg := ClientConfig{Endpoint: srv.URL, Bucket: "b", AccessKeyID: key, SecretAccessKey: secret, TrustRoots: roots, Limit: 1, MaxBlockSize: 1}
+	cfg := ClientConfig{Endpoint: srv.URL, Bucket: "bucket", AccessKeyID: key, SecretAccessKey: secret, TrustRoots: roots, Limit: 1, MaxBlockSize: 1}
 	newClient := func() *Client {
 		c, err := NewClient(cfg, Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}})
 		if err != nil {

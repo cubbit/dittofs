@@ -124,16 +124,19 @@ const (
 	handshakeTimeout = 10 * time.Second
 )
 
-// NewClient builds the client of cfg. It refuses an endpoint that is not an
-// https URL with a host, an empty bucket, access key or secret, a limit or a
-// largest block below 1, and a nil logger or recorder with ErrInvalid, before
-// any connection is opened.
+// NewClient builds the client of cfg. It refuses an endpoint endpoint.Check
+// refuses, a bucket checkBucket refuses, an empty access key or secret, a
+// limit below 1, a storage class whose gets may need a restore, a largest
+// block below 1, and a nil logger or recorder with ErrInvalid, before any
+// connection is opened.
 func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
-	switch err := endpoint.Check(cfg.Endpoint); {
-	case err != nil:
+	if err := endpoint.Check(cfg.Endpoint); err != nil {
 		return nil, fmt.Errorf("remote/s3: endpoint %v: %w", err, remote.ErrInvalid)
-	case cfg.Bucket == "":
-		return nil, fmt.Errorf("remote/s3: bucket is empty: %w", remote.ErrInvalid)
+	}
+	if err := checkBucket(cfg.Bucket); err != nil {
+		return nil, fmt.Errorf("remote/s3: bucket %v: %w", err, remote.ErrInvalid)
+	}
+	switch {
 	case cfg.AccessKeyID == "" || cfg.SecretAccessKey == "":
 		// The SDK would fail every call before sending it, which reads as
 		// ErrTransient: a configuration mistake retried for ever.

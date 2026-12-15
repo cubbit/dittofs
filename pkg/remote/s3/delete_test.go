@@ -300,7 +300,7 @@ func TestDeleteOneNamePerRequest(t *testing.T) {
 		t.Fatalf("the service saw %v, want %d requests", seen, len(ns))
 	}
 	for i, got := range seen {
-		if want := "DELETE /b/" + s.blockKey(ns[i]); got != want {
+		if want := "DELETE /bucket/" + s.blockKey(ns[i]); got != want {
 			t.Errorf("request %d is %q, want %q", i, got, want)
 		}
 	}

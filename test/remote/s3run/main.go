@@ -172,10 +172,9 @@ func client(id, key string, lookup func(string) string) (*s3.Client, string, err
 	}), region, nil
 }
 
-// header is a ledger's first line, naming the service its buckets are made
-// on. A bucket name holds no space, so no name reads as one.
+// header is the ledger's first line for the service the variables name.
 func header(lookup func(string) string) string {
-	return "endpoint " + lookup("DITTOFS_TEST_S3_ENDPOINT") + " " + lookup("DITTOFS_TEST_S3_REGION")
+	return s3fault.LedgerHeader(lookup("DITTOFS_TEST_S3_ENDPOINT"), lookup("DITTOFS_TEST_S3_REGION"))
 }
 
 // sameService reports why lines, a ledger's, may not be acted on through the
@@ -193,21 +192,17 @@ func sameService(lines []string, lookup func(string) string) string {
 
 // create makes a bucket named runPrefix and random hex, recorded in ledger
 // before the request, so a create whose reply is lost is still removed, and
-// after header's line, which a ledger of one service holds once (readLines).
+// after header's line; Record refuses a ledger another service's line starts.
 func create(ledger, id, key string, lookup func(string) string, stdout, stderr io.Writer) int {
 	c, region, err := client(id, key, lookup)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: %v\n", err)
 		return failed
 	}
-	if err := s3fault.Record(ledger, header(lookup)); err != nil {
-		_, _ = fmt.Fprintf(stderr, "s3run: writing the ledger's endpoint line: %v\n", err)
-		return failed
-	}
 	var b [nameBytes]byte
 	_, _ = rand.Read(b[:])
 	name := runPrefix + hex.EncodeToString(b[:])
-	if err := s3fault.Record(ledger, name); err != nil {
+	if err := s3fault.Record(ledger, header(lookup), name); err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: recording bucket %s in the ledger: %v\n", name, err)
 		return failed
 	}

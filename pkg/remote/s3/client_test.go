@@ -64,7 +64,7 @@ func testClient(t *testing.T, srv *httptest.Server, mod func(*ClientConfig)) (*C
 	roots.AddCert(srv.Certificate())
 	cfg := ClientConfig{
 		Endpoint:        srv.URL,
-		Bucket:          "b",
+		Bucket:          "bucket",
 		AccessKeyID:     "AKIDFAKE",
 		SecretAccessKey: "fake-secret",
 		TrustRoots:      roots,
@@ -93,7 +93,7 @@ func ok(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestNewClientRefuses(t *testing.T) {
-	good := ClientConfig{Endpoint: "https://127.0.0.1:1", Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1}
+	good := ClientConfig{Endpoint: "https://127.0.0.1:1", Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", Limit: 1, MaxBlockSize: 1}
 	deps := Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}}
 
 	for _, tc := range []struct {
@@ -104,6 +104,7 @@ func TestNewClientRefuses(t *testing.T) {
 		{"an endpoint with no host", func(c *ClientConfig, _ *Deps) { c.Endpoint = "https://" }},
 		{"an endpoint with user info", func(c *ClientConfig, _ *Deps) { c.Endpoint = "https://k:s@127.0.0.1:1" }},
 		{"an empty bucket", func(c *ClientConfig, _ *Deps) { c.Bucket = "" }},
+		{"a bucket formatted as an IPv4 address", func(c *ClientConfig, _ *Deps) { c.Bucket = "192.168.5.4" }},
 		{"an empty access key", func(c *ClientConfig, _ *Deps) { c.AccessKeyID = "" }},
 		{"an empty secret", func(c *ClientConfig, _ *Deps) { c.SecretAccessKey = "" }},
 		{"a limit of 0", func(c *ClientConfig, _ *Deps) { c.Limit = 0 }},
@@ -576,7 +577,7 @@ func TestClientCloseUnderAWrappedTransport(t *testing.T) {
 
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
-	c, err := NewClient(ClientConfig{Endpoint: srv.URL, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 1, MaxBlockSize: 1},
+	c, err := NewClient(ClientConfig{Endpoint: srv.URL, Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 1, MaxBlockSize: 1},
 		Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}, Transport: func(rt http.RoundTripper) http.RoundTripper { return passThrough{rt} }})
 	if err != nil {
 		t.Fatal(err)
@@ -617,7 +618,7 @@ func TestClientDialsThroughDepsDial(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
 
-	c, err := NewClient(ClientConfig{Endpoint: "https://example.com:" + port, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 1, MaxBlockSize: 1},
+	c, err := NewClient(ClientConfig{Endpoint: "https://example.com:" + port, Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 1, MaxBlockSize: 1},
 		Deps{Logger: slog.New(slog.DiscardHandler), Recorder: &sink{}, Dial: dial})
 	if err != nil {
 		t.Fatal(err)

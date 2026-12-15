@@ -251,7 +251,7 @@ func storeOn(t *testing.T, srv *httptest.Server, ch choice, l *logs) (*store, *c
 	rec := &calls{}
 
 	c, err := NewClient(ClientConfig{
-		Endpoint: srv.URL, Bucket: "b", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 4, MaxBlockSize: testMaxBlock,
+		Endpoint: srv.URL, Bucket: "bucket", AccessKeyID: "AKIDFAKE", SecretAccessKey: "fake-secret", TrustRoots: roots, Limit: 4, MaxBlockSize: testMaxBlock,
 	}, Deps{Logger: slog.New(slog.NewJSONHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug})), Recorder: rec})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)

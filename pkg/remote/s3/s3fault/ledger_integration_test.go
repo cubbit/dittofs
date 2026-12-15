@@ -75,6 +75,9 @@ func TestAProductionTargetWithALedgerListsNoBucket(t *testing.T) {
 	if !ok {
 		t.Fatalf("operations sent %v: no CreateBucket of %s", rec.ops, fresh.Name)
 	}
+	if header := LedgerHeader(at, emulatorRegion) + "\n"; !bytes.HasPrefix(held, []byte(header)) {
+		t.Errorf("the ledger when CreateBucket %s was sent: %q, want it to start with %q", fresh.Name, held, header)
+	}
 	if !bytes.Contains(held, []byte(fresh.Name+"\n")) {
 		t.Errorf("the ledger when CreateBucket %s was sent: %q, want it to list the bucket", fresh.Name, held)
 	}

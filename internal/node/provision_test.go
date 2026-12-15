@@ -387,7 +387,7 @@ stores:
     credential: {env: ` + rowsCredentialEnv + `}
     settings:
       remote.endpoint: "https://store.invalid"
-      remote.bucket: b
+      remote.bucket: bucket
       remote.materials: {key_file: /etc/dittofs/master.key}
 namespaces:
   ns1:
@@ -669,7 +669,7 @@ const auxStore = `  aux:
 // without content. The invalid record at start is
 // TestARefusedProvisioningFileStopsTheStart's.
 func TestRowProvisioningAllOrNothing(t *testing.T) {
-	file := strings.Replace(rowsFile, "      remote.bucket: b\n", "      remote.bucket: b\n      tune.floor: 7\n", 1)
+	file := strings.Replace(rowsFile, "      remote.bucket: bucket\n", "      remote.bucket: bucket\n      tune.floor: 7\n", 1)
 	p := newProvisioned(t, file, standIns)
 	photos := p.mustShare(t, "photos")
 	valid := strings.Replace(file, "shares:\n", "users:\n  bob: {}\nshares:\n", 1)

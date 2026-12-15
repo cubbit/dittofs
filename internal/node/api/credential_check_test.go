@@ -37,7 +37,7 @@ func TestRemoteCredentialCheckedBeforeItsSeal(t *testing.T) {
 		body                      func(b64 string) string
 	}{
 		{"POST /stores", http.MethodPost, "/api/v1/stores", "spec.credential.value", func(b64 string) string {
-			return `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"},"credential":{"value":"` + b64 + `"}}}`
+			return `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"},"credential":{"value":"` + b64 + `"}}}`
 		}},
 		{"PATCH /stores/{id}", http.MethodPatch, "/api/v1/stores/%s", "spec.credential.value", func(b64 string) string {
 			return `{"spec":{"credential":{"value":"` + b64 + `"}}}`
@@ -93,7 +93,7 @@ func TestRemoteCredentialRefusedWithoutACheck(t *testing.T) {
 	st := s.remoteStore(t)
 	cred := `{"value":"` + base64.StdEncoding.EncodeToString([]byte(`{"access_key_id":"k","secret_access_key":"s"}`)) + `"}`
 	for _, c := range []struct{ method, path, body string }{
-		{http.MethodPost, "/api/v1/stores", `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"},"credential":` + cred + `}}`},
+		{http.MethodPost, "/api/v1/stores", `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"},"credential":` + cred + `}}`},
 		{http.MethodPatch, "/api/v1/stores/" + st.String(), `{"spec":{"credential":` + cred + `}}`},
 		{http.MethodPut, "/api/v1/stores/" + st.String() + "/credential", `{"spec":` + cred + `}`},
 	} {

@@ -371,7 +371,7 @@ func TestManagedRecordsRefuseSpecWrites(t *testing.T) {
 		{op: "PUT /api/v1/groups/{id}", path: f.group, body: `{"spec":{"name":"others"}}`},
 		{op: "PATCH /api/v1/groups/{id}", path: f.group, body: `{"spec":{"name":"others"}}`},
 		{op: "DELETE /api/v1/groups/{id}", path: f.group},
-		{op: "PATCH /api/v1/stores/{id}", path: f.store, body: `{"spec":{"settings":{"remote.bucket":"b2"}}}`},
+		{op: "PATCH /api/v1/stores/{id}", path: f.store, body: `{"spec":{"settings":{"remote.bucket":"bucket-2"}}}`},
 		{op: "DELETE /api/v1/stores/{id}", path: f.store},
 		{op: "DELETE /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store},
 		{op: "PUT /api/v1/stores/{id}/credential", path: f.store + "/credential", read: f.store, body: `{"spec":{"value":"` + testCredential + `"}}`},

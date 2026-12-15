@@ -21,9 +21,9 @@ func locatedStore(endpoint, bucket string) string {
 // deleted. The refusal names the other namespace and its prefix.
 func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	s := remoteServe(t, entity.RoleOperator)
-	first := s.createStore(t, locatedStore("https://s3.example", "b1"))
+	first := s.createStore(t, locatedStore("https://s3.example", "bucket-1"))
 	taken := s.apiNamespace(t, first, `{"remote.prefix":"a/b/","encrypts":false}`)
-	same := s.createStore(t, locatedStore("https://S3.example:443/", "b1"))
+	same := s.createStore(t, locatedStore("https://S3.example:443/", "bucket-1"))
 	create := func(what, store, prefix string) reply {
 		return s.do(t, http.MethodPost, "/api/v1/namespaces",
 			`{"spec":{"store":"`+store+`","settings":{"remote.prefix":"`+prefix+`","encrypts":false}}}`, "Idempotency-Key", what)
@@ -43,8 +43,8 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 		}
 	}
 
-	otherBucket := s.createStore(t, locatedStore("https://s3.example", "b2"))
-	otherEndpoint := s.createStore(t, locatedStore("https://s3.other", "b1"))
+	otherBucket := s.createStore(t, locatedStore("https://s3.example", "bucket-2"))
+	otherEndpoint := s.createStore(t, locatedStore("https://s3.other", "bucket-1"))
 	for _, tc := range []struct{ name, store, prefix string }{
 		{"the same prefix in another bucket", otherBucket, "a/b/"},
 		{"the same prefix at another endpoint", otherEndpoint, "a/b/"},
@@ -66,11 +66,11 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	// naming its key, never skipped. A bucket row of any store refuses every
 	// create, since it could name this one's location; once repaired,
 	// creates pass again.
-	third := s.createStore(t, locatedStore("https://s3.example", "b3"))
+	third := s.createStore(t, locatedStore("https://s3.example", "bucket-3"))
 	s.apiNamespace(t, third, `{"remote.prefix":"d/","encrypts":false}`)
 	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `1`)
 	refusedAs(t, "a bucket row that is no string", create("corrupt bucket", same, "z/"), http.StatusInternalServerError, "corrupt", "remote.bucket")
-	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `"b3"`)
+	s.putSetting(t, storeAt(idOf(t, third)), "remote.bucket", `"bucket-3"`)
 
 	// A prefix row refuses only creates on its own endpoint and bucket, and
 	// its namespace's deletion clears it.
@@ -88,7 +88,7 @@ func TestNamespacePrefixOverlapRefused(t *testing.T) {
 	}
 
 	// A store whose bucket row is absent is skipped, not refused.
-	fourth := s.createStore(t, locatedStore("https://s3.example", "b4"))
+	fourth := s.createStore(t, locatedStore("https://s3.example", "bucket-4"))
 	s.apiNamespace(t, fourth, `{"remote.prefix":"e/","encrypts":false}`)
 	var gen uint64
 	for st, err := range s.store.Settings(t.Context(), storeAt(idOf(t, fourth))) {

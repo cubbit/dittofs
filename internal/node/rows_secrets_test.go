@@ -786,7 +786,7 @@ func sweepRow(t *testing.T, memory bool) {
 	r = s.ask(t, http.MethodPost, "/api/v1/stores", a.token, map[string]any{"spec": apiv1.StoreSpec{
 		Settings: map[string]json.RawMessage{
 			"remote.endpoint":  json.RawMessage(`"https://s3.example"`),
-			"remote.bucket":    json.RawMessage(`"b"`),
+			"remote.bucket":    json.RawMessage(`"bucket"`),
 			"remote.materials": json.RawMessage(`{"key_file":"/etc/dittofs/master.key"}`),
 		},
 		Credential: &apiv1.StoreCredential{Value: []byte(s.storeBlob)},

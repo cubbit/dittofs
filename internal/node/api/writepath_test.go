@@ -263,7 +263,7 @@ func idOf(t *testing.T, s string) [16]byte {
 // refused once one does, 409 bound_setting, leaving the stored row.
 func TestStoreBoundKeyRefusedWhileNamed(t *testing.T) {
 	s := writeServe(t)
-	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 
 	r := s.do(t, http.MethodPut, "/api/v1/stores/"+st+"/settings/remote.target",
 		`{"spec":{"value":8388608}}`, "If-None-Match", "*")
@@ -350,7 +350,7 @@ func TestStoreBoundChangeRetries(t *testing.T) {
 	})
 	st := s.apiCredentialStore(
 		t,
-		`{"remote.endpoint":"https://s3.example","remote.bucket":"b1","remote.target":8388608}`,
+		`{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1","remote.target":8388608}`,
 	)
 
 	id := idOf(t, st)
@@ -389,7 +389,7 @@ func TestStoreBoundChangeRetries(t *testing.T) {
 // row of the key is stored by the refused writes.
 func TestNamespaceBoundKeyAlwaysRefused(t *testing.T) {
 	s := writeServe(t)
-	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 	ns := s.apiNamespace(t, st, `{"ns.prefix":"p/"}`)
 
 	path := "/api/v1/namespaces/" + ns + "/settings/ns.target"
@@ -729,7 +729,7 @@ func TestStoreCreateRefusedBeforeItsWrite(t *testing.T) {
 // section when the rule names none, never another key the create sent.
 func TestCreateJudgedAsAWholeRecord(t *testing.T) {
 	s := writeServe(t)
-	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 
 	ns := s.apiNamespace(t, st, `{"ns.codec":"zstd","ns.prefix":"p/"}`)
 
@@ -836,7 +836,7 @@ func TestStoreAndNamespaceDeletedWithTheirSettings(t *testing.T) {
 	s := writeServe(t)
 	st := s.apiCredentialStore(
 		t,
-		`{"remote.endpoint":"https://s3.example","remote.bucket":"b1","remote.target":8388608}`,
+		`{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1","remote.target":8388608}`,
 	)
 	ns := s.apiNamespace(t, st, `{"ns.prefix":"p/","ns.codec":"zstd"}`)
 
@@ -899,7 +899,7 @@ func TestStoreAndNamespaceDeletedWithTheirSettings(t *testing.T) {
 // at their declared default, the schema its rows carry, and no other key.
 func TestNamespaceBoundRecorded(t *testing.T) {
 	s := writeServe(t)
-	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 	ns := s.apiNamespace(t, st, `{"ns.prefix":"p/","ns.target":"256KiB","ns.codec":"zstd"}`)
 
 	n, ok, err := s.store.Namespace(t.Context(), entity.NamespaceID(idOf(t, ns)))
@@ -940,7 +940,7 @@ func TestNamespaceBoundRecorded(t *testing.T) {
 // gives, encoded once.
 func TestNamespaceBoundOneEncoding(t *testing.T) {
 	s := writeServe(t)
-	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiCredentialStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 	first := s.apiNamespace(t, st, `{"ns.prefix":"p/","ns.target":262144}`)
 	second := s.apiNamespace(t, st, `{"ns.target":"256KiB","ns.prefix":"p/"}`)
 
@@ -979,7 +979,7 @@ func TestNamespaceBoundEmptySet(t *testing.T) {
 			settings.Of("nb", settings.At(entity.ScopeNamespace), emptySetFields{Codec: "none"}),
 		}
 	})
-	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`)
+	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`)
 	ns := s.apiNamespace(t, st, `{"nb.codec":"zstd"}`)
 
 	n, ok, err := s.store.Namespace(t.Context(), entity.NamespaceID(idOf(t, ns)))
@@ -1019,7 +1019,7 @@ func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
 				settings.SelfKey(), settings.Required("Prefix")),
 		}
 	})
-	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"b1","remote.tag":"t/"}`)
+	st := s.apiStore(t, `{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1","remote.tag":"t/"}`)
 
 	for _, c := range []struct {
 		what, path, body, key string
@@ -1029,7 +1029,7 @@ func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
 			`{"spec":{"store":"` + st + `","settings":{"nb.codec":"zstd"}}}`, "nb.prefix",
 			[]string{"Idempotency-Key", "no-prefix"}},
 		{"a store without its tag", "/api/v1/stores",
-			`{"spec":{"settings":{"remote.endpoint":"https://other.example","remote.bucket":"b2"}}}`, "remote.tag", nil},
+			`{"spec":{"settings":{"remote.endpoint":"https://other.example","remote.bucket":"bucket-2"}}}`, "remote.tag", nil},
 	} {
 		before := s.do(t, http.MethodGet, c.path, "")
 
@@ -1057,7 +1057,7 @@ func TestCreateWithoutARequiredKeyRefused(t *testing.T) {
 // omits the credential writes nothing.
 func TestStoreCreatedWithItsCredential(t *testing.T) {
 	s := writeServe(t)
-	spec := `{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"},` +
+	spec := `{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"},` +
 		`"credential":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9"}}`
 
 	r := s.do(t, http.MethodPost, "/api/v1/stores", `{"spec":`+spec+`}`)
@@ -1147,7 +1147,7 @@ func TestStoreCreatedWithItsCredential(t *testing.T) {
 	}
 
 	r = s.do(t, http.MethodPost, "/api/v1/stores",
-		`{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}}}`)
+		`{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}}}`)
 	if p := r.problem(t); r.status != http.StatusBadRequest || p.Code != "required" ||
 		p.Field != "remote.credential" {
 		t.Fatalf(
@@ -1173,7 +1173,7 @@ func TestStoreCreatedWithItsCredential(t *testing.T) {
 func TestStoreCredentialValueNeverAnswered(t *testing.T) {
 	s := writeServe(t)
 
-	create := `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b1"},` +
+	create := `{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"},` +
 		`"credential":{"value":"eyJhY2Nlc3Nfa2V5X2lkIjoiQUtJREZBS0UiLCJzZWNyZXRfYWNjZXNzX2tleSI6InMzLXNlY3JldCJ9"}}}`
 
 	r := s.do(t, http.MethodPost, "/api/v1/stores", create)

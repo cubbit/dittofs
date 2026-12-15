@@ -415,7 +415,7 @@ func TestProvisionRetryKeepsTheFirstSeal(t *testing.T) {
 // store is audited for it: the removed key has no item of its own.
 func TestProvisionAuditsAStoreSettingRemoved(t *testing.T) {
 	p := planServe(t)
-	with := strings.Replace(planFile, "      remote.bucket: b1\n", "      remote.bucket: b1\n      remote.region: eu-west-1\n", 1)
+	with := strings.Replace(planFile, "      remote.bucket: bucket-1\n", "      remote.bucket: bucket-1\n      remote.region: eu-west-1\n", 1)
 	var store []byte
 	for _, it := range p.apply(t, with) {
 		if it.Kind == entity.ResourceRemoteStore {

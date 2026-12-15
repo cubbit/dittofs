@@ -173,7 +173,7 @@ func settingsBackedRefused(t *testing.T, role entity.APIRole, node uuid.UUID) {
 			"remote store",
 			http.MethodPost,
 			"/api/v1/stores",
-			`{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"b"}}}`,
+			`{"spec":{"settings":{"remote.endpoint":"https://s3.example","remote.bucket":"bucket"}}}`,
 			nil,
 		},
 		{

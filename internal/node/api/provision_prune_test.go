@@ -262,7 +262,7 @@ stores:
     credential: {env: CRED}
     settings:
       remote.endpoint: "https://s3.example"
-      remote.bucket: b1
+      remote.bucket: bucket-1
 namespaces:
   ns1:
     store: main
