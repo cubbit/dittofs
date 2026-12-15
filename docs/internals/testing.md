@@ -798,6 +798,10 @@ The plain `e2e` cell runs after a merge and blocks there. Its `kerberos`, `cross
 `DITTOFS_E2E_REQUIRE_NLM=1` and `DITTOFS_E2E_REQUIRE_KERBEROS=1`, so a missing prerequisite fails
 a test instead of skipping it. E2E has no known file: a failing e2e test is fixed, not listed.
 
+The system scenarios are the end-to-end suite that stays: `test/e2e` is deleted once they check
+what it checks. [`testing-end-to-end.md`](testing-end-to-end.md) has the rows only `test/e2e`
+covers, the port plan and the condition.
+
 **Operator.** `dt run operator` runs the Kubernetes operator's `make test`, `make lint`,
 `make manifests-verify` and a `kubectl kustomize` render, in `k8s/dittofs-operator/`. `make test`
 downloads `setup-envtest` and the Kubernetes test binaries on first use.
@@ -949,10 +953,12 @@ section lists by `go run ./test/spec-citations`, part of lint-go. The rules are 
 Each scenario in [`test/scenarios/`](../../test/scenarios/README.md) runs a DittoFS server in a
 throwaway podman container, with SMB and NFS clients and faults such as an S3 outage or a crash.
 Names follow `NN-what-size.sh`, the size bounding its run time (`xs` under 10 s up to `xxl`).
+They are the end-to-end suite DittoFS keeps ([`testing-end-to-end.md`](testing-end-to-end.md)).
 
-- **Where it runs:** the `system` suite needs the dedicated host. It runs the `0x` to `8x`
-  scenarios after every merge to develop, and every scenario, the long `9x` ones included, each
-  night. It sets the `system (dedicated)` commit status.
+- **Where it runs:** the `system` suite needs the dedicated host. Until RFC 22 serves SMB it runs
+  only the NFS scenarios, `[0-8][0-9]-nfs-*.sh` after every merge to develop and
+  `[0-9][0-9]-nfs-*.sh` each night (`select` in `test/suites.yaml`). It sets the
+  `system (dedicated)` commit status.
 - **A failed scenario's logs:** under the run's `system/failed/<scenario>/`, the last 4 MiB of each
   file.
 - **Known failures:** [`test/scenarios/known.yaml`](../../test/scenarios/known.yaml). A failed
@@ -1605,6 +1611,8 @@ dt unit [ARGS...]
 - [`testing-windows.md`](testing-windows.md): the manual checklists for real Windows applications, over SMB and NFS.
 - [`testing-parallel.md`](testing-parallel.md): when a suite may run beside others.
 - [`testing-flaky.md`](testing-flaky.md): the flaky test catalogue, from the repo's closed flaky issues.
+- [`testing-end-to-end.md`](testing-end-to-end.md): the system scenarios against `test/e2e`, row by
+  row, and what deleting `test/e2e` takes.
 - [`test/suites.yaml`](../../test/suites.yaml): the registry itself.
 - [`test/harness/demo/`](../../test/harness/demo/README.md): a ten-step terminal demo of `dt`,
   and the player it runs on.
