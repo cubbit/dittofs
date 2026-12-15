@@ -256,8 +256,9 @@ func (a Attrs) OnlyServerTimes() bool {
 
 // Apply is the File a SetAttrs of a would produce, before the store stamps
 // Change and Version, now being the store's time. A time a names is stored as
-// given; one set to the server's is ServerTime(now, its current value). A change of a regular file's owner or group clears
-// setuid, and setgid where group execute is set, whoever makes it: a program
+// given; one set to the server's is ServerTime(now, its current value). A
+// change of the owner or group of anything but a directory clears setuid, and
+// setgid where group execute is set, whoever makes it, as Linux does: a program
 // given away keeps no privilege. Every SetAttrs clears the exclusive-create
 // verifier.
 func (f File) Apply(a Attrs, now time.Time) File {
@@ -265,7 +266,7 @@ func (f File) Apply(a Attrs, now time.Time) File {
 		f.Mode = a.Mode & ModePerm
 	}
 	if (a.Changes(AttrOwner) && a.Owner != f.Owner) || (a.Changes(AttrGroup) && a.Group != f.Group) {
-		if f.Type == Regular {
+		if !f.IsDir() {
 			f.Mode = clearSetID(f.Mode)
 		}
 	}

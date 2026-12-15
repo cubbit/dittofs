@@ -65,6 +65,14 @@ func TestApply(t *testing.T) {
 	if got := f.Apply(Attrs{}.WithOwner(alice), time.Time{}); got.Mode != 0o4755 {
 		t.Errorf("chown to self: mode %o", got.Mode)
 	}
+	// Every type but a directory clears them, as Linux does.
+	for _, typ := range []FileType{Symlink, FIFO, Socket, BlockDevice, CharDevice} {
+		s := f
+		s.Type, s.Mode = typ, 0o6555
+		if got := s.Apply(Attrs{}.WithGroup(NewGroup()), time.Time{}); got.Mode != 0o555 {
+			t.Errorf("chgrp of a %v: mode %o, want 555", typ, got.Mode)
+		}
+	}
 	// A directory keeps its bits.
 	d := f
 	d.Type = Directory
