@@ -85,7 +85,8 @@ type Entry struct {
 	fc     *flowClass
 	state  uint8
 	charge int64
-	kept   bool // requeued and queued: it keeps its admission (Requeue)
+	kept   bool   // requeued and queued: it keeps its admission (Requeue)
+	burst  uint32 // its store's halvings when it was dispatched (Throttle)
 }
 
 // The states of an entry: neither queued nor dispatched, queued, holding a
@@ -159,12 +160,12 @@ type store struct {
 	est   int64 // the largest block's charge at rate, in nanoseconds
 	held  int   // workers held, across classes
 	bound int   // the per-store bound, at most the cap; inert at it
-	// dispatched reports a dispatch since the last throttling reply: the
-	// next reply starts a burst, and halves the bound.
-	dispatched bool
-	flows      int // open flows
-	removed    bool
-	sc         [classes]storeClass
+	// halvings counts the throttling replies that halved the bound: a reply
+	// to an entry dispatched since the last halving starts a burst.
+	halvings uint32
+	flows    int // open flows
+	removed  bool
+	sc       [classes]storeClass
 }
 
 type flow struct {
@@ -309,7 +310,7 @@ func (s *Sched) AddStore(st StoreKey, rate int64) {
 		panic(fmt.Sprintf("sched: store %d added while already registered", st))
 	}
 
-	x := &store{key: st, bound: s.cfg.Cap, dispatched: true}
+	x := &store{key: st, bound: s.cfg.Cap}
 	for c := range x.sc {
 		sc := &x.sc[c]
 		sc.st, sc.c = x, Class(c)
@@ -707,12 +708,11 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 	if ch <= fc.deficit {
 		s.unqueue(h)
 		fc.deficit -= ch
-		h.charge, h.state = ch, granted
+		h.charge, h.state, h.burst = ch, granted, sc.st.halvings
 		fc.running++
 		fc.f.held++
 		sc.held++
 		sc.st.held++
-		sc.st.dispatched = true
 		s.inflight++
 		s.recount(sc)
 

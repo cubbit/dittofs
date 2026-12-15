@@ -364,15 +364,16 @@ field (E1's R18).
   limit at the cap, and RFC 3 §2.9 lets a lone busy store hold the whole pool. So while a store's
   limit is at its cap it adds nothing to the cap, which binds only while another store has work
   waiting in the class being served, and once lowered below the cap it binds always: E3's T3.3
-  per-store bound, which `Throttle` lowers. A burst is the throttling replies that come with no
-  new dispatch from the store between them. "Halves to half of what it holds" reads the store's
+  per-store bound, which `Throttle` lowers. A burst is the throttling replies to the transfers in
+  flight at its first reply, however much the store dispatches between them. "Halves to half of what it holds" reads the store's
   held workers from `sched` at a burst's first reply, and the bound becomes the smaller of itself
   and that; the burst's later replies keep that bound. So replies arriving together, each
   followed by its requeue or by its transfer's end, lower it once to half the burst rather than
   collapsing it to one, as halving the workers still held at each reply, or RFC 3 §2.10's bare
-  "halves on each throttling response", would; and a reply after the store has dispatched again
-  starts a new burst and halves again, as RFC 3 §2.4 and §1's walk-through ask. `sched` keeps a
-  per-store flag of a dispatch since the last throttling reply. A half of two workers cannot lower its concurrency by
+  "halves on each throttling response", would; and a reply to a transfer dispatched since the last
+  halving starts a new burst and halves again, as RFC 3 §2.4 and §1's walk-through ask. `sched`
+  stamps each entry at dispatch with its store's count of halvings, and a reply halves only when
+  its entry's stamp is the current count, then bumps it. A half of two workers cannot lower its concurrency by
   throttling: its cap is one, so the halved limit equals the cap and is inert. That holds because
   only an explicit setting makes a pool that small; if halves of two workers come into real use,
   a limit `Throttle` set binds even at the cap. "Completed without throttling" is a
@@ -616,7 +617,7 @@ pkg/syncer/
 - **Deliverables:** `internal/sched/throttle.go` (D2, D7):
 
   ```go
-  func (s *Sched) Throttle(st StoreKey) (limit int)  // the per-store bound to min(bound, max(1, held/2))
+  func (s *Sched) Throttle(e *Entry) (limit int)     // e's store's bound to min(bound, max(1, held/2)), once per burst
   func (s *Sched) Recover(st StoreKey) (limit int)   // the bound plus one, up to the cap
   func (s *Sched) Requeue(e *Entry)                  // at the reply: back at its flow's head, not yet dispatchable; holds the flow; never refused, displaced or evicted (D2)
   func (s *Sched) Release(e *Entry)                  // its backoff ran: e moves to its flow's head, dispatchable; the flow's hold drops by one
@@ -698,7 +699,8 @@ pkg/syncer/
   - A store holding 96 answers a real try throttled: its limit is 48, with `Throttle` called
     before `Requeue`. Each throttled try is requeued right after its `Throttle`; a try that ends
     in `Done` instead, its eighth throttled attempt reported or its flow closed, keeps the burst's
-    limit too, since no dispatch came between, so the limit does not depend on that order.
+    limit too, since it answers a transfer sent before the halving, so the limit does not depend
+    on that order, nor on the pool refilling the store between the replies.
 - **Tests:** at `Upload` and at the in-memory store's record, through `export_test.go`'s half,
   each `attempt` from `codec.Store.NewPut` over the in-memory store under E2's `Lose`, `Fail`,
   `Cut`, `Hold` and `Link` (kind 2 under kind 3), in E3's bubble (kind 1) (D13). Throttled and

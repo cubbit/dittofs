@@ -69,7 +69,9 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 					running = append(running, r.next())
 				}
 
-				if got := r.s.Throttle(1); got != st.want {
+				// The newest entry: dispatched after the last halving when a
+				// dispatch came, and replied to already when none did.
+				if got := r.s.Throttle(running[len(running)-1]); got != st.want {
 					t.Fatalf("Throttle with %d held = %d, want %d", st.held, got, st.want)
 				}
 			}
@@ -88,8 +90,8 @@ func TestThrottleHalvesWhatTheStoreHolds(t *testing.T) {
 	}
 
 	r := bareRig(t, 8, 6)
-	if got := r.s.Throttle(1); got != 0 {
-		t.Fatalf("Throttle of a store never registered = %d, want 0", got)
+	if got := r.s.Throttle(&Entry{}); got != 0 {
+		t.Fatalf("Throttle of an entry never dispatched = %d, want 0", got)
 	}
 }
 
@@ -123,7 +125,7 @@ func TestThrottleLimitInertAtCap(t *testing.T) {
 				t.Fatalf("lone store took %d workers, want the whole pool of 8", len(run))
 			}
 
-			if got := r.s.Throttle(1); got != 4 {
+			if got := r.s.Throttle(run[0]); got != 4 {
 				t.Fatalf("Throttle holding 8 = %d, want 4", got)
 			}
 
@@ -168,7 +170,7 @@ func TestHeldFlow(t *testing.T) {
 
 	r.add(2, Background, block, 20)
 
-	if got := r.s.Throttle(1); got != 1 {
+	if got := r.s.Throttle(a); got != 1 {
 		t.Fatalf("Throttle holding 2 = %d, want 1", got)
 	}
 
@@ -407,7 +409,7 @@ func TestThrottledWaitersWithinBoundPlusPool(t *testing.T) {
 		}
 
 		if e := r.s.Next(); e != nil {
-			r.s.Throttle(StoreKey(e.Flow % stores))
+			r.s.Throttle(e)
 			r.s.Requeue(e)
 			inBackoff = append(inBackoff, e)
 		}
@@ -433,7 +435,7 @@ func TestThrottleBurstHalvesOnce(t *testing.T) {
 	r.add(1, Background, block, 96)
 
 	for i, e := range r.nexts(96) {
-		if got := r.s.Throttle(1); got != 48 {
+		if got := r.s.Throttle(e); got != 48 {
 			t.Fatalf("Throttle at reply %d of a burst of 96 = %d, want 48", i, got)
 		}
 
@@ -443,24 +445,25 @@ func TestThrottleBurstHalvesOnce(t *testing.T) {
 
 // After a burst of 96 requeued with the limit at 48, another flow's work
 // fills the 48 workers while the 96 still wait out their backoff; a reply
-// then halves again, to 24. Counting the burst still in backoff leaves 48.
+// to one of those halves again, to 24. Counting the burst still in backoff leaves 48.
 func TestThrottleHalvesAgainAfterDispatch(t *testing.T) {
 	r := newRig(t, 128, 96)
 	r.store(1, 1, 2)
 	r.add(1, Background, block, 96)
 
 	for _, e := range r.nexts(96) {
-		r.s.Throttle(1)
+		r.s.Throttle(e)
 		r.s.Requeue(e)
 	}
 
 	r.add(2, Background, block, 100)
 
-	if n := len(r.drain()); n != 48 {
-		t.Fatalf("flow 2 beside 96 in backoff took %d workers, want the limit of 48", n)
+	two := r.drain()
+	if len(two) != 48 {
+		t.Fatalf("flow 2 beside 96 in backoff took %d workers, want the limit of 48", len(two))
 	}
 
-	if got := r.s.Throttle(1); got != 24 {
+	if got := r.s.Throttle(two[0]); got != 24 {
 		t.Fatalf("Throttle holding 48 with 96 in backoff = %d, want 24", got)
 	}
 }
@@ -474,7 +477,7 @@ func TestThrottleBurstEndedByDone(t *testing.T) {
 	r.add(1, Background, block, 96)
 
 	for i, e := range r.nexts(96) {
-		if got := r.s.Throttle(1); got != 48 {
+		if got := r.s.Throttle(e); got != 48 {
 			t.Fatalf("Throttle at reply %d of a burst of 96 ended by Done = %d, want 48", i, got)
 		}
 
@@ -490,7 +493,7 @@ func TestThrottleInertInPoolOfTwo(t *testing.T) {
 	r.add(1, Background, block, 4)
 	run := r.drain()
 
-	if got := r.s.Throttle(1); got != 1 {
+	if got := r.s.Throttle(run[0]); got != 1 {
 		t.Fatalf("Throttle holding 2 of a pool of 2 = %d, want the cap of 1", got)
 	}
 
@@ -560,5 +563,36 @@ func TestRequeueClosed(t *testing.T) {
 				t.Fatalf("Requeue: store held = %v, want %v", got, !tc.remove)
 			}
 		})
+	}
+}
+
+// One burst of 96 throttled replies, all to transfers dispatched before the
+// first halving, while another flow on the store has fresh work: the pool
+// refills the store's freed slots between the replies, and the limit stays
+// at 48; a reply to a refill then halves it, to 24. Reading any dispatch as
+// the burst's end halves at each refill, down to 3.
+func TestThrottleBurstKeptThroughRefill(t *testing.T) {
+	r := newRig(t, 128, 96)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 96)
+	old := r.nexts(96)
+	r.add(2, Background, block, 1000)
+
+	var refills []*Entry
+	for i, e := range old {
+		if got := r.s.Throttle(e); got != 48 {
+			t.Fatalf("Throttle at reply %d of a burst of 96, refilled between replies = %d, want 48", i, got)
+		}
+
+		r.s.Requeue(e)
+		refills = append(refills, r.drain()...)
+	}
+
+	if len(refills) == 0 {
+		t.Fatal("the pool dispatched no refill on store 1 during the burst, want flow 2's work in the freed slots")
+	}
+
+	if got := r.s.Throttle(refills[len(refills)-1]); got != 24 {
+		t.Fatalf("Throttle at a reply to a refill after the burst = %d, want 24", got)
 	}
 }

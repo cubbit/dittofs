@@ -89,10 +89,10 @@ import (
 //   - Displacement ties go to the first flow key after the last victim's,
 //     wrapping; a demand whose own queue is full evicts too.
 //
-//   - The throttle limit is the per-store bound. The first throttling reply
-//     since the store last dispatched lowers it to half what the store holds,
-//     at least one and at most the bound already set; a reply with no
-//     dispatch since the last leaves it. A clean completion raises it by one
+//   - The throttle limit is the per-store bound. A throttling reply to an
+//     entry dispatched since the store last halved lowers it to half what
+//     the store holds, at least one and at most the bound already set; a
+//     reply to an entry dispatched before leaves it. A clean completion raises it by one
 //     up to the cap. At the cap it is inert; below it a store at its bound is
 //     off the ring at its cap whatever else waits, never sits in the store
 //     wheel, and does not count as waiting, so another store may pass its cap
@@ -199,7 +199,8 @@ type mEntry struct {
 	fc     *mFC
 	state  state
 	charge int64
-	kept   bool // requeued and queued
+	kept   bool   // requeued and queued
+	burst  uint32 // its store's halvings when it was dispatched
 }
 
 type mStore struct {
@@ -207,12 +208,12 @@ type mStore struct {
 	rate int64
 	est  int64
 	held int
-	// dispatched reports a dispatch since the last throttling reply.
-	dispatched bool
-	bound      int
-	flows      int
-	removed    bool
-	sc         [nClasses]*mSC
+	// halvings counts the throttling replies that halved the bound.
+	halvings uint32
+	bound    int
+	flows    int
+	removed  bool
+	sc       [nClasses]*mSC
 }
 
 type mFlow struct {
@@ -468,7 +469,7 @@ func roundsFor(need, q int64) uint64 {
 // The registry.
 
 func (m *model) addStore(k sched.StoreKey, rate int64) {
-	x := &mStore{key: k, rate: max(rate, 1), bound: m.cfg.Cap, dispatched: true}
+	x := &mStore{key: k, rate: max(rate, 1), bound: m.cfg.Cap}
 	x.est = m.charge(x, m.cfg.MaxBlock)
 
 	for c := range x.sc {
@@ -884,7 +885,7 @@ func (m *model) turn(k *mClass, sc *mSC) *mEntry {
 		fc.f.held++
 		sc.held++
 		sc.st.held++
-		sc.st.dispatched = true
+		h.burst = sc.st.halvings
 		m.inflight++
 		m.recount(sc)
 
@@ -1412,16 +1413,17 @@ func (m *model) setBound(x *mStore, b int) {
 	m.regate(x)
 }
 
-func (m *model) throttle(k sched.StoreKey) int {
-	x, ok := m.stores[k]
-	if !ok || x.removed {
+func (m *model) throttle(e *sched.Entry) int {
+	me := m.entries[e]
+	if me == nil || me.state != granted || me.fc.sc.st.removed {
 		return 0
 	}
 
-	// A burst is the replies with no dispatch between them: its first
-	// halves what the store holds, the rest keep that limit.
-	if x.dispatched {
-		x.dispatched = false
+	// A burst is the replies to the entries in flight at its first: that
+	// one halves what the store holds, the rest keep that limit.
+	x := me.fc.sc.st
+	if me.burst == x.halvings {
+		x.halvings++
 		m.setBound(x, min(x.bound, max(1, x.held/2)))
 	}
 
@@ -2004,32 +2006,38 @@ func (r *run) anyStore() sched.StoreKey {
 }
 
 func (r *run) throttle() {
-	if st := r.anyStore(); st != 0 {
-		r.doLimit(opThrottle, st)
+	if es := r.inState(granted); len(es) > 0 {
+		r.doThrottle(es[r.src.intn(len(es))])
+	}
+}
+
+// doThrottle throttles e on both.
+func (r *run) doThrottle(e *sched.Entry) {
+	r.record(op{opThrottle, int64(slices.Index(r.ents, e)), 0, 0})
+
+	got, want := r.s.Throttle(e), r.m.throttle(e)
+	r.logf("Throttle(%s) = %d", r.name(e), got)
+
+	if got != want {
+		r.failf("Throttle(%s) = %d, the model %d", r.name(e), got, want)
 	}
 }
 
 func (r *run) recover() {
 	if st := r.anyStore(); st != 0 {
-		r.doLimit(opRecover, st)
+		r.doRecover(st)
 	}
 }
 
-// doLimit throttles or recovers st, as kind says, on both.
-func (r *run) doLimit(kind opKind, st sched.StoreKey) {
-	r.record(op{kind, int64(st), 0, 0})
+// doRecover recovers st on both.
+func (r *run) doRecover(st sched.StoreKey) {
+	r.record(op{opRecover, int64(st), 0, 0})
 
-	var got, want int
-	if kind == opThrottle {
-		got, want = r.s.Throttle(st), r.m.throttle(st)
-	} else {
-		got, want = r.s.Recover(st), r.m.recover(st)
-	}
-
-	r.logf("%s(%d) = %d", opNames[kind][len("op"):], st, got)
+	got, want := r.s.Recover(st), r.m.recover(st)
+	r.logf("Recover(%d) = %d", st, got)
 
 	if got != want {
-		r.failf("%s(%d) = %d, the model %d", opNames[kind][len("op"):], st, got, want)
+		r.failf("Recover(%d) = %d, the model %d", st, got, want)
 	}
 }
 
@@ -2296,7 +2304,7 @@ const (
 	opNext                      //
 	opDone                      // entry index, held
 	opRemove                    // entry index
-	opThrottle                  // store
+	opThrottle                  // entry index
 	opRecover                   // store
 	opRequeue                   // entry index
 	opRelease                   // entry index
@@ -2363,8 +2371,16 @@ func replay(cfg sched.Config, ops []op) *run {
 			}
 
 			r.doRemove(r.ents[o.a])
-		case opThrottle, opRecover:
-			r.doLimit(o.kind, sched.StoreKey(o.a))
+		case opThrottle:
+			if r.entry(o.a) == nil {
+				r.failf("replay op %d: no entry %d", i, o.a)
+
+				break
+			}
+
+			r.doThrottle(r.ents[o.a])
+		case opRecover:
+			r.doRecover(sched.StoreKey(o.a))
 		case opRequeue:
 			if me := r.entry(o.a); me == nil || me.state != granted {
 				r.failf("replay op %d: entry %d not held", i, o.a)

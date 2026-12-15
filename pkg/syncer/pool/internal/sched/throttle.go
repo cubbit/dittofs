@@ -3,23 +3,26 @@ package sched
 // The throttle limit and the held flow.
 //
 // decision: the throttle limit is the per-store bound. A burst is the
-// throttling replies that come with no dispatch from the store between them.
-// Its first reply sets the limit to half of what the store holds then, never
-// below one and never above the limit already set; the burst's later replies
-// keep that limit. So replies arriving together, each followed by its
-// requeue or by its transfer's end, lower it once to half of what the store
-// held rather than by one per reply down to one, as halving what it still
-// holds at each reply would, and as a bare "halves on each throttling
-// response" would by halving the limit itself; and a reply after the store
-// has dispatched again halves again, so a store sent work at its lowered
-// limit that throttles again is sent half of it. "Completed without
-// throttling" is a transfer that ended in success with no throttling reply:
-// the caller calls Recover only then. At the cap the limit is inert and only
-// the cap binds, beside another store's waiting work alone, so a lone busy
-// store still holds the whole pool; once lowered below the cap it binds
-// whatever else waits (the bound's rules in caps.go). Revisit the burst's
-// edge if a store is seen throttling a dispatch that a burst's reply should
-// have counted.
+// throttling replies to the transfers in flight at its first reply: each
+// entry is stamped at dispatch with its store's count of halvings, and a
+// reply halves only when its entry's stamp is the current count, which the
+// halving then bumps. The burst's first reply sets the limit to half of what
+// the store holds then, never below one and never above the limit already
+// set; its later replies, to entries stamped before that halving, keep it,
+// however much the store dispatches between them. So replies arriving
+// together, each followed by its requeue or by its transfer's end, lower it
+// once to half of what the store held rather than by one per reply down to
+// one, as halving what it still holds at each reply would, and as a bare
+// "halves on each throttling response" would by halving the limit itself;
+// and a reply to a transfer dispatched since the last halving halves again,
+// so a store sent work at its lowered limit that throttles again is sent
+// half of it. "Completed without throttling" is a transfer that ended in
+// success with no throttling reply: the caller calls Recover only then. At
+// the cap the limit is inert and only the cap binds, beside another store's
+// waiting work alone, so a lone busy store still holds the whole pool; once
+// lowered below the cap it binds whatever else waits (the bound's rules in
+// caps.go). Revisit the burst's edge if a store is seen to need a second
+// halving from the late replies of one burst.
 //
 // decision: a half of two workers cannot lower its concurrency by
 // throttling: its cap is one, so the halved limit equals the cap and is
@@ -27,25 +30,30 @@ package sched
 // If halves of two workers come into real use, let a limit Throttle set bind
 // even at the cap.
 
-// Throttle lowers st's throttle limit at a throttling reply, and returns it:
-// the first reply since st last dispatched sets it to half the workers st
-// holds, at least one and at most the limit already set, and a reply with no
-// dispatch since the last one leaves it. A store not registered, or removed,
-// has none: it returns 0. The caller throttles before it requeues or ends
-// the transfer, so the throttled transfer's own worker is counted.
-func (s *Sched) Throttle(st StoreKey) (limit int) {
-	x, ok := s.stores[st]
-	if !ok || x.removed {
+// Throttle lowers the throttle limit of e's store at a throttling reply to
+// e, and returns it: a reply to an entry dispatched since the store's last
+// halving sets it to half the workers the store holds, at least one and at
+// most the limit already set, and a reply to an entry dispatched before it
+// leaves it. An entry not holding a worker, or of a removed store, has none:
+// it returns 0. The caller throttles before it requeues or ends the
+// transfer, so the throttled transfer's own worker is counted.
+func (s *Sched) Throttle(e *Entry) (limit int) {
+	if e.state != granted {
 		return 0
 	}
 
-	if x.dispatched {
+	x := e.fc.sc.st
+	if x.removed {
+		return 0
+	}
+
+	if e.burst == x.halvings {
 		// The min is defensive: a store dispatches only below its bound, and
 		// at the cap holds at most the pool, twice the cap, so half of what
 		// it holds is never above its bound; it keeps a reply from ever
 		// raising the limit.
-		x.dispatched = false
-		s.setBound(st, min(x.bound, max(1, x.held/2)))
+		x.halvings++
+		s.setBound(x.key, min(x.bound, max(1, x.held/2)))
 	}
 
 	return x.bound
