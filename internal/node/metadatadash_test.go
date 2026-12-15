@@ -147,16 +147,100 @@ func TestMetadataStoreDashboardJoinsInstancesPerProcess(t *testing.T) {
 	if len(panel.Targets) < 2 {
 		t.Fatalf("Instances drawn has %d targets, want at least 2", len(panel.Targets))
 	}
-	keyJoin := regexp.MustCompile(`label_join\(.*?"` + regexp.QuoteMeta(byField) + `".*?"instance"\s*,\s*"run"\s*,\s*"cell"\s*,\s*"pid"`)
-	agg := regexp.MustCompile(`by \([^)]*\b` + regexp.QuoteMeta(byField) + `\b[^)]*\)`)
+	agg := regexp.MustCompile(`by \(([^)]*)\)`)
+	var keyArgs string
 	for _, target := range panel.Targets {
-		if !keyJoin.MatchString(target.Expr) {
-			t.Errorf("Instances drawn target %s does not label_join onto %q with instance/run/cell/pid: %s", target.RefID, byField, target.Expr)
+		args, ok := labelJoinArgs(target.Expr)
+		if !ok {
+			t.Errorf("Instances drawn target %s has no label_join call: %s", target.RefID, target.Expr)
+			continue
+		}
+		if len(args) != 7 || args[1] != `"`+byField+`"` ||
+			args[3] != `"instance"` || args[4] != `"run"` || args[5] != `"cell"` || args[6] != `"pid"` {
+			t.Errorf("Instances drawn target %s label_join args = %q, want destination %q over instance/run/cell/pid", target.RefID, args[1:], byField)
+		}
+		if keyArgs == "" {
+			keyArgs = strings.Join(args[1:], ",")
+		} else if strings.Join(args[1:], ",") != keyArgs {
+			t.Errorf("Instances drawn target %s label_join key differs from the other target: %q != %q", target.RefID, strings.Join(args[1:], ","), keyArgs)
 		}
 		// The aggregation must keep the join key; without it the joined
 		// frame has no field for joinByField to match on.
-		if !agg.MatchString(target.Expr) {
+		m := agg.FindStringSubmatch(target.Expr)
+		if m == nil || !containsWord(m[1], byField) {
 			t.Errorf("Instances drawn target %s aggregates away join key %q: %s", target.RefID, byField, target.Expr)
+			continue
+		}
+		// The build-info target carries the identity columns the table shows.
+		if strings.Contains(target.Expr, "dittofs_build_info") {
+			for _, label := range []string{"instance", "run", "cell", "pid", "version", "commit"} {
+				if !containsWord(m[1], label) {
+					t.Errorf("Instances drawn target %s aggregation drops column %q: %s", target.RefID, label, target.Expr)
+				}
+			}
 		}
 	}
+}
+
+// labelJoinArgs returns the top-level comma-separated arguments of the
+// expression's first label_join(...) call, with surrounding whitespace
+// trimmed. It fails when there is no call or its parentheses do not close.
+func labelJoinArgs(expr string) ([]string, bool) {
+	start := strings.Index(expr, "label_join(")
+	if start < 0 {
+		return nil, false
+	}
+	i := start + len("label_join(")
+	depth, braces, brackets := 1, 0, 0
+	var args []string
+	argStart := i
+	var quote byte
+	for ; i < len(expr); i++ {
+		c := expr[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				args = append(args, strings.TrimSpace(expr[argStart:i]))
+				return args, true
+			}
+		case '{':
+			braces++
+		case '}':
+			braces--
+		case '[':
+			brackets++
+		case ']':
+			brackets--
+		case ',':
+			if depth == 1 && braces == 0 && brackets == 0 {
+				args = append(args, strings.TrimSpace(expr[argStart:i]))
+				argStart = i + 1
+			}
+		}
+	}
+	return nil, false
+}
+
+func containsWord(list, word string) bool {
+	for _, item := range strings.Split(list, ",") {
+		if strings.TrimSpace(item) == word {
+			return true
+		}
+	}
+	return false
 }
