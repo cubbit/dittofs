@@ -170,9 +170,9 @@ The check counts each writer's latest verdict, so an approval from an account wi
 access does not count, and neither does one followed by a request for changes. It counts any
 thread it did not fetch as open. It is necessary, not sufficient: it matches only the tag, in any
 case and with any white space between its two words, wherever it stands in a body, a quote or a
-code block too, and reads no bot's review body, none of the PR author's own review bodies or threads, no body of an
-`APPROVED` review, of a thread only its first comment, and no Conversation-tab comment, so read
-those for a blocking point before you arm.
+code block too, and reads no bot's review body, none of the PR author's own review bodies or
+threads, no body of an `APPROVED` review, of a thread only its first comment, and no
+Conversation-tab comment, so read those for a blocking point before you arm.
 
 After you address a review, resolve each thread you answered or fixed, an `issue (blocking)`
 one included, outdated or not, then ask for the next round, as [`REVIEW.md`](../../REVIEW.md) §3
@@ -199,7 +199,8 @@ read from being armed unread.
 Any push changes the head, a rebase included. Before a push to an armed PR, disarm it
 (`gh pr merge <PR> --disable-auto`). Arm it again only when a writer has approved the new
 head and no thread is open. After a rebase whose `git range-diff` shows no change to the PR's
-own commits, the reviewer re-approves without a new round (`REVIEW.md` §3). GitHub sends the
+own commits, the reviewer re-approves without a new round, if nothing of theirs still blocks
+(`REVIEW.md` §3). GitHub sends the
 reviewer no notice of a rebase, so ask for it: `gh pr edit <PR> --add-reviewer <login>`, with the
 approved SHA and the new head in a comment, so the reviewer can run the `git range-diff`.
 
@@ -209,6 +210,8 @@ armed at open, or before a delta round, merges on a stale approval or with a thr
 open. Arming on the approved head with no open thread narrows both gaps; a thread opened
 while the PR is armed still merges open, so disarm the PR when one opens. A thread naming a
 security finding's class (`REVIEW.md` §2) stays open until a maintainer resolves it, and a
-blocking tag in it holds the PR until its reviewer approves after it; a maintainer's resolve
-settles the thread, not the tag. When the reviewer cannot approve, a writer dismisses that
-review, with its reason.
+person's blocking tag in it holds the PR until they approve after it; a maintainer's resolve
+settles the thread, not that tag, while a bot's tag goes with its thread, as above. When the
+reviewer cannot approve, a writer dismisses that review, with its reason. GitHub dismisses only a
+review that approved or requested changes, so for a tag in a comment review a maintainer checks
+the fix and arms by hand, as above, with the reason in a comment.

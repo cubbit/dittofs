@@ -129,8 +129,11 @@ not this: it is a disagreement with that source, and goes to a ruling (§5).
   thread is resolved or not. Two exceptions. A dismissed review holds
   nothing, neither its body nor a thread it opened: dismissing takes write
   access and a stated reason, and is how a writer lifts a point its
-  reviewer cannot settle. And an approving review settles a point in its
-  own body or threads, unless the thread comment is edited after it. The author
+  reviewer cannot settle. GitHub dismisses only a review that approved or
+  requested changes, so for such a point in a comment review a maintainer
+  checks the fix and arms the PR by hand, with the reason in a comment. And
+  an approving review settles a point in its own body or threads, unless
+  the thread comment is edited after it. The author
   addresses a review, resolves each thread they answered or fixed, an
   `issue (blocking)` one included, and then asks for the next round; the
   reviewer resolves none, and raises again in that round a fix or an answer
