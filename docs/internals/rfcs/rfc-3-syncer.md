@@ -1499,9 +1499,16 @@ Each half runs its own scheduler over its own pool:
   whose transfers run slow pays for the workers they hold.
 - **The quantum is at least the estimate of the largest encoded block** on the
   slowest store with work waiting, so every flow with work waiting dispatches at
-  least once per round. Each dispatch costs O(1), except when every flow of a
+  least once per round, but for a head whose charge an estimate rising during the
+  round lifts past the quantum that round holds ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)) *(added 2026-12-15, after
+  the user's acceptance)*. Each dispatch costs O(1), except when every flow of a
   class is in debt past the 63-round cap of the scheduler's debt wheel, when one
-  `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds.
+  `Next` takes ⌈*r* / 63⌉ steps for a debt of *r* rounds; and except when a
+  store's estimate rises during a round past the quantum that round holds
+  ([§2.10](#2.10%20Two%20settings%2C%20and%20everything%20else%20fixed)), when one `Next` can give each of the store's flows still to take
+  a turn in that round a turn that dispatches nothing, once for each round in which the estimate
+  outgrows the quantum it holds. *(Second exception added 2026-12-15, after the user's
+  acceptance.)*
 - **Two levels: stores, then flows.** The scheduler first picks a store, by the
   same round robin over stores with work waiting, then a flow on that store.
   Without the store level, eight shares on one slow store hold eight flows' caps
@@ -1629,7 +1636,7 @@ setting:
 
 | Value | Is | Because |
 | --- | --- | --- |
-| DRR quantum | the worker-time estimate of the largest encoded block on the slowest store with work waiting ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) needs it to be at least that, and nothing is gained above it |
+| DRR quantum | the worker-time estimate of the largest encoded block on the slowest store with work waiting ([§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)); each store's round holds the quantum it first used, so every flow in a round is credited the same, and a head whose charge an estimate rising during the round lifts past that quantum waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)* | [§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows) needs it to be at least that, and nothing is gained above it |
 | per-store and per-flow cap | three quarters of the pool, rounded down, at least one worker; with a pool of more than one, at most the pool less one. The per-store cap applies only while another store has work waiting in the class being served, the per-flow cap only while another flow on the store has; a store held at its throttle limit, below its cap, does not count as waiting ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) | leaves a quarter for every other busy flow and store, and lets a lone busy flow on a lone busy store use the whole pool the link needs |
 | throttle limit | per store and direction; starts at the cap, halves (not below one) on each throttling response, rises by one per transfer completed without one, up to the cap | a throttled store is sent fewer requests at once, not the same number later ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)) |
 | detached-buffer cap | the fetch pool's size | bounds [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound)'s detached term at one per worker |
@@ -2028,7 +2035,7 @@ keeps it from holding its share's flow at its cap while that share's reads wait.
 | S15 | An unhealthy direction is probed until it is healthy, where its registration probes it; it turns healthy only on two consecutive successes and never within its re-admission backoff; one made unhealthy by the failure window is cleared only by its own evidence. |
 | S16 | Log volume while a store is unhealthy does not grow with traffic. |
 | S17 | No dispatch gives a store more workers of a half than its cap while another store has work waiting in the class being served, nor more than its throttle limit; no dispatch gives a flow more than its cap while another flow on its store has work waiting in that class; and no store holding a worker gets another beyond its fair share while another store with work waiting in that class holds none. A store held at its throttle limit, below its cap, does not count as waiting, so another store may pass its cap beside it. |
-| S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt. |
+| S18 | A transfer at the head of its flow's queue is dispatched within one round of the other waiting flows of its class, once no higher class has work waiting, unless its flow is in debt, or an estimate rising during the round lifted its charge past the quantum that round holds, when it waits one more round for each round in which the estimate outgrows the quantum it holds *(added 2026-12-15, after the user's acceptance)*. |
 | S19 | Every store error the syncer classifies is one of RFC 4's closed set, and any other error is returned as it is, unretried and uncounted; only `ErrTransient`, `ErrDenied` and a put's `ErrCorrupt` count toward health, `ErrThrottled` never does, and a floor trip only when the store's aggregate is below the floor. |
 | S20 | Waiters per half — queued transfers and joined callers — never exceed the waiter bound, beside at most one requeued throttled transfer per worker, whatever the number of flows, and a flow below its share of the bound is never refused for the bound being full, unless no waiter can be displaced. |
 | S21 | Error retries on a store and direction never exceed what that bucket holds, and never spend its reserve unless they are demand retries: in the get direction a `Fetch` on a flow that is not background, in the put direction an upload on a flow that is not background (offload's); throttled retries, slow-tail retries and verification re-gets take no token; slow-tail retries are at most one per transfer and the larger of one and 5% of the store's transfers in that direction over 60 s, verification re-gets at most one per transfer; no transfer makes more than four error attempts or eight throttled ones. |
@@ -2134,7 +2141,7 @@ peak memory, and a result is recorded with the revision it measured.
 | # | Measures | Setup | Expect |
 | --- | --- | --- | --- |
 | B1 | the syncer's own overhead | the same pool size, once through the syncer and once as raw calls on the in-memory store | throughput within a few percent of raw; no allocation per chunk once warm, buffers being reused |
-| B2 | scheduler cost | one transfer dispatched with 1, 10, 100 and 1,000 flows waiting | flat: DRR is O(1) per dispatch ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
+| B2 | scheduler cost | one transfer dispatched with 1, 10, 100 and 1,000 flows waiting | flat: DRR is O(1) per dispatch, outside §2.9's two exceptions *(the second added 2026-12-15, after the user's acceptance)* ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) |
 | B3 | fairness under load | one flow saturating uploads on a slow store; a second issuing uploads | the second flow's p99 wait within one round; while the second flow has work waiting, no dispatch takes the first past its cap; a fetch's wait beside the upload load reported apart |
 | B4 | joined fetches | N readers on one cold chunk | one transfer, whatever N ([§4.3](#4.3%20Concurrent%20demand%20for%20one%20chunk%20is%20one%20fetch)) |
 | B5 | the real link | the syncer over a local emulator of the remote service and over a real service, and raw calls on the same store at the same pool size: `codec.Store`'s put attempt and `Get`, encoding and checksum included, called directly at the configured `upload_workers` and `fetch_workers` | within a few percent of the raw calls; the gap is what the syncer costs on a real link |
@@ -2240,8 +2247,10 @@ benchmark:
 
 - **allocations**: none per chunk once warm (B1);
 - **scheduler work per dispatch**: queue operations counted at 1, 10, 100 and
-  1,000 waiting flows **MUST** be the same, except in §2.9's one case, every flow
-  of the class in debt past the wheel's cap (B2);
+  1,000 waiting flows **MUST** be the same, except in §2.9's two cases, every flow
+  of the class in debt past the wheel's cap, and a store's estimate rising during
+  a round past the quantum that round holds *(the second added 2026-12-15, after
+  the user's acceptance)* (B2);
 - **fairness**: bytes dispatched per flow within one quantum, and no dispatch
   takes a flow or store past its cap while another has work waiting, a store
   held at its throttle limit not counting as waiting (§2.9) (B3);
@@ -2260,7 +2269,7 @@ recorded in absolute numbers.
 | # | Metric | Proposed target |
 | --- | --- | --- |
 | B1 | throughput through the syncer, same pool size | ≥ 97% of raw calls on the in-memory store |
-| B2 | one dispatch with 1,000 flows waiting | ≤ 1 µs, and flat from 1 flow |
+| B2 | one dispatch with 1,000 flows waiting | ≤ 1 µs, and flat from 1 flow, outside §2.9's two exceptions *(the second added 2026-12-15, after the user's acceptance)* |
 | B3 | a fetch's queue wait while another flow saturates uploads | p99 within one round |
 | B5 | throughput through the syncer on a real store | ≥ 95% of raw calls on the same store at the same pool size; below 90% is a regression |
 | — | peak memory per half | ≤ pool × the per-transfer figure of [§2.2](#2.2%20The%20pool%20size%20is%20a%20memory%20bound), plus 10% |

@@ -37,7 +37,8 @@ and `Prefetch`, and epic 16 opens and closes flows; RFC 8 offload plan epic 21's
 **Decided by the user, 2026-11-26:** D12, the idle wait; D7's RFC 3 §2.9 text; D8, which keeps RFC 3
 §4.4's eviction as written for v1.1; and D13's RFC 3 edits (S17, S18, S22, the cap and fair-share
 text of §2.9 and §2.10, §7.2's cap rows, §7.4's B3 and §8.1's model row), raised in review and
-landing with T3.8's pull request. The plan's D2 and D3 and epic 2's D5 and T2.3 already match D12.
+landing with T3.8's pull request. **Decided by the user, 2026-12-15:** RFC 3's edits for the
+round's held quantum (#8202): §2.9, §2.10's quantum row, S18, the B2 rows and §8.4. The plan's D2 and D3 and epic 2's D5 and T2.3 already match D12.
 
 ---
 
@@ -167,13 +168,13 @@ them.
 | --- | --- | --- | --- | --- |
 | R15 | Every transfer has one class: demand (`Fetch` on a flow that is not background), background (every `Upload`, and `Fetch` on a background flow), speculation (`Prefetch`). A freed worker serves the highest class with work waiting, and the rounds, the caps, the per-store bound's peers and the fair share are reckoned only among that class's flows and stores: "work waiting" in R22, R26 and R28 means work waiting in the class being served (D3, D13) | invariant | §1.3; §2.9; §6, RFC 3 S13; §2.10, "class order" | T3.1, T3.5, T3.6, T3.8, T3.9 |
 | R16 | One queue per flow and class, never a global one | invariant | §2.9 | T3.1 |
-| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties drops any credit at once and has its debt reset to zero after its running transfers' corrections (the RFC 3 §2.9 text T3.8 amends, pending the user's decision, since credit kept while a transfer ran breaks S22), and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
+| R17 | Turns are in worker-time. A visited flow's deficit gains a quantum, and the head of its queue is dispatched while its charge fits the deficit, each charge subtracted. A transfer is charged at dispatch, never at enqueue, an estimate, its encoded size divided by its store's recent per-worker throughput in that direction, and at its end the difference between the worker-time it held and the estimate is subtracted from or returned to its flow's deficit. A flow whose queue empties drops any credit at once and has its debt reset to zero after its running transfers' corrections (the RFC 3 §2.9 text T3.8 amends, pending the user's decision, since credit kept while a transfer ran breaks S22), and the first flow a `Next`'s second jump releases short, when nothing of the class then dispatches, is forgiven the rest of its debt (D3); what a release's cap drops is banked, up to one own quantum at the release, never shrunk by a later lower one, and pays the flow's next debt at a correction, never a turn's credit (D3). The deficit, its debt and its parking are kept per flow and class, so a flow's speculation never delays its own demand (§4.4) | invariant | §2.9; §4.4; §6, RFC 3 S22 | T3.1, T3.5, T3.8 |
 | R18 | The size charged is an upload's `size`, the sum of a fetch's `want` lengths, and for a whole-block fetch the largest encoded block; no charge exceeds the largest encoded block's, so a `want` naming one range twice charges no more than the whole block | invariant | §2.9; §2.2 | T3.5, T3.6 |
-| R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
-| R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's two exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or, the ring empty after a second jump, the first flow that jump released short is forgiven (so a `Next` jumps at most twice, walking each jump's slot plus at most one round after it before the first dispatch or forgive, one round more for each drop of the quantum in the walk, at most one per bucket of the 64); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
+| R19 | The quantum is at least the estimate of the largest encoded block on the slowest store with work waiting, so every flow with work waiting dispatches at least once per round, but for R22's head over its round's held quantum; it is derived, never a setting | invariant | §2.9; §2.10, "DRR quantum" | T3.1, T3.5, T3.8 |
+| R20 | Each dispatch costs O(1): the queue operations of one dispatch are the same at 1, 10, 100 and 1,000 waiting flows, but for D3's three exceptions: stores a round or a jump splices back, each in debt past the wheel's 63-round cap, where one `Next` re-parks each it reaches before a store on the ring dispatches or, the ring empty after a second jump, the first flow that jump released short is forgiven (so a `Next` jumps at most twice, walking each jump's slot plus at most one round after it before the first dispatch or forgive, one round more for each drop of the quantum in the walk, at most one per bucket of the 64); and, pending the user's decision on crediting a sitting-out store its own quantum, stores sitting out beside only faster stores, where one `Next` re-parks each such store due at one slot; and a `SetRate` raising a store's estimate past the quantum its round holds, where one `Next` can give each of its flows still to take a turn in that round a turn that dispatches nothing (R22) | bound | §2.9; §8.4, "scheduler work per dispatch" | T3.1 |
 | R21 | Two levels: the scheduler picks a store by round robin over stores with work waiting, then a flow on that store | invariant | §2.9 | T3.1, T3.9 |
-| R22 | A transfer at the head of its flow's queue is dispatched within one round of its class, once no higher class has work waiting, unless its flow or store is at its cap or bound, or its flow is in debt from a correction (R17). A round is counted per level (D3): one turn per store with work waiting in the class, and on its store one turn per flow with work waiting there. So between its turns a flow waits one turn of each other flow on its own store, and before each of those turns and its own, one turn of each other store: 15 turns for a flow among eight on store A beside one flow on B (D13) | invariant | §2.9; §6, RFC 3 S18 | T3.1, T3.8, T3.9 |
-| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, but for D3's forgiveness after a `Next`'s second jump, where the first flow that jump releases short loses its debt when nothing else dispatches. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
+| R22 | A transfer at the head of its flow's queue is dispatched within one round of its class, once no higher class has work waiting, unless its flow or store is at its cap or bound, or its flow is in debt from a correction (R17), or a `SetRate` since its store's round held its quantum raised its head's charge past that quantum, when it is dispatched in the first round whose held quantum covers it, one more round for each round in which the estimate outgrows the held quantum (D3). A round is counted per level (D3): one turn per store with work waiting in the class, and on its store one turn per flow with work waiting there. So between its turns a flow waits one turn of each other flow on its own store, and before each of those turns and its own, one turn of each other store: 15 turns for a flow among eight on store A beside one flow on B (D13) | invariant | §2.9; §6, RFC 3 S18 | T3.1, T3.8, T3.9 |
+| R23 | Over a round, counted per level as R22 does, stores of one class with work waiting hold workers for times within one quantum of each other, and so do the flows on one store; bytes dispatched per flow of one store stay within one quantum; a flow in debt is held to it once its debt is paid, its bank (D3) paying part of it, but for D3's forgiveness after a `Next`'s second jump, where the first flow that jump releases short loses its debt when nothing else dispatches. The quantum is the one used, at most twice §2.10's figure (D4, D13, §9) | invariant | §6, RFC 3 S22; §8.4, "fairness" | T3.1, T3.8, T3.9 |
 | R24 | All flows have equal weight: `sched` takes no weight, and two flows with equal charges get equal turns | invariant | §2.9 | T3.1 |
 
 **Caps and shares**
@@ -320,7 +321,12 @@ already state with their two exceptions.
     which adds `Release`, adds the case of a store sitting out behind one flow's debt whose held
     flow is released: it is served within one round. `RemoveStore` therefore finds the store, whose
     flows are all closed, off both wheels, and asserts it.
-  - A flow or store released from a wheel is credited, at its own turn, the quantum sum now less
+  - Each flow round of a store holds the quantum of its first use, at least the store's own, until
+    it ends, or until the store goes off with no flow parked, and no later flow inherits it: a flow on its ring is credited it at its turn and a parked flow from the sums at the
+    round's end, so a `SetRate` mid-round, which a learned rate makes while every flow is backlogged,
+    credits both the same (#8202); a flow not in debt whose head the held quantum no longer covers
+    ends its turn on its ring, since the next round's quantum covers it. A flow or store released
+    from a wheel is credited, at its own turn, the quantum sum now less
     the sum it recorded, capped at its debt plus one quantum plus its head's charge: the quanta its rounds actually gave,
     so a slow store whose leaving its bucket lowered the quantum pays its debt in those smaller
     quanta, not at the quantum current when it returns. Still short, it parks again for the rounds
@@ -330,7 +336,13 @@ already state with their two exceptions.
     flow already credited in a round, put back on its ring in it, takes no second quantum; a flow
     that joins its ring, or parks at its refill, past the round's last turn is owed nothing for
     it; a release at its cap keeps none past its debt and a quantum, and the flow takes no turn's
-    quantum again that round. A flow whose queue emptied is credited afresh at its refill, since
+    quantum again that round. A flow credited in its park round is given, while its store stays on
+    the ring, the rounds after it and its release round at that round's held quantum; once its store
+    sat out, its park round's sum stands in for its release round, as before. What a release's cap
+    drops is banked, up to one quantum of its own store at the release (a bank filled before a
+    rate change lowered that quantum keeps what it holds, and takes no more), and pays the flow's
+    next debt at a correction, never a turn's credit; the bank is dropped with its credit when its queue empties
+    (#8202). A flow whose queue emptied is credited afresh at its refill, since
     R17 drops its credit when the queue empties (the fix of #8141). Likewise a flow whose turn a cap cuts short keeps at most one
     quantum of its own store, the quantum it parks in, so repeated cuts cannot build credit past it
     (added by T3.8, which found S22 broken without it).
@@ -369,13 +381,16 @@ already state with their two exceptions.
     quantum holds, and one round more for each drop of the quantum in the walk, at most one per
     bucket of the 64. A profile or B3 run showing a flow that overruns past the cap
     taking more than its share against others that come and go overturns it.
-  - One `Next` costs a fixed number of steps except in two cases. First, stores a round or a jump
+  - One `Next` costs a fixed number of steps except in three cases. First, stores a round or a jump
     splices back, each in debt past the 63-round cap, re-park, one step each, in the `Next` that
     reaches them, before a store on the ring dispatches or, the ring empty after a second jump, the first
     flow that jump released short is forgiven, as above; a flow parks ⌈*r* / 63⌉ times for a debt of *r* rounds over its
     life, and a `Next` jumps at most twice. Second, pending the user's decision, stores sitting out
     beside only faster stores are released short and re-park, one step each, as the parking bullet
-    below says. R20 names both exceptions. `ponytail:` upgrade to a hierarchical
+    below says. Third, a `SetRate` raising a store's estimate past the quantum its round holds
+    gives each of its flows still to take a turn in that round a turn that dispatches nothing,
+    one step each, once per round in which the estimate outgrows the held quantum (#8202). R20 names all three.
+    `ponytail:` upgrade to a hierarchical
     wheel when a profile of `Next` shows those re-parks, with debts over 63 rounds; the plan's
     §6.1 ledger holds the row.
   - One dispatch therefore never walks past a flow or store in debt. A `decision:` marker names the
@@ -426,7 +441,8 @@ already state with their two exceptions.
   the RFC's figure, at most twice it. `SetRate` moves a waiting store to its new estimate's bucket,
   as a leave and a join, in O(1); a store sitting out is in no bucket and is not re-bucketed: its
   slot's bits keep the estimate it parked with, and it enters the bucket of its rate then at its
-  own turn. A `decision:` marker at the site names the rounding and that
+  own turn. A store's flow round holds the quantum of its first use until it ends, or its store goes off with no flow parked (D3), so a
+  bucket move reaches its flows at their next round. A `decision:` marker at the site names the rounding and that
   it keeps R19; R23 is judged against the quantum used (§9). Prior art: Linux's timer wheel buckets
   by magnitude (from memory). "Work waiting" in R19 means on the ring: a store off it at its cap
   is in no bucket and not counted, and the quantum rises when it rejoins.
@@ -1194,10 +1210,13 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   scheduler (four times the workers to the slow flow), no store level, caps on configured stores, a
   global queue within the upload half, which delays B's upload past one round (rule 10). `Link`, never an instant store (R35).
 
-- **Deferred from T3.9:** the pool-level "§2.9 fair by worker-time" row and its "bytes per
-  flow within one quantum" half. The scheduler row `TestWorkerTimeEvenWhenOneFlowOverruns`
-  holds the fix of #8141; over the pool the learned rate moves the quantum during the run and
-  skews worker-time about 5% (#8202), which the pool row waits on.
+- **Left in T3.9:** the pool-level "§2.9 fair by worker-time" row and its "bytes per
+  flow within one quantum" half. The scheduler rows `TestWorkerTimeEvenWhenOneFlowOverruns`
+  (#8141) and `TestWorkerTimeEvenWhileTheRateMoves` (#8202) hold the rule with a fixed and a
+  learned rate. Over the pool, worker-time held, read from the half's held hook, differs from
+  worker-time credited by more than a quantum, through each flow's deficit and its running
+  transfers' overrun at the cut, so the pool row needs the credited figure through `export_test.go`.
+  It stays T3.9's (#6146) last acceptance item rather than a deferral.
 
 ### T3.10 The bound rows and the scheduler counts
 
@@ -1272,7 +1291,7 @@ A suggestion only: one pull request per subtask works as well.
   Revisit when benchmarks show other flows' background fetches starved: `waiters_full` refusals
   under R38's `reason` while one flow's `syncer_waiters` holds most of the bound (R38 reports it
   per flow; the refusal counter has no flow label).
-- **One `Next` can cost more than O(1); two exceptions, one decided** (D3, R20). When stores a
+- **One `Next` can cost more than O(1); three exceptions, two decided** (D3, R20). When stores a
   round or a jump splices back are each in debt past the wheel's 63-round cap, one `Next` re-parks
   each it reaches before a store on the ring dispatches; when the ring empties after a second jump with
   nothing dispatched, the first flow that jump released short is forgiven, so a `Next` jumps at most twice and a lone deep
@@ -1282,6 +1301,11 @@ A suggestion only: one pull request per subtask works as well.
   marker. The second exception, stores sitting out beside only faster stores re-parking at their
   slot, is open: crediting a sitting-out store at least its own quantum per round passed would
   remove it, and is the user's decision; until then D3, R20 and the code's `ponytail:` name it.
+  The third, a mid-round `SetRate` past a round's held quantum (#8202), the user decided on
+  2026-12-15 to name in RFC 3 beside the first, with the head's delay it causes: §2.9 (its
+  dispatch-once-a-round and O(1) text), §2.10's quantum row, §6's S18, §7.4's and §8.5's B2 rows
+  and §8.4, each marked as added after the user's acceptance; D3, R20 and a `ponytail:` at
+  `turn` name it in the plan and the code.
 - **B3 crossed halves; decided** (D13). RFC 3 §7.4's B3 saturated uploads on one flow and
   measured a second flow's fetches, which run in the other half, so its cap clause measured
   nothing. The user decided on 2026-11-26 that B3's second flow issues uploads, so the cap clause
