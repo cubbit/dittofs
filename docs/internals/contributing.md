@@ -493,7 +493,8 @@ latency and per-operation service calls. The errors and refusals row adds
 per-operation service errors and the service error ratio per protocol.
 
 `70. Metadata Store` (`70-metadata-store.json`) shows the metadata store's
-process series, its list of instances, and its performance and errors.
+process series (memory, CPU, goroutines and threads, descriptors, GC), its
+list of instances by run, cell and pid, and its performance and errors.
 
 `40. Engine` (`40-engine.json`) shows the engine's performance (reads, lock
 waits, stability points, removal runs) and its errors and refusals. Its one

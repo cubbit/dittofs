@@ -30,6 +30,7 @@ type grafanaTarget struct {
 	LegendFormat string `json:"legendFormat"`
 	Query        string `json:"query"`
 	QueryType    string `json:"queryType"`
+	RefID        string `json:"refId"`
 }
 
 type grafanaOverride struct {
@@ -39,11 +40,17 @@ type grafanaOverride struct {
 	} `json:"matcher"`
 }
 
+type grafanaTransformation struct {
+	ID      string          `json:"id"`
+	Options json.RawMessage `json:"options"`
+}
+
 type grafanaPanel struct {
-	Title       string          `json:"title"`
-	Panels      []grafanaPanel  `json:"panels"`
-	Targets     []grafanaTarget `json:"targets"`
-	FieldConfig struct {
+	Title           string                  `json:"title"`
+	Panels          []grafanaPanel          `json:"panels"`
+	Targets         []grafanaTarget         `json:"targets"`
+	Transformations []grafanaTransformation `json:"transformations"`
+	FieldConfig     struct {
 		Overrides []grafanaOverride `json:"overrides"`
 	} `json:"fieldConfig"`
 }

@@ -212,7 +212,7 @@
       "id": 2,
       "type": "table",
       "title": "Instances drawn",
-      "description": "One row per selected instance: its host, the build's version and commit, and when its process started. A legend that repeats is one row per instance in this list.",
+      "description": "One row per selected DittoFS process: its instance, and its run, cell and pid where the host's metrics agent labels them, the build's version and commit, and when the process started. A legend that repeats is one row per process in this list.",
       "gridPos": {
         "h": 4,
         "w": 20,
@@ -226,7 +226,7 @@
         {
           "id": "joinByField",
           "options": {
-            "byField": "instance",
+            "byField": "process",
             "mode": "outer"
           }
         },
@@ -234,7 +234,7 @@
           "id": "filterFieldsByName",
           "options": {
             "include": {
-              "pattern": "^(instance|version|commit|Value #B)$"
+              "pattern": "^(instance|run|cell|pid|version|commit|Value #B)$"
             }
           }
         },
@@ -242,8 +242,20 @@
           "id": "organize",
           "options": {
             "excludeByName": {},
+            "indexByName": {
+              "instance": 0,
+              "run": 1,
+              "cell": 2,
+              "pid": 3,
+              "version": 4,
+              "commit": 5,
+              "Value #B": 6
+            },
             "renameByName": {
               "instance": "Instance",
+              "run": "Run",
+              "cell": "Cell",
+              "pid": "PID",
               "version": "Version",
               "commit": "Commit",
               "Value #B": "Started"
@@ -274,7 +286,7 @@
       },
       "targets": [
         {
-          "expr": "dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"}",
+          "expr": "max by (process, instance, run, cell, pid, version, commit) (label_join(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"}, \"process\", \" / \", \"instance\", \"run\", \"cell\", \"pid\"))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -287,7 +299,7 @@
           "range": true
         },
         {
-          "expr": "process_start_time_seconds{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"} * 1000",
+          "expr": "max by (process) (label_join(process_start_time_seconds{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"}, \"process\", \" / \", \"instance\", \"run\", \"cell\", \"pid\")) * 1000",
           "format": "table",
           "instant": true,
           "legendFormat": "",
@@ -328,7 +340,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 5
       },
@@ -388,16 +400,73 @@
     },
     {
       "type": "timeseries",
-      "title": "Goroutines",
-      "description": "Goroutines in the node (go_goroutines). Each in-flight store transaction, call and connection holds some; a count that climbs and stays up after the load ends means calls are stuck, often on a store that has stopped answering.",
+      "title": "Process CPU",
+      "description": "CPU used by each DittoFS process, in cores (rate of process_cpu_seconds_total; 1 is one full core). Only the DittoFS job's series: node-exporter and the metrics agent are left out. Host CPU is on 10. Node State and 20. Performance.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: cores",
+          "min": 0,
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "rate(process_cpu_seconds_total{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} cpu",
+          "interval": "5s",
+          "refId": "A",
+          "range": true
+        }
+      ],
+      "id": 27
+    },
+    {
+      "type": "timeseries",
+      "title": "Goroutines and threads",
+      "description": "Goroutines in the node (go_goroutines) and its OS threads (go_threads). Each in-flight store transaction, call and connection holds some goroutines; a count that climbs and stays up after the load ends means calls are stuck, often on a store that has stopped answering. Threads climb when goroutines block in syscalls such as the store's fsyncs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
         "y": 5
       },
       "fieldConfig": {
@@ -437,6 +506,18 @@
           "legendFormat": "{{instance}} {{cell}} {{pid}} goroutines",
           "interval": "5s",
           "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "go_threads{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"}",
+          "legendFormat": "{{instance}} {{cell}} {{pid}} threads",
+          "interval": "5s",
+          "refId": "B",
           "range": true
         }
       ],
