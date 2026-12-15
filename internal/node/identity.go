@@ -24,9 +24,11 @@ var installation = entity.SettingScope{Kind: entity.ScopeInstallation}
 // applyIdentity hands identity a State: the principals generation of c, and
 // the identity and identity.directory sections and the keytab's versions
 // from snap, the pass's settings walk at c, and returns the records it
-// refused. While identity holds no State, held, the secrets pass's refusal of
-// the identity section (nil when it made none), fails the start in snap's
-// place.
+// refused. While identity holds no State, the secrets pass's refusal of the
+// identity section, else of the identity.directory section, in held, the
+// pass's refusals by section, fails the start in snap's place, so a keytab or
+// a bind credential whose reference does not open never starts identity with
+// no keytab or no directory (RFC 13 §6).
 //
 // decision: before identity holds a State, a section the walk refuses, a row
 // that does not decode, holds a newer schema or fails the section's checks,
@@ -57,10 +59,11 @@ var installation = entity.SettingScope{Kind: entity.ScopeInstallation}
 // decodes a section with its refused rows dropped and Validate naming the
 // field it refuses, or if a refused setting must ever stop sign-in outright.
 //
-// decision: identity reads snap as Advance built it, before the settings walk
-// publishes it (keepSettings), which puts a refused section's last value back
-// and so would hand identity no error, or no directory for a section that
-// never ran; and the walk names none of identity's two sections' rows, as the
+// decision: identity reads snap as the secrets pass leaves it, before the
+// settings walk publishes it (keepSettings), which puts a refused section's
+// last value back and so would hand identity no error, or no directory for a
+// section that never ran; a section the pass refused is gone from snap until
+// identity holds a State, so its refusal in held stands in for it; and the walk names none of identity's two sections' rows, as the
 // refusals above report them under the generation c, so no row is reported
 // twice. Withdrawn when a component's apply no longer reads its own refused
 // section from the walk's raw snapshot.
@@ -68,15 +71,20 @@ func (n *Node) applyIdentity(
 	ctx context.Context,
 	c metadata.Counters,
 	snap *settings.Snapshot,
-	held error,
+	held map[string]error,
 ) ([]refusal, error) {
 	node := n.cfg.Bootstrap.Node.ID
 	last := n.identity.Applied()
 	// The secrets pass drops a refused section from snap while no earlier
 	// snapshot holds a value of it, so reading it here would say only that
-	// it is not in the snapshot. Its own refusal, held, fails the start.
-	if last == nil && held != nil {
-		return nil, held
+	// it is not in the snapshot, or, for the directory, that there is none.
+	// The pass's own refusal fails the start.
+	if last == nil {
+		for _, section := range []string{identity.SectionName, identity.DirectorySectionName} {
+			if err := held[section]; err != nil {
+				return nil, err
+			}
+		}
 	}
 	var refusals []refusal
 	// refuse reports the rows err refuses, or key when it names none, or is
