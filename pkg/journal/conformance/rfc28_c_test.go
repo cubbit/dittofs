@@ -1103,8 +1103,7 @@ func sealedSegments(t *testing.T, f *journaltest.Fixture) []journal.SegmentID {
 		if !s.Sealed {
 			continue
 		}
-		b := durable(t, f, segmentName(s.ID))
-		if endsInTrailer(b) {
+		if b, ok := segmentImage(t, f, segmentName(s.ID), false); ok && endsInTrailer(b) {
 			ids = append(ids, s.ID)
 		}
 	}

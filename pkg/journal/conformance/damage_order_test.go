@@ -115,7 +115,8 @@ func TestDamage_OpenUnlinksAfterItsCopiesAreDurable(t *testing.T) {
 
 	holdsCopy := func() bool {
 		for _, n := range segmentFiles(t, f) {
-			if n != u.name && bytes.Contains(durable(t, f, n), u.a.p) {
+			b, ok := segmentImage(t, f, n, false)
+			if ok && n != u.name && bytes.Contains(b, u.a.p) {
 				return true
 			}
 		}
