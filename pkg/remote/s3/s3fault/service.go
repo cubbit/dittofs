@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,8 @@ type Target struct {
 	// Bucket's disposable namespaces are fresh prefixes of it, each starting
 	// with dittofs-test-, the only keys of it the sweep deletes.
 	Bucket string
+	// Ledger is envLedger's file, or empty.
+	Ledger string
 	Admin  *s3.Client // reaches the service without the fault transport
 }
 
@@ -129,6 +132,13 @@ const (
 	envKeyID    = "DITTOFS_TEST_S3_ACCESS_KEY_ID"
 	envSecret   = "DITTOFS_TEST_S3_SECRET_ACCESS_KEY"
 	envBucket   = "DITTOFS_TEST_S3_BUCKET"
+	// envLedger names a file each bucket createBucket makes is appended to
+	// before it is made, for the run that set it to delete afterwards, even
+	// when go test was killed before its cleanups ran. A production target
+	// requires it, and a run that keeps one lists no bucket: Service runs no
+	// sweep. Its first line is test/remote/s3run's, naming the service, which
+	// alone reads it.
+	envLedger = "DITTOFS_TEST_S3_LEDGER"
 )
 
 // testPrefix starts every bucket FreshBucket makes, every namespace
@@ -164,16 +174,20 @@ const sweepTimeout = 10 * time.Minute
 
 // Service is the target the DITTOFS_TEST_S3_* variables name, or LocalStack's
 // with none of them set. A production target's bucket is the
-// caller's own; LocalStack's is a fresh bucket of the test's. Its first call
-// on a bucket in a test binary sweeps what killed runs left there.
+// caller's own; LocalStack's is a fresh bucket of the test's. On LocalStack
+// its first call on a bucket in a test binary sweeps what killed runs left
+// there; a production target keeps a ledger instead and lists no bucket.
 func Service(tb testing.TB) Target {
 	tb.Helper()
-	return serviceOn(tb, os.Getenv, testTimeout(), testPrefix, time.Now().Add(-sweepAge))
+	return serviceOn(tb, os.Getenv, testTimeout(), testPrefix, time.Now().Add(-sweepAge), systemTransport, nil)
 }
 
 // serviceOn is Service over lookup, for a run whose -timeout is timeout,
-// sweeping what is under prefix and older than before.
-func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration, prefix string, before time.Time) Target {
+// sweeping what is under prefix and older than before; a production target's
+// transport is transport's, and its admin client's is wrapped by wrap when it
+// is not nil.
+func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration, prefix string, before time.Time,
+	transport func() *http.Transport, wrap func(http.RoundTripper) http.RoundTripper) Target {
 	tb.Helper()
 	t, err := readVars(lookup, timeout)
 	if err != nil {
@@ -182,12 +196,30 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	if t.Endpoint == "" {
 		t = Emulator(tb)
 	} else {
-		t.Transport = systemTransport()
-		t.Admin = adminClient(tb, t)
+		t.Transport = transport()
+		t.Admin = adminClientVia(tb, t, wrap)
 	}
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
 	sweeps.Lock()
 	defer sweeps.Unlock()
+	// decision: a run keeping a ledger runs no sweep, since the sweep lists
+	// the account's buckets and deletes leftovers of runs other than this
+	// one; the run that set the ledger deletes what it made. A production
+	// target always keeps one (readVars), so only LocalStack is swept.
+	if !sweeps.done[key] && t.Ledger != "" {
+		sweeps.done[key] = true
+		// In the sweep's place, one request on the run's own bucket, so the
+		// first connection to the endpoint is made here, as the sweep's is:
+		// it leaves the resolver's descriptors open for the life of the
+		// process, which a descriptor check started after Service would
+		// otherwise take for a leak.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(tb.Context()), sweepTimeout)
+		_, err := t.Admin.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: &t.Bucket})
+		cancel()
+		if err != nil {
+			tb.Fatalf("reaching the run's bucket on %s: %v", t, err)
+		}
+	}
 	if !sweeps.done[key] {
 		// Recorded whatever its outcome, so a leftover the sweep cannot
 		// delete is reported once, not retried, and failed, by every call.
@@ -208,9 +240,10 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	return t
 }
 
-// sweeps records the buckets swept in this test binary, by endpoint, bucket
-// and prefix, so each is swept once, and a test that reaches LocalStack does
-// not stand in for a production service's sweep.
+// sweeps records, by endpoint, bucket and prefix, the buckets this test
+// binary swept, or on a run keeping a ledger reached in the sweep's place, so
+// a production run's bucket is reached once. LocalStack's bucket is fresh each
+// call, so each call there sweeps.
 var sweeps = struct {
 	sync.Mutex
 	done map[string]bool
@@ -227,9 +260,8 @@ func testTimeout() time.Duration {
 }
 
 // checkTimeout refuses a run on a production service whose -timeout is none
-// or longer than sweepAge less clockMargin, since another run's sweep would
-// take it for a killed one and delete its buckets and keys while it still
-// runs.
+// or longer than sweepAge less clockMargin, the bound the sweep once needed
+// and readVars keeps on a run's bill.
 func checkTimeout(d time.Duration) error {
 	if longest := sweepAge - clockMargin; d <= 0 || d > longest {
 		return fmt.Errorf("go test -timeout is %v; set one of at most %v, %v short of the age past which another run's sweep deletes this run's buckets",
@@ -274,9 +306,8 @@ func (t Target) Namespace(tb testing.TB) string {
 	// rand.Text is base32, so lowered it is FreshBucket's shape too.
 	ns := testPrefix + strings.ToLower(rand.Text()) + "/"
 	tb.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sweepTimeout)
-		defer cancel()
-		if err := deleteVersions(ctx, t.Admin, t.Bucket, ns, time.Time{}); err != nil {
+		// No deadline but each page's: a namespace may hold many pages.
+		if err := deleteVersions(context.Background(), t.Admin, t.Bucket, ns, time.Time{}); err != nil {
 			tb.Errorf("deleting the namespace %s of bucket %s: %v", ns, t.Bucket, err)
 		}
 	})
@@ -284,26 +315,28 @@ func (t Target) Namespace(tb testing.TB) string {
 }
 
 // readVars reads the production target's variables through lookup, where an
-// empty value is an unset one. With all six unset the target is zero,
+// empty value is an unset one. With all of them unset the target is zero,
 // LocalStack's to fill; with any set, all six are required, since a half-set
 // run is a mistake, not an absent service, and a misspelled endpoint must
-// not send a production run to LocalStack. A production target also needs an
-// endpoint endpoint.Check accepts, and a run whose -timeout, timeout, checkTimeout accepts.
+// not send a production run to LocalStack. envProfile may stand for the two
+// keys, which are then loaded from the source it names; naming both is
+// refused, as a run whose keys come from two places is a mistake too. A
+// production target also needs an endpoint endpoint.Check accepts, a ledger
+// (envLedger), and a run whose -timeout, timeout, checkTimeout accepts.
 func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
 		AccessKeyID: newSecret(lookup(envKeyID)), SecretAccessKey: newSecret(lookup(envSecret)), Bucket: lookup(envBucket),
+		Ledger: lookup(envLedger),
 	}
-	if t == (Target{}) {
+	source := lookup(envProfile)
+	if t == (Target{}) && source == "" {
 		return Target{}, nil
 	}
 	if t.Endpoint == "" {
 		return Target{}, fmt.Errorf("%s is not set but other DITTOFS_TEST_S3_* variables are; set it, or unset them all for LocalStack", envEndpoint)
 	}
-	for _, v := range []struct{ name, value string }{
-		{envService, t.Service}, {envRegion, t.Region}, {envKeyID, t.AccessKeyID.Value()},
-		{envSecret, t.SecretAccessKey.Value()}, {envBucket, t.Bucket},
-	} {
+	for _, v := range []struct{ name, value string }{{envService, t.Service}, {envRegion, t.Region}, {envBucket, t.Bucket}} {
 		if v.value == "" {
 			return Target{}, fmt.Errorf("%s is set but %s is not", envEndpoint, v.name)
 		}
@@ -317,10 +350,40 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 	if t.Service == "localstack" {
 		return Target{}, fmt.Errorf("%s is localstack, the name of the emulator's target: name the production service", envService)
 	}
+	if t.Ledger == "" {
+		return Target{}, fmt.Errorf("%s is not set: a production run keeps a ledger of the buckets it makes, so it never lists the account's; run it through test/remote/run.sh", envLedger)
+	}
+	// decision: a production run no longer sweeps, so the sweep's reason for
+	// this cap is gone; it is kept only as a bound on a run's bill. Lift it
+	// once a production run needs longer.
 	if err := checkTimeout(timeout); err != nil {
 		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
 	}
+	id, key, err := Keys(lookup)
+	if err != nil {
+		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
+	}
+	t.AccessKeyID, t.SecretAccessKey = newSecret(id), newSecret(key)
 	return t, nil
+}
+
+// Keys is the access key ID and secret a production run's variables name,
+// through lookup: loaded from envProfile's source when it is set, or else
+// envKeyID's and envSecret's values. It refuses both or neither, so a check
+// searching output for the keys never runs with none to search for.
+func Keys(lookup func(string) string) (id, key string, err error) {
+	id, key, source := lookup(envKeyID), lookup(envSecret), lookup(envProfile)
+	switch {
+	case source != "" && (id != "" || key != ""):
+		return "", "", fmt.Errorf("%s is set and so is %s or %s: name the keys' source or the keys, not both", envProfile, envKeyID, envSecret)
+	case source != "":
+		return keysFrom(context.Background(), source)
+	case id == "":
+		return "", "", fmt.Errorf("%s is not set, and neither is %s", envKeyID, envProfile)
+	case key == "":
+		return "", "", fmt.Errorf("%s is not set, and neither is %s", envSecret, envProfile)
+	}
+	return id, key, nil
 }
 
 // adminClient is an SDK client on the target, with the target's credentials
@@ -388,7 +451,7 @@ func sweep(ctx context.Context, admin *s3.Client, region, bucket, prefix string,
 			// The prefix and region are checked here too, since a service may
 			// ignore the filters; a bucket in another region is another run's
 			// to sweep.
-			if name == bucket || !strings.HasPrefix(name, prefix) || !fresh(name) || !olderThan(b.CreationDate, before) {
+			if name == bucket || !strings.HasPrefix(name, prefix) || !Fresh(name) || !olderThan(b.CreationDate, before) {
 				continue
 			}
 			in, err := inRegion(ctx, admin, b, region)
@@ -436,10 +499,10 @@ func inRegion(ctx context.Context, admin *s3.Client, b types.Bucket, region stri
 	return r == region, nil
 }
 
-// fresh reports whether name has FreshBucket's shape, testPrefix and then
+// Fresh reports whether name has FreshBucket's shape, testPrefix and then
 // freshLen characters of lowered base32, so the sweep reaches no bucket a run
 // did not make.
-func fresh(name string) bool {
+func Fresh(name string) bool {
 	rest, ok := strings.CutPrefix(name, testPrefix)
 	return ok && len(rest) == freshLen && strings.Trim(rest, "abcdefghijklmnopqrstuvwxyz234567") == ""
 }
@@ -457,12 +520,27 @@ func olderThan(t *time.Time, before time.Time) bool {
 	return t != nil && !t.IsZero() && t.Before(before)
 }
 
+// pageTimeout bounds each call of a deletion: one page's listing, or one
+// batch delete of up to batchLimit keys.
+const pageTimeout = 10 * time.Minute
+
+// batchLimit is the most keys one DeleteObjects takes, and so the most a
+// deletion lists in a page.
+const batchLimit = 1000
+
 // deleteVersions deletes every version and delete marker under prefix in
-// bucket older than before, or all of them when before is zero.
+// bucket older than before, or all of them when before is zero. Each listed
+// page and each batch delete has its own deadline of pageTimeout under ctx,
+// and none bounds the whole, so a prefix of many pages is deleted however long
+// it takes, a page at a time.
 func deleteVersions(ctx context.Context, admin *s3.Client, bucket, prefix string, before time.Time) error {
-	pages := s3.NewListObjectVersionsPaginator(admin, &s3.ListObjectVersionsInput{Bucket: &bucket, Prefix: aws.String(prefix)})
+	pages := s3.NewListObjectVersionsPaginator(admin, &s3.ListObjectVersionsInput{
+		Bucket: &bucket, Prefix: aws.String(prefix), MaxKeys: aws.Int32(batchLimit),
+	})
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+		lctx, cancel := context.WithTimeout(ctx, pageTimeout)
+		page, err := pages.NextPage(lctx)
+		cancel()
 		if err != nil {
 			return err
 		}
@@ -478,18 +556,29 @@ func deleteVersions(ctx context.Context, admin *s3.Client, bucket, prefix string
 		for _, m := range page.DeleteMarkers {
 			add(m.Key, m.VersionId, m.LastModified)
 		}
-		if len(ids) == 0 {
-			continue
+		// Split here too, since a service may answer more than MaxKeys asks,
+		// as LocalStack does.
+		for batch := range slices.Chunk(ids, batchLimit) {
+			if err := deleteBatch(ctx, admin, bucket, batch); err != nil {
+				return err
+			}
 		}
-		// A page holds at most 1,000 entries, a batch delete's limit.
-		out, err := admin.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &types.Delete{Objects: ids}}, md5Only)
-		if err != nil {
-			return err
-		}
-		if len(out.Errors) > 0 {
-			e := out.Errors[0]
-			return fmt.Errorf("%d keys not deleted, first %s: %s %s", len(out.Errors), aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message))
-		}
+	}
+	return nil
+}
+
+// deleteBatch deletes ids, at most batchLimit of them, in one DeleteObjects
+// under a deadline of its own.
+func deleteBatch(ctx context.Context, admin *s3.Client, bucket string, ids []types.ObjectIdentifier) error {
+	ctx, cancel := context.WithTimeout(ctx, pageTimeout)
+	defer cancel()
+	out, err := admin.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: &bucket, Delete: &types.Delete{Objects: ids}}, md5Only)
+	if err != nil {
+		return err
+	}
+	if len(out.Errors) > 0 {
+		e := out.Errors[0]
+		return fmt.Errorf("%d keys not deleted, first %s: %s %s", len(out.Errors), aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message))
 	}
 	return nil
 }

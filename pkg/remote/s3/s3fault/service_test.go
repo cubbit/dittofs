@@ -15,13 +15,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
-// The variables name a production target only when all six are set; none
+// The variables name a production target only when all six are set, with a
+// ledger; none
 // set is LocalStack, and some set and some missing is an error naming a
 // missing one, never LocalStack.
 func TestReadVars(t *testing.T) {
 	full := map[string]string{
 		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
-		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "runner-bucket",
+		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "runner-bucket", envLedger: "/ledger",
 	}
 	without := func(name string) map[string]string {
 		m := map[string]string{}
@@ -39,7 +40,7 @@ func TestReadVars(t *testing.T) {
 	}
 	prod := Target{
 		Service: "scaleway-fr-par", Endpoint: "https://s3.fr-par.scw.cloud", Region: "fr-par",
-		AccessKeyID: newSecret("AKIDFAKE"), SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket",
+		AccessKeyID: newSecret("AKIDFAKE"), SecretAccessKey: newSecret("fake-secret"), Bucket: "runner-bucket", Ledger: "/ledger",
 	}
 
 	for _, c := range []struct {
@@ -61,6 +62,7 @@ func TestReadVars(t *testing.T) {
 		{"no access key", without(envKeyID), Target{}, envKeyID + " is not"},
 		{"no secret", without(envSecret), Target{}, envSecret + " is not"},
 		{"no bucket", without(envBucket), Target{}, envBucket + " is not"},
+		{"no ledger", without(envLedger), Target{}, envLedger + " is not set"},
 		{"the emulator's name", func() map[string]string { m := without(envService); m[envService] = "localstack"; return m }(),
 			Target{}, envService + " is localstack"},
 		{"a bucket the sweep reaches", func() map[string]string { m := without(envBucket); m[envBucket] = testPrefix + "runner"; return m }(),
@@ -215,8 +217,8 @@ func TestFresh(t *testing.T) {
 		{testPrefix + strings.Repeat("A", freshLen), false},
 		{"other-" + strings.Repeat("a", freshLen+7), false},
 	} {
-		if got := fresh(c.name); got != c.want {
-			t.Errorf("fresh(%q) = %v, want %v", c.name, got, c.want)
+		if got := Fresh(c.name); got != c.want {
+			t.Errorf("Fresh(%q) = %v, want %v", c.name, got, c.want)
 		}
 	}
 }
@@ -226,7 +228,7 @@ func TestFresh(t *testing.T) {
 func TestReadVarsChecksTheTimeout(t *testing.T) {
 	full := map[string]string{
 		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
-		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "runner-bucket",
+		envKeyID: "AKIDFAKE", envSecret: "fake-secret", envBucket: "runner-bucket", envLedger: "/ledger",
 	}
 	for _, c := range []struct {
 		vars    map[string]string

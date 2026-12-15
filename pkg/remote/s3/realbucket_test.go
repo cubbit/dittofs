@@ -144,6 +144,13 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 					ApplyServerSideEncryptionByDefault: &types.ServerSideEncryptionByDefault{SSEAlgorithm: alg},
 				}}},
 			})
+			// decision: Scaleway answers an aws:kms default 400 InvalidArgument
+			// unless it names a key of its own key manager, which the run
+			// holds none of and may not make: the row records it refused, as
+			// a 501 is. Withdraw it once a run holds a KMS key per service.
+			if _, code := reply(err); r.tg.Service == serviceScaleway && alg == types.ServerSideEncryptionAwsKms && code == "InvalidArgument" {
+				t.Skipf("%s does not take a default encryption aws:kms without a key of its own: %v", r.tg.Service, err)
+			}
 			r.applied(t, "a default encryption "+string(alg), err)
 
 			def := r.defaultEncryption(t)
@@ -234,13 +241,21 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			ownKey, otherKey := r.healthKey(), neighbour+"control/health"
 			action := "s3:" + probeOp[d]
 
-			held := false
+			held, set := false, false
 			revoke := func() {
 				t.Helper()
 				_, err := r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
-					Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(r.tg.Bucket, r.ns, action)),
+					Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(arnResource(r.tg.Bucket, r.ns), action)),
 				})
+				// Scaleway refuses the ARN as malformed and takes the bare
+				// bucket/prefix form instead.
+				if _, code := reply(err); r.tg.Service == serviceScaleway && code == "MalformedPolicy" {
+					_, err = r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
+						Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(r.tg.Bucket+"/"+r.ns+"*", action)),
+					})
+				}
 				r.applied(t, "a bucket policy denying "+action+" on one prefix", err)
+				set = true
 
 				if !r.untilAccess(t, ownKey, d, true) {
 					if held {
@@ -263,6 +278,11 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 			}
 
 			t.Cleanup(func() {
+				// A policy the service refused was never set, and a service
+				// with no policies, as Cubbit DS3, refuses the delete too.
+				if !set {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 				defer cancel()
 				_, err := r.tg.Admin.DeleteBucketPolicy(ctx, &s3.DeleteBucketPolicyInput{Bucket: &r.tg.Bucket})

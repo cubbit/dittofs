@@ -172,11 +172,14 @@ func setting(ctx context.Context, v *verdict, f feature, err error, judge func()
 
 	switch {
 	case out == settingFailed:
-		if e := fromSDK(ctx, opSetting, recorded{}, nil, err); !errors.Is(e, remote.ErrNotFound) {
-			return e
+		e := fromSDK(ctx, opSetting, recorded{}, nil, err)
+		if errors.Is(e, remote.ErrNotFound) {
+			e = wrap(opSetting, http.StatusNotFound, "NoSuchKey", remote.ErrInvalid)
 		}
 
-		return wrap(opSetting, http.StatusNotFound, "NoSuchKey", remote.ErrInvalid)
+		// The read is named, since the step reads four settings and an
+		// answer alone does not say which one it was.
+		return fmt.Errorf("reading the bucket's %s: %w", f, e)
 	case out == settingRefused:
 		v.judge(f, false)
 	case judge == nil:

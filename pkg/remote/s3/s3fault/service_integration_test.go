@@ -5,18 +5,21 @@ package s3fault
 import (
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/cubbit/dittofs/pkg/remote/s3/internal/endpoint"
 )
@@ -29,7 +32,7 @@ import (
 // with its dial pinned there, and a bucket that exists there.
 func TestServiceWithoutTheVariablesIsLocalStack(t *testing.T) {
 	at, _ := LocalStack(t)
-	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket} {
+	for _, k := range []string{envService, envEndpoint, envRegion, envKeyID, envSecret, envBucket, envProfile, envLedger} {
 		t.Setenv(k, "")
 	}
 
@@ -85,7 +88,7 @@ func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 		for range 2 {
 			b := FreshBucket(t, target)
 			names = append(names, b.Name)
-			if !fresh(b.Name) {
+			if !Fresh(b.Name) {
 				t.Fatalf("FreshBucket named %q, want a name in the shape the sweep reaches", b.Name)
 			}
 			versioned(t, target.Admin, b.Name)
@@ -147,7 +150,7 @@ func TestNamespacesAreDistinctAndEmptied(t *testing.T) {
 // clock: before the leftovers were made they are another run's, still
 // going; after, a killed run's.
 func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	admin := target.Admin
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -186,31 +189,33 @@ func TestSweepDeletesOnlyOldLeftoversUnderItsPrefix(t *testing.T) {
 	}
 }
 
-// Service sweeps on its first call on a bucket in a test binary, and not
-// again on the next: a leftover made between the two calls is kept.
-func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
-	target := Service(t)
+// Service sweeps on its first call on a bucket in a test binary. Only
+// LocalStack is swept, and its target is a fresh bucket each call, so no
+// second call reaches a bucket already swept.
+func TestServiceSweepsOnItsFirstCall(t *testing.T) {
+	target := sweepTarget(t)
 	prefix := ownPrefix()
-	first, second := ownName(prefix), ownName(prefix)
+	first := ownName(prefix)
 	createBucket(t, target, first)
 	waitListed(t, target.Admin, prefix, first)
 
 	// The cutoff an hour ahead stands for the clock past a killed run's age.
-	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
+	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour), systemTransport, nil)
 	if !gone(t, got.Admin, first) {
 		t.Fatalf("after the first Service call: bucket %s kept, want the sweep to have deleted it", first)
 	}
+}
 
-	createBucket(t, target, second)
-	got = serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
-	if !got.Production() {
-		// LocalStack's target is a fresh bucket each call, which the sweep
-		// keys on, so a second call sweeps again there.
-		return
+// sweepTarget is Service's target for a row that runs the sweep, which lists
+// the account's buckets. It skips on a run keeping a ledger, which lists no
+// bucket it did not make.
+func sweepTarget(t *testing.T) Target {
+	t.Helper()
+	target := Service(t)
+	if target.Ledger != "" {
+		t.Skipf("%s is set: this run lists no bucket it did not make, and the sweep lists the account's", envLedger)
 	}
-	if !exists(t, got.Admin, second) {
-		t.Fatalf("after the second Service call: bucket %s deleted, want the sweep run only once per bucket", second)
-	}
+	return target
 }
 
 // ownPrefix is a prefix under testPrefix of this test's own, so the sweeps a
@@ -257,7 +262,7 @@ func waitListed(t *testing.T, admin *s3.Client, prefix, bucket string) {
 // A leftover the sweep cannot delete does not stop it: the other leftover is
 // deleted, and the error names the one kept.
 func TestSweepGoesPastALeftoverItCannotDelete(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, a, b := ownName(prefix), ownName(prefix), ownName(prefix)
@@ -344,7 +349,7 @@ func TestSweepKeepsALeftoverInAnotherRegion(t *testing.T) {
 // A leftover listed with no region is located before it is judged: the
 // sweep asks GetBucketLocation and deletes it, being in the target's region.
 func TestSweepLocatesALeftoverListedWithNoRegion(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -391,7 +396,7 @@ func TestInRegionLocatesABucketListedWithNoRegion(t *testing.T) {
 // A leftover listed with no region that is gone by the time the sweep
 // locates it counts as swept.
 func TestSweepTakesALeftoverGoneBeforeItIsLocatedAsSwept(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -410,7 +415,7 @@ func TestSweepTakesALeftoverGoneBeforeItIsLocatedAsSwept(t *testing.T) {
 // A leftover gone by the time the sweep deletes it, as one another sweep
 // deleted, counts as swept.
 func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	ft, tr := faulted(t, target)
 	prefix := ownPrefix()
 	own, leftover := ownName(prefix), ownName(prefix)
@@ -428,7 +433,7 @@ func TestSweepTakesALeftoverGoneAsSwept(t *testing.T) {
 // The sweep keeps an old bucket under its prefix that FreshBucket did not
 // make, as a runner's hand-made one.
 func TestSweepKeepsABucketNotInFreshBucketsShape(t *testing.T) {
-	target := Service(t)
+	target := sweepTarget(t)
 	prefix := ownPrefix()
 	own, handMade := ownName(prefix), prefix+"-runner"
 	for _, name := range []string{own, handMade} {
@@ -464,6 +469,69 @@ func TestCreateBucketTakesAlreadyOwnedAsCreated(t *testing.T) {
 	})
 	if !gone(t, target.Admin, name) {
 		t.Errorf("bucket %s after its test: still there, want it removed", name)
+	}
+}
+
+// deadlines is a transport that passes each request on and keeps, for each
+// DeleteObjects, the deadline its context carried and when it was sent.
+type deadlines struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	got  []sentWithin
+}
+
+type sentWithin struct{ sent, deadline time.Time }
+
+func (d *deadlines) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPost && req.URL.Query().Has("delete") {
+		dl, _ := req.Context().Deadline()
+		d.mu.Lock()
+		d.got = append(d.got, sentWithin{time.Now(), dl})
+		d.mu.Unlock()
+	}
+	return d.next.RoundTrip(req)
+}
+
+// A deletion of several pages gives each page its own deadline, pageTimeout
+// from when it starts, and none to the whole: each batch delete carries a
+// later deadline than the one before, so no shared deadline caps a cleanup of
+// many pages.
+func TestDeleteVersionsGivesEachPageItsOwnDeadline(t *testing.T) {
+	target := Service(t)
+	b := FreshBucket(t, target)
+	const keys = 2*batchLimit + 1 // three pages
+	var g errgroup.Group
+	g.SetLimit(16)
+	for i := range keys {
+		g.Go(func() error {
+			_, err := target.Admin.PutObject(t.Context(), &s3.PutObjectInput{Bucket: &b.Name, Key: aws.String(fmt.Sprintf("k%05d", i)), Body: strings.NewReader("")})
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatalf("putting %d keys: %v", keys, err)
+	}
+
+	rec := &deadlines{}
+	admin := adminClientVia(t, target, func(rt http.RoundTripper) http.RoundTripper { rec.next = rt; return rec })
+	if err := deleteVersions(t.Context(), admin, b.Name, "", time.Time{}); err != nil {
+		t.Fatalf("deleteVersions of %d keys: %v", keys, err)
+	}
+
+	if len(rec.got) != 3 {
+		t.Fatalf("batch deletes sent: %d, want 3, one a page", len(rec.got))
+	}
+	for i, s := range rec.got {
+		if s.deadline.IsZero() || s.deadline.Sub(s.sent) > pageTimeout {
+			t.Errorf("batch delete %d: deadline %v after it was sent, want one of at most %v", i, s.deadline.Sub(s.sent), pageTimeout)
+		}
+		if i > 0 && !s.deadline.After(rec.got[i-1].deadline) {
+			t.Errorf("batch delete %d's deadline is not after delete %d's: the pages share one deadline", i, i-1)
+		}
+	}
+	out, err := target.Admin.ListObjectsV2(t.Context(), &s3.ListObjectsV2Input{Bucket: &b.Name})
+	if err != nil || len(out.Contents) != 0 {
+		t.Errorf("after deleteVersions: %d keys left (%v), want none", len(out.Contents), err)
 	}
 }
 

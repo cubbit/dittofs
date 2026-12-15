@@ -361,7 +361,10 @@ var settingNotFound = map[feature]string{
 }
 
 // settingRead reads err, what the SDK returned for the read of setting f.
-// 404 with f's not-found code and 501 are settingNone; a 403 is
+// 404 with f's not-found code, 501, and 405 with the code NotImplemented are
+// settingNone. That is narrower than the batch probe, which also takes a bare
+// 405 and a 400 NotImplemented: a setting read so answered fails the open
+// rather than pass a setting nobody read. A 403 is
 // settingRefused unless its code is a credential's or the clock's, which fail
 // every call and not this read alone; any other error, 404 NoSuchBucket, 401,
 // a 3xx, a 5xx and a failure to send among them, is settingFailed.
@@ -372,7 +375,10 @@ func settingRead(f feature, err error) settingOutcome {
 
 	status, code := reply(err)
 	switch {
+	// Scaleway answers the tiering read, a setting it does not offer, 405
+	// NotImplemented.
 	case status == http.StatusNotImplemented,
+		status == http.StatusMethodNotAllowed && code == "NotImplemented",
 		status == http.StatusNotFound && code != "" && code == settingNotFound[f]:
 		return settingNone
 	case status == http.StatusForbidden && !slices.Contains(credentialCodes, code):

@@ -9,18 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
@@ -309,54 +305,10 @@ func (r *openRig) applied(t *testing.T, what string, err error) {
 
 	switch {
 	case err == nil:
-	case r.tg.Production() && unsupported(err):
+	case r.tg.Production() && refused(r.tg.Service, err):
 		t.Skipf("%s does not support %s: %v", r.tg.Service, what, err)
 	default:
 		t.Fatalf("setting %s on %s: %v", what, r.tg.Service, err)
-	}
-}
-
-// unsupported reports whether err is a service's answer that it does not
-// support a call or a value: 501 or 405, or the codes NotImplemented,
-// MethodNotAllowed and InvalidStorageClass.
-func unsupported(err error) bool {
-	if re, ok := errors.AsType[interface {
-		error
-		HTTPStatusCode() int
-	}](err); ok {
-		if c := re.HTTPStatusCode(); c == http.StatusNotImplemented || c == http.StatusMethodNotAllowed {
-			return true
-		}
-	}
-
-	apiErr, ok := errors.AsType[smithy.APIError](err)
-
-	return ok && slices.Contains([]string{"NotImplemented", "MethodNotAllowed", "InvalidStorageClass"}, apiErr.ErrorCode())
-}
-
-// Only an answer that the service does not support the call or the value
-// lets a production row skip; a throttle, a 5xx or a denial does not.
-func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
-	status := func(code int) error {
-		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
-			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: code}}, Err: errors.New("answered"),
-		}}
-	}
-	coded := func(code string) error { return &smithy.GenericAPIError{Code: code} }
-
-	for _, tc := range []struct {
-		err  error
-		want bool
-	}{
-		{status(501), true}, {status(405), true},
-		{coded("NotImplemented"), true}, {coded("MethodNotAllowed"), true}, {coded("InvalidStorageClass"), true},
-		{status(503), false}, {status(500), false}, {status(403), false},
-		{coded("SlowDown"), false}, {coded("AccessDenied"), false}, {coded("InternalError"), false},
-		{errors.New("a dial that failed"), false},
-	} {
-		if got := unsupported(tc.err); got != tc.want {
-			t.Errorf("unsupported(%v) = %v, want %v", tc.err, got, tc.want)
-		}
 	}
 }
 
@@ -399,8 +351,10 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	transition := func(string) []types.LifecycleRule {
 		return []types.LifecycleRule{{
 			ID: aws.String("archive"), Status: types.ExpirationStatusEnabled,
-			Filter:      &types.LifecycleRuleFilter{Prefix: aws.String("")},
-			Transitions: []types.Transition{{Days: aws.Int32(30), StorageClass: types.TransitionStorageClassGlacier}},
+			Filter: &types.LifecycleRuleFilter{Prefix: aws.String("")},
+			// 90 days, Scaleway's least for a GLACIER transition, which it
+			// refuses below that as a malformed rule.
+			Transitions: []types.Transition{{Days: aws.Int32(90), StorageClass: types.TransitionStorageClassGlacier}},
 		}}
 	}
 
@@ -457,9 +411,10 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	}
 }
 
-// For each bucket-setting read, 403 refuses naming its feature, 501 and a 404
-// with the setting's not-found code pass, and a 503 fails the open
-// ErrTransient after exactly one request of it.
+// For each bucket-setting read, 403 refuses naming its feature, 501, 405
+// NotImplemented and a 404 with the setting's not-found code pass, and a 503
+// fails the open ErrTransient after exactly one request of it, its error
+// naming the read.
 func TestOpenReadsEachSettingsReply(t *testing.T) {
 	for _, read := range []struct {
 		op string
@@ -473,7 +428,7 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 		for _, tc := range []struct {
 			status int
 			code   string
-		}{{403, "AccessDenied"}, {501, "NotImplemented"}, {404, settingNotFound[read.f]}, {503, "ServiceUnavailable"}} {
+		}{{403, "AccessDenied"}, {501, "NotImplemented"}, {405, "NotImplemented"}, {404, settingNotFound[read.f]}, {503, "ServiceUnavailable"}} {
 			if tc.status == 404 && tc.code == "" {
 				continue // versioning has no not-found code: S3 answers no status
 			}
@@ -488,7 +443,7 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 				switch tc.status {
 				case 403:
 					r.refused(t, s, err, []feature{read.f})
-				case 501, 404:
+				case 501, 405, 404:
 					if err != nil {
 						t.Fatalf("Open: %v, want a %d %s to pass", err, tc.status, tc.code)
 					}
@@ -497,6 +452,10 @@ func TestOpenReadsEachSettingsReply(t *testing.T) {
 				case 503:
 					if !errors.Is(err, remote.ErrTransient) || s != nil {
 						t.Errorf("Open = %v, %v; want nil and ErrTransient", s, err)
+					}
+
+					if want := "reading the bucket's " + read.f.String(); err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("Open's error %v does not name the read, want it to contain %q", err, want)
 					}
 
 					if n := len(requestsOf(r.tr, read.op)); n != 1 {

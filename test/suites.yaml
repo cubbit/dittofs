@@ -596,12 +596,15 @@ suites:
   # and a fresh bucket for each row that sets a bucket setting, beside the rows that pin a fact of
   # LocalStack's, which stay on it. Without DITTOFS_TEST_S3_ENDPOINT it exits 2 naming it. The
   # run holds real credentials, so go test writes to a private temporary file, moved into
-  # {out}/remote-service.txt and printed only once test/remote/credgrep.sh finds neither
-  # credential, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it. On a hit it
+  # {out}/remote-service.txt and printed only once test/remote/s3run's check, which loads the keys
+  # into its own memory as the tests do (from DITTOFS_TEST_S3_PROFILE's source, or the key
+  # variables), finds neither, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it.
+  # test/remote/run.sh runs the cell in a bucket of its own, deleted afterwards. On a hit it
   # prints the file's name alone, and the file is deleted, so nothing reaches the cell's log or
-  # {out} unchecked, even from a run killed before the grep. -count=1, as the test cache keys on the variables and a cached run reaches no
-  # service and sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the
-  # grep must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
+  # {out} unchecked, even from a run killed before the check. Without DITTOFS_TEST_S3_LEDGER, which
+  # run.sh sets, it exits 2: a production run never lists the account's buckets. -count=1, as the
+  # test cache keys on the variables and a cached run reaches no service; -v, as without it go test
+  # drops a passing row's t.Log, which the check must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
   # decision: manual, so it guards no change. Running it nightly needs, per service, a credential
   # allowed to create and delete buckets, or a pool of fresh buckets, held as CI secrets; the RFC 4
   # plan's §6.1 ledger row on the nightly service row moves it to nightly once CI holds them.
@@ -609,11 +612,16 @@ suites:
     cmd:
       - sh: |
           test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
+          test -n "${DITTOFS_TEST_S3_LEDGER:-}" || { echo "run it through test/remote/run.sh, which keeps the ledger of the buckets it makes" >&2; exit 2; }
+          # The rows that pin a fact of LocalStack's run on it beside the service's, under the
+          # localstack-https need; dt passes a need's variables to go-json cells only, so this
+          # defaults the address as test/remote/bench.sh does.
+          export LOCALSTACK_HTTPS_ENDPOINT=${LOCALSTACK_HTTPS_ENDPOINT:-https://localhost.localstack.cloud:4566}
           out={out}; umask 077; tmp=$(mktemp) || exit 2
           trap 'rm -f "$tmp"' EXIT
           trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
           go test -tags=integration,remote_service -p 1 -count=1 -v -timeout=6h ./pkg/remote/... ./internal/node/content/ > "$tmp" 2>&1; s=$?
-          test/remote/credgrep.sh "$tmp" remote-service.txt || exit $?
+          go run ./test/remote/s3run check "$tmp" remote-service.txt || exit 2
           mv "$tmp" "$out/remote-service.txt" || exit 2
           cat "$out/remote-service.txt"; exit $s
     tier: manual
