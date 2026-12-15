@@ -52,6 +52,7 @@ func TestKeysFromSource(t *testing.T) {
 		{"an AWS profile running a credential process", awsSource + "fake", "[fake]\ncredential_process = /bin/false\n", errTemporary.Error()},
 		{"aws: with no profile", awsSource, keys, "want aws:PROFILE or scw"},
 		{"an unknown source", "vault", keys, "want aws:PROFILE or scw"},
+		{"a key pasted as the source", fakeSecret, keys, "want aws:PROFILE or scw"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			awsFiles(t, c.files)
