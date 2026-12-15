@@ -135,6 +135,43 @@ func TestUserCreate(t *testing.T) {
 	}
 }
 
+// A create or an edit giving a user a uid another user holds is refused 409
+// exist under spec.uid, naming the uid, and writes nothing; a create taking
+// a held name is refused otherwise, under no uid field; an edit restating
+// the user's own uid is not refused.
+func TestUserUIDHeld(t *testing.T) {
+	s := serve(t, as(entity.RoleOperator, false))
+	victor, _ := s.createUser(t, apiv1.UserSpec{Name: "victor", UID: ptr(uint32(1000))}, "c-victor")
+	bob, tag := s.createUser(t, apiv1.UserSpec{Name: "bob", UID: ptr(uint32(1001))}, "c-bob")
+
+	for _, tc := range []struct {
+		name string
+		r    reply
+	}{
+		{"POST /users naming uid 1000", s.do(t, http.MethodPost, "/api/v1/users", jsonOf(t, map[string]any{"spec": apiv1.UserSpec{Name: "repro", UID: victor.Spec.UID}}), "Idempotency-Key", "c-repro")},
+		{"PATCH bob to uid 1000", s.do(t, http.MethodPatch, "/api/v1/users/"+bob.ID, `{"spec":{"uid":1000}}`, "If-Match", tag)},
+	} {
+		p := tc.r.problem(t)
+		if tc.r.status != http.StatusConflict || p.Code != "exist" || p.Field != "spec.uid" || !strings.Contains(p.Detail, "uid 1000") {
+			t.Errorf("%s: answered %d code %q field %q detail %q, want 409 exist under spec.uid naming uid 1000", tc.name, tc.r.status, p.Code, p.Field, p.Detail)
+		}
+	}
+	if n := s.userCount(t); n != 3 {
+		t.Errorf("users stored after the refusals: %d, want the installation's administrator, victor and bob alone", n)
+	}
+	if rec, _ := s.userRecord(t, bob.ID); uidOf(rec) != "1001" {
+		t.Errorf("bob's stored uid: %q, want 1001 kept", uidOf(rec))
+	}
+
+	r := s.do(t, http.MethodPost, "/api/v1/users", jsonOf(t, map[string]any{"spec": apiv1.UserSpec{Name: "victor", UID: ptr(uint32(1002))}}), "Idempotency-Key", "c-victor-2")
+	if p := r.problem(t); r.status != http.StatusConflict || p.Field == "spec.uid" {
+		t.Errorf("POST /users naming victor's name: answered %d code %q field %q, want 409 under no uid field", r.status, p.Code, p.Field)
+	}
+	if r := s.do(t, http.MethodPatch, "/api/v1/users/"+bob.ID, `{"spec":{"uid":1001,"disabled":true}}`, "If-Match", tag); r.status != http.StatusOK {
+		t.Errorf("PATCH bob restating its own uid: answered %d %s, want 200", r.status, r.body)
+	}
+}
+
 func uidOf(u entity.User) string {
 	for _, id := range u.IDs {
 		if id.Scheme == entity.SchemeUID {
