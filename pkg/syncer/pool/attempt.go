@@ -146,10 +146,10 @@ type loop struct {
 	wg       sync.WaitGroup // the tries started, a slow-tail one running on included
 
 	// A get's, on the caller's goroutine: the time in the store's Get since
-	// the worker was last dispatched, whether anything reached the caller,
-	// and whether the last try's error did.
+	// the worker was last dispatched, and whether the last try's error
+	// reached the caller. Whether anything did is lastTry.yielded, written
+	// on this goroutine alone.
 	inStore time.Duration
-	yielded bool
 	passed  bool
 }
 
@@ -298,7 +298,7 @@ func (l *loop) run(ctx context.Context) error {
 			err = fmt.Errorf("syncer: %w: store %q: %s of block %x: %s", remote.ErrTransient, l.cl.f.store.name, l.op(), l.name, rule)
 		}
 		l.last = err
-		if l.yielded {
+		if tr.yielded {
 			// A get that yielded anything is not retried: a retry would
 			// yield its chunks again. Its error is reported once.
 			return l.ended(ctx, err)
@@ -549,6 +549,9 @@ func (l *loop) try(tr *try, slow *time.Duration) (cut bool) {
 	if l.dir == remote.DirGet {
 		c := make(chan bool, 1)
 		go func() { c <- l.watch(tr, slow) }()
+		// decision: a try abandoned by a panic in the caller's loop body
+		// hands health no outcome, as a slow-tail cut hands none: it says
+		// nothing about the store.
 		err := errAbandoned
 		defer func() {
 			l.finish(tr, err)
@@ -669,7 +672,7 @@ func (l *loop) slowTail(tr *try) bool {
 	h.mu.Lock()
 	// A get marks what it yields under the lock, so one granted a cut has
 	// yielded nothing: an error the store gave before any byte included.
-	granted := !tr.returned.Load() && !tr.yielded && tr.sh.tail.allow(h.clock.Elapsed()) // now read under the lock
+	granted := !tr.returned.Load() && !tr.yielded && tr.sh.tail.allow(h.clock.Elapsed())
 	if granted {
 		// It runs on without the slot, so it leaves the tries the
 		// watchdog folds, charged up to its cut, and is no longer judged:
@@ -754,7 +757,7 @@ func (h *half) chargeInflight(tr *try, now time.Duration) {
 // reports whether it may be yielded: not once a rule or the caller's ctx
 // ended the try, even with a chunk read before the end. A trip and the
 // slow-tail rule's cut are made under the same lock, so a try they ended
-// yields nothing after it, and one that yielded is never cut as a slow tail.
+// yields nothing after it.
 // The bytes it moved stay its own, carried into its window's next unpaused
 // fold.
 func (h *half) pauseWindow(tr *try) bool {
@@ -768,8 +771,8 @@ func (h *half) pauseWindow(tr *try) bool {
 	return true
 }
 
-// resumeWindow restarts tr's window and its time in flight once its caller handed
-// the chunk back.
+// resumeWindow restarts tr's window and its time in flight once its caller
+// handed the chunk back.
 func (h *half) resumeWindow(tr *try) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

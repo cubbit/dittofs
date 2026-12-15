@@ -79,13 +79,12 @@ func (l *loop) get(ctx context.Context, m remote.Meter, want []remote.ChunkRange
 		now := h.clock.Elapsed()
 		l.inStore += now - pulled
 		pulled = now
-		if err != nil && (ctx.Err() != nil || !l.yielded && classify(err, remote.DirGet).retry != noRetry) {
+		if err != nil && (ctx.Err() != nil || !tr.yielded && classify(err, remote.DirGet).retry != noRetry) {
 			return err
 		}
 		if !h.pauseWindow(tr) {
 			return ctx.Err()
 		}
-		l.yielded = true
 		ok := yield(ch, err)
 		h.resumeWindow(tr)
 		pulled = h.clock.Elapsed()
