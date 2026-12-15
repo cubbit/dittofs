@@ -159,13 +159,13 @@ func TestUserUIDHeld(t *testing.T) {
 	if n := s.userCount(t); n != 3 {
 		t.Errorf("users stored after the refusals: %d, want the installation's administrator, victor and bob alone", n)
 	}
-	if rec, _ := s.userRecord(t, bob.ID); uidOf(rec) != "1001" {
-		t.Errorf("bob's stored uid: %q, want 1001 kept", uidOf(rec))
+	if rec, ok := s.userRecord(t, bob.ID); !ok || uidOf(rec) != "1001" {
+		t.Errorf("bob's stored record: found %v, uid %q; want bob holding uid 1001", ok, uidOf(rec))
 	}
 
 	r := s.do(t, http.MethodPost, "/api/v1/users", jsonOf(t, map[string]any{"spec": apiv1.UserSpec{Name: "victor", UID: ptr(uint32(1002))}}), "Idempotency-Key", "c-victor-2")
-	if p := r.problem(t); r.status != http.StatusConflict || p.Field == "spec.uid" {
-		t.Errorf("POST /users naming victor's name: answered %d code %q field %q, want 409 under no uid field", r.status, p.Code, p.Field)
+	if p := r.problem(t); r.status != http.StatusConflict || p.Code != "already_exists" || p.Field == "spec.uid" {
+		t.Errorf("POST /users naming victor's name: answered %d code %q field %q, want 409 already_exists under no uid field", r.status, p.Code, p.Field)
 	}
 	if r := s.do(t, http.MethodPatch, "/api/v1/users/"+bob.ID, `{"spec":{"uid":1001,"disabled":true}}`, "If-Match", tag); r.status != http.StatusOK {
 		t.Errorf("PATCH bob restating its own uid: answered %d %s, want 200", r.status, r.body)

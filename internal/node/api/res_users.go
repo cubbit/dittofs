@@ -94,7 +94,7 @@ func kerberosNeedsUID(before, after entity.ProtocolIDs) error {
 }
 
 // uidFree refuses, 409 exist under spec.uid, a write giving u a uid another
-// user or machine holds, read tracked in tx, so the refusal names the uid
+// user holds, read tracked in tx, so the refusal names the uid
 // rather than leaving the store's to read as the name being taken.
 //
 // decision: the holder is not named, and a holder hidden from the caller is
