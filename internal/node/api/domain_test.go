@@ -861,6 +861,8 @@ func TestDomainOperationsRecordTheirTarget(t *testing.T) {
 		{"by name and SID", `{"name":"bob","sid":"S-1-5-21-1-2-3-1105"}`, "name"},
 		{"by neither", `{}`, "name"},
 		{"by a SID that does not parse", `{"sid":"S-1-x"}`, "sid"},
+		{"by a SID of 16 sub-authorities", `{"sid":"S-1-5` + strings.Repeat("-1", 16) + `"}`, "sid"},
+		{"by S-1-5-18 and 256 more sub-authorities", `{"sid":"S-1-5-18` + strings.Repeat("-1", 256) + `"}`, "sid"},
 	} {
 		if r := d.do(t, http.MethodPost, resolvePath, tc.body, "Idempotency-Key", tc.name); r.status != http.StatusBadRequest || r.problem(t).Field != tc.field {
 			t.Errorf("resolve-principal %s: answered %d %s, want 400 naming %s", tc.name, r.status, r.body, tc.field)

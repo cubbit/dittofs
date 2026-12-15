@@ -2,6 +2,7 @@ package sid
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -81,6 +82,38 @@ func TestParseSIDStringErrors(t *testing.T) {
 			_, err := ParseSIDString(tt.input)
 			if err == nil {
 				t.Errorf("ParseSIDString(%q) should fail", tt.input)
+			}
+		})
+	}
+}
+
+// A SID string holds at most fifteen sub-authorities: one more is refused, and
+// so is a count past 255, never read as the SID its low eight bits leave.
+func TestParseSIDStringSubAuthorityLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		subs  int // the sub-authorities read; 0 when refused
+	}{
+		{"15", "S-1-5" + strings.Repeat("-1", 15), 15},
+		{"16", "S-1-5" + strings.Repeat("-1", 16), 0},
+		{"255", "S-1-5" + strings.Repeat("-1", 255), 0},
+		{"256, a count of 0 in eight bits", "S-1-5-" + strings.Repeat("1-", 255) + "18", 0},
+		{"257, a count of 1 in eight bits", "S-1-5-18-" + strings.Repeat("1-", 255) + "1", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseSIDString(tt.input)
+			if tt.subs == 0 {
+				if err == nil {
+					t.Fatalf("ParseSIDString of %s sub-authorities = %s, want it refused", tt.name, FormatSID(got))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseSIDString of %s sub-authorities: %v", tt.name, err)
+			}
+			if int(got.SubAuthorityCount) != tt.subs || FormatSID(got) != tt.input {
+				t.Errorf("ParseSIDString(%q) = %s of count %d, want count %d", tt.input, FormatSID(got), got.SubAuthorityCount, tt.subs)
 			}
 		})
 	}

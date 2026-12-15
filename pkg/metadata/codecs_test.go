@@ -364,7 +364,9 @@ func TestUserUnknownRole(t *testing.T) {
 func TestKrbLinkedRefused(t *testing.T) {
 	good := sidBytes("S-1-5-21-1-2-3-1104")
 	var sixteen bytes.Buffer // S-1-5-21-1-2-3-1104 and eleven more sub-authorities, past the fifteen a SID holds
-	s := authsid.ParseSIDMust("S-1-5-21-1-2-3-1104-1-2-3-4-5-6-7-8-9-10-11")
+	s := authsid.ParseSIDMust("S-1-5-21-1-2-3-1104-1-2-3-4-5-6-7-8-9-10")
+	s.SubAuthorities = append(s.SubAuthorities, 11)
+	s.SubAuthorityCount++
 	authsid.EncodeSID(&sixteen, s)
 	for name, linked := range map[string]string{
 		"cut short":               good[:len(good)-1],

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"hash/crc32"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf16"
 
@@ -233,11 +235,26 @@ func (w *ndr) strData(s string) {
 	w.pad4()
 }
 
-// sid writes an RPC_SID, its conformant count first.
+// sidHeadFields are a SID string's fields before its sub-authorities: the S,
+// the revision and the identifier authority.
+const sidHeadFields = 3
+
+// sid writes an RPC_SID, its conformant count first. s may spell more
+// sub-authorities than a SID holds, for a PAC that is to be refused.
 func (w *ndr) sid(s string) {
-	p := sid.ParseSIDMust(s)
-	w.u32(uint32(p.SubAuthorityCount))
-	sid.EncodeSID(&w.Buffer, p)
+	fields := strings.Split(s, "-")
+	head, subs := sid.ParseSIDMust(strings.Join(fields[:sidHeadFields], "-")), fields[sidHeadFields:]
+	w.u32(uint32(len(subs))) //nolint:gosec // a test's SID is far under 1<<32 fields
+	w.WriteByte(head.Revision)
+	w.WriteByte(byte(len(subs))) //nolint:gosec // past 255 the count wraps, as the PAC it stands for would have it
+	w.Write(head.IdentifierAuthority[:])
+	for _, sub := range subs {
+		v, err := strconv.ParseUint(sub, 10, 32)
+		if err != nil {
+			panic(err)
+		}
+		w.u32(uint32(v))
+	}
 }
 
 func (w *ndr) groups(gs []GroupRID) {
