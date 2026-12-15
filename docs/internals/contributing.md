@@ -477,13 +477,14 @@ instance in the legend. `10. Node State` and `20. Performance` draw one host's n
 series, picked by their `Host` selector.
 
 `50. Journal` (`50-journal.json`) follows the journal's throughput, sync,
-reclaim and errors; `60. Journal Traces` (`60-journal-traces.json`) shows the
-journal's virtual-root spans, their duration heatmap and quantiles, and a
-trace waterfall filtered to the journal. NFS and SMB mounts are deliberately
-left out of the node-exporter panels, by the flags our node exporter is
-started with rather than by the panels: a DittoFS mount under benchmark
-doesn't get FSSTAT'd on every scrape and can't hang a scrape on a stuck
-mount.
+reclaim and errors, and charts files with held extents plus the offload
+backlog (oldest unoffloaded age and unoffloaded bytes by share); `60. Journal
+Traces` (`60-journal-traces.json`) shows the journal's virtual-root spans,
+their duration heatmap and quantiles, and a trace waterfall filtered to the
+journal. NFS and SMB mounts are deliberately left out of the node-exporter
+panels, by the flags our node exporter is started with rather than by the
+panels: a DittoFS mount under benchmark doesn't get FSSTAT'd on every scrape
+and can't hang a scrape on a stuck mount.
 
 `80. VFS and NFS` (`80-vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: requests in flight, caches,

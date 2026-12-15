@@ -837,6 +837,187 @@
         "x": 0,
         "y": 23
       },
+      "id": 16,
+      "panels": [],
+      "title": "Backlog",
+      "type": "row"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Age of the oldest held extent not yet offloaded. Zero when no dirty content has a known write time; content restored at a restart carries none and is not counted, so after a restart the age can read low or zero. A steady rise means offload is behind.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 24
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_oldest_dirty_seconds{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} oldest unoffloaded",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Oldest unoffloaded data",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Files with at least one held extent, including already-offloaded extents.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 24
+      },
+      "id": 18,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace((dittofs_journal_files{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} files with held extents",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Files with held extents",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Unoffloaded bytes per share, capped to the worst 20 shares (RFC 25 \u00a72.5). A share leaving the cap or a tag with no share is missing, not zero; a share returning within the 5-minute span is joined by a line. Do not sum the lines to obtain a total; the journal-level total is in Capacity detail on System Limits.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 24
+      },
+      "id": 19,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "label_replace(label_replace((dittofs_journal_share_dirty_bytes{instance=~\"$instance\",pid=~\"$node\",journal=~\"$journal\",share=~\"$share\",share!=\"\"}), \"journal\", \"journal $1\", \"journal\", \"(.{8}).*\"), \"share\", \"share $1\", \"share\", \"(.{8})-.*\")",
+          "format": "time_series",
+          "instant": false,
+          "legendFormat": "{{instance}} {{cell}} {{pid}} {{journal}} {{share}} unoffloaded",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Unoffloaded bytes by share",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 32
+      },
       "id": 9,
       "panels": [],
       "title": "Errors and refusals",
@@ -1202,7 +1383,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 24
+        "y": 33
       },
       "id": 10,
       "options": {
@@ -1297,7 +1478,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 31
+        "y": 40
       },
       "id": 11,
       "options": {
@@ -1418,7 +1599,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 31
+        "y": 40
       },
       "id": 12,
       "options": {
@@ -1487,7 +1668,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 39
+        "y": 48
       },
       "id": 13,
       "options": {
@@ -1543,7 +1724,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 39
+        "y": 48
       },
       "id": 14,
       "options": {
@@ -1651,7 +1832,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 47
+        "y": 56
       },
       "id": 15,
       "options": {

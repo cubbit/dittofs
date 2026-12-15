@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -152,6 +153,46 @@ func TestJournalDashboardsUseExportedSeries(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestJournalDashboardShowsOffloadBacklog fails when the journal dashboard
+// stops charting the offload backlog series the node exports.
+func TestJournalDashboardShowsOffloadBacklog(t *testing.T) {
+	t.Parallel()
+	dashboard := readDashboard(t, "50-journal.json")
+	var have []string
+	walkPanels(dashboard.Panels, func(p grafanaPanel) {
+		for _, target := range p.Targets {
+			for _, loc := range journalSeriesName.FindAllStringIndex(target.Expr, -1) {
+				if loc[1] < len(target.Expr) && (target.Expr[loc[1]] == '.' || target.Expr[loc[1]] == '*') {
+					continue
+				}
+				have = append(have, target.Expr[loc[0]:loc[1]])
+			}
+		}
+	})
+	for _, want := range []string{
+		"dittofs_journal_oldest_dirty_seconds",
+		"dittofs_journal_files",
+		"dittofs_journal_share_dirty_bytes",
+	} {
+		if !slices.Contains(have, want) {
+			t.Errorf("50-journal.json: no panel queries %s", want)
+		}
+	}
+	walkPanels(dashboard.Panels, func(p grafanaPanel) {
+		for _, target := range p.Targets {
+			if !strings.Contains(target.Expr, "dittofs_journal_share_dirty_bytes") {
+				continue
+			}
+			if !strings.Contains(target.Expr, `share!=""`) {
+				t.Errorf("50-journal.json: panel %q must exclude the unlabelled share total", p.Title)
+			}
+			if !strings.Contains(target.Expr, `share=~"$share"`) {
+				t.Errorf("50-journal.json: panel %q must honour the $share variable", p.Title)
+			}
+		}
+	})
 }
 
 // renderedJournal is the journal label the dashboards show: "journal " and
