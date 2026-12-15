@@ -565,13 +565,16 @@ func (l *loop) try(tr *try, slow *time.Duration) (cut bool) {
 }
 
 // finish ends tr with the error its call of attempt returned: no rule
-// cancels it from here on, and the watchdog stops folding it.
+// cancels it from here on, and the watchdog stops folding it. Its ctx is
+// released, a cause a rule set kept, so no try outlives its call in its
+// caller's ctx.
 func (l *loop) finish(tr *try, err error) {
 	tr.returned.Store(true)
 	l.h.mu.Lock()
 	l.h.untrack(tr)
 	l.h.mu.Unlock()
 	tr.err = err
+	tr.cancel(nil)
 	close(tr.done)
 }
 

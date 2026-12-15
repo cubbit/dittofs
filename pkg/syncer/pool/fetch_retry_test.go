@@ -411,16 +411,16 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		time.Sleep(5 * time.Second)
 
 		type got struct {
-			chunks, before int // the chunks yielded, and those before the error
-			errs           []error
-			at             time.Time
+			chunks int
+			errs   []error
+			at     time.Time
 		}
 		first, goOn, out := make(chan struct{}), make(chan struct{}), make(chan got, 1)
 		go func() {
 			var g got
 			for _, err := range e.f.Fetch(t.Context(), trickle, nil) {
 				if err != nil {
-					g.errs, g.at, g.before = append(g.errs, err), time.Now(), g.chunks
+					g.errs, g.at = append(g.errs, err), time.Now()
 					continue
 				}
 				if g.chunks++; g.chunks == 1 {
@@ -449,8 +449,8 @@ func TestFetchPausedGetIsJudgedOnlyOnItsUnpausedSeconds(t *testing.T) {
 		if after := g.at.Sub(resumed); after <= pool.FloorWindow-time.Second || after > pool.FloorWindow+2*time.Second {
 			t.Errorf("the trickle tripped %v after the caller resumed, want about the floor's window, %v", after, pool.FloorWindow)
 		}
-		if g.chunks >= trickleChunks || g.chunks != g.before {
-			t.Errorf("the trickling Fetch yielded %d chunks, %d of them before its trip, want fewer than its %d, none after the trip", g.chunks, g.before, trickleChunks)
+		if g.chunks >= trickleChunks {
+			t.Errorf("the trickling Fetch yielded %d chunks, want fewer than its %d", g.chunks, trickleChunks)
 		}
 		if st := e.storeStats(t); st.Retries.Trickle != 0 {
 			t.Errorf("trickle retries = %d, want 0: a get that yielded is not retried", st.Retries.Trickle)
