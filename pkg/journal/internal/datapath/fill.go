@@ -86,7 +86,8 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	payload += int64(len(gaps)-1) * (segment.RecordBytes(0) + 7)
 	last := gaps[len(gaps)-1]
 	stream := c.streams.For(id)
-	grant, err := c.cap.Take(ctx, capacity.Request{
+	var grant capacity.Grant
+	if err := c.cap.TakeInto(ctx, capacity.Request{
 		Tag:        s.Tag,
 		File:       id,
 		Stream:     c.streams.IndexFor(id),
@@ -94,8 +95,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 		Payload:    payload,
 		ShareLimit: s.Limit(),
 		Fill:       true,
-	})
-	if err != nil {
+	}, &grant); err != nil {
 		return 0, err
 	}
 	defer grant.Release()

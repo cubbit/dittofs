@@ -32,6 +32,15 @@ func (d *Durability) Marks() []core.SyncMark {
 	return nil
 }
 
+// MarksView returns Marks without copying; the caller must not mutate or
+// retain the slice, which a concurrent RaiseMarks may replace.
+func (d *Durability) MarksView() []core.SyncMark {
+	if p := d.lastMarks.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // RaiseMarks raises each stream's entry of the figure to the mark given for
 // it where that mark is newer, and adds a stream the figure has no entry for.
 // A mark not newer than the entry changes nothing. Concurrent calls merge:
@@ -46,20 +55,28 @@ func (d *Durability) RaiseMarks(marks []core.SyncMark) {
 		if old != nil {
 			cur = *old
 		}
-		next := slices.Clone(cur)
 		changed := false
+		for _, m := range marks {
+			i, found := slices.BinarySearchFunc(cur, m.Stream, func(e core.SyncMark, s uint32) int { return cmp.Compare(e.Stream, s) })
+			if !found || d.markNewer(m, cur[i]) {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return
+		}
+		next := slices.Clone(cur)
 		for _, m := range marks {
 			i, found := slices.BinarySearchFunc(next, m.Stream, func(e core.SyncMark, s uint32) int { return cmp.Compare(e.Stream, s) })
 			switch {
 			case !found:
 				next = slices.Insert(next, i, m)
-				changed = true
 			case d.markNewer(m, next[i]):
 				next[i] = m
-				changed = true
 			}
 		}
-		if !changed || d.lastMarks.CompareAndSwap(old, &next) {
+		if d.lastMarks.CompareAndSwap(old, &next) {
 			return
 		}
 	}

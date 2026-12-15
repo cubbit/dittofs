@@ -96,7 +96,8 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	if c.beforeResolve != nil {
 		c.beforeResolve()
 	}
-	placed, gaps := c.index.Span(id, core.Extent{Off: off, Len: int64(len(p))})
+	var placedBuf [4]index.Placed
+	placed, gaps := c.index.SpanInto(id, core.Extent{Off: off, Len: int64(len(p))}, placedBuf[:0], nil)
 	if c.beforeRead != nil {
 		c.beforeRead()
 	}

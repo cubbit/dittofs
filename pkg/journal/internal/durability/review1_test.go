@@ -201,7 +201,7 @@ func TestASyncThatEndsEarlyStillReportsTheMarksItTook(t *testing.T) {
 	for i := range ws {
 		ws[i].targets, ws[i].owed = ws[i].st.targetsOf(ids)
 	}
-	err := r.d.await(context.Background(), ws, true)
+	err := r.d.await(context.Background(), ws, ids, true)
 	var se *core.SyncError
 	if !errors.As(err, &se) || !slices.Contains(se.Files, f) {
 		t.Fatalf("await = %v, want the SyncError naming f, whose mark it took", err)

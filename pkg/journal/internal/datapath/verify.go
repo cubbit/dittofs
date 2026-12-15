@@ -743,10 +743,17 @@ func (c *Core) verifyUnindexed(folded *index.Index, out *VerifyReport) {
 		if len(es) == 0 {
 			continue
 		}
+		if c.beforeVerifyUnindexed != nil {
+			c.beforeVerifyUnindexed()
+		}
+		// The append domain serializes this read with the append-before-publish
+		// window, so a record folded from disk cannot be reported unindexed.
+		unlock := c.domains.Lock(id)
 		// The live entries answer once per file, not per expectation: the
 		// fold holds many placements of one file, and the read-out is a
 		// copy — the O(N²) of a per-expectation re-read buys nothing.
 		live := c.index.FileEntries(id)
+		unlock()
 		for _, e := range es {
 			if e.Kind != index.EntryHeld {
 				continue

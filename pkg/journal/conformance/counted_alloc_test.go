@@ -17,14 +17,22 @@ import (
 const (
 	// Exactly what one warm WriteAt spent when TestCounted_AllocationsPerCall
 	// measured it here; the proof test fails anything added above this.
-	maxWriteAllocs = 5.0
+	maxWriteAllocs = 4.0
 	// Exactly what one ReadAt of held bytes spent when
 	// TestCounted_AllocationsPerCall measured it here.
-	maxReadAllocs = 2.0
+	maxReadAllocs = 1.0
 	// Exactly what one Stats spends now that it reads maintained counters
 	// and takes none of the locks a write takes; any allocation added past it
 	// fails the check the same way.
-	maxStatsAllocs = 13.0
+	maxStatsAllocs = 3.0
+	// Exactly what one Extents of one held extent spent when
+	// TestCounted_OtherCallsAllocations measured it here.
+	maxExtentsAllocs = 1.0
+	// Exactly what one clean Sync naming one file spent when
+	// TestCounted_OtherCallsAllocations measured it here.
+	maxSyncCleanAllocs = 3.0
+	// Exactly what one Reserve and its Close spent.
+	maxReserveAllocs = 1.0
 )
 
 // allocRig is the fixture the allocation checks measure against, with the
@@ -79,13 +87,65 @@ func newAllocRig(t *testing.T) *allocRig {
 // bound, however the samples fall.
 func allocsPerCall(t *testing.T, r *allocRig, op string, call func()) float64 {
 	t.Helper()
+	return allocsOf(t, r.f, call)
+}
 
-	quiet(t, r.f)
+// allocsOf waits for f's background work to go quiet and returns the least of
+// five testing.AllocsPerRun samples of call.
+func allocsOf(t *testing.T, f *journaltest.Fixture, call func()) float64 {
+	t.Helper()
+
+	quiet(t, f)
 	least := testing.AllocsPerRun(10, call)
 	for range 4 {
 		least = min(least, testing.AllocsPerRun(10, call))
 	}
 	return least
+}
+
+// otherAllocRig is the fixture the other production calls are measured on: one
+// file written and synced, so its Sync is clean and its extents are held.
+type otherAllocRig struct {
+	f                           *journaltest.Fixture
+	syncClean, extents, reserve func()
+}
+
+func newOtherAllocRig(t *testing.T) *otherAllocRig {
+	t.Helper()
+
+	f := journaltest.New(t)
+	ctx := t.Context()
+	h := f.Share(0)
+	id := journaltest.File(0)
+	write(t, h, id, 0, pattern("counted-clean", countedWrite))
+	if _, err := h.Sync(ctx, id); err != nil {
+		stub(t, "Sync", err)
+		t.Fatalf("one sync of the written file: %v", err)
+	}
+	if _, err := h.Extents(id); err != nil {
+		stub(t, "Extents", err)
+		t.Fatalf("one read of the held extents: %v", err)
+	}
+	res, err := h.Reserve(1024, 1)
+	if err != nil {
+		stub(t, "Reserve", err)
+		t.Fatalf("one reservation: %v", err)
+	}
+	if err := res.Close(); err != nil {
+		stub(t, "Reservation.Close", err)
+		t.Fatalf("one reservation close: %v", err)
+	}
+	return &otherAllocRig{
+		f:         f,
+		syncClean: func() { _, _ = h.Sync(ctx, id) },
+		extents:   func() { _, _ = h.Extents(id) },
+		reserve: func() {
+			r, err := h.Reserve(1024, 1)
+			if err == nil {
+				_ = r.Close()
+			}
+		},
+	}
 }
 
 // allocLeak receives the proof's injected allocation, so no compiler can
@@ -139,6 +199,60 @@ func TestCounted_AllocationsPerCallFailsWithOneAdded(t *testing.T) {
 			t.Fatalf("%s spends %.0f allocations per call, already above its pinned %.0f: the calibration fails", tc.op, got, tc.bound)
 		}
 		if got := allocsPerCall(t, r, tc.op+" with one allocation added", func() {
+			tc.call()
+			allocLeak = make([]byte, 8)
+		}); got <= tc.bound {
+			t.Fatalf("%s with one deliberate allocation added spends %.0f per call, at or below its pinned %.0f: the bound carries slack", tc.op, got, tc.bound)
+		}
+	}
+}
+
+// TestCounted_OtherCallsAllocations checks the other hot production calls that
+// are not part of RFC 1 §9.7's counted row: Extents, a clean Sync and
+// Reserve/Close.
+func TestCounted_OtherCallsAllocations(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes allocation counts")
+	}
+	r := newOtherAllocRig(t)
+
+	e := allocsOf(t, r.f, r.extents)
+	s := allocsOf(t, r.f, r.syncClean)
+	rv := allocsOf(t, r.f, r.reserve)
+	t.Logf("allocations per call: Extents %.0f, clean Sync %.0f, Reserve+Close %.0f", e, s, rv)
+
+	if e > maxExtentsAllocs {
+		t.Fatalf("Extents spends %.0f allocations per call, above the pinned %.0f", e, maxExtentsAllocs)
+	}
+	if s > maxSyncCleanAllocs {
+		t.Fatalf("clean Sync spends %.0f allocations per call, above the pinned %.0f", s, maxSyncCleanAllocs)
+	}
+	if rv > maxReserveAllocs {
+		t.Fatalf("Reserve+Close spends %.0f allocations per call, above the pinned %.0f", rv, maxReserveAllocs)
+	}
+}
+
+// TestCounted_OtherCallsAllocationsFailWithOneAdded proves the other calls'
+// bounds carry no slack: one allocation added inside the call trips each.
+func TestCounted_OtherCallsAllocationsFailWithOneAdded(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector changes allocation counts")
+	}
+	r := newOtherAllocRig(t)
+
+	for _, tc := range []struct {
+		op    string
+		bound float64
+		call  func()
+	}{
+		{"Extents", maxExtentsAllocs, r.extents},
+		{"clean Sync", maxSyncCleanAllocs, r.syncClean},
+		{"Reserve+Close", maxReserveAllocs, r.reserve},
+	} {
+		if got := allocsOf(t, r.f, tc.call); got > tc.bound {
+			t.Fatalf("%s spends %.0f allocations per call, already above its pinned %.0f: the calibration fails", tc.op, got, tc.bound)
+		}
+		if got := allocsOf(t, r.f, func() {
 			tc.call()
 			allocLeak = make([]byte, 8)
 		}); got <= tc.bound {

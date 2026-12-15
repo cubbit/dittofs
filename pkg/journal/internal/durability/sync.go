@@ -190,11 +190,22 @@ type Config struct {
 	Absent func(core.SegmentID) bool
 }
 
+// syncDurationBoundCount is the number of bounds of the sync duration
+// histogram; one more bucket holds everything above the last bound.
+const syncDurationBoundCount = 7
+
 // SyncDurationBounds are the upper bounds of the sync duration histogram's
 // buckets; the last bucket counts everything above the last bound.
-var SyncDurationBounds = []time.Duration{
+var SyncDurationBounds = [syncDurationBoundCount]time.Duration{
 	time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond,
 	50 * time.Millisecond, 100 * time.Millisecond, 500 * time.Millisecond, time.Second,
+}
+
+// syncDurationStorage holds a Stats histogram's bounds and counts in one
+// allocation, so a reader copies both without allocating each slice separately.
+type syncDurationStorage struct {
+	bounds [syncDurationBoundCount]time.Duration
+	counts [syncDurationBoundCount + 1]uint64
 }
 
 // Histogram is a copy of a duration histogram: Counts has len(Bounds)+1
@@ -1468,9 +1479,11 @@ func (d *Durability) Stats() Part {
 	made := d.snapshot()
 
 	// The read-only state is one atomic load: no lock a write holds is taken.
+	hist := new(syncDurationStorage)
+	copy(hist.bounds[:], SyncDurationBounds[:])
 	p := Part{ReadOnly: d.ReadOnlyState(), SyncDuration: Histogram{
-		Bounds: append([]time.Duration(nil), SyncDurationBounds...),
-		Counts: make([]uint64, len(SyncDurationBounds)+1),
+		Bounds: hist.bounds[:],
+		Counts: hist.counts[:],
 	}}
 	var last *failStamp
 	for _, st := range made {
@@ -1648,7 +1661,9 @@ type cand struct {
 // takes, whose record never comes back, unlike a re-appended header-only
 // record. The mark settle sets still tells the file's calls.
 type work struct {
-	st      *stream
+	st *stream
+	// ids is only for the beforeWait hook; production await takes ids
+	// separately so the caller's slice does not escape.
 	ids     []core.FileID
 	targets []target
 	cands   []cand
@@ -1763,9 +1778,13 @@ func (d *Durability) Sync(ctx context.Context, ids ...core.FileID) ([]core.SyncM
 	// Every stream is consulted, also one with no target of the call: a failed
 	// window leaves the report for a file it lost a record of, and the record
 	// is no target by then.
-	var ws []work
-	for _, st := range d.snapshot() {
-		w := work{st: st, ids: ids}
+	made := d.snapshot()
+	ws := make([]work, 0, len(made))
+	for _, st := range made {
+		w := work{st: st}
+		if d.beforeWait != nil {
+			w.ids = slices.Clone(ids)
+		}
 		w.targets, w.owed = st.targetsOf(ids)
 		w.cands = candsOf(w.targets)
 		ws = append(ws, w)
@@ -1819,7 +1838,7 @@ func (d *Durability) Sync(ctx context.Context, ids ...core.FileID) ([]core.SyncM
 			}
 		}
 	}
-	if err := d.await(ctx, ws, true); err != nil {
+	if err := d.await(ctx, ws, ids, true); err != nil {
 		return nil, err
 	}
 	marks := d.marksOf(ws)
@@ -2006,7 +2025,7 @@ func (d *Durability) WaitDurableAt(at segment.Location) (segment.Location, error
 			ws = append(ws, work{st: st, targets: []target{{loc: at}}})
 		}
 	}
-	err := d.await(context.Background(), ws, false)
+	err := d.await(context.Background(), ws, nil, false)
 	final := at
 	for _, st := range d.snapshot() {
 		st.mu.Lock()
@@ -2058,7 +2077,7 @@ func (d *Durability) WaitCopy(at segment.Location) error {
 			ws = append(ws, work{st: st, targets: []target{{loc: at}}, failLost: true})
 		}
 	}
-	return d.await(context.Background(), ws, false)
+	return d.await(context.Background(), ws, nil, false)
 }
 
 // movedCopyErrorLocked returns the failure a record's move out of at answers
@@ -2159,7 +2178,7 @@ func (st *stream) targetsOf(ids []core.FileID) ([]target, owedCorrupt) {
 // that error, since their marks are cleared and nothing else would report
 // them. Withdraw the wait if a failed window can stay unhandled indefinitely,
 // since a Sync would then hang on it rather than return the failure it holds.
-func (d *Durability) await(ctx context.Context, ws []work, failFast bool) error {
+func (d *Durability) await(ctx context.Context, ws []work, ids []core.FileID, failFast bool) error {
 	var owed *owedFailure
 	var refused error
 	// answer joins what the call is owed: the failures it took and the
@@ -2196,7 +2215,7 @@ func (d *Durability) await(ctx context.Context, ws []work, failFast bool) error 
 		wait := d.changes()
 		pending, failing := false, false
 		for _, w := range ws {
-			p, f, found, err := w.st.check(w.ids, w.targets, w.cands, failFast, w.failLost, w.owed)
+			p, f, found, err := w.st.check(ids, w.targets, w.cands, failFast, w.failLost, w.owed)
 			if found != nil {
 				// Every stream owes the call its marks, and a mark left on one
 				// stream would be told to the file's next Sync again: the rest

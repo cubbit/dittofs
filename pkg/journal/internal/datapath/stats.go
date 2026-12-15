@@ -8,11 +8,31 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 )
 
-// ShareStats is one share's figures; see the journal package's ShareStats.
+// ShareStats is one share's statistics. Every field is a gauge.
 type ShareStats struct {
-	Limit, UsedBytes, ReservedBytes, HeldBytes, DirtyBytes, UnreclaimedBytes int64
-	// UnreclaimedEndedBytes is the part of UnreclaimedBytes in segments that
-	// take no further append.
+	// Limit is the share's limit.
+	Limit int64
+
+	// UsedBytes is the record bytes of the share's records still on disk.
+	UsedBytes int64
+
+	ReservedBytes int64
+	HeldBytes     int64
+	DirtyBytes    int64
+
+	// UnreclaimedBytes is the unreclaimed storage counted to the share: that
+	// of its records, as the journal's UnreclaimedBytes defines it.
+	UnreclaimedBytes int64
+
+	// UnreclaimedEndedBytes is the share's record bytes in segments that
+	// take no further append, counted as the set's own per-tag bytes are
+	// at each state change, charge and removal. It is the candidate
+	// measure a share-scoped pass — which selects by the same membership —
+	// reads: zero iff no such pass has a segment holding the share's
+	// bytes to free. It is not the byte figure itself; the journal-wide
+	// UnreclaimedEndedBytes is that figure, and the share's byte
+	// attribution would need live counters per open segment per tag —
+	// machinery the classification does not owe.
 	UnreclaimedEndedBytes int64
 }
 
@@ -135,7 +155,22 @@ func (c *Core) Stats() Stats {
 	if c.statsStep != nil {
 		c.statsStep("reserved:before")
 	}
-	reserved, reservedBy := c.cap.ReservedBytes(), c.cap.ReservedByTag()
+	reserved := c.cap.ReservedBytes()
+	var (
+		reservedTags [8]tagReservation
+		reservedList = reservedTags[:0]
+		reservedOver map[core.ShareTag]int64
+	)
+	c.cap.EachReservedTag(func(tag core.ShareTag, n int64) {
+		if len(reservedList) < len(reservedTags) {
+			reservedList = append(reservedList, tagReservation{tag: tag, n: n})
+			return
+		}
+		if reservedOver == nil {
+			reservedOver = make(map[core.ShareTag]int64)
+		}
+		reservedOver[tag] = n
+	})
 	if c.statsStep != nil {
 		c.statsStep("reserved:after")
 	}
@@ -206,26 +241,15 @@ func (c *Core) Stats() Stats {
 
 	// One entry per tag with an open handle or a record on disk, tag 0 (the
 	// journal's own records) excepted.
-	if c.statsStep != nil {
-		c.statsStep("set:before")
-	}
-	figs := c.shareFigures()
-	used, over := c.set.TagFigures()
-	if c.statsStep != nil {
-		c.statsStep("set:after")
-	}
 	s.Shares = make(map[core.ShareTag]ShareStats)
 	if p := c.registry.Load(); p != nil {
 		for _, h := range *p {
 			s.Shares[h.Tag] = ShareStats{Limit: h.Limit()}
 		}
 	}
-	for t := range used {
-		if _, ok := s.Shares[t]; !ok {
-			s.Shares[t] = ShareStats{}
-		}
+	if c.statsStep != nil {
+		c.statsStep("set:before")
 	}
-	delete(s.Shares, 0)
 	// The journal-wide half of the unreclaimed bytes of the segments that
 	// take no further append — the sealed ones and the failed ones, a
 	// running repack's selected among them until they are retired — served
@@ -242,21 +266,33 @@ func (c *Core) Stats() Stats {
 	// flight, the bias the rest of Stats documents; the clamp keeps an
 	// in-flight publishing read from answering below zero.
 	liveAll := int64(0)
-	for _, f := range figs {
+	c.eachShareHeld(func(_ core.ShareTag, f shareHeld) {
 		liveAll += f.Held + f.Retained
-	}
-	for i := range c.streams.Len() {
-		if id, ok := c.streams.Stream(i).OpenSegment(); ok {
-			b := c.index.SegmentBytes(id)
-			liveAll -= b.Held + b.Retained
+	})
+	// Read the set's per-tag bytes and the share figures directly into the
+	// result, so Stats allocates none of the temporary maps the snapshot used
+	// to build.
+	c.set.EachTagFigure(func(tag core.ShareTag, bytes, _ int64) {
+		if tag == 0 {
+			return
 		}
-	}
-	s.UnreclaimedEndedBytes = max(0, sc.NoAppendBytes-sc.NoAppendOverBytes-liveAll)
+		ss := s.Shares[tag]
+		ss.UsedBytes = bytes
+		s.Shares[tag] = ss
+	})
 	for t, ss := range s.Shares {
-		ss.UsedBytes = used[t]
-		ss.HeldBytes, ss.DirtyBytes = figs[t].Held, figs[t].Dirty
-		ss.ReservedBytes = reservedBy[t]
-		ss.UnreclaimedBytes = unreclaimed(used[t], over[t], figs[t])
+		f := c.shareHeldOf(t)
+		ss.HeldBytes, ss.DirtyBytes = f.Held, f.Dirty
+		for _, r := range reservedList {
+			if r.tag == t {
+				ss.ReservedBytes = r.n
+				break
+			}
+		}
+		if ss.ReservedBytes == 0 && reservedOver != nil {
+			ss.ReservedBytes = reservedOver[t]
+		}
+		ss.UnreclaimedBytes = unreclaimed(ss.UsedBytes, c.set.TagOverheadOf(t), f)
 		// The share's half is the record bytes its records hold in the
 		// segments no append can reach — the set maintains it beside its
 		// own per-tag bytes at each state change, charge and removal. It
@@ -270,8 +306,23 @@ func (c *Core) Stats() Stats {
 		s.UnreclaimedBytes += ss.UnreclaimedBytes
 		s.Shares[t] = ss
 	}
+	if c.statsStep != nil {
+		c.statsStep("set:after")
+	}
+	for i := range c.streams.Len() {
+		if id, ok := c.streams.Stream(i).OpenSegment(); ok {
+			b := c.index.SegmentBytes(id)
+			liveAll -= b.Held + b.Retained
+		}
+	}
+	s.UnreclaimedEndedBytes = max(0, sc.NoAppendBytes-sc.NoAppendOverBytes-liveAll)
 	s.ReservedBytes = reserved
 	return s
+}
+
+type tagReservation struct {
+	tag core.ShareTag
+	n   int64
 }
 
 // unreclaimed is the record bytes of a share that back no held or retained

@@ -475,6 +475,10 @@ type Core struct {
 	// outside the rows that park it.
 	afterVerifyListing func()
 
+	// beforeVerifyUnindexed is a test seam run before the append domain is
+	// taken to compare a file's fold expectations with the live index.
+	beforeVerifyUnindexed func()
+
 	// afterCorrupt is a test seam that holds a read or a Since between Corrupt's answer
 	// and the read of a copy it named. It is nil outside tests, for the same
 	// reason afterAppend is.
@@ -933,6 +937,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		ReadySpares:    c.pool.ReadyContent,
 		MakingSpares:   c.pool.MakingContent,
 		Hold:           c.pool.Hold,
+		HoldInto:       c.pool.HoldInto,
 		HandleInto:     c.pool.HandleInto,
 		TransferSlack:  c.pool.TransferSlack,
 		LendSpare:      c.pool.LendSpare,

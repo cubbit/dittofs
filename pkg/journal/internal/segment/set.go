@@ -925,6 +925,27 @@ func (s *Set) AddRecord(id core.SegmentID, tag core.ShareTag, n, overhead int64)
 	return nil
 }
 
+// EachTagFigure calls fn for every share tag holding record bytes, with its
+// record-byte figure and its non-payload overhead. It takes no lock and
+// allocates nothing; the tags are visited one after another, so a move between
+// two visits shows in one and not the other.
+func (s *Set) EachTagFigure(fn func(tag core.ShareTag, bytes, overhead int64)) {
+	s.over.Each(func(tag core.ShareTag, overhead int64) {
+		if bytes := s.tags.Get(tag); bytes != 0 {
+			fn(tag, bytes, overhead)
+		}
+	})
+	s.tags.Each(func(tag core.ShareTag, bytes int64) {
+		if bytes != 0 && s.over.Get(tag) == 0 {
+			fn(tag, bytes, 0)
+		}
+	})
+}
+
+// TagOverheadOf returns the non-payload bytes held for tag, one atomic read.
+// It takes no lock and allocates nothing.
+func (s *Set) TagOverheadOf(tag core.ShareTag) int64 { return s.over.Get(tag) }
+
 // TagFigures returns copies of the record bytes and the non-payload bytes held
 // per share tag. The two are read one after the other without the set's lock,
 // so a move between the reads shows in one map and not the other.

@@ -1592,3 +1592,72 @@ with the stream waiting on the sealer for 26–28 s of each 30 in every arm.
 
 **Artifacts**: the builds, the micro-benchmarks and the raw outputs are not in the repository;
 the conclusions above are all they supported.
+
+## Iteration 8 — 2026-12-15: allocation counts on the hot calls
+
+*Six of the measured calls fell; no timing benchmark was run.*
+
+**Context.** The counted-allocation gate pinned `WriteAt` 5, `ReadAt` 2 and `Stats` 13 on
+Go 1.27.1 darwin/arm64. Counting the other hot calls on the same fixture showed clean `Sync`
+at 8, `Extents` at 3 and `Reserve`+`Close` at 3. This round profiled only allocations
+(`testing.AllocsPerRun(10)` after the fixture went quiet, least of five samples; exact objects
+identified with `-test.memprofilerate=1`), not wall time, so the developer-box timing caveat of
+earlier iterations does not apply to the counts, only to what they say about throughput. The
+round was rebased onto the covered-claim grant changes in #8215; covered grants stay registered
+on their lane, with their protection state recycled there so a write's grant can stay on its
+stack.
+
+### Results
+
+| Operation | Before | After | What remains |
+| --- | ---: | ---: | --- |
+| Warm `WriteAt` | 5 | **4** | three fixture seam allocations and one re-created held-set leaf node |
+| `ReadAt` of held bytes | 2 | **1** | the returned `[]Held` |
+| `Stats` | 13 | **3** | the `Shares` map and its first bucket, plus one histogram storage |
+| `Extents` | 3 | **1** | the returned `[]Extent` |
+| Clean `Sync` | 8 | **3** | the `work` slice, the candidate slice and the returned marks slice |
+| `Reserve` + `Close` | 3 | **1** | the returned `Reservation` |
+
+`Stats` is flat at that count: the 10^5-extent cost row still reports 3 per call, and after an
+open it reports 5 per call at both 10^3 and 10^5 extents (was 6): `Durability.MarksView` hands
+Stats the mark slice without cloning, while the public `SyncMarks` map and its first entry
+remain.
+
+### Implemented
+
+- **Scoped index spans.** `Index.SpanInto(id, e, placed, missing)` appends into caller scratch
+  slices; `Span` wraps it. `ReadAt` keeps a small `[]index.Placed` on the stack (returning only
+  the caller-owned `held`), and `Extents` stacks both its placement scratch and its discarded
+  gap scratch. `ReadAt` falls 2 → 1 and `Extents` falls 3 → 1.
+- **Stats without intermediate maps.** `Core.Stats` builds `Shares` directly from the registry,
+  `Set.EachTagFigure`, the share ledger and `Set.TagOverheadOf`, instead of allocating and
+  discarding `ReservedByTag`, `shareFigures` and two `TagFigures` maps. `ShareStats` is now an
+  alias of `datapath.ShareStats`, so `statsFrom` hands the core's fresh `Shares` map over rather
+  than copying it; `TagTally.Snapshot` creates its map lazily only when a figure is non-zero, so
+  an empty in-flight reservation snapshot allocates nothing; reserved per-share bytes are read
+  into an inline eight-tag buffer before the set's figures, with a map fallback past that; and
+  the durability histogram stores its bounds and counts in one allocation. `Stats` falls 13 → 3,
+  and `MarksView` drops the reopened figure from 6 to 5 once sync marks exist.
+- **Clean Sync trimming.** `Sync` snapshots the streams once and preallocates its `work` slice;
+  the call's ids are passed to `await` separately from the heap `work` slice, so the caller's
+  variadic slice no longer escapes; `RaiseMarks` checks for an actual change before cloning the
+  marks slice; `latestRecord` reads its 96-byte header into the pooled record buffer instead of
+  allocating. Clean `Sync` falls 8 → 3.
+- **Stack grants with recycled covered-claim slots.** `TakeInto`/`DrawInto` fill a caller-owned
+  `Grant`, so the grant stays on the caller's stack. A covered grant's empty handle, hold and
+  protection atomics live in a lane-owned `claimSlot`, recycled through the lane's free list
+  with pins and an owner-done flag keeping protectors off a recycled slot. `WriteAt` falls
+  5 → 4; of the remainder, three allocations are the fixture's crash-simulating seam and one is
+  the index's leaf node re-created by an overwrite of a file's only held piece.
+- **Reserve/Close without a second reservation object.** `journal.Reservation` embeds its
+  `capacity.Reservation`; `Core.ReserveInto` and `Capacity.ReserveInto` fill it in place, and
+  `Pool.HoldInto` seats its hold in the reservation's inline storage. `Reserve`+`Close` falls
+  3 → 1, the returned `*Reservation` itself.
+
+The conformance allocation gate now pins `WriteAt` 4, `ReadAt` 1 and `Stats` 3, and
+`TestCounted_OtherCallsAllocations` pins `Extents` 1, clean `Sync` 3 and `Reserve`+`Close` 1,
+with matching one-added-allocation proofs. `test/suites.yaml`'s non-race leg and race skip
+select carry the new test prefix.
+
+**Not checked**: wall-clock movement on the reference host; Linux amd64 allocation counts
+(only darwin/arm64 was run).

@@ -232,8 +232,15 @@ func (ix *Index) Files(tag core.ShareTag) []core.FileID { return ix.fs.list(tag)
 // record that differ only in their offloaded bit are returned as one. It takes
 // the file's lock shared, does no I/O and creates no entry.
 func (ix *Index) Span(id core.FileID, e core.Extent) (placed []Placed, missing []core.Extent) {
-	if !ix.fs.view(id, func(f *file) { placed, missing = f.held.span(e, nil, nil) }) && e.Len > 0 {
-		missing = []core.Extent{e}
+	return ix.SpanInto(id, e, nil, nil)
+}
+
+// SpanInto is Span appending into the caller's placed and missing slices, so a
+// caller that reuses scratch slices allocates nothing for them. The slices
+// returned are the caller's, grown as needed; both are in offset order.
+func (ix *Index) SpanInto(id core.FileID, e core.Extent, placed []Placed, missing []core.Extent) ([]Placed, []core.Extent) {
+	if !ix.fs.view(id, func(f *file) { placed, missing = f.held.span(e, placed, missing) }) && e.Len > 0 {
+		missing = append(missing, e)
 	}
 	return placed, missing
 }

@@ -21,20 +21,29 @@ import (
 // refuses them; a request of negative bytes or non-positive writes is a
 // caller bug, core.ErrInvalidExtent.
 func (c *Core) Reserve(ctx context.Context, s *Share, bytes int64, writes int) (*capacity.Reservation, error) {
+	r := new(capacity.Reservation)
+	if err := c.ReserveInto(ctx, s, bytes, writes, r); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// ReserveInto is Reserve storing the reservation in caller-owned dst.
+func (c *Core) ReserveInto(ctx context.Context, s *Share, bytes int64, writes int, dst *capacity.Reservation) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer exit()
 	if bytes <= 0 || writes <= 0 {
-		return nil, core.ErrInvalidExtent
+		return core.ErrInvalidExtent
 	}
-	return c.cap.Reserve(ctx, capacity.ReserveRequest{
+	return c.cap.ReserveInto(ctx, capacity.ReserveRequest{
 		Tag:        s.Tag,
 		Bytes:      bytes,
 		Writes:     writes,
 		ShareLimit: s.Limit(),
-	})
+	}, dst)
 }
 
 // WriteCharge is capacity.WriteCharge at the core's segment cap: the record

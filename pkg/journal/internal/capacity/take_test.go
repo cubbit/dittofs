@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"runtime"
 	"sync"
@@ -1885,6 +1886,11 @@ func TestGettersReservedByTag(t *testing.T) {
 	got := r.c.ReservedByTag()
 	if got[tag1] <= 0 || got[tag1] != r.c.ReservedBytes() {
 		t.Fatalf("ReservedByTag[tag1] mid-write = %d, want the held %d", got[tag1], r.c.ReservedBytes())
+	}
+	seen := map[core.ShareTag]int64{}
+	r.c.EachReservedTag(func(tag core.ShareTag, n int64) { seen[tag] = n })
+	if !maps.Equal(seen, got) {
+		t.Fatalf("EachReservedTag = %v, want %v", seen, got)
 	}
 	got[tag1] = -1
 	if r.c.ReservedByTag()[tag1] == -1 {

@@ -108,13 +108,23 @@ func PiecesFor(bytes int64, writes int, segCap int64) (pieces, spares int) {
 // fails closed and is accepted, exactly as Take accepts it; the alternative
 // would hold the section across the pool's lock.
 func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation, error) {
+	rs := new(Reservation)
+	if err := c.ReserveInto(ctx, r, rs); err != nil {
+		return nil, err
+	}
+	return rs, nil
+}
+
+// ReserveInto is Reserve storing the reservation in caller-owned dst.
+func (c *Capacity) ReserveInto(ctx context.Context, r ReserveRequest, dst *Reservation) error {
+	*dst = Reservation{}
 	// The read-only check consults no limit, so it runs before the section
 	// and reads nothing of the reservation state it refuses to move.
 	if err := c.cfg.Admit(); err != nil {
-		return nil, err
+		return err
 	}
 	if r.Bytes <= 0 || r.Writes <= 0 {
-		return nil, core.ErrInvalidExtent
+		return core.ErrInvalidExtent
 	}
 
 	pieces, spares := PiecesFor(r.Bytes, r.Writes, c.cfg.SegmentCap)
@@ -125,7 +135,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	// decision: this is the journal's refusal rather than the order's next
 	// limit, because the bytes it names are the journal's alone to bound.
 	if pieces > math.MaxInt/format.CatalogEntrySize {
-		return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: math.MaxInt64, Unit: core.UnitBytes})
+		return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: math.MaxInt64, Unit: core.UnitBytes})
 	}
 	footer := int64(pieces) * format.CatalogEntrySize
 	// The index entries are the RFC's one per piece. A write through the
@@ -150,7 +160,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	// writes it serves are exempt once it holds.
 	belowHalf := c.cfg.BelowHalf()
 	if belowHalf {
-		return nil, c.refuse(ctx, *refuseHeadroom(1))
+		return c.refuse(ctx, *refuseHeadroom(1))
 	}
 	// The journal's footprint, the index's entries left and the counter's
 	// versions left are plain reads, but the set's is a lock of this same
@@ -166,7 +176,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	if c.versionsShort(versions) {
 		missing := c.heldVersions.Load() + versions - c.cfg.VersionsLeft()
 		c.mu.Unlock()
-		return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})
+		return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: int64(missing), Unit: core.UnitVersions})
 	}
 	// Index bound: the entries open reservations hold, and those admitted plain
 	// grants hold until their pieces publish, are not this ask's either.
@@ -178,7 +188,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	if left := c.cfg.EntriesLeft(); left < c.heldEntries.Load()+c.pendingEntries.Load()+idx {
 		missing := c.heldEntries.Load() + c.pendingEntries.Load() + idx - left
 		c.mu.Unlock()
-		return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
+		return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 	}
 	// Share limit: the share's settled record bytes, the bytes its open
 	// grants hold, and this ask's record bytes, must fit. A footer entry is
@@ -187,7 +197,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 		if held := c.shareTally.Get(r.Tag) + c.reservedTagged.Get(r.Tag) + r.Bytes; held > r.ShareLimit {
 			missing := held - r.ShareLimit
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitShare, Missing: missing, Unit: core.UnitBytes})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitShare, Missing: missing, Unit: core.UnitBytes})
 		}
 	}
 	// Journal maximum: the ask's bytes and footer entries beside what
@@ -214,7 +224,7 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 		if held := footSnap + c.reservedAsk + int64(c.pendingSeats)*c.cfg.SegmentCap + r.Bytes + footer; held > c.cfg.MaxBytes {
 			missing := held - c.cfg.MaxBytes
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: missing, Unit: core.UnitBytes})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: missing, Unit: core.UnitBytes})
 		}
 	}
 
@@ -234,13 +244,22 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	// reservation back whole; the pool's own refusal counts and spans like
 	// every other, and an error that is not a limit's own — the filesystem's
 	// ENOSPC among them — passes through as itself.
-	hold, err := c.cfg.Hold(spares, 0)
+	var hold *segment.Hold
+	var err error
+	embedded := c.cfg.HoldInto != nil
+	if embedded {
+		if err = c.cfg.HoldInto(&dst.holdBuf, spares, 0); err == nil {
+			hold = &dst.holdBuf
+		}
+	} else {
+		hold, err = c.cfg.Hold(spares, 0)
+	}
 	if err != nil {
 		c.releaseAsk(r.Tag, r.Bytes, r.Bytes+footer, idx, versions)
 		if ns := asNoSpace(err); ns != nil {
 			_ = c.refuse(ctx, *ns)
 		}
-		return nil, err
+		return err
 	}
 	// The hold's spares are segments already in the footprint, so the part of
 	// the ask they cover is charged once, there: the ask's charge beside the
@@ -252,12 +271,20 @@ func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation,
 	c.mu.Lock()
 	c.reservedAsk -= ask - charged
 	c.mu.Unlock()
-	return &Reservation{
-		c: c, tag: r.Tag,
-		bytes: r.Bytes, bytesAsk: charged,
-		entries: idx, versions: versions, hold: hold,
-		leftBytes: r.Bytes, leftEntries: idx, leftVersions: versions,
-	}, nil
+	dst.c = c
+	dst.tag = r.Tag
+	dst.bytes = r.Bytes
+	dst.bytesAsk = charged
+	dst.entries = idx
+	dst.versions = versions
+	dst.hold = hold
+	dst.leftBytes = r.Bytes
+	dst.leftEntries = idx
+	dst.leftVersions = versions
+	if !embedded {
+		dst.holdBuf = segment.Hold{}
+	}
+	return nil
 }
 
 // Reservation is what Reserve took: the record bytes and footer entries held
@@ -288,6 +315,8 @@ type Reservation struct {
 	bytesAsk int64
 	entries  int64
 	versions uint64
+	// holdBuf is the embedded hold storage; hold points at it when HoldInto filled it.
+	holdBuf segment.Hold
 	// hold is the pool's hold on the spares the bytes roll into.
 	hold *segment.Hold
 
@@ -371,14 +400,24 @@ func (r *Reservation) EntriesLeft() int64 {
 // write until a retirement frees the segment. Upgrade to charging the room the
 // append will find, which a reservation cannot know before its writes land.
 func (r *Reservation) Draw(payload int64) (*Grant, error) {
+	g := new(Grant)
+	if err := r.DrawInto(payload, g); err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
+// DrawInto is Draw storing the grant in caller-owned dst, zeroed on refusal.
+func (r *Reservation) DrawInto(payload int64, dst *Grant) error {
+	dst.reset()
 	if payload <= 0 {
-		return nil, core.ErrInvalidExtent
+		return core.ErrInvalidExtent
 	}
 
 	r.c.mu.Lock()
 	if r.released {
 		r.c.mu.Unlock()
-		return nil, core.ErrClosed
+		return core.ErrClosed
 	}
 	bytes := WriteCharge(payload, r.c.cfg.SegmentCap)
 	if base := recordSplit(payload, 0, r.c.cfg.SegmentCap); base > r.leftBytes {
@@ -387,11 +426,11 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 		// covered this write.
 		missing := base - r.leftBytes
 		r.c.mu.Unlock()
-		return nil, fmt.Errorf("%w: %d record bytes missing of the reservation's %d", core.ErrReservationExhausted, missing, r.bytes)
+		return fmt.Errorf("%w: %d record bytes missing of the reservation's %d", core.ErrReservationExhausted, missing, r.bytes)
 	}
 	if r.leftVersions < 1 {
 		r.c.mu.Unlock()
-		return nil, fmt.Errorf("%w: the reservation's %d versions are drawn", core.ErrReservationExhausted, r.versions)
+		return fmt.Errorf("%w: the reservation's %d versions are drawn", core.ErrReservationExhausted, r.versions)
 	}
 	// The pieces are the write's head plus one per cap its bytes cross, drawn
 	// from the ceiling rather than from what is left: a write clamped to the
@@ -408,7 +447,7 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	if int64(pieces) > r.leftEntries {
 		missing := int64(pieces) - r.leftEntries
 		r.c.mu.Unlock()
-		return nil, fmt.Errorf("%w: %d index entries missing of the reservation's %d", core.ErrReservationExhausted, missing, r.entries)
+		return fmt.Errorf("%w: %d index entries missing of the reservation's %d", core.ErrReservationExhausted, missing, r.entries)
 	}
 	if bytes > r.leftBytes {
 		// The reservation's last writes may find less than a ceiling's worth:
@@ -423,7 +462,7 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	v, err := r.c.cfg.DrawVersion()
 	if err != nil {
 		r.c.mu.Unlock()
-		return nil, err
+		return err
 	}
 	r.leftBytes -= bytes
 	r.leftEntries -= int64(pieces)
@@ -447,12 +486,15 @@ func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	// stream's room. The datapath's Cover attaches the stream's lane to the
 	// grant it returns, so the draw can protect the covered claims it may
 	// displace.
-	g := &Grant{
-		c: r.c, tag: r.tag, bytes: bytes, left: bytes,
-		version: v, reservation: r, heldEntries: int64(pieces),
-	}
-	g.hold.Store(r.hold)
-	return g, nil
+	dst.c = r.c
+	dst.tag = r.tag
+	dst.bytes = bytes
+	dst.left = bytes
+	dst.version = v
+	dst.reservation = r
+	dst.heldEntries = int64(pieces)
+	dst.hold = r.hold
+	return nil
 }
 
 // WriteCharge is the record bytes one write of payload bytes can append into

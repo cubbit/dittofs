@@ -60,22 +60,42 @@ func (l *shareLedger) apply(d index.HeldDelta) {
 // shareReadTries bounds the re-reads of a share's dirty and held pair.
 const shareReadTries = 8
 
-// shareFigures returns a copy of every share's figures, keyed by tag. A
-// share's pair is re-read, up to shareReadTries times, until dirty does not
-// exceed held; a pair still out of order after them is returned as read, the
-// bounded answer Stats documents for the core's pair.
+// readShare reads a share's held, dirty and retained figures, re-reading the
+// dirty and held pair up to shareReadTries times until dirty does not exceed
+// held; a pair still out of order after them is returned as read, the bounded
+// answer Stats documents for the core's pair.
+func readShare(f *shareCells) shareHeld {
+	var h shareHeld
+	for range shareReadTries {
+		h.Dirty = f.dirty.Load()
+		if h.Held = f.held.Load(); h.Dirty <= h.Held {
+			break
+		}
+	}
+	h.Retained = f.retained.Load()
+	return h
+}
+
+// shareHeldOf returns tag's share figures, zero for a tag never added. It
+// takes no lock and allocates nothing.
+func (c *Core) shareHeldOf(tag core.ShareTag) shareHeld {
+	if f := c.shares.cells.Find(tag); f != nil {
+		return readShare(f)
+	}
+	return shareHeld{}
+}
+
+// eachShareHeld calls fn for every share's figures, taking no lock and
+// allocating nothing.
+func (c *Core) eachShareHeld(fn func(tag core.ShareTag, h shareHeld)) {
+	c.shares.cells.Each(func(t core.ShareTag, f *shareCells) {
+		fn(t, readShare(f))
+	})
+}
+
+// shareFigures returns a copy of every share's figures, keyed by tag.
 func (c *Core) shareFigures() map[core.ShareTag]shareHeld {
 	out := make(map[core.ShareTag]shareHeld)
-	c.shares.cells.Each(func(t core.ShareTag, f *shareCells) {
-		var h shareHeld
-		for range shareReadTries {
-			h.Dirty = f.dirty.Load()
-			if h.Held = f.held.Load(); h.Dirty <= h.Held {
-				break
-			}
-		}
-		h.Retained = f.retained.Load()
-		out[t] = h
-	})
+	c.eachShareHeld(func(t core.ShareTag, h shareHeld) { out[t] = h })
 	return out
 }

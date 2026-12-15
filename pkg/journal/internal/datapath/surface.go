@@ -1,6 +1,9 @@
 package datapath
 
-import "github.com/cubbit/dittofs/pkg/journal/internal/core"
+import (
+	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+)
 
 // Settle drops the removal and loss markers of file id at or below v, and
 // never a held extent, then re-tests the records registered live of the
@@ -66,7 +69,9 @@ func (c *Core) Extents(s *Share, id core.FileID) ([]core.Extent, error) {
 	if err := c.checkTag(s, id); err != nil {
 		return nil, err
 	}
-	placed, _ := c.index.Span(id, core.Extent{Off: 0, Len: 1<<63 - 1})
+	var placedBuf [4]index.Placed
+	var missingBuf [4]core.Extent
+	placed, _ := c.index.SpanInto(id, core.Extent{Off: 0, Len: 1<<63 - 1}, placedBuf[:0], missingBuf[:0])
 	var out []core.Extent
 	for _, p := range placed {
 		out = append(out, p.Extent)
