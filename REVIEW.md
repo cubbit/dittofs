@@ -19,8 +19,18 @@ sentence alone replaces nothing. Cite the file and line:
   PR changes behavior or a ruling, an RFC section it makes false is in
   scope, even if the PR does not edit it.
 - **`.planning/*.md`**: the implementation plans and epic breakdowns, and
-  once a plan's issues exist, those issues. "The plan says X" names the file
-  and line; a plan in your head is not a plan.
+  once a plan's issues exist, those issues (which own current status,
+  estimates and dependencies). A plan or epic is **active** while any issue it
+  tracks is open — an epic while one of its subtask issues is open, a plan
+  while one of its epics' issues is — and **finished** once all are closed. A
+  document that spawned no issues is active until the change it records has
+  merged, and finished after. A finished document is a **historic archive**,
+  not kept in sync with the code and no longer authority under this section,
+  except for the part an active plan or open issue cites (such as a
+  deferral-ledger row whose `deferred` issue is open). A finished plan that
+  disagrees with later code, an amended RFC or another document is not a
+  contradiction (§6). "The plan says X" names the file and line; a plan in
+  your head is not a plan.
 - **`CLAUDE.md`, `pr-opening.instructions.md` and
   `pr-commenting.instructions.md`**: the repo's conventions. `CLAUDE.md`'s
   "Writing tests", "Numbers in code" and "Code comments" sections are rules,
@@ -198,17 +208,25 @@ does not block that PR.
 
 ## 6. Doc drift blocks, cheaply
 
-In this repository most PRs amend the RFCs and plans alongside the code, so
-"the text says something the code does not" is a contradiction under §2, and
-the most common blocking finding we have. Its fix is the **smallest edit**
-that aligns the sentence with the code or the sibling plan, never a
-redesign. After an approval, §3 limits it to the delta.
+In this repository most PRs amend the RFCs and the plans still
+being implemented alongside the code, so "the text says something the code
+does not" is a contradiction under §2, and the most common blocking finding
+we have. Its fix is the **smallest edit** that aligns the sentence with the
+code or the sibling plan, never a redesign. After an approval, §3 limits it
+to the delta. Finished `.planning/` documents are excluded: they are the
+historic archive of how the feature was built (§1), so drift between them and
+later code or another document is not a finding, and an author is never asked
+to sync them. The exception is a part that stays authority under §1 — a
+deferral-ledger row whose `deferred` issue is open, or a passage an active
+plan or open issue cites; a ledger row moves under `CLAUDE.md`'s deferral
+rules, not as doc sync.
 
 Authors: when a PR writes a new ruling into prose, update in the same commit
-every sibling that cites the affected passage, such as the epics, the
-program plan's ledger rows and a replaced rule's citations. This saves the
-next round. A reviewer blocks on a sibling the PR makes false, edited or
-not. Wording that was already stale on the base is a follow-up issue.
+every sibling that is authority under §1 (for `.planning/`, only an active
+plan or epic, a ledger row whose deferred issue is open, or a passage active
+work cites). This saves the next round. A reviewer blocks on such a sibling
+the PR makes false, edited or not. Wording that was already stale on the base
+is a follow-up issue.
 
 An author's fix answers the finding and adds no new claims. Edit only what
 the thread asks, and cite a source instead of restating it. A new claim goes
