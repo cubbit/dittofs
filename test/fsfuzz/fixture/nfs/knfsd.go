@@ -235,10 +235,13 @@ func (c Config) writeClaim() error {
 		if !fi.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("claim %s is not a private file of this user", p)
 		}
+		if err := os.Remove(p); err != nil {
+			return err
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -527,11 +530,12 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 		}
 		// decision: a this-boot claim whose recorded nfsd threads are alive is
 		// reclaimed, as bench/ditto/night.sh does. The ceiling: it cannot tell
-		// an interrupted run from a live one sharing the same state, so a
-		// second up stops that server; packets are serialized by port 2049.
+		// an interrupted run from a live one in any sibling state directory,
+		// so a second up stops that server; dt serializes port:2049 cells.
+		// Add an owner pid to the marker if concurrent manual ups matter.
 		if errors.Is(err, errNFSDRunning) && upDecision(claimed.markerOwned(), claimed.ownsNFSD(), threads()) == upReclaim {
 			if c.Log != nil {
-				fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
+				_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
 			}
 			if derr := Down(ctx, claimed); derr != nil {
 				return nil, errors.Join(err, derr)
@@ -547,11 +551,23 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 			return nil, err
 		}
 	}
-	// No nfsd runs now, so any marker or claim is stale. Clear stale mounts
-	// without touching a server, then drop them.
+	// No nfsd runs now, so any marker or claim is stale. Retry its cleanup
+	// through Down, which unmounts, unexports and drops it only once clean.
+	if state, ok := c.readClaim(); ok && state != c.State {
+		old := c
+		old.State = state
+		if old.markerOwned() {
+			if derr := Down(ctx, old); derr != nil {
+				return nil, derr
+			}
+		} else {
+			_ = os.Remove(c.claimPath())
+		}
+	}
 	if c.markerOwned() {
-		_ = c.unmountAll(ctx)
-		_ = os.Remove(c.marker())
+		if derr := Down(ctx, c); derr != nil {
+			return nil, derr
+		}
 	}
 	_ = os.Remove(c.claimPath())
 	defer func() {
@@ -895,12 +911,10 @@ func Down(ctx context.Context, c Config) error {
 		}
 		_ = os.Remove(pidFile)
 	}
-	if err := unexport(ctx, c.refExport()); err != nil {
-		cleanErr = errors.Join(cleanErr, err)
-	}
+	exportErr := unexport(ctx, c.refExport())
 	// Both paths are unexported regardless of the flags `down` got: a run
 	// interrupted before env.json was written may have exported either.
-	_ = unexport(ctx, c.dutExport())
+	exportErr = errors.Join(exportErr, unexport(ctx, c.dutExport()))
 	if c.ownsNFSD() {
 		quiet, err := stopUntilQuiet(ctx, 5, time.Second, func(ctx context.Context) error {
 			_, err := run(ctx, "rpc.nfsd", "0")
@@ -910,7 +924,7 @@ func Down(ctx context.Context, c Config) error {
 			if err == nil {
 				err = errors.New("port 2049 is still busy")
 			}
-			return errors.Join(cleanErr, err, fmt.Errorf("port 2049 still busy after rpc.nfsd 0; the claim %s stays so the next up or down reclaims it", c.marker()))
+			return errors.Join(cleanErr, exportErr, err, fmt.Errorf("teardown did not confirm port 2049 quiet; the claim %s stays so the next up or down retries", c.claimPath()))
 		}
 		if err := restoreNFSDTimings(c.State); err != nil {
 			cleanErr = errors.Join(cleanErr, err)
@@ -926,10 +940,13 @@ func Down(ctx context.Context, c Config) error {
 		// fixture's threads are gone.
 		cleanErr = errors.Join(cleanErr, err)
 	}
-	// The port is quiet now, so the host claim can go. The marker means only
-	// "this fixture started nfsd". Cleanup errors are reported below, not
-	// carried in the marker, or a partial teardown would leave it for a later
-	// down to act on.
+	if exportErr != nil {
+		// The export table still names a path this fixture owns; keep the
+		// claim and marker so a later down or up retries the unexport.
+		return errors.Join(cleanErr, exportErr, fmt.Errorf("removing exports failed; the claim %s stays so the next up or down retries", c.claimPath()))
+	}
+	// The port is quiet and both exports are gone, so the host claim can go.
+	// The marker means only "this fixture started nfsd".
 	c.removeClaim()
 	_ = os.Remove(c.marker())
 	if cleanErr != nil {

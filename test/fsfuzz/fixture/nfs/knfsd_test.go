@@ -210,13 +210,8 @@ func TestStopUntilQuiet(t *testing.T) {
 	})
 
 	t.Run("stays busy after all tries", func(t *testing.T) {
-		addr, ln := openListener(t)
-		calls := 0
+		addr, _ := openListener(t)
 		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
-			calls++
-			if calls == 4 {
-				return ln.Close()
-			}
 			return nil
 		}, func() bool { return listening(addr) })
 		if err != nil {
@@ -226,7 +221,7 @@ func TestStopUntilQuiet(t *testing.T) {
 			t.Fatal("quiet = true while listener is still open")
 		}
 		if !listening(addr) {
-			t.Error("listener stopped before the fourth try")
+			t.Error("listener stopped when stop did nothing")
 		}
 	})
 

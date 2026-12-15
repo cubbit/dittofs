@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -253,7 +254,7 @@ func signalExit(s os.Signal) int {
 
 func teardownAfterSignal(sig os.Signal, teardown func() error, log io.Writer) int {
 	if err := teardown(); err != nil && log != nil {
-		fmt.Fprintf(log, "fsfuzz: teardown after %v: %v\n", sig, err)
+		_, _ = fmt.Fprintf(log, "fsfuzz: teardown after %v: %v\n", sig, err)
 	}
 	return signalExit(sig)
 }
@@ -270,11 +271,20 @@ func stopped(ch <-chan struct{}) bool {
 	}
 }
 
-// stopHooks prevents new mounts and share changes once a run has been
-// interrupted, so teardown cannot race a remount back into place.
+// stopHooks serializes fixture changes with teardown and rejects them once a
+// run has been interrupted, so an in-flight remount cannot outlive Down.
 type stopHooks struct {
 	fuzz.Hooks
 	stopping <-chan struct{}
+	mu       *sync.Mutex
+}
+
+func (h stopHooks) lock() func() {
+	if h.mu == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	return h.mu.Unlock
 }
 
 func (h stopHooks) stopped() error {
@@ -285,6 +295,7 @@ func (h stopHooks) stopped() error {
 }
 
 func (h stopHooks) CleanRef(dir string) error {
+	defer h.lock()()
 	if err := h.stopped(); err != nil {
 		return err
 	}
@@ -292,6 +303,7 @@ func (h stopHooks) CleanRef(dir string) error {
 }
 
 func (h stopHooks) CleanDut(dir string) error {
+	defer h.lock()()
 	if err := h.stopped(); err != nil {
 		return err
 	}
@@ -299,6 +311,7 @@ func (h stopHooks) CleanDut(dir string) error {
 }
 
 func (h stopHooks) ResetDut(opts map[string]string) error {
+	defer h.lock()()
 	if err := h.stopped(); err != nil {
 		return err
 	}
@@ -306,6 +319,7 @@ func (h stopHooks) ResetDut(opts map[string]string) error {
 }
 
 func (h stopHooks) Remount(opts map[string]string) error {
+	defer h.lock()()
 	if err := h.stopped(); err != nil {
 		return err
 	}
@@ -333,35 +347,46 @@ func runCmd(args []string) (int, error) {
 	// decision: only the NFS fixture holds the host's port 2049, so only a
 	// cancelled NFS run has kernel nfsd to stop; SMB containers stay as they
 	// are. Install this before loading the fixture so a signal during startup
-	// still tears it down. The handler closes workers, blocks new mounts,
-	// unmounts and stops nfsd before exiting; a normal return waits for it if
-	// the signal has arrived.
-	teardown, hasTeardown := b.(interface{ Teardown() error })
+	// still tears it down. The handler closes workers, blocks and serializes
+	// fixture changes against teardown, unmounts and stops nfsd before
+	// exiting; a normal return waits for the handler to finish or exit.
 	var stopping chan struct{}
 	var runner atomic.Pointer[fuzz.Runner]
-	if f.proto == "nfs" && hasTeardown {
+	var mountMu sync.Mutex
+	if f.proto == "nfs" {
+		teardownCfg := nfsfixture.Config{State: n.State, Log: os.Stderr}
 		sigs := make(chan os.Signal, 1)
 		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
-		defer signal.Stop(sigs)
 		stopping = make(chan struct{})
 		done := make(chan struct{})
-		defer close(done)
+		finished := make(chan struct{})
 		defer func() {
-			select {
-			case <-stopping:
-				select {}
-			default:
-			}
+			signal.Stop(sigs)
+			close(done)
+			<-finished
 		}()
 		go func() {
-			select {
-			case sig := <-sigs:
+			defer close(finished)
+			handle := func(sig os.Signal) {
 				close(stopping)
 				if r := runner.Load(); r != nil {
 					r.Close()
 				}
-				os.Exit(teardownAfterSignal(sig, teardown.Teardown, os.Stderr))
+				mountMu.Lock()
+				code := teardownAfterSignal(sig, func() error {
+					return nfsfixture.Teardown(teardownCfg)
+				}, os.Stderr)
+				os.Exit(code)
+			}
+			select {
+			case sig := <-sigs:
+				handle(sig)
 			case <-done:
+				select {
+				case sig := <-sigs:
+					handle(sig)
+				default:
+				}
 			}
 		}()
 	}
@@ -405,7 +430,7 @@ func runCmd(args []string) (int, error) {
 	}
 	hooks := b.Hooks()
 	if stopping != nil {
-		hooks = stopHooks{Hooks: hooks, stopping: stopping}
+		hooks = stopHooks{Hooks: hooks, stopping: stopping, mu: &mountMu}
 	}
 	r, err := fuzz.NewRunner(*env, hooks, os.Stderr)
 	if err != nil {

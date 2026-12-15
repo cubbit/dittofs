@@ -20,7 +20,7 @@ The NFS mounts use `nosymfollow`, which needs kernel 5.10 and libmount 2.38 or l
 mount does not, so a symlink target is always relative and has no `..` (DESIGN §6.10). A second
 `fixture up` on a live fixture removes that fixture's `env.json`; run `fixture down` first.
 `fixture down` needs the same `--proto` as the `up`: each protocol has its own state directory.
-On NFS, a second `fixture up` on this boot reclaims the host's knfsd and stops it; run `fixture down` first if a run is still using it.
+On NFS, a second `fixture up` on this boot reclaims a server with a this-boot claim whose recorded nfsd threads are still alive, and stops it; run `fixture down` first if a run is still using it.
 An NFS `env.json` written before generator 2 lacks the `--dut dfs` server fields a remount
 needs; bring the fixture up again after upgrading.
 
@@ -40,9 +40,9 @@ first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
 report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
-reports not run instead. A cancelled or timed-out NFS `run` or `fixture up` stops the kernel nfsd
-it started and removes its exports before exiting; a later NFS `fixture up` (with any state
-directory) reclaims a this-boot server a killed run left. An SMB timed-out run still stops before
+reports not run instead. A cancelled or timed-out NFS `fixture up` or `run` stops the fixture's
+kernel nfsd and removes its exports before exiting; a later NFS `fixture up` (with any state
+directory under the same parent) reclaims a this-boot server a killed run left. An SMB timed-out run still stops before
 `fixture down`, so on a host you keep, run
 `/var/tmp/fsfuzz-bin fixture down --proto smb` by hand before the next one. A fixture started
 before a change to `ref.sh` keeps its old reference image, so rounds silently skip the options
