@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,7 +21,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 
 	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -150,10 +154,10 @@ func fixtureCmd(args []string) error {
 		return fmt.Errorf("--dut %q: want dfs or ref", f.dut)
 	}
 	n := nfsConfig(f)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	switch args[0] {
 	case "up":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		// decision: the SMB fixture refuses --dut dfs until it gains a DittoFS
 		// backend. dt's Unserved keeps the cell not run while the node serves
 		// no SMB; once it does, the cell goes red until that backend lands,
@@ -186,6 +190,14 @@ func fixtureCmd(args []string) error {
 		if err != nil {
 			return err
 		}
+		if f.proto == "nfs" && ctx.Err() != nil {
+			if t, ok := b.(interface{ Teardown() error }); ok {
+				if derr := t.Teardown(); derr != nil {
+					return errors.Join(ctx.Err(), derr)
+				}
+			}
+			return ctx.Err()
+		}
 		fmt.Printf("fixture up: ref %s, dut %s\n", env.RefRoot, env.DutRoot)
 		return nil
 	case "down":
@@ -193,8 +205,25 @@ func fixtureCmd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := b.Down(ctx); err != nil {
-			return err
+		if f.proto == "nfs" {
+			ctx, cancel := context.WithTimeout(context.Background(), nfsfixture.TeardownTimeout)
+			defer cancel()
+			// decision: once an NFS down starts, swallowing an interrupt lets
+			// the bounded teardown finish instead of leaving nfsd behind.
+			// The timeout is the stop, and a later up or down reclaims if it
+			// expires; SMB keeps its cancellable context and no new deadline.
+			sigs := make(chan os.Signal, 1)
+			signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+			defer signal.Stop(sigs)
+			if err := b.Down(ctx); err != nil {
+				return err
+			}
+		} else {
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			if err := b.Down(ctx); err != nil {
+				return err
+			}
 		}
 		// A bare `fixture down` defaults to smb; say so when the other
 		// protocol's fixture is still up, rather than exiting 0 silently.
@@ -213,6 +242,95 @@ func fixtureCmd(args []string) error {
 	return nil
 }
 
+// preTeardownWait bounds the waits for worker close and an in-flight remount
+// before the bounded teardown itself starts.
+const preTeardownWait = 5 * time.Second
+
+func signalExit(s os.Signal) int {
+	switch s {
+	case os.Interrupt:
+		return 130
+	case syscall.SIGTERM:
+		return 143
+	default:
+		return 2
+	}
+}
+
+func teardownAfterSignal(sig os.Signal, teardown func() error, log io.Writer) int {
+	if err := teardown(); err != nil && log != nil {
+		_, _ = fmt.Fprintf(log, "fsfuzz: teardown after %v: %v\n", sig, err)
+	}
+	return signalExit(sig)
+}
+
+func stopped(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+// stopHooks serializes fixture changes with teardown and rejects them once a
+// run has been interrupted, so an in-flight remount cannot outlive Down.
+type stopHooks struct {
+	fuzz.Hooks
+	stopping <-chan struct{}
+	mu       *sync.Mutex
+}
+
+func (h stopHooks) lock() func() {
+	if h.mu == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	return h.mu.Unlock
+}
+
+func (h stopHooks) stopped() error {
+	if stopped(h.stopping) {
+		return errors.New("run interrupted")
+	}
+	return nil
+}
+
+func (h stopHooks) CleanRef(dir string) error {
+	defer h.lock()()
+	if err := h.stopped(); err != nil {
+		return err
+	}
+	return h.Hooks.CleanRef(dir)
+}
+
+func (h stopHooks) CleanDut(dir string) error {
+	defer h.lock()()
+	if err := h.stopped(); err != nil {
+		return err
+	}
+	return h.Hooks.CleanDut(dir)
+}
+
+func (h stopHooks) ResetDut(opts map[string]string) error {
+	defer h.lock()()
+	if err := h.stopped(); err != nil {
+		return err
+	}
+	return h.Hooks.ResetDut(opts)
+}
+
+func (h stopHooks) Remount(opts map[string]string) error {
+	defer h.lock()()
+	if err := h.stopped(); err != nil {
+		return err
+	}
+	return h.Hooks.Remount(opts)
+}
+
 func runCmd(args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	from := fs.Uint64("from", 1, "first round")
@@ -227,9 +345,77 @@ func runCmd(args []string) (int, error) {
 	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
 	c, f := fixtureConfig(fs, args)
 	n := nfsConfig(f)
+	remountCtx, cancelRemount := context.WithCancel(context.Background())
+	defer cancelRemount()
+	if f.proto == "nfs" {
+		n.Ctx = remountCtx
+	}
 	b, err := openBackend(f.proto, &c, &n)
 	if err != nil {
 		return 2, err
+	}
+	// decision: only the NFS fixture holds the host's port 2049, so only a
+	// cancelled NFS run has kernel nfsd to stop; SMB containers stay as they
+	// are. Install this before loading the fixture so a signal during startup
+	// still tears it down. The handler closes workers, blocks and serializes
+	// fixture changes against teardown, unmounts and stops nfsd before
+	// exiting; a normal return waits for the handler to finish or exit.
+	var stopping chan struct{}
+	var runner atomic.Pointer[fuzz.Runner]
+	var mountMu sync.Mutex
+	if f.proto == "nfs" {
+		teardownCfg := nfsfixture.Config{State: n.State, Log: os.Stderr}
+		sigs := make(chan os.Signal, 1)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+		stopping = make(chan struct{})
+		done := make(chan struct{})
+		finished := make(chan struct{})
+		defer func() {
+			signal.Stop(sigs)
+			close(done)
+			<-finished
+		}()
+		go func() {
+			defer close(finished)
+			handle := func(sig os.Signal) {
+				close(stopping)
+				cancelRemount()
+				if r := runner.Load(); r != nil {
+					closed := make(chan struct{})
+					go func() {
+						r.Close()
+						close(closed)
+					}()
+					select {
+					case <-closed:
+					case <-time.After(preTeardownWait):
+					}
+				}
+				locked := make(chan struct{})
+				go func() {
+					mountMu.Lock()
+					close(locked)
+				}()
+				select {
+				case <-locked:
+				case <-time.After(preTeardownWait):
+				}
+				code := teardownAfterSignal(sig, func() error {
+					return nfsfixture.Teardown(teardownCfg)
+				}, os.Stderr)
+				os.Exit(code)
+			}
+			select {
+			case sig := <-sigs:
+				handle(sig)
+			case <-done:
+				select {
+				case sig := <-sigs:
+					handle(sig)
+				default:
+				}
+			}
+		}()
 	}
 	env, err := b.Load()
 	if err != nil {
@@ -269,20 +455,28 @@ func runCmd(args []string) (int, error) {
 	if err != nil {
 		return 2, err
 	}
-	r, err := fuzz.NewRunner(*env, b.Hooks(), os.Stderr)
+	hooks := b.Hooks()
+	if stopping != nil {
+		hooks = stopHooks{Hooks: hooks, stopping: stopping, mu: &mountMu}
+	}
+	r, err := fuzz.NewRunner(*env, hooks, os.Stderr)
 	if err != nil {
 		return 2, err
 	}
+	runner.Store(r)
 	defer r.Close()
 	r.SetKnown(known)
 	// The fixture may still carry the option set a previous run left mounted;
 	// the probes and the first round assume the fixed one.
 	if err := r.EnsureMount(nil); err != nil {
+		if stopped(stopping) {
+			return 0, nil
+		}
 		fmt.Printf("NOT RUN: %v\n", err)
 		return exitNotRun, nil
 	}
 	defer func() {
-		if r.MountedOptions() != nil {
+		if r.MountedOptions() != nil && !stopped(stopping) {
 			_ = r.EnsureMount(nil)
 		}
 	}()
@@ -324,7 +518,13 @@ func runCmd(args []string) (int, error) {
 	var cases []junitCase
 	cov := newCoverage(env.Proto, coverageGen(*gen, *planFile, plans))
 	for _, p := range plans {
+		if stopped(stopping) {
+			return 0, nil
+		}
 		res := r.Run(p)
+		if stopped(stopping) {
+			return 0, nil
+		}
 		tc := junitCase{Code: fmt.Sprintf("round-%d", p.Round), Name: fmt.Sprintf("round-%d", p.Round), Classname: "fs-fuzz"}
 		switch {
 		case res.Err != nil:

@@ -7,11 +7,14 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
 	"github.com/cubbit/dittofs/test/fsfuzz/fuzz"
 )
@@ -284,6 +287,46 @@ func TestCoverageNamesGeneratorFourOptions(t *testing.T) {
 	three := read(3)
 	if strings.Contains(three, "mfsymlinks") || strings.Contains(three, "sfu") {
 		t.Errorf("generator 3 coverage lists an option it cannot draw:\n%s", three)
+	}
+}
+
+func TestSignalExit(t *testing.T) {
+	if got := signalExit(os.Interrupt); got != 130 {
+		t.Errorf("SIGINT exit = %d, want 130", got)
+	}
+	if got := signalExit(syscall.SIGTERM); got != 143 {
+		t.Errorf("SIGTERM exit = %d, want 143", got)
+	}
+}
+
+func TestTeardownAfterSignal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "teardown")
+	code := teardownAfterSignal(syscall.SIGTERM, func() error {
+		return os.WriteFile(path, []byte("x"), 0o600)
+	}, io.Discard)
+	if code != 143 {
+		t.Errorf("exit = %d, want 143", code)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("teardown did not run: %v", err)
+	}
+}
+
+func TestStopHooksBlocksRemountAfterSignal(t *testing.T) {
+	stopping := make(chan struct{})
+	close(stopping)
+	h := stopHooks{Hooks: nfsfixture.Hooks{}, stopping: stopping}
+	if err := h.Remount(nil); err == nil || !strings.Contains(err.Error(), "run interrupted") {
+		t.Errorf("Remount after signal = %v, want run interrupted", err)
+	}
+	if err := h.ResetDut(nil); err == nil || !strings.Contains(err.Error(), "run interrupted") {
+		t.Errorf("ResetDut after signal = %v, want run interrupted", err)
+	}
+	if stopped(stopping) != true {
+		t.Error("closed stopping channel not reported stopped")
+	}
+	if stopped(make(chan struct{})) {
+		t.Error("open stopping channel reported stopped")
 	}
 }
 

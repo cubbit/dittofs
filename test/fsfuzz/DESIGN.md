@@ -1391,8 +1391,18 @@ fsfuzz fixture down --proto smb|nfs
 the rounds. It exits 0 when every round passed or diverged only as
 known, 1 on a new divergence, 75 when it ran fewer rounds than asked and found nothing new
 (a fixture probe failed, the fixture died and could not be restarted), and 2 when it could not
-start (a bad flag, no fixture state). 75 is the status RFC 29's `dt` grades as not run (§12.3);
+start (a bad flag, no fixture state). An NFS `run` interrupted by SIGINT or SIGTERM exits 130
+or 143 after stopping the fixture. 75 is the status RFC 29's `dt` grades as not run (§12.3);
 a new divergence wins over rounds not run, so a run that found one fails.
+
+An NFS `run` or `fixture up` cancelled by SIGINT or SIGTERM stops the fixture before exiting:
+its mounts are unmounted, both exports unexported, and `rpc.nfsd 0` retried up to five times
+until port 2049 is quiet, keeping the ownership marker and host claim until both the port is
+quiet and the exports are gone. A later `fixture up` on the same boot, with any state directory
+under the same parent, reclaims a server a SIGKILL or live run left behind, when this boot's
+host claim names it and a recorded nfsd thread is still alive or, without a claim, its own
+marker is this boot's and a recorded nfsd thread is still alive. A claim whose recorded threads
+are gone is not used to stop a running server.
 
 ### 12.2 Known divergences and the corpus
 

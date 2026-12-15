@@ -3,10 +3,14 @@
 package fixture
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMountOptions(t *testing.T) {
@@ -153,6 +157,219 @@ func TestMarkerOwned(t *testing.T) {
 	}
 	if c.markerOwned() {
 		t.Error("another boot's marker owned")
+	}
+}
+
+func TestListening(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	if !listening(addr) {
+		t.Fatal("listening = false while listener is open")
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if listening(addr) {
+		t.Fatal("listening = true after listener closed")
+	}
+}
+
+func TestStopUntilQuiet(t *testing.T) {
+	openListener := func(t *testing.T) (string, net.Listener) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln.Addr().String(), ln
+	}
+
+	t.Run("becomes quiet on a later try", func(t *testing.T) {
+		addr, ln := openListener(t)
+		calls := 0
+		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
+			calls++
+			if calls == 2 {
+				return ln.Close()
+			}
+			return nil
+		}, func() bool { return listening(addr) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !quiet {
+			t.Fatal("quiet = false, want true once the listener closed")
+		}
+		if listening(addr) {
+			t.Error("listener still answers after quiet was reported")
+		}
+	})
+
+	t.Run("stays busy after all tries", func(t *testing.T) {
+		addr, _ := openListener(t)
+		quiet, err := stopUntilQuiet(context.Background(), 3, 0, func(context.Context) error {
+			return nil
+		}, func() bool { return listening(addr) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if quiet {
+			t.Fatal("quiet = true while listener is still open")
+		}
+		if !listening(addr) {
+			t.Error("listener stopped when stop did nothing")
+		}
+	})
+
+	t.Run("cancelled context returns promptly", func(t *testing.T) {
+		addr, _ := openListener(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := stopUntilQuiet(ctx, 3, time.Hour, func(context.Context) error {
+				return nil
+			}, func() bool { return listening(addr) })
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("error = %v, want context.Canceled", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("stopUntilQuiet did not return after context cancellation")
+		}
+	})
+}
+
+func TestUpDecision(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		markerOwned, ownsNFSD bool
+		claimHeld             bool
+		claimThreads          []string
+		liveThreads           []string
+		threads               int
+		want                  upAction
+	}{
+		{"no threads", false, false, false, nil, nil, 0, upProceed},
+		{"marker owned and alive", true, true, false, nil, nil, 8, upReclaimMarker},
+		{"marker owned but not alive", true, false, false, nil, nil, 8, upRefuse},
+		{"claim with live thread", false, false, true, []string{"1:10"}, []string{"1:10"}, 8, upReclaimClaim},
+		{"claim held, no recorded thread alive", false, false, true, []string{"1:10"}, []string{"9:90"}, 8, upRefuse},
+		{"claim held, no recorded threads", false, false, true, nil, []string{"1:10"}, 8, upRefuse},
+		{"claim held, no live threads", false, false, true, []string{"1:10"}, nil, 8, upRefuse},
+		{"no marker or claim", false, false, false, nil, nil, 8, upRefuse},
+		{"owns without marker", false, true, false, nil, nil, 8, upRefuse},
+	} {
+		got := upDecision(tc.markerOwned, tc.ownsNFSD, tc.claimHeld, tc.claimThreads, tc.liveThreads, tc.threads)
+		if got != tc.want {
+			t.Errorf("%s: upDecision(...) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestClaimOwns(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		recorded []string
+		live     []string
+		want     bool
+	}{
+		{"recorded thread alive", []string{"1:10", "2:20"}, []string{"2:20"}, true},
+		{"no recorded thread alive", []string{"1:10"}, []string{"9:90"}, false},
+		{"empty recorded set", nil, []string{"1:10"}, false},
+		{"empty live set", []string{"1:10"}, nil, false},
+	} {
+		if got := claimOwns(tc.recorded, tc.live); got != tc.want {
+			t.Errorf("%s: claimOwns(%v, %v) = %v, want %v", tc.name, tc.recorded, tc.live, got, tc.want)
+		}
+	}
+}
+
+func TestClaimRoundTrip(t *testing.T) {
+	if bootID() == "" {
+		t.Skip("no boot id")
+	}
+	parent := t.TempDir()
+	c := Config{State: filepath.Join(parent, "state-one")}
+	if err := c.writeClaim(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := c.readClaim()
+	if !ok || got.state != c.State || got.refExport != c.refExport() || got.dutExport != c.dutExport() {
+		t.Fatalf("readClaim = %+v, %v; want state %q with both exports", got, ok, c.State)
+	}
+	other := Config{State: filepath.Join(parent, "state-two")}
+	if got, ok := other.readClaim(); !ok || got.state != c.State {
+		t.Fatalf("claim from another state = %+v, %v; want state %q", got, ok, c.State)
+	}
+	slash := Config{State: c.State + string(filepath.Separator)}
+	if got, ok := slash.readClaim(); !ok || got.state != c.State {
+		t.Fatalf("claim with trailing slash = %+v, %v; want state %q", got, ok, c.State)
+	}
+	if err := c.recordClaimNFSD([]string{"10:100", "11:101"}); err != nil {
+		t.Fatal(err)
+	}
+	mid, ok := c.readClaim()
+	if !ok || strings.Join(mid.threads, ",") != "10:100,11:101" || mid.mountdPID != 0 {
+		t.Fatalf("intermediate claim = %+v, %v; want threads with no mountd", mid, ok)
+	}
+	if err := os.MkdirAll(c.State, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(c.State, "mountd.pid"), []byte("12345 67890"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.recordClaimMountd(); err != nil {
+		t.Fatal(err)
+	}
+	got, ok = c.readClaim()
+	if !ok || got.mountdPID != 12345 || got.mountdStart != "67890" {
+		t.Fatalf("claim mountd = %d/%q, %v; want 12345/67890", got.mountdPID, got.mountdStart, ok)
+	}
+	if strings.Join(got.threads, ",") != "10:100,11:101" {
+		t.Fatalf("claim threads = %v, want 10:100,11:101", got.threads)
+	}
+	c.removeClaim()
+	if _, ok := c.readClaim(); ok {
+		t.Error("claim still present after removeClaim")
+	}
+}
+
+func TestDownForeignBootClearsMarkerWithoutNFSD(t *testing.T) {
+	id := bootID()
+	if id == "" {
+		t.Skip("no boot id")
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(parent, "state")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := Config{State: dir}
+	if err := os.WriteFile(c.marker(), []byte("not-"+id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.envFile(), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Down(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.marker()); !os.IsNotExist(err) {
+		t.Errorf("foreign marker still present: %v", err)
+	}
+	if _, err := os.Stat(c.envFile()); !os.IsNotExist(err) {
+		t.Errorf("foreign env still present: %v", err)
 	}
 }
 
