@@ -703,6 +703,8 @@ pkg/syncer/
     in `Done` instead, its eighth throttled attempt reported or its flow closed, keeps the burst's
     limit too, since it answers a transfer sent before the halving, so the limit does not depend
     on that order, nor on the pool refilling the store between the replies.
+    `Throttle` always comes before that `Requeue` or `Done`, while the try still holds its
+    worker: called after either, it returns 0 and lowers nothing.
 - **Tests:** at `Upload` and at the in-memory store's record, through `export_test.go`'s half,
   each `attempt` from `codec.Store.NewPut` over the in-memory store under E2's `Lose`, `Fail`,
   `Cut`, `Hold` and `Link` (kind 2 under kind 3), in E3's bubble (kind 1) (D13). Throttled and

@@ -1831,6 +1831,12 @@ type run struct {
 	// endOnly reports that a turn started that only endQ let through the
 	// carried-credit bound: its replay row asserts its case happened.
 	endOnly bool
+	// sent numbers each dispatch, and lowered holds, per store, the number
+	// of the last dispatch before its throttle limit last fell: D7's burst
+	// check, read from the run's own calls and results.
+	sent    map[*sched.Entry]int
+	nsent   int
+	lowered map[sched.StoreKey]int
 }
 
 // The bounds of a run's draws.
@@ -2015,11 +2021,36 @@ func (r *run) throttle() {
 func (r *run) doThrottle(e *sched.Entry) {
 	r.record(op{opThrottle, int64(slices.Index(r.ents, e)), 0, 0})
 
+	me := r.m.entries[e]
+	held := me != nil && me.state == granted && !me.fc.sc.st.removed
+	var st sched.StoreKey
+	var before int
+	if held {
+		st, before = me.fc.sc.st.key, me.fc.sc.st.bound
+	}
+
 	got, want := r.s.Throttle(e), r.m.throttle(e)
 	r.logf("Throttle(%s) = %d", r.name(e), got)
 
 	if got != want {
 		r.failf("Throttle(%s) = %d, the model %d", r.name(e), got, want)
+
+		return
+	}
+
+	// D7: one burst lowers the limit once. A reply lowers it only for a
+	// transfer dispatched after the store's last lowering; one in flight
+	// then belongs to that burst.
+	if held && got < before {
+		if r.lowered == nil {
+			r.lowered = map[sched.StoreKey]int{}
+		}
+
+		if last, ok := r.lowered[st]; ok && r.sent[e] <= last {
+			r.failf("D7: Throttle(%s) lowered store %d's limit %d to %d, a reply to a transfer in flight at its last lowering", r.name(e), st, before, got)
+		}
+
+		r.lowered[st] = r.nsent
 	}
 }
 
@@ -2218,6 +2249,12 @@ func (r *run) next() {
 	}
 
 	if got != nil {
+		if r.sent == nil {
+			r.sent = map[*sched.Entry]int{}
+		}
+
+		r.nsent++
+		r.sent[got] = r.nsent
 		r.checkDispatch(got, r.pre)
 
 		return
