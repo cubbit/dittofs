@@ -638,12 +638,7 @@ func TestPasswordWithNoProtocolKey(t *testing.T) {
 		return node.New(cfg)
 	}))
 	admin := s.tokens(t, "admin", adminPassword).Access
-	p := s.h.Account(t, "pat", "pat's password", entity.RoleViewer)
-	s.change(t, p, func(tx entity.ControlPlaneTx, u *entity.User) error {
-		u.IDs = entity.ProtocolIDs{{Scheme: entity.SchemeUID, Value: "60011"}}
-		_, err := tx.PutUser(*u, u.Generation, entity.Alloc{RID: true})
-		return err
-	})
+	p := fileAccount(t, s, "pat", "pat's password", entity.RoleViewer).Principal
 	before := s.stored(t, p)
 	version := versionOf(t, s, before.Password)
 	tk := s.tokens(t, "pat", "pat's password")
