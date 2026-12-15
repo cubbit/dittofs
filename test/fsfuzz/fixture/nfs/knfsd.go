@@ -125,18 +125,23 @@ type upAction int
 
 const (
 	upProceed upAction = iota
-	upReclaim
+	upReclaimMarker
+	upReclaimClaim
 	upRefuse
 )
 
 // upDecision decides what Up does when precondition finds threads running:
-// reclaim only a this-boot claim whose recorded threads are still alive.
-func upDecision(markerOwned, ownsNFSD bool, threads int) upAction {
+// reclaim the marker's server or a this-boot claim's server only when one of
+// the recorded nfsd threads is still alive.
+func upDecision(markerOwned, ownsNFSD, claimHeld bool, claimThreads, liveThreads []string, threads int) upAction {
 	if threads == 0 {
 		return upProceed
 	}
 	if markerOwned && ownsNFSD {
-		return upReclaim
+		return upReclaimMarker
+	}
+	if claimHeld && claimOwns(claimThreads, liveThreads) {
+		return upReclaimClaim
 	}
 	return upRefuse
 }
@@ -635,34 +640,39 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 		// tell an interrupted run from a live one in any sibling state
 		// directory, so a second up stops that server. Add an owner pid to the
 		// claim if concurrent manual ups matter.
-		if errors.Is(err, errNFSDRunning) && upDecision(claimed.markerOwned(), claimed.ownsNFSD(), threads()) == upReclaim {
-			if c.Log != nil {
-				_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
+		if errors.Is(err, errNFSDRunning) {
+			switch upDecision(claimed.markerOwned(), claimed.ownsNFSD(), hasClaim, info.threads, nfsdIDs(), threads()) {
+			case upReclaimMarker:
+				if c.Log != nil {
+					_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server an interrupted run left")
+				}
+				if derr := Down(ctx, claimed); derr != nil {
+					return nil, errors.Join(err, derr)
+				}
+				err = precondition(ctx)
+			case upReclaimClaim:
+				if c.Log != nil {
+					_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server from its host claim")
+				}
+				if derr := reclaimClaim(ctx, claimed, info); derr != nil {
+					return nil, errors.Join(err, derr)
+				}
+				err = precondition(ctx)
+			case upRefuse:
+				if hasClaim && !claimed.markerOwned() {
+					// A stale claim from this boot whose threads are gone: clear
+					// the exports and mountd it still names, but never stop the
+					// running nfsd. Keep the claim while its state marker is
+					// this boot's in case another fixture is still starting.
+					_ = claimed.unmountAll(ctx)
+					_ = unexport(ctx, info.refExport)
+					_ = unexport(ctx, info.dutExport)
+					if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {
+						_ = syscall.Kill(info.mountdPID, syscall.SIGTERM)
+					}
+					_ = os.Remove(c.claimPath())
+				}
 			}
-			if derr := Down(ctx, claimed); derr != nil {
-				return nil, errors.Join(err, derr)
-			}
-			err = precondition(ctx)
-		} else if errors.Is(err, errNFSDRunning) && hasClaim && claimOwns(info.threads, nfsdIDs()) {
-			if c.Log != nil {
-				_, _ = fmt.Fprintln(c.Log, "nfs fixture: reclaiming the server from its host claim")
-			}
-			if derr := reclaimClaim(ctx, claimed, info); derr != nil {
-				return nil, errors.Join(err, derr)
-			}
-			err = precondition(ctx)
-		} else if errors.Is(err, errNFSDRunning) && hasClaim && !claimed.markerOwned() {
-			// A stale claim from this boot whose threads are gone: clear the
-			// exports and mountd it still names, but never stop the running
-			// nfsd. Keep the claim while its state marker is this boot's in
-			// case another fixture is still starting.
-			_ = claimed.unmountAll(ctx)
-			_ = unexport(ctx, info.refExport)
-			_ = unexport(ctx, info.dutExport)
-			if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {
-				_ = syscall.Kill(info.mountdPID, syscall.SIGTERM)
-			}
-			_ = os.Remove(c.claimPath())
 		}
 		if err != nil {
 			if c.markerOwned() || claimed.markerOwned() {

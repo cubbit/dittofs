@@ -249,20 +249,27 @@ func TestStopUntilQuiet(t *testing.T) {
 
 func TestUpDecision(t *testing.T) {
 	for _, tc := range []struct {
-		owned, owns bool
-		threads     int
-		want        upAction
+		name                  string
+		markerOwned, ownsNFSD bool
+		claimHeld             bool
+		claimThreads          []string
+		liveThreads           []string
+		threads               int
+		want                  upAction
 	}{
-		{false, false, 0, upProceed},
-		{true, true, 0, upProceed},
-		{true, true, 8, upReclaim},
-		{true, false, 8, upRefuse},
-		{false, true, 8, upRefuse},
-		{false, false, 8, upRefuse},
+		{"no threads", false, false, false, nil, nil, 0, upProceed},
+		{"marker owned and alive", true, true, false, nil, nil, 8, upReclaimMarker},
+		{"marker owned but not alive", true, false, false, nil, nil, 8, upRefuse},
+		{"claim with live thread", false, false, true, []string{"1:10"}, []string{"1:10"}, 8, upReclaimClaim},
+		{"claim held, no recorded thread alive", false, false, true, []string{"1:10"}, []string{"9:90"}, 8, upRefuse},
+		{"claim held, no recorded threads", false, false, true, nil, []string{"1:10"}, 8, upRefuse},
+		{"claim held, no live threads", false, false, true, []string{"1:10"}, nil, 8, upRefuse},
+		{"no marker or claim", false, false, false, nil, nil, 8, upRefuse},
+		{"owns without marker", false, true, false, nil, nil, 8, upRefuse},
 	} {
-		if got := upDecision(tc.owned, tc.owns, tc.threads); got != tc.want {
-			t.Errorf("upDecision(owned=%v, owns=%v, threads=%d) = %v, want %v",
-				tc.owned, tc.owns, tc.threads, got, tc.want)
+		got := upDecision(tc.markerOwned, tc.ownsNFSD, tc.claimHeld, tc.claimThreads, tc.liveThreads, tc.threads)
+		if got != tc.want {
+			t.Errorf("%s: upDecision(...) = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
