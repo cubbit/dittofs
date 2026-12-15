@@ -175,11 +175,12 @@ func TestARefusedIdentityReferenceFailsTheStartNamingIt(t *testing.T) {
 	for _, r := range []struct {
 		key  string
 		kind entity.SecretKind
+		word string            // the kind as the refusal names it
 		rows map[string]string // the rest of the section, so it is stored whole
 	}{
-		{key: "identity.keytab", kind: entity.SecretKeytab},
+		{key: "identity.keytab", kind: entity.SecretKeytab, word: "keytab"},
 		{
-			key: "identity.directory.bind_credential", kind: entity.SecretDirectoryCredential,
+			key: "identity.directory.bind_credential", kind: entity.SecretDirectoryCredential, word: "directory credential",
 			rows: map[string]string{
 				"identity.directory.address": "ldaps://dc.corp.example", "identity.directory.base": "DC=corp,DC=example",
 				"identity.directory.bind_name": "svc", "identity.directory.realm": "CORP.EXAMPLE",
@@ -187,7 +188,7 @@ func TestARefusedIdentityReferenceFailsTheStartNamingIt(t *testing.T) {
 		},
 	} {
 		want := "node: start step apply: identity: setting (installation): " + r.key +
-			": names a secret of kind " + r.kind.String() + " that could not be read or opened"
+			": names a secret of kind " + r.word + " that could not be read or opened"
 		owner := entity.SecretOwner{Scope: installationScope, Key: r.key}
 
 		for _, tc := range []struct {
@@ -230,10 +231,11 @@ func TestARefusedIdentityReferenceFailsTheStartNamingIt(t *testing.T) {
 				h := nodetest.New(t, nodetest.InMemory())
 				ref := entity.SecretRef(uuid.New())
 				tc.store(t, h, ref)
+				rows := map[string]string{r.key: refJSON(ref)}
 				for k, v := range r.rows {
-					putSetting(t, h, k, strconv.Quote(v))
+					rows[k] = strconv.Quote(v)
 				}
-				putSetting(t, h, r.key, refJSON(ref))
+				putSettings(t, h, rows)
 
 				err := h.Node().Start(t.Context())
 				t.Cleanup(func() {
