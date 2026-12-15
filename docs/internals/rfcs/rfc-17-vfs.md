@@ -1533,7 +1533,7 @@ qualified so as not to read as the store's `metadata.Clients`, and a bare
 | `Downgrade`, `ConfirmOpen` | `Opens.Downgrade`, `ConfirmOpen` | — | primary |
 | `Refuse` | `Opens.Refused`, which judges the presented number and advances it as the owner's step would for the refusal ([RFC 14 §2.8](rfc-14-open-state.md#2.8%20Owner%20sequences)); the service calls it too on every refusal it makes before open state's step | none | the primary of its reference's handle (§3.1), which judges the sequence at the owner's home primary through `Peers.Sequence` |
 | `Close` | `Opens.Close`; `Namespace.Unlink` for a delete on close | `Delete` for an orphan | primary ([§2.2](#2.2%20Who%20owns%20open%20state%20and%20locks)) |
-| `Read` | `Checks.CheckIO`; `Files.Authorize` for an anonymous or delegated open | `Read` | primary |
+| `Read` | `Checks.CheckIO`; `Files.Authorize` for an anonymous or delegated open; where the `atime` policy moves `Access`, `Opens.Suspended` and `Files.MoveAccess` | `Read` | primary |
 | `Write` | `Checks.CheckIO`; `Opens.Suspended` for the times its open suspends; `Files.Authorize`; `Files.SetAttrs` to clear setuid; `Capacity.Usage` for quota; `Opens.Entry` and `Watches.Changed` for the change (below) | `Draw`, `Allocation` for the reservation, `Write`, `Overlay`, `Commit` when stable | primary |
 | `Commit` | `Opens.Flushed` through an open, as SMB's `FLUSH` names one | `Commit` | primary |
 | `Deallocate`, `Seek` | `Checks.CheckIO`; for `Deallocate`, `Opens.Suspended` for the times its open suspends, `Opens.Entry` and `Watches.Changed` for the change (below) | `Deallocate`; `Allocation` | primary |
@@ -2282,6 +2282,12 @@ protocol allows, and the error otherwise; `ErrUnavailable` is transient
 [RFC 21 §11.5](rfc-21-nfs.md#11.5%20Errors)'s
 and [RFC 22 §16.5](rfc-22-smb.md#16.5%20Errors)'s. A
 reply is never padded with zeros for the bytes that failed.
+
+A read that succeeds then moves the file's `Access` where the share's `atime`
+policy has it move ([RFC 7 §9.2](rfc-7-namespace-metadata.md#9.2%20Timestamps)), still under the admission lock, so no write
+lands between the bytes read and the time that says they were. The times the open
+suspends are asked only then, and the `File` the read answers carries the
+`Access` stored. A move that fails leaves the read's answer as it was.
 
 `SEEK_DATA`, `SEEK_HOLE` and the allocated ranges of `READ_PLUS` and SMB's
 allocated-range query come from the engine's `Allocation`

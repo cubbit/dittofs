@@ -497,7 +497,7 @@ $ dfsctl setting unset installation api.session_lifetime   # back to the default
 most settings today exist at `installation` only, and a write at another scope is
 refused. The exceptions are a remote store's and a namespace's keys
 ([Remote stores](#remote-stores)), an adapter's `port` and `enabled`, which a node
-may override, a node's `connection_limit` and a share's `journal_limit`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
+may override, a node's `connection_limit`, and a share's `journal_limit` and `atime`. A `get` of a key that has no value at that scope answers `404 not_found`; it does not
 print the default.
 
 A share's `journal_limit` caps the bytes the share holds in the node's journal, so
@@ -510,6 +510,18 @@ the limit; reads and deletes go on.
 ```console
 $ dfsctl setting set share:projects journal_limit 10GiB
 $ dfsctl setting unset share:projects journal_limit   # no limit of its own again
+```
+
+A share's `atime` says when reading a file moves its access time. With `relative`,
+the default and what Linux does, a read moves it only when it is not newer than the
+file's modify or change time, or is a day old or more, so a file costs one
+metadata write per change read back and one a day. With `off` no read moves it. A
+change takes effect at the next read. Setting the access time explicitly, as
+`touch -a` does, works under both. Listing a directory or reading a symlink never
+moves theirs.
+
+```console
+$ dfsctl setting set share:projects atime off
 ```
 
 These settings exist today at the `installation` scope:

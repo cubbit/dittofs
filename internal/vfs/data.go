@@ -3,6 +3,7 @@ package vfs
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/vfs/lockorder"
 	"github.com/cubbit/dittofs/internal/vfs/quota"
@@ -27,7 +28,8 @@ import (
 
 // Read reads the file ref names into dst from off, and answers how many
 // verified bytes it read, whether they reach the file's end, and the file as
-// the read's judgement found it, in the hold that read the bytes. The engine
+// the read's judgement found it, in the hold that read the bytes, its access
+// time the one the read then stored, if any (accessed). The engine
 // may answer n bytes and then the error for the chunk after them; both are
 // answered, and the bytes that failed are never padded. The engine writes
 // every byte of dst[:n], as vfs.Data's Read promises; past n, dst may hold
@@ -42,7 +44,7 @@ func (fs *Filesystem) Read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 
 // read is one attempt of Read, run again by held.
 func (fs *Filesystem) read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off int64, dst []byte) (vfs.ReadResult, error) {
-	_, f, unlock, release, err := fs.io(ctx, c, ref, vfs.OpRead, off, int64(len(dst)), false)
+	a, f, unlock, release, err := fs.io(ctx, c, ref, vfs.OpRead, off, int64(len(dst)), false)
 	if err != nil {
 		return vfs.ReadResult{}, err
 	}
@@ -51,11 +53,56 @@ func (fs *Filesystem) read(ctx context.Context, c vfs.Call, ref vfs.OpenRef, off
 	if len(dst) == 0 { // a read of no byte returns once judged
 		return vfs.ReadResult{EOF: off >= f.Size, File: f}, nil
 	}
-	// decision: a read asks open state for no suspended times, as no read
-	// moves the access time, so there is none to leave alone (RFC 14 §2.2).
-	// Overturned once a read moves it: then read the mask as write does.
 	n, err := fs.engine.Read(ctx, f.Share, f.ID, off, dst)
+	if err == nil {
+		f.Access = fs.accessed(ctx, a, f, ref)
+	}
 	return vfs.ReadResult{N: n, EOF: err == nil && off+int64(n) >= f.Size, File: f}, storeErr(err)
+}
+
+// accessAge is how old an access time grows before a read moves it whatever
+// the file's other times: a day, as relatime has it.
+const accessAge = 24 * time.Hour
+
+// accessStale reports whether a read at now moves f's access time under the
+// relative policy: it is not newer than the modify or the change time, or is
+// a day old or more. So a file costs one store write per change read back, and
+// one a day, never one per read.
+//
+// decision: a file whose modify time a client set ahead of the clock is
+// written on every read until the clock passes it, as under relatime,
+// since no access time the server draws is newer. Overturned if
+// such files show as a write load.
+func accessStale(f vfs.File, now time.Time) bool {
+	return !f.Access.After(f.Modify) || !f.Access.After(f.Change) || now.Sub(f.Access) >= accessAge
+}
+
+// accessed moves f's access time for a read of it through ref that just
+// succeeded, where the share's policy has it move, and answers the one the file then
+// holds. It asks the caller no right beyond the read's. A file in a read-only
+// share, an immutable one and one read through an open that suspends its
+// access time (RFC 14 §2.2) keep theirs. It runs under the read's hold of the
+// admission lock, so no write lands between the bytes read and the time that
+// says they were, and no Suspend between the question and the change.
+//
+// decision: a move the store refuses, as a full store does, leaves the time
+// where it was and fails nothing: the bytes were read. The next read tries
+// again.
+func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref vfs.OpenRef) time.Time {
+	if a.policy.ReadOnly || f.IsImmutable() || !accessStale(f, fs.clock.Now()) ||
+		fs.movesAccess != nil && !fs.movesAccess(f.Share) {
+		return f.Access
+	}
+	suspended, err := fs.suspended(ctx, a, f, ref)
+	if err != nil || suspended&entity.TimeAccess != 0 {
+		return f.Access
+	}
+	at, err := fs.meta.Files().MoveAccess(ctx, ref.Handle, f.Access)
+	if err != nil {
+		fs.log.Debug("vfs: a read left the access time unmoved", "file", f.ID, "error", err)
+		return f.Access
+	}
+	return at
 }
 
 // Write stages src at off in the file ref names, and answers the engine's

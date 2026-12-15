@@ -28,6 +28,7 @@ const (
 	adaptersSMB        = "adapters.smb"
 	connectionLimitKey = "connection_limit"
 	journalLimitKey    = "journal_limit"
+	atimeKey           = "atime"
 	openStateKey       = "open_state"
 )
 
@@ -310,6 +311,43 @@ func bindLimit(snap *settings.Snapshot, id entity.ShareID, had int64) int64 {
 	return had
 }
 
+// atimeSection is a share's atime row of the settings table: one field whose
+// key is the section's own name, as SelfKey declares it, the policy that says
+// when a read moves a file's access time (RFC 7 section 9.2).
+type atimeSection struct {
+	Policy string `json:"policy" class:"live"`
+}
+
+// The atime policies: a read moves an access time no newer than the file's
+// other times, or a day old or more, as relatime does; or never.
+const (
+	atimeRelative = "relative"
+	atimeOff      = "off"
+)
+
+// Validate refuses any other policy, naming the two.
+func (s atimeSection) Validate() error {
+	if s.Policy != atimeRelative && s.Policy != atimeOff {
+		return fmt.Errorf("an atime policy is %q or %q, got %q", atimeRelative, atimeOff, s.Policy)
+	}
+
+	return nil
+}
+
+// movesAccess reports whether a read in share id moves the access time, from
+// the published snapshot of the moment.
+//
+// decision: a share the snapshot holds no value for, its row refused, moves
+// none: a refused value is never replaced by a default (RFC 13 section 6), and
+// a time left alone costs no write. The published snapshot keeps the value a
+// section last ran, so only a node whose first walk refused a share's row
+// reads none, for every share until the row is mended. Overturned if the
+// published snapshot keeps a per-share section's valid instances then.
+func (n *Node) movesAccess(id entity.ShareID) bool {
+	v, err := settings.GetAt[atimeSection](n.rec.snapshot.Load(), atimeKey, id)
+	return err == nil && v.Policy == atimeRelative
+}
+
 // retriedQuietly reports whether err, a Bind's refusal of a new limit, is one
 // the next pass may clear with nothing for an operator to mend: the share
 // busy with another lifecycle call or the engine starting (ErrDelay), or the
@@ -417,6 +455,8 @@ func newTable(node entity.NodeID, keys *content.Keys) settings.Table {
 			openStateSection{Lease: openstate.DefaultLease, ProposalsPerSource: openstate.DefaultProposalsPerSource}),
 		settings.Of(journalLimitKey, settings.At(entity.ScopeShare),
 			journalLimitSection{}, settings.SelfKey()),
+		settings.Of(atimeKey, settings.At(entity.ScopeShare),
+			atimeSection{Policy: atimeRelative}, settings.SelfKey()),
 	}, content.Sections(keys)...)
 }
 
@@ -482,6 +522,9 @@ func rebuilt() reach {
 // share whose limit changed (applyJournalLimits), and by each Bind of a
 // share, which hands the engine the share's limit.
 //
+// atime is read at use by each read that would move an access time
+// (movesAccess).
+//
 // The adapters' sections are read at use too: each pass reads them into the
 // slots' wants before it calls them (wantAdapters). A slot rebuilds its
 // adapter for a new port itself, so that restart-class key is never pending
@@ -527,6 +570,7 @@ func newReaches() map[string]reach {
 
 		connectionLimitKey: usedAt(),
 		journalLimitKey:    usedAt(),
+		atimeKey:           usedAt(),
 
 		"remote":            {atUse: true, unheld: true},
 		"remote.prefix":     usedAt(),

@@ -522,9 +522,9 @@ func FormatVersion(field string) Option {
 // longest prefix, and for the namespace's bare key encrypts, its second
 // bare key, and for upload_workers and fetch_workers, two sections of one
 // key each although Appendix B writes them in one row, since its comparison
-// reads each key from that row. The other keys RFC 13's Appendix B writes
-// without a prefix do not fit it, atime being per share, and the rest having
-// no section yet. Withdraw the option only once Of can declare both a bare
+// reads each key from that row. A share's journal_limit and atime use it too.
+// The other keys RFC 13's Appendix B writes without a prefix have no section
+// yet. Withdraw the option only once Of can declare both a bare
 // key and a key of its own under another section's prefix some cheaper way.
 func SelfKey() Option {
 	return Option{kind: optSelfKey}
