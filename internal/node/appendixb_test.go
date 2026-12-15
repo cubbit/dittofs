@@ -1049,3 +1049,55 @@ func TestRefLeaksFindsAPrintedReference(t *testing.T) {
 		})
 	}
 }
+
+// No section newReaches marks noRestart declares a restart-class key, nested
+// keys such as an adapter's port included, and the marked sections are the
+// ones with one value per share, namespace or remote store, each listing a
+// key. Catches a restart-class key declared in a marked section, which the
+// second diff would then never list as pending, and a mark on a section the
+// table does not hold.
+func TestNoRestartSectionsHoldNoRestartKey(t *testing.T) {
+	reaches := newReaches()
+	listed := map[string]bool{}
+
+	for _, k := range tableKeys(t, tableStore(t), newTable(probeNode, nil)) {
+		if !reaches[k.Section].noRestart {
+			continue
+		}
+
+		listed[k.Section] = true
+
+		if k.Class == settings.Restart {
+			t.Errorf("%s is restart-class in section %s, which newReaches marks noRestart, "+
+				"so no change of it is ever pending", k.Key, k.Section)
+		}
+	}
+
+	var marked []string
+
+	for prefix, r := range reaches {
+		if r.noRestart {
+			marked = append(marked, prefix)
+		}
+	}
+
+	slices.Sort(marked)
+
+	want := []string{
+		"atime",
+		"encrypts",
+		"journal_limit",
+		"remote",
+		"remote.block_format_version",
+		"remote.prefix",
+	}
+	if !slices.Equal(marked, want) {
+		t.Fatalf("sections marked noRestart = %v, want %v", marked, want)
+	}
+
+	for _, prefix := range marked {
+		if !listed[prefix] {
+			t.Errorf("section %s is marked noRestart but the table lists no key of it", prefix)
+		}
+	}
+}

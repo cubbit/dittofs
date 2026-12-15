@@ -490,6 +490,9 @@ type reach struct {
 	// secrets pass does not read them, so no version is reported held and
 	// no older one is pruned on this node's word.
 	unheld bool
+	// noRestart is set when the section declares no restart-class key, so
+	// no change of it can be restart-pending.
+	noRestart bool
 }
 
 // usedAt is the reach of a section its component reads where it uses it.
@@ -558,9 +561,13 @@ func rebuilt() reach {
 // store holding nothing among them, and the pass reads each store's
 // credential again, refusing one that does not open for its store alone and
 // reporting the version that client resolved.
-// remote.block_format_version holds one next-write key and needs no way.
+// remote.block_format_version holds one next-write key and needs no way; its
+// entry only marks it noRestart.
 // encrypts is read at use, by the chain's lookup when it fills a namespace,
 // and its one value, written at the create, never changes after.
+// The sections with one value per share, namespace or remote store are
+// marked noRestart: none declares a restart-class key, so the diff the
+// restart-pending set is read from skips them.
 func newReaches() map[string]reach {
 	return map[string]reach{
 		"api":       usedAt(),
@@ -569,11 +576,12 @@ func newReaches() map[string]reach {
 		adaptersSMB: rebuilt(),
 
 		connectionLimitKey: usedAt(),
-		journalLimitKey:    usedAt(),
-		atimeKey:           usedAt(),
+		journalLimitKey:    {atUse: true, noRestart: true},
+		atimeKey:           {atUse: true, noRestart: true},
 
-		"remote":            {atUse: true, unheld: true},
-		"remote.prefix":     usedAt(),
-		content.KeyEncrypts: usedAt(),
+		"remote":                      {atUse: true, unheld: true, noRestart: true},
+		"remote.prefix":               {atUse: true, noRestart: true},
+		"remote.block_format_version": {noRestart: true},
+		content.KeyEncrypts:           {atUse: true, noRestart: true},
 	}
 }
