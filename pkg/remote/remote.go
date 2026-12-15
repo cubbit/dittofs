@@ -118,8 +118,9 @@ type ChunkRange struct {
 // Meter receives a transfer's wire bytes (RFC 3 §2.4): Moved with each count of
 // encoded body bytes sent or read, and Sent once a put's last body byte has
 // been sent; a codec put that puts its block again after an overlapping try's
-// failed put calls Moved for that put too, after Sent (RFC 4 §4.3). A nil func is skipped, so the zero Meter meters nothing. It is two
-// funcs and carries no behaviour of its own.
+// failed put calls Moved for that put too, after Sent (RFC 4 §4.3). A nil func
+// is skipped, so the zero Meter meters nothing. It is two funcs and carries no
+// behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()

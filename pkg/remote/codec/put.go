@@ -207,18 +207,17 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 // settle holds an Attempt whose put just stored the block, on a store that
 // takes no checksum, until every other Attempt of the Put has returned or is
 // held here too, and then reports whether to put the block again: when a put
-// whose whole body went out failed, remote.ErrCorrupt or any other error,
-// after or while the last put that stored the block ran. Such a store
+// failed with remote.ErrCorrupt, or with another error once its whole body
+// went out, after or while the last put that stored the block ran. Such a store
 // compares a digest only after the service stored the body, as the S3 store
 // does an ETag, so an older Attempt's corrupt put can land over a block a
 // later one stored; no Attempt returns nil while those bytes may stand. A
 // store that takes a checksum has the service refuse a corrupt body, which
 // then stores nothing, so it is not held. An Attempt whose ctx has ended
-// returns the ctx's error, never nil, so a try the syncer cancelled before
-// it starts the next does not return nil. One window remains: a try that has
-// passed that check and let go of p.mu, and is cancelled only then, still
-// returns nil, though the next try may start and put corrupt bytes after
-// it; the syncer closes it by taking no nil from a try it has cancelled.
+// returns the ctx's error, never nil, unless it is cancelled only after it
+// passed that check and let go of p.mu: then it returns nil though the next
+// try may put corrupt bytes after it, so the syncer takes no nil from a try
+// it has cancelled (RFC 3 §1.3).
 //
 // decision: a failed put that returned before the storing put started is
 // taken as applied before it, and only puts that failed before an Attempt

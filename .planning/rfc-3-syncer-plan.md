@@ -622,9 +622,7 @@ the same three methods as the engine's `Clock`, declared beside its `Deps`.**
   `remote.Meter` into every call of `attempt` and every `Store.Get`: `Moved(n)` per count of the
   encoded block's bytes sent or read, header and index included when the transfer carries them,
   and `Sent()` once a put's last byte has gone, from which the first-byte
-  bound runs again to the acknowledgement; on a store that takes no checksum, an `attempt` that
-  puts the block again after an overlapping try's failed put calls `Sent()` after its first put
-  only, and `Moved(n)` for the second put too, after it (RFC 4 §4.3). `FetchRaw` reads the body itself and needs none.
+  bound runs again to the acknowledgement (RFC 4 §4.3 counts a second put after `Sent()`). `FetchRaw` reads the body itself and needs none.
 - `Meter` is a value type of `pkg/remote`'s contract (two func fields, no behaviour), so the codec
   needs no edge to the syncer.
 - A put's `src` runs inside `attempt`, so its time now counts toward the bounds; RFC 3 §2.4 says so,

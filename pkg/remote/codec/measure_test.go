@@ -356,7 +356,7 @@ func overlapRig(t *testing.T) (*measureRig, *Put, remote.Name) {
 // later Attempt, whose put returned nil first, waits for the older one, sees
 // its remote.ErrCorrupt and puts the block again, so the store ends holding
 // the bytes the codec sent. The later Attempt calls its Meter's Sent once,
-// though it put the block twice.
+// though it put the block twice, and its Moved counts both puts.
 func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 
@@ -388,7 +388,7 @@ func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
 	}
 	b := r.st.puts()
 	if len(b) != 3 {
-		t.Fatalf("%d puts sent, want 3: the corrupt one, the stored one, and one more", len(b))
+		t.Fatalf("%d puts sent, want 3: the corrupt one, the stored one, and the one that stores the block again", len(b))
 	}
 	if got, want := moved.Load(), int64(len(b[1])+len(b[2])); got != want {
 		t.Errorf("Moved counted %d bytes for an Attempt that put the block twice, want %d: both its puts", got, want)
