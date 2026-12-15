@@ -112,7 +112,8 @@ func orNew(ref entity.SecretRef) entity.SecretRef {
 // and the NT hash when NewHashes derives one, each as the next version of
 // the reference u holds or of a new one. It writes nothing. An empty
 // password, one that is not UTF-8 and a directory principal's are refused
-// ErrInvalid; what the sealer refuses is returned as it is.
+// ErrInvalid; a missing protocol key is ErrNoProtocolKey, and what else the
+// sealer refuses is returned as it is.
 func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte, ntlm identity.NTLMSetting) (PasswordSet, error) {
 	if err := newPassword(password); err != nil {
 		return PasswordSet{}, err
@@ -139,8 +140,9 @@ func SealPassword(ctx context.Context, s Sealer, u entity.User, password []byte,
 }
 
 // SealPassword seals password for u as SealPassword does, under
-// identity.ntlm as the store holds it now; a store or a sealer that cannot
-// answer is ErrUnavailable.
+// identity.ntlm as the store holds it now; a missing protocol key is
+// ErrNoProtocolKey, and a store or a sealer that cannot answer is
+// ErrUnavailable.
 func (s *Service) SealPassword(ctx context.Context, u entity.User, password []byte) (PasswordSet, error) {
 	ntlm, err := ReadNTLM(ctx, s.d.Store)
 	if err != nil {

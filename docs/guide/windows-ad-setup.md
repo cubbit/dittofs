@@ -57,7 +57,7 @@ just connect.
 - A DittoFS host the domain controllers can reach, with a fixed IP address.
 - The DittoFS host's **protocol key** (`keys.protocol` in its config file).
   DittoFS seals the directory password and the machine password under it.
-  Without it, step 5 and step 6 fail with `409 no_role_key`. No `dfs`
+  Without it, step 5 fails with `409 no_role_key`. No `dfs`
   command creates this key file yet: write it with the helper shown in
   [Encryption: local key files](encryption.md#local-key-files).
 

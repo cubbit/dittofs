@@ -205,7 +205,8 @@ and one spare per stream.
 
 You need `keys.protocol` before you set any user's password with
 `dfsctl user set-password` or bind to a directory. Without it, `set-password`
-answers `503 unavailable`.
+answers `409 no_protocol_key`, and a directory bind credential write answers
+`409 no_role_key`.
 
 > **Not available yet on this version:** a `dfs` command that writes a key file.
 > Use the short Go program below, run from your DittoFS clone (see
