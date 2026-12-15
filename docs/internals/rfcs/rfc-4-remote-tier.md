@@ -867,8 +867,9 @@ store opened from one configuration shares that configuration's client
   > A corrupt put the digest catches has already replaced the stored object,
   > a block an overlapping try stored included, so the codec's put holds a try
   > whose put succeeded until the overlapping ones return, and puts the block
-  > again after one the digest caught ([below](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)): the block is committed
-  > only on bytes no caught corrupt put followed. What remains is a
+  > again after one the digest caught, or one that got no answer
+  > ([below](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)): the block is committed only on bytes no failed put was seen to
+  > follow. What remains is a
   > **delayed duplicate** of the same attempt's put — a request the client gave
   > up on that the service applies after a later retry succeeded and the block
   > was committed — carrying a transit error: on a digest-only service nothing
@@ -968,12 +969,16 @@ unless the plan has already stored the block, so the next one measures again. Tw
 the syncer retries a slow try before the first has returned, and **MUST** be
 safe when they do. Where the store takes no checksum and compares a digest
 only after the service stored the body ([C.3](#C.3%20How%20the%20contract%20maps%20to%20S3)), an older try's corrupt put can
-land over the block a later try stored, and return `ErrCorrupt` after it. So
-there an `Attempt` whose put stored the block waits until every overlapping
-`Attempt` of the `Put` has returned or stored the block too, and puts the block
-again when one ended in `ErrCorrupt` after, or while, the last put that stored
-it ran: an `Attempt` returns `nil` only on bytes no caught corrupt put
-followed. An `Attempt`
+land over the block a later try stored, and return `ErrCorrupt` after it, or
+no answer at all once the syncer cancelled it. So there an `Attempt` whose put
+stored the block waits until every overlapping `Attempt` of the `Put` has
+returned or stored the block too, and puts the block again when a put whose
+whole body went out failed after, or while, the last put that stored it ran;
+the re-put is part of the same `Attempt`, which calls its `Meter`'s `Sent` only
+after its first put. An `Attempt` whose `ctx` has ended returns its error, never
+`nil`. So an `Attempt` returns `nil` only on bytes no failed put of the block
+was seen to follow; a put the service applies after an `Attempt` returned `nil`
+is the delayed duplicate of the decision above. An `Attempt`
 whose `ctx` has ended drops its chunk buffers before it returns. The syncer sees
 none of this: it runs `Attempt` and reads only what it reports to its `Meter`
 ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)).
@@ -1978,7 +1983,7 @@ that must refuse are the negative tests.
 | [§3.3](#3.3%20Transforms) | Run the engine's read and write tests with and without transforms: no difference observable apart from offsets and timing. |
 | [§3.4](#3.4%20Every%20read%20is%20verified%20by%20the%20codec) | A ranged read at a wrong offset or length fails with `ErrCorrupt`, and nothing re-reads the header. |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Encode the same block twice, once from declared lengths and once after a measuring pass, under every transform configuration: the bytes, the header and the checksum are identical, and the declared size equals the bytes streamed. |
-| [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, in a mode that needs a measuring pass: a second `Attempt` of one `Put` reads `src` once, only to send; after an `Attempt` ending in `ErrCorrupt` the next measures again, unless the plan has already stored the block. Two `Attempt`s of one `Put` overlap under `-race`: no race is reported. An `Attempt` whose `ctx` ends mid-body has released its chunk buffers when it returns. The `Meter`'s `Moved` counts sum to the encoded bytes the store received, header and index included, and `Sent` is called once, after the last. On a whole `Get` they sum to the encoded block's size, and on a ranged `Get` to the range's length, with no header. A zero `Meter{}` passed to `Get` and to `Attempt` is skipped: both complete without a panic. |
+| [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, in a mode that needs a measuring pass: a second `Attempt` of one `Put` reads `src` once, only to send; after an `Attempt` ending in `ErrCorrupt` the next measures again, unless the plan has already stored the block. Two `Attempt`s of one `Put` overlap under `-race`: no race is reported. In the mode with no checksum, an older `Attempt` whose put the store stores with a byte flipped and then fails with `ErrCorrupt`, or that fails with no answer once its body went out, after or while a later `Attempt`'s put stored the block: the later `Attempt` returns `nil` only after the older returned, and the store then holds the bytes the codec sent; a corruption that returned before the later put started causes no second put; `Sent` is called once per `Attempt`; a later `Attempt` whose `ctx` ends while it waits returns the `ctx`'s error. In the checksum modes a later `Attempt` returns without waiting for an older one. An `Attempt` whose `ctx` ends mid-body has released its chunk buffers when it returns. The `Meter`'s `Moved` counts sum to the encoded bytes the store received, header and index included, and `Sent` is called once, after the last. On a whole `Get` they sum to the encoded block's size, and on a ranged `Get` to the range's length, with no header. A zero `Meter{}` passed to `Get` and to `Attempt` is skipped: both complete without a panic. |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, `NewPut` with a name minted from another nonce, and with one minted over other chunks: `Attempt` returns `ErrInvalid`, and the store received no put. |
 | [§3.5](#3.5%20Format%20changes%20are%20migrations) | A stored fixture of every released version decodes. |
 

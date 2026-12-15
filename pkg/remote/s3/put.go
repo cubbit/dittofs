@@ -144,12 +144,12 @@ func (s *store) put(ctx context.Context, op opKind, key string, body io.Reader, 
 		// on and the service applies after a later retry succeeded, can store
 		// bytes corrupted in transit that nothing compares; reads then report
 		// the chunk corrupt. A corrupt put the comparison catches has already
-		// replaced the object, a block an overlapping retry stored included,
-		// so the codec's put holds a retry whose put succeeded until the
-		// overlapping ones return and puts the block again after one that
-		// ended here: the block is committed only on bytes no caught corrupt
-		// put followed. Withdraw this exemption, by refusing services that
-		// verify only the digest, if one is ever seen applying a stale put.
+		// replaced the object, a block an overlapping put of the same name
+		// stored included, so a caller that overlaps puts of one name puts it
+		// again after one that failed once its body went out, before it takes
+		// the block as stored (RFC 4 §4.3). Withdraw this exemption, by
+		// refusing services that verify only the digest, if one is ever seen
+		// applying a stale put.
 		if !etagIsMD5(out.ETag, g.md5.Sum(nil)) {
 			return read, fmt.Errorf("remote/s3: %s: the ETag is not the MD5 of the body sent: %w", op, remote.ErrCorrupt)
 		}

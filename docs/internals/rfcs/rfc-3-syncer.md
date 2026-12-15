@@ -373,8 +373,10 @@ type Syncer interface {
 type Flow interface {
     // Upload runs the put attempt of block name: it calls attempt once per try, up
     // to §2.4's bounds, and returns nil only once a call of attempt returned nil.
-    // attempt makes one put of the whole block and reports its wire bytes to m;
-    // RFC 4's codec.Store.NewPut(name, nonce, pin, src) builds it (RFC 4 §4.3).
+    // attempt makes one put of the whole block and reports its wire bytes to m,
+    // or, on a store that takes no checksum, puts it once more after an
+    // overlapping try's failed put; RFC 4's codec.Store.NewPut(name, nonce,
+    // pin, src) builds it (RFC 4 §4.3).
     Upload(ctx context.Context, name remote.Name, size int64, attempt func(ctx context.Context, m remote.Meter) error) error
     Fetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
     Prefetch(ctx context.Context, name remote.Name, want []remote.ChunkRange) iter.Seq2[remote.Chunk, error]
@@ -1000,7 +1002,14 @@ stored the block, and the next call measures again ([RFC 4 §4.3](rfc-4-remote-t
 again and nothing else. So the table's last column bounds every `Upload`,
 throttled attempts included: each of the up to eight throttled attempts adds one
 read of `src`, and an `Upload` reads `src` at most twelve times plus one per
-throttled attempt, at most 20.
+throttled attempt, at most 20. On a store that takes no checksum, where the
+store compares a digest only after the service stored the body, a call of
+`attempt` that stored the block waits for the tries overlapping it and puts the
+block once more after one of their puts failed once its body went out, so a
+corrupt put that landed last is never under a `nil` ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Each such
+put follows a try that ended, so an `Upload` adds at most one read of `src`
+per try beside the bound above; it is the codec's, not a retry, and takes no
+budget token.
 
 **Retries draw on a budget per store and direction.** Every error retry — an
 attempt beyond the first after an `ErrTransient` other than `ErrThrottled`, or
@@ -1179,7 +1188,9 @@ Sending a second request alongside the first and taking whichever answers
 at a few percent more requests; it is deferred until a measurement of cold-read
 latency asks for it.
 
-**The syncer is the only layer that retries a transfer** ([RFC 4 §4.9](rfc-4-remote-tier.md#4.9%20No%20state%20across%20calls)). A streamed
+**The syncer is the only layer that retries a transfer** ([RFC 4 §4.9](rfc-4-remote-tier.md#4.9%20No%20state%20across%20calls)); the
+codec's put once more after an overlapping try's failed put (above) is no
+retry: it replaces bytes a failed put may have stored over the block. A streamed
 body cannot be rewound by a client that has already sent part of it; only the
 syncer, which can call `attempt` again ([§1.3](#1.3%20Interface)), can retry one. That is transport:
 the same attempt, the same name, the same bytes. What happens after an
