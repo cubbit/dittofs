@@ -277,12 +277,16 @@ func TestClaimRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, ok := c.readClaim()
-	if !ok || got != c.State {
-		t.Fatalf("readClaim = %q, %v; want %q, true", got, ok, c.State)
+	if !ok || got.state != c.State || got.refExport != c.refExport() || got.dutExport != c.dutExport() {
+		t.Fatalf("readClaim = %+v, %v; want state %q with both exports", got, ok, c.State)
 	}
 	other := Config{State: filepath.Join(parent, "state-two")}
-	if got, ok := other.readClaim(); !ok || got != c.State {
-		t.Fatalf("claim from another state = %q, %v; want %q, true", got, ok, c.State)
+	if got, ok := other.readClaim(); !ok || got.state != c.State {
+		t.Fatalf("claim from another state = %+v, %v; want state %q", got, ok, c.State)
+	}
+	slash := Config{State: c.State + string(filepath.Separator)}
+	if got, ok := slash.readClaim(); !ok || got.state != c.State {
+		t.Fatalf("claim with trailing slash = %+v, %v; want state %q", got, ok, c.State)
 	}
 	c.removeClaim()
 	if _, ok := c.readClaim(); ok {

@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	nfsfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/nfs"
 	smbfixture "github.com/cubbit/dittofs/test/fsfuzz/fixture/smb"
@@ -207,8 +208,8 @@ func fixtureCmd(args []string) error {
 		if f.proto == "nfs" {
 			ctx, cancel := context.WithTimeout(context.Background(), nfsfixture.TeardownTimeout)
 			defer cancel()
-			// decision: once an NFS down starts, swallowing a second interrupt
-			// lets the bounded teardown finish instead of leaving nfsd behind.
+			// decision: once an NFS down starts, swallowing an interrupt lets
+			// the bounded teardown finish instead of leaving nfsd behind.
 			// The timeout is the stop, and a later up or down reclaims if it
 			// expires; SMB keeps its cancellable context and no new deadline.
 			sigs := make(chan os.Signal, 1)
@@ -240,6 +241,10 @@ func fixtureCmd(args []string) error {
 	usage()
 	return nil
 }
+
+// preTeardownWait bounds the waits for worker close and an in-flight remount
+// before the bounded teardown itself starts.
+const preTeardownWait = 5 * time.Second
 
 func signalExit(s os.Signal) int {
 	switch s {
@@ -340,6 +345,11 @@ func runCmd(args []string) (int, error) {
 	junitFile := fs.String("junit", "", "also write one JUnit test case per round to this file, as dt reads it")
 	c, f := fixtureConfig(fs, args)
 	n := nfsConfig(f)
+	remountCtx, cancelRemount := context.WithCancel(context.Background())
+	defer cancelRemount()
+	if f.proto == "nfs" {
+		n.Ctx = remountCtx
+	}
 	b, err := openBackend(f.proto, &c, &n)
 	if err != nil {
 		return 2, err
@@ -369,10 +379,27 @@ func runCmd(args []string) (int, error) {
 			defer close(finished)
 			handle := func(sig os.Signal) {
 				close(stopping)
+				cancelRemount()
 				if r := runner.Load(); r != nil {
-					r.Close()
+					closed := make(chan struct{})
+					go func() {
+						r.Close()
+						close(closed)
+					}()
+					select {
+					case <-closed:
+					case <-time.After(preTeardownWait):
+					}
 				}
-				mountMu.Lock()
+				locked := make(chan struct{})
+				go func() {
+					mountMu.Lock()
+					close(locked)
+				}()
+				select {
+				case <-locked:
+				case <-time.After(preTeardownWait):
+				}
 				code := teardownAfterSignal(sig, func() error {
 					return nfsfixture.Teardown(teardownCfg)
 				}, os.Stderr)

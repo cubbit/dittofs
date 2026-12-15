@@ -38,7 +38,8 @@ Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds. The log names th
 commit, and a failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
-report's `minimized.plan` when minimisation completed (`original.plan` is always there). The
+report's `minimized.plan` when minimisation completed (`original.plan` is always there). An
+interrupted NFS `run` stops the fixture, so bring it up again before replaying. The
 DittoFS base cell is skipped by the scheduled workflow until the node serves SMB; run by hand, it
 reports not run instead. A cancelled or timed-out NFS `fixture up` or `run` stops the fixture's
 kernel nfsd and removes its exports before exiting; a later NFS `fixture up` (with any state
