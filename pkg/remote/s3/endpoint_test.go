@@ -64,7 +64,7 @@ func TestPathEndpointMatchesTheSDKRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, bucket := range []*string{nil, aws.String("b"), aws.String("bucket.with.dots"), aws.String("a/b"), aws.String("../x"), aws.String("a b")} {
+		for _, bucket := range []*string{nil, aws.String("b"), aws.String("bucket.with.dots"), aws.String("a/b"), aws.String("../x"), aws.String("a b"), aws.String("a+b:c@d")} {
 			p := s3.EndpointParameters{
 				Bucket:                      bucket,
 				Region:                      aws.String("fr-par"),

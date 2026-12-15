@@ -207,9 +207,6 @@ func NewClient(cfg ClientConfig, d Deps) (*Client, error) {
 	base, _ := endpoint.Shape(cfg.Endpoint) // Check accepted it above
 
 	c.api = s3.New(s3.Options{
-		// Read by pathEndpoint's base, not by this; kept so the SDK binds the
-		// endpoint parameters its own rules would see.
-		BaseEndpoint:       aws.String(cfg.Endpoint),
 		EndpointResolverV2: pathEndpoint{base},
 		Region:             cfg.Region,
 		UsePathStyle:       true,
@@ -255,12 +252,12 @@ func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters
 	u := e.base
 	if b := aws.ToString(p.Bucket); b != "" {
 		var err error
-		if u, err = url.Parse(strings.TrimSuffix(e.base.String(), "/") + "/" + url.PathEscape(b)); err != nil {
+		if u, err = url.Parse(strings.TrimSuffix(e.base.String(), "/") + "/" + uriEncode(b)); err != nil {
 			return smithyendpoints.Endpoint{}, err
 		}
 	}
 
-	// Built on each request: the SDK merges its own properties into the option.
+	// A fresh option each request: the SDK merges its own properties into it.
 	var sp, props smithy.Properties
 	smithyhttp.SetDisableDoubleEncoding(&sp, true)
 	smithyhttp.SetSigV4SigningName(&sp, "s3")
@@ -268,6 +265,21 @@ func (e pathEndpoint) ResolveEndpoint(_ context.Context, p s3.EndpointParameters
 	smithyauth.SetAuthOptions(&props, []*smithyauth.Option{{SchemeID: "sigv4", SignerProperties: sp}})
 
 	return smithyendpoints.Endpoint{URI: *u, Properties: props}, nil
+}
+
+// uriEncode escapes every byte of s but the unreserved ones, as the SDK's rules
+// escape a bucket on the path.
+func uriEncode(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-_.~", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+
+	return b.String()
 }
 
 // Close closes the client's idle connections. Its holder calls it once, after
