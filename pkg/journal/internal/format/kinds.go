@@ -32,6 +32,16 @@ const (
 	KindReconciled  Kind = 16 // marks a range counted, or with a zero range settles every reconcile
 )
 
+// IsRemoval reports whether k is a removal kind: one whose record stops
+// holding a file's content or an extent of it and carries no content payload.
+func (k Kind) IsRemoval() bool {
+	switch k {
+	case KindRelease, KindTruncate, KindDeallocate, KindDelete, KindCloneTarget:
+		return true
+	}
+	return false
+}
+
 // known reports whether k is one of the kinds this format version defines.
 func (k Kind) known() bool {
 	return k >= KindWrite && k <= KindReconciled

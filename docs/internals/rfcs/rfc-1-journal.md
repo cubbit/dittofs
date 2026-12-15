@@ -788,7 +788,9 @@ succeeded. That proof is in-process; a later open reads it from a later record's
 synced-through offset, a seal, or a recorded sync mark ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). So `Sync` also
 returns, for each stream holding a named record outside a sealed segment, the
 `SyncMark` that covers them: the stream's number, the segment, its synced-through
-offset, and the end and sequence number of the newest named record there. A mark
+offset, and the end and sequence number of the newest named record there. A
+removal record is marked even in a sealed segment, whose footer does not carry
+its effect, and its mark is dropped only once the segment is gone. A mark
 names its stream rather than relying on its position: a `Sync` returns no mark for a
 stream holding no named record, and the stream count is configurable. The caller
 keeps each stream's latest mark under its `Stream` and deletes none: a stream

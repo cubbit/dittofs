@@ -178,8 +178,11 @@ func (d *Durability) syncStep(st *stream, fired bool) {
 	// reached, whether through a Track or a sync, and a segment that holds no
 	// tracked record must not hand the lead back to an older segment whose
 	// record no sync of the newer one can cover.
-	if seg != 0 && (!st.haveLast || seg > st.lastSeg) {
-		st.lastSeg, st.haveLast = seg, true
+	if seg != 0 {
+		st.noteSegmentLocked(seg)
+		if !st.haveLast || seg > st.lastSeg {
+			st.lastSeg, st.haveLast = seg, true
+		}
 	}
 	st.syncing = false
 	d.notifyAll()
@@ -287,6 +290,12 @@ func (d *Durability) complete(st *stream) {
 		st.mu.Lock()
 		if i, ok := st.findLocked(no); ok {
 			st.ledger[i].done = true
+		}
+		if w.Kind.IsRemoval() {
+			cur, ok := st.removals[w.File]
+			if !ok || w.Seq > cur.seq || (w.Seq == cur.seq && w.Loc != cur.loc) {
+				st.removals[w.File] = syncedRemoval{loc: w.Loc, seq: w.Seq}
+			}
 		}
 		st.mu.Unlock()
 		unlock()

@@ -204,6 +204,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		Hold:          r.hold,
 		HandleInto:    r.pool.HandleInto,
 		TransferSlack: r.pool.TransferSlack,
+		LendSpare:     r.pool.LendSpare,
 		BelowHalf:     func() bool { return false },
 		MaxBytes:      o.maxBytes,
 		SegmentCap:    testCap,
@@ -2478,4 +2479,52 @@ func TestCover_AFailedProtectionRefusesTheDraw(t *testing.T) {
 	drawn.Release()
 	rs.Release()
 	covered.Release()
+}
+
+// TestCover_TightPoolLendsProtectionFromTheReservation checks the
+// reservation-drawn displacer on a pool whose free content spares cannot
+// serve the protected hold: the draw is not refused, and each covered claim
+// on the lane is protected with a spare lent from the reservation's own hold
+// and replaced against the pool, so a displaced covered write still has its
+// spare.
+func TestCover_TightPoolLendsProtectionFromTheReservation(t *testing.T) {
+	o := std()
+	o.spares, o.room = 2, testCap/2
+	r := newRig(t, o)
+
+	covered := make([]*Grant, 0, 3)
+	for range 3 {
+		covered = append(covered, r.grant(t, req()))
+	}
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	defer rs.Release()
+	if got := r.pool.ReadyContent(); got >= len(covered) {
+		t.Fatalf("the fixture leaves %d free content spares for %d covered claims, want the tight pool", got, len(covered))
+	}
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	defer drawn.Release()
+	if err := r.c.Cover(drawn, 1); err != nil {
+		t.Fatalf("Cover in the tight pool = %v, want the lent protection", err)
+	}
+	for i, g := range covered {
+		if !g.isProtected() || g.Hold().Left() != 1 {
+			t.Fatalf("covered grant %d: protected=%v hold=%d, want true and 1 from the reservation's lend", i, g.isProtected(), g.Hold().Left())
+		}
+	}
+	drawn.Release()
+	rs.Release()
+	for _, g := range covered {
+		g.Release()
+	}
+	if got := r.c.ReservedBytes(); got != 0 {
+		t.Fatalf("ReservedBytes = %d after every release, want 0", got)
+	}
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d spares after every release, want 0", pc.Held)
+	}
 }

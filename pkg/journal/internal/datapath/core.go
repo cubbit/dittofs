@@ -760,6 +760,11 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 			st, err := state.Set.State(id)
 			return err != nil || st == segment.Sealed
 		},
+		// A segment gone from the set is one the marks read as retired.
+		Absent: func(id core.SegmentID) bool {
+			_, err := state.Set.State(id)
+			return err != nil
+		},
 		// A Sync naming a file with nothing unsynced still gets its mark,
 		// from the file's newest record the index names.
 		Latest: c.latestRecord,
@@ -929,6 +934,7 @@ func newCore(deps Deps, state State, o coreOptions) (*Core, error) {
 		Hold:           c.pool.Hold,
 		HandleInto:     c.pool.HandleInto,
 		TransferSlack:  c.pool.TransferSlack,
+		LendSpare:      c.pool.LendSpare,
 		BelowHalf:      c.headroom.BelowHalf,
 		Tracer:         deps.Tracer,
 		MaxBytes:       maxBytes,

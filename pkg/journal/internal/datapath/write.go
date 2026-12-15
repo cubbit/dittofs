@@ -212,6 +212,7 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 			return core.Version{}, published, err
 		}
 		rest := p[done:]
+		grant.Prepare(int64(len(rest)))
 		pl, err := stream.AppendRoll(format.RecordHeader{
 			Kind:    format.KindWrite,
 			File:    id,
@@ -269,7 +270,7 @@ func (c *Core) appendAndPublish(ctx context.Context, s *Share, id core.FileID, o
 		if c.beforeWrote != nil {
 			c.beforeWrote()
 		}
-		grant.Wrote(pl.Loc.Len)
+		grant.WrotePiece(pl.Loc.Len, int64(len(rest))-pl.N)
 		// A reserved write's roll is the reservation's to replace while its
 		// hold has fallen behind what its remaining bytes need: the roll took
 		// a spare interleaving consumed, and the reservation takes one back

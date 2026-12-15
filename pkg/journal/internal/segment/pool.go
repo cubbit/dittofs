@@ -849,6 +849,34 @@ func (p *Pool) TransferSlack(from, to *Hold) bool {
 	return true
 }
 
+// LendSpare lends one borrowed spare to to's hold against from's reservation:
+// from keeps every spare its reservation counted, while the pool owes one
+// more spare for the loan, as Replace does. It answers false when either hold
+// is closed. The loan funds protection for a covered claim from a
+// reservation's open hold when the pool's free content spares cannot serve
+// it: the recipient's rolled piece consumes the borrowed spare, and the
+// replacement rides the pool's refill. The replacement is a debt, not a
+// segment already made, so a roll that finds no ready content spare while the
+// pool cannot refill still meets the spare refusal.
+func (p *Pool) LendSpare(from, to *Hold) bool {
+	if from == nil || to == nil {
+		return false
+	}
+	p.mu.Lock()
+	if from.p != p || to.p != p || from.closed || to.closed {
+		p.mu.Unlock()
+		return false
+	}
+	to.left++
+	to.slack++
+	to.filled = true
+	p.held.Add(1)
+	p.slack++
+	p.mu.Unlock()
+	p.Kick()
+	return true
+}
+
 // Hold is a reservation's share of the pool's content spares. Its Take is a
 // reserved roll: it takes a held spare ahead of every unreserved write.
 // Replace returns one to the reservation once its write stopped short of an

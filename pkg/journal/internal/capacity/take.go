@@ -108,6 +108,11 @@ type Config struct {
 	// TransferSlack moves one borrowed spare between holds of the pool.
 	// Nil leaves covered grants unprotected.
 	TransferSlack func(from, to *segment.Hold) bool
+	// LendSpare moves one spare from a reservation's own hold into a covered
+	// grant's handle and replaces the giver's count against the pool, so a
+	// tight pool can still protect the covered claims a reservation draw
+	// would spend without refusing the draw. Nil leaves them unprotected.
+	LendSpare func(from, to *segment.Hold) bool
 
 	// BelowHalf reports whether the headroom's drawing side — its size
 	// without the open reserve — has fallen below half while the journal
@@ -1265,13 +1270,15 @@ func (c *Capacity) abortCovered(ctx context.Context, g *Grant, adds int64, err e
 // a spare-holder until its Release, so a covered take that arrives while
 // it is in flight protects itself.
 //
-// decision: the draw's protection rides only while the pool's snapshot
-// can serve the whole of it. A reservation's writes are promised against
-// every limit once the reservation holds enough, so a tight pool waives
-// the protection rather than refuse the draw; a hold that passes the
+// decision: a pool whose snapshot cannot serve the protection hold lends
+// each protection spare against the reservation's open hold instead,
+// leaving the reservation's count whole while the pool owes one more spare
+// for the loan, so the draw is never refused and the covered claims it
+// would spend are protected in the tight pool too. The loan only adds the
+// replacement to the pool's debt; on a pool that cannot refill, a roll
+// that finds no ready content spare still meets the spare refusal, the
+// same ceiling RFC 1 §6 states for a reserved roll. A hold that passes the
 // snapshot but loses a race is retried whole and then refuses the draw.
-// The waived window is the covered case's, and only the reservation's
-// contract keeps it open.
 func (c *Capacity) Cover(g *Grant, stream int) error {
 	c.mu.Lock()
 	ln := c.ensureLane(stream)
@@ -1287,11 +1294,37 @@ func (c *Capacity) Cover(g *Grant, stream int) error {
 	}
 	ln.mu.Unlock()
 	g.lane = ln
+	g.stream = stream
 	if c.cfg.TransferSlack == nil {
 		return nil
 	}
 	victims = unprotected(victims)
-	if len(victims) == 0 || c.cfg.ReadySpares() < len(victims) {
+	if len(victims) == 0 {
+		return nil
+	}
+	if c.cfg.ReadySpares() < len(victims) {
+		// decision: a tight pool does not waive the protection and refuse
+		// the draw, which a reservation's writes are promised against;
+		// instead each protection spare is lent against the reservation's
+		// open hold and the replacement added to the pool's debt, so the
+		// draw keeps every spare it was promised while the pool refills the
+		// loan. A missing hold or lending callback leaves the unprotected
+		// window as before, since the reservation's draw cannot be refused.
+		from := g.Hold()
+		if from == nil || c.cfg.LendSpare == nil {
+			return nil
+		}
+		for _, v := range victims {
+			to, ok := v.claimProtection()
+			if !ok {
+				continue
+			}
+			if to == nil {
+				v.finishProtection(nil, false)
+				continue
+			}
+			v.finishProtection(to, c.cfg.LendSpare(from, to))
+		}
 		return nil
 	}
 	h, err := c.cfg.Hold(len(victims), len(victims))
@@ -1455,6 +1488,8 @@ func (c *Capacity) RetiredEverySeeded() {
 // always takes the whole n, because that is what the segment counted and
 // what a retirement later lowers.
 //
+// Wrote is WrotePiece for a piece that leaves nothing to append.
+//
 // decision: the tally takes the true n, past the grant's own charge, so the
 // share's figure matches the record bytes the set holds and Retired
 // reconciles it to nothing. A reserved write that straddles a partly filled
@@ -1467,7 +1502,19 @@ func (c *Capacity) RetiredEverySeeded() {
 // share's limit failing open by the sum. Overturned by a Reserve sized to
 // hold each write's n plus RecordBytes(0), when the clamp never fires, or by
 // an exact-size signal the write can pass.
-func (g *Grant) Wrote(n int64) {
+func (g *Grant) Wrote(n int64) { g.WrotePiece(n, 0) }
+
+// WrotePiece is Wrote for one piece of a write, with rest the payload bytes
+// the write still has to append after this piece (zero when this was its
+// last). A piece that leaves payload behind extends the grant's room claim
+// to cover the room the remaining payload's next piece may consume: a
+// displacement can shorten a cut and leave the remainder to land in a
+// later segment, whose room a grant that claimed only one record never
+// held. The extended claim and this piece's consumption move the lane's
+// room in one add, so a take racing the landing sees either the claim
+// before this piece or the claim with its tail, never a half-applied
+// state.
+func (g *Grant) WrotePiece(n, rest int64) {
 	if g.isReleased() || n <= 0 {
 		return
 	}
@@ -1496,18 +1543,46 @@ func (g *Grant) Wrote(n int64) {
 	// entry it also takes from Room, the two the claim covers — leaves the
 	// stream's grant, so a take beside this landing sees the room the stream
 	// has; what Release returns of it is only what the write never appended.
-	// The room part bounds it, so a grant never gives back more than it
-	// claimed.
-	if g.roomPart > 0 {
-		eat := min64(n+format.CatalogEntrySize, g.roomPart)
-		g.lane.room.Add(-eat)
-		g.roomPart -= eat
+	// A piece that leaves payload behind first takes a claim for the room
+	// the remaining payload can consume, in the same move as this piece's
+	// consumption.
+	if g.lane != nil {
+		g.lane.mu.Lock()
+		eat := int64(0)
+		if g.roomPart > 0 {
+			eat = min64(n+format.CatalogEntrySize, g.roomPart)
+		}
+		roomPart := g.roomPart - eat
+		if tail := tailRoomCharge(rest, g.c.cfg.SegmentCap); tail > roomPart {
+			roomPart = tail
+		}
+		if delta := roomPart - g.roomPart; delta != 0 {
+			g.lane.room.Add(delta)
+			g.roomPart = roomPart
+		}
+		g.lane.mu.Unlock()
 	}
 	if h := g.c.wroteHook; h != nil {
 		h(g.stream, n, g.c.reserved.Load())
 	}
 	if locked {
 		g.c.mu.Unlock()
+	}
+}
+
+// Prepare claims the room a write's remaining payload may consume before
+// its next append, keeping the claim visible to a take that could claim the
+// segment room the append is about to lower. A grant already holding at
+// least that claim changes nothing.
+func (g *Grant) Prepare(rest int64) {
+	if g.isReleased() || g.lane == nil || rest <= 0 {
+		return
+	}
+	g.lane.mu.Lock()
+	defer g.lane.mu.Unlock()
+	if want := tailRoomCharge(rest, g.c.cfg.SegmentCap); want > g.roomPart {
+		g.lane.room.Add(want - g.roomPart)
+		g.roomPart = want
 	}
 }
 
@@ -1574,6 +1649,10 @@ func (g *Grant) Release() {
 		g.lane.mu.Unlock()
 	}
 	if g.reservation != nil {
+		if g.lane != nil && g.roomPart > 0 {
+			g.lane.room.Add(-g.roomPart)
+			g.roomPart = 0
+		}
 		g.releaseDrawn()
 		return
 	}
@@ -1953,6 +2032,21 @@ func recordSplit(payload, room, cap int64) int64 {
 		}
 	}
 	return total
+}
+
+// tailRoomCharge bounds the room bytes one remaining piece of a split write
+// can consume: the roomless cap of a segment's payload, or the remaining
+// payload when it is smaller, as one write record with its footer entry.
+func tailRoomCharge(payload, cap int64) int64 {
+	if payload <= 0 {
+		return 0
+	}
+	empty := segment.EmptyRoom(cap)
+	take := payload
+	if empty > 0 && take > empty {
+		take = empty
+	}
+	return segment.RecordBytes(take) + format.CatalogEntrySize
 }
 
 // readySpares caps what ready spares can cover at the need: a pool readier

@@ -73,23 +73,22 @@ func (d *Durability) RaiseMarks(marks []core.SyncMark) {
 // opposite order. Across segments the mark in the segment the stream appends
 // to now is later, since a stream only moves forward: a copy the open or a
 // failed window made lands in the segment the stream takes next, and a
-// segment the stream left is behind it. When neither mark is in the open
-// segment the stream is past both, and nothing orders them: the entry the
-// figure holds stays, and the stream's next sync in its open segment raises
-// it.
-//
-// ponytail: a mark proved while its segment seals is dropped, because the
-// stream reports no open segment then, so the figure stays on the segment
-// before until a named sync in the next one. Upgrade when the stream reports
-// the last segment it took, so the order holds while it seals.
+// segment the stream left is behind it. While the stream's last segment is
+// sealing or sealed and reports no open segment, a mark naming that last
+// segment is still later than one of a segment before it: a removal record
+// proved while its segment seals must not be dropped. When neither mark is
+// the open segment or the stream's last one, nothing orders them: the entry
+// the figure holds stays, and the stream's next sync in its open segment
+// raises it.
 //
 // decision: neither segment ids nor sequence numbers order marks across
 // segments. An id says when a segment was made, not when its records were
 // appended, a spare made early being used after a copy segment made later;
 // and a re-appended copy keeps its record's number, so a copy's mark carries a
-// lower one than the ended segment's last. A mark that the open segment cannot
-// place is therefore never taken over what is held. Overturned if a stream
-// can append to a segment other than the one it reports open.
+// lower one than the ended segment's last. A mark that the open segment or
+// the last segment cannot place is therefore never taken over what is held.
+// Overturned if a stream can append to a segment other than the one it
+// reports open.
 func (d *Durability) markNewer(a, b core.SyncMark) bool {
 	if a.Segment == b.Segment {
 		if a.Through != b.Through {
@@ -108,7 +107,52 @@ func (d *Durability) markNewer(a, b core.SyncMark) bool {
 			return false
 		}
 	}
+	if oa, ok := d.segmentOrderOf(a.Stream, core.SegmentID(a.Segment)); ok {
+		if ob, ok := d.segmentOrderOf(a.Stream, core.SegmentID(b.Segment)); ok {
+			return oa > ob
+		}
+	}
+	if last, ok := d.lastSegmentOf(a.Stream); ok {
+		switch uint64(last) {
+		case a.Segment:
+			return true
+		case b.Segment:
+			return false
+		}
+	}
 	return false
+}
+
+// segmentOrderOf returns the order in which the stream first saw seg, when
+// the stream remembers it.
+func (d *Durability) segmentOrderOf(no uint32, seg core.SegmentID) (uint64, bool) {
+	d.mu.Lock()
+	st := d.made[no]
+	d.mu.Unlock()
+	if st == nil {
+		return 0, false
+	}
+	st.mu.Lock()
+	o, ok := st.segOrder[seg]
+	st.mu.Unlock()
+	return o, ok
+}
+
+// lastSegmentOf is the newest segment the stream is known to have reached,
+// whether or not it is still open: a segment a seal closed reports no open
+// segment, and a mark proved there still has to raise the figure past an
+// older one. It is false for a stream the layer does not know.
+func (d *Durability) lastSegmentOf(no uint32) (core.SegmentID, bool) {
+	d.mu.Lock()
+	st := d.made[no]
+	d.mu.Unlock()
+	if st == nil {
+		return 0, false
+	}
+	st.mu.Lock()
+	seg, ok := st.lastSeg, st.haveLast
+	st.mu.Unlock()
+	return seg, ok
 }
 
 // openSegmentOf is the segment the stream appends to, false before Start, for

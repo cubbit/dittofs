@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
@@ -170,14 +171,23 @@ type Config struct {
 	Sealed func(core.SegmentID) bool
 
 	// Latest returns the whole place of the file's newest record the index
-	// names, and that record's sequence number, for a Sync that names a file
+	// names, its sequence number and its kind, for a Sync that names a file
 	// holding nothing unsynced: its mark then comes from that record, which a
 	// sync (the timer's or an earlier call's) has already covered. The mark
 	// still needs the record's segment not to be sealed, which the caller's
-	// Sealed answers. It runs on the caller's goroutine with no lock of this
-	// layer held, like the marks' own sealed query. Nil means a Sync naming
-	// such a file returns no mark, the behaviour before the fallback existed.
-	Latest func(id core.FileID) (loc segment.Location, seq core.Seq, ok bool)
+	// Sealed answers, save for a removal record, whose mark is kept where its
+	// segment is sealed and only a segment Absent hides. It runs on the
+	// caller's goroutine with no lock of this layer held, like the marks' own
+	// sealed query. Nil means a Sync naming such a file returns no mark, the
+	// behaviour before the fallback existed.
+	Latest func(id core.FileID) (loc segment.Location, seq core.Seq, kind format.Kind, ok bool)
+
+	// Absent reports whether a segment id names a segment no longer on disk.
+	// It is asked beside Sealed when a Sync builds its marks, so a removal
+	// record's mark is kept over a sealed segment (whose footer may not name
+	// the record) and dropped when the segment is gone. Nil means no segment
+	// is absent.
+	Absent func(core.SegmentID) bool
 }
 
 // SyncDurationBounds are the upper bounds of the sync duration histogram's
@@ -552,7 +562,11 @@ type Durability struct {
 
 	// latest is Config.Latest, asked when a Sync names a file with nothing
 	// unsynced. Nil means no such fallback.
-	latest func(id core.FileID) (segment.Location, core.Seq, bool)
+	latest func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool)
+
+	// absent is Config.Absent, asked when a Sync builds its marks. Nil means
+	// no segment is absent.
+	absent func(core.SegmentID) bool
 
 	// probe is the state of the read-only probe goroutine: probeIdle until
 	// Enter starts it, probeRunning while it runs and probeStopped once Stop
@@ -648,6 +662,7 @@ func New(cfg Config) (*Durability, error) {
 		check:     cfg.Check,
 		makeSpare: cfg.MakeSpare,
 		sealed:    cfg.Sealed,
+		absent:    cfg.Absent,
 		latest:    cfg.Latest,
 		probeDone: make(chan struct{}),
 
@@ -736,6 +751,35 @@ type entry struct {
 // hold's claim, release and lookup take (segHold says why). That last one is
 // an unranked lock held above a ranked one, which the lock recorder cannot
 // see.
+// syncedRemoval is a removal record a sync completed: its final place and
+// sequence number.
+type syncedRemoval struct {
+	loc segment.Location
+	seq core.Seq
+}
+
+// markOrderHistory bounds the segments a stream remembers the order of for
+// mark adoption.
+const markOrderHistory = 128
+
+// noteSegmentLocked records the order in which the stream first saw seg. The
+// caller holds mu.
+func (st *stream) noteSegmentLocked(seg core.SegmentID) {
+	if seg == 0 {
+		return
+	}
+	if _, ok := st.segOrder[seg]; ok {
+		return
+	}
+	if len(st.segOrder) >= markOrderHistory {
+		delete(st.segOrder, st.segOrderRing[st.segOrderHead])
+	}
+	st.segOrderRing[st.segOrderHead] = seg
+	st.segOrderHead = (st.segOrderHead + 1) % markOrderHistory
+	st.segOrderNext++
+	st.segOrder[seg] = st.segOrderNext
+}
+
 type stream struct {
 	d  *Durability
 	no uint32
@@ -756,6 +800,19 @@ type stream struct {
 	ledger []entry
 	// synced is the largest offset a sync reported, per segment.
 	synced map[core.SegmentID]int64
+	// removals holds, per file, the newest removal record a sync completed:
+	// its final place and sequence number. A completed record leaves the
+	// ledger and its segment's synced offset is swept once the stream moves
+	// on, so this is the durable proof a fallback mark names.
+	removals map[core.FileID]syncedRemoval
+	// segOrder orders the stream's recent segments by when they were first
+	// seen, so a mark raised after the stream moved past its segment can
+	// still order against an older mark. segOrderRing keeps the history
+	// bounded; a segment older than the ring is unordered.
+	segOrder     map[core.SegmentID]uint64
+	segOrderRing [markOrderHistory]core.SegmentID
+	segOrderHead int
+	segOrderNext uint64
 	// failed holds the segments whose sync failed.
 	failed map[core.SegmentID]error
 	// ending holds the segments a sync found already ended whose end event
@@ -896,6 +953,8 @@ func newStream(d *Durability, no uint32) *stream {
 		no:            no,
 		live:          map[core.SegmentID]struct{}{},
 		synced:        map[core.SegmentID]int64{},
+		removals:      map[core.FileID]syncedRemoval{},
+		segOrder:      map[core.SegmentID]uint64{},
 		failed:        map[core.SegmentID]error{},
 		ending:        map[core.SegmentID]struct{}{},
 		counted:       map[core.SegmentID]struct{}{},
@@ -968,6 +1027,7 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 	return segment.Sink{
 		Track: func(w segment.Written) {
 			st.mu.Lock()
+			st.noteSegmentLocked(w.Loc.Segment)
 			st.trackedN++
 			e := entry{w: w, tracked: st.trackedN}
 			// decision: while a timer is outstanding, Track stamps the record
@@ -1025,6 +1085,7 @@ func (d *Durability) Sink(no uint32) segment.Sink {
 				st.mu.Unlock()
 				return
 			}
+			st.noteSegmentLocked(seg)
 			if through > st.synced[seg] {
 				st.synced[seg] = through
 			}
@@ -1500,6 +1561,9 @@ type target struct {
 	file core.FileID
 	loc  segment.Location
 	seq  core.Seq
+	// removal records a removal record: its mark survives a sealed segment,
+	// whose footer does not prove the record's effect without its own bytes.
+	removal bool
 	// final is the place loc last resolved to in a wait's check, so a
 	// caller that must name the durable placement can read it after the
 	// wait even when the stream has forgotten the move.
@@ -1521,6 +1585,8 @@ type cand struct {
 	t     target
 	final segment.Location
 	along int64
+	// removal records that the candidate is a removal record.
+	removal bool
 	// fromIndex marks the candidate the Latest fallback named, whose covering
 	// synced-through offset must itself still be readable: see
 	// resolveCandsLocked.
@@ -1586,7 +1652,10 @@ func (st *stream) inWindowLocked(loc segment.Location) bool {
 // is durable on its stream, or the first failure, whichever comes first, and
 // reports the marks that prove it: per stream, one core.SyncMark covering the
 // newest named record the stream holds outside a sealed segment, ordered by
-// stream number. A file with nothing unsynced needs nothing, so a call naming
+// stream number. A removal record is marked over a sealed segment too, and
+// only a segment gone from the journal drops its mark, since its effect lives
+// in its own bytes rather than in a sealed footer. A file with nothing
+// unsynced needs nothing, so a call naming
 // only such files returns at once with no sync -- but its mark still comes,
 // from the file's newest record the index names (Config.Latest), which a
 // sync already covered. The error is a
@@ -1687,13 +1756,18 @@ func (d *Durability) Sync(ctx context.Context, ids ...core.FileID) ([]core.SyncM
 			if have {
 				continue
 			}
-			loc, seq, ok := d.latest(id)
+			loc, seq, kind, ok := d.latest(id)
 			if !ok || streams == nil {
 				continue
 			}
+			removal := kind.IsRemoval()
 			for i := range ws {
 				if ws[i].st.no == uint32(streams.IndexFor(id)) {
-					ws[i].cands = append(ws[i].cands, cand{t: target{file: id, loc: loc, seq: seq}, fromIndex: true})
+					ws[i].cands = append(ws[i].cands, cand{
+						t:         target{file: id, loc: loc, seq: seq, removal: removal},
+						removal:   removal,
+						fromIndex: true,
+					})
 					break
 				}
 			}
@@ -1719,12 +1793,13 @@ func candsOf(ts []target) []cand {
 				dup = true
 				if newer(t.loc, o.t.loc) {
 					out[i].t = t
+					out[i].removal = t.removal
 				}
 				break
 			}
 		}
 		if !dup {
-			out = append(out, cand{t: t})
+			out = append(out, cand{t: t, removal: t.removal})
 		}
 	}
 	return out
@@ -1752,36 +1827,57 @@ func (st *stream) resolveCandsLocked(cs []cand) {
 		} else if th := st.synced[c.final.Segment]; th >= c.final.Off+c.final.Len && th > c.along {
 			c.along = th
 		}
-		if c.fromIndex && c.along < c.final.Off+c.final.Len {
-			// A fallback record is one a sync already covered: one its
-			// synced-through offset does not reach was appended after the
-			// call's targets (a concurrent writer) or its offset was swept,
-			// and either way no mark can name it. The concurrent-writer shape
-			// is reachable today and this is its live gate; the swept shape
-			// today's ordering keeps unreachable -- every roll seals the
-			// segment it leaves, so a fallback record's unsealed segment is
-			// the active one, whose offset the sweep spares, and the
-			// reachability note at marksOf names the paths that could
-			// overturn it. A reachable-gate regression or not, the caller
-			// keeps each stream's latest mark, and a mark naming a record no
-			// sync reached would replace the stream's real proof.
-			c.dropped = true
+		end := c.final.Off + c.final.Len
+		if c.along < end {
+			switch {
+			case (c.removal || c.t.removal) && st.removalSyncedLocked(c.t.file, c.final, c.t.seq):
+				c.along = end
+			case c.fromIndex:
+				// A fallback record is one a sync already covered: one its
+				// proof does not reach was appended after the call's targets
+				// (a concurrent writer) or was never synced, and no mark may
+				// name it. The concurrent-writer shape is reachable today and
+				// this is its live gate; the swept shape today's ordering
+				// keeps unreachable -- every roll seals the segment it
+				// leaves, so a fallback content record's unsealed segment is
+				// the active one, whose offset the sweep spares, and the
+				// reachability note at marksOf names the paths that could
+				// overturn it. A reachable-gate regression or not, the
+				// caller keeps each stream's latest mark, and a mark naming
+				// a record no sync reached would replace the stream's real
+				// proof. A removal fallback is named only once its record
+				// completed in a sync, which survives the segment's sweep;
+				// one not yet synced is dropped like a concurrent content
+				// append.
+				c.dropped = true
+			}
 		}
 	}
 }
 
+// removalSyncedLocked reports whether the file's synced removal record is
+// the record at loc and seq: the durable proof a removal fallback names after
+// its ledger entry and segment synced offset are gone. The caller holds mu.
+func (st *stream) removalSyncedLocked(file core.FileID, loc segment.Location, seq core.Seq) bool {
+	r, ok := st.removals[file]
+	return ok && r.seq == seq && r.loc == loc
+}
+
 // marksOf builds the Sync's marks, one per stream that holds a named record
-// outside a sealed segment: the newest such record's final place, which a
-// re-append moved it to, its synced-through offset, and its sequence number,
-// ordered by stream number. The sealed verdict filters the candidates before
-// the choice, per the RFC's applicability clause, so a stream whose newest
-// named record sits in a sealed segment while an older one sits outside is
-// marked for the older record, never skipped. Production cannot order that
-// pair today -- every roll seals the segment it leaves, so a stream's
-// unsealed segment is its active one, holding its newest appends -- which
-// makes the filtering order belt for a reverse some later path (a recycle,
-// a reseed) could produce. It runs once the wait ended in
-// nil, so every candidate's record is durable where the mark names it.
+// outside a sealed segment -- or a removal record whose segment is sealed but
+// still on disk: the newest such record's final place, which a re-append
+// moved it to, its synced-through offset, and its sequence number, ordered by
+// stream number. The sealed verdict filters content candidates before the
+// choice, per the RFC's applicability clause, so a stream whose newest
+// content record sits in a sealed segment while an older one sits outside is
+// marked for the older record, never skipped. A removal record carries its
+// effect in its own bytes, so a seal does not prove it and its mark survives
+// one. Production cannot order that pair today -- every roll seals
+// the segment it leaves, so a stream's unsealed segment is its active one,
+// holding its newest appends -- which makes the filtering order belt for a
+// reverse some later path (a recycle, a reseed) could produce. It runs once
+// the wait ended in nil, so every candidate's record is durable where the
+// mark names it.
 func (d *Durability) marksOf(ws []work) []core.SyncMark {
 	var out []core.SyncMark
 	// decision: the sealed segments are asked outside any stream lock. Set's
@@ -1790,6 +1886,7 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 	// segment that seals after the check only makes the mark redundant --
 	// recovery reads the seal itself -- never a false proof.
 	isSealed := d.sealed
+	isAbsent := d.absent
 	for _, w := range ws {
 		if len(w.cands) == 0 {
 			continue
@@ -1797,7 +1894,18 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 		var best cand
 		found := false
 		for _, c := range w.cands {
-			if c.dropped || (isSealed != nil && isSealed(c.final.Segment)) {
+			if c.dropped {
+				continue
+			}
+			// A content record's seal proves its synced prefix; a removal
+			// record carries its effect in its own bytes, so its mark is
+			// kept over a sealed segment and dropped only once the segment
+			// is gone.
+			if c.removal || c.t.removal {
+				if isAbsent != nil && isAbsent(c.final.Segment) {
+					continue
+				}
+			} else if isSealed != nil && isSealed(c.final.Segment) {
 				continue
 			}
 			if !found || newer(c.final, best.final) {
@@ -1965,7 +2073,7 @@ func (st *stream) targetsOf(ids []core.FileID) ([]target, owedCorrupt) {
 				dup = dup || (t.file == id && t.loc.Segment == e.w.Loc.Segment)
 			}
 			if !dup {
-				ts = append(ts, target{file: id, loc: e.w.Loc, seq: e.w.Seq})
+				ts = append(ts, target{file: id, loc: e.w.Loc, seq: e.w.Seq, removal: e.w.Kind.IsRemoval()})
 			}
 		}
 	}
