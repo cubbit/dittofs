@@ -11,8 +11,8 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote"
 )
 
-// revokePolicy is a bucket policy denying every principal action on the keys
-// of bucket under prefix, and nothing else. It names object keys only, so the
+// revokePolicy is a bucket policy denying every principal action on
+// resource, the keys of a bucket under a prefix, and nothing else. It names object keys only, so the
 // credential that sets it still reaches every other prefix, and the policy and
 // the bucket stay its to delete.
 //
@@ -24,10 +24,13 @@ import (
 // own deletion, and the bucket's, may be refused too, which the row's and
 // the bucket's cleanups report. Add the allow once a variable names the
 // principal, or a service the row must run on denies by default.
-func revokePolicy(bucket, prefix, action string) string {
+func revokePolicy(resource, action string) string {
 	return fmt.Sprintf(`{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Principal":"*","Action":%q,"Resource":%q}]}`,
-		action, "arn:aws:s3:::"+bucket+"/"+prefix+"*")
+		action, resource)
 }
+
+// arnResource is the keys under prefix in bucket, as AWS's ARN names them.
+func arnResource(bucket, prefix string) string { return "arn:aws:s3:::" + bucket + "/" + prefix + "*" }
 
 // encryptionVerdict is what Open on a bucket under default encryption def must
 // do, from what was measured on that bucket after def was set: ch, step 1's
@@ -60,7 +63,7 @@ func encryptionVerdict(ch choice, def *types.ServerSideEncryptionConfiguration, 
 }
 
 func TestRevokePolicyDeniesOnlyThePrefix(t *testing.T) {
-	p := revokePolicy("b", "ns/", "s3:PutObject")
+	p := revokePolicy(arnResource("b", "ns/"), "s3:PutObject")
 	for _, want := range []string{`"Effect":"Deny"`, `"Action":"s3:PutObject"`, `"Resource":"arn:aws:s3:::b/ns/*"`} {
 		if !strings.Contains(p, want) {
 			t.Errorf("policy %s lacks %s", p, want)

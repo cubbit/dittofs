@@ -417,8 +417,10 @@ func TestOpenJudgesEachBucketSetting(t *testing.T) {
 	transition := func(string) []types.LifecycleRule {
 		return []types.LifecycleRule{{
 			ID: aws.String("archive"), Status: types.ExpirationStatusEnabled,
-			Filter:      &types.LifecycleRuleFilter{Prefix: aws.String("")},
-			Transitions: []types.Transition{{Days: aws.Int32(30), StorageClass: types.TransitionStorageClassGlacier}},
+			Filter: &types.LifecycleRuleFilter{Prefix: aws.String("")},
+			// 90 days, Scaleway's least for a GLACIER transition, which it
+			// refuses below that as a malformed rule.
+			Transitions: []types.Transition{{Days: aws.Int32(90), StorageClass: types.TransitionStorageClassGlacier}},
 		}}
 	}
 
