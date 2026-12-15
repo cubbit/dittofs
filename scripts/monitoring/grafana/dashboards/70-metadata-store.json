@@ -286,7 +286,7 @@
       },
       "targets": [
         {
-          "expr": "max by (process, instance, run, cell, pid, version, commit) (label_join(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"}, \"process\", \" / \", \"instance\", \"run\", \"cell\", \"pid\"))",
+          "expr": "max by (process, instance, run, cell, pid, version, commit) (label_join(dittofs_build_info{job=\"dittofs\",instance=~\"$instance\",pid=~\"$node\"}, \"process\", \" / \", \"instance\", \"run\", \"cell\", \"pid\"))",
           "format": "table",
           "instant": true,
           "legendFormat": "",
