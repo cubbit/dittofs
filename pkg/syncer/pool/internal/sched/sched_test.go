@@ -86,6 +86,23 @@ func (r *rig) serve() *Entry {
 // over ends e having held its charge plus n quanta.
 func (r *rig) over(e *Entry, n int64) { r.s.Done(e, time.Duration(e.charge+n*q)) }
 
+// nextOf serves other flows' entries at their charge until f dispatches.
+func (r *rig) nextOf(f FlowKey) *Entry {
+	r.t.Helper()
+
+	for range 1 << 10 {
+		if e := r.next(); e.Flow == f {
+			return e
+		} else {
+			r.s.Done(e, time.Duration(e.charge))
+		}
+	}
+
+	r.t.Fatalf("flow %d never dispatched", f)
+
+	return nil
+}
+
 func (r *rig) fc(f FlowKey, c Class) *flowClass { return &r.s.flows[f].fc[c] }
 
 func (r *rig) sc(st StoreKey, c Class) *storeClass { return &r.s.stores[st].sc[c] }
@@ -1936,21 +1953,44 @@ func TestStoreCapCutTurnKeepsOneQuantum(t *testing.T) {
 // credited stays within one quantum: every round a flow waits with work
 // credits it once, whether it waited on its ring or parked. Credited by turns
 // alone, the overrunning flow held 3m37s to the other's 4m23s. Of the credit
-// rules, this row fails on owe reverted alone (38.92 s apart) and on keep
+// rules, this row fails on the owed park round reverted alone (38.92 s apart) and on keep
 // reverted alone (6.58 s); paid, the refill past the round's end and paid at
 // the cap are each held by a row below.
 func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
+	workerTimeRow(t, map[FlowKey]time.Duration{1: 105 * time.Millisecond, 2: 420 * time.Millisecond}, time.Minute, false)
+}
+
+// The same store with four flows, two of each kind, and its rate learned as
+// the pool learns it: each end folds its block and hold into running means
+// of one eighth weight, and SetRate moves the store's estimate, and with it
+// the quantum's bucket, while every flow is backlogged. Each round still
+// credits every flow waiting in it one quantum, the same one, whether the
+// flow waited on its ring or parked.
+func TestWorkerTimeEvenWhileTheRateMoves(t *testing.T) {
+	workerTimeRow(t, map[FlowKey]time.Duration{
+		1: 105 * time.Millisecond, 2: 105 * time.Millisecond,
+		3: 420 * time.Millisecond, 4: 420 * time.Millisecond,
+	}, 10*time.Minute, true)
+}
+
+// workerTimeRow runs the flows of hold, keyed from 1, backlogged on one store over window,
+// each end holding its worker the flow's hold, and checks the worker-time
+// each was credited stays within the largest quantum the run used. learn
+// folds each end into the store's rate as the pool does.
+func workerTimeRow(t *testing.T, hold map[FlowKey]time.Duration, window time.Duration, learn bool) {
+	t.Helper()
+
 	const (
-		pool   = 8
-		size   = 2 << 20
-		rate   = 13_500_000
-		window = time.Minute
+		pool       = 8
+		size       = 2 << 20
+		rate       = 13_500_000
+		meanWeight = 8 // the pool's: an end moves each mean by an eighth of its difference
 	)
-	hold := map[FlowKey]time.Duration{1: 105 * time.Millisecond, 2: 420 * time.Millisecond}
 	s := New(Config{Pool: pool, Cap: pool, QueueLen: 4 * pool, Waiters: 8 * pool, MaxBlock: size})
 	s.AddStore(1, rate)
-	s.AddFlow(1, 1)
-	s.AddFlow(1, 2)
+	for f := FlowKey(1); int(f) <= len(hold); f++ {
+		s.AddFlow(1, f)
+	}
 
 	add := func(f FlowKey) {
 		if _, err := s.Add(&Entry{Flow: f, Class: Background, Size: size}); err != nil {
@@ -1958,8 +1998,9 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 		}
 	}
 	for range 2 * pool {
-		add(1)
-		add(2)
+		for f := FlowKey(1); int(f) <= len(hold); f++ {
+			add(f)
+		}
 	}
 
 	type running struct {
@@ -1967,16 +2008,19 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 		start, end time.Duration
 	}
 	var (
-		now  time.Duration
-		runs []running
-		held = map[FlowKey]time.Duration{}
+		now          time.Duration
+		runs         []running
+		held         = map[FlowKey]time.Duration{}
+		bytes, nanos = float64(rate), float64(time.Second) // the pool's seed: a second at the default rate
+		qu           = time.Duration(s.cls[Background].quantum())
+		buckets      = map[time.Duration]bool{qu: true}
 	)
 	for now < window {
 		for e := s.Next(); e != nil; e = s.Next() {
 			runs = append(runs, running{e, now, now + hold[e.Flow]})
 		}
 		if len(runs) == 0 {
-			t.Fatalf("at %v nothing runs and Next dispatches nothing, with both flows backlogged", now)
+			t.Fatalf("at %v nothing runs and Next dispatches nothing, with the flows backlogged", now)
 		}
 		i := slices.IndexFunc(runs, func(r running) bool {
 			return !slices.ContainsFunc(runs, func(o running) bool { return o.end < r.end })
@@ -1986,7 +2030,18 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 		now = r.end
 		held[r.e.Flow] += hold[r.e.Flow]
 		s.Done(r.e, hold[r.e.Flow])
+		if learn {
+			bytes += (size - bytes) / meanWeight
+			nanos += (float64(hold[r.e.Flow]) - nanos) / meanWeight
+			s.SetRate(1, int64(bytes/nanos*float64(time.Second)))
+			q := time.Duration(s.cls[Background].quantum())
+			qu, buckets[q] = max(qu, q), true
+		}
 		add(r.e.Flow)
+	}
+
+	if learn && len(buckets) < 2 {
+		t.Fatalf("the learned rate kept the quantum at %v all run, want it to move between buckets", qu)
 	}
 
 	// The worker-time each flow was credited is what it held, plus its
@@ -1998,16 +2053,30 @@ func TestWorkerTimeEvenWhenOneFlowOverruns(t *testing.T) {
 	credited := map[FlowKey]time.Duration{}
 	for f := range hold {
 		credited[f] = held[f] + time.Duration(s.flows[f].fc[Background].deficit)
+		// A parked flow is owed what its rounds gave since it parked.
+		if fc := &s.flows[f].fc[Background]; fc.where == inWheel {
+			// Zero in its park round, whose credit is in its deficit already.
+			credited[f] += max(time.Duration(fc.given(0)), 0)
+		}
 	}
 	for _, r := range runs {
 		held[r.e.Flow] += now - r.start
 		credited[r.e.Flow] += time.Duration(r.e.charge)
 	}
-	qu := time.Duration(s.cls[Background].quantum())
-	t.Logf("over %v: flow 1 held %v, credited %v; flow 2 held %v, credited %v; quantum %v", now, held[1], credited[1], held[2], credited[2], qu)
-	if d := credited[1] - credited[2]; d > qu || d < -qu {
-		t.Errorf("worker-time credited over %v: flow 1 %v, flow 2 %v, %v apart; want within one quantum, %v",
-			now, credited[1], credited[2], d, qu)
+	lo, hi := FlowKey(1), FlowKey(1)
+	for f := range hold {
+		t.Logf("over %v: flow %d held %v, credited %v", now, f, held[f], credited[f])
+		if credited[f] < credited[lo] {
+			lo = f
+		}
+		if credited[f] > credited[hi] {
+			hi = f
+		}
+	}
+	t.Logf("largest quantum %v, %d buckets used", qu, len(buckets))
+	if d := credited[hi] - credited[lo]; d > qu {
+		t.Errorf("worker-time credited over %v: flow %d %v, flow %d %v, %v apart; want within one quantum, %v",
+			now, hi, credited[hi], lo, credited[lo], d, qu)
 	}
 }
 
@@ -2386,4 +2455,94 @@ func TestOwedParkIsShortenedInItsOwnQuantum(t *testing.T) {
 	}
 
 	t.Fatal("S2 never dispatched its second block")
+}
+
+// A flow parks in debt for rounds counted at its own quantum; its store's
+// rate then falls to a quarter, so every later round gives four times what it
+// parked for and its release's cap drops the surplus. The bank keeps up to
+// one own quantum of it, and the flow's next end in debt is paid back from
+// it at once, the debt only.
+func TestBankPaysTheNextDebt(t *testing.T) {
+	const slowBy = 4
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 3)
+	r.add(2, Background, block, 100)
+
+	r.over(r.nextOf(1), 5)
+	if f := r.fc(1, Background); f.where != inWheel {
+		t.Fatalf("flow 1 after an overrun of five quanta is at %d, want parked (%d)", f.where, inWheel)
+	}
+
+	r.s.SetRate(1, rate/slowBy)
+	again := r.nextOf(1)
+
+	f := r.fc(1, Background)
+	own := ownQuantum(r.s.stores[1])
+	if f.bank != own {
+		t.Fatalf("flow 1's bank after its release = %d, want its own quantum %d", f.bank, own)
+	}
+
+	// A debt of half the bank: the bank pays it off, and no more.
+	debt := own / 2
+	r.s.Done(again, time.Duration(again.charge+f.deficit+debt))
+	if f.deficit != 0 || f.bank != own-debt {
+		t.Errorf("after an end %d ns in debt: deficit %d, bank %d; want deficit 0 and bank %d, the debt paid from it and no more", debt, f.deficit, f.bank, own-debt)
+	}
+}
+
+// A store whose only flow empties holds no round's quantum for the flows that
+// come after: flow 1 runs one block at a sixty-fourth of the rate and
+// empties, the rate is restored, and flows 2 and 3 then arrive backlogged.
+// Each round credits them the quantum of the rate now, so they alternate one
+// block each; a quantum held across the empty store would give each a run of
+// sixty-four.
+func TestEmptiedStoreHoldsNoQuantum(t *testing.T) {
+	// Flow 1 empties on its ring, or while parked with its store sitting
+	// out, before a class round passes.
+	for name, empty := range map[string]func(r *rig){
+		"on its ring": func(r *rig) {
+			r.add(1, Background, block, 1)
+			r.serve()
+		},
+		"parked": func(r *rig) {
+			es := r.add(1, Background, block, 2)
+			r.over(r.next(), 1)
+			if f := r.fc(1, Background); f.where != inWheel || r.sc(1, Background).where != inWheel {
+				r.t.Fatalf("flow 1 after an overrun is at %d and its store at %d, want both parked (%d)", f.where, r.sc(1, Background).where, inWheel)
+			}
+			if !r.s.Remove(es[1]) {
+				r.t.Fatal("Remove of flow 1's parked head = false, want true")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { emptiedStoreRow(t, empty) })
+	}
+}
+
+func emptiedStoreRow(t *testing.T, empty func(r *rig)) {
+	const (
+		slowBy = 64
+		blocks = 2 * slowBy
+	)
+	r := newRig(t, 1<<20, 1<<20) // no cap binds: only the quanta order the turns
+	r.s.AddStore(1, rate/slowBy)
+	for _, f := range []FlowKey{1, 2, 3} {
+		r.s.AddFlow(1, f)
+	}
+	empty(r)
+	r.s.SetRate(1, rate)
+	r.add(2, Background, block, blocks)
+	r.add(3, Background, block, blocks)
+
+	var order []FlowKey
+	for range blocks {
+		order = append(order, r.serve().Flow)
+	}
+
+	for i := range order {
+		if order[i] == 1 || i > 0 && order[i] == order[i-1] {
+			t.Fatalf("dispatch %d went to flow %d again after its block, want flows 2 and 3 to alternate: order %v", i, order[i], order[:i+1])
+		}
+	}
 }

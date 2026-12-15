@@ -251,6 +251,8 @@ type storeClass struct {
 	capped node[*flowClass] // sentinel: its flows off the ring at their cap
 
 	round, qsum uint64
+	q           int64  // the quantum its flow round gives, held from its first use; zero before
+	sits        uint64 // the catch-ups that ended flow rounds of it at the class's quanta
 }
 
 // flowClass is one flow's queue, deficit and parking in one class.
@@ -269,9 +271,16 @@ type flowClass struct {
 	turn    bool // it holds the flow cursor mid-turn
 	where   uint8
 	due     uint64 // the store's flow round its slot is due at
-	recSum  uint64 // the store's quantum sum when it parked
-	paid    uint64 // the store's flow round it was last credited in, plus one
-	owe     bool   // parked before its turn in its park round: owed one more
+	// recSum and recSits are the store's quantum sum and sit-outs when it
+	// parked, recQ its park round's quantum if it had been credited in that
+	// round, else zero: owed that round.
+	recSum, recSits uint64
+	recQ            int64
+	paid            uint64 // the store's flow round it was last credited in, plus one
+	// bank is the credit its releases' caps dropped this stay, up to one own
+	// quantum, kept to pay its next debt at a correction and never a turn's
+	// credit; it is dropped with its credit when its queue empties.
+	bank int64
 }
 
 // New returns an empty scheduler. It panics on a Config no fixed table
@@ -369,9 +378,10 @@ func (s *Sched) RemoveStore(st StoreKey) {
 // head charges, and a rise shrinks the own quantum a flow in debt was judged
 // against, so a flow can sit on its ring in debt past a quantum, counted
 // as work waiting, until its turn parks it; a flow sitting out keeps the
-// estimate it parked with until its store's visit. Re-judging each flow
-// would make SetRate walk the store's flows. Revisit if a profile shows
-// stores capped beside flows that a rate change left to park at their turn.
+// estimate it parked with until its store's visit; a round already under way
+// keeps the quantum it holds (roundQuantum). Re-judging each flow would make
+// SetRate walk the store's flows. Revisit if a profile shows stores capped
+// beside flows that a rate change left to park at their turn.
 func (s *Sched) SetRate(st StoreKey, rate int64) {
 	if x, ok := s.stores[st]; ok && !x.removed {
 		s.setRate(x, rate)
@@ -592,9 +602,14 @@ func (s *Sched) correct(e *Entry, held time.Duration) {
 		return
 	}
 
+	// The bank pays debt only, so no turn starts holding more for it.
+	paid := min(fc.bank, max(-fc.deficit, 0))
+	fc.deficit += paid
+	fc.bank -= paid
+
 	switch {
 	case s.parked(fc):
-		if int64(held) < e.charge {
+		if int64(held) < e.charge || paid > 0 {
 			s.repark(fc)
 		}
 	case fc.where == onRing:
@@ -689,7 +704,7 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 		s.capFlow(fc)
 	}
 
-	q := k.quantum()
+	q := s.roundQuantum(sc)
 
 	if !fc.turn {
 		switch {
@@ -730,7 +745,18 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 		return h
 	}
 
-	if satAdd(fc.deficit, q) < ch {
+	// In debt, it parks for the rounds its debt needs. Not in debt, only a
+	// SetRate since the round held its quantum makes its head cost more than
+	// the quantum: it ends its turn on its ring with its credit, for a round
+	// holding a quantum at least its estimate then.
+	//
+	// ponytail: such a SetRate leaves each flow of the store still to take
+	// its turn in the round with a turn that dispatches nothing, so one Next
+	// can walk them all, O(flows on the store), once per round in which
+	// the estimate outgrows the held quantum. Re-hold the round's quantum
+	// for the flows still to come, crediting the difference to those
+	// served, if a profile of Next shows that walk.
+	if fc.deficit < 0 && satAdd(fc.deficit, q) < ch {
 		if k.jumps >= forgiveAtJump && k.spare == nil {
 			k.spare = fc
 		}
@@ -753,22 +779,33 @@ func (s *Sched) turn(k *class, sc *storeClass) *Entry {
 // into its next turn.
 //
 // decision: between refills a flow is credited once per round it waits with
-// work, on its ring or parked, and never for a round it sits at its cap. A
-// turn's quantum goes only to a flow not yet credited in the round (paid):
-// put back on its ring mid-round, after its cap or onto an empty ring whose
-// cursor skips the round's end, it takes none again, and one that joins past
-// the round's last turn counts as paid for it (runnable). A flow parked
-// before its turn in a round is owed its release round (owe, set at park).
-// A release at its turn keeps up to its head's charge past one quantum, as a
-// flow on its ring keeps a turn's leftover; a release at its cap keeps none,
-// so no turn starts holding more than a quantum past what its transfers
-// returned. A flow owed its release round parks one round less; if the class
-// quantum falls between its park and its release, that round is worth less
-// and the flow parks one more step, and S22's cap still holds.
-// TestWorkerTimeEvenWhenOneFlowOverruns and the rows after it hold each rule.
+// work, on its ring or parked, and never for a round it sits at its cap,
+// every flow of a store at the quantum the round holds (the decisions: at
+// roundQuantum and given). A turn's quantum goes only to a flow not yet
+// credited in the round (paid): put back on its ring mid-round, after its
+// cap or onto an empty ring whose cursor skips the round's end, it takes none
+// again, and one that joins past the round's last turn counts as paid for it
+// (runnable). A release at its turn keeps up to its head's charge past one
+// quantum, as a flow on its ring keeps a turn's leftover; a release at its
+// cap keeps none, so no turn starts holding more than a quantum past what its
+// transfers returned. A flow not credited in its park round parks one round
+// less; if the quantum falls between its park and its release, that round is
+// worth less and the flow parks one more step, and the per-flow bound still
+// holds. What the cap drops is banked (bank): a flow parked for rounds its
+// head's charge and its own quantum then counted, whose head's charge fell or
+// whose rounds gave more meanwhile, waited rounds it had paid.
+// TestWorkerTimeEvenWhenOneFlowOverruns,
+// TestWorkerTimeEvenWhileTheRateMoves and the rows after them hold each rule.
 func (s *Sched) release(fc *flowClass, q, keep int64) {
 	given := fc.given(q)
 	limit := uint64(max(-fc.deficit, 0)) + uint64(q) + uint64(keep)
+	if given > limit {
+		// Up to one own quantum, never below what it holds once a rate
+		// change lowered that quantum.
+		own := ownQuantum(fc.sc.st)
+		fc.bank = max(fc.bank, min(fc.bank+int64(min(given-limit, uint64(own))), own))
+	}
+
 	fc.deficit = satAdd(fc.deficit, int64(min(given, limit)))
 	fc.where = onRing
 }
@@ -835,7 +872,8 @@ func (s *Sched) spliceStores(k *class) {
 // due now onto its ring.
 func (s *Sched) flowRound(sc *storeClass) {
 	sc.round++
-	sc.qsum += uint64(s.cls[sc.c].quantum())
+	sc.qsum += uint64(s.roundQuantum(sc))
+	sc.q = 0
 	s.spliceFlows(sc)
 	step(&s.ops, &sc.cur, sc.ring.next)
 }
@@ -875,12 +913,19 @@ func (s *Sched) settle(sc *storeClass) {
 }
 
 // catchUp moves a sitting-out store's flow rounds and quantum sum on by the
-// class rounds that passed since it recorded them.
+// class rounds that passed since it recorded them, at the class's quanta:
+// the flow round it sat out in ends at the first of them.
 func (s *Sched) catchUp(sc *storeClass) {
 	k := &s.cls[sc.c]
+	if k.round == sc.rec {
+		return
+	}
+
 	sc.round += k.round - sc.rec
 	sc.qsum += k.qsum - sc.recSum
 	sc.rec, sc.recSum = k.round, k.qsum
+	sc.q = 0
+	sc.sits++
 }
 
 // runnable places a flow whose head can run and which is on no ring, wheel or
@@ -989,7 +1034,13 @@ func (s *Sched) leaveRing(sc *storeClass) {
 
 	if sc.wheel.mask != 0 {
 		s.sitOut(sc)
+
+		return
 	}
+
+	// No flow waits or is parked, so none still needs this round's quantum:
+	// later flows start from the quantum then.
+	sc.q = 0
 }
 
 // sitOut parks sc, off the ring with a flow parked, in its class's store
@@ -1050,14 +1101,14 @@ func (s *Sched) park(fc *flowClass, need int64) {
 		s.catchUp(sc)
 	}
 
-	// The sums count the rounds from its park round to the one before its
-	// release, which stands in for its release round's turn, so a flow not
-	// yet credited in its park round is owed the release round too.
-	// It parks for the rounds net of that one, so its release is never given
-	// a round its cap must drop.
-	fc.recSum, fc.owe = sc.qsum, fc.paid != sc.round+1
-	if fc.owe {
-		need = max(need-max(s.cls[sc.c].quantum(), q), 1) // in the quantum rounds counts in
+	// A flow not yet credited in its park round is owed it, and parks for
+	// the rounds net of that one, so its release is never given a round its
+	// cap must drop (given).
+	fc.recSum, fc.recSits, fc.recQ = sc.qsum, sc.sits, 0
+	if fc.paid == sc.round+1 {
+		fc.recQ = s.roundQuantum(sc)
+	} else {
+		need = max(need-max(s.roundQuantum(sc), q), 1) // in the quantum rounds counts in
 	}
 
 	s.wheelFlow(fc, sc.round+rounds(need, q))
@@ -1073,12 +1124,31 @@ func (s *Sched) park(fc *flowClass, need int64) {
 }
 
 // given is what releasing fc now credits it before the cap: the quanta its
-// store's rounds gave since it parked, and q, the quantum now, if it is owed
-// its release round.
+// store's rounds gave since it parked, which count its park round, and q,
+// the release round's held quantum, if it is owed its park round. A flow
+// credited in its park round has its release round given in that round's
+// place while its store's own rounds gave every round since, so each round
+// it waited gives it its own quantum, as a turn gives a flow on the ring;
+// once class rounds ended any of them while its store sat out (sits), the
+// park round's sum stands in for its release round.
+//
+// decision: the stand-in is kept for a store that sat out because the
+// class's rounds, not its own, gave its rounds then: a store slower than the
+// rest re-enters its bucket at its release, raising the quantum for its own
+// release round alone, and its release round at that quantum would give
+// its flows more than the rounds the others were given meanwhile. Revisit if
+// a profile shows the flows of a store that sits out taking less than their
+// share of its worker-time while its rate moves.
 func (fc *flowClass) given(q int64) uint64 {
+	// The sums wrap; with no round ended among the class's since, recQ is in
+	// them once its park round has ended, and is q itself while the round
+	// lasts, so the result never wraps.
 	g := fc.sc.qsum - fc.recSum
-	if fc.owe {
+	switch {
+	case fc.recQ == 0:
 		g += uint64(q)
+	case fc.recSits == fc.sc.sits:
+		g += uint64(q) - uint64(fc.recQ)
 	}
 
 	return g
@@ -1094,7 +1164,7 @@ func (s *Sched) repark(fc *flowClass) {
 		s.catchUp(sc)
 	}
 
-	given := fc.given(s.cls[sc.c].quantum())
+	given := fc.given(s.roundQuantum(sc))
 	need := s.charge(sc.st, fc.head().Size) - fc.deficit
 
 	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
@@ -1140,8 +1210,9 @@ func (s *Sched) forgive(fc *flowClass) {
 	s.catchUp(sc)
 	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 	fc.deficit = s.charge(sc.st, fc.head().Size)
-	fc.due, fc.recSum, fc.owe = sc.round, sc.qsum, false
+	fc.due, fc.recSum, fc.recSits = sc.round, sc.qsum, sc.sits
 	s.ringFlow(fc)
+	fc.recQ = s.roundQuantum(sc) // its turn now is given nothing
 }
 
 // resit moves a sitting-out store to the slot of its flow wheel's next
@@ -1154,7 +1225,11 @@ func (s *Sched) resit(sc *storeClass) {
 
 	if sc.wheel.mask != 0 {
 		s.sitOut(sc)
+
+		return
 	}
+
+	sc.q = 0 // off with no flow parked, as leaveRing leaves it
 }
 
 // wheelFlow puts fc in its store's flow-wheel slot due at round due.
@@ -1249,6 +1324,8 @@ func (s *Sched) withdraw(fc *flowClass) {
 // transfer at a time is shown starved by losing the credit a refund returns
 // while its queue is empty.
 func (s *Sched) drop(fc *flowClass) {
+	fc.bank = 0
+
 	if fc.running == 0 {
 		fc.deficit = 0
 	} else {
@@ -1337,6 +1414,29 @@ func quantumOf(mask uint64) int64 {
 
 func (k *class) quantum() int64 { return quantumOf(k.buckets) }
 
+// roundQuantum is the quantum sc's current flow round gives every flow of
+// it, at a turn or in the sums a release reads: the class quantum at its
+// first use in the round, at least its store's own, held until the round
+// ends or its store goes off with no flow parked (leaveRing, resit).
+//
+// decision: the round holds its quantum because a ring flow is credited at
+// its turn and a parked flow from the sums at the round's end; a SetRate
+// between the two, moving the class's top bucket, would credit them
+// different quanta in one round, and a learned rate moves it while every
+// flow is backlogged. A SetRate mid-round takes effect at the next round.
+// The own quantum floor serves a first use while the store is off the ring,
+// out of the buckets. A round its store ends sitting out ends at the class's
+// quantum instead (catchUp), and given keeps the stand-in for its flows.
+// Revisit if a profile shows a store's flows parking past the rounds their
+// debt needs after a rate rise mid-round.
+func (s *Sched) roundQuantum(sc *storeClass) int64 {
+	if sc.q == 0 {
+		sc.q = max(s.cls[sc.c].quantum(), ownQuantum(sc.st))
+	}
+
+	return sc.q
+}
+
 // ownQuantum is the quantum of x's own bucket, the one a parked flow's rounds
 // are counted in (see the decision: at rounds).
 func ownQuantum(x *store) int64 { return quantumOf(1 << bitOf(x.est)) }
@@ -1374,7 +1474,8 @@ func (s *Sched) rebucket(sc *storeClass) {
 // waiting. When a class's ring is empty its store wheel jumps to its next slot
 // before a lower class is served, at the quantum of that slot's stores, and
 // each flow or store released is credited, at its own turn, the quanta its
-// rounds gave, capped at its debt plus one quantum; a flow a Next's second
+// rounds gave, capped at its debt plus one quantum, the rest banked against
+// its next debt (the decision: at release); a flow a Next's second
 // jump releases short is forgiven the rest when nothing else dispatches (the
 // decision: at forgive). A queue emptying forgives its flow's debt, as the
 // syncer's design says, so fairness holds only for flows that keep work
@@ -1400,7 +1501,8 @@ func (s *Sched) rebucket(sc *storeClass) {
 // under about 2^58 ns (a 64 MiB block at 1 B/s is under 2^56). Past that a
 // wrap under-credits, delaying a flow, and never over-credits it.
 //
-// ponytail: two cases cost more than O(1) per Next. First, a debt over 63
+// ponytail: two cases cost more than O(1) per Next here, beside the one at
+// turn after a mid-round SetRate. First, a debt over 63
 // rounds re-parks once per 63 rounds, and a Next that reaches stores a round
 // or a jump spliced back, each that deep in debt, re-parks each, one step
 // each, before a store on the ring dispatches or, the ring empty after a
