@@ -908,7 +908,7 @@ func TestOwnSecretRoutesKeepTheir409(t *testing.T) {
 		prov := writeServe(t)
 		st := prov.apiCredentialStore(
 			t,
-			`{"remote.endpoint":"https://s3.example","remote.bucket":"b1"}`,
+			`{"remote.endpoint":"https://s3.example","remote.bucket":"bucket-1"}`,
 		)
 
 		r := prov.do(t, http.MethodPut, "/api/v1/stores/"+st+"/credential",

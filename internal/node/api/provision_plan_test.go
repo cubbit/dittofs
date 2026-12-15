@@ -109,7 +109,7 @@ stores:
     credential: {env: CRED}
     settings:
       remote.endpoint: "https://s3.example"
-      remote.bucket: b1
+      remote.bucket: bucket-1
 namespaces:
   ns1:
     store: main
@@ -194,7 +194,7 @@ func TestPlanCreatesThenFindsUnchanged(t *testing.T) {
 func TestPlanReplacesAndReportsCreateOnly(t *testing.T) {
 	p := planServe(t)
 	first := strings.Replace(planFile, "grants:\n", "  docs:\n    namespace: ns1\n    path: /docs\n    export_policy: {flavors: [sys], clients: []}\ngrants:\n", 1)
-	spare := "  spare:\n    credential: {env: CRED2}\n    settings:\n      remote.endpoint: \"https://s3.example\"\n      remote.bucket: b2\n      remote.target: 8388608\n"
+	spare := "  spare:\n    credential: {env: CRED2}\n    settings:\n      remote.endpoint: \"https://s3.example\"\n      remote.bucket: bucket-2\n      remote.target: 8388608\n"
 	first = strings.Replace(first, "namespaces:\n", spare+"namespaces:\n", 1)
 	p.apply(t, first)
 
