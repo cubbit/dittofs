@@ -1471,7 +1471,9 @@ func TestRFC1B_RepackAtTheLimitRecoversTheHeadroom(t *testing.T) {
 	// active segments it can reclaim first; a carry into a sealed or full
 	// active segment rolls onto a repack-reserve spare, which is what a new
 	// segment appearing during the passes means. A carry into an active
-	// segment the seal skipped and that still has room adds no segment.
+	// segment the seal skipped and that still has room adds no segment; here
+	// both active segments hold the deleted files' dead payload, so the
+	// zero-scope seal closes them and the carried deletes roll.
 	before := map[journal.SegmentID]bool{}
 	for _, seg := range f.J.Inspect().Segments() {
 		before[seg.ID] = true
