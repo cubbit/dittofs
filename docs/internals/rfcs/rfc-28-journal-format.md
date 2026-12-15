@@ -1452,6 +1452,18 @@ a loss; the `reconcile` record keeps it owed, and correctness rests on it.
 The next sequence number and the next segment id exceed every mark's, as
 they exceed every one on disk. That way a restored or drained directory never reissues them.
 
+**A removal record is marked in a sealed segment too.** A removal record
+carries its effect without content payload: a segment whose footer lost it
+demotes to a scan and the record is gone rather than repaired, and a device
+that loses the acknowledged sync holding the record leaves the removal
+uncounted. A `Sync` naming a file with a removal record therefore returns a
+mark naming that record even after its segment seals, and its mark is dropped
+only once the segment is absent; a mark proved while its segment seals still
+raises the stream's figure over an older segment's, so the group commit
+records it ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)). A mark naming a removal
+record in a segment the open no longer holds is read as a retired segment like
+any other.
+
 **What the marks cannot see.** A mark is recorded at the group commit after its
 sync, at most `existence_age` later ([RFC 8 §5.1](rfc-8-engine.md#5.1%20Commit%20is%20answered%20by%20the%20journal)). A stability point follows a `Sync`
 that returns only once its records are proven synced in-process ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), and

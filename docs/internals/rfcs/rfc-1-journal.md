@@ -788,7 +788,9 @@ succeeded. That proof is in-process; a later open reads it from a later record's
 synced-through offset, a seal, or a recorded sync mark ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)). So `Sync` also
 returns, for each stream holding a named record outside a sealed segment, the
 `SyncMark` that covers them: the stream's number, the segment, its synced-through
-offset, and the end and sequence number of the newest named record there. A mark
+offset, and the end and sequence number of the newest named record there. A
+removal record is marked even in a sealed segment, whose footer does not carry
+its effect, and its mark is dropped only once the segment is gone. A mark
 names its stream rather than relying on its position: a `Sync` returns no mark for a
 stream holding no named record, and the stream count is configurable. The caller
 keeps each stream's latest mark under its `Stream` and deletes none: a stream
@@ -2510,7 +2512,11 @@ against the share's limit and against the free space left in their stream's
 allocated segments, taking the next spare when the current segment cannot hold
 the record and allocating a new spare against the maximum. `ReservedBytes` is
 what these reservations hold and the records have not yet filled. The reservation
-**MUST** be atomic with respect to other reservations.
+**MUST** be atomic with respect to other reservations. A split write whose first
+piece leaves payload behind extends its room claim to cover the record bytes and
+footer entry the next piece may consume, bounded by one segment's record room,
+so a displaced tail cannot spend a later grant's claim; the extension fails
+closed against concurrent takes on the same stream.
 
 **A caller can reserve ahead.** `(*Handle).Reserve(n int64, writes int) (*Reservation, error)` takes,
 at once and refused as above, everything `writes` writes of `n` record bytes in
@@ -2621,7 +2627,16 @@ by recycling a retired segment or allocating one ([RFC 28 §2.2](rfc-28-journal-
 write that needs a segment while no spare is ready is refused at once with
 `ErrNoSpace` naming the spare pool (`spare`), a limit distinct from the
 journal's maximum, which the engine answers retry-later — never waits — until
-one is, and header-only records go on drawing on what is allocated. The spares
+one is, and header-only records go on drawing on what is allocated. Protection
+adds a spare refusal of its own: a content write that needs no segment is
+refused `spare` when a same-stream writer that can displace its claim is open
+and the pool cannot serve the borrowed spare that would protect it, and a
+displacing write is refused `spare` when its hold cannot also carry one
+borrowed spare per open covered claim. The refusal clears when the displacing
+write releases or the pool can serve the protection. A reservation-drawn write
+is refused by none of these while its reservation holds enough: it lends each
+protection spare from its own hold, the loan replaced against the pool, and
+only a draw with no lending source proceeds unprotected. The spares
 that back the headroom and the repack reserve, and the reconcile spare, are not in that pool: a content
 roll and a `Reserve` never take one, and one that finds only those is refused
 `spare`. A pool that

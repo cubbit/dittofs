@@ -219,11 +219,14 @@ func (h *Handle) WriteAt(ctx context.Context, id FileID, off int64, p []byte, mt
 // number (RFC 1 §3.1). A stream holding no named record returns no mark.
 // A named file with nothing unsynced is marked all the same, from its newest
 // record the index names: the clause carries no unsynced qualifier, and a
-// call naming such a file issues no sync. A record whose segment is sealed
-// -- or a segment gone from the journal's registry -- returns no mark, the
-// seal being the proof and no mark being better than one that would replace
-// the stream's recorded proof with nothing; a failure returns no marks with
-// its error, since a mark would prove records the sync lost. The caller
+// call naming such a file issues no sync. A content record whose segment is
+// sealed -- or a segment gone from the journal's registry -- returns no mark,
+// the seal being the proof and no mark being better than one that would
+// replace the stream's recorded proof with nothing; a removal record is
+// marked over a sealed segment, since its effect lives in its own bytes
+// rather than in a sealed footer, and is dropped only once its segment is
+// gone. A failure returns no marks with its error, since a mark
+// would prove records the sync lost. The caller
 // owns the marks it is handed: it keeps each stream's latest and hands the
 // ones a committed metadata transaction recorded to Open.
 //

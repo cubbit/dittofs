@@ -141,7 +141,7 @@ func AppendRecord(dst []byte, identity core.JournalID, h RecordHeader, body Reco
 	// The padding lines the record up within its segment, not within dst:
 	// the caller's prefix is never a part of it, so it is counted from
 	// the record's own start.
-	for (len(dst)-start)%recordAlign != 0 {
+	for (len(dst)-start)%RecordAlign != 0 {
 		dst = append(dst, 0)
 	}
 	return dst
@@ -155,9 +155,9 @@ const payloadCRCOff = 84
 // [92,96), the header's last four bytes: it covers the 92 before it.
 const headerCRCOff = 92
 
-// recordAlign is the grid a record's padding lines it up to within its
+// RecordAlign is the grid a record's padding lines it up to within its
 // segment.
-const recordAlign = 8
+const RecordAlign = 8
 
 // DecodeRecordHeader reads a record header, opened under journal's identity,
 // at the given segment and offset. An error matching ErrDamaged means the
@@ -475,7 +475,7 @@ func appendHeaderFields(dst []byte, h RecordHeader) []byte {
 
 // recordPad is the zeros a record's padding is written from. Nothing writes
 // to it, so every record's padding slices the same zeros.
-var recordPad [recordAlign]byte
+var recordPad [RecordAlign]byte
 
 // AppendRecordPrefix encodes a write or a fill as AppendRecord would, split
 // so its payload is never copied: it appends the header and, for a write, the
@@ -502,5 +502,5 @@ func AppendRecordPrefix(dst []byte, identity core.JournalID, h RecordHeader, bod
 	binary.LittleEndian.PutUint32(dst[start+payloadCRCOff:start+payloadCRCOff+4], crc)
 	binary.LittleEndian.PutUint32(dst[start+headerCRCOff:start+RecordHeaderSize], crc32cSeeded(seed, dst[start:start+headerCRCOff]))
 	n := len(dst) - start + len(body.Payload)
-	return dst, recordPad[:(recordAlign-n%recordAlign)%recordAlign]
+	return dst, recordPad[:(RecordAlign-n%RecordAlign)%RecordAlign]
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
+	"github.com/cubbit/dittofs/pkg/journal/internal/format"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // wantMarks fails the test unless the figure is exactly want, ordered by stream.
@@ -208,4 +210,63 @@ func TestMarksOrderByPositionNotBySequence(t *testing.T) {
 	r.d.SeedMarks([]core.SyncMark{{Stream: 0, Segment: x + 2, Through: 100, Offset: 100, Sequence: 30}})
 	r.d.RaiseMarks([]core.SyncMark{{Stream: 0, Segment: x + 1, Through: 500, Offset: 500, Sequence: 50}})
 	wantMarks(t, "a mark of an ended segment once the stream is past both", r.d, core.SyncMark{Stream: 0, Segment: x + 2, Through: 100, Offset: 100, Sequence: 30})
+}
+
+// TestMarksRaiseAMarkProvedAsTheLastSegmentSeals covers a mark built while the
+// stream's last segment seals and reports no open segment: it still raises the
+// stream's figure past an older segment's mark, so a removal record proved
+// there is not dropped.
+func TestMarksRaiseAMarkProvedAsTheLastSegmentSeals(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	f := file(1)
+	w := r.appendWrite(t, f, 0, "ssss")
+	if _, err := r.streams.For(f).Seal(false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	old := core.SyncMark{Stream: 0, Segment: uint64(w.Segment) + 7, Through: 100, Offset: 100, Sequence: 99}
+	r.d.SeedMarks([]core.SyncMark{old})
+	proved := core.SyncMark{Stream: 0, Segment: uint64(w.Segment), Through: w.Off + w.Len, Offset: w.Off + w.Len, Sequence: 1}
+	r.d.RaiseMarks([]core.SyncMark{proved})
+	wantMarks(t, "a mark proved while the last segment seals", r.d, proved)
+}
+
+// TestMarksRaiseASealedRemovalMarkAfterTheStreamRolledOn covers a stream that
+// moved on to a newer segment before the removal mark of an older sealed
+// segment was raised: the stream's segment order still lets the mark replace
+// an older segment's figure entry.
+func TestMarksRaiseASealedRemovalMarkAfterTheStreamRolledOn(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	f, g := file(1), file(2)
+	first := r.appendWrite(t, f, 0, "aaaa")
+	r.syncStream(t, f)
+	old := core.SyncMark{Stream: 0, Segment: uint64(first.Segment), Through: first.Off + first.Len, Offset: first.Off + first.Len, Sequence: 1}
+	r.d.SeedMarks([]core.SyncMark{old})
+	if _, err := r.streams.For(f).Seal(false); err != nil {
+		t.Fatalf("Seal first: %v", err)
+	}
+	removal := r.appendKind(t, f, format.KindTruncate, format.RecordBody{})
+	r.syncStream(t, f)
+	if _, err := r.streams.For(f).Seal(false); err != nil {
+		t.Fatalf("Seal removal segment: %v", err)
+	}
+	next := r.appendWrite(t, g, 0, "bbbb")
+	if next.Segment == removal.Segment || next.Segment == first.Segment {
+		t.Fatalf("the stream did not roll past the removal segment: %+v", next)
+	}
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
+		if id == f {
+			return removal, 0, format.KindTruncate, true
+		}
+		return segment.Location{}, 0, 0, false
+	}
+	marks, err := r.d.Sync(context.Background(), f)
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if len(marks) != 1 || marks[0].Segment != uint64(removal.Segment) {
+		t.Fatalf("Sync returned %+v, want the removal segment's mark", marks)
+	}
+	wantMarks(t, "a sealed removal mark raised after the stream rolled on", r.d, marks[0])
 }

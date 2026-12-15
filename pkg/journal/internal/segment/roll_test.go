@@ -439,6 +439,20 @@ func TestRollRefusedWithAnEmptyPoolMakesNoSeamCall(t *testing.T) {
 		t.Fatalf("the refused roll moved the seam: %v, want %v", now, before)
 	}
 
+	// An empty hold is the covered write's handle: its roll answers exactly
+	// as the unreserved one above, never as a hold's miss.
+	empty := new(segment.Hold)
+	e.pool.HandleInto(empty)
+	leads, err = e.s.AppendRoll(h, body, segment.Roll{Hold: empty})
+	empty.Close()
+	assertJournalRefusal(t, "the refused roll under an empty hold", err, 4096)
+	if leads != (segment.Placed{}) {
+		t.Fatalf("the refused roll under an empty hold placed %+v, want nothing", leads)
+	}
+	if now := rollAllCountersOf(e); !maps.Equal(now, before) {
+		t.Fatalf("the refused roll under an empty hold moved the seam: %v, want %v", now, before)
+	}
+
 	// The segment is exactly as the refusal found it: open, unsealed, its
 	// one record charged.
 	if state, err := e.set.State(id); err != nil || state != segment.Active {

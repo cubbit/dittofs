@@ -453,12 +453,12 @@ func (t *Tracker) inSet(seg core.SegmentID) bool {
 	return t.member(seg)
 }
 
-// Newest returns the live registered record of file with the greatest place,
-// segment then offset, and true; false when the file has no placed registered
-// record. The tracker registers header-only records, so a removal is named
-// here when the index, which names content alone, cannot. A registration with
-// no placement is skipped: the open registers some header-only records before
-// their slots are known.
+// Newest returns the live registered record of file with the greatest
+// sequence number, breaking a tie by place (segment then offset), and true;
+// false when the file has no placed registered record. The tracker registers
+// header-only records, so a removal is named here when the index, which names
+// content alone, cannot. A registration with no placement is skipped: the
+// open registers some header-only records before their slots are known.
 func (t *Tracker) Newest(file core.FileID) (Rec, bool) {
 	t.rm.Lock()
 	defer t.rm.Unlock()
@@ -469,8 +469,9 @@ func (t *Tracker) Newest(file core.FileID) (Rec, bool) {
 		if rec.Loc.Segment == 0 || rec.Loc.Len == 0 {
 			continue
 		}
-		if !found || rec.Loc.Segment > best.Loc.Segment ||
-			(rec.Loc.Segment == best.Loc.Segment && rec.Loc.Off > best.Loc.Off) {
+		if !found || rec.Seq > best.Seq ||
+			(rec.Seq == best.Seq && (rec.Loc.Segment > best.Loc.Segment ||
+				(rec.Loc.Segment == best.Loc.Segment && rec.Loc.Off > best.Loc.Off))) {
 			best, found = rec, true
 		}
 	}

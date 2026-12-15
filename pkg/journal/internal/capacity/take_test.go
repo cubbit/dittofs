@@ -208,6 +208,11 @@ func newRig(t *testing.T, o rigOpts) *rig {
 		MaxBytes:     o.maxBytes,
 		SegmentCap:   testCap,
 	}
+	// Set the protection callbacks outside the literal so this test rig does
+	// not conflict with another change adding fields to the same literal.
+	c.HandleInto = r.pool.HandleInto
+	c.TransferSlack = r.pool.TransferSlack
+	c.LendSpare = r.pool.LendSpare
 	if o.cfg != nil {
 		o.cfg(&c)
 	}
@@ -1695,8 +1700,10 @@ func TestTake_TwoWritesInTheRoomAreBothGrantedFromIt(t *testing.T) {
 	g1 := r.grant(t, q)
 	q.Payload = second
 	g2 := r.grant(t, q)
-	if g1.Hold() != nil || g2.Hold() != nil {
-		t.Fatal("a write that fits the room held spares")
+	for _, g := range []*Grant{g1, g2} {
+		if h := g.Hold(); h != nil && h.Left() != 0 {
+			t.Fatal("a write that fits the room held spares")
+		}
 	}
 	g1.Release()
 	g2.Release()
@@ -1719,7 +1726,7 @@ func TestGrant_WroteGivesBackTheEntryRoom(t *testing.T) {
 	// The room the stream has now is exactly what the second write needs.
 	q.Payload = r.room()
 	g2 := r.grant(t, q)
-	if g2.Hold() != nil {
+	if h := g2.Hold(); h != nil && h.Left() != 0 {
 		t.Fatal("a write that fits the room held spares while the landed grant was unreleased")
 	}
 	g1.Release()
@@ -2246,4 +2253,504 @@ func recalled(c *Capacity) *Capacity {
 	defer c.mu.Unlock()
 	c.reclaim(nil)
 	return c
+}
+
+// TestTake_SpareHoldingTakeProtectsTheCoveredGrants checks the covered
+// write's protection: a covered take carries an empty handle, and one
+// later partly covered take on the same lane transfers one borrowed spare
+// into every covered claim open on it, not only the first. The spares are
+// the victims' to roll on, and return with their grants.
+func TestTake_SpareHoldingTakeProtectsTheCoveredGrants(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	first := r.grant(t, req())
+	if first.Hold() == nil {
+		t.Fatal("the covered grant carries no handle, want the pool's empty hold")
+	}
+	if first.Hold().Left() != 0 {
+		t.Fatalf("the covered grant's handle holds %d, want 0", first.Hold().Left())
+	}
+	second := r.grant(t, req())
+	q := req()
+	q.Payload = r.room() + 100
+	thief := r.grant(t, q)
+	for i, g := range []*Grant{first, second} {
+		if !g.isProtected() || g.Hold().Left() != 1 {
+			t.Fatalf("covered grant %d: protected=%v hold=%d, want true and 1", i, g.isProtected(), g.Hold().Left())
+		}
+	}
+	first.Release()
+	second.Release()
+	if pc := r.pool.Counters(); pc.Held != 2 {
+		t.Fatalf("the pool holds %d after the covered grants released, want the thief's own 2", pc.Held)
+	}
+	thief.Release()
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d after every grant released, want 0", pc.Held)
+	}
+	ln := r.c.laneOf(1)
+	ln.mu.Lock()
+	defer ln.mu.Unlock()
+	if len(ln.covered) != 0 || ln.spareHolders.Load() != 0 {
+		t.Fatalf("the lane keeps %d covered grants and %d spare-holders after every release, want none", len(ln.covered), ln.spareHolders.Load())
+	}
+}
+
+// TestTake_ATightPoolRefusesTheDisplacer checks the tight regime fails
+// closed: a pool that serves the thief's own split but not the victim's
+// spare refuses the thief at admission, before it lands a byte, rather
+// than leave the covered grant an unreserved roll.
+func TestTake_ATightPoolRefusesTheDisplacer(t *testing.T) {
+	o := std()
+	o.spares, o.room = 2, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	var asked []int
+	r.holdSpy = func(n int) { asked = append(asked, n) }
+	q := req()
+	q.Payload = r.room() + 100
+	g, err := r.c.Take(context.Background(), q)
+	if err == nil {
+		g.Release()
+		t.Fatal("the displacer was admitted on a pool that cannot protect its victim")
+	}
+	if covered.isProtected() {
+		t.Fatal("the covered grant was protected on a pool that cannot serve it")
+	}
+	if len(asked) != 2 || asked[0] != 3 || asked[1] != 3 {
+		t.Fatalf("the pool was asked for %v, want the protected hold of 3 twice", asked)
+	}
+	if got := r.c.laneOf(1).spareHolders.Load(); got != 0 {
+		t.Fatalf("the lane counts %d spare-holders after the refused displacer, want 0", got)
+	}
+	covered.Release()
+	if got := r.c.ReservedBytes(); got != 0 {
+		t.Fatalf("ReservedBytes = %d after the refused displacer, want 0", got)
+	}
+}
+
+// TestTake_ACoveredGrantReleasedBeforeTheTopUpIsNotProtected checks the
+// top-up against a victim that releases while the thief's hold is parked:
+// the transfer is skipped, nothing races, and the spare returns with the
+// thief's grant.
+func TestTake_ACoveredGrantReleasedBeforeTheTopUpIsNotProtected(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	entered, release := r.parkFirstHold()
+	q := req()
+	q.Payload = r.room() + 100
+	type result struct {
+		g   *Grant
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		g, err := r.c.Take(context.Background(), q)
+		done <- result{g: g, err: err}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the thief never reached its hold")
+	}
+	covered.Release()
+	release()
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("the thief's take: %v", res.err)
+	}
+	res.g.Release()
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d after both grants released, want 0", pc.Held)
+	}
+}
+
+// TestCover_AReservationDrawProtectsTheCoveredGrants checks the other
+// spare-holding writer: a grant drawn from a reservation carries the
+// reservation's hold and no room claim, so it can spend a covered claim
+// exactly as a partly covered plain write can. Cover protects the covered
+// grants open on its stream, and a covered take that arrives while the
+// drawn write is in flight protects itself.
+func TestCover_AReservationDrawProtectsTheCoveredGrants(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	r.c.Cover(drawn, 1)
+	if !covered.isProtected() || covered.Hold().Left() != 1 {
+		t.Fatalf("the covered grant: protected=%v hold=%d, want true and 1", covered.isProtected(), covered.Hold().Left())
+	}
+	after := r.grant(t, req())
+	if !after.isProtected() {
+		t.Fatal("a covered take behind an open reservation draw was not protected")
+	}
+	drawn.Release()
+	rs.Release()
+	covered.Release()
+	after.Release()
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d after every grant released, want 0", pc.Held)
+	}
+}
+
+// TestTake_AProtectionHoldThatLosesItsRaceIsRetriedWhole checks the
+// displacer's fallback: a protected hold that fails is retried with the
+// victims' spares still in it, never with the write's own split alone.
+func TestTake_AProtectionHoldThatLosesItsRaceIsRetriedWhole(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := req()
+	q.Payload = r.room() + 100
+	var asked []int
+	r.holdSpy = func(n int) { asked = append(asked, n) }
+	r.failHolds(errors.New("the protection hold lost its race"), 1)
+	thief := r.grant(t, q)
+	if !covered.isProtected() || covered.Hold().Left() != 1 {
+		t.Fatalf("the covered grant: protected=%v hold=%d, want true and 1", covered.isProtected(), covered.Hold().Left())
+	}
+	if len(asked) != 2 || asked[0] != asked[1] {
+		t.Fatalf("the pool was asked for %v, want the protected hold twice", asked)
+	}
+	thief.Release()
+	covered.Release()
+}
+
+// TestTake_ADisplacerWhoseProtectionCannotBeInstalledIsRefused checks the
+// fail-closed fallback: when the protected hold cannot be served, the
+// displacer is refused before it lands a byte rather than proceeding on
+// its own split and spending the covered claim.
+func TestTake_ADisplacerWhoseProtectionCannotBeInstalledIsRefused(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	whole := req()
+	whole.Payload = r.room()
+	covered := r.grant(t, whole)
+	q := req()
+	q.Payload = 100
+	refusal := errors.New("the pool cannot serve the protection")
+	r.holdFault = func(n int) error {
+		if n > 1 {
+			return refusal
+		}
+		return nil
+	}
+	g, err := r.c.Take(context.Background(), q)
+	if !errors.Is(err, refusal) {
+		if g != nil {
+			g.Release()
+		}
+		t.Fatalf("Take = %v, want the protection's refusal", err)
+	}
+	if covered.isProtected() || covered.Hold().Left() != 0 {
+		t.Fatalf("the covered grant was touched: protected=%v hold=%d", covered.isProtected(), covered.Hold().Left())
+	}
+	if got := r.c.laneOf(1).spareHolders.Load(); got != 0 {
+		t.Fatalf("the lane counts %d spare-holders after the refused displacer, want 0", got)
+	}
+	covered.Release()
+}
+
+// TestTake_ACoveredTakeWhoseSelfProtectionFailsIsRefused checks the
+// covered take's own fallback behind an open reservation draw: a
+// self-protection that cannot be installed refuses the take rather than
+// leave it an unreserved roll.
+func TestTake_ACoveredTakeWhoseSelfProtectionFailsIsRefused(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	r.c.Cover(drawn, 1)
+	refusal := errors.New("the pool cannot serve the self-protection")
+	r.holdFault = func(n int) error {
+		if n == 1 {
+			return refusal
+		}
+		return nil
+	}
+	g, err := r.c.Take(context.Background(), req())
+	if !errors.Is(err, refusal) {
+		if g != nil {
+			g.Release()
+		}
+		t.Fatalf("Take = %v, want the self-protection's refusal", err)
+	}
+	drawn.Release()
+	rs.Release()
+	covered.Release()
+}
+
+// TestTake_AProtectedCoveredGrantIsNotASpareHolder checks the protection
+// does not chain: a covered grant holding a transferred spare cannot
+// displace another covered claim, so once the real spare-holder releases,
+// a later covered take needs no protection of its own.
+func TestTake_AProtectedCoveredGrantIsNotASpareHolder(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := req()
+	q.Payload = r.room() + 100
+	thief := r.grant(t, q)
+	if !covered.isProtected() {
+		t.Fatal("the covered grant was not protected")
+	}
+	thief.Release()
+	if got := r.c.laneOf(1).spareHolders.Load(); got != 0 {
+		t.Fatalf("the lane counts %d spare-holders after the only displacer released, want 0", got)
+	}
+	before := r.holds.Load()
+	after := r.grant(t, req())
+	if after.isProtected() {
+		t.Fatal("a covered take protected itself with no spare-holder open")
+	}
+	if got := r.holds.Load(); got != before {
+		t.Fatalf("the covered take made %d holds, want none", got-before)
+	}
+	after.Release()
+	covered.Release()
+}
+
+// TestTake_NilProtectionCallbacksLeaveCoveredGrantsUnprotected checks the
+// Config contract: without both pool callbacks a covered grant carries no
+// handle, is not registered, and a displacer's hold is sized for its own
+// split alone.
+func TestTake_NilProtectionCallbacksLeaveCoveredGrantsUnprotected(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  func(*Config)
+	}{
+		{"no handle", func(c *Config) { c.HandleInto = nil }},
+		{"no transfer", func(c *Config) { c.TransferSlack = nil }},
+		{"neither", func(c *Config) { c.HandleInto = nil; c.TransferSlack = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := std()
+			o.spares, o.room = 4, testCap/2
+			o.cfg = tc.cfg
+			r := newRig(t, o)
+
+			whole := req()
+			whole.Payload = r.room()
+			covered := r.grant(t, whole)
+			if covered.Hold() != nil || covered.coveredReg {
+				t.Fatalf("the covered grant: hold=%v registered=%v, want neither", covered.Hold(), covered.coveredReg)
+			}
+			if ln := r.c.laneOf(1); len(ln.covered) != 0 {
+				t.Fatalf("the lane registered %d covered grants, want none", len(ln.covered))
+			}
+			var asked []int
+			r.holdSpy = func(n int) { asked = append(asked, n) }
+			q := req()
+			q.Payload = 100
+			thief := r.grant(t, q)
+			if len(asked) != 1 || asked[0] != 1 {
+				t.Fatalf("the pool was asked for %v, want the roomless split's own 1", asked)
+			}
+			thief.Release()
+			covered.Release()
+		})
+	}
+}
+
+// TestCover_ALostProtectionHoldLendsFromTheReservation checks the
+// reservation draw's lost-hold path: a protection hold that cannot be served
+// is replaced by a spare lent from the reservation's own hold, so the draw is
+// not refused and the covered claim is protected.
+func TestCover_ALostProtectionHoldLendsFromTheReservation(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	refusal := errors.New("the pool cannot serve the draw's protection")
+	r.holdFault = func(int) error { return refusal }
+	before := r.holds.Load()
+	r.c.Cover(drawn, 1)
+	if got := r.holds.Load(); got != before+2 {
+		t.Fatalf("Cover made %d holds, want the two protection attempts", got-before)
+	}
+	if !covered.isProtected() || covered.Hold().Left() != 1 {
+		t.Fatalf("the covered grant: protected=%v hold=%d, want true and 1 from the reservation's lend", covered.isProtected(), covered.Hold().Left())
+	}
+	if got := r.c.laneOf(1).spareHolders.Load(); got != 1 {
+		t.Fatalf("the lane counts %d spare-holders with the draw open, want 1", got)
+	}
+	drawn.Release()
+	if got := r.c.laneOf(1).spareHolders.Load(); got != 0 {
+		t.Fatalf("the lane counts %d spare-holders after the draw released, want 0", got)
+	}
+	rs.Release()
+	covered.Release()
+}
+
+// TestCover_ALostHoldWithNoLenderLeavesTheVictimUnprotected pins the
+// residual waiver: without a lending callback a draw whose protection hold
+// cannot be served still lands (a reservation's write is not refused) and
+// leaves the covered claim unprotected.
+func TestCover_ALostHoldWithNoLenderLeavesTheVictimUnprotected(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	o.cfg = func(c *Config) { c.LendSpare = nil }
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	refusal := errors.New("the pool cannot serve the draw's protection")
+	r.holdFault = func(int) error { return refusal }
+	r.c.Cover(drawn, 1)
+	if covered.isProtected() || covered.Hold().Left() != 0 {
+		t.Fatalf("the covered grant was touched without a lender: protected=%v hold=%d", covered.isProtected(), covered.Hold().Left())
+	}
+	drawn.Release()
+	rs.Release()
+	covered.Release()
+}
+
+// TestCover_TightPoolLendsProtectionFromTheReservation checks the
+// reservation-drawn displacer on a pool whose free content spares cannot
+// serve the protected hold: the draw is not refused, and each covered claim
+// on the lane is protected with a spare lent from the reservation's own hold
+// and replaced against the pool, so a displaced covered write still has its
+// spare.
+func TestCover_TightPoolLendsProtectionFromTheReservation(t *testing.T) {
+	o := std()
+	o.spares, o.room = 2, testCap/2
+	r := newRig(t, o)
+
+	covered := make([]*Grant, 0, 3)
+	for range 3 {
+		covered = append(covered, r.grant(t, req()))
+	}
+	q := rq()
+	q.Bytes = WriteCharge(4096, testCap)
+	rs := r.reserve(t, q)
+	defer rs.Release()
+	if got := r.pool.ReadyContent(); got >= len(covered) {
+		t.Fatalf("the fixture leaves %d free content spares for %d covered claims, want the tight pool", got, len(covered))
+	}
+	drawn, err := rs.Draw(4096)
+	if err != nil {
+		t.Fatalf("Draw: %v", err)
+	}
+	defer drawn.Release()
+	r.c.Cover(drawn, 1)
+	for i, g := range covered {
+		if !g.isProtected() || g.Hold().Left() != 1 {
+			t.Fatalf("covered grant %d: protected=%v hold=%d, want true and 1 from the reservation's lend", i, g.isProtected(), g.Hold().Left())
+		}
+	}
+	drawn.Release()
+	rs.Release()
+	for _, g := range covered {
+		g.Release()
+	}
+	if got := r.c.ReservedBytes(); got != 0 {
+		t.Fatalf("ReservedBytes = %d after every release, want 0", got)
+	}
+	if pc := r.pool.Counters(); pc.Held != 0 {
+		t.Fatalf("the pool holds %d spares after every release, want 0", pc.Held)
+	}
+}
+
+// TestTake_ADisplacersProtectionRefusalClearsWhenTheVictimReleases checks
+// the new spare refusal is transient: a displacer whose hold cannot also
+// carry an open covered grant's protection is refused spare, and the same
+// take succeeds once that grant releases.
+func TestTake_ADisplacersProtectionRefusalClearsWhenTheVictimReleases(t *testing.T) {
+	o := std()
+	o.spares, o.room = 2, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := req()
+	q.Payload = r.room() + 100
+	g, err := r.c.Take(context.Background(), q)
+	if err == nil {
+		g.Release()
+		t.Fatal("the displacer was admitted with no spare left for the protected hold")
+	}
+	var ns *core.NoSpaceError
+	if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+		t.Fatalf("the displacer's refusal = %v, want a spare refusal", err)
+	}
+	covered.Release()
+	thief := r.grant(t, q)
+	if thief.Hold() == nil || thief.Hold().Left() != 2 {
+		t.Fatalf("the displacer after the victim released: hold=%v, want a hold of 2", thief.Hold())
+	}
+	thief.Release()
+}
+
+// TestSelfProtect_AProtectedGrantIsNotRefusedForAWastedHold checks the
+// race a thief that opens after a covered grant registers: once the thief
+// has filled the grant's hold, a self-protection whose holds fail must not
+// turn that protected grant into a refusal.
+func TestSelfProtect_AProtectedGrantIsNotRefusedForAWastedHold(t *testing.T) {
+	o := std()
+	o.spares, o.room = 4, testCap/2
+	r := newRig(t, o)
+
+	covered := r.grant(t, req())
+	q := req()
+	q.Payload = r.room() + 100
+	thief := r.grant(t, q)
+	if !covered.isProtected() {
+		t.Fatal("the covered grant was not protected by the thief")
+	}
+	refusal := errors.New("the pool cannot serve the wasted self-protection")
+	r.holdFault = func(n int) error {
+		if n == 1 {
+			return refusal
+		}
+		return nil
+	}
+	if err := r.c.selfProtect(covered); err != nil {
+		t.Fatalf("selfProtect on a protected grant = %v, want nil", err)
+	}
+	if !covered.isProtected() || covered.Hold().Left() != 1 {
+		t.Fatalf("the covered grant after the wasted self-protection: protected=%v hold=%d", covered.isProtected(), covered.Hold().Left())
+	}
+	thief.Release()
+	covered.Release()
 }

@@ -312,8 +312,8 @@ func TestSyncRefusesAClosedHandle(t *testing.T) {
 }
 
 // TestLatestRecordPrefersTheLaterPlace holds that a clean file's mark names
-// the registered record at the latest place, as the index's own newest is,
-// and that a registration with no placement is not a mark.
+// the registered record with the later sequence number even when its place
+// is earlier, and that a registration with no placement is not a mark.
 func TestLatestRecordPrefersTheLaterPlace(t *testing.T) {
 	c, _ := newTestCore(t)
 	f := testFile(1)
@@ -335,13 +335,13 @@ func TestLatestRecordPrefersTheLaterPlace(t *testing.T) {
 	c.Liveness().Register(newer)
 	c.Liveness().Register(unplaced)
 
-	loc, seq, ok := c.latestRecord(f)
+	loc, seq, _, ok := c.latestRecord(f)
 	if !ok {
 		t.Fatal("latestRecord found no record to mark")
 	}
-	if seq != older.Seq || loc != older.Loc {
-		t.Fatalf("latestRecord = segment %d offset %d seq %d, want the later place at segment %d offset %d seq %d",
-			loc.Segment, loc.Off, seq, older.Loc.Segment, older.Loc.Off, older.Seq)
+	if seq != newer.Seq || loc != newer.Loc {
+		t.Fatalf("latestRecord = segment %d offset %d seq %d, want the later sequence at segment %d offset %d seq %d",
+			loc.Segment, loc.Off, seq, newer.Loc.Segment, newer.Loc.Off, newer.Seq)
 	}
 }
 
@@ -355,7 +355,7 @@ func TestLatestRecordSkipsAnUnplacedRegistration(t *testing.T) {
 		Kind: format.KindTruncate, File: f,
 		Pair: index.Numbers{Version: core.Version{Counter: 9}, Seq: 9}, Seq: 9,
 	})
-	if _, _, ok := c.latestRecord(f); ok {
+	if _, _, _, ok := c.latestRecord(f); ok {
 		t.Fatal("latestRecord marked a registration with no placement")
 	}
 }
@@ -400,4 +400,88 @@ func TestSyncOfACleanFileMarksItsNewestRecord(t *testing.T) {
 	}
 	removal := recs[i]
 	checkMark("after the newest write was truncated away", removal.Segment, removal.Header.Offset+removal.Header.Size(), removal.Header.Seq)
+}
+
+// TestSyncMarksARemovalRecord covers the schedules a removal record is left
+// uncovered in when its mark relies on a held piece or an unsealed segment:
+// a truncate to zero holds no piece, a seal after the removal closes its
+// segment, and a roll after that seal sweeps the segment's synced offset. The
+// Sync naming the file still returns a mark naming the removal record itself
+// in every one, and the stream figure holds it.
+func TestSyncMarksARemovalRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cut  int64
+		seal bool
+		roll bool
+	}{
+		{name: "truncated to zero", cut: 0},
+		{name: "sealed after the removal", cut: 4096, seal: true},
+		{name: "sealed and rolled after the removal", cut: 0, seal: true, roll: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, seam := newTestCore(t)
+			s := mustShare(t, c, 1)
+			f := testFile(1)
+			mustWrite(t, c, s, f, 0, make([]byte, 4096))
+			mustWrite(t, c, s, f, 4096, make([]byte, 4096))
+			syncFiles(t, c, f)
+			if _, err := c.Truncate(context.Background(), s, f, tc.cut); err != nil {
+				t.Fatalf("Truncate: %v", err)
+			}
+			var removal onDisk
+			found := false
+			for _, r := range readRecords(t, seam) {
+				if r.Header.Kind == format.KindTruncate && r.Header.File == f {
+					removal, found = r, true
+				}
+			}
+			if !found {
+				t.Fatal("the truncate's removal record is not on disk")
+			}
+			if tc.seal {
+				if _, err := c.Streams().For(f).Seal(false); err != nil {
+					t.Fatalf("Seal: %v", err)
+				}
+			}
+			if tc.roll {
+				other := core.FileID{}
+				for b := 2; b < 256; b++ {
+					cand := testFile(byte(b))
+					if cand != f && streamOf(c, cand) == streamOf(c, f) {
+						other = cand
+						break
+					}
+				}
+				if other == (core.FileID{}) {
+					t.Fatal("no other file shares the stream")
+				}
+				mustWrite(t, c, s, other, 0, make([]byte, 4096))
+				if recs := fileWrites(t, seam, other); len(recs) != 1 || recs[0].Header.Segment == removal.Segment {
+					t.Fatalf("the roll write did not leave the sealed segment: %+v", recs)
+				}
+			}
+			marks, err := c.Durability().Sync(context.Background(), f)
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if len(marks) != 1 {
+				t.Fatalf("Sync returned %d marks, want the one of the removal's stream: %+v", len(marks), marks)
+			}
+			m := marks[0]
+			end := removal.Header.Offset + removal.Header.Size()
+			if m.Segment != uint64(removal.Segment) || m.Offset != end || m.Sequence != uint64(removal.Header.Seq) {
+				t.Fatalf("the mark names segment %d end %d seq %d, want the removal record segment %d end %d seq %d",
+					m.Segment, m.Offset, m.Sequence, removal.Segment, end, removal.Header.Seq)
+			}
+			if m.Through < m.Offset {
+				t.Fatalf("the mark's Through = %d is below the removal record's end %d", m.Through, m.Offset)
+			}
+			if got := c.Durability().Marks(); !slices.ContainsFunc(got, func(x core.SyncMark) bool {
+				return x.Segment == m.Segment && x.Through >= m.Offset
+			}) {
+				t.Fatalf("the stream marks %+v do not hold the removal's mark %+v", got, m)
+			}
+		})
+	}
 }

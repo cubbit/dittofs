@@ -116,16 +116,24 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 	if hold := grant.Hold(); hold != nil {
 		roll = segment.Roll{Hold: hold}
 	}
+	// The payload still to append after each gap, counting the record
+	// overhead every later gap adds, so a split piece's claim covers the
+	// room the grant's remaining records can consume.
+	suffix := make([]int64, len(gaps)+1)
+	for i := len(gaps) - 1; i >= 0; i-- {
+		suffix[i] = suffix[i+1] + gaps[i].Len + segment.RecordBytes(0) + format.RecordAlign - 1
+	}
 	var filled int64
 	// decision: a failure on a later piece leaves the earlier pieces held
 	// offloaded, since their bytes are remote content at v, not lost writes.
-	for _, g := range gaps {
+	for gi, g := range gaps {
 		for done := int64(0); done < g.Len; {
 			seq, err := c.counters.NextSeq()
 			if err != nil {
 				return filled, err
 			}
 			rest := p[g.Off-off+done : g.Off-off+g.Len]
+			grant.Prepare(int64(len(rest)) + suffix[gi+1])
 			pl, err := stream.AppendRoll(format.RecordHeader{
 				Kind:    format.KindFill,
 				File:    id,
@@ -140,7 +148,7 @@ func (c *Core) fillAndPublish(ctx context.Context, s *Share, id core.FileID, off
 			if pl.N <= 0 {
 				return filled, fmt.Errorf("datapath: the stream placed no byte of a %d-byte piece of file %v at offset %d", len(rest), id, g.Off+done)
 			}
-			grant.Wrote(pl.Loc.Len)
+			grant.WrotePiece(pl.Loc.Len, int64(len(rest))-pl.N+suffix[gi+1])
 			// decision: the index may still refuse the publish after its record is
 			// in the segment: as stale, a floor raise by another file's change
 			// between the pre-check and here, or by the bound, the entries this

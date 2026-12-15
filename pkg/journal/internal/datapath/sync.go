@@ -94,38 +94,48 @@ func (c *Core) sync(ctx context.Context, s *Share, applied map[core.FileID]core.
 	return c.dur.Sync(ctx, ids...)
 }
 
-// latestRecord returns the whole place of the file's newest record, and that
-// record's sequence number: Config.Latest, which a Sync that names a file
+// latestRecord returns the whole place of the file's newest record, its
+// sequence number and its kind: Config.Latest, which a Sync that names a file
 // holding nothing unsynced takes its mark from. The index keeps the newest
-// content place it names per file (Index.Newest) but not the record's number
-// or length, so the record's header is read through its stream, which the
-// caller never holds and which no file's append domain is held across. A
-// header that does not read leaves the file unmarked: a mark is built only
-// from numbers the storage itself names. A header-only record is not in the
-// index; the liveness tracker's registration names it, and its place is
-// returned unread, because a mark must cover the record even when the device
-// lost it: the next open's marks gate is what proves the loss.
-func (c *Core) latestRecord(id core.FileID) (segment.Location, core.Seq, bool) {
-	best, ok := c.index.Newest(id)
+// content place it names per file (Index.Newest) but not the record's number,
+// kind or length, so the content record's header is read through its stream,
+// which the caller never holds and which no file's append domain is held
+// across. A removal or another header-only record is not in the index; the
+// liveness tracker's registration names it, and its place is returned unread,
+// because a mark must cover the record even when the device lost it: the
+// next open's marks gate is what proves the loss. A content header that does
+// not read leaves the file unmarked rather than naming an older header-only
+// record. Sequence numbers order one file's records by append order, since
+// both the content and the removal draw theirs under the file's append
+// domain, so a later sequence wins whatever ids the segments carry.
+func (c *Core) latestRecord(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
+	var (
+		best  segment.Location
+		seq   core.Seq
+		kind  format.Kind
+		found bool
+	)
+	if at, ok := c.index.Newest(id); ok {
+		head := make([]byte, format.RecordHeaderSize)
+		if _, err := c.streams.For(id).ReadAt(at.Segment, head, int64(at.Offset)); err != nil {
+			return segment.Location{}, 0, 0, false
+		}
+		h, err := format.DecodeRecordHeader(head, c.identity, at.Segment, int64(at.Offset))
+		if err != nil {
+			return segment.Location{}, 0, 0, false
+		}
+		best = segment.Location{Segment: at.Segment, Off: int64(at.Offset), Len: h.Size()}
+		seq, kind, found = h.Seq, h.Kind, true
+	}
 	// The index names content alone. A removal or another header-only record
 	// is the file's newest just as a write is, and its mark must cover the
-	// segment it sits in, so the tracker's registrations answer first when
-	// they name a later place.
-	if rec, live := c.liveness.Newest(id); live &&
-		(!ok || rec.Loc.Segment > best.Segment ||
-			(rec.Loc.Segment == best.Segment && rec.Loc.Off > int64(best.Offset))) {
-		return rec.Loc, rec.Seq, true
+	// segment it sits in, so the tracker's registration wins when its
+	// sequence is later.
+	if rec, live := c.liveness.Newest(id); live && (!found || rec.Seq > seq) {
+		return rec.Loc, rec.Seq, rec.Kind, true
 	}
-	if !ok {
-		return segment.Location{}, 0, false
+	if !found {
+		return segment.Location{}, 0, 0, false
 	}
-	head := make([]byte, format.RecordHeaderSize)
-	if _, err := c.streams.For(id).ReadAt(best.Segment, head, int64(best.Offset)); err != nil {
-		return segment.Location{}, 0, false
-	}
-	h, err := format.DecodeRecordHeader(head, c.identity, best.Segment, int64(best.Offset))
-	if err != nil {
-		return segment.Location{}, 0, false
-	}
-	return segment.Location{Segment: best.Segment, Off: int64(best.Offset), Len: h.Size()}, h.Seq, true
+	return best, seq, kind, true
 }

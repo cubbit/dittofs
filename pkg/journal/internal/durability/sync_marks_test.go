@@ -53,7 +53,7 @@ func mustSyncReturn(t *testing.T, what string, ch <-chan syncAnswer) syncAnswer 
 // record's header. A rig without it answers as the layer did before the
 // fallback existed.
 func (r *rig) setLatest() {
-	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, bool) {
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
 		var best index.RecordAt
 		for _, e := range r.ix.FileEntries(id) {
 			if e.Record == (index.RecordAt{}) {
@@ -65,17 +65,17 @@ func (r *rig) setLatest() {
 			}
 		}
 		if best == (index.RecordAt{}) {
-			return segment.Location{}, 0, false
+			return segment.Location{}, 0, 0, false
 		}
 		head := make([]byte, format.RecordHeaderSize)
 		if _, err := r.streams.For(id).ReadAt(best.Segment, head, int64(best.Offset)); err != nil {
-			return segment.Location{}, 0, false
+			return segment.Location{}, 0, 0, false
 		}
 		h, err := format.DecodeRecordHeader(head, rigIdentity, best.Segment, int64(best.Offset))
 		if err != nil {
-			return segment.Location{}, 0, false
+			return segment.Location{}, 0, 0, false
 		}
-		return segment.Location{Segment: best.Segment, Off: int64(best.Offset), Len: h.Size()}, h.Seq, true
+		return segment.Location{Segment: best.Segment, Off: int64(best.Offset), Len: h.Size()}, h.Seq, h.Kind, true
 	}
 }
 
@@ -190,6 +190,13 @@ func TestSyncReturnsNoMarkForASealedSegment(t *testing.T) {
 			if s := set.Load(); s != nil {
 				st, err := s.State(id)
 				return err != nil || st == segment.Sealed
+			}
+			return false
+		}
+		c.Absent = func(id core.SegmentID) bool {
+			if s := set.Load(); s != nil {
+				_, err := s.State(id)
+				return err != nil
 			}
 			return false
 		}
@@ -474,6 +481,13 @@ func TestSyncReturnsNoMarkForRecordsInSealedOrRetiredSegments(t *testing.T) {
 			}
 			return false
 		}
+		c.Absent = func(id core.SegmentID) bool {
+			if s := set.Load(); s != nil {
+				_, err := s.State(id)
+				return err != nil
+			}
+			return false
+		}
 	})
 	set.Store(r.set)
 	hook, reached, release := gate(t)
@@ -730,7 +744,7 @@ func TestSyncDropsAFallbackRecordAConcurrentWriterAppendedPastTheCover(t *testin
 	var late segment.Location
 	var once sync.Once
 	inner := r.d.latest
-	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, bool) {
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
 		once.Do(func() { late, _ = r.publish(t, id, 4, "late") })
 		return inner(id)
 	}
@@ -759,4 +773,153 @@ func TestSyncDropsAFallbackRecordAConcurrentWriterAppendedPastTheCover(t *testin
 		t.Fatalf("the third Sync returned %d marks, want the appended record's: %+v", len(marks), marks)
 	}
 	r.wantMark(t, "the mark of the appended record, honestly covered", marks[0], late)
+}
+
+// TestSyncMarksARemovalFallbackAfterItsSyncedOffsetWasSwept covers a
+// header-only removal record whose segment's synced-through offset the worker
+// swept after a roll: its record was synced (the removal wait returned only
+// once it was), so the fallback still marks its end and kind rather than
+// dropping it as an uncovered content fallback would.
+func TestSyncMarksARemovalFallbackAfterItsSyncedOffsetWasSwept(t *testing.T) {
+	r := newRig(t, 1)
+	f := file(1)
+	loc := r.appendKind(t, f, format.KindTruncate, format.RecordBody{})
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
+		if id == f {
+			return loc, 0, format.KindTruncate, true
+		}
+		return segment.Location{}, 0, 0, false
+	}
+	if _, err := r.d.Sync(context.Background(), f); err != nil {
+		t.Fatalf("the first Sync = %v, want nil", err)
+	}
+	r.d.SeedMarks(nil)
+	st := r.d.made[0]
+	st.mu.Lock()
+	if _, have := st.synced[loc.Segment]; !have {
+		st.mu.Unlock()
+		t.Fatalf("segment %d has no synced-through offset after the sync that covered the removal", loc.Segment)
+	}
+	delete(st.synced, loc.Segment)
+	st.mu.Unlock()
+
+	marks, err := r.d.Sync(context.Background(), f)
+	if err != nil {
+		t.Fatalf("the removal fallback Sync = %v, want nil", err)
+	}
+	if len(marks) != 1 {
+		t.Fatalf("the removal fallback Sync returned %d marks, want the removal record's: %+v", len(marks), marks)
+	}
+	if m := marks[0]; m.Segment != uint64(loc.Segment) || m.Offset != loc.Off+loc.Len || m.Through < m.Offset {
+		t.Fatalf("the removal fallback mark = %+v, want segment %d end %d covered", m, loc.Segment, loc.Off+loc.Len)
+	}
+}
+
+// TestSyncDropsAnUnsyncedRemovalFallback covers the concurrent-writer shape
+// for a removal record: a removal that has not completed in a sync is not
+// marked from the fallback, just as an unsynced content fallback is dropped.
+func TestSyncDropsAnUnsyncedRemovalFallback(t *testing.T) {
+	r := newRig(t, 1)
+	f := file(1)
+	loc := segment.Location{Segment: 1, Off: format.SegmentHeaderSize, Len: format.RecordHeaderSize}
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
+		if id == f {
+			return loc, 7, format.KindTruncate, true
+		}
+		return segment.Location{}, 0, 0, false
+	}
+	marks, err := r.d.Sync(context.Background(), f)
+	if err != nil {
+		t.Fatalf("Sync = %v, want nil", err)
+	}
+	if len(marks) != 0 {
+		t.Fatalf("Sync marked an unsynced removal record: %+v", marks)
+	}
+}
+
+// TestResolveRemovalTargetAfterSyncedOffsetSwept checks a removal target
+// whose segment offset was swept after completion still resolves through the
+// stream's synced-removal proof.
+func TestResolveRemovalTargetAfterSyncedOffsetSwept(t *testing.T) {
+	d := &Durability{}
+	st := newStream(d, 0)
+	f := file(1)
+	loc := segment.Location{Segment: 1, Off: format.SegmentHeaderSize, Len: format.RecordHeaderSize}
+	st.removals[f] = syncedRemoval{loc: loc, seq: 7}
+	cs := []cand{{t: target{file: f, loc: loc, seq: 7, removal: true}, final: loc, removal: true}}
+	st.mu.Lock()
+	st.resolveCandsLocked(cs)
+	st.mu.Unlock()
+	if cs[0].dropped || cs[0].along != loc.Off+loc.Len {
+		t.Fatalf("removal target resolved dropped=%v along=%d, want covered through %d", cs[0].dropped, cs[0].along, loc.Off+loc.Len)
+	}
+}
+
+// TestRemovalProofsStayBounded checks the completed-removal proof map is
+// bounded by removalProofHistory and keeps the newest proofs.
+func TestRemovalProofsStayBounded(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	var last core.FileID
+	for i := 0; i < removalProofHistory+50; i++ {
+		var b [16]byte
+		b[0], b[1] = byte(i), byte(i>>8)
+		f := core.NewFileID(b)
+		loc := segment.Location{Segment: core.SegmentID(1 + i/8), Off: int64(i%8) * format.RecordHeaderSize, Len: format.RecordHeaderSize}
+		st.mu.Lock()
+		st.noteRemovalLocked(f, loc, core.Seq(i+1))
+		st.mu.Unlock()
+		last = f
+	}
+	st.mu.Lock()
+	got := len(st.removals)
+	_, keptLast := st.removals[last]
+	st.mu.Unlock()
+	if got > removalProofHistory {
+		t.Fatalf("removal proofs = %d, want at most %d", got, removalProofHistory)
+	}
+	if !keptLast {
+		t.Fatal("the newest removal proof was evicted")
+	}
+}
+
+// TestRemovalProofsKeepNewerSequence checks a late-completing older removal
+// cannot overwrite the proof of a newer removal for the same file.
+func TestRemovalProofsKeepNewerSequence(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	f := file(1)
+	newer := segment.Location{Segment: 2, Off: 100, Len: format.RecordHeaderSize}
+	older := segment.Location{Segment: 3, Off: 200, Len: format.RecordHeaderSize}
+	st.mu.Lock()
+	st.noteRemovalLocked(f, newer, 6)
+	st.noteRemovalLocked(f, older, 5)
+	got := st.removals[f]
+	st.mu.Unlock()
+	if got.seq != 6 || got.loc != newer {
+		t.Fatalf("removal proof = %+v, want newer seq 6 at %+v", got, newer)
+	}
+}
+
+// TestRemovalProofEvictionKeepsAnUpdatedFile checks the matched-eviction guard
+// the bounded ring added: evicting a file's older ring entry does not drop the
+// proof a later update installed. It pins that guard, not the sequence ordering
+// TestRemovalProofsKeepNewerSequence covers.
+func TestRemovalProofEvictionKeepsAnUpdatedFile(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	f := file(1)
+	first := segment.Location{Segment: 1, Off: 48, Len: format.RecordHeaderSize}
+	second := segment.Location{Segment: 2, Off: 48, Len: format.RecordHeaderSize}
+	st.mu.Lock()
+	st.noteRemovalLocked(f, first, 1)
+	st.noteRemovalLocked(f, second, 2)
+	for i := 1; i < removalProofHistory; i++ {
+		var b [16]byte
+		b[0], b[2], b[3] = byte(i), byte(i>>8), 0xaa
+		loc := segment.Location{Segment: core.SegmentID(3 + i/8), Off: int64(i%8) * format.RecordHeaderSize, Len: format.RecordHeaderSize}
+		st.noteRemovalLocked(core.NewFileID(b), loc, core.Seq(10+i))
+	}
+	got, kept := st.removals[f]
+	st.mu.Unlock()
+	if !kept || got.seq != 2 || got.loc != second {
+		t.Fatalf("updated proof = %+v kept=%v after its first ring entry evicted, want seq 2 at %+v", got, kept, second)
+	}
 }

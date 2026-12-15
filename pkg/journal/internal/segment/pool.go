@@ -827,6 +827,55 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 	return &Hold{p: p, left: n, slack: slack}, nil
 }
 
+// HandleInto seats a covered write's empty handle in the caller's own
+// storage, so a grant carries it without an allocation of its own.
+func (p *Pool) HandleInto(h *Hold) { *h = Hold{p: p, empty: true} }
+
+// TransferSlack moves one borrowed spare from one open hold to another:
+// the spare stays held and slack, only its owner changes, so the pool's
+// figures do not move. It answers false when either hold is closed or the
+// giver has no slack to give.
+func (p *Pool) TransferSlack(from, to *Hold) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if from.p != p || to.p != p || from.closed || to.closed || from.left < 1 || from.slack < 1 {
+		return false
+	}
+	from.left--
+	from.slack--
+	to.left++
+	to.slack++
+	to.filled = true
+	return true
+}
+
+// LendSpare lends one spare to to's hold against from's reservation: from
+// keeps every spare its reservation counted, while the pool owes one more
+// spare for the loan, as Replace does, and the refill makes it because the
+// loan is not slack. It answers false when either hold is closed. The loan
+// funds protection for a covered claim from a reservation's open hold when
+// the pool's free content spares cannot serve it: the recipient's rolled
+// piece consumes the borrowed spare, and the replacement rides the pool's
+// refill. The replacement is a debt, not a segment already made, so a roll
+// that finds no ready content spare while the pool cannot refill still meets
+// the spare refusal.
+func (p *Pool) LendSpare(from, to *Hold) bool {
+	if from == nil || to == nil {
+		return false
+	}
+	p.mu.Lock()
+	if from.p != p || to.p != p || from.closed || to.closed {
+		p.mu.Unlock()
+		return false
+	}
+	to.left++
+	to.filled = true
+	p.held.Add(1)
+	p.mu.Unlock()
+	p.Kick()
+	return true
+}
+
 // Hold is a reservation's share of the pool's content spares. Its Take is a
 // reserved roll: it takes a held spare ahead of every unreserved write.
 // Replace returns one to the reservation once its write stopped short of an
@@ -836,6 +885,12 @@ func (p *Pool) Hold(n int, slack int) (*Hold, error) {
 type Hold struct {
 	p    *Pool
 	left int
+	// empty marks a covered write's handle: it holds nothing until a
+	// transfer fills it, so a roll under it is classified as unreserved.
+	empty bool
+	// filled marks a handle a transfer has filled: from then on it is a
+	// real hold, spent or not. Guarded by the pool's mu.
+	filled bool
 	// slack is the part of left the admission borrowed for a piece its
 	// write may never draw: consumed last by the hold's takes — the slack
 	// portion is the hold's trail — so what Close returns of it is the
@@ -942,21 +997,32 @@ func (h *Hold) Left() int {
 	return h.left
 }
 
+// IsEmpty reports whether the hold is a covered write's handle no transfer
+// has filled: a roll under it is classified as unreserved. A handle a
+// transfer filled is a real hold from then on, spent or not.
+func (h *Hold) IsEmpty() bool {
+	h.p.mu.Lock()
+	defer h.p.mu.Unlock()
+	return h.empty && !h.filled
+}
+
 // Close returns the hold's left spares to unreserved takes. It is idempotent,
 // and safe after the pool's Stop, which leaves them accounted and on disk
 // for the next open to re-adopt.
 //
-// The return fires the spare wake: the spares it frees need no landing to
-// become takeable — the unreserved take reads them past held — and a caller
-// parked on the shortage, a worker whose re-append a hold's spares refused,
-// retries at once rather than at its own tick, which a clock-driven test
-// never advances.
+// A return that frees a spare fires the spare wake: the spares it frees
+// need no landing to become takeable — the unreserved take reads them
+// past held — and a caller parked on the shortage, a worker whose
+// re-append a hold's spares refused, retries at once rather than at its
+// own tick, which a clock-driven test never advances. An empty handle
+// returns nothing and wakes nobody.
 func (h *Hold) Close() {
 	h.p.mu.Lock()
 	if h.closed {
 		h.p.mu.Unlock()
 		return
 	}
+	returned := h.left
 	h.closed = true
 	h.p.held.Add(-int64(h.left))
 	h.p.slack -= int64(h.slack)
@@ -964,7 +1030,9 @@ func (h *Hold) Close() {
 	h.left = 0
 	h.p.mu.Unlock()
 
-	h.p.wakeSpare()
+	if returned > 0 {
+		h.p.wakeSpare()
+	}
 }
 
 // wantRecycle reserves a slot for a recycled spare in the first class short of
