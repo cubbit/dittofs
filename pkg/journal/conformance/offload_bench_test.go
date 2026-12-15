@@ -204,14 +204,22 @@ func BenchmarkJ4_IndexInsertion(b *testing.B) {
 			}
 			// The insertions walk the strides the index does not hold yet,
 			// each insert its own fresh piece, never the one before's.
+			var parked time.Duration
+			var waits int64
 			next := int64(n) * jbPointStride
 			b.ResetTimer()
 			for range b.N {
-				if _, _, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, next, p); err != nil {
+				park, waitCount, err := jbWriteWait(b.Context(), sink.pool, sink.h, id, next, p)
+				if err != nil {
 					b.Fatalf("bench: insert at %d: %v", next, err)
 				}
+				parked += park
+				waits += waitCount
 				next += jbPointStride
 			}
+			b.StopTimer()
+			b.ReportMetric(float64(parked.Microseconds())/1e3/float64(b.N), "spare-wait-ms/iter")
+			b.ReportMetric(float64(waits)/float64(b.N), "spare-waits/iter")
 		})
 	}
 }
