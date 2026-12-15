@@ -151,7 +151,7 @@ cite them. Where an owned section's obligation is another epic's to carry out, t
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
 | R14 | `codec.Store` lives in the codec's package, holds a `remote.Store` through the contract, and is the syncer's `Store` as it is: `Get` and `Health` with RFC 3 §1.3's signatures, with nothing adapting it | MUST | §4.3, RFC 3 §1.3 | T1.3 |
-| R15 | `NewPut` builds a `*Put` whose `Attempt` method value has the type of `Flow`'s `Upload`'s `attempt`, and whose `Stored` returns each chunk's range and the census once an `Attempt` returned nil | MUST | §4.3, RFC 3 §1.3 | T1.3 |
+| R15 | `NewPut` builds a `*Put` whose `Attempt` method value has the type of `Flow`'s `Upload`'s `attempt`, and whose `Stored` returns each chunk's range and the census once a put of the block has stored it, as it has once an `Attempt` returned nil | MUST | §4.3, RFC 3 §1.3 | T1.3 |
 | R16 | `codec.Store`'s `GetVersion` is not declared in v1.1; it lands with `remote.Store`'s `GetVersion` and its first caller | MUST | §4.3, §4.1 | T1.3 |
 | R17 | The codec is handed the chain and the name derivation by the content wiring; it imports the contract and the root `transform` package, never a transform's package, the carver or the engine | MUST | §1.2, §4.3, RFC 2 §4.2 | T1.2, T1.3 |
 | R18 | The codec records its series (`codec_chunks_verified_total`, `codec_measuring_passes_total`, `codec_verify_failures_total` by `kind`, `codec_seconds` by direction) through a recorder interface it declares, and imports no settings, metrics or health package | MUST | §1.2, §4.12 | T1.2, T1.3 |

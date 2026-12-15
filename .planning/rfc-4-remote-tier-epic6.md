@@ -203,8 +203,8 @@ whose.
 | R28 | Every `Attempt` of one `Put` sends the same plan and the same bytes, so one name stays one byte sequence | invariant | §4.3, §6 R13 (its codec part) | T6.4 |
 | R29 | Two `Attempt`s of one `Put` may overlap, and are safe when they do: no race under `-race` | MUST | §4.3, §7.3 (`codec.Store` row) | T6.4 |
 | R30 | An `Attempt` whose `ctx` ends drops its chunk buffers before it returns | MUST | §4.3, §7.3 (`codec.Store` row) | T6.2 |
-| R31 | `Attempt` calls `m.Moved` with each count of bytes sent, which sum to the encoded bytes the store received, and `m.Sent` once, after the last; it returns nil only once the block is stored; a zero `Meter` is skipped | MUST | §4.3 (`Attempt`), §4.1 (`Meter`), §7.3 (`codec.Store` row) | T6.2 |
-| R32 | `Stored` returns each chunk's range in the encoded block and the header's census, with nil bodies, once an `Attempt` has returned nil | MUST | §4.3 (`Stored`), E1 D5 | T6.2 |
+| R31 | `Attempt` calls `m.Moved` with each count of bytes sent, which sum to the encoded bytes the store received, and `m.Sent` once, after the last byte of its first put (a second put, §4.3, is counted by `m.Moved` after `Sent`); it returns nil only once the block is stored; a zero `Meter` is skipped | MUST | §4.3 (`Attempt`), §4.1 (`Meter`), §7.3 (`codec.Store` row) | T6.2 |
+| R32 | `Stored` returns each chunk's range in the encoded block and the header's census, with nil bodies, once a put of the block has stored it: after an `Attempt` returns nil, or after the storing `Attempt` returns its ctx's error | MUST | §4.3 (`Stored`), E1 D5 | T6.2 |
 | R33 | `Attempt` checks each chunk of `src` against its hash through `Config.ChunkID`, recomputes the name through `Config.Name` from the nonce, the pin's chain ID and the chunks' hashes, and refuses a mismatch of either with `ErrInvalid`. The `Attempt` that builds the plan does so before any byte is sent; one that reuses a kept plan reads `src` only to send (R27), so it checks each chunk against the plan's hash as it sends it, and a mismatch aborts the put as the body reader's error (D6) | MUST | E1 D5, E1 D9, §3.2 | T6.2, T6.4 |
 | R34 | The codec takes RFC 24 §6.2's CPU token once per chunk it encodes or hashes on the put path, measuring passes included, and returns it before its next network write | MUST | RFC 24 §6.2, E1 D5 | T6.2, T6.4 |
 | R35 | `New` refuses a nil store, chain, `ChunkID`, `Name`, `Census`, `Logger`, `Recorder` or `CPU`, or a `MaxChunk` below 1, rather than defaulting it; it does not refuse an unknown `Version` | MUST | E1 D5, RFC 0 §1.2 | T6.2 |
@@ -431,8 +431,8 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   (D2), the count bound, the name recomputed, R33, the gate), the header, and the send: one
   `store.Put` whose body reader encodes each chunk under the pin as the store reads it, taking
   `Deps.CPU` per chunk hashed or encoded and releasing it before returning bytes to the store
-  (R34), calling `m.Moved` for every byte of the put's body, header included, and `m.Sent` at its
-  end (nil funcs skipped), its chunk buffers held by the `Attempt` alone and released when its
+  (R34), calling `m.Moved` for every byte of the put's body, header included, and `m.Sent` at
+  the end of its first put (nil funcs skipped), its chunk buffers held by the `Attempt` alone and released when its
   `ctx` ends (R30); `Stored`. In this subtask an `Attempt` runs only where no measuring pass is
   needed: every `LengthOf` known and `Checksum` None; T6.4 adds the rest. `support_test.go`
   (D11); `export_test.go`'s chunk-buffer count. Consumed by T6.3's tests (blocks to read), T6.4,
@@ -441,9 +441,9 @@ test/suites.yaml      T6.3  FuzzGet's line in the fuzz suite; T6.8 unit's remote
   - Through `codec.Store` over the in-memory store in mode None with the empty chain, a block of
     1, 2 and 1,024 chunks is stored; its header carries the name, nonce, `pin.ID()`, the chunk
     IDs from `src` and the census (R6, R7, R11); `Stored` returns the ranges the index holds and
-    the census with nil bodies, and nil before a successful `Attempt` (R32).
-  - The `Meter`'s `Moved` counts sum to the stored object's length, `Sent` is called once after
-    the last, and a zero `Meter{}` completes without a panic (R31).
+    the census with nil bodies, and nil before any put of the block has stored it (R32).
+  - The `Meter`'s `Moved` counts sum to the stored object's length, `Sent` is called once,
+    after the last byte of the `Attempt`'s first put, and a zero `Meter{}` completes without a panic (R31).
   - A chunk whose bytes do not match its hash, a wrong name, an unknown write version (3, with
     known `{1, 2}`), no chunk or 1,025 chunks, and a chunk over `MaxChunk` are `ErrInvalid` with
     nothing put; write version 1 under known `{1, 2}` writes a version 1 header (R22, R33, D6);

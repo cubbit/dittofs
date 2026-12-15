@@ -31,7 +31,15 @@ const zstd = "zstd"
 // each put's body as the codec sent it and, as faults set per put by its
 // number from 0, holds a put once its body is read until a channel closes,
 // flips the body's last byte on its way to the store, fails the put, or
-// holds it after the store took it until a channel closes.
+// holds it after the store took it until a channel closes. Two faults stand
+// for a service that stores a body before the put's outcome is known:
+// landed stores the body with its last byte flipped and then fails the put
+// with the error given, as an ETag mismatch or a put that got no answer
+// does; answer stores the body and returns nil once a channel closes,
+// whatever the ctx, as an answer arriving after the client gave up does.
+// cut, set per put by the order the puts came in from 0, reads one byte of
+// the body, keeps it as that put's body, and fails the put with the error
+// given, once its hold closes when it has one: a put cut mid-body.
 type faulty struct {
 	*memory.Store
 
@@ -41,10 +49,22 @@ type faulty struct {
 	flip   map[int]bool
 	fail   map[int]error
 	after  map[int]chan struct{}
+	landed map[int]error
+	answer map[int]chan struct{}
+	cut    map[int]error
+	calls  int      // the puts come in so far, which cut is keyed by
 	read   chan int // each put's number once its body is read, when set
+	stored chan int // each put's number once the store took its body, when set
 }
 
 func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size int64, sum []byte) error {
+	f.mu.Lock()
+	cut := f.cut[f.calls]
+	f.calls++
+	f.mu.Unlock()
+	if cut != nil {
+		return f.cutPut(ctx, body, cut)
+	}
 	b, err := io.ReadAll(body)
 	if err != nil {
 		return err
@@ -52,7 +72,7 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	f.mu.Lock()
 	n := len(f.bodies)
 	f.bodies = append(f.bodies, b)
-	hold, flip, fail, after := f.hold[n], f.flip[n], f.fail[n], f.after[n]
+	hold, flip, fail, after, landed, answer := f.hold[n], f.flip[n], f.fail[n], f.after[n], f.landed[n], f.answer[n]
 	f.mu.Unlock()
 	if f.read != nil {
 		f.read <- n
@@ -67,12 +87,25 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	if fail != nil {
 		return fail
 	}
-	if flip {
+	if flip || landed != nil {
 		b = bytes.Clone(b)
 		b[len(b)-1] ^= 1
 	}
-	if err := f.Store.Put(ctx, name, bytes.NewReader(b), size, sum); err != nil || after == nil {
+	if err := f.Store.Put(ctx, name, bytes.NewReader(b), size, sum); err != nil {
 		return err
+	}
+	if f.stored != nil {
+		f.stored <- n
+	}
+	if answer != nil {
+		<-answer
+		return nil
+	}
+	if landed != nil {
+		return fmt.Errorf("faulty: put %d stored with its last byte flipped: %w", n, landed)
+	}
+	if after == nil {
+		return nil
 	}
 	select {
 	case <-after:
@@ -80,6 +113,31 @@ func (f *faulty) Put(ctx context.Context, name remote.Name, body io.Reader, size
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// cutPut reads one byte of body, keeps it as the put's body, and fails the
+// put with err once the put's hold closes, if it has one.
+func (f *faulty) cutPut(ctx context.Context, body io.Reader, err error) error {
+	b := make([]byte, 1)
+	if _, rerr := io.ReadFull(body, b); rerr != nil {
+		return rerr
+	}
+	f.mu.Lock()
+	n := len(f.bodies)
+	f.bodies = append(f.bodies, b)
+	hold := f.hold[n]
+	f.mu.Unlock()
+	if f.read != nil {
+		f.read <- n
+	}
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return err
 }
 
 // holds reports whether the store holds block name.
@@ -287,6 +345,311 @@ func TestPutMeasuresAgainAfterCorruption(t *testing.T) {
 	}
 	if !r.st.holds(t, name) {
 		t.Errorf("block %x not stored after the second Attempt", name)
+	}
+}
+
+// holdsSent fails t unless the store holds block name as the codec sent it
+// in put n, byte for byte.
+func (f *faulty) holdsSent(t *testing.T, name remote.Name, n int) {
+	t.Helper()
+	rc, _, err := f.Get(t.Context(), name, remote.Range{})
+	if err != nil {
+		t.Fatalf("Get of block %x: %v", name, err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil {
+		t.Fatalf("reading block %x: %v", name, err)
+	}
+	b := f.puts()
+	if n >= len(b) {
+		t.Fatalf("block %x checked against put %d, but only %d puts were sent", name, n, len(b))
+	}
+	if want := b[n]; !bytes.Equal(got, want) {
+		i := 0
+		for i < min(len(got), len(want)) && got[i] == want[i] {
+			i++
+		}
+		t.Errorf("block %x differs from the bytes the codec sent in put %d at byte %d of %d, after an Attempt returned nil", name, n, i, len(want))
+	}
+}
+
+// overlapRig is a measure rig on a store that takes no checksum, its fault
+// maps and event channels ready, and a Put of three chunks.
+func overlapRig(t *testing.T) (*measureRig, *Put, remote.Name) {
+	r := newMeasureRig(t, remote.ChecksumNone)
+	r.st.hold = map[int]chan struct{}{}
+	r.st.after = map[int]chan struct{}{}
+	r.st.landed = map[int]error{}
+	r.st.read = make(chan int, 8)
+	r.st.stored = make(chan int, 8)
+	cs := chunks(3, 2000)
+	name := nameOf(r.pin, cs)
+	return r, r.s.NewPut(name, testNonce, r.pin, seq(cs)), name
+}
+
+// An older Attempt's corrupt put that a service stores, and that lands after
+// a later Attempt stored the block, never stands under an Attempt's nil: the
+// later Attempt, whose put returned nil first, waits for the older one, sees
+// its remote.ErrCorrupt and puts the block again, so the store ends holding
+// the bytes the codec sent. The later Attempt calls its Meter's Sent once,
+// though it put the block twice, and its Moved counts both puts.
+func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0], r.st.landed[0] = hold, remote.ErrCorrupt
+	older, later := make(chan error, 1), make(chan error, 1)
+	var sent atomic.Int32
+	var moved atomic.Int64
+	m := remote.Meter{Moved: func(n int64) { moved.Add(n) }, Sent: func() { sent.Add(1) }}
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	if n := within(t, r.st.read, "the older Attempt's body to be read"); n != 0 {
+		t.Fatalf("put %d read first, want put 0", n)
+	}
+	go func() { later <- p.Attempt(t.Context(), m) }()
+	if n := within(t, r.st.stored, "the later Attempt's put to be stored"); n != 1 {
+		t.Fatalf("put %d stored first, want put 1", n)
+	}
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Errorf("older Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	if err := within(t, later, "the later Attempt to return"); err != nil {
+		t.Fatalf("later Attempt = %v, want nil", err)
+	}
+	r.st.holdsSent(t, name, 1)
+	if got := sent.Load(); got != 1 {
+		t.Errorf("Sent called %d times by an Attempt that put the block twice, want 1", got)
+	}
+	b := r.st.puts()
+	if len(b) != 3 {
+		t.Fatalf("%d puts sent, want 3: the corrupt one, the stored one, and the one that stores the block again", len(b))
+	}
+	if got, want := moved.Load(), int64(len(b[1])+len(b[2])); got != want {
+		t.Errorf("Moved counted %d bytes for an Attempt that put the block twice, want %d: both its puts", got, want)
+	}
+}
+
+// A corrupt put that the service applies, and that returns while a later
+// put of the block is still under way, may have landed after it: the later
+// Attempt puts the block again before it returns nil.
+func TestACorruptPutReturningWhileAStoringPutRunsIsPutAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold, after := make(chan struct{}), make(chan struct{})
+	r.st.hold[0], r.st.landed[0], r.st.after[1] = hold, remote.ErrCorrupt, after
+	older, later := make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's body to be read")
+	go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.stored, "the later Attempt's put to be stored")
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Errorf("older Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	close(after)
+	if err := within(t, later, "the later Attempt to return"); err != nil {
+		t.Fatalf("later Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 3 {
+		t.Errorf("%d puts sent, want 3: the corrupt one, the stored one, and one more", got)
+	}
+	r.st.holdsSent(t, name, 2)
+}
+
+// A put whose body went out and that failed with no answer, as a try the
+// syncer cancelled can, may still have stored its bytes: the fault stores
+// them flipped and fails the put with context.Canceled. An Attempt that
+// stored the block meanwhile puts it again before it returns nil.
+func TestAnUnansweredPutAfterAStoringOneIsPutAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0], r.st.landed[0] = hold, context.Canceled
+	older, later := make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's body to be read")
+	go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.stored, "the later Attempt's put to be stored")
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("older Attempt = %v, want context.Canceled", err)
+	}
+	if err := within(t, later, "the later Attempt to return"); err != nil {
+		t.Fatalf("later Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 3 {
+		t.Errorf("%d puts sent, want 3: the unanswered one, the stored one, and one more", got)
+	}
+	r.st.holdsSent(t, name, 2)
+}
+
+// A put cut mid-body sent too little for the service to store it, so an
+// Attempt that stored the block while it ran does not put it again.
+func TestAPutCutMidBodyIsNotPutAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0], r.st.cut = hold, map[int]error{0: context.Canceled}
+	r.st.fail = map[int]error{2: errors.New("faulty: a put the test expects none of")} // a put again fails the Attempt
+	older, later := make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's first byte to be read")
+	go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.stored, "the later Attempt's put to be stored")
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("older Attempt = %v, want context.Canceled", err)
+	}
+	if err := within(t, later, "the later Attempt to return"); err != nil {
+		t.Fatalf("later Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 2 {
+		t.Errorf("%d puts sent, want 2: the cut one and the stored one, no third", got)
+	}
+	r.st.holdsSent(t, name, 1)
+}
+
+// A corrupt put that returned before a later put of the block started was
+// applied before it: the later Attempt returns nil after its one put, and
+// calls its Meter's Sent once.
+func TestACorruptPutBeforeTheStoringOneStartedIsNotPutAgain(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	r.st.landed[0] = remote.ErrCorrupt
+	r.st.fail = map[int]error{2: errors.New("faulty: a put the test expects none of")} // a put again fails the Attempt
+	if err := p.Attempt(t.Context(), remote.Meter{}); !errors.Is(err, remote.ErrCorrupt) {
+		t.Fatalf("first Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	var sent atomic.Int32
+	if err := p.Attempt(t.Context(), remote.Meter{Sent: func() { sent.Add(1) }}); err != nil {
+		t.Fatalf("second Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 2 {
+		t.Errorf("%d puts sent, want 2: no put again after a corruption that came first", got)
+	}
+	if got := sent.Load(); got != 1 {
+		t.Errorf("Sent called %d times by the second Attempt, want 1", got)
+	}
+	r.st.holdsSent(t, name, 1)
+}
+
+// On a store that takes a checksum the service refuses a corrupt body, so an
+// Attempt whose put stored the block returns at once, while an older one is
+// still held.
+func TestAStoredAttemptIsNotHeldOnAStoreTakingAChecksum(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	for _, kind := range []remote.Checksum{remote.ChecksumCRC32C, remote.ChecksumMD5} {
+		t.Run(modeName(kind), func(t *testing.T) {
+			r := newMeasureRig(t, kind)
+			hold := make(chan struct{})
+			r.st.hold = map[int]chan struct{}{0: hold}
+			r.st.read = make(chan int, 4)
+			cs := chunks(3, 2000)
+			p := r.s.NewPut(nameOf(r.pin, cs), testNonce, r.pin, seq(cs))
+			older, later := make(chan error, 1), make(chan error, 1)
+			go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+			within(t, r.st.read, "the older Attempt's body to be read")
+			go func() { later <- p.Attempt(t.Context(), remote.Meter{}) }()
+			// No clock to advance: the bounded wait is the assertion.
+			if err := within(t, later, "the later Attempt to return while the older one is held"); err != nil {
+				t.Errorf("later Attempt = %v, want nil", err)
+			}
+			close(hold)
+			if err := within(t, older, "the older Attempt to return"); err != nil {
+				t.Errorf("older Attempt = %v, want nil", err)
+			}
+		})
+	}
+}
+
+// An Attempt whose ctx ended before its put stored the block returns the
+// ctx's error, not nil, though no other Attempt runs, so a try the syncer
+// cancelled never reports the block stored before the try after it counts.
+func TestAStoredAttemptWhoseCtxEndedReturnsItsError(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, _ := overlapRig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	answer := make(chan struct{})
+	release := sync.OnceFunc(func() { close(answer) })
+	t.Cleanup(release) // a test that fails early leaves no put waiting
+	r.st.answer = map[int]chan struct{}{0: answer}
+	done := make(chan error, 1)
+	go func() { done <- p.Attempt(ctx, remote.Meter{}) }()
+	within(t, r.st.stored, "the put to be stored")
+	cancel()
+	release()
+	if err := within(t, done, "the Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("Attempt, its ctx ended as its put returned = %v, want context.Canceled", err)
+	}
+}
+
+// An Attempt that stopped waiting when its ctx ended no longer counts as
+// waiting: a third Attempt that stores the block still waits for the held
+// older one, and puts it again after the older one's corrupt put.
+func TestAnAttemptThatStoppedWaitingIsNotCountedAsWaiting(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, name := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0], r.st.landed[0] = hold, remote.ErrCorrupt
+	older, second, third := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's body to be read")
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { second <- p.Attempt(ctx, remote.Meter{}) }()
+	within(t, r.st.stored, "the second Attempt's put to be stored")
+	cancel()
+	if err := within(t, second, "the second Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("second Attempt = %v, want context.Canceled", err)
+	}
+	go func() { third <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.stored, "the third Attempt's put to be stored")
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); !errors.Is(err, remote.ErrCorrupt) {
+		t.Errorf("older Attempt = %v, want remote.ErrCorrupt", err)
+	}
+	if err := within(t, third, "the third Attempt to return"); err != nil {
+		t.Fatalf("third Attempt = %v, want nil", err)
+	}
+	if got := len(r.st.puts()); got != 4 {
+		t.Errorf("%d puts sent, want 4: the third Attempt's second put after the older one's corruption", got)
+	}
+	r.st.holdsSent(t, name, 3)
+}
+
+// On a store that takes no checksum, an Attempt whose put stored the block
+// waits for an overlapping one still under way, and returns its ctx's error,
+// not nil, once its ctx ends while it waits; the older one then returns on its
+// own.
+func TestAStoredAttemptWaitingForAnOlderOneEndsWithItsCtx(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r, p, _ := overlapRig(t)
+	hold := make(chan struct{})
+	r.st.hold[0] = hold
+	older, later := make(chan error, 1), make(chan error, 1)
+	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
+	within(t, r.st.read, "the older Attempt's body to be read")
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { later <- p.Attempt(ctx, remote.Meter{}) }()
+	within(t, r.st.stored, "the later Attempt's put to be stored")
+	cancel()
+	// No clock to advance: the bounded wait is the assertion.
+	if err := within(t, later, "the later Attempt to return"); !errors.Is(err, context.Canceled) {
+		t.Errorf("later Attempt, its ctx ended while it waited = %v, want context.Canceled", err)
+	}
+	close(hold)
+	if err := within(t, older, "the older Attempt to return"); err != nil {
+		t.Errorf("older Attempt = %v, want nil", err)
 	}
 }
 

@@ -412,7 +412,7 @@ pkg/syncer/surface_test.go    T2.3  syncertest's frozen exports
   type Put struct {
       Name    remote.Name // the name NewPut minted
       Attempt func(ctx context.Context, m remote.Meter) error
-      Stored  func() []remote.ChunkRange // once an Attempt has returned nil
+      Stored  func() []remote.ChunkRange // once a put of the block has stored it
   }
 
   // Faults are what the opener can make Remote do. A nil field is a fault it

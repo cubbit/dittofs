@@ -230,6 +230,7 @@ cite them. Sections are RFC 3's unless named.
 | R41 | A backend that returns instantly is not used for §2's checks: the time-bound and retry rows run over E2's `Link` | MUST NOT | §7.3; E2's D1 | T4.9, T4.10 |
 | R42 | The checks reach §8.2's "Retries" cases (a store's budget empty at the first failure after start and refilled by a single success on it; a throttle limit at one, throttled again) and its upload cases of "Shape of a transfer" (a block of one chunk and one at the largest block size; a `src` that fails before its first chunk and after its last; a chain declaring every length and one needing a measuring pass) | test row | §8.2 | T4.8, T4.9, T4.10 |
 | R43 | In a scripted all-failing run, retries on a store never exceed its budget and no transfer makes more than four attempts | test row | §8.4, "retries"; §6, RFC 3 S21 | T4.9 |
+| R44 | `Upload` takes no `nil` from a try it has cancelled, by any rule (floor, stall, trickle, first byte, slow tail): such a try ends as its cancellation, since on a store that takes no checksum the next try's corrupt put can land after it; checked with a try that returns `nil` after its cut | MUST NOT | §1.3, §2.4, RFC 4 §4.3 | T4.6 |
 
 RFC 3 §2.4's other sentences belong elsewhere: the fetch resume and the verification re-get are
 E6's (on T4.7's loop); "a `src` MUST read only local bytes" binds the engine and GC, which write
@@ -357,8 +358,9 @@ field (E1's R18).
   with each try, so the seconds a transfer spends in backoff with its slot (D2) are never stall
   seconds. The watchdog starts and stops under the half's lock, so a dispatch racing its stop
   restarts it. A trip cancels the try with `context.WithCancelCause`, its reason the cause, and
-  is applied only when the try's error is that cancellation: a try that returns `nil` or
-  `ErrDenied` as it is cut keeps its own outcome. Prior art:
+  is applied only when the try's error is that cancellation: a try that returns `ErrDenied` as it
+  is cut keeps its own outcome, and a put try that returns `nil` after it was cut is taken as that
+  cancellation, never as stored (R44). Prior art:
   curl's `--speed-limit` and `--speed-time`, a floor judged over a window (from memory).
 - **D7, the throttle limit at the cap is inert, so only the cap binds.** RFC 3 §2.10 starts the
   limit at the cap, and RFC 3 §2.9 lets a lone busy store hold the whole pool. So while a store's

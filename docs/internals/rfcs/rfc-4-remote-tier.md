@@ -588,9 +588,10 @@ type ChunkRange struct {
 
 // Meter receives a transfer's wire bytes (RFC 3 §2.4): Moved with each count of
 // the encoded block's bytes sent or read, header and index included when the
-// transfer carries them, and Sent once a put's last byte has been sent. A nil
-// func is skipped, so the zero Meter meters nothing. It is two funcs and carries
-// no behaviour of its own.
+// transfer carries them, and Sent once a put's last byte has been sent; a codec
+// put that puts its block again after an overlapping try's failed put calls
+// Moved for that put too, after Sent (§4.3). A nil func is skipped, so the zero
+// Meter meters nothing. It is two funcs and carries no behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()
@@ -864,8 +865,12 @@ store opened from one configuration shares that configuration's client
 
   > decision: a retry *intends* identical bytes, but bytes corrupted in transit
   > are caught before storage only by a service that checks the put's checksum.
-  > The block is committed only after a put of it succeeded, so a corrupt retry
-  > caught by the digest never reaches a committed block. What remains is a
+  > A corrupt put the digest catches has already replaced the stored object,
+  > a block an overlapping try stored included, so the codec's put holds a try
+  > whose put succeeded until the overlapping ones return, and puts the block
+  > again after one the digest caught, or one that got no answer, after or
+  > while its own put ran ([below](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)): the block is committed only on bytes no
+  > failed put was seen to follow. What remains is a
   > **delayed duplicate** of the same attempt's put — a request the client gave
   > up on that the service applies after a later retry succeeded and the block
   > was committed — carrying a transit error: on a digest-only service nothing
@@ -948,14 +953,17 @@ func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, 
 type Put struct{ /* ... */ }
 
 // Attempt is one try: it measures when it must, then sends the header and each
-// chunk encoded as it goes, in one remote Put. It calls m.Moved with each count
-// of the block's bytes sent, header and index included, and m.Sent after the
-// last, and returns nil only once the block is stored. Its method value is the
-// attempt the syncer's Upload runs.
+// chunk encoded as it goes, in one remote Put, or, on a store that takes no
+// checksum, in one more after an overlapping try's failed put (below). It
+// calls m.Moved with each count of the block's bytes sent, header and index
+// included, and m.Sent once, after the last byte of its first put, and
+// returns nil only once the block is stored. Its method value is the attempt
+// the syncer's Upload runs.
 func (p *Put) Attempt(ctx context.Context, m remote.Meter) error
 
 // Stored returns each chunk's range in the encoded block and the census the
-// header carries, once an Attempt has returned nil.
+// header carries, once a put of the block has stored it, as it has once an
+// Attempt has returned nil.
 func (p *Put) Stored() (ranges []remote.ChunkRange, census []transform.Encoded)
 ```
 
@@ -963,7 +971,19 @@ A `Put` keeps the measured lengths and checksum across its `Attempt`s, so a
 retry only sends, and drops them after an `Attempt` that ends in `ErrCorrupt`,
 unless the plan has already stored the block, so the next one measures again. Two `Attempt`s of one `Put` can overlap, when
 the syncer retries a slow try before the first has returned, and **MUST** be
-safe when they do. An `Attempt`
+safe when they do. Where the store takes no checksum and compares a digest
+only after the service stored the body ([C.3](#C.3%20How%20the%20contract%20maps%20to%20S3)), an older try's corrupt put can
+land over the block a later try stored, and return `ErrCorrupt` after it, or
+no answer at all once the syncer cancelled it. So there an `Attempt` whose put
+stored the block waits until every overlapping `Attempt` of the `Put` has
+returned or stored the block too, and puts the block again when a put whose
+whole body went out failed after, or while, the last put that stored it ran;
+the re-put is part of the same `Attempt`, which calls its `Meter`'s `Sent` only
+after its first put. There an `Attempt` whose `ctx` has ended returns its error,
+never `nil`. So an `Attempt` returns `nil` only on bytes no failed put of the block
+was seen to follow. A failed put that returned before the storing put started is
+taken as applied before it, so a put the service applies only later, after the
+client gave up on it, is the delayed duplicate of the decision above. An `Attempt`
 whose `ctx` has ended drops its chunk buffers before it returns. The syncer sees
 none of this: it runs `Attempt` and reads only what it reports to its `Meter`
 ([RFC 3 §2.4](rfc-3-syncer.md#2.4%20Every%20transfer%20terminates%2C%20and%20reports)).
@@ -1232,7 +1252,7 @@ concurrency limit of its own or a queue. Each request makes one attempt; only a
 batch delete larger than one service request makes more than one request per
 call ([§4.5](#4.5%20Delete%20is%20batched%20and%20idempotent)), and those run one after another, and an extension makes one read
 and then one write ([§4.14](#4.14%20A%20backup%20location%20opens%20in%20one%20of%20two%20modes)), and a control put whose ETag shows it corrupt is put once more,
-which is no retry loop: it replaces bytes the service stored corrupted ([§4.13](#4.13%20Control%20objects)). Work spanning many requests — a `Recheck` pass, a
+which is no retry loop: it replaces bytes the service stored corrupted ([§4.13](#4.13%20Control%20objects)). The codec's put, on a store that takes no checksum, puts a block once more after an overlapping try's failed put; that is the codec's, above the store, and no retry loop either: it replaces bytes a failed put may have stored over the block ([§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Work spanning many requests — a `Recheck` pass, a
 version listing — is a sequence of the bounded calls of [§4.1](#4.1%20Interface) its caller
 runs, never one call ([§4.11](#4.11%20A%20store%20checks%20its%20service%20before%20it%20opens), [§4.15](#4.15%20Versioned%20objects%20at%20a%20backup%20location)).
 
@@ -1968,7 +1988,7 @@ that must refuse are the negative tests.
 | [§3.3](#3.3%20Transforms) | Run the engine's read and write tests with and without transforms: no difference observable apart from offsets and timing. |
 | [§3.4](#3.4%20Every%20read%20is%20verified%20by%20the%20codec) | A ranged read at a wrong offset or length fails with `ErrCorrupt`, and nothing re-reads the header. |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Encode the same block twice, once from declared lengths and once after a measuring pass, under every transform configuration: the bytes, the header and the checksum are identical, and the declared size equals the bytes streamed. |
-| [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, in a mode that needs a measuring pass: a second `Attempt` of one `Put` reads `src` once, only to send; after an `Attempt` ending in `ErrCorrupt` the next measures again, unless the plan has already stored the block. Two `Attempt`s of one `Put` overlap under `-race`: no race is reported. An `Attempt` whose `ctx` ends mid-body has released its chunk buffers when it returns. The `Meter`'s `Moved` counts sum to the encoded bytes the store received, header and index included, and `Sent` is called once, after the last. On a whole `Get` they sum to the encoded block's size, and on a ranged `Get` to the range's length, with no header. A zero `Meter{}` passed to `Get` and to `Attempt` is skipped: both complete without a panic. |
+| [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, in a mode that needs a measuring pass: a second `Attempt` of one `Put` reads `src` once, only to send; after an `Attempt` ending in `ErrCorrupt` the next measures again, unless the plan has already stored the block. Two `Attempt`s of one `Put` overlap under `-race`: no race is reported. In the mode with no checksum, an older `Attempt` whose put the store stores with a byte flipped and then fails with `ErrCorrupt`, or that fails with no answer once its body went out, after or while a later `Attempt`'s put stored the block: the later `Attempt` returns `nil` only after the older returned, and the store then holds the bytes the codec sent; a corruption that returned before the later put started causes no second put; `Sent` is called once per `Attempt`, after its first put, and `Moved` counts the second put too; a later `Attempt` whose `ctx` ends while it waits returns the `ctx`'s error. In the checksum modes a later `Attempt` returns without waiting for an older one. An `Attempt` whose `ctx` ends mid-body has released its chunk buffers when it returns. The `Meter`'s `Moved` counts sum to the encoded bytes the store received, header and index included, and `Sent` is called once, after the last, in an `Attempt` that puts once. On a whole `Get` they sum to the encoded block's size, and on a ranged `Get` to the range's length, with no header. A zero `Meter{}` passed to `Get` and to `Attempt` is skipped: both complete without a panic. |
 | [§4.3](#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success) | Through `codec.Store` on the in-memory store, `NewPut` with a name minted from another nonce, and with one minted over other chunks: `Attempt` returns `ErrInvalid`, and the store received no put. |
 | [§3.5](#3.5%20Format%20changes%20are%20migrations) | A stored fixture of every released version decodes. |
 
@@ -2261,7 +2281,7 @@ What each failure was, and what was left out:
   does not know, as `fr-par` is and `eu-west-1` is not; no block is held
   (#8220). The store's client now resolves its configured endpoint itself: on
   a local server a get allocates as many objects in `fr-par` as in `eu-west-1`
-  (443 each, against 1,651 and 459 before), and a unit row bounds `fr-par`'s
+  (against 1,651 and 459 before), and a unit row bounds `fr-par`'s
   count at 25% above `eu-west-1`'s. The row waits for a rerun on Scaleway.
 - **Scaleway, `TestHealthUnderAPrefixRevoke`:** in the full run the service
   answered a delete `500 InternalError`; the row passed run alone, as it had

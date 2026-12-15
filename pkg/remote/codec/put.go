@@ -33,7 +33,7 @@ import (
 // overlapping Attempts range src at once, so each range must yield buffers
 // of its own.
 func (s *Store) NewPut(name remote.Name, nonce [16]byte, pin transform.Attempt, src iter.Seq2[remote.Chunk, error]) *Put {
-	return &Put{s: s, name: name, nonce: nonce, pin: pin, src: src, slot: make(chan struct{}, 1)}
+	return &Put{s: s, name: name, nonce: nonce, pin: pin, src: src, slot: make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
 // Put is one block's put across the syncer's tries (RFC 4 §4.3). It keeps its
@@ -62,7 +62,20 @@ type Put struct {
 
 	mu     sync.Mutex
 	plan   *plan   // the plan kept across Attempts, nil until one is planned or after a drop
-	stored *header // the header of the plan the first Attempt to return nil sent
+	stored *header // the header of the plan the first put to store the block sent
+
+	// running counts the Attempts under way, and parked those of them whose
+	// put stored the block and that wait for the rest in settle. suspect
+	// counts the puts that failed with remote.ErrCorrupt, however much of
+	// their body the store read, or with another error once their whole body
+	// went out, so the service may have stored their bytes unchecked; clean is
+	// that count as it stood when the last put to store the block started,
+	// set only when none was counted while it ran: the store holds the
+	// checked block while clean equals suspect. changed is closed, and
+	// replaced, at each change of running or parked.
+	running, parked int
+	suspect, clean  uint64
+	changed         chan struct{}
 }
 
 // plan is what an Attempt sends: the header, its index's lengths and offsets
@@ -76,20 +89,26 @@ type plan struct {
 	size  int64
 	sum   []byte
 	exact bool
-	// stored is set, under Put.mu, once an Attempt that sent this plan
-	// returned nil: its bytes reached the store and were checked.
+	// stored is set, under Put.mu, once a put of this plan returned nil: its
+	// bytes reached the store and were checked.
 	stored bool
 }
 
 // Attempt is one try: it measures when it must, then sends the header and each
-// chunk encoded as it goes, in one remote Put. It calls m.Moved with each count
-// of the block's bytes sent, header and index included, and m.Sent after the
-// last, and returns nil only once the block is stored. Its method value is the
+// chunk encoded as it goes, in one remote Put, or, on a store that takes no
+// checksum, in one more after an overlapping try's failed put (below). It
+// calls m.Moved with each count of the block's bytes sent, header and index
+// included, and m.Sent once, after the last byte of its first put, so Moved
+// counts a put again after Sent; it returns nil only once the block is
+// stored. Its method value is the
 // attempt the syncer's Upload runs (RFC 4 §4.3, RFC 3 §1.3).
 //
 // Two Attempts of one Put may overlap, when the syncer retries a slow try
-// before the first has returned, and are safe when they do. An Attempt whose
-// ctx has ended drops its chunk buffers before it returns.
+// before the first has returned, and are safe when they do; on a store that
+// takes no checksum, one whose put stored the block returns only once the
+// others have, putting it again after a put of theirs that may have stored
+// other bytes over it (settle). An Attempt whose ctx has ended drops its
+// chunk buffers before it returns.
 func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	s := p.s
 	var took time.Duration
@@ -97,6 +116,17 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		return fmt.Errorf("codec: block format version %d is not one this binary writes: %w", s.cfg.Version, remote.ErrInvalid)
 	}
 
+	// Counted from here, so an Attempt still waiting for the plan is one
+	// that settle waits for.
+	p.mu.Lock()
+	p.running++
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.running--
+		p.signal()
+		p.mu.Unlock()
+	}()
 	buf := make([]byte, 0, p.pin.MaxEncodedLen(s.cfg.MaxChunk))
 	pl, err := p.planned(ctx, buf, &took)
 	if err != nil {
@@ -108,10 +138,28 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	// Record it if codec_seconds must also count the CPU a failed plan spent.
 	defer func() { s.rec.Took(remote.DirPut, took) }()
 
+	for {
+		if err := p.put(ctx, m, pl, buf, &took); err != nil || s.st.Checksum() != remote.ChecksumNone {
+			return err
+		}
+		again, err := p.settle(ctx)
+		if !again {
+			return err
+		}
+		m.Sent = nil // Sent is called once per Attempt, after its first put's last byte
+	}
+}
+
+// put sends pl once, in one remote Put, and records its outcome.
+func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, took *time.Duration) error {
+	s := p.s
+	p.mu.Lock()
+	gen := p.suspect
+	p.mu.Unlock()
 	body := p.send(ctx, m, pl, buf)
-	defer body.close(&took) // a store that panics still ends the pull over src
-	err = s.st.Put(ctx, p.name, body, pl.size, pl.sum)
-	sent := body.close(&took)
+	defer body.close(took) // a store that panics still ends the pull over src
+	err := s.st.Put(ctx, p.name, body, pl.size, pl.sum)
+	sent := body.close(took)
 	if errors.Is(err, remote.ErrCorrupt) {
 		// decision: the plan is dropped only while it is, by identity, still
 		// the one this Attempt sent, so a slow try failing late cannot drop a
@@ -124,6 +172,11 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 		if p.plan == pl && !pl.stored {
 			p.plan = nil
 		}
+		p.suspect++
+		p.mu.Unlock()
+	} else if err != nil && sent == pl.size {
+		p.mu.Lock()
+		p.suspect++
 		p.mu.Unlock()
 	}
 	if err != nil {
@@ -144,8 +197,62 @@ func (p *Put) Attempt(ctx context.Context, m remote.Meter) error {
 	if p.plan == nil || !p.plan.stored {
 		p.plan = pl
 	}
+	p.clean = max(p.clean, gen) // below suspect when a put failed while this one ran
 	p.mu.Unlock()
 	return nil
+}
+
+// settle holds an Attempt whose put just stored the block, on a store that
+// takes no checksum, until every other Attempt of the Put has returned or is
+// held here too, and then reports whether to put the block again: when a put
+// failed with remote.ErrCorrupt, or with another error once its whole body
+// went out, after or while the last put that stored the block ran. Such a store
+// compares a digest only after the service stored the body, as the S3 store
+// does an ETag, so an older Attempt's corrupt put can land over a block a
+// later one stored; no Attempt returns nil while those bytes may stand. A
+// store that takes a checksum has the service refuse a corrupt body, which
+// then stores nothing, so it is not held. An Attempt whose ctx has ended
+// returns the ctx's error, never nil, unless it is cancelled only after it
+// passed that check and let go of p.mu: then it returns nil though the next
+// try may put corrupt bytes after it, so the syncer takes no nil from a try
+// it has cancelled (RFC 3 §1.3).
+//
+// decision: a failed put that returned before the storing put started is
+// taken as applied before it, and only puts that failed before an Attempt
+// returned nil are counted: a put the service applies after the client gave
+// up on it and after an Attempt returned nil is not, so its corrupt bytes
+// can stand, which reads then report corrupt (the S3 store's ETag check says
+// the same). An Attempt held here has called Sent, so its wait and any put
+// again fall under a syncer bound on the acknowledgement, which can fail it:
+// the block is then put again on a later try, an ordinary retry, rather
+// than reported stored. Count a put the service applies late too, by
+// refusing services that verify only the digest, if one is ever seen
+// applying a stale put.
+func (p *Put) settle(ctx context.Context) (again bool, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.parked++
+	p.signal()
+	for p.parked < p.running && ctx.Err() == nil {
+		ch := p.changed
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+		p.mu.Lock()
+	}
+	p.parked--
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return p.clean != p.suspect, nil
+}
+
+// signal wakes every Attempt held in settle, under p.mu.
+func (p *Put) signal() {
+	close(p.changed)
+	p.changed = make(chan struct{})
 }
 
 // planned is the Put's kept plan, or a new one planned and kept, under the
@@ -529,9 +636,10 @@ func (r *sender) close(took *time.Duration) int64 {
 }
 
 // Stored returns each chunk's range in the encoded block and the census the
-// header carries, once an Attempt has returned nil (RFC 4 §4.3). From then on
-// its answer is fixed: an Attempt that fails later, an overlapping one
-// included, drops nothing Stored returns. The census entries carry a nil Body:
+// header carries, once a put of the block has stored it, as it has once an
+// Attempt has returned nil (RFC 4 §4.3). From then on its answer is fixed: an
+// Attempt that fails later, an overlapping one included, drops nothing Stored
+// returns. The census entries carry a nil Body:
 // the census records what was applied, not the bytes.
 func (p *Put) Stored() (ranges []remote.ChunkRange, census []transform.Encoded) {
 	p.mu.Lock()
