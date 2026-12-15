@@ -35,7 +35,7 @@ From the standup of 10 December 2026:
 
 | | `test/e2e` | `test/scenarios` |
 |---|---|---|
-| Written in | Go, `-tags=e2e`; 18 tests | bash, one command per line; 54 scenarios, 16 of them NFS only (`NN-nfs-*.sh`) |
+| Written in | Go, `-tags=e2e`; 18 tests | bash, one command per line; 53 scenarios, 16 of them NFS only (`NN-nfs-*.sh`) |
 | Clients | the kernel's: NFSv3, v4.0, v4.1, v4.2, Kerberos, RPC-over-TLS | userspace: libnfs 5.0.2 (NFSv3 and v4.0), smbclient, libsmb2. Nothing mounts |
 | Runs | as root, on hosted runners | in a throwaway rootless podman container, on the dedicated host |
 | In CI | the plain cell after every merge and nightly; `kerberos`, `tls` and `second-user` on pull requests that touch their files; `restart-drain` after every merge; `restart`, `stress` and `stress-scenarios` nightly | the 16 NFS scenarios after every merge and nightly (`select` in [`test/suites.yaml`](../../test/suites.yaml)). The SMB scenarios wait for RFC 22 (roadmap v1.1) |
@@ -48,7 +48,7 @@ From the standup of 10 December 2026:
   suite gets Full, Partial or nothing per row; "weighted" counts Partial as half. The scenarios
   count as one suite.
 - **test/e2e:** what its tests assert. All of them pass.
-- **Scenarios, by design:** what each of the 54 scenarios asserts if it runs to its end.
+- **Scenarios, by design:** what each of the 53 scenarios asserts if it runs to its end.
 - **Scenarios, today:** what the nightly's selection, `[0-9][0-9]-nfs-*.sh`, checks on develop.
   The merge tier's `[0-8][0-9]-nfs-*.sh` picks the same 16 files. A known failure's lines
   before its stop line count; the lines after it do not. The SMB scenarios are not selected, so
@@ -170,7 +170,8 @@ on develop; the NFS calls go through libnfs, NFSv3 and v4.0, with `uid=` and `gi
 
 **3. Clean up (3 to 4 h).**
 
-- Move `test/e2e/testdata/nlm/nlm_axis_interop.sh`, which `test/launchers/others_test.go` reads.
+- Move `test/e2e/testdata/nlm/nlm_axis_interop.sh`, which `test/launchers/others_test.go` and
+  `test/launchers/install_test.go` read.
 - Give the `second-user` cell a new home: `cmd/dfsctl/e2e_test.go` keeps the `e2e` tag.
 - Drop the `e2e` suite and its options from `test/suites.yaml`, and its steps and the
   `e2e/cross-protocol` skip from `.github/workflows/tests.yml`.
