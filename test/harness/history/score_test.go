@@ -316,8 +316,8 @@ func TestScoreNothing(t *testing.T) {
 }
 
 // A drop with no change in the counted cells is marked; a drop that comes with
-// a cell appearing, disappearing or ceasing to count is not, since the set
-// changed too.
+// a cell appearing, disappearing, ceasing to count or planned but not run is
+// not, since the set changed too.
 func TestScoreDropMarker(t *testing.T) {
 	cell := func(name string, passed, failed int) report.Cell {
 		c := report.Cell{Name: name, Result: report.Passed}
@@ -343,6 +343,17 @@ func TestScoreDropMarker(t *testing.T) {
 	if s := render([]report.Run{{Name: "n", Cells: []report.Cell{cell("pjdfstest/badger/3", 8, 2), cell("pynfs/badger/0", 1, 0)}}},
 		[]report.Run{{Name: "o", Cells: []report.Cell{cell("pjdfstest/badger/3", 10, 0)}}}); strings.Contains(s, ":x:") {
 		t.Errorf("drop with a new cell marked:\n%s", s)
+	}
+	// A dead job is planned but not run: the drop is a cell-set change too.
+	dead := ScorePlanned([]report.Run{{Name: "n", Cells: []report.Cell{cell("pynfs/badger/0", 5, 5)}}},
+		[]report.Run{{Name: "o", Cells: []report.Cell{cell("pjdfstest/badger/3", 10, 0), cell("pynfs/badger/0", 5, 5)}}},
+		[]string{"pjdfstest/badger/3"})
+	var b bytes.Buffer
+	if err := dead.Write(&b, "slack"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), ":x:") {
+		t.Errorf("drop with a dead job marked:\n%s", b.String())
 	}
 }
 
@@ -493,7 +504,8 @@ func TestScoreChangedPerProtocol(t *testing.T) {
 	}
 }
 
-// A planned cell with no run is gone, not merely no longer counted.
+// A planned cell with no run is not run, not merely no longer counted, and
+// counts as a cell-set change.
 func TestScorePlannedDead(t *testing.T) {
 	prev := report.Run{Name: "old", Cells: []report.Cell{{Name: "pynfs/badger/0", Result: report.Passed, Tests: []report.Test{
 		testResult("p", report.Passed, "", ""),
@@ -501,6 +513,74 @@ func TestScorePlannedDead(t *testing.T) {
 	got := ScorePlanned(nil, []report.Run{prev}, []string{"pynfs/badger/0"})
 	if !slices.Contains(got.NotRun, "pynfs/badger/0") || len(got.Gone) != 0 || len(got.Lost) != 0 {
 		t.Errorf("not run %v, gone %v, lost %v; want the planned cell not run", got.NotRun, got.Gone, got.Lost)
+	}
+	if got.CellsRemoved != 1 {
+		t.Errorf("cells removed %d, want 1", got.CellsRemoved)
+	}
+}
+
+// A dead job counts as a cell-set change: no false regression marker, the
+// text and md reports list it, and an all-dead protocol keeps its headline.
+func TestScorePlannedDeadIsAChange(t *testing.T) {
+	cell := func(name string, passed, failed int) report.Cell {
+		c := report.Cell{Name: name, Result: report.Passed}
+		if failed > 0 {
+			c.Result = report.Failed
+		}
+		for i := 0; i < passed; i++ {
+			c.Tests = append(c.Tests, testResult("p", report.Passed, "", ""))
+		}
+		for i := 0; i < failed; i++ {
+			c.Tests = append(c.Tests, testResult("f", report.Failed, "", ""))
+		}
+		return c
+	}
+	render := func(r Report, format string) string {
+		t.Helper()
+		var b bytes.Buffer
+		if err := r.Write(&b, format); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	prev := report.Run{Name: "old", Cells: []report.Cell{
+		cell("pjdfstest/badger/3", 10, 0),
+		cell("pynfs/badger/0", 5, 5),
+		cell("wpts/badger-s3/1", 5, 5),
+	}}
+	now := report.Run{Name: "new", Cells: []report.Cell{
+		cell("pynfs/badger/0", 5, 5),
+		cell("wpts/badger-s3/1", 5, 5),
+	}}
+	r := ScorePlanned([]report.Run{now}, []report.Run{prev}, []string{"pjdfstest/badger/3"})
+	if r.CellsRemoved != 1 {
+		t.Errorf("cells removed %d, want 1", r.CellsRemoved)
+	}
+	if s := render(r, "slack-thread"); !strings.Contains(s, `"title":"Conformance score:`) || strings.Contains(s, ":x:") {
+		t.Errorf("dead job marked or wrong title: %s", s)
+	}
+	slack := render(r, "slack")
+	if strings.Contains(slack, ":x:") || !strings.Contains(slack, "breakdown: 1 changed, 2 unchanged") {
+		t.Errorf("dead job slack:\n%s", slack)
+	}
+	text := render(r, "text")
+	if !strings.Contains(text, "cells changed: +0 -1") || !strings.Contains(text, "not run: pjdfstest/badger/3") {
+		t.Errorf("dead job text:\n%s", text)
+	}
+	md := render(r, "md")
+	if !strings.Contains(md, "Cells changed: +0 -1.") || !strings.Contains(md, "Not run: pjdfstest/badger/3.") {
+		t.Errorf("dead job md:\n%s", md)
+	}
+
+	// Every NFS job dies: the NFS headline stays, without a regression mark.
+	prev = report.Run{Name: "old", Cells: []report.Cell{
+		cell("pjdfstest/badger/3", 10, 0),
+		cell("wpts/badger-s3/1", 5, 5),
+	}}
+	now = report.Run{Name: "new", Cells: []report.Cell{cell("wpts/badger-s3/1", 5, 5)}}
+	r = ScorePlanned([]report.Run{now}, []report.Run{prev}, []string{"pjdfstest/badger/3"})
+	if title := r.slackTitle(); !strings.Contains(title, "NFS — (no counted test)") || strings.Contains(title, ":x:") {
+		t.Errorf("all-NFS-dead title: %q", title)
 	}
 }
 

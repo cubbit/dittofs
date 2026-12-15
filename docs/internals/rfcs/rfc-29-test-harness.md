@@ -1624,10 +1624,11 @@ failure that leaves rows is scored as those rows' failures; only a cell with no 
 denominator. The headlines name the
 profiles of the cells they count, so a run over `badger` alone says so. The trend compares each
 line with the same line of the previous run: percentage points, and the change in passed and total
-tests. A counted cell that disappears, loses all its tests (as a setup failure leaves it) or stops
-being counted, and a cell that starts counting, are called out, and a drop that comes with such a
-change is not marked as a regression, so a score that moved because the CI filter changed is not
-read as progress. `dt score --ci` takes the previous run as the newest of the last five completed scheduled runs of
+tests; in the Slack title and table, a compared line with no counted test, now or before, says so
+instead of a trend. A counted cell that disappears, loses all its tests (as a setup failure leaves
+it), stops being counted or was planned but not run, and a cell that starts counting, are called
+out, and a drop that comes with such a change is not marked as a regression, so a score that moved
+because the CI filter changed is not read as progress. `dt score --ci` takes the previous run as the newest of the last five completed scheduled runs of
 `tests.yml` on develop with a readable conformance result, through the GitHub API: a merge run has
 another set of cells, the run being scored is still going, and a night that wrote no conformance
 result is skipped. A missing token or no readable previous
