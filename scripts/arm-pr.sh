@@ -48,7 +48,7 @@ set -euo pipefail
 # time, yields no verdict, since it cannot show that every thread and review
 # was fetched, or what approval follows the comment.
 # shellcheck disable=SC2016 # the $ names are jq's, not the shell's
-verdict='walk(if type == "object" then (if .author.login? == "ghost" then .author = null end | if .resolvedBy.login? == "ghost" then .resolvedBy = null end) end)
+verdict='walk(if type == "object" then (if .author.login? == "ghost" then .author = null else . end | if .resolvedBy.login? == "ghost" then .resolvedBy = null else . end) else . end)
     | .data.repository.pullRequest | .headRefOid as $h | (.author.login // "(a deleted account)") as $me | .latestOpinionatedReviews.nodes as $r | .reviewThreads as $t
     | if ([$t.totalCount, .reviews.totalCount] | all(type == "number")) and ([$t.nodes[] | .comments.nodes[0] // empty | .createdAt] | all(type == "string"))
       then . else error("an answer without its counts or a comment time") end
