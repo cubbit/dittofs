@@ -616,9 +616,9 @@ func TestFairClassesInOrder(t *testing.T) {
 // charging requests gives the large-block flow every worker its cap allows,
 // about three times the other's bytes here. The bytes each moved differ from
 // those it was credited by its running transfers and its credit not yet
-// spent, up to two quanta and a head's charge, so they stay within three
-// quanta's bytes and one block past the cap: neither flow is credited while
-// it moves nothing.
+// spent, up to two quanta and a head's charge, charges rounded to blocks, so
+// they stay within three quanta's bytes and one block past the cap: neither
+// flow is credited while it moves nothing.
 func TestFairBytesPerFlow(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	cfg, largest := fairConfig(t)
@@ -655,10 +655,10 @@ const fairWindow = 15 * time.Second
 // fairWindow, flow i uploading size[i] bytes at perByte[i] a byte, and
 // returns at the cut the worker-time each was credited (sched's Credit plus
 // the ledger's ran), the bytes each moved in its ended uploads, and the
-// largest quantum the run used. Both flows
-// queue before either is dispatched: a gate store's held puts hold the whole
-// pool until then, so neither is credited while the other has nothing
-// waiting. Inside a bubble, call it there.
+// largest quantum the run used. Both flows queue before either is
+// dispatched: a gate store's held puts hold the whole pool until then, so
+// neither is credited while the other has nothing waiting. Inside a bubble,
+// call it there.
 func fairRun(t *testing.T, cfg pool.Config, size [2]int64, perByte [2]time.Duration) (credited [2]time.Duration, moved [2]int64, quantum time.Duration) {
 	clock := pool.NewBubbleClock()
 	cfg.UploadWorkers, cfg.FetchWorkers, cfg.Clock = pool8, 1, clock
