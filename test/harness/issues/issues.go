@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -451,6 +452,17 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 	}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(flaky)) {
+		// decision: a name that isn't valid UTF-8 gets no issue, and the post
+		// says so on out: no regexp can hold it to find the test's issue, and
+		// GitHub would keep an issue opened for it with the bytes replaced, so
+		// each run would open another. A Go test's name is always valid, as go
+		// test -json replaces such bytes; a script suite's comes from its tool
+		// as it is. Post such a test under its name with the bytes replaced if
+		// one ever flakes.
+		if !utf8.ValidString(name) {
+			_, _ = fmt.Fprintf(out, "%q isn't valid UTF-8, so no issue can name it: its flake isn't posted\n", name)
+			continue
+		}
 		f := flaky[name]
 		is, recurs := naming(labelled, f.names())
 		was, _, _, err := lastFlake(is.Body)
@@ -564,7 +576,9 @@ func flakes(c report.Cell) []flaked {
 // line; or else the test whose name dt's own title cuts short. A record that
 // doesn't parse counts as none here, so the Test field or the title finds the
 // issue, and postFlaky leaves it with an error. An issue labelled develop-red
-// is never one: it is a failing test's.
+// is never one: it is a failing test's. Each of names is valid UTF-8, as a
+// regexp holds nothing else: postFlaky checks the test's, and its parent's
+// begins it, so that one is too.
 //
 // decision: a . after a name ends it only at the end of the line, as a full
 // stop: inside a line it can go on a longer name, as TestX/v1.2 goes on

@@ -805,6 +805,29 @@ func TestFlakyIssueErrorsDontStopThePost(t *testing.T) {
 	}
 }
 
+// A flaky test whose name isn't valid UTF-8, as a script suite's tool may give
+// it, gets no issue, as no later run could find one by that name: the post
+// says so on its output, the name quoted, and goes on to the run's other
+// flaky tests.
+func TestFlakyIssueNameNotUTF8(t *testing.T) {
+	g, c := newTracker(t)
+	cell := report.Cell{Name: "smbtorture/badger-s3", Result: report.Passed, Tests: []report.Test{flaky("smb2.lock\xff", "lock refused"), flaky("smb2.read", "short read")}}
+	var out strings.Builder
+	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-vvvvvvv1", "merge", cell)}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, is := range g.issues {
+		titles = append(titles, is.Title)
+	}
+	if want := []string{"flaky: smb2.read: short read"}; !slices.Equal(titles, want) {
+		t.Errorf("the issues: %q, want %q", titles, want)
+	}
+	if want := `"smb2.lock\xff" isn't valid UTF-8`; !strings.Contains(out.String(), want) {
+		t.Errorf("output %q, want it to say %s", out.String(), want)
+	}
+}
+
 // Only develop's merge and nightly runs post: a run of another branch or
 // another tier is refused before anything is asked of the API.
 func TestPostRefusesOtherRuns(t *testing.T) {
