@@ -1005,11 +1005,15 @@ read of `src`, and an `Upload` reads `src` at most twelve times plus one per
 throttled attempt, at most 20. On a store that takes no checksum, where the
 store compares a digest only after the service stored the body, a call of
 `attempt` that stored the block waits for the tries overlapping it and puts the
-block again after one of their puts failed once its body went out, so a
-corrupt put that landed last is never under a `nil` ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Each such
-put follows a put that failed and ended its try, so, the syncer cancelling a
-try before it starts the next, an `Upload` adds at most one read of `src` per
-failed try beside the bound above. It is the codec's, not a retry, and takes no
+block again after one of their puts failed once its body went out, after or
+while its own put ran, so a corrupt put seen to land last is never under a
+`nil`; one the service applies after the client gave up on it is RFC 4's
+delayed duplicate ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). Each such put follows a put that failed and
+ended its try, so, the syncer cancelling a try before it starts the next, an
+`Upload` adds at most one read of `src` per try cancelled while the next ran:
+at most three, within four attempts of at most two passes each in this mode,
+so the bound of 20 above still holds. The `Meter` sees that put too:
+`Moved` counts it after `Sent`. It is the codec's, not a retry, and takes no
 budget token itself; it runs after the try called `Sent`, so the wait and the
 put fall under the acknowledgement bound below, and a try that bound fails is
 an ordinary retry.

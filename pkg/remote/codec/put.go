@@ -94,9 +94,12 @@ type plan struct {
 }
 
 // Attempt is one try: it measures when it must, then sends the header and each
-// chunk encoded as it goes, in one remote Put. It calls m.Moved with each count
-// of the block's bytes sent, header and index included, and m.Sent after the
-// last, and returns nil only once the block is stored. Its method value is the
+// chunk encoded as it goes, in one remote Put, or, on a store that takes no
+// checksum, in one more after an overlapping try's failed put (below). It
+// calls m.Moved with each count of the block's bytes sent, header and index
+// included, and m.Sent once, after the last byte of its first put, so Moved
+// counts a put again after Sent; it returns nil only once the block is
+// stored. Its method value is the
 // attempt the syncer's Upload runs (RFC 4 §4.3, RFC 3 §1.3).
 //
 // Two Attempts of one Put may overlap, when the syncer retries a slow try
@@ -221,10 +224,10 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 // can stand, which reads then report corrupt (the S3 store's ETag check says
 // the same). An Attempt held here has called Sent, so its wait and any put
 // again fall under a syncer bound on the acknowledgement, which can fail it:
-// the block is then put again on a later try, an ordinary retry, rather than
-// reported stored. Count a put the
-// service applies late too, by refusing services that verify only the
-// digest, if one is ever seen applying a stale put.
+// the block is then put again on a later try, an ordinary retry, rather
+// than reported stored. Count a put the service applies late too, by
+// refusing services that verify only the digest, if one is ever seen
+// applying a stale put.
 func (p *Put) settle(ctx context.Context) (again bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
