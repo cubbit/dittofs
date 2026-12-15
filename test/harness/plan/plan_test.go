@@ -369,14 +369,16 @@ func TestChangedPaths(t *testing.T) {
 }
 
 // Go Checks and Analyze (go) skip a change that is all documentation, so
-// nothing they read counts as documentation, Go source and module files under
-// docs/ included, while the learning site's files there do.
+// nothing they read counts as documentation, Go source, module and workspace
+// files and a vendor directory's modules.txt under docs/ included, while the
+// learning site's files there do.
 func TestDocsOnlyKeepsWhatTheGoChecksRead(t *testing.T) {
 	for _, p := range []string{
 		"pkg/vfs/service.go", "go.mod", "go.sum", "k8s/dittofs-operator/go.mod", ".golangci.yml",
 		".github/workflows/tests.yml", ".github/workflows/codeql.yml", ".github/actions/go-cache/action.yml",
 		"test/required-tests.json", "test/spec-citations/sections/MS-FSA.json", "pkg/transform/transformtest/testdata/vectors.json",
 		"docs/example.go", "docs/example/example_test.go", "docs/example/go.mod", "docs/example/go.sum",
+		"docs/go.work", "docs/go.work.sum", "docs/vendor/modules.txt", "docs/example/vendor/modules.txt",
 	} {
 		if DocsOnly([]string{"docs/x.md", p}) {
 			t.Errorf("a change to %s counts as documentation only", p)

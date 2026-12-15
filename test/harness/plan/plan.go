@@ -102,10 +102,12 @@ func DocsOnly(changed []string) bool {
 // tests: a .md file, an image, LICENSE, .gitignore, or anything under docs/
 // but Go source and module files, as Go Checks reads Go code wherever it is.
 //
-// decision: under docs/, only .go files, go.mod and go.sum are code. A Go
-// package's other files, its cgo and assembly sources and what it embeds,
-// count as documentation there, as no Go package lives under docs/, and the
-// change that adds one adds a .go file. Check them here too if one ever does.
+// decision: under docs/, only .go files and the files the go command reads to
+// resolve modules, go.mod, go.sum, go.work, go.work.sum and a vendor
+// directory's modules.txt, are code. A Go package's other files, its cgo and
+// assembly sources and what it embeds, count as documentation there, as no Go
+// package lives under docs/, and the change that adds one adds a .go file.
+// Check them here too if one ever does.
 func isDocs(p string) bool {
 	switch filepath.Ext(p) {
 	case ".md", ".png", ".jpg", ".svg":
@@ -114,7 +116,8 @@ func isDocs(p string) bool {
 		return false
 	}
 	base := filepath.Base(p)
-	return strings.HasPrefix(p, "docs/") && base != "go.mod" && base != "go.sum" || base == "LICENSE" || base == ".gitignore"
+	module := slices.Contains([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, base) || strings.HasSuffix(p, "/vendor/modules.txt")
+	return strings.HasPrefix(p, "docs/") && !module || base == "LICENSE" || base == ".gitignore"
 }
 
 // touches reports whether a change touches one of a suite's paths. A suite
