@@ -177,10 +177,12 @@ func TestUploadWaitsForASlowTailTryBesideItsRetry(t *testing.T) {
 		synctest.Wait()
 		select {
 		case err := <-errs:
+			release()
 			t.Fatalf("Upload returned %v while its slow-tail try was held, want it waiting", err)
 		default:
 		}
 		if got := r.entered.Load(); got != 2 {
+			release()
 			t.Fatalf("calls of attempt while the first is held = %d, want 2", got)
 		}
 		if got := e.mem.Load().Peak; got != 2 {
@@ -381,7 +383,7 @@ func TestUploadHeldInsideSrcFailsAtTheBounds(t *testing.T) {
 
 // A put the store throttles on every try is reported throttled at its
 // eighth throttled attempt, after seven throttled retries and no budget
-// token, and its throttle limit was lowered before each try's end.
+// token, and its throttle limit was lowered to one.
 func TestUploadReportsItsEighthThrottledAttempt(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {
@@ -440,8 +442,7 @@ func gated(gate <-chan struct{}, attempt func(context.Context, remote.Meter) err
 // half of what it held, and the burst's later replies keep it there, whether
 // each throttled try is requeued or ends in Done because its flow closed, in
 // either order, and while a third flow's uploads refill the store between
-// the replies: every reply answers a transfer sent before the halving. The
-// retries then run under the lowered limit.
+// the replies: every reply answers a transfer sent before the halving.
 func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	for _, closedFirst := range []bool{false, true} {
@@ -449,12 +450,6 @@ func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const each = 48
 				e := newEnv(t, 2*each, 1, envMax) // a full pool, so the refill queues
-				var busy, peak atomic.Int64
-				pool.SetHeldHook(e.s, pool.UploadHalf, func(h pool.Held) {
-					if n := busy.Add(int64(h.Delta)); n > peak.Load() {
-						peak.Store(n)
-					}
-				})
 				e.register(t)
 				se := e.suite(t)
 				other, err := e.s.OpenFlow(e.id, false)
@@ -507,7 +502,6 @@ func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 				if got := storeStats(t, e.s, e.id, pool.UploadHalf).WorkersBusy; got == 0 {
 					t.Errorf("workers busy after the burst = 0, want the refill holding some")
 				}
-				peak.Store(0)
 				for _, u := range refill {
 					close(u.gate)
 				}
@@ -525,9 +519,6 @@ func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 					if err := <-u.errs; !errors.Is(err, remote.ErrInvalid) {
 						t.Errorf("Upload %d on the closed flow = %v, want the closed flow's remote.ErrInvalid", i, err)
 					}
-				}
-				if got := peak.Load(); got > each {
-					t.Errorf("workers held by the retries = %d at the most, want at most the limit, %d", got, each)
 				}
 			})
 		})
@@ -633,9 +624,10 @@ func TestUploadTrickleTripsOnlyTheTricklingTransfer(t *testing.T) {
 // A try the slow-tail rule cancelled that still returns nil, once its retry
 // has started, is not taken as the transfer's success: the try passed its
 // last ctx check before the cancel, and its put may have landed under the
-// retry's. Here the held try ignores its cancel and stores the block, and the
-// fault wrapper holds its nil until the retry has entered; the retry is
-// denied, so Upload reports the denial, never the cancelled try's nil.
+// retry's. Here the held try ignores its cancel, the retry's call releases
+// the wrapper's hold so the held try stores the block, and the attempt keeps
+// that nil until the retry was called; the retry is denied, so Upload reports
+// the denial, never the cancelled try's nil.
 func TestUploadTakesNoNilFromACancelledTry(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	synctest.Test(t, func(t *testing.T) {

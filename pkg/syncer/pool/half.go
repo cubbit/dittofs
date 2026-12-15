@@ -291,9 +291,6 @@ func (h *half) closeFlow(f *flow) {
 // counting the bytes it moves, and returns attempt's error as it is. inStore
 // is as transfer's.
 func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error, inStore func() time.Duration) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	cl, err := h.queue(ctx, f, c, size)
 	if err != nil {
 		return err

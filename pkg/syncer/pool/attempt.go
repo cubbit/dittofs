@@ -273,8 +273,8 @@ func (l *putLoop) ended(ctx context.Context, err error) error {
 //
 // decision: a floor, stall, trickle or first-byte trip takes a token like any
 // ErrTransient. RFC 3 §2.4's budget sentence names only RFC 4's errors; a trip
-// is reported as ErrTransient and retried within the same four
-// attempts, so it is read as that class here too. Exempt the syncer's own
+// is reported as ErrTransient and retried within the same
+// maxErrorAttempts, so it is read as that class here too. Exempt the syncer's own
 // trips if a store whose transfers trip on a slow link is seen with its
 // budget drained by them alone.
 //
@@ -456,8 +456,9 @@ func (l *putLoop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 // decision: the acknowledgement bound starts at the meter's first Sent and
 // is not restarted by bytes moved after it, so a codec that puts the block
 // again within one try, after an overlapping try's failed put, does so under
-// that one bound; a try the bound fails is an ordinary retry. Restart the bound at each such put's last byte if large
-// blocks on slow links are seen failing it.
+// that one bound; a try the bound fails is an ordinary retry. Restart the
+// bound at each such put's last byte if large blocks on slow links are seen
+// failing it.
 //
 // decision: the bound and the percentile are timers from Clock.After, which
 // cannot be stopped, so each try leaves up to three that fire unread after
@@ -492,7 +493,7 @@ func (l *putLoop) watch(tr *try, slow *time.Duration) (cut bool) {
 			sent, tail, ack = nil, nil, true
 			bound = h.clock.After(firstByteBound + 1)
 		case <-bound:
-			bound = nil
+			bound, tail = nil, nil // a tripped try is the trip's, never a slow tail
 			rule := firstByteTrip
 			if ack {
 				rule = ackTrip
