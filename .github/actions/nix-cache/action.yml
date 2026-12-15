@@ -81,8 +81,9 @@ runs:
         if jq -e '.nodes[] | select(.locked.type == "git"
               and ((.locked.url // "") | contains("git.linux-nfs.org"))
               and (.locked | has("revCount")))' flake.lock >/dev/null; then
-          echo "flake.lock records revCount for a git.linux-nfs.org input;" >&2
-          echo "Determinate Nix would shallow-fetch it, which git's dumb http cannot serve." >&2
+          echo "flake.lock records revCount for a git.linux-nfs.org input." >&2
+          echo "Delete that field from flake.lock: Determinate Nix would shallow-fetch" >&2
+          echo "the input, which git's dumb http cannot serve." >&2
           exit 1
         fi
 
