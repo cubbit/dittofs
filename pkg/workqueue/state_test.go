@@ -375,6 +375,32 @@ func TestBatchShape(t *testing.T) {
 	}
 }
 
+// A second post that pulls a pending key's due time earlier moves it ahead in
+// the batch: oldest due first holds after a merge too.
+func TestMergePullsKeyAhead(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newRig(t, newWorkload(), 3)
+	a, b, c := key(tenantA, 1), key(tenantA, 2), key(tenantA, 3)
+
+	r.post(a, 10*time.Second)
+	r.post(b, 20*time.Second)
+	r.post(c, 15*time.Second)
+	r.post(b, 5*time.Second)
+	r.clk.Advance(20 * time.Second)
+	r.s.Start()
+
+	got := r.batch()
+	if keys := []workqueue.Key{got.items[0].Key, got.items[1].Key, got.items[2].Key}; !slices.Equal(
+		keys,
+		[]workqueue.Key{b, a, c},
+	) {
+		t.Errorf("batch keys = %v, want [%v %v %v]", keys, b, a, c)
+	}
+
+	got.finish()
+}
+
 // done moves its item's key at once: a slow item holds back no other.
 func TestDoneMovesKeyAtOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -637,6 +663,44 @@ func TestRebuildHidesStagedTenant(t *testing.T) {
 	b.finish()
 }
 
+// A second SetTenant for a tenant whose Rebuild still runs is refused and runs
+// no second Rebuild.
+func TestSetTenantDuringRebuildRefused(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	w := newWorkload()
+	r := newRig(t, w, 1)
+	started, hold := make(chan struct{}, 2), make(chan struct{})
+	w.rebuild = func(context.Context, workqueue.TenantID, func(workqueue.Item)) error {
+		started <- struct{}{}
+		<-hold
+
+		return nil
+	}
+
+	errc := make(chan error, 2)
+
+	go func() { errc <- r.s.SetTenant(context.Background(), r.src, tenantB, validTenant()) }()
+
+	within(t, started, "Rebuild start")
+
+	go func() { errc <- r.s.SetTenant(context.Background(), r.src, tenantB, validTenant()) }()
+
+	if err := within(t, errc, "second SetTenant return"); err == nil {
+		t.Error("second SetTenant = nil, want an error while the Rebuild runs")
+	}
+
+	close(hold)
+
+	if err := within(t, errc, "first SetTenant return"); err != nil {
+		t.Errorf("first SetTenant = %v, want nil", err)
+	}
+
+	if len(started) != 0 {
+		t.Error("a second Rebuild started, want one")
+	}
+}
+
 // A Rebuild error leaves the tenant absent, so a second SetTenant rebuilds.
 func TestRebuildErrorLeavesTenantAbsent(t *testing.T) {
 	prof.Watch(t, prof.Options{})
@@ -762,6 +826,30 @@ func TestNotBefore(t *testing.T) {
 
 	r.clk.Advance(time.Second)
 	r.batch().finish()
+}
+
+// A NotBefore too far off to add to the clock's elapsed time stays pending
+// instead of wrapping to a past due time.
+func TestFarNotBeforeStaysPending(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+
+	r := newRig(t, newWorkload(), 1)
+	r.s.Start()
+	r.clk.Advance(time.Second)
+
+	far := workqueue.Item{
+		Key:       key(tenantA, 1),
+		NotBefore: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if !r.s.Post(r.src, far) {
+		t.Fatal("Post = false, want true")
+	}
+
+	r.pass()
+
+	if st := r.stats(tenantA); st.Runs != 0 || st.Pending != 1 {
+		t.Errorf("Runs, Pending = %d, %d, want 0, 1", st.Runs, st.Pending)
+	}
 }
 
 // The dispatcher's one wait is for the earliest not-before of every tenant:

@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 )
@@ -275,14 +276,19 @@ func (s *Scheduler) source(src SourceID) *source {
 }
 
 // due converts a NotBefore, once, to the clock's Elapsed, so a step of the wall
-// clock moves no entry. A zero or past NotBefore is due now.
+// clock moves no entry. A zero or past NotBefore is due now, and a NotBefore
+// too far off to add stays at the largest due time instead of wrapping. The
+// wall clock is read first, so a pause between the two reads makes the entry
+// due late, never early.
 func (s *Scheduler) due(notBefore time.Time) time.Duration {
-	now := s.clk.Elapsed()
 	if notBefore.IsZero() {
-		return now
+		return s.clk.Elapsed()
 	}
 
-	return now + max(0, notBefore.Sub(s.clk.Now()))
+	wait := max(0, notBefore.Sub(s.clk.Now()))
+	now := s.clk.Elapsed()
+
+	return now + min(wait, math.MaxInt64-now)
 }
 
 // CancelTenant drops t's entries in src and cancels its Runs; it refuses t's

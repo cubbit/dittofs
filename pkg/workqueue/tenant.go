@@ -24,7 +24,8 @@ type source struct {
 // The tenant's own posts meanwhile are staged as entries are held, merging
 // repeated keys, and take effect when Rebuild returns nil. A Rebuild error
 // leaves the tenant absent, its staged entries dropped, so a second call
-// rebuilds it.
+// rebuilds it. A SetTenant for a tenant whose Rebuild still runs returns an
+// error and changes nothing, so the caller retries once the first returns.
 func (s *Scheduler) SetTenant(ctx context.Context, src SourceID, t TenantID, c Tenant) error {
 	s.mu.Lock()
 
