@@ -67,13 +67,13 @@ func jbHeld(b *testing.B) int64 {
 func jbRecoveryDir(b *testing.B, held int64, block int) string {
 	b.Helper()
 
-	dir, j, h, _ := jbOpen(b, 1)
+	dir, j, h, pool := jbOpen(b, 1)
 	id := journaltest.File(0)
 	p := make([]byte, block)
 
 	for off := int64(0); off < held; off += int64(block) {
 		n := min(int64(block), held-off)
-		if _, err := h.WriteAt(b.Context(), id, off, p[:n], 0); err != nil {
+		if err := jbWriteWait(b.Context(), pool, h, id, off, p[:n]); err != nil {
 			b.Fatalf("bench: write at %d: %v", off, err)
 		}
 	}
@@ -314,7 +314,7 @@ func jbJ9Files(b *testing.B) int {
 // FileID: the commit's latency is the write's and the sync's together, the
 // group commit's the row's other halves own.
 func BenchmarkJ9_SmallFileCommit(b *testing.B) {
-	_, _, h, _ := jbOpen(b, 1)
+	_, _, h, pool := jbOpen(b, 1)
 
 	files := jbJ9Files(b)
 	size := 4096
@@ -334,7 +334,7 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 		for i := range files {
 			id := ids[i]
 			start := time.Now()
-			if _, err := h.WriteAt(b.Context(), id, 0, p, 0); err != nil {
+			if err := jbWriteWait(b.Context(), pool, h, id, 0, p); err != nil {
 				b.Fatalf("bench: write file %d: %v", i, err)
 			}
 			if _, err := h.Sync(b.Context(), id); err != nil {
@@ -367,7 +367,7 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 // calls of one block — not the whole span, which the create pass wrote
 // untimed.
 func BenchmarkJ9_RandomOverwrites(b *testing.B) {
-	_, _, h, _ := jbOpen(b, 16)
+	_, _, h, pool := jbOpen(b, 16)
 
 	const block = 64 << 10
 	span := jbSizes(b).largeStream
@@ -385,7 +385,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	// rewrite and read it, the steady state the workload measures.
 	p := make([]byte, block)
 	for off := int64(0); off < span; off += block {
-		if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
+		if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
 			b.Fatalf("bench: the file's create write at %d: %v", off, err)
 		}
 	}
@@ -404,7 +404,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 		for range 64 {
 			off := int64(rng.IntN(int(span/block))) * block
 			start := time.Now()
-			if _, err := h.WriteAt(b.Context(), id, off, p, 0); err != nil {
+			if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
 				b.Fatalf("bench: the overwrite at %d: %v", off, err)
 			}
 			overwrites = append(overwrites, time.Since(start))
