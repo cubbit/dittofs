@@ -1473,6 +1473,64 @@
           "refId": "B"
         }
       ]
+    },
+    {
+      "id": 24,
+      "type": "timeseries",
+      "title": "Sign-in attempts by protocol, mechanism and outcome",
+      "description": "Sign-in attempts per second, by protocol, mechanism and outcome. These count attempts, not distinct users. ok is a successful sign-in; a rise in failure outcomes such as logon_failure (including NTLM turned off), disabled, invalid, unknown_domain, throttled, replay or no_pac may indicate a client, directory or credential problem; throttled or replay can also mean password guessing or a replayed ticket. unavailable means the attempt could not be decided, such as a store, keytab, secret provider, directory or domain controller fault, or the node not being ready. Not filtered by the Protocol picker: sign-ins are labelled nfs or smb, and SMB sign-ins will appear here when the SMB adapter signs in. No label carries a user or principal name. A series starts at its first attempt, so rate() cannot show a new outcome until it recurs.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 83
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (protocol, mechanism, outcome) (rate(dittofs_identity_authentications_total{instance=~\"$instance\",pid=~\"$node\"}[$__rate_interval]))",
+          "legendFormat": "{{protocol}} {{mechanism}} {{outcome}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

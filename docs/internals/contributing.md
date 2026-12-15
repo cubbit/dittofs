@@ -490,7 +490,8 @@ and can't hang a scrape on a stuck mount.
 adapter from the node's own `dittofs_*` series: requests in flight, caches,
 request rate, throughput, per-stage wire latency, per-operation service
 latency and per-operation service calls. The errors and refusals row adds
-per-operation service errors and the service error ratio per protocol.
+per-operation service errors, the service error ratio per protocol and
+sign-in attempts by protocol, mechanism and outcome.
 
 `70. Metadata Store` (`70-metadata-store.json`) shows the metadata store's
 process series (memory, CPU, goroutines and threads, descriptors, GC), its
