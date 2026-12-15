@@ -23,7 +23,9 @@ import (
 // share's root's parent the pseudo directory the share is mounted in for a
 // caller that sees the pseudo-filesystem, else the root itself. A pseudo
 // directory's names are the pseudo-filesystem's. The caller needs traverse on
-// dir; a dir that is no directory is refused ErrNotDir, a TypeError.
+// dir; a dir that is no directory is refused ErrNotDir, a TypeError. A
+// HostCall Lookup, MNT's walk below a share's root, meets none of the share's
+// minimums, as its Root does.
 func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, name []byte) (vfs.Handle, vfs.File, error) {
 	ctx, done, err := fs.enter(ctx)
 	if err != nil {
@@ -33,7 +35,7 @@ func (fs *Filesystem) Lookup(ctx context.Context, c vfs.Call, dir vfs.Handle, na
 	if pseudofs.IsHandle(dir) {
 		return fs.pseudoLookup(ctx, c, dir, name)
 	}
-	a, release, err := fs.admitHandle(ctx, c, dir)
+	a, release, err := fs.admitHandleFor(ctx, c, dir, hostMount)
 	if err != nil {
 		return nil, vfs.File{}, err
 	}

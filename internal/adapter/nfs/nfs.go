@@ -397,7 +397,7 @@ func tablesWith(d adapter.Deps, h *v4.Handlers, w wiring) (protocol.Tables, *nlm
 	return protocol.Tables{
 		V3:    v3.Table(&v3.Handlers{VFS: h.VFS, Reads: h.Reads}),
 		V4:    v4.Table(h),
-		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger}),
+		Mount: mount.Table(&mount.Handlers{VFS: d.VFS, Log: d.Logger, Ticks: w.ticks}),
 		NLM:   nlm.Table(nh),
 		NSM:   nsm.Table(&nsm.Handlers{VFS: d.VFS}),
 	}, nh

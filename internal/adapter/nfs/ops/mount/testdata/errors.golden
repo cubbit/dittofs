@@ -3,7 +3,7 @@
 # the status (RFC 21 section 11.5). Rewrite with go test -update, and
 # review the diff against the RFC.
 
-vfs: no such entry -> MNT3ERR_ACCES
+vfs: no such entry -> MNT3ERR_NOENT -> vfs: no such entry
 vfs: entry exists -> SYSTEM_ERR
 vfs: directory not empty -> SYSTEM_ERR
 vfs: not a directory -> MNT3ERR_NOTDIR
@@ -21,7 +21,7 @@ vfs: unlock of a range the owner does not hold -> SYSTEM_ERR
 vfs: deny mode conflict -> SYSTEM_ERR
 vfs: file is delete pending -> SYSTEM_ERR
 vfs: in grace period -> SYSTEM_ERR
-vfs: retry shortly -> no reply
+vfs: retry shortly -> MNT3ERR_ACCES
 vfs: lock waits, granted through LockWaitOver -> SYSTEM_ERR
 vfs: flavour not admitted by the share -> AUTH_ERROR AUTH_TOOWEAK -> vfs: flavour not admitted by the share
 vfs: state cannot be used as given -> SYSTEM_ERR
@@ -42,15 +42,15 @@ vfs: quota exceeded: share -> SYSTEM_ERR
 vfs: quota exceeded: project -> SYSTEM_ERR
 vfs: quota exceeded: user -> SYSTEM_ERR
 vfs: quota exceeded: group -> SYSTEM_ERR
-vfs: retry shortly: recall -> no reply
-vfs: retry shortly: clone -> no reply
-vfs: retry shortly: conflict -> no reply
-vfs: retry shortly: frozen -> no reply
-vfs: retry shortly: capacity -> no reply
-vfs: retry shortly: commit -> no reply
-vfs: retry shortly: resources -> no reply
-vfs: retry shortly: journal -> no reply
-vfs: retry shortly: frozen, moved away -> no reply
+vfs: retry shortly: recall -> MNT3ERR_ACCES
+vfs: retry shortly: clone -> MNT3ERR_ACCES
+vfs: retry shortly: conflict -> MNT3ERR_ACCES
+vfs: retry shortly: frozen -> MNT3ERR_ACCES
+vfs: retry shortly: capacity -> MNT3ERR_ACCES
+vfs: retry shortly: commit -> MNT3ERR_ACCES
+vfs: retry shortly: resources -> MNT3ERR_ACCES
+vfs: retry shortly: journal -> MNT3ERR_ACCES
+vfs: retry shortly: frozen, moved away -> MNT3ERR_ACCES
 vfs: state cannot be used as given: client in use -> SYSTEM_ERR
 vfs: state cannot be used as given: client busy -> SYSTEM_ERR
 vfs: state cannot be used as given: record changed -> SYSTEM_ERR

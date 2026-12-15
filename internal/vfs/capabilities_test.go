@@ -41,14 +41,13 @@ func eachCase(t *testing.T, x vfs.Caps, fn func(t *testing.T, c vfs.Caps, set bo
 }
 
 // HostCall lowers a share's minimums only for the calls a host's mount or
-// lock service makes: Root and ListShares meet none, a lock call, a GetAttr
-// and an open meet MinProof lowered to Claimed and no MinProtection, and a
-// SetAttr or a Write, which no such service calls, is ErrInvalid, as is any
-// other call
-// naming the share, or any call with a Session, which no mount or lock
-// service has, is ErrInvalid. Without it the same call meets the share's own
-// minimums. The share asks a ticket with integrity; the caller signed in
-// with a secret and nothing protected.
+// lock service makes: Root, ListShares and Lookup meet none, a lock call, a
+// GetAttr and an open meet MinProof lowered to Claimed and no MinProtection,
+// and a SetAttr or a Write, which no such service calls, is ErrInvalid, as is
+// any other call naming the share, or any call with a Session, which no mount
+// or lock service has, is ErrInvalid. Without it the same call meets the
+// share's own minimums. The share asks a ticket with integrity; the caller
+// signed in with a secret and nothing protected.
 func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 	pastMinimums := errors.New("past the minimums: refused later, not ErrWrongSecurity")
 	eachCase(t, vfs.HostCall, func(t *testing.T, caps vfs.Caps, set bool) {
@@ -72,6 +71,10 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 		calls := map[string]func(c vfs.Call) error{
 			"Root": func(c vfs.Call) error {
 				_, _, err := s.Root(ctx, c, vfs.ShareRef{Path: "/data"})
+				return err
+			},
+			"Lookup": func(c vfs.Call) error {
+				_, _, err := s.Lookup(ctx, c, s.fs.Root, []byte("f"))
 				return err
 			},
 			"ListShares": func(c vfs.Call) error {
@@ -103,7 +106,7 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 			},
 		}
 		all := func(err error) map[string]error {
-			return map[string]error{"Root": err, "ListShares": err, "TestLock": err, "Open": err, "GetAttr": err, "SetAttr": err, "Write": err}
+			return map[string]error{"Root": err, "Lookup": err, "ListShares": err, "TestLock": err, "Open": err, "GetAttr": err, "SetAttr": err, "Write": err}
 		}
 		cases := []struct {
 			name string
@@ -119,9 +122,9 @@ func TestHostCallLowersTheMinimumsOnlyForItsCalls(t *testing.T) {
 				c    vfs.Call
 				want map[string]error
 			}{
-				{"at a secret", secret, map[string]error{"Root": nil, "ListShares": nil, "TestLock": nil, "Open": nil, "GetAttr": nil, "SetAttr": vfs.ErrInvalid, "Write": vfs.ErrInvalid}},
+				{"at a secret", secret, map[string]error{"Root": nil, "Lookup": nil, "ListShares": nil, "TestLock": nil, "Open": nil, "GetAttr": nil, "SetAttr": vfs.ErrInvalid, "Write": vfs.ErrInvalid}},
 				{"with a session", withSession, all(vfs.ErrInvalid)},
-				{"proving nothing", none, map[string]error{"Root": pastMinimums, "ListShares": vfs.ErrWrongSecurity, "TestLock": vfs.ErrWrongSecurity, "Open": vfs.ErrWrongSecurity, "GetAttr": vfs.ErrWrongSecurity, "SetAttr": vfs.ErrInvalid, "Write": vfs.ErrInvalid}},
+				{"proving nothing", none, map[string]error{"Root": pastMinimums, "Lookup": pastMinimums, "ListShares": vfs.ErrWrongSecurity, "TestLock": vfs.ErrWrongSecurity, "Open": vfs.ErrWrongSecurity, "GetAttr": vfs.ErrWrongSecurity, "SetAttr": vfs.ErrInvalid, "Write": vfs.ErrInvalid}},
 			}
 		}
 		for _, tc := range cases {
