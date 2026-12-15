@@ -764,8 +764,13 @@ type removalProofRef struct {
 // caller holds mu.
 func (st *stream) noteRemovalLocked(file core.FileID, loc segment.Location, seq core.Seq) {
 	cur, ok := st.removals[file]
-	if ok && cur.seq == seq && cur.loc == loc {
-		return
+	if ok {
+		if seq < cur.seq {
+			return
+		}
+		if seq == cur.seq && loc == cur.loc {
+			return
+		}
 	}
 	if st.removalsLen == removalProofHistory {
 		ev := st.removalsRing[st.removalsHead]

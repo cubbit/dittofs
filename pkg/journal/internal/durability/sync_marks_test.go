@@ -881,3 +881,43 @@ func TestRemovalProofsStayBounded(t *testing.T) {
 		t.Fatal("the newest removal proof was evicted")
 	}
 }
+
+// TestRemovalProofsKeepNewerSequence checks a late-completing older removal
+// cannot overwrite the proof of a newer removal for the same file.
+func TestRemovalProofsKeepNewerSequence(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	f := file(1)
+	newer := segment.Location{Segment: 2, Off: 100, Len: format.RecordHeaderSize}
+	older := segment.Location{Segment: 3, Off: 200, Len: format.RecordHeaderSize}
+	st.mu.Lock()
+	st.noteRemovalLocked(f, newer, 6)
+	st.noteRemovalLocked(f, older, 5)
+	got := st.removals[f]
+	st.mu.Unlock()
+	if got.seq != 6 || got.loc != newer {
+		t.Fatalf("removal proof = %+v, want newer seq 6 at %+v", got, newer)
+	}
+}
+
+// TestRemovalProofEvictionKeepsAnUpdatedFile checks evicting a file's older
+// ring entry does not drop the proof a later update installed.
+func TestRemovalProofEvictionKeepsAnUpdatedFile(t *testing.T) {
+	st := newStream(&Durability{}, 0)
+	f := file(1)
+	first := segment.Location{Segment: 1, Off: 48, Len: format.RecordHeaderSize}
+	second := segment.Location{Segment: 2, Off: 48, Len: format.RecordHeaderSize}
+	st.mu.Lock()
+	st.noteRemovalLocked(f, first, 1)
+	st.noteRemovalLocked(f, second, 2)
+	for i := 1; i < removalProofHistory; i++ {
+		var b [16]byte
+		b[0], b[2], b[3] = byte(i), byte(i>>8), 0xaa
+		loc := segment.Location{Segment: core.SegmentID(3 + i/8), Off: int64(i%8) * format.RecordHeaderSize, Len: format.RecordHeaderSize}
+		st.noteRemovalLocked(core.NewFileID(b), loc, core.Seq(10+i))
+	}
+	got, kept := st.removals[f]
+	st.mu.Unlock()
+	if !kept || got.seq != 2 || got.loc != second {
+		t.Fatalf("updated proof = %+v kept=%v after its first ring entry evicted, want seq 2 at %+v", got, kept, second)
+	}
+}
