@@ -112,7 +112,7 @@ nfpms:
     description: DittoFS server daemon — modular virtual filesystem with pluggable storage backends
     license: MIT
     formats: [deb, rpm, archlinux]
-    bindir: /usr/local/bin
+    bindir: /usr/bin
     contents:
       - src: scripts/packaging/dfs.service
         dst: /usr/lib/systemd/system/dfs.service
@@ -131,7 +131,7 @@ nfpms:
     description: DittoFS CLI client — remote management for DittoFS servers
     license: MIT
     formats: [deb, rpm, archlinux]
-    bindir: /usr/local/bin
+    bindir: /usr/bin
 
 checksum:
   name_template: 'checksums.txt'

@@ -53,6 +53,15 @@ node. Run `dfs init` once before `systemctl enable --now dfs`. The steps are in
 [Run it under systemd](#run-it-under-systemd). Scoop installs no unit: run `dfs init`
 and then `dfs start` yourself.
 
+The packages install `dfs` and `dfsctl` to `/usr/bin`. Older packages (those for which
+`dpkg -L dfs` lists `/usr/local/bin/dfs`) installed them to `/usr/local/bin`, and the
+`.deb` owned that folder, so upgrading from one deletes `/usr/local/bin` once if nothing
+else is left in it. Recreate it with
+`sudo mkdir -p /usr/local/bin` if other tools need it. After the upgrade, a command
+that names `/usr/local/bin/dfs`, such as a `setcap` or a drop-in's `ExecStart`, must
+name `/usr/bin/dfs`. A `dfs` the install script put in `/usr/local/bin` comes first on
+the usual `PATH` and hides the package's: remove it.
+
 ### Debian / Ubuntu (APT)
 
 ```bash
@@ -499,7 +508,7 @@ without running as root:
 ```bash
 dfsctl adapter set nfs --setting port=2049
 dfsctl adapter set smb --setting port=445
-sudo setcap 'cap_net_bind_service=+ep' /usr/local/bin/dfs
+sudo setcap 'cap_net_bind_service=+ep' "$(command -v dfs)"
 ```
 
 Under systemd, add `AmbientCapabilities=CAP_NET_BIND_SERVICE` to the `[Service]`
@@ -582,7 +591,8 @@ pkill -TERM -x dfs
 If you installed the older Homebrew formula rather than the cask, use
 `brew uninstall cubbit/tap/dfs cubbit/tap/dfsctl`.
 
-Removing the `.deb` also removes `/usr/local/bin` if it is left empty. Recreate it with
+Removing an older `.deb`, one for which `dpkg -L dfs` lists `/usr/local/bin/dfs`, also
+removes `/usr/local/bin` if it is left empty. Recreate it with
 `sudo mkdir -p /usr/local/bin` if other tools need it.
 
 To remove the package sources too:
