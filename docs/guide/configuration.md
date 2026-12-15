@@ -28,6 +28,7 @@ For the first setup, follow [Getting started](getting-started.md) instead.
 - [Checking a config file](#the-commands)
 - [The management API and settings](#the-management-api)
 - [Remote stores](#remote-stores)
+- [Declaring records in a provisioning file](#the-provisioning-file)
 
 ## A first config file
 
@@ -158,7 +159,7 @@ Every key the file accepts. `<role>` is `protocol` or `storage`, so
 | `api.socket` | path | `dfs.sock` in the runtime directory | The API's local socket, created with mode `0600`. `dfsctl login --server` takes this path. A path longer than the system's socket limit (about 104 to 108 bytes) is refused. |
 | `metrics.listen` | `ip:port`, or `off` | `127.0.0.1:9090` | The Prometheus metrics address. Off loopback it is served over the API's TLS. `off` is the only way to turn it off, in the file and in the environment, since a YAML null and an empty variable both mean not set; but see [above](#not-working-as-documented-yet). |
 | `sidecars.rpcbind.socket` | path | `/run/rpcbind.sock` | The host rpcbind's local socket. While NFS serves, the node registers MOUNT 3, NLM 4 and NSM 1 there, so an NFSv3 client finds them, and unregisters them when NFS stops. No socket at the path means the host runs no rpcbind, and nothing is registered. A mapping another process holds is left alone and named in the `sidecar_failed` condition: a host that serves NFSv3 locks must not run its own `rpc.statd`, which holds NSM. |
-| `provisioning.file` | path | none | A provisioning file the node applies at every start, before it reads its records: the records it declares are created or replaced and marked managed. A file the node refuses stops the start, the error naming the item and the reason, and changes nothing. `dfsctl node reload-provisioning <node>`, an operation, or `SIGHUP` to `dfs start` applies it again; a refused reload leaves the records as they were and raises `provisioning_refused`. Unset, no file is applied. |
+| `provisioning.file` | path | none | A provisioning file the node applies at every start, before it reads its records, and on a reload; see [The provisioning file](#the-provisioning-file). Unset, no file is applied. |
 | `logging.level` | `debug`, `info`, `warn`, `error` | `info` | The log level, in lower case. |
 | `logging.format` | `text` or `json` | `text` | The log format. |
 | `logging.output` | `stdout`, `stderr` or a path | `dittofs.log` in the state directory | Where logs go. |
@@ -808,3 +809,139 @@ another type (a private key, say), a corrupted block or stray text is refused wh
 it is written and again when the node starts, naming the block's position, for
 example `trust_roots: block 2 is not a well-formed PEM block`. A malformed CA is
 caught there, not later as connections that fail.
+
+## The provisioning file
+
+A provisioning file declares records the management API would otherwise create:
+settings, remote stores, namespaces, users, groups, shares, grants and quotas. A
+server or a test then starts in a known state without a script of API calls, and
+the file can be kept under version control. Name it with `provisioning.file` in the
+config file:
+
+```yaml
+provisioning:
+  file: /etc/dittofs/provisioning.yaml
+```
+
+This file declares a remote store, a namespace on it, a user, a share in the
+namespace, the user's grant on the share, and an installation setting:
+
+<!-- provisioning-example -->
+```yaml
+source: site
+revision: 1
+settings:
+  open_state.lease: 20s
+stores:
+  main:
+    credential: {env: STORE_CREDENTIAL}
+    settings:
+      remote.endpoint: https://s3.example.com
+      remote.bucket: dittofs-data
+      remote.materials: {key_file: /etc/dittofs/master.key}
+namespaces:
+  data:
+    store: main
+    settings:
+      remote.prefix: data/
+      encrypts: false
+users:
+  alice: {}
+shares:
+  photos:
+    namespace: data
+    path: /photos
+    export_policy:
+      flavors: [sys]
+      clients: [{cidr: 10.0.0.0/8, access: read-write}]
+grants:
+  photos:
+    - user: alice
+      access: read-write
+```
+
+Each kind is a map keyed by the record's name in the file: a user's, group's or
+share's own name, and for a store or a namespace a name the file gives it. Grants
+and quotas are a list under their share's name, each item naming its principal with
+`user` or `group`, since a user and a group may share a name; a share's own quota is
+its item's `quota`. An item takes the fields the API's create takes, and refers to
+another item by that name, never by an ID: the namespace names its store `main`,
+the share its namespace `data`, the grant its share `photos` and its user `alice`.
+Settings sit under the scope they are written at, by their whole key.
+
+Declaring a store writes its record; see [Remote stores](#remote-stores) for what
+the node does with it on this version.
+
+**Declare every record the file refers to.** The node resolves each name when it
+applies the file. A name that resolves to no record the store holds or the file
+declares refuses the whole file, naming the missing record. So a file that refers
+to a record it does not declare, such as a user created through the API, is
+refused once an API call deletes or renames that record.
+
+**Secrets are named, never written.** A store's credential is named with `env`, an
+environment variable of the `dfs start` process, or `file`, a file on the host,
+holding the JSON `{"access_key_id": ..., "secret_access_key": ...}`. Applying the
+file seals the value into the store as `dfsctl store create` does; the file itself
+holds no value. A value written into the file is refused.
+
+### Applying and reloading
+
+The node applies the file at every start, before it reads its records. Reload it
+with:
+
+```console
+$ dfsctl node reload-provisioning <node-id>
+```
+
+Only an `admin` can start a reload, which runs as an operation; `kill -HUP` to the
+`dfs start` process reloads too. The node does not watch the file, so an edit
+applies only at the next reload or start.
+
+Applying is a merge: a declared record that is absent is created, one that differs
+is replaced, and records the file never declared are left alone. The whole file
+is checked first, and a file with one bad item is refused whole:
+
+- at start, the node refuses to start, the error naming the item and the reason;
+- on a reload, every record stays as it was, `/api/v1/health` shows
+  `provisioning_refused` naming the item until a file applies, and a reload
+  through `dfsctl` fails its operation with the same.
+
+A change the API would refuse refuses the file the same way: a bound setting
+changed once its store or namespace holds content, for instance.
+
+### Source and revision
+
+`source` names the file, and stays the same across edits. `revision` is a positive
+number: **raise it with every edit.** The node refuses:
+
+- a revision below the one it last applied (`stale`), so a node restarted with an
+  older copy never reverts a newer edit;
+- the revision it last applied with other content (`same_revision`).
+
+Every record the file writes is marked managed by its source, and `GET` on it shows
+`"managed": {"source": "site", "revision": 1}`. The API refuses to change or delete
+a managed record, answering `409 managed` and naming the source: change the file
+and reload. Operations the API allows still run on a managed record, since they
+write what the system records rather than what the file declares: `dfsctl share
+quiesce` and `resume`, for example. A file that declares such a field, a `status`,
+is refused.
+
+A field that is set only when a record is created, such as a share's `namespace`
+or `case_sensitivity`, is not changed by a later file. A file that states it
+otherwise applies the rest and shows `provisioning_refused` naming the field and
+both values, until the file is brought back in line. A share's `export_policy` and
+`root` are read only when the share is created too, but are not reported: change
+them afterwards through the API, whose export-policy resource a managed share keeps
+open.
+
+### Removing a record
+
+A record taken out of the file stays, and is no longer managed, so the API can
+change it again. With `prune: true` in the file it is deleted instead, as its API
+delete would: a share's removal runs as an operation, and `prune_snapshots`,
+`refuse` (the default), `delete` or `detach`, says what happens to its snapshots.
+A delete the API refuses leaves the record managed; it does not refuse the file.
+A namespace pruned in the same reload as its last share stays until that share's
+removal ends, and goes on a later reload, its store on the one after. A file that
+drops a record and declares another under the same name in one revision is
+refused: drop it in one revision, declare the new one in the next.
