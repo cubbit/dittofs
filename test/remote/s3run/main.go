@@ -4,7 +4,8 @@
 // variables, and never prints them.
 //
 //	s3run create LEDGER     create a bucket of the run's own, recording its name in LEDGER first; print the name
-//	s3run remove LEDGER     remove every bucket LEDGER lists, with every object in it
+//	s3run remove LEDGER     remove every bucket LEDGER lists, with every object in it, when LEDGER's
+//	                        endpoint and region are the variables'
 //	s3run check FILE NAME   exit 0 when FILE holds neither key, raw or URL-encoded, no signature and no
 //	                        DITTOFS_TEST_S3_PLANT; 1 when it holds one, saying so under NAME alone; 2 when
 //	                        the check cannot run. The caller deletes FILE on any exit but 0.
@@ -13,9 +14,10 @@
 // compare 0 against non-zero only, and treat non-zero as a failure.
 //
 // create and remove read the endpoint and region from DITTOFS_TEST_S3_ENDPOINT and
-// DITTOFS_TEST_S3_REGION. remove reaches only the buckets LEDGER lists, in the shapes
-// runs make (ours), which create
-// and s3fault's createBucket record there before making each one.
+// DITTOFS_TEST_S3_REGION. A new ledger's first line is header's, naming them, so
+// remove reaches only the buckets LEDGER lists, in the shapes runs make (ours), on
+// the service they were made on. create and s3fault's createBucket record each
+// bucket there before making it.
 package main
 
 import (
@@ -169,12 +171,46 @@ func client(id, key string, lookup func(string) string) (*s3.Client, string, err
 	}), region, nil
 }
 
+// header is a ledger's first line, naming the service its buckets are made
+// on. A bucket name holds no space, so no name reads as one.
+func header(lookup func(string) string) string {
+	return "endpoint " + lookup("DITTOFS_TEST_S3_ENDPOINT") + " " + lookup("DITTOFS_TEST_S3_REGION")
+}
+
+// sameService reports why lines, a ledger's, may not be acted on through the
+// variables lookup reads: no header, or another service's. Empty when they may.
+func sameService(lines []string, lookup func(string) string) string {
+	want := header(lookup)
+	switch {
+	case len(lines) == 0 || !strings.HasPrefix(lines[0], "endpoint "):
+		return "the ledger names no endpoint, so the service its buckets are on is unknown"
+	case lines[0] != want:
+		return fmt.Sprintf("the ledger's buckets are on %q, not on the variables' %q: set the variables the run had", strings.TrimPrefix(lines[0], "endpoint "), strings.TrimPrefix(want, "endpoint "))
+	}
+	return ""
+}
+
 // create makes a bucket named runPrefix and random hex, recorded in ledger
-// before the request, so a create whose reply is lost is still removed.
+// before the request, so a create whose reply is lost is still removed. A
+// ledger it starts gets header's line first; one already there must name the
+// same service.
 func create(ledger, id, key string, lookup func(string) string, stdout, stderr io.Writer) int {
 	c, region, err := client(id, key, lookup)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: %v\n", err)
+		return failed
+	}
+	lines, err := readLines(ledger)
+	if err == nil && len(lines) == 0 {
+		err = s3fault.Record(ledger, header(lookup))
+		lines = []string{header(lookup)}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "s3run: reading or starting the ledger: %v\n", err)
+		return failed
+	}
+	if why := sameService(lines, lookup); why != "" {
+		_, _ = fmt.Fprintf(stderr, "s3run: %s; no bucket created\n", why)
 		return failed
 	}
 	var b [nameBytes]byte
@@ -199,15 +235,22 @@ func create(ledger, id, key string, lookup func(string) string, stdout, stderr i
 }
 
 // remove removes each bucket ledger lists, and goes on past one it cannot.
+// It refuses a ledger naming no service, or another than the variables', as
+// a bucket another service answers missing would read as removed.
 func remove(ledger, id, key string, lookup func(string) string, stderr io.Writer) int {
-	names, err := readLines(ledger)
+	lines, err := readLines(ledger)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: reading the ledger: %v\n", err)
 		return failed
 	}
-	if len(names) == 0 {
+	if len(lines) == 0 {
 		return clean
 	}
+	if why := sameService(lines, lookup); why != "" {
+		_, _ = fmt.Fprintf(stderr, "s3run: %s; nothing removed, the ledger kept\n", why)
+		return failed
+	}
+	names := lines[1:]
 	c, _, err := client(id, key, lookup)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "s3run: %v; buckets kept: %s\n", err, strings.Join(names, " "))

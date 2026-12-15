@@ -353,6 +353,9 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 	if t.Ledger == "" {
 		return Target{}, fmt.Errorf("%s is not set: a production run keeps a ledger of the buckets it makes, so it never lists the account's; run it through test/remote/run.sh", envLedger)
 	}
+	// decision: a production run no longer sweeps, so the sweep's reason for
+	// this cap is gone; it is kept only as a bound on a run's bill. Lift it
+	// once a production run needs longer.
 	if err := checkTimeout(timeout); err != nil {
 		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
 	}

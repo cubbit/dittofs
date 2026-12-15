@@ -122,7 +122,7 @@ func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
 		"dittofs-test-abcdefghijklmnopqrstuvwxy", "dittofs-test-abcdefghijklmnopqrstuvwxy1",
 	} {
 		ledger := filepath.Join(dir, "ledger")
-		if err := os.WriteFile(ledger, []byte(name+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(ledger, []byte(header(lookup)+"\n"+name+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var stderr bytes.Buffer
@@ -136,15 +136,63 @@ func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
 	// leaves the ledger as it was.
 	ledger := filepath.Join(dir, "ledger")
 	const name = "dittofs-run-0123456789abcdef"
-	if err := os.WriteFile(ledger, []byte(name+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(ledger, []byte(header(lookup)+"\n"+name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
 	if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "removing bucket "+name) {
 		t.Errorf("remove of %s on a dead endpoint: exit %d, stderr %q; want %d from removing the bucket", name, got, stderr.String(), failed)
 	}
-	if data, err := os.ReadFile(ledger); err != nil || string(data) != name+"\n" {
+	if data, err := os.ReadFile(ledger); err != nil || string(data) != header(lookup)+"\n"+name+"\n" {
 		t.Errorf("ledger after a failed remove: %q, %v; want it kept, listing %s", data, err, name)
+	}
+}
+
+// create starts a ledger with the service's endpoint and region, before the
+// bucket it records; remove refuses a ledger naming another service, or none,
+// before any request, and leaves it as it was.
+func TestRemoveRefusesAnotherServicesLedger(t *testing.T) {
+	// An address nothing listens on, so create's request fails after the
+	// ledger is written, and a request remove sent by mistake fails too.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := "https://" + l.Addr().String()
+	_ = l.Close()
+	made := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": endpoint, "DITTOFS_TEST_S3_REGION": "fr-par"})
+	ledger := filepath.Join(t.TempDir(), "ledger")
+	if got := run([]string{"create", ledger}, made, &bytes.Buffer{}, &bytes.Buffer{}); got != failed {
+		t.Fatalf("create on a dead endpoint: exit %d, want %d", got, failed)
+	}
+	lines, err := readLines(ledger)
+	if err != nil || len(lines) != 2 || lines[0] != "endpoint "+endpoint+" fr-par" || !ours(lines[1]) {
+		t.Fatalf("ledger create started: %q, %v; want the endpoint line, then one bucket of a run's shape", lines, err)
+	}
+	before, _ := os.ReadFile(ledger)
+
+	for _, c := range []struct {
+		name, endpoint, region, why string
+	}{
+		{"another endpoint", "https://s3.example.invalid", "fr-par", "not on the variables'"},
+		{"another region", endpoint, "nl-ams", "not on the variables'"},
+	} {
+		other := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": c.endpoint, "DITTOFS_TEST_S3_REGION": c.region})
+		var stderr bytes.Buffer
+		if got := run([]string{"remove", ledger}, other, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), c.why) {
+			t.Errorf("remove with %s: exit %d, stderr %q; want %d and %q", c.name, got, stderr.String(), failed, c.why)
+		}
+		if after, err := os.ReadFile(ledger); err != nil || !bytes.Equal(after, before) {
+			t.Errorf("ledger after remove with %s: %q, %v; want it as it was, %q", c.name, after, err, before)
+		}
+	}
+
+	if err := os.WriteFile(ledger, []byte(lines[1]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	if got := run([]string{"remove", ledger}, made, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "names no endpoint") {
+		t.Errorf("remove of a ledger with no endpoint line: exit %d, stderr %q; want %d and names no endpoint", got, stderr.String(), failed)
 	}
 }
 
