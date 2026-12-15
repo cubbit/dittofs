@@ -2052,16 +2052,11 @@ func workerTimeRow(t *testing.T, hold map[FlowKey]time.Duration, window time.Dur
 	// or unpaid debt and its running transfers' partial time, either side.
 	credited := map[FlowKey]time.Duration{}
 	for f := range hold {
-		credited[f] = held[f] + time.Duration(s.flows[f].fc[Background].deficit)
-		// A parked flow is owed what its rounds gave since it parked.
-		if fc := &s.flows[f].fc[Background]; fc.where == inWheel {
-			// Zero in its park round, whose credit is in its deficit already.
-			credited[f] += max(time.Duration(fc.given(0)), 0)
-		}
+		credited[f] = held[f] + s.Credit(f, Background)
 	}
 	for _, r := range runs {
 		held[r.e.Flow] += now - r.start
-		credited[r.e.Flow] += time.Duration(r.e.charge)
+		credited[r.e.Flow] += r.e.Charge()
 	}
 	lo, hi := FlowKey(1), FlowKey(1)
 	for f := range hold {
@@ -2544,5 +2539,42 @@ func emptiedStoreRow(t *testing.T, empty func(r *rig)) {
 		if order[i] == 1 || i > 0 && order[i] == order[i-1] {
 			t.Fatalf("dispatch %d went to flow %d again after its block, want flows 2 and 3 to alternate: order %v", i, order[i], order[:i+1])
 		}
+	}
+}
+
+// A parked flow's Credit rises by the quantum of each round its store ends
+// after its park round, whose credit is in its deficit already, while it is
+// parked and, once spliced back onto its ring, until its release: flow 1
+// overruns by three quanta and parks, and flow 2, alone on the ring, ends a
+// round at each Next after the first.
+func TestCreditCountsWhatAParkedFlowWasGiven(t *testing.T) {
+	r := newRig(t, 1<<20, 1<<20)
+	r.store(1, 1, 2)
+	r.add(1, Background, block, 2)
+	r.add(2, Background, block, 100)
+
+	r.over(r.nextOf(1), 3)
+	f, sc := r.fc(1, Background), r.sc(1, Background)
+	if f.where != inWheel {
+		t.Fatalf("flow 1 after an overrun of three quanta is at %d, want parked (%d)", f.where, inWheel)
+	}
+
+	parkRound, credit := sc.round, r.s.Credit(1, Background)
+	spliced := false
+	for e := r.next(); e.Flow != 1; e = r.next() {
+		r.s.Done(e, time.Duration(e.charge))
+		was, round := credit, sc.round
+		credit = r.s.Credit(1, Background)
+		want := time.Duration(q)
+		if round <= parkRound+1 {
+			want = 0 // within the park round, or at its end
+		}
+		if got := credit - was; got != want {
+			t.Fatalf("at flow round %d, parked at %d, flow 1's Credit rose by %v, want %v", round, parkRound, got, want)
+		}
+		spliced = spliced || !r.s.parked(f)
+	}
+	if !spliced {
+		t.Error("flow 1 was released with no round seen spliced back and not yet released")
 	}
 }
