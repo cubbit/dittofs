@@ -48,9 +48,12 @@ const (
 	// under the harness's two-minute grace before it sends SIGKILL.
 	TeardownTimeout = 90 * time.Second
 
+	// Timing bounds for probing the port and retrying rpc.nfsd 0.
 	listenTimeout = 500 * time.Millisecond
 	nfsdStopTries = 5
 	nfsdStopPause = time.Second
+
+	noMountdClaim = "-"
 )
 
 func (c Config) exportRoot() string { return filepath.Join(c.State, "export") }
@@ -261,7 +264,7 @@ func (c Config) writeClaim() error {
 	if err != nil {
 		return err
 	}
-	lines := []string{id, c.State, c.refExport(), c.dutExport(), "-"}
+	lines := []string{id, c.State, c.refExport(), c.dutExport(), noMountdClaim}
 	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
 	cerr := f.Close()
 	return errors.Join(werr, cerr)
@@ -297,7 +300,7 @@ func (c Config) readClaim() (claimInfo, bool) {
 	if len(lines) > 3 {
 		info.refExport, info.dutExport = lines[2], lines[3]
 	}
-	if len(lines) > 4 && lines[4] != "-" {
+	if len(lines) > 4 && lines[4] != noMountdClaim {
 		if pid, start, ok := parsePid(lines[4]); ok {
 			info.mountdPID, info.mountdStart = pid, start
 		}
@@ -308,6 +311,8 @@ func (c Config) readClaim() (claimInfo, bool) {
 	return info, true
 }
 
+// writeClaimInfo rewrites the host claim through a temporary file in the same
+// directory, preserving any identities it does not change.
 func (c Config) writeClaimInfo(info claimInfo) error {
 	p := c.claimPath()
 	f, err := os.CreateTemp(filepath.Dir(p), ".fsfuzz-nfs-claim-*")
@@ -315,7 +320,7 @@ func (c Config) writeClaimInfo(info claimInfo) error {
 		return err
 	}
 	tmp := f.Name()
-	mountd := "-"
+	mountd := noMountdClaim
 	if info.mountdPID > 0 && info.mountdStart != "" {
 		mountd = fmt.Sprintf("%d %s", info.mountdPID, info.mountdStart)
 	}
@@ -646,7 +651,17 @@ func Up(ctx context.Context, c Config) (env *fuzz.Env, err error) {
 				return nil, errors.Join(err, derr)
 			}
 			err = precondition(ctx)
-		} else if errors.Is(err, errNFSDRunning) && hasClaim {
+		} else if errors.Is(err, errNFSDRunning) && hasClaim && !claimed.markerOwned() {
+			// A stale claim from this boot whose threads are gone: clear the
+			// exports and mountd it still names, but never stop the running
+			// nfsd. Keep the claim while its state marker is this boot's in
+			// case another fixture is still starting.
+			_ = claimed.unmountAll(ctx)
+			_ = unexport(ctx, info.refExport)
+			_ = unexport(ctx, info.dutExport)
+			if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {
+				_ = syscall.Kill(info.mountdPID, syscall.SIGTERM)
+			}
 			_ = os.Remove(c.claimPath())
 		}
 		if err != nil {
@@ -742,8 +757,9 @@ func claimOwns(recorded, live []string) bool {
 	return false
 }
 
-// reclaimClaim clears a this-boot claim when its state directory is gone,
-// using the export paths and recorded identities the claim carries.
+// reclaimClaim clears a this-boot claim whose recorded nfsd threads are alive,
+// even when its state directory or marker is gone, using the claim's exports
+// and recorded identities.
 func reclaimClaim(ctx context.Context, old Config, info claimInfo) error {
 	_ = old.unmountAll(ctx)
 	if info.mountdPID > 0 && isMountd(info.mountdPID, info.mountdStart) {

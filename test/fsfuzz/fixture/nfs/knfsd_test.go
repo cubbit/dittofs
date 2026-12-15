@@ -309,6 +309,10 @@ func TestClaimRoundTrip(t *testing.T) {
 	if err := c.recordClaimNFSD([]string{"10:100", "11:101"}); err != nil {
 		t.Fatal(err)
 	}
+	mid, ok := c.readClaim()
+	if !ok || strings.Join(mid.threads, ",") != "10:100,11:101" || mid.mountdPID != 0 {
+		t.Fatalf("intermediate claim = %+v, %v; want threads with no mountd", mid, ok)
+	}
 	if err := os.MkdirAll(c.State, 0o700); err != nil {
 		t.Fatal(err)
 	}

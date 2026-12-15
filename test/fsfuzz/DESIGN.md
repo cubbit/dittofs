@@ -1400,8 +1400,9 @@ its mounts are unmounted, both exports unexported, and `rpc.nfsd 0` retried up t
 until port 2049 is quiet, keeping the ownership marker and host claim until both the port is
 quiet and the exports are gone. A later `fixture up` on the same boot, with any state directory
 under the same parent, reclaims a server a SIGKILL or live run left behind, when this boot's
-host claim names it or, without a claim, its own marker is this boot's and a recorded nfsd
-thread is still alive.
+host claim names it and a recorded nfsd thread is still alive or, without a claim, its own
+marker is this boot's and a recorded nfsd thread is still alive. A claim whose recorded threads
+are gone is not used to stop a running server.
 
 ### 12.2 Known divergences and the corpus
 
