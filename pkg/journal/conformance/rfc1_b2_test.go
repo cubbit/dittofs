@@ -41,11 +41,25 @@ import (
 // waits it is in, when a check can see a call waiting instead of timing it.
 const callWait = 10 * time.Second
 
+// heavyRepackWait bounds the repack of a test that holds 10^4 records at the
+// index bound. Its work is proportional to the record count, so it can
+// outlast the generic deadlock ceiling under the race detector without being
+// blocked; the test timeout remains the backstop.
+const heavyRepackWait = 60 * time.Second
+
 // within runs call on a goroutine of its own and returns its error. If call
 // has not returned within callWait, it abandons the fixture's journal and
 // fails the test, since closing the journal at cleanup would wait for the
 // blocked call and hang the run instead.
 func within(t *testing.T, f *journaltest.Fixture, what string, call func() error) error {
+	t.Helper()
+	return withinWait(t, f, what, callWait, call)
+}
+
+// withinWait is within with an explicit bound. A test whose single call does
+// a known heavy amount of work uses it; the generic ceiling stays for calls
+// that must return promptly.
+func withinWait(t *testing.T, f *journaltest.Fixture, what string, wait time.Duration, call func() error) error {
 	t.Helper()
 
 	done := make(chan error, 1)
@@ -53,9 +67,9 @@ func within(t *testing.T, f *journaltest.Fixture, what string, call func() error
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(callWait):
+	case <-time.After(wait):
 		f.Abandon()
-		t.Fatalf("%s did not return within %v", what, callWait)
+		t.Fatalf("%s did not return within %v", what, wait)
 		return nil
 	}
 }
@@ -524,13 +538,21 @@ func TestRFC1B_IndexBoundRefuses(t *testing.T) {
 	f.Share(1).Settle(journaltest.File(1), tr)
 	evict(t, f.Share(0), released[:1])
 
-	// Offload, release and repack the rest of file 0.
+	// Offload, release and repack the rest of file 0. One Release call carries
+	// every extent, so the file is re-tested once rather than once per extent.
 	markFile(t, f, released[1:])
+	byFile := map[journal.FileID][]journal.Extent{}
 	for _, w := range released[1:] {
-		freeExtent(t, f.Share(0), w.id, w.extent)
+		byFile[w.id] = append(byFile[w.id], w.extent)
+	}
+	for id, extents := range byFile {
+		if err := f.Share(0).Release(t.Context(), id, extents); err != nil {
+			stub(t, "Release", err)
+			t.Fatalf("release %d extents of file %d at the bound: %v", len(extents), id, err)
+		}
 	}
 	syncNow(t, f.Share(0), journaltest.File(0))
-	repackAll(t, f, journal.RepackScope{})
+	repackAll(t, f, journal.RepackScope{}, heavyRepackWait)
 	write(t, f.Share(0), journaltest.File(0), 1<<40, pattern("after", size))
 
 	// Back to the bound, then punches of one byte inside the one held extent.

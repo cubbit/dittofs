@@ -303,8 +303,12 @@ func headroom(t *testing.T, f *journaltest.Fixture) int64 {
 // that its background work is still landing. A pass that frees nothing before
 // anything was freed is retried while the idle seals may still be landing.
 // Each pass is bounded as within bounds a call.
-func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) int64 {
+func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope, wait ...time.Duration) int64 {
 	t.Helper()
+	bound := callWait
+	if len(wait) > 0 {
+		bound = wait[0]
+	}
 
 	// The idle sealer runs on a goroutine of its own, so the advance alone
 	// does not mean the segments it seals are sealed. Wait until it is
@@ -332,7 +336,7 @@ func repackAll(t *testing.T, f *journaltest.Fixture, scope journal.RepackScope) 
 	j := f.J
 	for freeing := 0; freeing < 256; {
 		var freed int64
-		err := within(t, f, "a repack pass", func() (err error) {
+		err := withinWait(t, f, "a repack pass", bound, func() (err error) {
 			freed, err = j.Repack(t.Context(), journaltest.FixtureMaxBytes, scope)
 			return err
 		})
