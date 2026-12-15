@@ -455,9 +455,9 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 		// decision: a name that isn't valid UTF-8 gets no issue, and the post
 		// says so on out: no regexp can hold it to find the test's issue, and
 		// the JSON request that opened one would carry the name with the bytes
-		// replaced, so each run would open another. A Go test's name is always valid, as go
-		// test -json replaces such bytes; a script suite's comes from its tool
-		// as it is. Post such a test under its name with the bytes replaced if
+		// replaced, so each run would open another. A Go test's name is always
+		// valid, as go test -json replaces such bytes; a script suite's comes
+		// from its tool as it is. Post such a test under its name with the bytes replaced if
 		// one ever flakes.
 		if !utf8.ValidString(name) {
 			_, _ = fmt.Fprintf(out, "%q isn't valid UTF-8, so no issue can name it: its flake isn't posted\n", name)
@@ -628,13 +628,13 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 }
 
 // testField is the value of body's Test field, "" when it has none or the
-// field names no test, so the title is read instead. Words with no letter or
-// digit, as - or ? is, are marks: a list's - or * before a name is skipped, and
-// a field of marks alone names no test. So does one whose first other word,
-// without the marks around it, as in `unknown` or n/a., is unknown, n/a or
-// none, in any case, which the flaky test's issue form allows, or the form's
-// own TestName, left in place. A _ is a name's own, so it stays, and TestName_
-// names a test.
+// field names no test, so the title is read instead. One list mark, -, * or +,
+// before the first word is skipped. The field names no test when that word
+// holds no letter or digit, as ? does, opens a parenthesis, as (see title)
+// does, or, without the marks around it, as in `unknown` or n/a., is unknown,
+// n/a or none, in any case, which the flaky test's issue form allows, or the
+// form's own TestName, left in place. A _ is a name's own, so it stays, and
+// TestName_ names a test.
 //
 // decision: a field whose first word is TestName, n/a or none names no test,
 // though a test could have that name: none has, and its issue would still be
@@ -644,11 +644,13 @@ func testField(body string) string {
 	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
 	letterOrDigit := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	words := strings.Fields(value)
-	i := slices.IndexFunc(words, func(w string) bool { return strings.ContainsFunc(w, letterOrDigit) })
-	if i < 0 {
+	if len(words) > 1 && slices.Contains([]string{"-", "*", "+"}, words[0]) {
+		words = words[1:]
+	}
+	if len(words) == 0 || !strings.ContainsFunc(words[0], letterOrDigit) || strings.HasPrefix(words[0], "(") {
 		return ""
 	}
-	first := strings.TrimFunc(words[i], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
+	first := strings.TrimFunc(words[0], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
 	placeholder := func(p string) bool { return strings.EqualFold(first, p) }
 	if first == "TestName" || slices.ContainsFunc([]string{"unknown", "n/a", "none"}, placeholder) {
 		return ""
