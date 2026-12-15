@@ -73,7 +73,7 @@ func jbRecoveryDir(b *testing.B, held int64, block int) string {
 
 	for off := int64(0); off < held; off += int64(block) {
 		n := min(int64(block), held-off)
-		if err := jbWriteWait(b.Context(), pool, h, id, off, p[:n]); err != nil {
+		if _, _, err := jbWriteWait(b.Context(), pool, h, id, off, p[:n]); err != nil {
 			b.Fatalf("bench: write at %d: %v", off, err)
 		}
 	}
@@ -334,7 +334,7 @@ func BenchmarkJ9_SmallFileCommit(b *testing.B) {
 		for i := range files {
 			id := ids[i]
 			start := time.Now()
-			if err := jbWriteWait(b.Context(), pool, h, id, 0, p); err != nil {
+			if _, _, err := jbWriteWait(b.Context(), pool, h, id, 0, p); err != nil {
 				b.Fatalf("bench: write file %d: %v", i, err)
 			}
 			if _, err := h.Sync(b.Context(), id); err != nil {
@@ -385,7 +385,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 	// rewrite and read it, the steady state the workload measures.
 	p := make([]byte, block)
 	for off := int64(0); off < span; off += block {
-		if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
+		if _, _, err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
 			b.Fatalf("bench: the file's create write at %d: %v", off, err)
 		}
 	}
@@ -404,7 +404,7 @@ func BenchmarkJ9_RandomOverwrites(b *testing.B) {
 		for range 64 {
 			off := int64(rng.IntN(int(span/block))) * block
 			start := time.Now()
-			if err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
+			if _, _, err := jbWriteWait(b.Context(), pool, h, id, off, p); err != nil {
 				b.Fatalf("bench: the overwrite at %d: %v", off, err)
 			}
 			overwrites = append(overwrites, time.Since(start))
