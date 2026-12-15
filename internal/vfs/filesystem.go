@@ -59,6 +59,10 @@ type Deps struct {
 	// Running reports whether the node has bound a share, which admission
 	// serves only then; nil: every share is served.
 	Running func(entity.ShareID) bool
+	// MovesAccess reports whether a read of share moves a file's access time
+	// under the relative policy (accessStale), asked on each read that would;
+	// nil: in every share.
+	MovesAccess func(entity.ShareID) bool
 }
 
 // Content is the engine's content methods, declared where the filesystem calls
@@ -189,6 +193,8 @@ type Filesystem struct {
 	joins    map[entity.ShareID]*join  // the calls counted against each share
 	running  func(entity.ShareID) bool // nil: every share is served
 
+	movesAccess func(entity.ShareID) bool // nil: a read moves the access time in every share
+
 	beforeShareRead func() // run by admission before it reads the share; nil but in tests
 	beforeBuild     func() // run by tree before it reads the share list to build; nil but in tests
 
@@ -259,6 +265,8 @@ func New(d Deps) (*Filesystem, error) {
 		marks:     openMark{d.Open.Opens()},
 		clock:     d.Clock,
 		retry:     grantRetry,
+
+		movesAccess: d.MovesAccess,
 		inflight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: "dittofs", Name: "vfs_inflight_calls",
 			Help: "Calls admitted and not yet answered: what a drain waits for.",

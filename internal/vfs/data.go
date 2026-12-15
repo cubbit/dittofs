@@ -78,7 +78,7 @@ func accessStale(f vfs.File, now time.Time) bool {
 }
 
 // accessed moves f's access time for a read of it through ref that just
-// succeeded, where the policy has it move, and answers the one the file then
+// succeeded, where the share's policy has it move, and answers the one the file then
 // holds. It asks the caller no right beyond the read's. A file in a read-only
 // share, an immutable one and one read through an open that suspends its
 // access time (RFC 14 §2.2) keep theirs. It runs under the read's hold of the
@@ -89,7 +89,8 @@ func accessStale(f vfs.File, now time.Time) bool {
 // where it was and fails nothing: the bytes were read. The next read tries
 // again.
 func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref vfs.OpenRef) time.Time {
-	if a.policy.ReadOnly || f.IsImmutable() || !accessStale(f, fs.clock.Now()) {
+	if a.policy.ReadOnly || f.IsImmutable() || !accessStale(f, fs.clock.Now()) ||
+		fs.movesAccess != nil && !fs.movesAccess(f.Share) {
 		return f.Access
 	}
 	suspended, err := fs.suspended(ctx, a, f, ref)

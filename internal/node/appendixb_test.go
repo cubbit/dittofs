@@ -399,6 +399,7 @@ var sectionSeeds = []entity.Setting{
 	{Scope: probeNamespace, Key: "remote.block_format_version", Value: []byte(`1`)},
 	{Scope: probeNamespace, Key: "encrypts", Value: []byte(`false`)},
 	{Scope: probeShare, Key: "journal_limit", Value: []byte(`0`)},
+	{Scope: probeShare, Key: "atime", Value: []byte(`"off"`)},
 }
 
 // putBeneathCheck writes row straight to the store at the current schema,
