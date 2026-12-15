@@ -266,11 +266,6 @@ type entry struct {
 	// by a full seal, never for one the seal named early — whose truncation
 	// may have failed and whose size cannot tell the two apart.
 	full bool
-	// repackOnly is true while every record charged to the segment is a repack
-	// copy: the segment was taken by a repack roll and no ordinary record has
-	// landed in it since. It keeps a zero-scope seal from re-sealing repack's
-	// own output, whose live header-only records would be copied every pass.
-	repackOnly bool
 	// held is the total record bytes the entries below hold for every share
 	// together — the running bound against size, not a derived sum.
 	held int64
@@ -671,17 +666,6 @@ func (s *Set) Take(id core.SegmentID) error {
 	return nil
 }
 
-// MarkRepackOnly records that segment id was taken by a repack roll, so its
-// records are repack copies until an ordinary append lands in it. A segment
-// not in the set is left alone.
-func (s *Set) MarkRepackOnly(id core.SegmentID) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if e, ok := s.segs[id]; ok {
-		e.repackOnly = true
-	}
-}
-
 // State returns the state of segment id in the set, or ErrNotInSet: what
 // the sealed, ended and charged paths need to know of one segment, read
 // without a walk of the set.
@@ -895,17 +879,6 @@ func (s *Set) Shrink(id core.SegmentID, size int64) error {
 // it, and let the retire and recycle paths fold them back into each share's
 // total before releasing its per-tag bytes.
 func (s *Set) AddRecord(id core.SegmentID, tag core.ShareTag, n, overhead int64) error {
-	return s.addRecord(id, tag, n, overhead, false)
-}
-
-// AddRepackRecord is AddRecord for a repack copy: it leaves the segment's
-// repack-only mark alone, so a zero-scope seal can tell repack's own output
-// from a segment ordinary writes have landed in.
-func (s *Set) AddRepackRecord(id core.SegmentID, tag core.ShareTag, n, overhead int64) error {
-	return s.addRecord(id, tag, n, overhead, true)
-}
-
-func (s *Set) addRecord(id core.SegmentID, tag core.ShareTag, n, overhead int64, repack bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -925,9 +898,6 @@ func (s *Set) addRecord(id core.SegmentID, tag core.ShareTag, n, overhead int64,
 	// does not have, and is refused before anything moves.
 	if e.held+n > e.size {
 		return ErrBadSize
-	}
-	if !repack {
-		e.repackOnly = false
 	}
 	if e.tags == nil {
 		e.tags = make(map[core.ShareTag]int64)
@@ -1057,9 +1027,6 @@ type Row struct {
 	ID    core.SegmentID
 	State State
 	Size  int64
-	// RepackOnly is true while every record charged to the segment is a repack
-	// copy, so a zero-scope seal can leave repack's own output alone.
-	RepackOnly bool
 	// Stream is the append stream that took the segment; zero for one an
 	// open adopted, which no stream has named.
 	//
@@ -1086,7 +1053,7 @@ func (s *Set) Snapshot() []Row {
 
 	rows := make([]Row, 0, len(s.segs))
 	for id, e := range s.segs {
-		rows = append(rows, Row{ID: id, State: e.state, Size: e.size, RepackOnly: e.repackOnly, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)})
+		rows = append(rows, Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)})
 	}
 	slices.SortFunc(rows, func(a, b Row) int { return cmp.Compare(a.ID, b.ID) })
 	return rows
@@ -1104,7 +1071,7 @@ func (s *Set) Row(id core.SegmentID) (Row, bool) {
 	if !ok {
 		return Row{}, false
 	}
-	return Row{ID: id, State: e.state, Size: e.size, RepackOnly: e.repackOnly, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)}, true
+	return Row{ID: id, State: e.state, Size: e.size, Stream: e.stream, Tags: maps.Clone(e.tags), RecordBytes: e.held, Overhead: overSum(e.over)}, true
 }
 
 // Claim takes a retirement's claim on a segment of the set that no stream

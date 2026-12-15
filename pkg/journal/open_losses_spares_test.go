@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
-	"github.com/cubbit/dittofs/pkg/journal/internal/durability"
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 )
@@ -17,14 +16,12 @@ import (
 // before its first record: every stream the plan appends on starts the pass
 // with no active segment, so each distinct stream rolls once, and the wait
 // counts one spare per stream. A device that cannot make that many refuses
-// the open before any record lands when the reconcile record still owes a
-// roll, and never parks it; a corrupt drop whose roll finds no spare defers
-// against its own segment, and the open serves with no record of it durable.
+// the open before any record lands, and never parks it.
 
 // Two files the planted segments name on the fixture's two streams: fileOf(7)
 // appends on the stream one planted segment's header names, fileOf(8) on the
 // other's. The landing row checks the premise against the opened journal's
-// own stream choice; the deferring row plants the same pair.
+// own stream choice; the refusing row plants the same pair.
 var twoStreamFiles = [2]byte{7, 8}
 
 // plantTwoStreamDrops plants two sealed segments — one per append stream,
@@ -125,82 +122,28 @@ func TestAnOpenOnASpareLessDeviceRefusesWithoutParking(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
-// repackBudget is the copy budget of a pass over the planted segments: far
-// above the live bytes two small segments hold, so a pass retires every
-// candidate it finds rather than stopping part-way.
-const repackBudget = 1 << 30
-
-// repackPasses bounds the passes: a full-scope pass re-copies a segment of
-// live header-only records every pass, so the loss records the first pass
-// writes keep it freeing and no pass answers zero.
-const repackPasses = 8
-
-// TestATwoStreamOpenDefersBeforeAnyRecord holds the wait's count where the
-// plan spans two streams and the device makes spares for one roll only: the
-// open cannot roll either corrupt drop, so it defers both against their own
-// segments and serves with no loss record durable. The copies that retire
-// the two segments write the deferred records on the repack reserve.
-func TestATwoStreamOpenDefersBeforeAnyRecord(t *testing.T) {
+// TestAShortSparedTwoStreamOpenRefusesBeforeAnyRecord holds the wait's count
+// where the plan spans two streams and the device makes spares for one roll
+// only: the open refuses with the spare refusal before its first record, so
+// no record is durable when the open fails, and the retry over a device that
+// makes room answers the whole plan.
+func TestAShortSparedTwoStreamOpenRefusesBeforeAnyRecord(t *testing.T) {
 	f := seededJournal(t)
 	plantTwoStreamDrops(t, f, 949)
 
-	// The device makes one spare and refuses every other: the reconcile
-	// record takes it, and neither corrupt drop's roll finds one.
+	// The device makes one spare and refuses every other: one stream's
+	// roll, where the plan needs two.
 	if err := f.seam.Schedule(kit.FailingFrom(kit.OpCreate, "*.spare.tmp", 2, 0, syscall.ENOSPC)); err != nil {
 		t.Fatalf("schedule the one-roll device: %v", err)
 	}
-	j, err := openAnswer(t, f, nil)
-	if err != nil {
-		t.Fatalf("the two-stream open on a one-roll device: %v", err)
+	_, err := openAnswer(t, f, nil)
+	var ns *core.NoSpaceError
+	if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
+		t.Fatalf("the two-stream open on a one-roll device returned %v, want the spare refusal", err)
 	}
-	// The repack passes below are the only retirer: a tick of the running
-	// worker could claim a deferred segment between passes and leave a pass
-	// nothing to free.
-	j.core.HoldRetirements()
-	if n := len(f.lossRecords(t)); n != 0 {
-		t.Fatalf("%d loss records on disk after the deferred open, want none: a deferral appends no record", n)
-	}
-	defss, derr := durability.DeferredFor(f.dir, f.id)
-	if derr != nil || len(defss) != 2 || len(defss[949]) != 1 || len(defss[950]) != 1 {
-		t.Fatalf("the deferred registry after the open answers %+v (err %v), want one loss against each of segments 949 and 950", defss, derr)
-	}
-
 	f.seam.SetFault(nil)
-	// The refused makes latched the pool's full-device state, which only a
-	// successful make clears, and a repack roll that finds the latch answers
-	// ENOSPC rather than waiting. Kick the refill with a take that finds the
-	// reserve empty and waits on nothing, then wait for the pool's settle.
-	kick, stop := context.WithCancel(context.Background())
-	stop()
-	if _, kerr := j.core.TakeReserve(kick, 0); !errors.Is(kerr, context.Canceled) {
-		t.Fatalf("kick the pool's refill: %v", kerr)
-	}
-	if werr := j.core.WaitSpares(t.Context()); werr != nil {
-		t.Fatalf("the pool settling once the device makes room: %v", werr)
-	}
-	// The loop ends on the contract it drives: the copies that retire the
-	// two segments write the deferred records and end their deferrals.
-	for range repackPasses {
-		freed, rerr := j.Repack(context.Background(), repackBudget, RepackScope{})
-		if rerr != nil {
-			t.Fatalf("repack the deferred segments: %v", rerr)
-		}
-		if freed == 0 {
-			break
-		}
-		defss, derr := durability.DeferredFor(f.dir, f.id)
-		if derr != nil {
-			t.Fatalf("read the deferred registry after a repack pass: %v", derr)
-		}
-		if len(defss) == 0 {
-			break
-		}
-	}
-	if n := len(f.lossRecords(t)); n != 2 {
-		t.Fatalf("%d loss records on disk after the repack, want the two deferred records", n)
-	}
-	if defss, derr := durability.DeferredFor(f.dir, f.id); derr != nil || len(defss) != 0 {
-		t.Fatalf("the deferred registry after the repack answers %+v (err %v), want empty: the copies that retired the segments wrote the records", defss, derr)
+	if n := len(f.lossRecords(t)); n != 0 {
+		t.Fatalf("%d loss records on disk after the refused open, want none: the refusal comes before the first record", n)
 	}
 }
 

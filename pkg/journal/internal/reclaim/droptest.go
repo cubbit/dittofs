@@ -81,10 +81,14 @@ func (t *Tracker) hasLiveHeader(seg core.SegmentID) bool {
 	t.rm.Lock()
 	defer t.rm.Unlock()
 	st := t.stateOf(seg)
-	if st == nil || st.live.Load() == 0 {
+	if st == nil {
 		return false
 	}
 	st.mu.Lock()
+	if len(st.files) == 0 {
+		st.mu.Unlock()
+		return false
+	}
 	files := make([]core.FileID, 0, len(st.files))
 	for f := range st.files {
 		files = append(files, f)

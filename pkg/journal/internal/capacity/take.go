@@ -484,8 +484,10 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// that starts between the two reads is in the making snapshot but not the
 	// footprint, so it can only turn the answer into the spare pool's
 	// retry-later; the reverse order read the cap without the make and
-	// refused the journal's maximum while the make was in flight. A snapshot
-	// is safe to decide on because the reservation of uncovered segments
+	// refused the journal's maximum while the make was in flight. ReadySpares
+	// is read after both, so a make that landed in between is seen as ready
+	// rather than as a cap in the footprint with no spare beside it. A
+	// snapshot is safe to decide on because the reservation of uncovered segments
 	// below and the hold's own all-or-nothing refusal are what keep it
 	// honest: a snapshot that overstates the ready spares or understates the
 	// footprint admits an uncovered need whose hold the pool then refuses
@@ -510,9 +512,9 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if g != nil || err != nil {
 		return g, err
 	}
-	readySnap := c.cfg.ReadySpares()
 	footSnap := c.cfg.Footprint()
 	makingSnap := c.cfg.MakingSpares()
+	readySnap := c.cfg.ReadySpares()
 	// The share's settled figure is seeded once per tag, read from the set
 	// before the section — the set's lock is of this same domain, so the
 	// seed never runs under mu — and every move after the seed is this
@@ -918,12 +920,12 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			k := int64(c.pendingSeats + uncovered)
 			headroom := c.cfg.MaxBytes - footSnap - c.reservedAsk
 			if k > headroom/c.cfg.SegmentCap {
-				// A make in flight is counted from before it reserves its cap,
-				// so a snapshot can see one whose cap is not in the footprint
-				// yet. Once it lands it covers this write's need, so the
-				// maximum is not exceeded and the refusal is the spare pool's
-				// (retry-later), not the journal's. A make that fails, or has
-				// not reserved yet, is seen by the next attempt.
+				// A make in flight can still cover this write once it lands, so
+				// the refusal names the spare pool (retry-later), not the
+				// journal's maximum. Where the make's cap was not in the
+				// footprint snapshot, the answer is transient: the next
+				// attempt re-reads both and may name the maximum. A make
+				// that fails is seen by the next attempt.
 				if k-int64(makingSnap) <= headroom/c.cfg.SegmentCap {
 					ln.mu.Unlock()
 					c.mu.Unlock()

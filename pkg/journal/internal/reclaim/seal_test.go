@@ -180,9 +180,8 @@ func TestSealer_ZeroScopeSkipsAnEmptySegment(t *testing.T) {
 		want       bool
 	}{
 		{name: "no record", row: segment.Row{ID: segID, State: segment.Active}, want: false},
-		{name: "header-only records", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, want: true},
-		{name: "repack's own live header-only records", row: segment.Row{ID: segID, State: segment.Active, RepackOnly: true, RecordBytes: overhead, Overhead: overhead}, liveHeader: true, want: false},
-		{name: "repack's own droppable header-only records", row: segment.Row{ID: segID, State: segment.Active, RepackOnly: true, RecordBytes: overhead, Overhead: overhead}, want: true},
+		{name: "droppable header-only records", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, want: true},
+		{name: "live header-only records", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: overhead, Overhead: overhead}, liveHeader: true, want: false},
 		{name: "fully live payload", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, live: liveByte, want: false},
 		{name: "dead payload", row: segment.Row{ID: segID, State: segment.Active, RecordBytes: recBytes, Overhead: overhead}, want: true},
 	}

@@ -110,15 +110,15 @@ type Targets struct {
 // with the first field report of a limit restart that lost its copies to
 // it.
 //
-// decision: an open at the limit whose loss records cannot roll — the
-// reserve's spare is not a class a header-only roll takes — defers them
-// rather than failing, as RFC 28 section 3.3 defers drops past the open
-// reserve: the copy that retires each dropped record's segment writes its
-// loss record. The fallback that would let the roll take the reserve spare
-// is not built: it would overrule Pool.Take's rule that a class falls back
-// to no other. Overturned by an RFC 1 section 6 ruling that the open's
-// records take the reserve, or by a deferred loss the retirement does not
-// carry.
+// decision: the loss-records fallback for an open at the limit — the open's
+// records rolling into the reserve's spare, counted like the re-appends'
+// borrowed headroom — is not built: it collides with the same open's
+// emptying, which draws that reserve spare, and it overrules Pool.Take's
+// rule that a class falls back to no other, which is a question for the
+// owner of RFC 1 section 6, filed as its own issue (the open's
+// records falling back to the reserve spare, or deferred as RFC 28
+// section 3.3 defers drops past the open reserve). Overturned by that
+// ruling, or by an open seen refusing that way.
 //
 // decision: a spare past every target still takes the content class, neither
 // held behind an age-gate nor unlinked as an extra: an extra spare is one

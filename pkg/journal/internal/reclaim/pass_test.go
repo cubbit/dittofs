@@ -559,6 +559,24 @@ func TestPassACarriedRecordHoldsNeitherSegment(t *testing.T) {
 	}
 }
 
+// TestHasLiveHeaderSeesARecordWithTwoPlacements holds the zero-scope seal's
+// liveness answer for a record with two live placements: the identity class
+// holds neither segment, so the per-segment live count is zero, and only the
+// registry walk sees the record a pass would carry.
+func TestHasLiveHeaderSeesARecordWithTwoPlacements(t *testing.T) {
+	p, src, cpSeg, second := twoPlacementFixture(t)
+	tr := p.f.core.Liveness()
+	if tr.Droppable(second) {
+		t.Fatal("the two-placement record answers droppable, want it live")
+	}
+	if !tr.HasLiveHeader(src) {
+		t.Errorf("HasLiveHeader(%d) = false for the source placement, want true", src)
+	}
+	if !tr.HasLiveHeader(cpSeg) {
+		t.Errorf("HasLiveHeader(%d) = false for the copy placement, want true", cpSeg)
+	}
+}
+
 // TestPassASkippedRecordsSourceRetiresOverItsClass runs one unit over a
 // source whose only live record has a second live placement elsewhere —
 // the shape an earlier carry leaves — while the unit's own carry skips the

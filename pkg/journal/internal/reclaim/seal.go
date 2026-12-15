@@ -121,13 +121,12 @@ func (s *Sealer) SealAll(liveHeader func(core.SegmentID) bool) int {
 // slot until it went. A segment the set no longer holds active is skipped
 // as well: it is already a candidate or gone.
 //
-// decision: a header-only segment repack itself wrote is skipped while it
-// holds a record a pass would carry: the selector treats a live header-only
-// record as live, so sealing it would copy it into another repack segment
-// and free the same storage every pass, never reaching a pass that frees
-// nothing. Once its records are all droppable, sealing it reclaims it.
-// Overturned by a selector that can tell a live header-only record from a
-// dead one, or by repack copies landing where no zero-scope seal looks.
+// decision: a header-only segment is skipped while it holds a record a pass
+// would carry: the selector treats a live header-only record as live, so
+// sealing it would copy it into another segment and free the same storage
+// every pass, never reaching a pass that frees nothing. Once its records are
+// all droppable, sealing it reclaims it. Overturned by a selector that can
+// tell a live header-only record from a dead one.
 func (s *Sealer) worthSealingLive(rows []segment.Row, id core.SegmentID, liveHeader func(core.SegmentID) bool) bool {
 	for _, r := range rows {
 		if r.ID != id {
@@ -141,7 +140,7 @@ func (s *Sealer) worthSealingLive(rows []segment.Row, id core.SegmentID, liveHea
 		}
 		net := r.RecordBytes - r.Overhead
 		if net == 0 {
-			return !r.RepackOnly || liveHeader == nil || !liveHeader(id)
+			return liveHeader == nil || !liveHeader(id)
 		}
 		return s.live == nil || net-s.live(id) > 0
 	}

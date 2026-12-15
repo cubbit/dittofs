@@ -1315,6 +1315,61 @@ func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
 	}
 }
 
+// TestTake_ASpareLandedBetweenSnapshotsIsSeen lands a real make after the
+// footprint snapshot took its cap and before the ready snapshot: the write
+// must see the ready spare, not refuse the journal's maximum over a cap with
+// no spare beside it.
+func TestTake_ASpareLandedBetweenSnapshotsIsSeen(t *testing.T) {
+	o := std()
+	o.unprimed, o.spares = true, 0
+	o.makerMax = 2 * testCap
+	o.maxBytes = 2*testCap - 1
+	var (
+		r       *rig
+		hold    *segment.Hold
+		held    *kit.Hold
+		started bool
+	)
+	o.cfg = func(c *Config) {
+		c.Footprint = func() int64 {
+			if started {
+				return r.set.Counters().UsedBytes
+			}
+			started = true
+			// Start the make and let it reserve its cap, then report the
+			// footprint with that cap in it.
+			hold.Close()
+			if _, err := r.pool.Take(segment.Content); err != nil {
+				t.Fatalf("Take of the held spare: %v", err)
+			}
+			select {
+			case <-held.Reached():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the pool's spare make never reached the held create")
+			}
+			return r.set.Counters().UsedBytes
+		}
+		c.MakingSpares = func() int {
+			// The make lands after the footprint and making snapshots and
+			// before the ready snapshot.
+			held.Release()
+			r.awaitReady(t, 1)
+			return r.pool.MakingContent()
+		}
+	}
+	r = newRig(t, o)
+
+	var err error
+	hold, err = r.pool.Hold(1, 0)
+	if err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	held = r.seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+
+	g := r.grant(t, req())
+	g.Release()
+}
+
 // TestTake_NegativeBytesRefused checks a negative Bytes is refused with
 // core.ErrInvalidExtent and reserves nothing, before any limit is consulted.
 func TestTake_NegativeBytesRefused(t *testing.T) {
