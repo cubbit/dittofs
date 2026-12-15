@@ -216,6 +216,16 @@ func checkUnit(root string, u *Suite) []error {
 			}
 			seen[u] = true
 		}
+		seen = map[string]bool{}
+		for _, g := range f.Groups {
+			if _, err := GroupGID(g); err != nil {
+				fail("fixture groups: %v", err)
+			}
+			if seen[g] {
+				fail("fixture groups: %s is listed twice", g)
+			}
+			seen[g] = true
+		}
 		switch {
 		case f.Client != "" && f.Client != "namespace":
 			fail("fixture client: %q is not namespace", f.Client)
@@ -621,3 +631,18 @@ func UserUID(u string) (uint32, error) {
 	}
 	return uint32(n), nil
 }
+
+// GroupGID is the GID a fixture group names: a decimal from 1 to 65533.
+//
+// decision: 0 and 65534 are refused, since they map to root and to the
+// anonymous by rule, so a record holding either would never be read.
+func GroupGID(g string) (uint32, error) {
+	n, err := strconv.ParseUint(g, 10, 32)
+	if err != nil || n < 1 || n >= anonymousGID || strconv.FormatUint(n, 10) != g {
+		return 0, fmt.Errorf("%s is not a GID from 1 to %d", g, anonymousGID-1)
+	}
+	return uint32(n), nil
+}
+
+// anonymousGID is the gid the node maps to its anonymous by rule.
+const anonymousGID = 65534

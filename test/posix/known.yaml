@@ -7,30 +7,6 @@
 # Each message is part of the suite's line for one failing case of the file. An entry excuses
 # its file while any case fails with that text, so a second case failing the same way is not
 # seen; a file that passes fails the run until its entry is removed.
-- test: chown/00.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'The fixture holds no group record, so a claimed gid 65532 is no group of the caller: its owner''s chgrp to 65532 is refused EPERM, and the stat after it shows the group unchanged.'
-  issue: '#7712'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected 65534,65532, got 65534,65533'
-- test: chown/05.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'The fixture holds no group record, so a claimed gid 65533 is no group of the caller: its owner''s chgrp to 65533 is refused EPERM, and the stat after it shows the group unchanged.'
-  issue: '#7712'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected 65534,65533, got 65534,65534'
-- test: rename/10.t
-  status: fail
-  fix: planned
-  category: bug
-  reason: 'The fixture holds no group record, so a create claiming gid 65533 takes no group of that number.'
-  issue: '#7712'
-  where: {nfs: ["3", "4", "4.1"]}
-  message: 'expected 65533,65533, got 65533,65534'
 - test: unlink/14.t
   status: fail
   fix: wontfix

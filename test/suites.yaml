@@ -788,6 +788,7 @@ suites:
       nfs: { version: "{nfs}", options: "noac,sync,lookupcache=none" }
       squash: none                      # root keeps its privileges, as pjdfstest needs
       users: [65532, 65533]             # the suite's third caller, 65534, is the server's anonymous, which holds no record
+      groups: [65531, 65532, 65533]     # the gids the suite's callers claim; 65534 is the anonymous's by rule
       delegations: false
     known: test/posix/known.yaml
     tier: pr

@@ -970,3 +970,39 @@ func TestServerSelfCreatesWithItsGID(t *testing.T) {
 		t.Errorf("a file self created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)
 	}
 }
+
+// A fixture's groups each hold a record, so a file created over AUTH_SYS
+// claiming one of them as its primary gid carries that gid, as pjdfstest's
+// callers expect, rather than the owner's a gid no group holds falls back to.
+// Root creates it, as pjdfstest's setup does, since a share's root admits no
+// other caller of a fixture without self.
+func TestServerGroupsHoldTheirGIDs(t *testing.T) {
+	const gid = 65533 // a gid pjdfstest's callers claim
+	bin := buildDfs(t)
+	t.Setenv("DITTOFS_LOGGING_LEVEL", "error") // would hide the API's address from dt
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	out := t.TempDir()
+	var w strings.Builder
+	f := registry.Fixture{Profile: "badger", NFS: registry.NFS{Version: "export"}, Squash: "none", Groups: []string{fmt.Sprint(gid)}}
+	s, err := Start(ctx, f, bin, out, &w)
+	if err != nil {
+		log, _ := os.ReadFile(filepath.Join(out, "dfs.log"))
+		t.Fatalf("Start: %v\n%s\ndfs.log:\n%s", err, w.String(), log)
+	}
+	t.Cleanup(func() { _ = s.Stop() })
+	vals := s.Placeholders()
+	addr, err := netip.ParseAddrPort(net.JoinHostPort(vals["server"], vals["nfs-port"]))
+	if err != nil {
+		t.Fatalf("the NFS address: %v", err)
+	}
+	c, err := nfsclient.Dial(ctx, addr)
+	if err != nil {
+		t.Fatalf("dialling the NFS adapter: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+	cred := nfsclient.AuthSys(0, gid)
+	if _, got := createOverNFS(t, c, cred, mountRoot(t, c, cred, Share), "group-gid"); got != gid {
+		t.Errorf("a file root created over AUTH_SYS with gid %d carries gid %d, want %d", gid, got, gid)
+	}
+}

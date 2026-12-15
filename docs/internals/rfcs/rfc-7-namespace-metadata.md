@@ -2419,8 +2419,8 @@ does the same:
   that is not privileged ([§7.4](#7.4%20The%20identity%20arrives%20resolved)) — the file's owner included — **MUST** clear the
   set-user-ID bit, and the set-group-ID bit when group execute is set (without
   group execute the bit marks mandatory locking, and stays);
-- a change of a regular file's owner or group **MUST** clear the same bits, in the
-  transaction that makes it, whoever makes it.
+- a change of the owner or group of any file but a directory **MUST** clear the same
+  bits, in the transaction that makes it, whoever makes it, as Linux does.
 
 The clearing is a mode change with its own `Version` ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)), and **MUST**
 commit before the write that causes it is staged: staged first, the rewritten
@@ -2468,7 +2468,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N22 | A create sets `Owner` to the caller's principal and `Group` to the credential's group, the principal's primary group or, with neither, the caller's own principal, or to the parent's group when the parent is setgid; a directory created under a setgid parent is setgid; a non-directory keeps setgid at create or `chmod` only when the caller is in its group or privileged; no fixed default group is ever assigned. |
 | N23 | `Version` is drawn from the counter of the journal at the file's primary, stored in its own transaction with a floor entry at that `Version` for every change, attribute-only ones included — a transaction that finds the stored `Version` at or above its drawn one re-draws instead — each File's from its own journal, a new file's included, and never moves backward or repeats across restarts, moves and failovers; `Change` and server-chosen times never move backward; a client-given time is stored as given; no open suspends `Change`. |
 | N24 | An explicit `Modify` or `Access` is applied in an existence commit after every write staged before it. |
-| N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of its owner or group, clears setuid, and setgid with group execute, before the change is staged. |
+| N25 | An unprivileged caller's write, truncate, deallocate, clone or copy into a regular file — the owner's included — and any change of the owner or group of a file that is not a directory, clears setuid, and setgid with group execute, before the change is staged. |
 | N26 | A rename replaces a directory only with a directory, and only an empty one, which it proves empty and writes in its own transaction; a non-directory replaces only a non-directory. |
 | N27 | Removing, renaming and linking are authorised inside their own transactions, against both directories and the file. |
 | N28 | A handle carries no shard; a `FileID` is on no wire outside a handle. |
