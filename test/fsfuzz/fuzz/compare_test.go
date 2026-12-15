@@ -149,6 +149,28 @@ func TestSymlinkStatAndLstatKeepSeparateTimes(t *testing.T) {
 	}
 }
 
+// Unlinking a link drops its entry, so a later file at the same name does
+// not mark the old target written.
+func TestUnlinkedSymlinkDropsItsEntry(t *testing.T) {
+	c := newComparer("smb", "sd", testResolver())
+	for _, s := range []Step{
+		{Op: "symlink", Args: map[string]string{"path": "d0/f1", "target": "f0"}},
+		{Op: "unlink", Args: map[string]string{"path": "d0/f1"}},
+	} {
+		if d, _ := c.compare(s, Reply{}, Reply{}); d != nil {
+			t.Fatal(d)
+		}
+	}
+	c.slotPath["alice.h0"] = "d0/f1"
+	c.markWrites(Step{Op: "pwrite", Args: map[string]string{"slot": "alice.h0"}}, true)
+	if c.wasWritten("d0/f0") {
+		t.Fatal("a file at the unlinked link's name marked the old target written")
+	}
+	if c.dirty["d0/f0"] {
+		t.Fatal("a file at the unlinked link's name marked the old target dirty")
+	}
+}
+
 // A write through a symlink marks the target as written, and a direct write
 // to the target marks the link, so a cached mtime is excused on either name.
 func TestWriteThroughSymlinkMarksTarget(t *testing.T) {
