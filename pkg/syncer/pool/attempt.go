@@ -75,7 +75,6 @@ type try struct {
 	// reads before it grants a retry.
 	own      window
 	returned bool
-	cut      bool // the slow-tail rule cancelled it, so its nil is not taken
 }
 
 // meter is the try's Meter, its funcs bound once per try: Moved adds a count
@@ -101,7 +100,7 @@ func (tr *try) meter(clock Clock, total *atomic.Int64) remote.Meter {
 }
 
 // putLoop is one Upload's tries on the slot it was dispatched to (RFC 3
-// §2.4, D2, D4).
+// §2.4): each try on a goroutine of its own, supervised by the loop.
 type putLoop struct {
 	h       *half
 	cl      *call
@@ -116,64 +115,56 @@ type putLoop struct {
 	moved    atomic.Int64 // bytes of every try
 	movedAt  int64        // moved when the worker was last dispatched
 	throttle time.Duration
-
-	// xctx is every try's parent, ended once a try stored the block or the
-	// caller's ctx ended; stored is closed by the first try to return nil.
-	xctx    context.Context
-	xcancel context.CancelFunc
-	stored  chan struct{}
-	store   sync.Once
-	wg      sync.WaitGroup
+	wg       sync.WaitGroup // the tries started, a slow-tail one running on included
 }
 
 // upload runs Upload's loop in the half: it admits and queues the call, waits
 // for a worker, then calls attempt once per try, retrying within RFC 3 §2.4's
-// bounds, and returns nil once any try returned nil. It returns only once
-// every try it started has returned (R2), a slow-tail try running on beside
-// its retry included.
+// bounds, and returns nil only once the try it is watching returned nil. It
+// returns only once every try it started has returned, a slow-tail try
+// running on beside its retry included.
 func (h *half) upload(ctx context.Context, f *flow, name remote.Name, size int64, attempt func(context.Context, remote.Meter) error) error {
-	if err := ctx.Err(); err != nil {
+	cl, err := h.queue(ctx, f, sched.Background, size)
+	if err != nil {
 		return err
 	}
-	cl := h.newCall(f, sched.Background, size)
-	if err := h.admit(cl); err != nil {
-		return f.refusal(err)
-	}
-	if err := h.wait(ctx, cl); err != nil {
-		return f.refusal(err)
-	}
 
-	l := &putLoop{h: h, cl: cl, name: name, attempt: attempt, holding: true, stored: make(chan struct{})}
-	l.xctx, l.xcancel = context.WithCancel(ctx)
-	defer l.xcancel()
+	l := &putLoop{h: h, cl: cl, name: name, attempt: attempt, holding: true}
 	h.mu.Lock()
-	l.since = h.clock.Elapsed()
+	l.since = h.clock.Elapsed() // read under the lock: the tail's rings stay chronological
 	cl.sh.tail.dispatched(l.since)
 	h.mu.Unlock()
 
-	err := l.run(ctx)
+	err = l.run(ctx)
 	if l.holding {
 		h.done(cl, l.moved.Load()-l.movedAt, nil)
 	}
 	l.wg.Wait()
-	select {
-	case <-l.stored:
-		err = nil
-	default:
-	}
 	l.end(err)
 	return err
 }
 
-// newCall is a call of class c on flow f in the half, charged at size.
-func (h *half) newCall(f *flow, c sched.Class, size int64) *call {
-	return &call{
+// queue admits and queues a call of class c on flow f in the half, charged
+// at size, and waits until it is dispatched, returning it holding its worker,
+// or the refusal or ctx's ending that came first.
+func (h *half) queue(ctx context.Context, f *flow, c sched.Class, size int64) (*call, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cl := &call{
 		f:    f,
 		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
 		wake: make(chan struct{}),
 		sh:   &f.store.halves[h.i],
 		fh:   &f.halves[h.i],
 	}
+	if err := h.admit(cl); err != nil {
+		return nil, f.refusal(err)
+	}
+	if err := h.wait(ctx, cl); err != nil {
+		return nil, f.refusal(err)
+	}
+	return cl, nil
 }
 
 // end counts the ended transfer and, on a success, raises its store's
@@ -217,15 +208,20 @@ func (l *putLoop) end(err error) {
 // or the wait for its dispatch ended the transfer.
 func (l *putLoop) run(ctx context.Context) error {
 	for {
-		tr, slow := l.start()
-		switch l.watch(tr, slow) {
-		case watchStored:
-			l.hand(outcome{dir: remote.DirPut, ok: true})
-			return nil
-		case watchSlowTail:
+		tr, slow := l.start(ctx)
+		if l.watch(tr, slow) {
 			// The try runs on, cancelled, without the slot; its retry waits
 			// its backoff holding it. It hands no outcome: it says nothing
 			// about the store.
+			//
+			// decision: its result is never read, so a nil it returns is not
+			// the transfer's: a try can pass its last ctx check, be cancelled,
+			// and still return nil after its retry started, its put then landed
+			// under, not over, the retry's. Only the try being watched decides
+			// the transfer; Upload still waits for this one. The block may be
+			// stored twice under its one name, which a put of the same bytes
+			// allows. A trip needs no such rule, since the next try starts only
+			// once the tripped one returned.
 			if !l.pause(ctx, backoff(l.cl.f.store.id, l.name, slowTailRetry, l.t.errors)) {
 				return ctx.Err()
 			}
@@ -263,7 +259,7 @@ func (l *putLoop) run(ctx context.Context) error {
 }
 
 // ended is the transfer's error once its retries stopped short: err, the
-// last try's, unless a try stored the block or the caller's ctx ended first.
+// last try's, unless the caller's ctx ended first.
 func (l *putLoop) ended(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -273,12 +269,11 @@ func (l *putLoop) ended(ctx context.Context, err error) error {
 
 // retry spends an error attempt and a budget token on the next try and waits
 // its backoff holding the worker, and reports whether the try may start: not
-// once the attempts are spent, the budget is empty, a try stored the block or
-// the caller's ctx ended.
+// once the attempts are spent, the budget is empty or the caller's ctx ended.
 //
 // decision: a floor, stall, trickle or first-byte trip takes a token like any
 // ErrTransient. RFC 3 §2.4's budget sentence names only RFC 4's errors; a trip
-// is reported as ErrTransient (D11) and retried within the same four
+// is reported as ErrTransient and retried within the same four
 // attempts, so it is read as that class here too. Exempt the syncer's own
 // trips if a store whose transfers trip on a slow link is seen with its
 // budget drained by them alone.
@@ -318,26 +313,25 @@ func retryReason(rule trip) int {
 	return retryTransient
 }
 
-// pause waits d on the clock and reports true, or false once a try stored the
-// block or the caller's ctx ended first.
+// pause waits d on the clock and reports true, or false once the caller's
+// ctx ended first.
 func (l *putLoop) pause(ctx context.Context, d time.Duration) bool {
 	select {
 	case <-l.h.clock.After(d):
 		return true
-	case <-l.stored:
 	case <-ctx.Done():
+		return false
 	}
-	return false
 }
 
-// requeue handles a throttled try (D2): it lowers the store's throttle limit
+// requeue handles a throttled try (RFC 3 §2.4): it lowers the store's throttle limit
 // while the try still holds its worker, then, with a throttled attempt left,
 // gives the worker back and requeues the entry at its flow's head, waits its
 // backoff, releases it and waits to be dispatched again. With none left it
 // keeps the worker, for the caller to report the throttling. It reports
 // whether the next try may start, holding the worker again; when not, err is
 // a refusal or the caller's ctx ending that ended the transfer, or nil when
-// the attempts are spent or a try stored the block.
+// the attempts are spent.
 func (l *putLoop) requeue(ctx context.Context) (ok bool, err error) {
 	h, cl, sh := l.h, l.cl, l.cl.sh
 	h.mu.Lock()
@@ -348,7 +342,6 @@ func (l *putLoop) requeue(ctx context.Context) (ok bool, err error) {
 		h.mu.Unlock()
 		return false, nil
 	}
-	sh.retries[retryThrottled].Add(1)
 	cl.wake = make(chan struct{})
 	h.s.Requeue(&cl.e)
 	h.hold(cl, -1)
@@ -359,6 +352,7 @@ func (l *putLoop) requeue(ctx context.Context) (ok bool, err error) {
 		h.mu.Unlock()
 		return false, cl.f.refusal(cl.e.Refused)
 	}
+	sh.retries[retryThrottled].Add(1)
 	h.waiting[&cl.e] = cl
 	cl.fh.depth[cl.e.Class].Add(1)
 	requeued := h.clock.Elapsed()
@@ -373,7 +367,6 @@ func (l *putLoop) requeue(ctx context.Context) (ok bool, err error) {
 	case <-h.clock.After(d):
 		released = true
 	case <-cl.wake: // refused at a close while in backoff
-	case <-l.stored:
 	case <-ctx.Done():
 	}
 	h.mu.Lock()
@@ -393,11 +386,8 @@ func (l *putLoop) requeue(ctx context.Context) (ok bool, err error) {
 	h.dispatch()
 	h.mu.Unlock()
 
-	if err := h.wait(l.xctx, cl); err != nil {
-		if _, refused := err.(sched.Reason); refused {
-			return false, cl.f.refusal(err)
-		}
-		return false, ctx.Err() // nil once a try stored the block
+	if err := h.wait(ctx, cl); err != nil {
+		return false, cl.f.refusal(err)
 	}
 	l.holding = true
 	l.movedAt = l.moved.Load()
@@ -431,12 +421,12 @@ func (l *putLoop) hand(o outcome) {
 
 // start starts the next try on its own goroutine, tracked by the watchdog,
 // and returns it with whether the slow-tail rule watches it.
-func (l *putLoop) start() (tr *try, slow *time.Duration) {
+func (l *putLoop) start(ctx context.Context) (tr *try, slow *time.Duration) {
 	h := l.h
 	tr = &try{sh: l.cl.sh, first: make(chan struct{}), sent: make(chan struct{}), done: make(chan struct{})}
-	tr.ctx, tr.cancel = context.WithCancelCause(l.xctx)
+	tr.ctx, tr.cancel = context.WithCancelCause(ctx)
 	h.mu.Lock()
-	tr.start = h.clock.Elapsed()
+	tr.start = h.clock.Elapsed() // read under the lock: the tail's rings stay chronological
 	p90, ok := tr.sh.tail.threshold(tr.start)
 	h.track(tr)
 	h.mu.Unlock()
@@ -449,48 +439,31 @@ func (l *putLoop) start() (tr *try, slow *time.Duration) {
 		err := l.attempt(tr.ctx, m)
 		h.mu.Lock()
 		tr.returned = true
-		cut := tr.cut
 		h.untrack(tr)
 		h.mu.Unlock()
-		// decision: a nil from a try the slow-tail rule cancelled is not taken,
-		// since its retry may have started before it returned: a try can pass
-		// its last ctx check, be cancelled, and still return nil, and its put
-		// may then have landed under, not over, the retry's. The retry decides
-		// the transfer; the block may be stored twice under its one name,
-		// which a put of the same bytes allows. A trip's cancel needs no such
-		// rule, since the next try starts only once the tripped one returned.
-		if err == nil && cut {
-			err = errSlowTail
-		}
-		if err == nil {
-			l.store.Do(func() {
-				close(l.stored)
-				l.xcancel() // the other tries stop; Upload still waits for each
-			})
-		}
 		tr.err = err
 		close(tr.done)
 	})
 	return tr, slow
 }
 
-// How a watched try ended its watch.
-const (
-	watchReturned = iota // attempt returned
-	watchStored          // a try stored the block
-	watchSlowTail        // the slow-tail rule cancelled it, and it runs on
-)
-
-// watch supervises tr until it returns, a try stores the block, or the
-// slow-tail rule cancels it, running the first-byte bound from its start to
-// its first byte and again from its last byte sent to its return, and, when
-// slow is set, the slow-tail rule at that 90th percentile.
+// watch supervises tr until it returns, reporting false, or until the
+// slow-tail rule cancels it, reporting true, the try running on. It runs the
+// first-byte bound from the try's start to its first byte and again from its
+// last byte sent to its return, and, when slow is set, the slow-tail rule at
+// that 90th percentile.
+//
+// decision: the acknowledgement bound starts at the meter's first Sent and
+// is not restarted by bytes moved after it, so a codec that puts the block
+// again within one try, after an overlapping try's failed put, does so under
+// that one bound; a try the bound fails is an ordinary retry. Restart the bound at each such put's last byte if large
+// blocks on slow links are seen failing it.
 //
 // decision: the bound and the percentile are timers from Clock.After, which
 // cannot be stopped, so each try leaves up to three that fire unread after
 // it; a timer holds no goroutine and no try's state. Give Clock a stoppable
 // timer if a profile of a busy half shows the fired timers.
-func (l *putLoop) watch(tr *try, slow *time.Duration) int {
+func (l *putLoop) watch(tr *try, slow *time.Duration) (cut bool) {
 	h := l.h
 	// Each bound trips only once it is passed, as the percentile does: a
 	// first byte or an acknowledgement at it exactly is in time.
@@ -504,9 +477,7 @@ func (l *putLoop) watch(tr *try, slow *time.Duration) int {
 	for {
 		select {
 		case <-tr.done:
-			return watchReturned
-		case <-l.stored:
-			return watchStored
+			return false
 		case <-first:
 			first, tail = nil, nil
 			if !ack {
@@ -515,7 +486,7 @@ func (l *putLoop) watch(tr *try, slow *time.Duration) int {
 			took := tr.firstAt - tr.start
 			tr.sh.firstByte.observe(took)
 			h.mu.Lock()
-			tr.sh.tail.sample(h.clock.Elapsed(), took)
+			tr.sh.tail.sample(h.clock.Elapsed(), took) // now read under the lock, as every ring's
 			h.mu.Unlock()
 		case <-sent:
 			sent, tail, ack = nil, nil, true
@@ -535,7 +506,7 @@ func (l *putLoop) watch(tr *try, slow *time.Duration) int {
 		case <-tail:
 			tail = nil
 			if l.slowTail(tr) {
-				return watchSlowTail
+				return true
 			}
 		}
 	}
@@ -544,10 +515,9 @@ func (l *putLoop) watch(tr *try, slow *time.Duration) int {
 // slowTail applies the slow-tail rule to tr, its first byte not yet seen at
 // its store's 90th percentile, and reports whether it cancelled it for a
 // retry: only while the transfer has its slow-tail retry and an error attempt
-// left, and the store's share grants it. The grant, the cancel and the mark
-// that refuses the try's nil are made under the half's lock, which tr's
-// goroutine takes as attempt returns, so a try that returned first is never
-// granted one and a try granted one never stores the transfer. A try refused is waited out
+// left, and the store's share grants it. The grant and the cancel are made
+// under the half's lock, which tr's goroutine takes as attempt returns, so a
+// try that returned first is never granted one. A try refused is waited out
 // under the floor and the first-byte bound.
 func (l *putLoop) slowTail(tr *try) bool {
 	if tr.any.Load() || !l.t.slowTailAllowed() {
@@ -555,10 +525,12 @@ func (l *putLoop) slowTail(tr *try) bool {
 	}
 	h := l.h
 	h.mu.Lock()
-	granted := !tr.returned && tr.sh.tail.allow(h.clock.Elapsed())
+	granted := !tr.returned && tr.sh.tail.allow(h.clock.Elapsed()) // now read under the lock
 	if granted {
-		tr.cut = true
+		// It runs on without the slot, so it leaves the floor's count in
+		// flight and is no longer judged: it is already cancelled.
 		tr.cancel(errSlowTail)
+		h.untrack(tr)
 	}
 	h.mu.Unlock()
 	if !granted {
@@ -590,7 +562,7 @@ func (h *half) untrack(tr *try) {
 }
 
 // watchdog judges the half's tries against the floor once a second until
-// stop closes (D6). It starts and stops under the half's lock, so a try
+// stop closes (RFC 3 §2.4). It starts and stops under the half's lock, so a try
 // started as it stops starts another.
 //
 // ponytail: the window is judged in one-second steps, so a trip is seen up
@@ -602,7 +574,7 @@ func (h *half) watchdog(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
-		case <-h.clock.After(time.Second):
+		case <-h.clock.After(floorSlot):
 		}
 		h.mu.Lock()
 		select {
@@ -637,7 +609,7 @@ func (h *half) tick(now time.Duration) {
 	}
 	for _, sh := range h.touched {
 		if sh.foldedOnce {
-			for gap := min(int64((now-sh.foldedAt)/time.Second)-1, int64(floorSlots)); gap > 0; gap-- {
+			for gap := min(int64((now-sh.foldedAt)/floorSlot)-1, int64(floorSlots)); gap > 0; gap-- {
 				sh.bytesWin.fold(0)
 				sh.inflightWin.fold(0)
 			}

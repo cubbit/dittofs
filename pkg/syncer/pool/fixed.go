@@ -110,9 +110,10 @@ const (
 	floorRate   = 64 << 10 // bytes a second
 	floorWindow = 30 * time.Second
 
-	// floorSlots is the window in one-second slots, and floorBytes the bytes
-	// the floor moves over it.
-	floorSlots = int(floorWindow / time.Second)
+	// floorSlot is one slot of the window, the watchdog's step; floorSlots
+	// is the window in slots, and floorBytes the bytes the floor moves over it.
+	floorSlot  = time.Second
+	floorSlots = int(floorWindow / floorSlot)
 	floorBytes = floorRate * int64(floorSlots)
 
 	trickleDen = 4

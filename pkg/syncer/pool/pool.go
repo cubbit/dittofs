@@ -33,8 +33,8 @@ const (
 //
 // decision: 4096 workers, thirty-two times RFC 3 §2.10's default, is past any
 // node's useful concurrency on one link, and keeps a store's slow-tail rings
-// near 20 MB at their high water. Raise it if a node is seen to need more
-// workers in one half.
+// near 40 MB per direction at their high water. Raise it if a node is seen to
+// need more workers in one half.
 const maxWorkers = 4096
 
 // errNotBuilt is what the health calls answer until their behaviour is

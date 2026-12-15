@@ -682,8 +682,9 @@ pkg/syncer/
     `tries.next`, the budget, `backoff` on the clock, or `Throttle` and `Requeue`, then `Release`
     once the backoff runs; `Recover` on a success; the outcome hook (D10); D11's trip
     errors.
-  - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` if any returned
-    `nil`, D8's outcome.
+  - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` only when the
+    try it watches returned `nil`, never on the `nil` of a try the slow-tail rule cancelled, D8's
+    outcome.
   - `stats.go`: R38's counts for the put half, as E3's D11 atomics.
   - Each half builds, per registered store, the bucket, the tail and the store's floor windows
     (bytes, and the count in flight), at `Register`, read under the half's lock. The watchdog

@@ -409,6 +409,9 @@ func TestUploadReportsItsEighthThrottledAttempt(t *testing.T) {
 		if got := pool.BudgetTenths(e.s, pool.UploadHalf, e.id); got != full {
 			t.Errorf("budget after throttled retries = %d tenths, want %d: they take no token", got, full)
 		}
+		if got := o.list(); len(got) != pool.MaxThrottledAttempts {
+			t.Errorf("outcomes = %d, want one per try, %d", len(got), pool.MaxThrottledAttempts)
+		}
 		for i, x := range o.list() {
 			if x.Counts || x.OK {
 				t.Errorf("outcome %d = %+v, want uncounted: throttling says nothing about health", i, x)
@@ -436,15 +439,16 @@ func gated(gate <-chan struct{}, attempt func(context.Context, remote.Meter) err
 // A store holding 96 workers, answering a try throttled, gets a limit of 48,
 // half of what it held, and the burst's later replies keep it there, whether
 // each throttled try is requeued or ends in Done because its flow closed, in
-// either order: every reply answers a transfer sent before the halving. The
+// either order, and while a third flow's uploads refill the store between
+// the replies: every reply answers a transfer sent before the halving. The
 // retries then run under the lowered limit.
 func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 	prof.Watch(t, prof.Options{})
 	for _, closedFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "requeued first", true: "closed first"}[closedFirst], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				const pool128, each = 128, 48
-				e := newEnv(t, pool128, 1, envMax)
+				const each = 48
+				e := newEnv(t, 2*each, 1, envMax) // a full pool, so the refill queues
 				var busy, peak atomic.Int64
 				pool.SetHeldHook(e.s, pool.UploadHalf, func(h pool.Held) {
 					if n := busy.Add(int64(h.Delta)); n > peak.Load() {
@@ -470,11 +474,20 @@ func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 					}
 					return ups
 				}
+				third, err := e.s.OpenFlow(e.id, false)
+				if err != nil {
+					t.Fatalf("OpenFlow = %v, want nil", err)
+				}
 				kept, closing := start(e.f, 0), start(other, each)
 				synctest.Wait()
 				if got := storeStats(t, e.s, e.id, pool.UploadHalf).WorkersBusy; got != 2*each {
 					t.Fatalf("workers busy = %d, want %d", got, 2*each)
 				}
+				// Queued at the store's cap, these refill it between the
+				// replies once the lowered limit frees a worker; held at their
+				// gates, they send nothing until the burst is over.
+				refill := start(third, 2*each)
+				synctest.Wait()
 				if err := other.Close(); err != nil {
 					t.Fatalf("Flow.Close = %v, want nil", err)
 				}
@@ -491,7 +504,18 @@ func TestUploadThrottleBurstHalvesTheLimitOnce(t *testing.T) {
 					}
 				}
 				undo()
+				if got := storeStats(t, e.s, e.id, pool.UploadHalf).WorkersBusy; got == 0 {
+					t.Errorf("workers busy after the burst = 0, want the refill holding some")
+				}
 				peak.Store(0)
+				for _, u := range refill {
+					close(u.gate)
+				}
+				for i, u := range refill {
+					if err := <-u.errs; err != nil {
+						t.Errorf("refill Upload %d = %v, want nil", i, err)
+					}
+				}
 				for i, u := range kept {
 					if err := <-u.errs; err != nil {
 						t.Errorf("Upload %d on the open flow = %v, want nil", i, err)
@@ -594,6 +618,10 @@ func TestUploadTrickleTripsOnlyTheTricklingTransfer(t *testing.T) {
 		if st.Retries.Trickle != 1 || st.Retries.Floor+st.Retries.Stalled+st.Retries.Transient != 0 {
 			t.Errorf("retries = %+v, want exactly 1 trickle", st.Retries)
 		}
+		// One per try: the fast ones, the trickling one and its retry.
+		if got := o.list(); len(got) != fast+2 {
+			t.Errorf("outcomes = %d, want %d", len(got), fast+2)
+		}
 		for i, x := range o.list() {
 			if x.Counts {
 				t.Errorf("outcome %d = %+v, want none counted: a trickle never counts", i, x)
@@ -641,8 +669,32 @@ func TestUploadTakesNoNilFromACancelledTry(t *testing.T) {
 		if !errors.Is(err, remote.ErrDenied) {
 			t.Fatalf("Upload = %v, want the retry's remote.ErrDenied, not the cancelled try's nil", err)
 		}
-		if st := storeStats(t, e.s, e.id, pool.UploadHalf); st.Transfers.OK != 1 {
-			t.Errorf("transfers = %+v, want only the seed's success", st.Transfers)
+		if st := storeStats(t, e.s, e.id, pool.UploadHalf); st.Transfers.OK != 1 || st.Retries.SlowTail != 1 {
+			t.Errorf("transfers %+v, slow-tail retries %d, want only the seed's success and 1", st.Transfers, st.Retries.SlowTail)
+		}
+	})
+}
+
+// A meter fed a count below one moves nothing, so the windows the floor
+// judges stay non-negative: the store's byte count is the codec's alone. The
+// count is a fault on the meter's input, before the codec's own counts.
+func TestUploadMeterIgnoresACountBelowOne(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	synctest.Test(t, func(t *testing.T) {
+		e, _ := loopEnv(t, 1)
+		se := e.suite(t)
+		p := blockOf(se, 1, 1, 1000)
+		err := e.f.Upload(t.Context(), p.Name, 1, func(ctx context.Context, m remote.Meter) error {
+			m.Moved(-1 << 40)
+			m.Moved(0)
+			return p.Attempt(ctx, m)
+		})
+		if err != nil {
+			t.Fatalf("Upload = %v, want nil", err)
+		}
+		st := storeStats(t, e.s, e.id, pool.UploadHalf)
+		if want := uint64(e.mem.Load().Bytes); st.Bytes != want {
+			t.Errorf("bytes = %d, want the block's %d", st.Bytes, want)
 		}
 	})
 }

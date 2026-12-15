@@ -200,7 +200,6 @@ func BudgetTenths(s syncer.Syncer, i int, id syncer.StoreID) int64 {
 const (
 	FirstByteBound       = firstByteBound
 	FloorWindow          = floorWindow
-	MaxErrorAttempts     = maxErrorAttempts
 	MaxThrottledAttempts = maxThrottledAttempts
 	TokenTenths          = tokenTenths
 )

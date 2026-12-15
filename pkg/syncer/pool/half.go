@@ -47,12 +47,12 @@ type half struct {
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
 
-	// onOutcome, when set, is handed each ended try's outcome (D10), on the
+	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
 	// transfer's goroutine and outside the lock; tests set it, before any
 	// call, until health sets it in New.
 	onOutcome func(outcome)
 
-	pool, cap int // the half's workers, and the per-store and per-flow cap
+	pool int // the half's workers
 
 	mu      sync.Mutex
 	s       *sched.Sched
@@ -70,7 +70,6 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 		i:     i,
 		clock: clock,
 		pool:  workers,
-		cap:   workerCap(workers),
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
@@ -255,7 +254,7 @@ func (h *half) addStore(s *store) {
 	sh.key, sh.rate = sched.StoreKey(s.id), defaultRate
 	sh.bytes, sh.nanos = defaultRate*seedWindow.Seconds(), float64(seedWindow)
 	sh.budget, sh.tail = newBucket(h.pool), newTail(h.pool)
-	sh.limit.Store(int64(h.cap))
+	sh.limit.Store(int64(workerCap(h.pool)))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.s.AddStore(sh.key, sh.rate)
@@ -295,12 +294,9 @@ func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, atte
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cl := h.newCall(f, c, size)
-	if err := h.admit(cl); err != nil {
-		return f.refusal(err)
-	}
-	if err := h.wait(ctx, cl); err != nil {
-		return f.refusal(err)
+	cl, err := h.queue(ctx, f, c, size)
+	if err != nil {
+		return err
 	}
 
 	var moved atomic.Int64
