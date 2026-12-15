@@ -31,6 +31,7 @@ type (
 	OpenGen          = entity.OpenGen
 	MarksWrite       = entity.MarksWrite
 	OpKind           = entity.OpKind
+	VersionRun       = entity.VersionRun
 )
 
 const (
@@ -49,6 +50,18 @@ var (
 
 // ErrNotContent is an existence commit for a file that holds no content.
 var ErrNotContent = errors.New("metadata: file holds no content")
+
+// Probe writes the journal's open generation back unchanged: a transaction
+// that changes nothing, so a caller can learn whether the store takes writes.
+func (e Existence) Probe(ctx context.Context, j [16]byte) error {
+	return e.s.kv.Update(ctx, func(tx kv.Txn) error {
+		b, ok, err := get(tx, openGenKey(j))
+		if err != nil || !ok {
+			return err
+		}
+		return tx.Set(openGenKey(j), b)
+	})
+}
 
 // Commit applies pending existence for many files, as few transactions as
 // the key budget allows: one for the whole batch when it fits. For each file

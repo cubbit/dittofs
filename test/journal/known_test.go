@@ -41,7 +41,6 @@ var openOwners = map[string]string{
 	"#4861": "the identity refusal and error",
 	"#4862": "the same-process reopen's loss record",
 	"#4863": "the open's removal markers",
-	"#5227": "the RFC 28 ruling on a footer entry its record contradicts",
 	"#7135": "the spare grades against the seam's sparse allocation",
 	"#6315": "the engine's start-time reconcile that gates a journal owing one",
 	"#7289": "the seal at the limit that draws nothing on the headroom",
@@ -85,8 +84,7 @@ var stubClass = regexp.MustCompile(`^stub: ([A-Za-z_.]+)`)
 // rows. The ceiling is that a new row has no entry until someone adds it, and
 // the test fails on it.
 var testOwner = map[string]string{
-	"TestRFC28A_AZeroSlotIsNotTheEnd":     "#3596",
-	"TestRFC28A_FooterIsNotAuthoritative": "#5227",
+	"TestRFC28A_AZeroSlotIsNotTheEnd": "#3596",
 
 	// The copied-marker row's marker half is green; it fails on the torn
 	// tail the open counts for the other stream's unsealed zero tail, the

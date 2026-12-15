@@ -207,7 +207,7 @@ func (x probeExistence) Commit(context.Context, []metadata.PendingExistence, *me
 	return nil, x.call()
 }
 
-func (x probeExistence) Remove(context.Context, entity.ShareID, entity.FileID, uint64, metadata.RemoveOp, []metadata.PendingOp) error {
+func (x probeExistence) Remove(context.Context, entity.ShareID, entity.FileID, uint64, metadata.RemoveOp, []metadata.PendingOp, *metadata.MarksWrite) error {
 	return x.call()
 }
 
@@ -257,7 +257,7 @@ var fencedCalls = map[string]func(ctx context.Context, p *probe) error{
 		return err
 	},
 	"Existence.Remove": func(ctx context.Context, p *probe) error {
-		return fencedExistence{probeExistence{probe: p}, p.f}.Remove(ctx, entity.ShareID{}, entity.FileID{}, 0, metadata.RemoveOp{}, nil)
+		return fencedExistence{probeExistence{probe: p}, p.f}.Remove(ctx, entity.ShareID{}, entity.FileID{}, 0, metadata.RemoveOp{}, nil, nil)
 	},
 	"Existence.Clone": func(ctx context.Context, p *probe) error {
 		return fencedExistence{probeExistence{probe: p}, p.f}.Clone(ctx, metadata.CloneOp{}, nil)

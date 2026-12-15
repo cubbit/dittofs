@@ -50,16 +50,24 @@ func fileCodecCases() []codecCase {
 	uqHex := "01" + hexU64(10) + hexU64(0) + hexU64(8) + hexU64(0) + hexU64(0) + hexU64(5000) + hexU64(uint64(time.Hour)) + hexU64(3)
 	mq := uq
 	mq.Managed = mark
+	fileV1Hex := "01" + "03" + "01aa000000000000000000000000000001" + "02bb000000000000000000000000000002" +
+		"000009ed" + "00000011" +
+		"fffffffd49ef6f00" + "00000000" + "8000000000000000" + "00000000" + // birth 1601, access zero
+		"000000006b49d200" + "0000007b" + "000000006b49d200" + "0000007b" +
+		"00000000000000000000000000000009" + "0000000000000005" + "0000000000001000" +
+		"00000000000000000000000000000007" + "0000000000000006" + "0000000000000008" + "00000002" + "0000000000000003" +
+		"00000000000000000000000000000000" + "0000000000000003" + "0000000000000004" + "000000000000002a" +
+		"087665726966696572" + "022f61" + "00000000" + "00000000" + "00000000000000000000000000000000"
+	fileV2Hex := "02" + fileV1Hex[2:] + "00000000000000000000000000000000" + "0000000000000000"
+	fr := f
+	fr.RemovedThrough, fr.RemovedFrom = entity.VersionOf(12), 3*mib
+	fileV2RemovedHex := "02" + fileV1Hex[2:] + hexU64(0) + hexU64(12) + hexU64(3*mib)
 	return []codecCase{
-		{"file", f, encodeFile(f),
-			"01" + "03" + "01aa000000000000000000000000000001" + "02bb000000000000000000000000000002" +
-				"000009ed" + "00000011" +
-				"fffffffd49ef6f00" + "00000000" + "8000000000000000" + "00000000" + // birth 1601, access zero
-				"000000006b49d200" + "0000007b" + "000000006b49d200" + "0000007b" +
-				"00000000000000000000000000000009" + "0000000000000005" + "0000000000001000" +
-				"00000000000000000000000000000007" + "0000000000000006" + "0000000000000008" + "00000002" + "0000000000000003" +
-				"00000000000000000000000000000000" + "0000000000000003" + "0000000000000004" + "000000000000002a" +
-				"087665726966696572" + "022f61" + "00000000" + "00000000" + "00000000000000000000000000000000",
+		{"file", f, encodeFile(f), fileV2Hex,
+			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
+		{"file before removed-through", f, mustHex(fileV1Hex), fileV1Hex,
+			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
+		{"file with removal bounds", fr, encodeFile(fr), fileV2RemovedHex,
 			func(b []byte) (any, error) { return decodeFile(sid, fid, b) }},
 		{"quota", uq, encodeQuota(uq), "02" + uqHex + "00",
 			func(b []byte) (any, error) { return decodeQuota(sid, append([]byte{quotaPrincipal}, pid[:]...), b) }},

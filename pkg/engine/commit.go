@@ -73,7 +73,7 @@ func (e *Engine) Commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 			}
 		}
 	}
-	if err := e.marksWait(ctx, b, s, f, off, n, marks, over); err != nil {
+	if err := e.marksWait(ctx, b, s, f, off, n, marks, over, false); err != nil {
 		return vfserr.Verifier{}, 0, err
 	}
 	return e.verifier(b), e.LossSeq(s, f), nil
@@ -125,7 +125,7 @@ func (e *Engine) overwrites(ctx context.Context, b *binding, s entity.ShareID, f
 // nothing else. It asks the group commit for marks read after the sync; when
 // those still cover none, the record's segment ended meanwhile and its copy
 // lies in another, so it syncs f again for the copy's mark.
-func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f entity.FileID, off, n int64, marks []entity.SyncMark, over bool) error {
+func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f entity.FileID, off, n int64, marks []entity.SyncMark, over, failFast bool) error {
 	g := b.gc
 	checked := over
 	for {
@@ -149,7 +149,7 @@ func (e *Engine) marksWait(ctx context.Context, b *binding, s entity.ShareID, f 
 			}
 			checked = true
 		}
-		if err := g.awaitMarks(ctx, read); err != nil {
+		if err := g.awaitMarks(ctx, read, failFast); err != nil {
 			return e.waitErr(b, f, err)
 		}
 		g.mu.Lock()

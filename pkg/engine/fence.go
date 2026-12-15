@@ -320,6 +320,13 @@ type fencedExistence struct {
 	f *fence
 }
 
+func (x fencedExistence) Probe(ctx context.Context, journal [16]byte) error {
+	x.f.begin()
+	err := x.Existence.Probe(ctx, journal)
+	x.f.end(ctx, err, journal)
+	return err
+}
+
 func (x fencedExistence) Commit(ctx context.Context, pending []entity.PendingExistence, marks *entity.MarksWrite) (map[entity.FileID]error, error) {
 	// decision: a marks write carrying no marks sets no key, and a store
 	// commits it without writing, so it is no write transaction: counted,
@@ -343,9 +350,9 @@ func (x fencedExistence) Commit(ctx context.Context, pending []entity.PendingExi
 	return m, err
 }
 
-func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp) error {
+func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op entity.RemoveOp, pending []entity.PendingOp, marks *entity.MarksWrite) error {
 	x.f.begin()
-	err := x.Existence.Remove(ctx, share, file, epoch, op, pending)
+	err := x.Existence.Remove(ctx, share, file, epoch, op, pending, marks)
 	x.f.end(ctx, err, file)
 	return err
 }

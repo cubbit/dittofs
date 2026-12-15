@@ -82,6 +82,7 @@ type marks struct {
 	ask       bool              // a stability point waits for marks read after the last read, or a failed write is retried
 	backoff   time.Duration     // a marks write that failed: its last backoff
 	notBefore time.Time         // and the next one's earliest time
+	failed    bool              // a marks write failed and no store call has succeeded since
 	stopped   bool              // another open replaced this one: no marks are recorded again
 }
 
@@ -1008,6 +1009,7 @@ func (g *groupCommit) recorded(mw *entity.MarksWrite, read uint64) {
 	g.mu.Lock()
 	g.marks.recorded, g.marks.readAt = mw.Marks, read
 	g.marks.backoff, g.marks.notBefore = 0, time.Time{}
+	g.marks.failed = false
 	g.mu.Unlock()
 	g.j.MarksRecorded(mw.Marks)
 }
@@ -1034,6 +1036,7 @@ func (g *groupCommit) marksFailed(mw *entity.MarksWrite, err error) {
 		return
 	}
 	g.marks.ask = true
+	g.marks.failed = true
 	g.marks.backoff = nextBackoff(g.marks.backoff)
 	g.marks.notBefore = g.e.d.Clock.Now().Add(g.marks.backoff)
 }
@@ -1072,16 +1075,49 @@ func (g *groupCommit) broadcastLocked() {
 	g.returned = make(chan struct{})
 }
 
+var (
+	// errMarksNotRecorded ends a removal's wait for marks whose write failed:
+	// its own store call would fail the same way, so it retries rather than
+	// waits out a backoff.
+	errMarksNotRecorded = errors.New("engine: sync marks not recorded")
+	// errMarksStopped ends that wait when another open replaced this one: the
+	// removal commits without marks, as every existence commit of a replaced
+	// process does.
+	errMarksStopped = errors.New("engine: sync marks stopped")
+)
+
 // awaitMarks returns once a committed transaction recorded marks read after
-// the read-th read, asking the group commit for them, or at ctx's end.
-func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
+// the read-th read, asking the group commit for them, or at ctx's end. With
+// failFast, a failed marks write ends the wait at once and a stopped one
+// answers errMarksStopped, so a removal never commits ahead of its mark and
+// never waits on a store that cannot write it.
+func (g *groupCommit) awaitMarks(ctx context.Context, read uint64, failFast bool) error {
+	probed := false
 	for {
 		g.mu.Lock()
 		done, closed, lost, returned := g.marks.readAt > read, g.closed, g.halted, g.returned
-		if !done && !closed && !lost {
+		failed := failFast && g.marks.failed
+		stopped := failFast && g.marks.stopped
+		if !done && !closed && !lost && !failed && !stopped {
 			g.marks.ask = true
 		}
 		g.mu.Unlock()
+		if failed && !done && !closed && !lost && !stopped && !probed {
+			probed = true
+			// A marks write failed, but the store may have healed since: a
+			// write that changes nothing is the probe, and a healthy store
+			// lets the group commit's own retry record the marks.
+			if err := g.e.d.Existence.Probe(ctx, g.marks.journal); err != nil {
+				return errMarksNotRecorded
+			}
+			g.mu.Lock()
+			g.marks.failed = false
+			g.marks.backoff, g.marks.notBefore = 0, time.Time{}
+			g.marks.ask = true
+			g.mu.Unlock()
+			g.poke()
+			continue
+		}
 		switch {
 		case done:
 			return nil
@@ -1089,6 +1125,10 @@ func (g *groupCommit) awaitMarks(ctx context.Context, read uint64) error {
 			return errClosed
 		case lost:
 			return errLost
+		case stopped:
+			return errMarksStopped
+		case failed:
+			return errMarksNotRecorded
 		}
 		g.poke()
 		select {

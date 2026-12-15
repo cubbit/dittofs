@@ -1923,8 +1923,10 @@ older content served as newer.
   queued marks retry is dropped once a later group commit's marks commit. Once that transaction commits, the engine hands the marks it recorded to
   the journal's `MarksRecorded` ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), which keeps a segment a failure ended
   until they cover the copies made from it, or the journal seals the copies' segment. **One group commit at a time records a journal's marks, in the order it
-  read them,** so its write replaces the stored marks unconditionally. Within a
-  process, a journal's group commits run one after another. **The fence is per
+  read them,** so its write replaces the stored marks unconditionally. A
+  start's replay of a removal writes its marks through `Existence.Remove`
+  before any group commit runs; from then on the group commit is the only
+  writer. Within a process, a journal's group commits run one after another. **The fence is per
   open, not per process.** Each open of the journal, `Start` step 1 and an in-place
   reopen alike ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)), raises its **open generation** `J‖journal‖og` ([RFC 16 §4.2](rfc-16-metadata-store.md#4.2%20Keys%3A%20per-file%2C%20per-share%2C%20content-addressed))
   in the transaction that reads its marks, and the engine keeps the value its
@@ -3054,6 +3056,10 @@ which calls the journal's `Delete`, never its `Release`, which evicts
   of its own just before phase 1, under the same guard: nothing lands between
   the two, and a crash between them leaves the removal above `applied` for
   recovery ([§2.5](#2.5%20Start%20in%20order%2C%20stop%20in%20reverse%2C%20and%20join%20before%20closing)).
+- Phase 1 waits for the group commit to record the marks of the sync that made
+  its journal record durable before it commits, so a header-only removal
+  record is proven synced first ([RFC 8 §5.2](rfc-8-engine.md#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)). A process another open replaced records no marks and
+  commits without them, as its other existence commits do.
 - The refs it drops are dropped later, in batches of bounded size, by version,
   never by position; until they are, the removal masks them from every read.
 - After the first transaction commits, the engine calls `Settle(id, v)` at the

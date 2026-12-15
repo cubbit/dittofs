@@ -576,7 +576,6 @@ func (f *Fixture) FailUpdatesSetting(match func(key []byte) bool) {
 // does. The next Crash clears it.
 func (f *Fixture) FailUpdatesAfter(n int) {
 	f.t.Helper()
-
 	f.kv.left.Store(int64(n))
 }
 
@@ -1506,11 +1505,23 @@ func (x fencedExistence) Commit(ctx context.Context, pending []metadata.PendingE
 	return failed, err
 }
 
-func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
+func (x fencedExistence) Probe(ctx context.Context, journal [16]byte) error {
 	if x.crashed.Load() {
 		return errCrashed
 	}
-	return x.Existence.Remove(ctx, share, file, epoch, op, pending)
+	return x.Existence.Probe(ctx, journal)
+}
+
+func (x fencedExistence) Remove(ctx context.Context, share entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp, marks *metadata.MarksWrite) error {
+	if x.crashed.Load() {
+		return errCrashed
+	}
+	err := x.Existence.Remove(ctx, share, file, epoch, op, pending, marks)
+	if err == nil && marks != nil && x.stored != nil {
+		x.stored(marks.Marks)
+	}
+
+	return err
 }
 
 func (x fencedExistence) Clone(ctx context.Context, op metadata.CloneOp, pending []metadata.PendingOp) error {

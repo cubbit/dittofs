@@ -91,6 +91,13 @@ type Extent struct {
 	Offset, Length int64
 }
 
+// VersionRun is one run of Existence.Versions: the highest version metadata
+// records over it.
+type VersionRun struct {
+	Offset, Length int64
+	Version        JournalVersion
+}
+
 // EndOfFile is the end of an extent that runs to the end of the file: a
 // truncate's or a release's removal.
 const EndOfFile int64 = math.MaxInt64

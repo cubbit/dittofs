@@ -628,6 +628,14 @@ func TestSyncMarksAreKeyedByStream(t *testing.T) {
 	if got, want := f.marksOf(j), byStream(a, b, c); !maps.Equal(got, want) {
 		t.Errorf("the same streams in another order: %v, want %v", got, want)
 	}
+	// A later mark in one segment is the one synced further, whatever the
+	// sequence numbers of the records it names: the store replaces
+	// unconditionally, as the group commit writes in read order.
+	later := entity.SyncMark{Stream: 5, Segment: 50, Through: 250, Offset: 240, Sequence: 5}
+	put(later)
+	if got, want := f.marksOf(j), byStream(a, later, c); !maps.Equal(got, want) {
+		t.Errorf("a later mark with a lower sequence: %v, want %v", got, want)
+	}
 }
 
 // RFC 8 §5.2: a marks write is charged against K for the keys it sets

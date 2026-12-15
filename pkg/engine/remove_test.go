@@ -139,7 +139,7 @@ func (x *removing) remove(ctx context.Context, next engine.Existence, share enti
 	if x.on != nil {
 		x.on()
 	}
-	return next.Remove(ctx, share, file, epoch, op, pending)
+	return next.Remove(ctx, share, file, epoch, op, pending, nil)
 }
 
 func (u *unit) size(t *testing.T, f entity.FileID) int64 {
@@ -481,7 +481,7 @@ func (x *conflictingRemove) remove(ctx context.Context, next engine.Existence, s
 	if x.on.Load() {
 		return metadata.ErrConflict
 	}
-	return next.Remove(ctx, share, file, epoch, op, pending)
+	return next.Remove(ctx, share, file, epoch, op, pending, nil)
 }
 
 // retriedTruncate truncates f to size with its phase 1 conflictingRemove,
@@ -513,7 +513,7 @@ func TestARemovalsPhaseOnePassesTheRunsEachWriteSupersedes(t *testing.T) {
 		mu.Lock()
 		ops = append(ops, pending...)
 		mu.Unlock()
-		return next.Remove(ctx, s, file, epoch, op, pending)
+		return next.Remove(ctx, s, file, epoch, op, pending, nil)
 	}))
 	f := u.create(t, "a")
 	u.write(t, f, 0, make([]byte, 8))
@@ -542,7 +542,7 @@ func TestCommitAllWaitsForARemovalsGuardWithoutSpinning(t *testing.T) {
 	u := newUnit(t, onRemove(func(ctx context.Context, next engine.Existence, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
 		once.Do(func() { close(entered) })
 		<-release
-		return next.Remove(ctx, s, file, epoch, op, pending)
+		return next.Remove(ctx, s, file, epoch, op, pending, nil)
 	}))
 	f := u.create(t, "a")
 	u.write(t, f, 0, make([]byte, 8))
@@ -697,7 +697,7 @@ func TestTheRemovalLoopsStoreCallsCarryTheRetryingOwnerMark(t *testing.T) {
 		if on.Load() {
 			return metadata.ErrConflict
 		}
-		return next.Remove(ctx, s, file, epoch, op, pending)
+		return next.Remove(ctx, s, file, epoch, op, pending, nil)
 	}))
 	f := u.create(t, "a")
 	u.write(t, f, 0, fill(16, 'a'))

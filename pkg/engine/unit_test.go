@@ -517,7 +517,7 @@ type removeHook struct {
 	f removeFn
 }
 
-func (x removeHook) Remove(ctx context.Context, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp) error {
+func (x removeHook) Remove(ctx context.Context, s entity.ShareID, file entity.FileID, epoch uint64, op metadata.RemoveOp, pending []metadata.PendingOp, marks *metadata.MarksWrite) error {
 	return x.f(ctx, x.Existence, s, file, epoch, op, pending)
 }
 

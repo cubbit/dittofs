@@ -33,9 +33,13 @@ func readFileID(r *codec.Reader) (id entity.FileID) {
 	return id
 }
 
+// fileV2 adds the removal's RemovedThrough and RemovedFrom to the File
+// record. Version 1 stays readable, its fields zero.
+const fileV2 = 2
+
 // encodeFile writes every field but the ID and share, which the key holds.
 func encodeFile(f entity.File) []byte {
-	w := codec.NewWriter(v1).Uint8(uint8(f.Type))
+	w := codec.NewWriter(fileV2).Uint8(uint8(f.Type))
 	putPrincipal(w, f.Owner)
 	putPrincipal(w, f.Group)
 	w.Uint32(f.Mode).Uint32(uint32(f.Flags))
@@ -46,11 +50,11 @@ func encodeFile(f entity.File) []byte {
 		Uint64(uint64(f.MaxSpan)).Uint64(uint64(f.MaxOverwrite)).
 		Uint32(f.Nlink).Int64(f.Subdirs).Fixed(f.Parent[:]).Uint64(f.Shard).Uint64(f.Project).Uint64(f.Number).
 		Bytes(f.CreateVerifier).Bytes(f.Target).Uint32(f.Device.Major).Uint32(f.Device.Minor).
-		Fixed(f.StreamOf[:]).Encode()
+		Fixed(f.StreamOf[:]).Fixed(f.RemovedThrough[:]).Uint64(uint64(f.RemovedFrom)).Encode()
 }
 
 func decodeFile(share entity.ShareID, id entity.FileID, b []byte) (entity.File, error) {
-	r, _, err := codec.NewReader(b, v1) // not open: inlined here, the Reader stays on the stack
+	r, ver, err := codec.NewReader(b, v1, fileV2) // not open: inlined here, the Reader stays on the stack
 	if err != nil {
 		return entity.File{}, err
 	}
@@ -74,7 +78,11 @@ func decodeFile(share entity.ShareID, id entity.FileID, b []byte) (entity.File, 
 	f.Target = cloneOrNil(r.Bytes())
 	f.Device = entity.DeviceID{Major: r.Uint32(), Minor: r.Uint32()}
 	f.StreamOf = readFileID(r)
-	return f, checkEpochs(r, f.Version, f.Applied)
+	if ver >= fileV2 {
+		f.RemovedThrough = readVersion(r)
+		f.RemovedFrom = int64(r.Uint64())
+	}
+	return f, checkEpochs(r, f.Version, f.Applied, f.RemovedThrough)
 }
 
 func cloneOrNil(b []byte) []byte {

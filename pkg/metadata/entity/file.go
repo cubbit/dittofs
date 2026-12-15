@@ -28,11 +28,23 @@ type File struct {
 	// change attribute and SMB change detection report its counter half.
 	Version JournalVersion
 
-	// Size, Charged, Applied, MaxSpan and MaxOverwrite are the write path's:
-	// only an existence commit and a removal set them.
+	// Size, Charged, Applied, RemovedThrough, RemovedFrom, MaxSpan and
+	// MaxOverwrite are the write path's: only an existence commit and a
+	// removal set them.
 	Size    int64
 	Charged int64 // logical bytes charged to Owner, Group and Project, holes excluded
 	Applied JournalVersion
+	// RemovedThrough is the version of the newest truncate-down, deallocate or
+	// clone into this file, and RemovedFrom the lowest offset any of them
+	// removed from: a truncate's new size, or a deallocate's or clone
+	// destination's start. RemovedThrough zero means no such removal, and
+	// RemovedFrom then means nothing. Set by the removal's phase 1 and read
+	// only by the acknowledgement of a journal range that never reads.
+	//
+	// ponytail: no reader yet — the acknowledgement sweep that reads these is
+	// not built. Add the reader with the engine's metadata reconcile.
+	RemovedThrough JournalVersion
+	RemovedFrom    int64
 	// MaxSpan is the length of the longest hole the file has ever had, and
 	// MaxOverwrite that of its longest overwrite record. Neither is ever
 	// lowered, so every record of the kind over an offset, live or in

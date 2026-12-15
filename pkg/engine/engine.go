@@ -178,7 +178,6 @@ func New(d Deps) (*Engine, error) {
 	d.Existence = fencedExistence{d.Existence, f}
 	d.Content = fencedContent{d.Content, f}
 	d.Lifecycle = fencedLifecycle{d.Lifecycle, f}
-
 	e := &Engine{
 		fence:    f,
 		d:        d,

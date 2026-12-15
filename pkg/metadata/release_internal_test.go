@@ -226,7 +226,7 @@ func TestReleaseRefusesHeld(t *testing.T) {
 		file := f.file(mib)
 		c.setup(file)
 		before := len(f.keysUnder(file))
-		if err := f.s.Existence().Remove(ctx, f.share, file, 0, release(2), nil); !errors.Is(err, ErrHeld) {
+		if err := f.s.Existence().Remove(ctx, f.share, file, 0, release(2), nil, nil); !errors.Is(err, ErrHeld) {
 			t.Errorf("%s: %v", c.name, err)
 		}
 		if after := len(f.keysUnder(file)); after != before {
@@ -252,7 +252,7 @@ func TestReleaseRacesOpen(t *testing.T) {
 		})
 	}
 	releaseFile := func(file entity.FileID) error {
-		return f.s.Existence().Remove(ctx, f.share, file, 0, release(2), nil)
+		return f.s.Existence().Remove(ctx, f.share, file, 0, release(2), nil, nil)
 	}
 	run := func(outer, inner func() error) (error, error) {
 		var innerErr error
@@ -311,7 +311,7 @@ func TestAnAbortedReleaseCommitsNoPendingWrite(t *testing.T) {
 	file := f.file(0) // linked: its entry holds it
 	f.exist(file, write(1, 0, mib))
 	before := f.get(file)
-	err := f.s.Existence().Remove(context.Background(), f.share, file, 0, release(3), []PendingOp{write(2, mib, mib)})
+	err := f.s.Existence().Remove(context.Background(), f.share, file, 0, release(3), []PendingOp{write(2, mib, mib)}, nil)
 	if !errors.Is(err, ErrHeld) {
 		t.Fatalf("release of a held file: %v, want ErrHeld", err)
 	}

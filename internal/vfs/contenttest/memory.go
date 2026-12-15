@@ -313,7 +313,7 @@ func (m *Memory) commit(ctx context.Context, s entity.ShareID, f entity.FileID, 
 			if !o.mtime {
 				r.Suspend = entity.TimeModify
 			}
-			if err := x.Remove(ctx, s, f, 0, r, pending); err != nil {
+			if err := x.Remove(ctx, s, f, 0, r, pending, nil); err != nil {
 				return err
 			}
 			pending = nil
