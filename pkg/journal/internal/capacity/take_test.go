@@ -200,15 +200,17 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 			return r.streams.Stream(stream).Room()
 		},
-		ReadySpares:   r.pool.ReadyContent,
-		Hold:          r.hold,
-		HandleInto:    r.pool.HandleInto,
-		TransferSlack: r.pool.TransferSlack,
-		LendSpare:     r.pool.LendSpare,
-		BelowHalf:     func() bool { return false },
-		MaxBytes:      o.maxBytes,
-		SegmentCap:    testCap,
+		ReadySpares: r.pool.ReadyContent,
+		Hold:        r.hold,
+		BelowHalf:   func() bool { return false },
+		MaxBytes:    o.maxBytes,
+		SegmentCap:  testCap,
 	}
+	// Set the protection callbacks outside the literal so this test rig does
+	// not conflict with another change adding fields to the same literal.
+	c.HandleInto = r.pool.HandleInto
+	c.TransferSlack = r.pool.TransferSlack
+	c.LendSpare = r.pool.LendSpare
 	if o.cfg != nil {
 		o.cfg(&c)
 	}
