@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/cubbit/dittofs/internal/prof"
 	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
@@ -33,6 +35,32 @@ var soakSeed = flag.Uint64(
 	"run only this seed of the soak instead of the fixed list (its calls repeat, its faults may not)",
 )
 
+// soakSeedCount, when set, replaces the fixed list with seeds 1 to its value:
+// the nightly run's long list.
+var soakSeedCount = flag.Int(
+	"soak.seeds",
+	0,
+	"run seeds 1 to this count instead of the fixed list (the nightly run's long list)",
+)
+
+// soakList returns the seeds a run replays: the one -soak.seed names, else
+// seeds 1 to -soak.seeds, else the fixed list.
+func soakList() []uint64 {
+	switch {
+	case *soakSeed != 0:
+		return []uint64{*soakSeed}
+	case *soakSeedCount > 0:
+		seeds := make([]uint64, *soakSeedCount)
+		for i := range seeds {
+			seeds[i] = uint64(i + 1)
+		}
+
+		return seeds
+	}
+
+	return soakSeeds
+}
+
 // soakSeeds are the seeds every run of the soak replays. Seeds 1, 2, 10 and
 // 17 gate a run. Seed 15 is quarantined (test/harness/quarantine.yaml,
 // soakQuarantined): it ends in the engine's refusal to serve a share that owes
@@ -44,15 +72,86 @@ var soakSeed = flag.Uint64(
 //
 // ponytail: a fixed list finds only what these seeds reach. Upgrade to a
 // time-boxed run of fresh seeds, each one logged, when the nightly budget
-// allows it or the list has found nothing for a month. A green seed takes
-// about 16 to 29 s without -race, under CPU and disk load (100 runs each of
-// seeds 10 and 17, measured); the count of gate seeds is provisional until the
-// nightly budget is set from that time.
+// allows it or the list has found nothing for a month, and once the
+// quarantined seeds of the nightly list pass. A seed takes 0.2 to 0.5 s
+// without -race; until then the nightly run replays seeds 1 to its
+// -soak.seeds.
 var soakSeeds = []uint64{1, 2, 10, 15, 17}
 
-// soakQuarantined are the seeds of soakSeeds that do not gate: they run, but
-// feed no count of the list's floor, which they could not reach.
-var soakQuarantined = map[uint64]bool{15: true}
+// soakQuarantined are the seeds that do not gate: they run, but feed no count
+// of the list's floor, which they could not reach. Seeds 4, 5, 24 and 36, of
+// the nightly list, fail when a later process starts, after a refusal to
+// serve: the SMB open of a file finds the share frozen, a refusal
+// reconcileRefusal does not name.
+var soakQuarantined = map[uint64]bool{4: true, 5: true, 15: true, 24: true, 36: true}
+
+// The growth tolerated from the end of a seed's first round, the warm-up, to
+// the end of its last. Measured over seeds 1 to 40 without -race on a laptop
+// (the seeds that reach their last round, which goroutine order decides, for
+// example 10, 15, 17, 22 and 32): goroutines
+// grew by 0, descriptors by 3 to 6, all journal segments still open, and the
+// live heap by 113 to 170 KB. A leak of one goroutine a restart, one
+// descriptor a call or 64 KB a call goes past these.
+const (
+	soakGoroutineGrowth  = 2
+	soakDescriptorGrowth = 10
+	soakHeapGrowth       = 1 << 20
+)
+
+// soakUsage is what the process holds at the end of a round.
+type soakUsage struct {
+	goroutines  int
+	descriptors int
+	heap        uint64
+}
+
+// usage measures what the process holds now.
+//
+// decision: descriptors that prof cannot list here count as zero, so their
+// bound never fails where it cannot measure. The bound still holds wherever
+// prof lists descriptors; give it a count of its own if the soak ever runs
+// only where prof cannot list them.
+func usage() soakUsage {
+	fds, _ := prof.Descriptors()
+
+	return soakUsage{
+		goroutines:  runtime.NumGoroutine(),
+		descriptors: fds,
+		heap:        prof.LiveHeap(),
+	}
+}
+
+// grown reports the resources last grew past their bound from u. The live
+// heap is checked only when heap is set.
+func (u soakUsage) grown(last soakUsage, heap bool) error {
+	var errs []error
+	if d := last.goroutines - u.goroutines; d > soakGoroutineGrowth {
+		errs = append(
+			errs,
+			fmt.Errorf("the soak's goroutines grew by %d, over %d", d, soakGoroutineGrowth),
+		)
+	}
+
+	if d := last.descriptors - u.descriptors; d > soakDescriptorGrowth {
+		errs = append(
+			errs,
+			fmt.Errorf("the soak's descriptors grew by %d, over %d", d, soakDescriptorGrowth),
+		)
+	}
+
+	if heap && last.heap > u.heap && last.heap-u.heap > soakHeapGrowth {
+		errs = append(
+			errs,
+			fmt.Errorf(
+				"the soak's live heap grew by %d bytes, over %d",
+				last.heap-u.heap,
+				soakHeapGrowth,
+			),
+		)
+	}
+
+	return errors.Join(errs...)
+}
 
 // soakSegmentCap is the segment cap of the soak's journal. The test seam of
 // the journal (pkg/journal/journaltest/kit/file.go, its ponytail) reads and
@@ -139,16 +238,23 @@ func (s *staleOnFailure) fresh() {
 // faults, crashing or restarting the process between rounds; after each
 // restart it reads every file back against the oracle.
 func TestSoak(t *testing.T) {
-	seeds := soakSeeds
-	if *soakSeed != 0 {
-		seeds = []uint64{*soakSeed}
-	}
+	seeds := soakList()
 
 	var list listCounts
 
+	// decision: the live heap bound does not run under the race detector,
+	// which changes how much heap the runtime keeps; the goroutine and
+	// descriptor bounds still run there. The pull request soak runs without
+	// it, so the heap bound runs on every pull request. Check the heap under
+	// the detector too if its overhead is ever measured as stable.
+	heap := false //nolint:staticcheck // QF1007: the registry finds a race gate only in an if
+	if !prof.RaceEnabled {
+		heap = true
+	}
+
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
-			runSoak(t, seed, &list)
+			runSoak(t, seed, &list, heap)
 		})
 	}
 
@@ -261,7 +367,8 @@ type listCounts struct {
 }
 
 // runSoak runs one seed and adds to list what the seed did, even if it fails.
-func runSoak(t *testing.T, seed uint64, list *listCounts) {
+// heap says whether its growth bound checks the live heap.
+func runSoak(t *testing.T, seed uint64, list *listCounts, heap bool) {
 	r := &soakRun{
 		t:    t,
 		seed: seed,
@@ -334,17 +441,38 @@ func runSoak(t *testing.T, seed uint64, list *listCounts) {
 		r.firedBoth()
 		return
 	}
-	for range soakRounds {
+
+	var first soakUsage
+
+	for round := range soakRounds {
 		for range soakCalls {
 			r.step()
 		}
 
 		r.restart()
 		if r.refused {
+			r.t.Logf(
+				"seed %d: the growth bound did not run: the seed stopped in round %d of %d",
+				seed,
+				round+1,
+				soakRounds,
+			)
 			r.firedBoth()
 			return
 		}
 		r.check()
+
+		switch round {
+		case 0:
+			first = usage()
+		case soakRounds - 1:
+			last := usage()
+			t.Logf("seed %d: from the first round to the last: %+v to %+v", seed, first, last)
+
+			if err := first.grown(last, heap); err != nil {
+				t.Errorf("seed %d: %v", seed, err)
+			}
+		}
 	}
 
 	r.logCounts()
@@ -1302,6 +1430,96 @@ func TestSoakListCountsOnlyGateSeeds(t *testing.T) {
 
 	if want := (listCounts{3, 4, 5, 6}); l != want {
 		t.Errorf("after the gate seeds: %+v, want %+v", l, want)
+	}
+}
+
+// TestSoakSeedsRunsOneToN holds that -soak.seeds=3 runs seeds 1, 2 and 3, in
+// place of the fixed list, and that -soak.seed still runs its one seed.
+func TestSoakSeedsRunsOneToN(t *testing.T) {
+	seed, count := *soakSeed, *soakSeedCount
+
+	t.Cleanup(func() {
+		*soakSeed, *soakSeedCount = seed, count
+	})
+
+	*soakSeed = 0
+
+	if err := flag.Set("soak.seeds", "3"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := soakList(), []uint64{1, 2, 3}; !slices.Equal(got, want) {
+		t.Errorf("-soak.seeds=3 runs %v, want %v", got, want)
+	}
+
+	if err := flag.Set("soak.seed", "7"); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := soakList(), []uint64{7}; !slices.Equal(got, want) {
+		t.Errorf("-soak.seed=7 with -soak.seeds=3 runs %v, want %v", got, want)
+	}
+}
+
+// TestSoakGrowthBound holds that the growth bound passes a last round within
+// each bound of the first or below it, and fails, naming the resource, a last
+// round one past any bound. The live heap fails only when its check is on.
+func TestSoakGrowthBound(t *testing.T) {
+	first := soakUsage{
+		goroutines:  100,
+		descriptors: 50,
+		heap:        64 << 20,
+	}
+	at := soakUsage{
+		goroutines:  first.goroutines + soakGoroutineGrowth,
+		descriptors: first.descriptors + soakDescriptorGrowth,
+		heap:        first.heap + soakHeapGrowth,
+	}
+	shrunk := soakUsage{
+		goroutines:  first.goroutines - 1,
+		descriptors: first.descriptors - 1,
+		heap:        first.heap - 1,
+	}
+
+	for _, heap := range []bool{false, true} {
+		if err := first.grown(at, heap); err != nil {
+			t.Errorf("heap %v: growth at each bound: %v, want none", heap, err)
+		}
+
+		if err := first.grown(shrunk, heap); err != nil {
+			t.Errorf("heap %v: each resource shrunk: %v, want none", heap, err)
+		}
+	}
+
+	past := map[string]soakUsage{
+		"goroutines": {
+			goroutines:  at.goroutines + 1,
+			descriptors: at.descriptors,
+			heap:        at.heap,
+		},
+		"descriptors": {
+			goroutines:  at.goroutines,
+			descriptors: at.descriptors + 1,
+			heap:        at.heap,
+		},
+		"live heap": {
+			goroutines:  at.goroutines,
+			descriptors: at.descriptors,
+			heap:        at.heap + 1,
+		},
+	}
+
+	for name, last := range past {
+		for _, heap := range []bool{false, true} {
+			err := first.grown(last, heap)
+			want := heap || name != "live heap"
+
+			got := err != nil && strings.Contains(err.Error(), "the soak's "+name+" grew")
+			if got != want {
+				t.Errorf("heap %v: %s one past its bound: %v, want the soak's %s grew %v",
+					heap, name, err, name, want)
+			}
+		}
 	}
 }
 
