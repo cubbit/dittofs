@@ -69,8 +69,11 @@ ignore:
 component_management:
   individual_components:
     - component_id: engine
-      name: engine + journal
-      paths: [pkg/engine/**, pkg/journal/**]
+      name: engine
+      paths: [pkg/engine/**]
+    - component_id: journal
+      name: journal
+      paths: [pkg/journal/**]
     - component_id: vfs
       name: vfs
       paths: [pkg/vfs/**, internal/vfs/**]
@@ -81,6 +84,7 @@ component_management:
 	p := profile(t, "mode: set\n"+
 		"github.com/cubbit/dittofs/pkg/engine/a.go:1.1,2.2 4 1\n"+
 		"github.com/cubbit/dittofs/pkg/journal/b.go:1.1,2.2 1 0\n"+
+		"github.com/cubbit/dittofs/pkg/vfs/f.go:1.1,2.2 1 1\n"+
 		"github.com/cubbit/dittofs/internal/vfs/c.go:1.1,2.2 2 1\n"+
 		"github.com/cubbit/dittofs/cmd/dfs/d.go:1.1,2.2 9 0\n"+
 		"github.com/cubbit/dittofs/pkg/engine/e.pb.go:1.1,2.2 7 0\n")
@@ -90,11 +94,14 @@ component_management:
 	for _, s := range stats {
 		byName[s.Name] = [2]int{s.Covered, s.Total}
 	}
-	if got := byName["engine + journal"]; got != [2]int{4, 5} {
-		t.Errorf("engine + journal = %v, want [4 5]", got)
+	if got := byName["engine"]; got != [2]int{4, 4} {
+		t.Errorf("engine = %v, want [4 4]", got)
 	}
-	if got := byName["vfs"]; got != [2]int{2, 2} {
-		t.Errorf("vfs = %v, want [2 2]", got)
+	if got := byName["journal"]; got != [2]int{0, 1} {
+		t.Errorf("journal = %v, want [0 1]", got)
+	}
+	if got := byName["vfs"]; got != [2]int{3, 3} {
+		t.Errorf("vfs = %v, want [3 3]", got)
 	}
 }
 
