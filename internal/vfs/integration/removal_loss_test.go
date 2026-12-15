@@ -3,42 +3,14 @@ package integration
 import (
 	"bytes"
 	"errors"
-	"strings"
-	"sync"
 	"testing"
-	"time"
 
+	"github.com/cubbit/dittofs/pkg/engine/enginetest"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest/kit"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
 )
-
-// loseNextSegmentWrite is a journal fault that, while armed, loses the first
-// segment write it meets: the write is reported done and no later sync makes
-// it durable, the device that loses an acknowledged sync.
-type loseNextSegmentWrite struct {
-	mu    sync.Mutex
-	armed bool
-	lost  bool
-}
-
-func (l *loseNextSegmentWrite) At(op string, key []byte) (time.Duration, int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.armed || l.lost || op != kit.OpWrite || !strings.HasSuffix(string(key), ".seg") {
-		return 0, 0, nil
-	}
-	l.lost = true
-	return 0, sim.Lose, nil
-}
-
-func (l *loseNextSegmentWrite) arm(on bool) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.armed = on
-	return l.lost
-}
 
 // A truncate or deallocate whose record the device loses after its sync
 // reported success, at the tail of its segment, with a crash before anything
@@ -57,6 +29,10 @@ func TestALostRemovalRecordNeverServesWhatItDropped(t *testing.T) {
 		probe   = 30351 // an offset every removal dropped
 		probeN  = 16
 		old     = 0x32 // the bytes the removals dropped
+		// The journal's segment cap: far above what this test writes, but
+		// small enough that each open's spare conditioning and each sync's
+		// segment image stay cheap under the race detector.
+		segCap = 1 << 20
 	)
 
 	for _, tc := range []struct {
@@ -94,21 +70,29 @@ func TestALostRemovalRecordNeverServesWhatItDropped(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := compose(t)
+			c := compose(t, enginetest.WithSegmentCap(segCap))
 			ctx := t.Context()
 			h, _ := c.File("f")
-			fault := &loseNextSegmentWrite{}
-			c.Seam.SetFault(fault)
-			t.Cleanup(func() { c.Seam.SetFault(nil) })
 
 			if _, err := c.fs.Write(ctx, c.admin, vfs.Anonymous(h), 0, bytes.Repeat([]byte{old}, size), vfs.FileSync); err != nil {
 				t.Fatalf("the stable write of [0, %d): %v", size, err)
 			}
 
-			fault.arm(true)
-			err := tc.remove(c, h)
-			if lost := fault.arm(false); !lost {
-				t.Fatalf("the %s wrote no segment record for the fault to lose", tc.name)
+			sched, err := sim.NewSchedule(1, c.Clock, sim.Rule{
+				Op:     kit.OpWrite,
+				Key:    "*.seg",
+				Caller: "*appendRemoval*",
+				Action: sim.FaultAction{TearAfter: sim.Lose},
+			})
+			if err != nil {
+				t.Fatalf("the fault schedule: %v", err)
+			}
+			c.Seam.SetFault(sched)
+			t.Cleanup(func() { c.Seam.SetFault(nil) })
+
+			err = tc.remove(c, h)
+			if !sched.Fired() {
+				t.Fatalf("the %s wrote no removal record for the fault to lose", tc.name)
 			}
 			if err != nil {
 				t.Fatalf("the %s whose record was lost: %v, want success", tc.name, err)
