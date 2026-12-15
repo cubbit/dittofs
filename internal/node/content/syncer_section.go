@@ -2,10 +2,10 @@ package content
 
 import (
 	"errors"
-	"fmt"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/settings"
+	"github.com/cubbit/dittofs/pkg/syncer/pool"
 )
 
 // Keys of the syncer's two pools (RFC 3 §2.10, RFC 13 Appendix B), bare as
@@ -23,19 +23,12 @@ type workers struct {
 	Count int `json:"count" class:"restart"`
 }
 
-// Validate refuses a count below one, the rule pool.New refuses it by.
+// Validate refuses a count pool.New would refuse, by the syncer's own rule
+// (RFC 13 §6).
 //
-// decision: the rule is copied here rather than calling the syncer's own
-// validator, which RFC 13 §6 asks for, since pool exports only New; a test
-// runs each count through both so the copies cannot drift. Export the
-// validator from pool and call it here once a second rule on the counts
-// lands, the fit of both pools into the transfers pool (RFC 3 §2.10).
-func (w workers) Validate() error {
-	if w.Count < 1 {
-		return fmt.Errorf("is %d, want at least 1", w.Count)
-	}
-	return nil
-}
+// decision: each count is checked alone; the fit of both pools into the
+// transfers pool (RFC 3 §2.10) is not checked yet.
+func (w workers) Validate() error { return pool.CheckWorkers(w.Count) }
 
 // SyncerSections declares upload_workers and fetch_workers (RFC 3 §2.10, RFC
 // 13 Appendix B): each a section of its own key at node scope, class restart.

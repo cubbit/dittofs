@@ -78,6 +78,26 @@ func (p *pool) Stats() syncer.Stats {
 				h.Flows = append(h.Flows, syncer.FlowStats{Flow: f.id, Store: s.id, QueueDepth: byClass(fd), Waiters: byClass(fd)})
 			}
 			ss.QueueDepth, ss.Waiters, ss.QueueWait = byClass(depth), byClass(depth), byClass(hist)
+			ss.Transfers = syncer.Outcomes{
+				OK:      sh.outcomes[outcomeOK].Load(),
+				Failed:  sh.outcomes[outcomeFailed].Load(),
+				Unknown: sh.outcomes[outcomeUnknown].Load(),
+			}
+			ss.Bytes = sh.moved.Load()
+			ss.TransferDuration, ss.FirstByte = sh.duration.load(), sh.firstByte.load()
+			rt := &sh.retries
+			ss.Retries = syncer.Retries{
+				Transient: rt[retryTransient].Load(),
+				Throttled: rt[retryThrottled].Load(),
+				SlowTail:  rt[retrySlowTail].Load(),
+				Floor:     rt[retryFloor].Load(),
+				Stalled:   rt[retryStalled].Load(),
+				Trickle:   rt[retryTrickle].Load(),
+			}
+			ss.RetryBudgetExhausted = sh.exhausted.Load()
+			ss.ThrottleLimit = int(sh.limit.Load())
+			ss.Throttled = time.Duration(sh.throttled.Load())
+			ss.Throughput = sh.throughput.Load()
 			r := &sh.refused
 			ss.Refused = syncer.Refused{
 				QueueFull:   r[sched.QueueFull].Load(),

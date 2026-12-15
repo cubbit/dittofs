@@ -433,7 +433,7 @@ func TestFetchCancelledMidStreamYieldsItsErrorAndFreesItsWorker(t *testing.T) {
 // fetch on it reaches a real Get, which answers remote.ErrNotFound.
 func registerCodec(t *testing.T, s syncer.Syncer) syncer.StoreID {
 	t.Helper()
-	return registerStore(t, s, "a", newCodec(t, 64<<10).codec)
+	return registerStore(t, s, "a", newCodec(t, 64<<10, remote.ChecksumNone).codec)
 }
 
 // A Fetch whose ctx ends while it is queued yields ctx's error once and

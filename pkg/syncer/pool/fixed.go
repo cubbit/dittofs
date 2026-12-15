@@ -110,10 +110,16 @@ const (
 	floorRate   = 64 << 10 // bytes a second
 	floorWindow = 30 * time.Second
 
-	// floorSlots is the window in one-second slots, and floorBytes the bytes
-	// the floor moves over it.
-	floorSlots = int(floorWindow / time.Second)
+	// floorSlot is one slot of the window, the watchdog's step; floorSlots
+	// is the window in slots, and floorBytes the bytes the floor moves over it.
+	floorSlot  = time.Second
+	floorSlots = int(floorWindow / floorSlot)
 	floorBytes = floorRate * int64(floorSlots)
 
 	trickleDen = 4
 )
+
+// firstByteBound is the first-byte bound, per direction: for a put from its
+// try's start to the first body byte accepted, and again from the last body
+// byte sent to the acknowledgement (RFC 3 §2.4, §2.10).
+const firstByteBound = 10 * time.Second

@@ -337,23 +337,29 @@ field (E1's R18).
   arithmetic "§2.4 slow tail is not charged" asserts. Buckets start full. No marker. Prior art:
   gRPC's retry throttling, a token bucket with a 0.1 refill (gRFC A6, from memory), from which
   RFC 3 §2.4's figures read.
-- **D6, the floor is judged once a second by a watchdog per half.** While a half has transfers
-  in flight, one goroutine waits on `Clock.After(1 s)`, folds each running transfer's `Moved`
-  bytes of the last second into a 30-slot ring per transfer and per store, folds each store's
-  count in flight into a store window of the same 30 slots, and judges each transfer that has
-  run for 30 s, `judge`'s third argument being that window's sum, the store's transfer-seconds
-  over the 30 s, clamped to at least the judged transfer's own 30. A transfer counts as in flight
-  in a second only when its own window folds unpaused in that second, so the judged transfer's
-  bytes and the divisor are in the same units; a paused fold's bytes carry into its next
-  unpaused one, so no moved byte is lost. After a pause a get's window spans more wall time than
-  the store's, which can hide a trickling get; T4.7 judges that case. A paused window is never
-  judged, and the first fold after a pause re-bases it, its carried bytes kept, so it is judged
-  again only after 30 unpaused seconds; a get its caller pauses at least once every 30 s is never
-  judged, and its first-byte bound and its caller's `ctx` bound it. The verdict is stalled,
+- **D6, the floor is judged once a second by a watchdog per half.** While a half has transfers in
+  flight, one goroutine waits on `Clock.After(1 s)`, folds each running transfer's `Moved` bytes
+  of the last second into a 30-slot ring per transfer and per store, folds each store's time in
+  flight into a store window of the same 30 slots, and judges each transfer that has run for 30 s,
+  `judge`'s third argument being that window's sum over one second, the store's transfer-seconds
+  over the 30 s, clamped to at least the judged transfer's own 30. The in-flight window holds each
+  try's time in flight, so a try shorter than a second weighs what it ran. A try that returns, or
+  is cut by the slow-tail rule, between two ticks charges its store's current second with its
+  bytes and its time in flight up to then (a cut try's bytes up to its cut), so the store's
+  windows sum every transfer to it (§2.4). A watchdog restarted inside the second the last one
+  left charged keeps its ticks; one restarted after it folds that second at the tick it would have
+  ended at. A transfer's time counts in flight only while its own window is unpaused, so the
+  judged transfer's bytes and the divisor are in the same units; a paused fold's bytes carry into
+  its next unpaused one, so no moved byte is lost. After a pause a get's window spans more wall
+  time than the store's, which can hide a trickling get; T4.7 judges that case. A paused window is
+  never judged, and the first fold after a pause re-bases it, its carried bytes kept, so it is
+  judged again only after 30 unpaused seconds; a get its caller pauses at least once every 30 s is
+  never judged, and its first-byte bound and its caller's `ctx` bound it. The verdict is stalled,
   trickling, or below the floor with the aggregate below it too. The verdict cancels the try's `ctx` and names its reason. It stops when the half has
   nothing in flight, so an idle syncer runs no timer. `ponytail:` the window is judged in
-  one-second steps, so a trip is seen up to a second late and a transfer's first second is never
-  partial; upgrade to per-transfer timers if a floor or stall trip a second late shows up in B5.
+  one-second steps, so a trip is seen up to a second late, and a transfer's first second may be
+  partial, so it may be judged up to a second early; upgrade to per-transfer timers if a floor or
+  stall trip a second off shows up in B5.
   A transfer's window does not advance while a fetched chunk is with its caller (R34), and restarts
   with each try, so the seconds a transfer spends in backoff with its slot (D2) are never stall
   seconds. The watchdog starts and stops under the half's lock, so a dispatch racing its stop
@@ -448,7 +454,7 @@ pkg/syncer/
     upload.go              T4.6  extends E3's file: Upload over the loop
     fetch.go               T4.7  extends E3's file: the get loop under Fetch and Prefetch
     stats.go               T4.6  extends E3's file: the transfer series (T4.7 adds the get side)
-    export_test.go         T4.6  extends E3's file: the outcome hook, the loop's inputs for tests
+    export_test.go         T4.6  extends E3's file: the outcome and watch hooks, the loop's inputs
     attempt_test.go        T4.6
     fetch_retry_test.go    T4.7
     retry_rows_test.go     T4.9  the §7.2 retry rows, §8.4's retries count, §8.2's retry cases
@@ -551,7 +557,8 @@ pkg/syncer/
 - **Covers:** R36, R37.
 - **Deliverables:** `slowtail.go`: per store and direction, chronological rings of the first-byte
   times, the dispatch times and the grant times, each grown on demand up to 300 times the half's
-  pool, so an idle store holds none; the 90th percentile by `slices.Sort` on a copy, recomputed at
+  pool, so an idle store holds none, the grant ring bounded by max(1, n × 5%) of that, n the
+  dispatch ring's bound; the 90th percentile by `slices.Sort` on a copy, recomputed at
   most once a second; the dispatches and the grants counted over the exact window
   (now − 60 s, now] by binary search, so the share never exceeds its cap at the window's edge; a
   `ponytail:` at the rings saying past 300 times the pool the first-byte window is shorter than
@@ -588,13 +595,14 @@ pkg/syncer/
 
 - **Track:** B. **Depends on:** T4.1.
 - **Covers:** R29, R30, R31, R34.
-- **Deliverables:** `floor.go` (D6): per store and direction, a 30-slot window of bytes per
-  second and another of the count in flight, whose sum is the store's transfer-seconds; per
-  transfer, the same window of bytes and a paused flag, the only window ever paused.
+- **Deliverables:** `floor.go` (D6): per store and direction, a 30-slot window of bytes per second
+  and another of the time in flight, whose sum over one second is the store's transfer-seconds;
+  per transfer, the same window of bytes and a paused flag, the only window ever paused.
 
   ```go
   type trip uint8 // none, floor, stalled, trickle
   func judge(own, aggregate, transferSecs int64) (t trip, counts bool) // bytes and transfer-seconds over the last 30 s
+  func (w *window) trips(aggregate, transferSecs int64) (trip, bool) // the watchdog's entry point: judge once the window is full
   ```
 
   Consumed by T4.6's watchdog, which folds the seconds and cancels a tripped try, and by T4.7,
@@ -605,11 +613,11 @@ pkg/syncer/
     quarter of the aggregate over the mean in flight, transfer-seconds over 30, clamped to at
     least the transfer's own 30 (`trickle`), neither counting.
   - Thirty-two transfers sharing 1 MiB/s, 32 KiB/s each: no trip.
-  - A paused second neither advances the window nor counts as a stalled one.
 - **Tests:** at `judge` and the rings, as tables (no double). Each criterion, with the wrong design
   it catches: a floor judged per transfer, which fails all 32 (R29); a stall that waits for the
   aggregate (R30); a trickle measured against the floor rather than the mean (R31); a window that
-  advances while the caller holds a chunk (R34).
+  advances while the caller holds a chunk (R34). A paused window: not judged while paused, and judged
+  again only after 30 unpaused seconds, its paused folds' bytes carried into the first unpaused one.
 
 ### T4.5 The throttle limit and the held flow in the scheduler
 
@@ -670,7 +678,7 @@ pkg/syncer/
 - **Track:** B. **Depends on:** T4.2, T4.3, T4.4, T4.5, T3.5, S2, and RFC 4 plan epic 6's
   `codec.Store` (D13).
 - **Covers:** R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R15, R17, R18, R19, R21, R22, R24, R26,
-  R27, R29, R32, R33, R35, R36, R38, R39.
+  R27, R29, R32, R33, R35, R36, R38, R39, R44.
 - **Deliverables:**
   - `attempt.go`: the loop on T3.5's slot (D2, D4). Each try on its own goroutine with a
     `remote.Meter` whose `Moved` adds to the try's atomic byte count and stamps its first byte,
@@ -680,14 +688,17 @@ pkg/syncer/
     `tries.next`, the budget, `backoff` on the clock, or `Throttle` and `Requeue`, then `Release`
     once the backoff runs; `Recover` on a success; the outcome hook (D10); D11's trip
     errors.
-  - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` if any returned
-    `nil`, D8's outcome.
+  - `upload.go`: `Upload` over the loop, waiting for every try it started, `nil` only when the
+    try it watches returned `nil`, never on the `nil` of a try any time rule cancelled, D8's
+    outcome.
   - `stats.go`: R38's counts for the put half, as E3's D11 atomics.
   - Each half builds, per registered store, the bucket, the tail and the store's floor windows
-    (bytes, and the count in flight), at `Register`, read under the half's lock. The watchdog
-    folds each store's count in flight, the transfers whose own window folded unpaused that
-    second, into the store's in-flight window each second; its sum is `judge`'s third argument.
-  - `export_test.go`: `onOutcome` per instance, and the loop's inputs.
+    (bytes, and the time in flight), at `Register`, read under the half's lock. The watchdog
+    folds each store's time in flight, its transfers' while their own windows ran unpaused that
+    second, into the store's in-flight window each second; its sum over one second is `judge`'s
+    third argument.
+  - `export_test.go`: `onOutcome` per instance, a hook that holds each put try's supervision
+    until the try returns, and the loop's inputs.
 
   Consumed by T4.7, which runs the same timers and watchdog under a get; T4.8 to T4.10; E5,
   which sets `onOutcome`; E7, whose bound counts the slow-tail try and whose sweep drives the

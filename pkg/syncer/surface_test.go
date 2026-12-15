@@ -49,6 +49,7 @@ var frozen = map[string][]string{
 		"type Clock interface{After(d time.Duration) <-chan struct{}; Elapsed() time.Duration}",
 		"type Config struct{UploadWorkers int; FetchWorkers int; Max int64; MaxDecodeLen int64; HeaderCap int64; BlockTarget int64; MaxChunks int; Clock Clock; Logger *slog.Logger}",
 		"func LargestBlock(c Config) (int64, error)",
+		"func CheckWorkers(n int) error",
 		"func New(cfg Config) (syncer.Syncer, error)",
 		"func PutLimit(c Config) (int64, error)",
 	},

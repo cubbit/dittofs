@@ -1,6 +1,9 @@
 package pool
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestJudge(t *testing.T) {
 	const (
@@ -35,6 +38,13 @@ func TestJudge(t *testing.T) {
 		{"a finished burst and one long transfer", 100 * kib * s, 100*kib*s + 31*100*kib*10, s + 31*10, noTrip, false},
 		// The judged transfer alone was in flight the whole window, whatever the caller passes.
 		{"no transfer-seconds read as the transfer's own", 100 * kib * s, 100 * kib * s, 0, noTrip, false},
+		// The inputs' lower boundary: nothing moved anywhere is a stall that counts.
+		{"every input zero", 0, 0, 0, stalledTrip, true},
+		// Near the largest int64 the products wrap in 64 bits: half the aggregate is
+		// far above a quarter of the mean, and a two-hundredth of it far below.
+		{"no wrap near the largest int64", math.MaxInt64 / 2, math.MaxInt64, s, noTrip, false},
+		{"a trickle near the largest int64", math.MaxInt64 / 200, math.MaxInt64, s, trickleTrip, false},
+		{"transfer-seconds at the largest int64", 1, math.MaxInt64, math.MaxInt64, trickleTrip, false},
 	} {
 		got, counts := judge(c.own, c.aggregate, c.transferSecs)
 		if got != c.want || counts != c.counts {
@@ -113,9 +123,9 @@ func TestWindowPausedIsNotJudged(t *testing.T) {
 		for range c.after {
 			w.fold(c.afterRate)
 		}
-		got, _ := w.verdict(c.aggregate, c.transferSecs)
+		got, _ := w.trips(c.aggregate, c.transferSecs)
 		if got != c.want || w.full() != c.full {
-			t.Errorf("%s: verdict = %d, full = %v, want %d, %v", c.name, got, w.full(), c.want, c.full)
+			t.Errorf("%s: trips = %d, full = %v, want %d, %v", c.name, got, w.full(), c.want, c.full)
 		}
 	}
 }

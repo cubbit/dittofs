@@ -632,13 +632,14 @@ the same three methods as the engine's `Clock`, declared beside its `Deps`.**
 
 ### 4.3 Knowingly simple implementations
 
-- **The slow-tail percentile** (epic 4). `ponytail:` a ring per store and direction holds the
-  first-byte samples of the last 60 s, at most 300 times the half's pool (38,400 at 128 workers):
-  60 s at RFC 3's ~200 ms per 4 MiB transfer with every worker busy, so a full pool's rate
-  stays inside 60 s. Past that the window is shorter than 60 s. The 90th percentile is recomputed
-  by selection at most once a second, O(n) each time. Upgrade to per-second buckets over 60 s when
-  a CPU profile of the nightly engine soak shows the selection, or a store's rate fills the ring in
-  under 60 s.
+- **The slow-tail percentile** (epic 4). `ponytail:` three rings per store and direction, the
+  first-byte samples, the dispatches and the grants of the last 60 s, the first two at most 300
+  times the half's pool (38,400 at 128 workers): 60 s at RFC 3's ~200 ms per 4 MiB transfer with
+  every worker busy, so a full pool's rate stays inside 60 s. Past that the window is shorter than
+  60 s. The 90th percentile is recomputed by sorting a copy at most once a second, O(n log n) each
+  time, and the dispatches and grants are counted by binary search. Upgrade to per-second buckets
+  over 60 s when a CPU profile of the nightly engine soak shows the sort, or a store's rate fills
+  a ring in under 60 s.
 - **Probes run whatever the traffic** (epic 5). `ponytail:` about one probe every 5 s per
   `ProbeKey` per direction, some half a million requests a month for each, and a put probe writes
   an object each time (RFC 3 §2.8). Skip a direction's probe while its transfers succeed if a

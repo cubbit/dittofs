@@ -43,19 +43,39 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
+	// watchHook, when set, runs as each put try's supervision starts, handed
+	// the channel that closes once the try returned; only tests set it,
+	// before any call.
+	watchHook func(done <-chan struct{})
+
 	// heldHook, when set, runs under the lock at each worker a call takes,
 	// +1, or gives back, -1; only tests set it, before any call.
 	heldHook func(cl *call, delta int64)
 
+	// onOutcome, when set, is handed each ended try's outcome (RFC 3 §2.8), on the
+	// transfer's goroutine and outside the lock; tests set it, before any
+	// call, until health sets it in New.
+	onOutcome func(outcome)
+
+	pool int // the half's workers
+
 	mu      sync.Mutex
 	s       *sched.Sched
 	waiting map[*sched.Entry]*call // the queued calls, by entry
+
+	// The watchdog's state: the tries in flight, its stop while it runs, the
+	// stores a tick folds, kept for reuse, and when it last ticked.
+	running  map[*try]struct{}
+	dogStop  chan struct{}
+	touched  []*storeHalf
+	tickedAt time.Duration
 }
 
 func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 	return &half{
 		i:     i,
 		clock: clock,
+		pool:  workers,
 		s: sched.New(sched.Config{
 			Pool:     workers,
 			Cap:      workerCap(workers),
@@ -64,6 +84,7 @@ func newHalf(i int, workers int, maxBlock int64, clock Clock) *half {
 			MaxBlock: maxBlock,
 		}),
 		waiting: make(map[*sched.Entry]*call),
+		running: make(map[*try]struct{}),
 	}
 }
 
@@ -166,6 +187,31 @@ type storeHalf struct {
 	// the time in the store of the transfers folded, and the rate they give.
 	bytes, nanos float64
 	rate         int64
+
+	// The retry and time rules' state, under the half's lock: the retry
+	// budget, the slow-tail window, and the floor's windows of the bytes
+	// moved and of the tries' time in flight, in nanoseconds, with the
+	// second the watchdog is folding and when it last folded them.
+	budget                bucket
+	tail                  *tail
+	bytesWin, inflightWin window
+	secBytes, secInflight int64
+	ticked, foldedOnce    bool
+	foldedAt              time.Duration
+
+	// The transfer series (RFC 3 §2.12), atomics Stats reads without the
+	// lock: by outcome, the bytes the meters moved, the durations and first
+	// bytes, the retries by reason, the retries the budget refused, the
+	// throttle limit, the time held throttled, and the aggregate throughput.
+	outcomes   [outcomeKinds]atomic.Uint64
+	moved      atomic.Uint64
+	duration   histogram
+	firstByte  histogram
+	retries    [retryReasons]atomic.Uint64
+	exhausted  atomic.Uint64
+	limit      atomic.Int64
+	throttled  atomic.Int64 // nanoseconds
+	throughput atomic.Int64
 }
 
 // flowHalf is one flow's queue depth in one half, by class.
@@ -213,6 +259,8 @@ func (h *half) addStore(s *store) {
 	sh := &s.halves[h.i]
 	sh.key, sh.rate = sched.StoreKey(s.id), defaultRate
 	sh.bytes, sh.nanos = defaultRate*seedWindow.Seconds(), float64(seedWindow)
+	sh.budget, sh.tail = newBucket(h.pool), newTail(h.pool)
+	sh.limit.Store(int64(workerCap(h.pool)))
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.s.AddStore(sh.key, sh.rate)
@@ -249,21 +297,9 @@ func (h *half) closeFlow(f *flow) {
 // counting the bytes it moves, and returns attempt's error as it is. inStore
 // is as transfer's.
 func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error, inStore func() time.Duration) error {
-	if err := ctx.Err(); err != nil {
+	cl, err := h.queue(ctx, f, c, size)
+	if err != nil {
 		return err
-	}
-	cl := &call{
-		f:    f,
-		e:    sched.Entry{Flow: sched.FlowKey(f.id), Class: c, Size: size},
-		wake: make(chan struct{}),
-		sh:   &f.store.halves[h.i],
-		fh:   &f.halves[h.i],
-	}
-	if err := h.admit(cl); err != nil {
-		return f.refusal(err)
-	}
-	if err := h.wait(ctx, cl); err != nil {
-		return f.refusal(err)
 	}
 
 	var moved atomic.Int64
