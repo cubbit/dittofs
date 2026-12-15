@@ -548,6 +548,19 @@ func TestFlakyIssueFieldNameEndingInUnderscore(t *testing.T) {
 	}
 }
 
+// An issue with no Test field whose title ends in the test's name and a full
+// stop, as flaky: TestEvict. does, is the test's issue: the title finds it,
+// and no second one opens.
+func TestFlakyIssueTitleNameEndingInAFullStop(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: TestEvict.", "open")
+	g.issues[0].labels = flakyLabels
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestEvict", "")}}))
+	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("%d issues, the first's body %q, want TestEvict's flake on the one issue", len(g.issues), g.issues[0].Body)
+	}
+}
+
 // A retry runs a Go test again whole, so the test is flaky with each subtest
 // that failed: the subtest gets the issue when one failed alone, the test when
 // several did, and a subtest's flake counts on its test's open issue when it
