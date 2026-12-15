@@ -404,11 +404,11 @@ type Grant struct {
 	// storage so a covered write allocates nothing for it. hold points at
 	// it until a self-protection replaces it with a real pool hold.
 	handle segment.Hold
-	// hold is the pool's hold for the spares, nil when the write fit the
-	// room. A covered grant carries its empty handle here, so a
-	// spare-holding take can transfer a borrowed spare into it. Atomic
-	// because a protector and Release read it while self-protection
-	// replaces it.
+	// hold is the pool's hold for the spares: a real hold for a write that
+	// passed the room, a covered grant's empty handle that a spare-holding
+	// take may fill, or nil for a covered grant when the Config wires no
+	// protection callbacks. Atomic because a protector and Release read it
+	// while self-protection replaces it.
 	hold atomic.Pointer[segment.Hold]
 	// life carries grantReleased, grantProtected and grantProtecting.
 	life atomic.Uint32
@@ -1183,6 +1183,12 @@ func (c *Capacity) selfProtect(g *Grant) error {
 		// roll behind an open spare-holder.
 		h, err = c.cfg.Hold(1, 1)
 		if err != nil {
+			// A thief that opened after this grant's registration may have
+			// protected it already, or hold the claim to do so with a spare
+			// this grant's own hold would duplicate.
+			if st := g.life.Load(); st&(grantProtected|grantProtecting) != 0 {
+				return nil
+			}
 			return err
 		}
 	}
@@ -1270,16 +1276,18 @@ func (c *Capacity) abortCovered(ctx context.Context, g *Grant, adds int64, err e
 // a spare-holder until its Release, so a covered take that arrives while
 // it is in flight protects itself.
 //
-// decision: a pool whose snapshot cannot serve the protection hold lends
-// each protection spare against the reservation's open hold instead,
-// leaving the reservation's count whole while the pool owes one more spare
-// for the loan, so the draw is never refused and the covered claims it
-// would spend are protected in the tight pool too. The loan only adds the
-// replacement to the pool's debt; on a pool that cannot refill, a roll
-// that finds no ready content spare still meets the spare refusal, the
-// same ceiling RFC 1 §6 states for a reserved roll. A hold that passes the
-// snapshot but loses a race is retried whole and then refuses the draw.
-func (c *Capacity) Cover(g *Grant, stream int) error {
+// decision: a pool whose snapshot cannot serve the protection hold, or
+// whose hold loses its race to another hold, lends each protection spare
+// against the reservation's open hold instead, leaving the reservation's
+// count whole while the pool owes one more spare for the loan, so the draw
+// is never refused and the covered claims it would spend are protected in
+// the tight pool too. The loan only adds the replacement to the pool's
+// debt; on a pool that cannot refill, a roll that finds no ready content
+// spare still meets the spare refusal, the same ceiling RFC 1 §6 states
+// for a reserved roll. A missing hold or lending callback leaves the
+// unprotected window as before, since the reservation's draw cannot be
+// refused.
+func (c *Capacity) Cover(g *Grant, stream int) {
 	c.mu.Lock()
 	ln := c.ensureLane(stream)
 	c.mu.Unlock()
@@ -1296,49 +1304,51 @@ func (c *Capacity) Cover(g *Grant, stream int) error {
 	g.lane = ln
 	g.stream = stream
 	if c.cfg.TransferSlack == nil {
-		return nil
+		return
 	}
 	victims = unprotected(victims)
 	if len(victims) == 0 {
-		return nil
+		return
 	}
 	if c.cfg.ReadySpares() < len(victims) {
-		// decision: a tight pool does not waive the protection and refuse
-		// the draw, which a reservation's writes are promised against;
-		// instead each protection spare is lent against the reservation's
-		// open hold and the replacement added to the pool's debt, so the
-		// draw keeps every spare it was promised while the pool refills the
-		// loan. A missing hold or lending callback leaves the unprotected
-		// window as before, since the reservation's draw cannot be refused.
-		from := g.Hold()
-		if from == nil || c.cfg.LendSpare == nil {
-			return nil
-		}
-		for _, v := range victims {
-			to, ok := v.claimProtection()
-			if !ok {
-				continue
-			}
-			if to == nil {
-				v.finishProtection(nil, false)
-				continue
-			}
-			v.finishProtection(to, c.cfg.LendSpare(from, to))
-		}
-		return nil
+		c.lendProtection(g, victims)
+		return
 	}
 	h, err := c.cfg.Hold(len(victims), len(victims))
 	if err != nil {
-		// Retry the protection whole; a second failure refuses the draw
-		// rather than let it displace a covered claim unprotected.
 		h, err = c.cfg.Hold(len(victims), len(victims))
 		if err != nil {
-			return err
+			// The hold lost its race or the pool went tight after the
+			// snapshot; lend against the reservation's hold rather than
+			// refuse a reservation's write (RFC 1 §6).
+			c.lendProtection(g, victims)
+			return
 		}
 	}
 	c.protect(h, victims)
 	h.Close()
-	return nil
+}
+
+// lendProtection lends one spare against g's reservation hold into each
+// victim still open and unprotected, through LendSpare. A draw with no
+// reservation hold or no lending callback leaves them unprotected; a
+// reservation's write is never refused for its protection.
+func (c *Capacity) lendProtection(g *Grant, victims []*Grant) {
+	from := g.Hold()
+	if from == nil || c.cfg.LendSpare == nil {
+		return
+	}
+	for _, v := range victims {
+		to, ok := v.claimProtection()
+		if !ok {
+			continue
+		}
+		if to == nil {
+			v.finishProtection(nil, false)
+			continue
+		}
+		v.finishProtection(to, c.cfg.LendSpare(from, to))
+	}
 }
 
 // seedFor seeds tag's own record-byte figure from the set's pair once per

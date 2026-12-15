@@ -2623,7 +2623,16 @@ by recycling a retired segment or allocating one ([RFC 28 §2.2](rfc-28-journal-
 write that needs a segment while no spare is ready is refused at once with
 `ErrNoSpace` naming the spare pool (`spare`), a limit distinct from the
 journal's maximum, which the engine answers retry-later — never waits — until
-one is, and header-only records go on drawing on what is allocated. The spares
+one is, and header-only records go on drawing on what is allocated. Protection
+adds a spare refusal of its own: a content write that needs no segment is
+refused `spare` when a same-stream writer that can displace its claim is open
+and the pool cannot serve the borrowed spare that would protect it, and a
+displacing write is refused `spare` when its hold cannot also carry one
+borrowed spare per open covered claim. The refusal clears when the displacing
+write releases or the pool can serve the protection. A reservation-drawn write
+is refused by none of these while its reservation holds enough: it lends each
+protection spare from its own hold, the loan replaced against the pool, and
+only a draw with no lending source proceeds unprotected. The spares
 that back the headroom and the repack reserve, and the reconcile spare, are not in that pool: a content
 roll and a `Reserve` never take one, and one that finds only those is refused
 `spare`. A pool that
