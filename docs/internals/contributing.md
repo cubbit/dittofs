@@ -487,8 +487,9 @@ mount.
 
 `80. VFS and NFS` (`80-vfs-nfs.json`) shows the filesystem service and the NFS
 adapter from the node's own `dittofs_*` series: requests in flight, caches,
-request rate, throughput, per-stage wire latency and per-operation service
-latency, then errors and refusals.
+request rate, throughput, per-stage wire latency, per-operation service
+latency and per-operation service calls. The errors and refusals row adds
+per-operation service errors and the service error ratio per protocol.
 
 `70. Metadata Store` (`70-metadata-store.json`) shows the metadata store's
 process series, its list of instances, and its performance and errors.
