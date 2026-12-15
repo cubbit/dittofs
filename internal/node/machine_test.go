@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/cubbit/dittofs/internal/node/nodetest"
 	"github.com/cubbit/dittofs/internal/node/step"
 	"github.com/cubbit/dittofs/pkg/auth/sid"
+	"github.com/cubbit/dittofs/pkg/bootstrap"
 	"github.com/cubbit/dittofs/pkg/identity"
 	"github.com/cubbit/dittofs/pkg/identity/identitytest"
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -78,6 +80,8 @@ type machine struct {
 	faults *dcFaults
 	kv     *kvtest.FaultKV // the node's store, as its last start wrapped it
 	keys   int             // the Idempotency-Keys sent
+	// noProtocolKey builds the node's next start with no keys.protocol.
+	noProtocolKey bool
 }
 
 // newMachine builds the node over a FaultKV, in memory unless onDisk,
@@ -118,6 +122,9 @@ func newMachineLogged(t *testing.T, log io.Writer, onDisk bool, before ...func(*
 	opts := []nodetest.Option{nodetest.Watch(), nodetest.WithNew(func(cfg node.Config) (*node.Node, error) {
 		m.kv = kvtest.NewFaultKV(cfg.KV)
 		cfg.KV = m.kv
+		if m.noProtocolKey {
+			cfg.Bootstrap.Keys.Protocol = bootstrap.WrappingKey{}
+		}
 		if log != nil {
 			cfg.Logger = slog.New(slog.NewMultiHandler(cfg.Logger.Handler(), slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})))
 		}
@@ -192,6 +199,16 @@ func (m *machine) succeeded(t *testing.T, what string, id entity.OperationID) {
 // the join to succeed, and returns its operation's ID.
 func (m *machine) join(t *testing.T) entity.OperationID {
 	t.Helper()
+	id := m.joinOnline(t)
+	m.succeeded(t, "the online join", id)
+	caughtUp(t, m.h)
+	return id
+}
+
+// joinOnline starts an online join as NAS$ through the API and returns its
+// operation's ID.
+func (m *machine) joinOnline(t *testing.T) entity.OperationID {
+	t.Helper()
 	adm := m.dc.Admin()
 	body, err := json.Marshal(apiv1.JoinDomain{
 		Spec:       apiv1.JoinDomainSpec{Mode: apiv1.JoinOnline, Account: "NAS", DNSHostName: "nas.corp.example"},
@@ -200,10 +217,49 @@ func (m *machine) join(t *testing.T) entity.OperationID {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := m.post(t, "join-domain", string(body))
-	m.succeeded(t, "the online join", id)
-	caughtUp(t, m.h)
-	return id
+	return m.post(t, "join-domain", string(body))
+}
+
+// dropSetting deletes the installation setting key.
+func dropSetting(t *testing.T, h *nodetest.Harness, key string) {
+	t.Helper()
+	err := h.Store().ControlPlane().Write(t.Context(), entity.WriteMeta{}, func(tx entity.ControlPlaneTx) error {
+		row, _, err := tx.Setting(installationScope, key)
+		if err != nil {
+			return err
+		}
+		return tx.DeleteSetting(installationScope, key, row.Generation)
+	})
+	if err != nil {
+		t.Fatalf("delete %s: %v", key, err)
+	}
+}
+
+// A join on a node with no protocol key, whose directory record names no bind
+// credential, so the node starts, cannot open or seal a secret of that role:
+// it fails 409 no_role_key, not retryable, naming keys.protocol, rather than
+// being retried for as long as the key is missing, and records no join.
+func TestAJoinWithNoProtocolKeyFails(t *testing.T) {
+	m := newMachine(t, true)
+	m.noProtocolKey = true
+	m.h.Restart(t)
+	dropSetting(t, m.h, "identity.directory.bind_credential")
+	started(t, m.h)
+
+	op := m.ended(t, m.joinOnline(t))
+	if op.State != entity.OpFailed {
+		t.Fatalf("a join with no protocol key: ended %v, want failed", op.State)
+	}
+	var p apiv1.Problem
+	if err := json.Unmarshal(op.Error, &p); err != nil {
+		t.Fatalf("the failed join's error %s: %v", op.Error, err)
+	}
+	if p.Status != http.StatusConflict || p.Code != "no_role_key" || p.Retryable || !strings.Contains(p.Detail, "keys.protocol") {
+		t.Errorf("the failed join's error: %+v, want 409 no_role_key, not retryable, naming keys.protocol", p)
+	}
+	if in := m.installation(t); in.Join.Joined || in.MachinePassword != (entity.SecretRef{}) {
+		t.Errorf("after the failed join: joined %v, machine password %v; want neither", in.Join.Joined, uuid.UUID(in.MachinePassword))
+	}
 }
 
 // joinOffline starts an offline join of NAS$ through the API, handing over

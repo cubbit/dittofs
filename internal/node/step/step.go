@@ -12,11 +12,13 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
+	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
 )
 
 // ErrStepFailed, wrapped by a step's error or its End's, fails the operation
 // with that error. A step or an End returns a *apiv1.Problem instead to fail
-// it with a coded problem. Any other error is retried.
+// it with a coded problem. An error wrapping secreterr.ErrNoRoleKey fails it
+// too. Any other error is retried.
 var ErrStepFailed = errors.New("step failed")
 
 // StepResult is what one turn of an operation's work answers.
@@ -58,20 +60,29 @@ func Run(ctx context.Context, s Step, op entity.Operation) (res StepResult, err 
 }
 
 // Failure reports whether err fails the operation a step returned it for,
-// and the problem body recorded as its Error: a *apiv1.Problem as it is, any
-// other error wrapping ErrStepFailed as an internal problem carrying
-// its text. An error neither is retried, and Failure answers false.
+// and the problem body recorded as its Error: a *apiv1.Problem as it is, a
+// role key this node does not hold as the management API answers it, any
+// other error wrapping ErrStepFailed as an internal problem carrying its
+// text. Any other error is retried, and Failure answers false.
 //
-// ponytail: an error wrapping ErrStepFailed is recorded with no code.
-// Map the owner's error values to codes once the management API's problem
-// table exists, and use it here.
+// decision: a missing role key fails the operation rather than being
+// retried, since the keys are read once, when the node is built, so no later
+// turn on this node can find it. Overturned if a running node can take a key.
+//
+// ponytail: of the owners' error values only the missing role key has a
+// code here; another that should fail an operation needs a case of its own.
+// Share the management API's problem table once a second one does.
 func Failure(err error) ([]byte, bool) {
 	p, ok := errors.AsType[*apiv1.Problem](err)
-	if !ok {
-		if !errors.Is(err, ErrStepFailed) {
-			return nil, false
-		}
+	switch {
+	case ok:
+	case errors.Is(err, secreterr.ErrNoRoleKey):
+		p = &apiv1.Problem{Status: http.StatusConflict, Code: "no_role_key", Title: "the operation failed",
+			Detail: "keys.protocol is not set: the operation's secret is sealed under it; set it and restart the node"}
+	case errors.Is(err, ErrStepFailed):
 		p = &apiv1.Problem{Status: http.StatusInternalServerError, Title: "the operation failed", Detail: err.Error()}
+	default:
+		return nil, false
 	}
 	b, _ := json.Marshal(p) // a Problem holds strings, ints and bools, which always marshal
 	return b, true
