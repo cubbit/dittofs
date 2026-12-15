@@ -365,11 +365,13 @@ func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
 	r.st.hold[0], r.st.landed[0] = hold, remote.ErrCorrupt
 	older, later := make(chan error, 1), make(chan error, 1)
 	var sent atomic.Int32
+	var moved atomic.Int64
+	m := remote.Meter{Moved: func(n int64) { moved.Add(n) }, Sent: func() { sent.Add(1) }}
 	go func() { older <- p.Attempt(t.Context(), remote.Meter{}) }()
 	if n := within(t, r.st.read, "the older Attempt's body to be read"); n != 0 {
 		t.Fatalf("put %d read first, want put 0", n)
 	}
-	go func() { later <- p.Attempt(t.Context(), remote.Meter{Sent: func() { sent.Add(1) }}) }()
+	go func() { later <- p.Attempt(t.Context(), m) }()
 	if n := within(t, r.st.stored, "the later Attempt's put to be stored"); n != 1 {
 		t.Fatalf("put %d stored first, want put 1", n)
 	}
@@ -383,6 +385,13 @@ func TestALateCorruptPutDoesNotReplaceAStoredBlock(t *testing.T) {
 	r.st.holdsSent(t, name, 1)
 	if got := sent.Load(); got != 1 {
 		t.Errorf("Sent called %d times by an Attempt that put the block twice, want 1", got)
+	}
+	b := r.st.puts()
+	if len(b) != 3 {
+		t.Fatalf("%d puts sent, want 3: the corrupt one, the stored one, and one more", len(b))
+	}
+	if got, want := moved.Load(), int64(len(b[1])+len(b[2])); got != want {
+		t.Errorf("Moved counted %d bytes for an Attempt that put the block twice, want %d: both its puts", got, want)
 	}
 }
 

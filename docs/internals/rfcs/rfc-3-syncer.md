@@ -1016,7 +1016,9 @@ so the bound of 20 above still holds. The `Meter` sees that put too:
 `Moved` counts it after `Sent`. It is the codec's, not a retry, and takes no
 budget token itself; it runs after the try called `Sent`, so the wait and the
 put fall under the acknowledgement bound below, and a try that bound fails is
-an ordinary retry.
+an ordinary retry. A try that has seen no cancel returns its error once
+cancelled, but one cancelled just as it returns `nil` still does, so `Upload`
+**MUST NOT** take a `nil` from a try it has cancelled.
 
 **Retries draw on a budget per store and direction.** Every error retry — an
 attempt beyond the first after an `ErrTransient` other than `ErrThrottled`, or
@@ -1146,7 +1148,10 @@ The syncer does not see a put's body or a get's encoded bytes: the codec does.
 So the syncer passes a `remote.Meter` into every call of `attempt` and every
 `Store.Get`. The codec calls its `Moved` with each count of the encoded block's
 bytes, header and index included when the transfer carries them, sent to the
-store or read from it, and a put's `Sent` once its last byte has been sent. The
+store or read from it, and a put's `Sent` once its last byte has been sent. On a
+store that takes no checksum, a call of `attempt` that puts the block again
+after an overlapping try's failed put calls `Sent` only after its first put and
+`Moved` for the second too, after `Sent` ([RFC 4 §4.3](rfc-4-remote-tier.md#4.3%20Put%3A%20a%20whole%20block%2C%20checksummed%2C%20stored%20on%20success)). The
 floor, the stall and trickle rules, the first-byte bound, the worker-time
 estimate ([§2.9](#2.9%20Workers%20are%20shared%20fairly%20across%20flows)) and `syncer_bytes_total`
 ([§2.12](#2.12%20What%20the%20syncer%20makes%20observable)) all read these counts. Decoded chunks are not wire bytes: a compressed body yields more

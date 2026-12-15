@@ -66,8 +66,9 @@ type Put struct {
 
 	// running counts the Attempts under way, and parked those of them whose
 	// put stored the block and that wait for the rest in settle. suspect
-	// counts the puts whose whole body went out and that did not store the
-	// block, so the service may have stored their bytes unchecked; clean is
+	// counts the puts that failed with remote.ErrCorrupt, however much of
+	// their body the store read, or with another error once their whole body
+	// went out, so the service may have stored their bytes unchecked; clean is
 	// that count as it stood when the last put to store the block started,
 	// set only when none was counted while it ran: the store holds the
 	// checked block while clean equals suspect. changed is closed, and
@@ -213,9 +214,11 @@ func (p *Put) put(ctx context.Context, m remote.Meter, pl *plan, buf []byte, too
 // later one stored; no Attempt returns nil while those bytes may stand. A
 // store that takes a checksum has the service refuse a corrupt body, which
 // then stores nothing, so it is not held. An Attempt whose ctx has ended
-// returns the ctx's error, never nil, so the syncer, which starts a try only
-// once it has cancelled the one before, never has a nil from a try that did
-// not wait for the next.
+// returns the ctx's error, never nil, so a try the syncer cancelled before
+// it starts the next does not return nil. One window remains: a try that has
+// passed that check and let go of p.mu, and is cancelled only then, still
+// returns nil, though the next try may start and put corrupt bytes after
+// it; the syncer closes it by taking no nil from a try it has cancelled.
 //
 // decision: a failed put that returned before the storing put started is
 // taken as applied before it, and only puts that failed before an Attempt
