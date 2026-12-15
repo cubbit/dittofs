@@ -151,6 +151,48 @@ func TestVerifyPACUsesTheFirstOfAType(t *testing.T) {
 	}
 }
 
+// A verified PAC whose logon information holds a SID of more than fifteen
+// sub-authorities, or a domain SID of fifteen, which has no room for a RID,
+// is refused; one at the limit decodes. Catches a count that wraps past 255,
+// and a RID appended to a full SID.
+func TestVerifyPACSubAuthorityLimit(t *testing.T) {
+	r := identitytest.NewRealm(testRealm, "cifs/nas.test")
+	subs := func(n int) string { return "S-1-5-21" + strings.Repeat("-7", n-1) }
+	logon := func(n int) identitytest.LogonInfo { return identitytest.LogonInfo{DomainSID: subs(n)} }
+	extra := func(n int) identitytest.LogonInfo {
+		return identitytest.LogonInfo{DomainSID: subs(4), ExtraSIDs: []identitytest.SIDAttrs{{SID: subs(n), Attributes: seGroupEnabled}}}
+	}
+	resource := func(n int) identitytest.LogonInfo {
+		return identitytest.LogonInfo{DomainSID: subs(4), ResourceDomain: subs(n), ResourceGroups: []identitytest.GroupRID{{RID: 2004, Attributes: seGroupEnabled}}}
+	}
+	for _, c := range []struct {
+		name string
+		l    identitytest.LogonInfo
+		want string // the refusal's text; none when it decodes
+	}{
+		{"a logon domain of 14", logon(14), ""},
+		{"a logon domain of 15", logon(15), "PAC logon domain SID of 15 sub-authorities"},
+		{"a logon domain of 260", logon(260), "PAC logon domain SID of 260 sub-authorities"},
+		{"an extra SID of 15", extra(15), ""},
+		{"an extra SID of 16", extra(16), "PAC extra SID of 16 sub-authorities"},
+		{"an extra SID of 261", extra(261), "PAC extra SID of 261 sub-authorities"},
+		{"a resource domain of 14", resource(14), ""},
+		{"a resource domain of 15", resource(15), "PAC resource group domain SID of 15 sub-authorities"},
+		{"a resource domain of 260", resource(260), "PAC resource group domain SID of 260 sub-authorities"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			raw := r.PAC(identitytest.PACOpts{Service: "cifs/nas.test", AuthTime: t0, Logon: []identitytest.LogonInfo{c.l}})
+			v, err := verifyPAC(raw, r.Key("cifs/nas.test", etypeID.AES256_CTS_HMAC_SHA1_96), captureClient, t0)
+			switch {
+			case c.want == "" && (err != nil || v == nil):
+				t.Errorf("verifyPAC = %v, %v; want the logon information", v, err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("verifyPAC error = %v, want one containing %q", err, c.want)
+			}
+		})
+	}
+}
+
 // A PAC whose header claims 0xffffffff buffers in eight bytes is refused
 // before anything is allocated for them.
 func TestPACBuffersRefusesAHugeCount(t *testing.T) {

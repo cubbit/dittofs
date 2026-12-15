@@ -106,7 +106,8 @@ var signatureLen = map[int32]int{
 // key, the service key that decrypted the ticket, for the ticket's client
 // cname and authentication time, and returns its logon information: nil when
 // it holds none, which is read as no PAC. A PAC that does not verify is
-// refused; one whose client information differs from the ticket's is
+// refused, and so is one whose logon information holds a SID checkSIDs
+// refuses; one whose client information differs from the ticket's is
 // refused errPACClient.
 //
 // decision: the PAC's buffers are walked here, never by gokrb5's
@@ -181,7 +182,29 @@ func verifyPAC(raw []byte, key types.EncryptionKey, cname types.PrincipalName, a
 	if err := v.Unmarshal(li.data); err != nil {
 		return nil, err
 	}
+	if err := checkSIDs(&v); err != nil {
+		return nil, err
+	}
 	return &v, nil
+}
+
+// checkSIDs refuses logon information holding a SID longer than MS-DTYP
+// allows, or a domain SID with no room left for a RID, so rpcSID and withRID
+// never build one. The whole PAC is refused, as a pass-through reply is,
+// rather than the SID dropped: a dropped deny-only SID would lose its denies.
+func checkSIDs(v *pac.KerbValidationInfo) error {
+	if n := len(v.LogonDomainID.SubAuthority); n >= sid.MaxSubAuthorities {
+		return fmt.Errorf("PAC logon domain SID of %d sub-authorities leaves no room for a RID", n)
+	}
+	if n := len(v.ResourceGroupDomainSID.SubAuthority); n >= sid.MaxSubAuthorities {
+		return fmt.Errorf("PAC resource group domain SID of %d sub-authorities leaves no room for a RID", n)
+	}
+	for _, e := range v.ExtraSIDs {
+		if n := len(e.SID.SubAuthority); n > sid.MaxSubAuthorities {
+			return fmt.Errorf("PAC extra SID of %d sub-authorities, more than %d", n, sid.MaxSubAuthorities)
+		}
+	}
+	return nil
 }
 
 // clientInfo decodes PAC_CLIENT_INFO (MS-PAC 2.7): the client's name and its
@@ -351,11 +374,14 @@ func ntSID(sd identity.SID, sub uint32) bool {
 	return sd.IdentifierAuthority == [6]byte{5: 5} && len(sd.SubAuthorities) > 0 && sd.SubAuthorities[0] == sub
 }
 
-// rpcSID is a SID the logon information carries, from its fields.
+// rpcSID is a SID the logon information carries, from its fields, which
+// checkSIDs bounded.
 func rpcSID(rev uint8, auth [6]byte, subs []uint32) identity.SID {
-	return identity.SID{Revision: rev, SubAuthorityCount: uint8(len(subs)), IdentifierAuthority: auth, SubAuthorities: slices.Clone(subs)}
+	return identity.SID{Revision: rev, SubAuthorityCount: uint8(len(subs)), //nolint:gosec // at most sid.MaxSubAuthorities, by checkSIDs
+		IdentifierAuthority: auth, SubAuthorities: slices.Clone(subs)}
 }
 
+// withRID is domain, a SID checkSIDs left room in, with rid appended.
 func withRID(domain identity.SID, rid uint32) identity.SID {
 	domain.SubAuthorities = append(slices.Clone(domain.SubAuthorities), rid)
 	domain.SubAuthorityCount++

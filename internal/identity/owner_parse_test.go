@@ -102,8 +102,8 @@ func FuzzOwnerString(f *testing.F) {
 				t.Fatalf("parseOwner(%q) read %q in %q, which spells %q", s, name, domain, again)
 			}
 			if isSID {
-				if len(d.SubAuthorities) > 15 {
-					t.Fatalf("parseSID(%q) read %d sub-authorities, want at most 15", name, len(d.SubAuthorities))
+				if len(d.SubAuthorities) > sid.MaxSubAuthorities {
+					t.Fatalf("parseSID(%q) read %d sub-authorities, want at most %d", name, len(d.SubAuthorities), sid.MaxSubAuthorities)
 				}
 				if again := sid.FormatSID(d); again != name {
 					t.Fatalf("parseSID(%q) read a SID that spells %q", name, again)

@@ -2,7 +2,9 @@ package identity_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cubbit/dittofs/pkg/auth/sid"
@@ -226,6 +228,24 @@ func TestKerberosPACSIDsRefuseALocalLogonDomain(t *testing.T) {
 	} {
 		res, oc, err := p.signIn(l)
 		refused(t, l.DomainSID+" as the logon domain", res, oc, err, vfserr.ErrLogonFailure, "logon_failure")
+	}
+}
+
+// An extra SID of fifteen sub-authorities, the most a SID holds, is filtered
+// as any other and alice signs in; one of more refuses the whole sign-in
+// ErrLogonFailure. Catches an overlong SID dropped, its sign-in accepted.
+func TestKerberosPACSIDsSubAuthorityLimit(t *testing.T) {
+	p := pacSIDsServer(t)
+	extra := func(subs int) identitytest.LogonInfo {
+		return identitytest.LogonInfo{ExtraSIDs: []identitytest.SIDAttrs{{SID: "S-1-5-21" + strings.Repeat("-7", subs-1), Attributes: enabled}}}
+	}
+	id := p.signedIn(t, extra(15))
+	if got, want := sidStrings(id.Evidence.SIDs), []string{pacDomain + "-1105"}; !slices.Equal(got, want) {
+		t.Errorf("SIDs = %v, want %v", got, want)
+	}
+	for _, subs := range []int{16, 261} {
+		res, oc, err := p.signIn(extra(subs))
+		refused(t, fmt.Sprintf("an extra SID of %d sub-authorities", subs), res, oc, err, vfserr.ErrLogonFailure, "logon_failure")
 	}
 }
 

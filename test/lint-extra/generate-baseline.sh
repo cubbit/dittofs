@@ -100,8 +100,6 @@ lines = []
 for path, source in sorted(rules):
     if "\\E" in path or "\\E" in source:
         sys.exit(f"finding contains \\E, which cannot be quoted: {path}: {source!r}")
-    if path == "pkg/auth/sid/sid.go" and "uint8(len(parts) - 2)" in source:
-        lines.append("      # The SID sub-authority count truncation; remove with its fix.")
     lines.append('      - path: ' + q("(^|/)\\Q" + path + "\\E$"))
     lines.append('        linters: [gosec]')
     lines.append('        source: ' + q("^\\s*\\Q" + source + "\\E\\s*$"))

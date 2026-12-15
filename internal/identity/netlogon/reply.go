@@ -13,9 +13,6 @@ import (
 	"github.com/cubbit/dittofs/pkg/auth/sid"
 )
 
-// maxSubAuthorities is the most sub-authorities a SID holds (MS-DTYP 2.4.2).
-const maxSubAuthorities = 15
-
 // replyFrom is the Reply a SamInfo4 answers: the user and each domain group
 // under LogonDomainID, then each extra SID, the user session key's blocks in
 // order. It checks nothing a sign-in decides on: a missing LogonDomainID
@@ -27,7 +24,7 @@ func replyFrom(v *logon.ValidationSAMInfo4) (Reply, error) {
 	if err != nil {
 		return Reply{}, fmt.Errorf("netlogon: LogonDomainId: %w", err)
 	}
-	if domain.SubAuthorityCount >= maxSubAuthorities {
+	if domain.SubAuthorityCount >= sid.MaxSubAuthorities {
 		return Reply{}, fmt.Errorf("netlogon: a LogonDomainId of %d sub-authorities leaves no room for a RID", domain.SubAuthorityCount)
 	}
 	rep := Reply{UserFlags: v.UserFlags, LogonDomain: domain, User: withRID(domain, v.UserID)}
@@ -133,8 +130,8 @@ func toSID(s *dtyp.SID) (sid.SID, error) {
 	if s == nil {
 		return sid.SID{}, nil
 	}
-	if len(s.SubAuthority) > maxSubAuthorities {
-		return sid.SID{}, fmt.Errorf("a SID of %d sub-authorities, more than %d", len(s.SubAuthority), maxSubAuthorities)
+	if len(s.SubAuthority) > sid.MaxSubAuthorities {
+		return sid.SID{}, fmt.Errorf("a SID of %d sub-authorities, more than %d", len(s.SubAuthority), sid.MaxSubAuthorities)
 	}
 	out := sid.SID{Revision: s.Revision, SubAuthorityCount: uint8(len(s.SubAuthority)),
 		SubAuthorities: append([]uint32(nil), s.SubAuthority...)}

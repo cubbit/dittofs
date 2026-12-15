@@ -147,7 +147,7 @@ func (s *Server) findOwner(ctx context.Context, sp identity.Spelling) (entity.Pr
 
 // maxSIDText is the length of the longest SID string: revision 1, a 48-bit
 // authority and fifteen sub-authorities of ten digits each.
-const maxSIDText = len("S-1-281474976710655") + 15*len("-4294967295")
+const maxSIDText = len("S-1-281474976710655") + sid.MaxSubAuthorities*len("-4294967295")
 
 // nullSID is the SID that names nobody, which a who spells for a principal no
 // record holds.
@@ -168,7 +168,7 @@ func parseSID(s string) (*sid.SID, bool) {
 		if n == 0 {
 			limit = 1<<48 - 1
 		}
-		if !canonicalDecimal(field, limit) || n > 15 {
+		if !canonicalDecimal(field, limit) || n > sid.MaxSubAuthorities {
 			return nil, false
 		}
 		if !more {

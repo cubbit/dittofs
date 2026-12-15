@@ -1,9 +1,8 @@
 # lint-extra: the bug-finding rule lint-go leaves off. G115 (integer-overflow
-# conversion) is the one rule the static-analysis trial found a real bug with:
-# pkg/auth/sid/sid.go's `uint8(len(parts) - 2)` sub-authority count truncation,
-# baselined below until it is fixed; every other existing non-`_test.go` finding
-# (test-support packages included) is baselined too, so a red night is a new
-# one. Default build only.
+# conversion) is the one rule the static-analysis trial found a real bug with, a
+# SID's sub-authority count truncated to eight bits; every existing
+# non-`_test.go` finding (test-support packages included) is baselined below, so
+# a red night is a new one. Default build only.
 # A rule matches a file and one line's text, so a new line identical to a
 # baselined line in the same file is not reported. gofmt re-aligning a baselined
 # line changes its text, so that finding reappears as a red night.
@@ -408,9 +407,6 @@ linters:
       - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qout = append(out, pacBuffer{typ: typ, off: int(off), data: b[off : off+uint64(size)]})\\E\\s*$"
-      - path: "(^|/)\\Qinternal/identity/pac.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\Qreturn identity.SID{Revision: rev, SubAuthorityCount: uint8(len(subs)), IdentifierAuthority: auth, SubAuthorities: slices.Clone(subs)}\\E\\s*$"
       - path: "(^|/)\\Qinternal/identity/throttle.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qh.Write([]byte{byte(len(b))}) // so no address and name run into another pair's\\E\\s*$"
@@ -459,10 +455,6 @@ linters:
       - path: "(^|/)\\Qinternal/vfs/names.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn openstate.FileKey{Share: f.Share, Shard: openstate.ShardID(f.Shard), ID: f.ID}\\E\\s*$"
-      # The SID sub-authority count truncation; remove with its fix.
-      - path: "(^|/)\\Qpkg/auth/sid/sid.go\\E$"
-        linters: [gosec]
-        source: "^\\s*\\QSubAuthorityCount: uint8(len(parts) - 2),\\E\\s*$"
       - path: "(^|/)\\Qpkg/bootstrap/dircheck.go\\E$"
         linters: [gosec]
         source: "^\\s*\\Qreturn uint32(os.Getuid())\\E\\s*$"

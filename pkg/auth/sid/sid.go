@@ -21,6 +21,9 @@ import (
 	"strings"
 )
 
+// MaxSubAuthorities is the most sub-authorities a SID holds (MS-DTYP 2.4.2).
+const MaxSubAuthorities = 15
+
 // SID represents a Windows Security Identifier per MS-DTYP Section 2.4.2.
 //
 // A SID uniquely identifies a security principal (user, group, or computer).
@@ -108,7 +111,8 @@ func FormatSID(sid *SID) string {
 	return b.String()
 }
 
-// ParseSIDString parses a SID string in "S-1-5-21-..." format.
+// ParseSIDString parses a SID string in "S-1-5-21-..." format, refusing one of
+// more than MaxSubAuthorities.
 func ParseSIDString(s string) (*SID, error) {
 	if !strings.HasPrefix(s, "S-") {
 		return nil, fmt.Errorf("invalid SID format: must start with S-")
@@ -117,6 +121,10 @@ func ParseSIDString(s string) (*SID, error) {
 	parts := strings.Split(s[2:], "-")
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("invalid SID format: need at least revision and authority")
+	}
+	subs := parts[2:]
+	if len(subs) > MaxSubAuthorities {
+		return nil, fmt.Errorf("invalid SID format: %d sub-authorities, more than %d", len(subs), MaxSubAuthorities)
 	}
 
 	revision, err := strconv.ParseUint(parts[0], 10, 8)
@@ -131,7 +139,7 @@ func ParseSIDString(s string) (*SID, error) {
 
 	sid := &SID{
 		Revision:          uint8(revision),
-		SubAuthorityCount: uint8(len(parts) - 2),
+		SubAuthorityCount: uint8(len(subs)), //nolint:gosec // at most MaxSubAuthorities, checked above
 	}
 
 	// Encode authority as big-endian 6 bytes
@@ -141,8 +149,8 @@ func ParseSIDString(s string) (*SID, error) {
 	}
 
 	sid.SubAuthorities = make([]uint32, sid.SubAuthorityCount)
-	for i := 0; i < int(sid.SubAuthorityCount); i++ {
-		val, err := strconv.ParseUint(parts[i+2], 10, 32)
+	for i, sub := range subs {
+		val, err := strconv.ParseUint(sub, 10, 32)
 		if err != nil {
 			return nil, fmt.Errorf("invalid SID sub-authority %d: %w", i, err)
 		}
