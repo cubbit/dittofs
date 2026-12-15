@@ -401,8 +401,8 @@ func cDiskMaxima(t *testing.T, f *journaltest.Fixture) (uint64, journal.Version)
 	var seqMax uint64
 	var versionMax journal.Version
 	for _, name := range segmentFiles(t, f) {
-		b := durable(t, f, name)
-		if !endsInTrailer(b) {
+		b, ok := segmentImage(t, f, name, false)
+		if !ok || !endsInTrailer(b) {
 			continue
 		}
 		_, entries := trailerOf(t, b)
@@ -1677,8 +1677,7 @@ func TestRFC1C_HeaderOnlyRecordsReappended(t *testing.T) {
 	// would have needed to be read back from it. The journal may have retired
 	// it to a spare or unlinked it once its records were carried forward, in
 	// which case there are no bytes to read.
-	if listed(t, f, name) {
-		b := durable(t, f, name)
+	if b, ok := segmentImage(t, f, name, false); ok {
 		if endsInTrailer(b) {
 			t.Fatalf("the failed segment ends in a trailer, want a torn tail that no seal marker caps")
 		}

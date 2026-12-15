@@ -379,7 +379,10 @@ func recordsOfKind(t *testing.T, f *journaltest.Fixture, kind uint8) int {
 
 	n := 0
 	for _, name := range names(t, f) {
-		b := durable(t, f, name)
+		b, ok := segmentImage(t, f, name, false)
+		if !ok {
+			continue
+		}
 		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); off += 8 {
 			if h, ok := rawParseReconcile(t, f, b[off:]); ok && uint8(h.Kind) == kind {
 				n++

@@ -24,7 +24,10 @@ func spareNames(t *testing.T, f *journaltest.Fixture) []string {
 
 	var names []string
 	for _, name := range segmentFiles(t, f) {
-		b := durable(t, f, name)
+		b, ok := segmentImage(t, f, name, false)
+		if !ok {
+			continue
+		}
 		if len(b) < raw.SegmentHeaderSize {
 			t.Fatalf("%s is %d bytes, shorter than a segment header", name, len(b))
 		}

@@ -152,6 +152,11 @@ func segmentOf(t *testing.T, f *journaltest.Fixture, id journal.FileID, off int6
 // that lands on the segment's stream after the advance, restamping its idle
 // time: the seal then waits an age no advance moves, and the clock must step
 // until the seal lands.
+//
+// A caller that has already released seg's last held bytes must hold the
+// retirement worker (journaltest.HoldRetirements) for the check: a worker
+// offer that lands after the seal closes seg retires it at once, and this
+// poll never observes the sealed state.
 func sealNow(t *testing.T, f *journaltest.Fixture, seg journal.SegmentID) {
 	t.Helper()
 

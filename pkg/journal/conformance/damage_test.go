@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"testing"
@@ -1341,7 +1342,12 @@ func openEnding(t *testing.T, d *driven, at func(endingOpen) bool) (parked, endi
 // that is written and not durable.
 func markerPending(t *testing.T, f *journaltest.Fixture, name string) bool {
 	t.Helper()
-	return bytes.Contains(liveBytes(t, f, name), []byte("DJS1")) && !bytes.Contains(durable(t, f, name), []byte("DJS1"))
+	live, ok := segmentImage(t, f, name, true)
+	if !ok {
+		return false
+	}
+	dur, _ := segmentImage(t, f, name, false)
+	return bytes.Contains(live, []byte("DJS1")) && !bytes.Contains(dur, []byte("DJS1"))
 }
 
 // copySealPending reports whether a durable copy of the ended segment's
@@ -1358,7 +1364,9 @@ func copySealPending(t *testing.T, f *journaltest.Fixture, s endingOpen) bool {
 }
 
 // copyNames returns the segments other than the ended one that hold its
-// record, durably or, when sound is false, written and not yet durable.
+// record, durably or, when sound is false, written and not yet durable. A name
+// absent from the crash view has no durable copy; an unsound copy must still
+// be present in the live view.
 func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) []string {
 	t.Helper()
 
@@ -1368,11 +1376,64 @@ func copyNames(t *testing.T, f *journaltest.Fixture, s endingOpen, sound bool) [
 			continue
 		}
 
-		if bytes.Contains(durable(t, f, n), s.a) == sound && (sound || bytes.Contains(liveBytes(t, f, n), s.a)) {
+		dur, durable := segmentImage(t, f, n, false)
+		hasDurable := durable && bytes.Contains(dur, s.a)
+		if sound {
+			if hasDurable {
+				names = append(names, n)
+			}
+			continue
+		}
+		if hasDurable {
+			continue
+		}
+		if live, ok := segmentImage(t, f, n, true); ok && bytes.Contains(live, s.a) {
 			names = append(names, n)
 		}
 	}
 	return names
+}
+
+func TestCopyNamesToleratesASegmentMissingFromTheDurableView(t *testing.T) {
+	f := journaltest.New(t)
+	rec := pattern("the ended segment's record", 256)
+	s := endingOpen{
+		u:     segmentName(1),
+		other: segmentName(2),
+		a:     rec,
+	}
+
+	// A segment file renamed into place before its publishing directory sync
+	// is in the live listing and absent from the crash view.
+	const pending = "00000000000000000099.seg"
+	file, err := f.Seam.Create(pending)
+	if err != nil {
+		t.Fatalf("create %s: %v", pending, err)
+	}
+	if _, err := file.WriteAt(rec, 0); err != nil {
+		_ = file.Close()
+		t.Fatalf("write %s: %v", pending, err)
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		t.Fatalf("close %s: %v", pending, err)
+	}
+	if _, err := f.Seam.Durable(pending); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Durable(%s) error = %v, want fs.ErrNotExist before the directory sync", pending, err)
+	}
+
+	if got := copyNames(t, f, s, false); !slices.Contains(got, pending) {
+		t.Fatalf("copyNames(sound=false) = %v, want %s among the copies written and not yet durable", got, pending)
+	}
+	if got := copyNames(t, f, s, true); slices.Contains(got, pending) {
+		t.Fatalf("copyNames(sound=true) = %v, want %s absent: its name is not in the crash view yet", got, pending)
+	}
+
+	if err := f.Seam.SyncDir(); err != nil {
+		t.Fatalf("sync the directory: %v", err)
+	}
+	if got := copyNames(t, f, s, true); !slices.Contains(got, pending) {
+		t.Fatalf("copyNames(sound=true) after the directory sync = %v, want %s among the durable copies", got, pending)
+	}
 }
 
 // parkedSpares is the spares the pool keeps ready for a sync point that parks

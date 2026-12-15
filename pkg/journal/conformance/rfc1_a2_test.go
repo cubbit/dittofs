@@ -612,7 +612,11 @@ func TestRFC1A_RepackUnderRead(t *testing.T) {
 // and the sealed ones carrying its old bytes, has been repacked. The row's
 // settled repeat is TestRFC1A_SettledRemovalOutlivesItsUnlinks.
 func TestRFC1A_RemovalOutlivesItsSegment(t *testing.T) {
-	f := journaltest.NewWithSegmentCap(t, recordCap, nil)
+	// The retirement worker is held so the released segment stays sealed after
+	// it empties, until the passes below repack it beside the delete and its
+	// overwrite; a background retirement would take it as soon as the idle
+	// seal closed it.
+	f := journaltest.NewWithSegmentCapOptions(t, recordCap, nil, journaltest.HoldRetirements())
 
 	for k := range 2 {
 		h, id := f.Share(k), journaltest.File(k)

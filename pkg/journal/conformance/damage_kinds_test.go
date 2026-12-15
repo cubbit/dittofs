@@ -74,7 +74,10 @@ func recordOf(t *testing.T, f *journaltest.Fixture, kind uint8) (string, int64) 
 	var name string
 	at := int64(-1)
 	for _, n := range names(t, f) {
-		b := durable(t, f, n)
+		b, ok := segmentImage(t, f, n, false)
+		if !ok {
+			continue
+		}
 		for off := int64(raw.SegmentHeaderSize); off+raw.RecordHeaderSize <= int64(len(b)); off += 8 {
 			if h, ok := rawParseReconcile(t, f, b[off:]); ok && h.Kind == kind {
 				name, at = n, off
