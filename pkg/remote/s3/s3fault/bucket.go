@@ -25,10 +25,9 @@ type Bucket struct {
 // FreshBucket creates a bucket of its own on the target it is given, named
 // dittofs-test-<random> since a production service's names are global, with
 // only the service's defaults (on LocalStack, SSE-S3 default encryption
-// among them), and at cleanup deletes every version and delete marker, then
-// the bucket; a cleanup that fails is an error naming the bucket, so a leak
-// is seen. It aborts no multipart upload, since nothing that uses it starts
-// one.
+// among them), and at cleanup removes it as Remove does: its multipart
+// uploads, every version and delete marker, then the bucket; a cleanup that
+// fails is an error naming the bucket, so a leak is seen.
 func FreshBucket(tb testing.TB, t Target) *Bucket {
 	tb.Helper()
 	// rand.Text is base32, so lowered it is a valid bucket name.
@@ -48,7 +47,7 @@ func createBucket(tb testing.TB, t Target, name string) *Bucket {
 			tb.Errorf("removing bucket %s: %v", b.Name, err)
 		}
 	})
-	if t.Ledger != "" && t.Production() {
+	if t.Ledger != "" {
 		if err := Record(t.Ledger, name); err != nil {
 			tb.Fatalf("recording bucket %s in %s before creating it: %v", name, envLedger, err)
 		}

@@ -9,8 +9,8 @@
 #
 # Against a production service the output is written to a private temporary file and moved into
 # OUTDIR, then printed, only once test/remote/s3run's check, holding the run's keys in its own
-# memory, finds no credential in it; a run killed before that leaves nothing unchecked in OUTDIR. On LocalStack the credentials are public and
-# the grep is skipped.
+# memory, finds no credential in it; a run killed before that leaves nothing unchecked in OUTDIR.
+# On LocalStack the credentials are public and the check is skipped.
 set -u
 
 group=$1

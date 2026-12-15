@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,19 +18,13 @@ const (
 	plant      = "dittofs-plant-canary"
 )
 
-// scwStub puts on PATH, alone, an scw that answers config get with the fake
-// keys, a fault injected at the process edge in the CLI's place.
-func scwStub(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the scw stub is a shell script")
+// keyVars are the key variables holding the fake keys.
+func keyVars(more map[string]string) func(string) string {
+	vars := map[string]string{"DITTOFS_TEST_S3_ACCESS_KEY_ID": fakeID, "DITTOFS_TEST_S3_SECRET_ACCESS_KEY": fakeSecret}
+	for k, v := range more {
+		vars[k] = v
 	}
-	dir := t.TempDir()
-	body := "#!/bin/sh\ncase \"$3\" in\naccess-key) echo " + fakeID + " ;;\nsecret-key) echo '" + fakeSecret + "' ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "scw"), []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
+	return func(k string) string { return vars[k] }
 }
 
 func TestLeaks(t *testing.T) {
@@ -57,13 +51,11 @@ func TestLeaks(t *testing.T) {
 	}
 }
 
-// check, holding keys loaded from a source in its own memory, catches a
+// check, holding the run's keys in its own memory, catches a
 // planted key in a file and says so without the key; a clean file passes; and
 // with no keys to search for it fails rather than passing vacuously.
 func TestCheckCatchesAPlantedKey(t *testing.T) {
-	scwStub(t)
-	vars := map[string]string{"DITTOFS_TEST_S3_PROFILE": "scw", "DITTOFS_TEST_S3_PLANT": plant}
-	lookup := func(k string) string { return vars[k] }
+	lookup := keyVars(map[string]string{"DITTOFS_TEST_S3_PLANT": plant})
 	dir := t.TempDir()
 	for _, c := range []struct {
 		name, data string
@@ -109,24 +101,52 @@ func TestGuardedWithholdsAKey(t *testing.T) {
 	}
 }
 
-// remove reaches only the buckets its ledger lists, refusing a listed name no
-// run makes before any request, and takes a missing ledger as nothing made.
+// remove reaches only the buckets its ledger lists in a shape a run makes,
+// refusing any other name before any request, and takes a missing ledger as
+// nothing made.
 func TestRemoveRefusesANameNoRunMakes(t *testing.T) {
-	scwStub(t)
-	vars := map[string]string{
-		"DITTOFS_TEST_S3_PROFILE": "scw", "DITTOFS_TEST_S3_ENDPOINT": "https://127.0.0.1:1", "DITTOFS_TEST_S3_REGION": "fr-par",
+	// An address nothing listens on, so a request sent by mistake fails fast.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	lookup := func(k string) string { return vars[k] }
+	addr := l.Addr().String()
+	_ = l.Close()
+	lookup := keyVars(map[string]string{"DITTOFS_TEST_S3_ENDPOINT": "https://" + addr, "DITTOFS_TEST_S3_REGION": "fr-par"})
 	dir := t.TempDir()
 	if got := run([]string{"remove", filepath.Join(dir, "absent")}, lookup, &bytes.Buffer{}, &bytes.Buffer{}); got != clean {
 		t.Errorf("remove with no ledger: exit %d, want %d", got, clean)
 	}
-	ledger := filepath.Join(dir, "ledger")
-	if err := os.WriteFile(ledger, []byte("someone-elses-bucket\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{
+		"someone-elses-bucket", "dittofs-prod", "dittofs-run-0123456789abcde", "dittofs-run-0123456789ABCDEF",
+		"dittofs-test-abcdefghijklmnopqrstuvwxy", "dittofs-test-abcdefghijklmnopqrstuvwxy1",
+	} {
+		ledger := filepath.Join(dir, "ledger")
+		if err := os.WriteFile(ledger, []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "not removed") {
+			t.Errorf("remove of %s: exit %d, stderr %q; want %d and not removed", name, got, stderr.String(), failed)
+		}
 	}
-	var stderr bytes.Buffer
-	if got := run([]string{"remove", ledger}, lookup, &bytes.Buffer{}, &stderr); got != failed || !strings.Contains(stderr.String(), "not removed") {
-		t.Errorf("remove of someone-elses-bucket: exit %d, stderr %q; want %d and not removed", got, stderr.String(), failed)
+}
+
+// ours takes the two shapes runs make, and nothing else.
+func TestOursTakesOnlyTheShapesRunsMake(t *testing.T) {
+	for name, want := range map[string]bool{
+		"dittofs-run-0123456789abcdef":            true,
+		"dittofs-test-abcdefghijklmnopqrstuvwxyz": true,
+		"dittofs-run-0123456789abcde":             false,
+		"dittofs-run-0123456789abcdefa":           false,
+		"dittofs-run-0123456789ABCDEF":            false,
+		"dittofs-run-0123456789abcdeg":            false,
+		"dittofs-test-abcdefghijklmnopqrstuvwxy":  false,
+		"dittofs-prod":                            false,
+		"dittofs-":                                false,
+	} {
+		if got := ours(name); got != want {
+			t.Errorf("ours(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

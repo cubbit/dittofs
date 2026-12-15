@@ -9,18 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
-	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/cubbit/dittofs/pkg/remote"
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
@@ -309,72 +305,10 @@ func (r *openRig) applied(t *testing.T, what string, err error) {
 
 	switch {
 	case err == nil:
-	case r.tg.Production() && unsupported(err):
+	case r.tg.Production() && refused(r.tg.Service, err):
 		t.Skipf("%s does not support %s: %v", r.tg.Service, what, err)
 	default:
 		t.Fatalf("setting %s on %s: %v", what, r.tg.Service, err)
-	}
-}
-
-// unsupported reports whether err is a service's answer that it does not
-// support a call or a value: 501 or 405, or the codes NotImplemented,
-// MethodNotAllowed and InvalidStorageClass, or InvalidRequest on a
-// PutBucketLifecycleConfiguration alone.
-func unsupported(err error) bool {
-	if re, ok := errors.AsType[interface {
-		error
-		HTTPStatusCode() int
-	}](err); ok {
-		if c := re.HTTPStatusCode(); c == http.StatusNotImplemented || c == http.StatusMethodNotAllowed {
-			return true
-		}
-	}
-
-	apiErr, ok := errors.AsType[smithy.APIError](err)
-	if !ok {
-		return false
-	}
-
-	// decision: Cubbit DS3 answers every lifecycle configuration with 400
-	// InvalidRequest, its refusal of the call; on any other call the code is
-	// a malformed request, which fails the row. Withdraw it if a service is
-	// found to answer a lifecycle rule it would hold with InvalidRequest.
-	if op, isOp := errors.AsType[*smithy.OperationError](err); isOp && op.OperationName == "PutBucketLifecycleConfiguration" && apiErr.ErrorCode() == "InvalidRequest" {
-		return true
-	}
-
-	return slices.Contains([]string{"NotImplemented", "MethodNotAllowed", "InvalidStorageClass"}, apiErr.ErrorCode())
-}
-
-// Only an answer that the service does not support the call or the value
-// lets a production row skip; a throttle, a 5xx or a denial does not.
-func TestUnsupportedNamesOnlyAnUnsupportedSetting(t *testing.T) {
-	status := func(code int) error {
-		return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
-			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: code}}, Err: errors.New("answered"),
-		}}
-	}
-	coded := func(code string) error { return &smithy.GenericAPIError{Code: code} }
-	on := func(op, code string) error {
-		return &smithy.OperationError{ServiceID: "S3", OperationName: op, Err: coded(code)}
-	}
-
-	for _, tc := range []struct {
-		err  error
-		want bool
-	}{
-		{status(501), true}, {status(405), true},
-		{coded("NotImplemented"), true}, {coded("MethodNotAllowed"), true}, {coded("InvalidStorageClass"), true},
-		{status(503), false}, {status(500), false}, {status(403), false},
-		{coded("SlowDown"), false}, {coded("AccessDenied"), false}, {coded("InternalError"), false},
-		{errors.New("a dial that failed"), false},
-		{on("PutBucketLifecycleConfiguration", "InvalidRequest"), true},
-		{on("PutBucketVersioning", "InvalidRequest"), false}, {on("PutObject", "InvalidRequest"), false},
-		{coded("InvalidRequest"), false},
-	} {
-		if got := unsupported(tc.err); got != tc.want {
-			t.Errorf("unsupported(%v) = %v, want %v", tc.err, got, tc.want)
-		}
 	}
 }
 

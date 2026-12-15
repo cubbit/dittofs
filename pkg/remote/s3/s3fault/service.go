@@ -132,11 +132,11 @@ const (
 	envKeyID    = "DITTOFS_TEST_S3_ACCESS_KEY_ID"
 	envSecret   = "DITTOFS_TEST_S3_SECRET_ACCESS_KEY"
 	envBucket   = "DITTOFS_TEST_S3_BUCKET"
-	// envLedger, optional, names a file each bucket createBucket makes on a
-	// production target is appended to before it is made, for the run that
-	// set it to delete afterwards, even when go test was killed before its
-	// cleanups ran. A run that keeps a ledger lists no bucket: Service runs
-	// no sweep.
+	// envLedger names a file each bucket createBucket makes is appended to
+	// before it is made, for the run that set it to delete afterwards, even
+	// when go test was killed before its cleanups ran. A production target
+	// requires it, and a run that keeps one lists no bucket: Service runs no
+	// sweep.
 	envLedger = "DITTOFS_TEST_S3_LEDGER"
 )
 
@@ -173,16 +173,20 @@ const sweepTimeout = 10 * time.Minute
 
 // Service is the target the DITTOFS_TEST_S3_* variables name, or LocalStack's
 // with none of them set. A production target's bucket is the
-// caller's own; LocalStack's is a fresh bucket of the test's. Its first call
-// on a bucket in a test binary sweeps what killed runs left there.
+// caller's own; LocalStack's is a fresh bucket of the test's. On LocalStack
+// its first call on a bucket in a test binary sweeps what killed runs left
+// there; a production target keeps a ledger instead and lists no bucket.
 func Service(tb testing.TB) Target {
 	tb.Helper()
-	return serviceOn(tb, os.Getenv, testTimeout(), testPrefix, time.Now().Add(-sweepAge))
+	return serviceOn(tb, os.Getenv, testTimeout(), testPrefix, time.Now().Add(-sweepAge), systemTransport, nil)
 }
 
 // serviceOn is Service over lookup, for a run whose -timeout is timeout,
-// sweeping what is under prefix and older than before.
-func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration, prefix string, before time.Time) Target {
+// sweeping what is under prefix and older than before; a production target's
+// transport is transport's, and its admin client's is wrapped by wrap when it
+// is not nil.
+func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration, prefix string, before time.Time,
+	transport func() *http.Transport, wrap func(http.RoundTripper) http.RoundTripper) Target {
 	tb.Helper()
 	t, err := readVars(lookup, timeout)
 	if err != nil {
@@ -191,16 +195,16 @@ func serviceOn(tb testing.TB, lookup func(string) string, timeout time.Duration,
 	if t.Endpoint == "" {
 		t = Emulator(tb)
 	} else {
-		t.Transport = systemTransport()
-		t.Admin = adminClient(tb, t)
+		t.Transport = transport()
+		t.Admin = adminClientVia(tb, t, wrap)
 	}
 	key := t.Endpoint + "/" + t.Bucket + "/" + prefix
 	sweeps.Lock()
 	defer sweeps.Unlock()
 	// decision: a run keeping a ledger runs no sweep, since the sweep lists
 	// the account's buckets and deletes leftovers of runs other than this
-	// one; the run that set the ledger deletes what it made. A killed run of
-	// one without a ledger is still swept by the next run without one.
+	// one; the run that set the ledger deletes what it made. A production
+	// target always keeps one (readVars), so only LocalStack is swept.
 	if !sweeps.done[key] && t.Ledger != "" {
 		sweeps.done[key] = true
 		// In the sweep's place, one request on the run's own bucket, so the
@@ -316,8 +320,8 @@ func (t Target) Namespace(tb testing.TB) string {
 // not send a production run to LocalStack. envProfile may stand for the two
 // keys, which are then loaded from the source it names; naming both is
 // refused, as a run whose keys come from two places is a mistake too. A
-// production target also needs an endpoint endpoint.Check accepts, and a run
-// whose -timeout, timeout, checkTimeout accepts.
+// production target also needs an endpoint endpoint.Check accepts, a ledger
+// (envLedger), and a run whose -timeout, timeout, checkTimeout accepts.
 func readVars(lookup func(string) string, timeout time.Duration) (Target, error) {
 	t := Target{
 		Service: lookup(envService), Endpoint: lookup(envEndpoint), Region: lookup(envRegion),
@@ -344,6 +348,9 @@ func readVars(lookup func(string) string, timeout time.Duration) (Target, error)
 	}
 	if t.Service == "localstack" {
 		return Target{}, fmt.Errorf("%s is localstack, the name of the emulator's target: name the production service", envService)
+	}
+	if t.Ledger == "" {
+		return Target{}, fmt.Errorf("%s is not set: a production run keeps a ledger of the buckets it makes, so it never lists the account's; run it through test/remote/run.sh", envLedger)
 	}
 	if err := checkTimeout(timeout); err != nil {
 		return Target{}, fmt.Errorf("a run on %s: %w", t, err)
@@ -440,7 +447,7 @@ func sweep(ctx context.Context, admin *s3.Client, region, bucket, prefix string,
 			// The prefix and region are checked here too, since a service may
 			// ignore the filters; a bucket in another region is another run's
 			// to sweep.
-			if name == bucket || !strings.HasPrefix(name, prefix) || !fresh(name) || !olderThan(b.CreationDate, before) {
+			if name == bucket || !strings.HasPrefix(name, prefix) || !Fresh(name) || !olderThan(b.CreationDate, before) {
 				continue
 			}
 			in, err := inRegion(ctx, admin, b, region)
@@ -488,10 +495,10 @@ func inRegion(ctx context.Context, admin *s3.Client, b types.Bucket, region stri
 	return r == region, nil
 }
 
-// fresh reports whether name has FreshBucket's shape, testPrefix and then
+// Fresh reports whether name has FreshBucket's shape, testPrefix and then
 // freshLen characters of lowered base32, so the sweep reaches no bucket a run
 // did not make.
-func fresh(name string) bool {
+func Fresh(name string) bool {
 	rest, ok := strings.CutPrefix(name, testPrefix)
 	return ok && len(rest) == freshLen && strings.Trim(rest, "abcdefghijklmnopqrstuvwxyz234567") == ""
 }

@@ -9,8 +9,12 @@
 //	                        DITTOFS_TEST_S3_PLANT; 1 when it holds one, saying so under NAME alone; 2 when
 //	                        the check cannot run. The caller deletes FILE on any exit but 0.
 //
+// Callers run it through go run, which reports any failing status as 1, so they
+// compare 0 against non-zero only, and treat non-zero as a failure.
+//
 // create and remove read the endpoint and region from DITTOFS_TEST_S3_ENDPOINT and
-// DITTOFS_TEST_S3_REGION. remove reaches only the buckets LEDGER lists, which create
+// DITTOFS_TEST_S3_REGION. remove reaches only the buckets LEDGER lists, in the shapes
+// runs make (ours), which create
 // and s3fault's createBucket record there before making each one.
 package main
 
@@ -36,13 +40,23 @@ import (
 	"github.com/cubbit/dittofs/pkg/remote/s3/s3fault"
 )
 
-// runPrefix starts the name of every bucket create makes; remove refuses a
-// listed name not starting with dittofs-, which every bucket a run makes does.
+// runPrefix starts the name of every bucket create makes, followed by
+// nameBytes random bytes in hex.
 const (
-	runPrefix  = "dittofs-run-"
-	ownedStart = "dittofs-"
-	nameBytes  = 8 // random bytes in a run bucket's name, hex-encoded after runPrefix
+	runPrefix = "dittofs-run-"
+	nameBytes = 8
 )
+
+// ours reports whether name has the shape of a bucket a run makes: create's,
+// or FreshBucket's. remove refuses any other name a ledger lists.
+func ours(name string) bool {
+	rest, ok := strings.CutPrefix(name, runPrefix)
+	if ok {
+		_, err := hex.DecodeString(rest)
+		return err == nil && len(rest) == 2*nameBytes && strings.ToLower(rest) == rest
+	}
+	return s3fault.Fresh(name)
+}
 
 // opTimeout bounds create.
 const opTimeout = 10 * time.Minute
@@ -201,7 +215,7 @@ func remove(ledger, id, key string, lookup func(string) string, stderr io.Writer
 	}
 	status := clean
 	for _, name := range names {
-		if !strings.HasPrefix(name, ownedStart) {
+		if !ours(name) {
 			_, _ = fmt.Fprintf(stderr, "s3run: the ledger lists %q, which no run makes: not removed\n", name)
 			status = failed
 			continue

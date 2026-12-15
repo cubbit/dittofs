@@ -1,7 +1,9 @@
 package s3fault
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -9,26 +11,11 @@ import (
 	"time"
 )
 
-// Fake keys the scw stub and the AWS files below hold; no service knows them.
+// Fake keys the AWS files and processes below hold; no service knows them.
 const (
 	fakeID     = "AKIDFAKESTUB"
 	fakeSecret = "fake/secret+stub="
 )
-
-// scwStub puts on PATH, alone, an scw that answers config get with script's
-// case arms, a fault injected at the process edge in the CLI's place.
-func scwStub(t *testing.T, script string) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the scw stub is a shell script")
-	}
-	dir := t.TempDir()
-	body := "#!/bin/sh\ncase \"$1 $2 $3\" in\n" + script + "\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "scw"), []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir)
-}
 
 // awsFiles points the SDK at shared config files under a temporary
 // directory, with credentials holding content, and env keys of other fakes,
@@ -51,35 +38,23 @@ func awsFiles(t *testing.T, credentials string) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 }
 
-const scwAnswers = `"config get access-key") echo ` + fakeID + ` ;;
-"config get secret-key") echo '` + fakeSecret + `' ;;`
-
 func TestKeysFromSource(t *testing.T) {
+	const keys = "[fake]\naws_access_key_id = " + fakeID + "\naws_secret_access_key = " + fakeSecret + "\n"
 	for _, c := range []struct {
-		name, source string
-		setup        func(t *testing.T)
-		wantErr      string // "" for the fake keys
+		name, source, files string
+		wantErr             string // "" for the fake keys
 	}{
-		{"scw", scwSource, func(t *testing.T) { scwStub(t, scwAnswers) }, ""},
-		{"scw failing, after printing a secret", scwSource, func(t *testing.T) {
-			scwStub(t, `*) echo '`+fakeSecret+`'; echo '`+fakeSecret+`' >&2; exit 3 ;;`)
-		}, "scw config get access-key exited 3"},
-		{"scw answering empty", scwSource, func(t *testing.T) { scwStub(t, `*) echo ;;`) }, errKeysEmpty.Error()},
-		{"scw missing", scwSource, func(t *testing.T) { t.Setenv("PATH", t.TempDir()) }, "running scw config get access-key failed"},
-		{"an AWS profile", awsSource + "fake", func(t *testing.T) {
-			awsFiles(t, "[fake]\naws_access_key_id = "+fakeID+"\naws_secret_access_key = "+fakeSecret+"\n")
-		}, ""},
-		{"an AWS profile not in the files", awsSource + "absent", func(t *testing.T) {
-			awsFiles(t, "[fake]\naws_access_key_id = "+fakeID+"\naws_secret_access_key = "+fakeSecret+"\n")
-		}, "loading the AWS shared-config profile absent failed"},
-		{"an AWS profile with no secret", awsSource + "fake", func(t *testing.T) {
-			awsFiles(t, "[fake]\naws_access_key_id = "+fakeID+"\n")
-		}, "the AWS shared-config profile fake failed"},
-		{"aws: with no profile", awsSource, func(*testing.T) {}, "want aws:PROFILE or scw"},
-		{"an unknown source", "vault", func(*testing.T) {}, "want aws:PROFILE or scw"},
+		{"an AWS profile", awsSource + "fake", keys, ""},
+		{"an AWS profile not in the files", awsSource + "absent", keys, "loading the AWS shared-config profile absent failed"},
+		{"an AWS profile with no secret", awsSource + "fake", "[fake]\naws_access_key_id = " + fakeID + "\n", "the AWS shared-config profile fake failed"},
+		{"an AWS profile with a session token", awsSource + "fake", keys + "aws_session_token = " + fakeSecret + "\n", errTemporary.Error()},
+		{"an AWS profile assuming a role", awsSource + "fake", keys + "role_arn = arn:aws:iam::000000000000:role/r\nsource_profile = fake\n", errTemporary.Error()},
+		{"an AWS profile running a credential process", awsSource + "fake", "[fake]\ncredential_process = /bin/false\n", errTemporary.Error()},
+		{"aws: with no profile", awsSource, keys, "want aws:PROFILE or scw"},
+		{"an unknown source", "vault", keys, "want aws:PROFILE or scw"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			c.setup(t)
+			awsFiles(t, c.files)
 			id, key, err := keysFrom(t.Context(), c.source)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
@@ -100,20 +75,56 @@ func TestKeysFromSource(t *testing.T) {
 	}
 }
 
+// cliValue over what real processes printed and returned: a value on standard
+// output is taken trimmed, and a failure names the exit alone, never what the
+// process printed on either stream.
+func TestCLIValue(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the processes are sh scripts")
+	}
+	run := func(script string) ([]byte, error) { return exec.Command("sh", "-c", script).Output() }
+	for _, c := range []struct {
+		name, script, want, wantErr string
+	}{
+		{"a value", "echo '  " + fakeSecret + "  '", fakeSecret, ""},
+		{"an exit after printing a key on both streams", "echo '" + fakeSecret + "'; echo '" + fakeSecret + "' >&2; exit 3", "", "cmd exited 3"},
+		{"nothing printed", "true", "", ""},
+	} {
+		out, err := run(c.script)
+		got, err := cliValue("cmd", out, err)
+		if c.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) || strings.Contains(err.Error(), fakeSecret) {
+				t.Errorf("cliValue of %s: error %v, want one containing %q and no key", c.name, err, c.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("cliValue of %s: value matches %v, error %v; want the value and no error", c.name, got == c.want, err)
+		}
+	}
+	out, err := exec.Command(filepath.Join(t.TempDir(), "absent")).Output()
+	if _, err := cliValue("cmd", out, err); err == nil || !strings.Contains(err.Error(), "running cmd failed") {
+		t.Errorf("cliValue of a command that cannot start: error %v, want running cmd failed", err)
+	}
+	if _, _, err := nonEmpty(scwSource, "", ""); !errors.Is(err, errKeysEmpty) {
+		t.Errorf("nonEmpty of empty keys: %v, want errKeysEmpty", err)
+	}
+}
+
 // A profile stands for the two key variables in readVars: the target holds
 // the source's keys, and naming both the source and a key is refused.
 func TestReadVarsWithAProfile(t *testing.T) {
-	scwStub(t, scwAnswers)
+	awsFiles(t, "[fake]\naws_access_key_id = "+fakeID+"\naws_secret_access_key = "+fakeSecret+"\n")
 	vars := map[string]string{
 		envService: "scaleway-fr-par", envEndpoint: "https://s3.fr-par.scw.cloud", envRegion: "fr-par",
-		envProfile: scwSource, envBucket: "dittofs-run-0123", envLedger: "/ledger",
+		envProfile: awsSource + "fake", envBucket: "dittofs-run-0123", envLedger: "/ledger",
 	}
 	got, err := readVars(func(k string) string { return vars[k] }, time.Hour)
 	if err != nil {
-		t.Fatalf("readVars with %s=scw: %v", envProfile, err)
+		t.Fatalf("readVars with %s=aws:fake: %v", envProfile, err)
 	}
 	if got.AccessKeyID.Value() != fakeID || got.SecretAccessKey.Value() != fakeSecret {
-		t.Errorf("readVars with %s=scw: the target's keys are not the CLI's", envProfile)
+		t.Errorf("readVars with %s=aws:fake: the target's keys are not the profile's", envProfile)
 	}
 	if got.Ledger != "/ledger" || got.Bucket != "dittofs-run-0123" {
 		t.Errorf("readVars: ledger %q, bucket %q; want /ledger and dittofs-run-0123", got.Ledger, got.Bucket)

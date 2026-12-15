@@ -597,9 +597,10 @@ suites:
   # variables), finds neither, raw or URL-encoded, no signature and no DITTOFS_TEST_S3_PLANT in it.
   # test/remote/run.sh runs the cell in a bucket of its own, deleted afterwards. On a hit it
   # prints the file's name alone, and the file is deleted, so nothing reaches the cell's log or
-  # {out} unchecked, even from a run killed before the grep. -count=1, as the test cache keys on the variables and a cached run reaches no
-  # service and sweeps nothing; -v, as without it go test drops a passing row's t.Log, which the
-  # grep must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
+  # {out} unchecked, even from a run killed before the check. Without DITTOFS_TEST_S3_LEDGER, which
+  # run.sh sets, it exits 2: a production run never lists the account's buckets. -count=1, as the
+  # test cache keys on the variables and a cached run reaches no service; -v, as without it go test
+  # drops a passing row's t.Log, which the check must see. The -timeout stays under 11 h 50 min, the longest s3fault.Service accepts.
   # decision: manual, so it guards no change. Running it nightly needs, per service, a credential
   # allowed to create and delete buckets, or a pool of fresh buckets, held as CI secrets; the RFC 4
   # plan's §6.1 ledger row on the nightly service row moves it to nightly once CI holds them.
@@ -607,6 +608,7 @@ suites:
     cmd:
       - sh: |
           test -n "$DITTOFS_TEST_S3_ENDPOINT" || { echo "set DITTOFS_TEST_S3_ENDPOINT, and the other DITTOFS_TEST_S3_* variables, to the production service to run against" >&2; exit 2; }
+          test -n "${DITTOFS_TEST_S3_LEDGER:-}" || { echo "run it through test/remote/run.sh, which keeps the ledger of the buckets it makes" >&2; exit 2; }
           # The rows that pin a fact of LocalStack's run on it beside the service's, under the
           # localstack-https need; dt passes a need's variables to go-json cells only, so this
           # defaults the address as test/remote/bench.sh does.

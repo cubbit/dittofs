@@ -88,7 +88,7 @@ func TestFreshBucketsAreDistinctAndRemoved(t *testing.T) {
 		for range 2 {
 			b := FreshBucket(t, target)
 			names = append(names, b.Name)
-			if !fresh(b.Name) {
+			if !Fresh(b.Name) {
 				t.Fatalf("FreshBucket named %q, want a name in the shape the sweep reaches", b.Name)
 			}
 			versioned(t, target.Admin, b.Name)
@@ -199,13 +199,13 @@ func TestServiceSweepsOnceOnItsFirstCall(t *testing.T) {
 	waitListed(t, target.Admin, prefix, first)
 
 	// The cutoff an hour ahead stands for the clock past a killed run's age.
-	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
+	got := serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour), systemTransport, nil)
 	if !gone(t, got.Admin, first) {
 		t.Fatalf("after the first Service call: bucket %s kept, want the sweep to have deleted it", first)
 	}
 
 	createBucket(t, target, second)
-	got = serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour))
+	got = serviceOn(t, os.Getenv, testTimeout(), prefix, time.Now().Add(time.Hour), systemTransport, nil)
 	if !got.Production() {
 		// LocalStack's target is a fresh bucket each call, which the sweep
 		// keys on, so a second call sweeps again there.

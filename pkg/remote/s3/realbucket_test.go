@@ -148,7 +148,7 @@ func TestOpenUnderEachDefaultEncryption(t *testing.T) {
 			// unless it names a key of its own key manager, which the run
 			// holds none of and may not make: the row records it refused, as
 			// a 501 is. Withdraw it once a run holds a KMS key per service.
-			if _, code := reply(err); r.tg.Production() && alg == types.ServerSideEncryptionAwsKms && code == "InvalidArgument" {
+			if _, code := reply(err); r.tg.Service == serviceScaleway && alg == types.ServerSideEncryptionAwsKms && code == "InvalidArgument" {
 				t.Skipf("%s does not take a default encryption aws:kms without a key of its own: %v", r.tg.Service, err)
 			}
 			r.applied(t, "a default encryption "+string(alg), err)
@@ -249,7 +249,7 @@ func TestHealthUnderAPrefixRevoke(t *testing.T) {
 				})
 				// Scaleway refuses the ARN as malformed and takes the bare
 				// bucket/prefix form instead.
-				if _, code := reply(err); r.tg.Production() && code == "MalformedPolicy" {
+				if _, code := reply(err); r.tg.Service == serviceScaleway && code == "MalformedPolicy" {
 					_, err = r.tg.Admin.PutBucketPolicy(t.Context(), &s3.PutBucketPolicyInput{
 						Bucket: &r.tg.Bucket, Policy: aws.String(revokePolicy(r.tg.Bucket+"/"+r.ns+"*", action)),
 					})

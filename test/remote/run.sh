@@ -7,15 +7,24 @@
 # in it. It reaches no other bucket, and the tests list none while the ledger is set. The keys
 # come from the source DITTOFS_TEST_S3_PROFILE names, or the key variables, and are loaded into
 # each process that uses them, never into the environment, a command line or a file.
+#
+# Recovering a killed run: a run killed before its removal (SIGKILL, a lost machine) leaves its
+# buckets and its ledger, whose path it printed at its start, under
+# ${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run. With the same DITTOFS_TEST_S3_* variables set,
+# `go run ./test/remote/s3run remove LEDGER` removes every bucket the ledger lists; delete the
+# ledger once it exits 0.
 set -u
 umask 077
 
+state=${XDG_STATE_HOME:-$HOME/.local/state}/dittofs/s3run
+mkdir -p "$state" || exit 2
+ledger=$state/ledger-$(date -u +%Y%m%dT%H%M%SZ)-$$
 dir=$(mktemp -d) || exit 2
 s3run=$dir/s3run
-ledger=$dir/ledger
 go build -o "$s3run" ./test/remote/s3run || { rm -rf "$dir"; exit 2; }
+echo "run.sh: ledger $ledger" >&2
 # Removal runs whatever ends the run; the ledger is kept, naming what is left, if it fails.
-trap '"$s3run" remove "$ledger" && rm -rf "$dir" || echo "run.sh: buckets kept, listed in $ledger" >&2' EXIT
+trap '"$s3run" remove "$ledger" && rm -f "$ledger" || echo "run.sh: buckets kept, listed in $ledger" >&2; rm -rf "$dir"' EXIT
 trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
 bucket=$("$s3run" create "$ledger") || exit 2

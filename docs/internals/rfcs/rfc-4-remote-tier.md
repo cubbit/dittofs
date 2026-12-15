@@ -2230,7 +2230,8 @@ either runs on a service this set has not checked.
 
 **The production row by hand, 2026-12-14 and 2026-12-15.** [§7.4](#7.4%20Services)'s
 production row (`dt run remote-service`) and [§7.5](#7.5%20Benchmarks%20and%20targets)'s benchmarks
-(`dt run remote-bench`) were run by hand against Cubbit DS3 (`s3.cubbit.eu`,
+(`dt run remote-bench`) were run by hand, with the change that closed #6060,
+against Cubbit DS3 (`s3.cubbit.eu`,
 `eu-west-1`) and Scaleway (`fr-par`), with aws-sdk-go-v2 `service/s3` v1.117.1
 and Go 1.27.4, on one Apple M1 Max box with 32 GiB under macOS 26.7.1. This is
 not the reference box, so no proposed target is replaced. Each run ran in a
@@ -2242,35 +2243,38 @@ which waits for CI to hold credentials.
 
 | Run | Cubbit DS3 | Scaleway |
 | --- | --- | --- |
-| `remote-service` | 2026-12-14 20:49–23:34 UTC at `b5087170a`: 1,322 passed, 38 skipped, 2 failed | 2026-12-15 01:16–01:47 UTC at `1ee7a62da`: 1,336 passed, 29 skipped, 2 failed |
-| Rows rerun alone | `TestConformance/one_name/ListWalk` at `1c678f73c`: passed (1,239 s) | `TestHealthUnderAPrefixRevoke` at `3bf19490a`: passed (56 s) |
-| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC at `1c678f73c`: passed, without `list`; the put group again at `-benchtime=64x`, 00:30–00:36 UTC | 2026-12-15 01:48–02:21 UTC at `1ee7a62da`: every group's figures, the cell failed on `list`'s cleanup; `list` again at `3bf19490a`: passed, its cleanup of 100,000 keys done, 02:22–02:39 UTC |
+| `remote-service` | 2026-12-14, 20:49–23:34 UTC: 1,322 passed, 38 skipped, 2 failed | 2026-12-15, 01:16–01:47 UTC: 1,336 passed, 29 skipped, 2 failed |
+| Rows rerun alone | `TestConformance/one_name/ListWalk`, 2026-12-15: passed (1,239 s) | `TestHealthUnderAPrefixRevoke`, 2026-12-15 02:41 UTC: passed (56 s) |
+| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC: passed, without `list`; the put group again at `-benchtime=64x`, 2026-12-15 00:30–00:36 UTC | 2026-12-15, 01:48–02:21 UTC: every group's figures, the cell failed on `list`'s cleanup; `list` again 02:22–02:39 UTC: passed, its cleanup of 100,000 keys done |
 
 What each failure was, and what was left out:
 
 - **DS3, `ListWalk`:** the service answered one put `503 SlowDown` about an hour
-  into the run, and the store's client does not retry; the row passed run alone.
-  A throttle, not a defect.
+  into the run; the row passed run alone. The store's client does not retry, by
+  design, since retries belong to the syncer (RFC 3), so a throttle fails the
+  row and is no defect of the store.
 - **DS3, `TestServiceWithoutTheVariablesIsLocalStack`:** a LocalStack row that
-  left the key-source and ledger variables set, fixed in `1c678f73c` and passing
-  on LocalStack; it reaches no production service.
+  left the key-source and ledger variables set, fixed in the same change and
+  passing on LocalStack; it reaches no production service.
 - **Scaleway, `TestProveIntegrityAllocatesFlat`:** the check allocates 1.26 MB
   at 1 MiB against the row's 768 KiB, where DS3 allocates 370 KB. The SDK
   compiles its partition regular expressions on every request for a region it
-  does not know, as `fr-par` is and `eu-west-1` is not; no block is held. The
-  row fails until #8220 is fixed.
+  does not know, as `fr-par` is and `eu-west-1` is not; no block is held
+  (#8220).
 - **Scaleway, `TestHealthUnderAPrefixRevoke`:** in the full run the service
-  answered a delete `500 InternalError` and the store's client does not retry;
-  the row passed run alone, as it had before the full run. An error of the
-  service's, not a defect.
+  answered a delete `500 InternalError`; the row passed run alone, as it had
+  before the full run. As for DS3's throttle, the store's client does not retry
+  by design, retries being the syncer's (RFC 3): an error of the service's, and
+  no issue is owed.
 - **Scaleway, `list`'s cleanup in the first bench:** deleting 100,000 keys
   passed the one 10-minute deadline the whole cleanup shared; each page and each
   batch delete now has its own, and the group passed again with its cleanup
   done. The figures below are the first run's; the rerun's were 165 ms and 98 ms
   a page.
 - **Seven rows that run the sweep were skipped** on both services: the sweep
-  lists the account's buckets to find what killed runs left, and a hand run
-  lists no bucket it did not make. Each run deleted its own buckets instead.
+  lists the account's buckets to find what killed runs left, and a run on a
+  production service lists no bucket it did not make, keeping a ledger of the
+  buckets it makes and deleting them instead. The sweep runs on LocalStack.
 - **DS3's `list` group was not run:** seeding 100,000 blocks at DS3's put
   latency, about 945 ms, passes the group's 45-minute limit.
 
