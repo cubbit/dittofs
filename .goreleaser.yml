@@ -354,8 +354,7 @@ release:
     **Homebrew (macOS/Linux):**
     ```bash
     brew tap cubbit/tap
-    brew install cubbit/tap/dfs      # Server daemon
-    brew install cubbit/tap/dfsctl   # Client CLI
+    brew install --cask cubbit/tap/dfs cubbit/tap/dfsctl
     ```
 
     **Debian/Ubuntu (APT):**
@@ -363,21 +362,21 @@ release:
     curl -fsSL https://s3.cubbit.eu/dittofs-binaries/apt/dittofs.gpg.key | gpg --dearmor --yes | sudo tee /usr/share/keyrings/dittofs.gpg > /dev/null
     echo "deb [signed-by=/usr/share/keyrings/dittofs.gpg] https://s3.cubbit.eu/dittofs-binaries/apt stable main" | sudo tee /etc/apt/sources.list.d/dfs.list
     sudo apt update && sudo apt install dfs
-    sudo systemctl enable --now dfs
+    # then create the node with dfs init and start it: https://github.com/cubbit/dittofs/blob/{{ .Tag }}/docs/guide/install.md#run-it-under-systemd
     ```
 
     **RHEL/Fedora (YUM):**
     ```bash
     sudo curl -fsSLo /etc/yum.repos.d/dfs.repo https://s3.cubbit.eu/dittofs-binaries/rpm/dfs.repo
     sudo yum install dfs
-    sudo systemctl enable --now dfs
+    # then create the node with dfs init and start it: https://github.com/cubbit/dittofs/blob/{{ .Tag }}/docs/guide/install.md#run-it-under-systemd
     ```
 
     **Arch Linux:**
     ```bash
     curl -fsSLO https://github.com/cubbit/dittofs/releases/download/{{ .Tag }}/dfs_{{ .Version }}_amd64.pkg.tar.zst
     sudo pacman -U dfs_{{ .Version }}_amd64.pkg.tar.zst
-    sudo systemctl enable --now dfs
+    # then create the node with dfs init and start it: https://github.com/cubbit/dittofs/blob/{{ .Tag }}/docs/guide/install.md#run-it-under-systemd
     ```
 
     **Scoop (Windows):**
@@ -389,13 +388,8 @@ release:
 
     **Docker:**
     ```bash
-    docker run -d \
-      -p 12049:12049 \
-      -p 12445:12445 \
-      -p 8080:8080 \
-      -v /path/to/config.yaml:/config/config.yaml:ro \
-      -v dittofs-data:/data \
-      marmos91c/dittofs:{{ .Tag }}
+    docker pull marmos91c/dittofs:{{ .Tag }}
+    # then write the config, run dfs init once and start it: https://github.com/cubbit/dittofs/blob/{{ .Tag }}/docs/guide/install.md#single-container
     ```
 
     **Binary Download:**
