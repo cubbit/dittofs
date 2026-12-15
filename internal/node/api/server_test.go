@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -178,6 +180,66 @@ func TestStartLeavesNothingOpen(t *testing.T) {
 	s := api.New(api.Deps{Addr: "127.0.0.1:0", MetricsAddr: held.Addr().String(), Metrics: metrics.New("test", "test")})
 	if err := refusedStart(t, s); err == nil || !strings.Contains(err.Error(), held.Addr().String()) {
 		t.Errorf("Start on a held metrics address: got %v, want an error naming %s", err, held.Addr())
+	}
+}
+
+// An empty MetricsAddr opens no metrics listener: Start reports no metrics
+// address and the API serves alone.
+func TestStartWithoutMetricsAddrOpensNoMetricsListener(t *testing.T) {
+	s := api.New(api.Deps{
+		Addr:    "127.0.0.1:0",
+		Live:    func() bool { return true },
+		Metrics: metrics.New("test", "test"),
+	})
+
+	addr, met, err := s.Start()
+	if err != nil {
+		t.Fatalf("Start without a metrics address: %v", err)
+	}
+
+	t.Cleanup(func() {
+		if err := s.Stop(context.Background()); err != nil {
+			t.Errorf("Stop: %v", err)
+		}
+	})
+
+	if met != nil {
+		t.Errorf("Start without a metrics address: got metrics address %v, want none", met)
+	}
+
+	resp, err := http.Get("http://" + addr.String() + "/health/live")
+	if err != nil {
+		t.Fatalf("GET /health/live: %v", err)
+	}
+
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf(
+			"GET /health/live without a metrics listener: answered %d, want 200",
+			resp.StatusCode,
+		)
+	}
+}
+
+// With no metrics listener, a local socket that cannot be opened refuses the
+// start naming the socket, and leaves no listener open.
+func TestStartWithoutMetricsAddrClosesTheAPIWhenTheSocketFails(t *testing.T) {
+	plain := filepath.Join(t.TempDir(), "plain")
+	if err := os.WriteFile(plain, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := api.New(api.Deps{Addr: "127.0.0.1:0", Socket: plain, Metrics: metrics.New("test", "test")})
+
+	err := refusedStart(t, s)
+
+	if err == nil || !strings.Contains(err.Error(), plain) {
+		t.Errorf(
+			"Start with no metrics address and a plain file as socket: got %v, want %s named",
+			err,
+			plain,
+		)
 	}
 }
 

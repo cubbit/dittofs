@@ -75,11 +75,15 @@ func NewStepping(stepped func(n *Node, step string)) func(Config) (*Node, error)
 // NewStepping does, on a node already built. Call it before Start.
 func (n *Node) OnStep(stepped func(step string)) { n.life.stepped = stepped }
 
-// Addrs is the API's and the metrics listener's bound addresses, nil before
-// Start opened them.
+// Addrs is the API's and the metrics listener's bound addresses, empty
+// before Start opened them; metrics is empty too when metrics.listen is off.
 func (n *Node) Addrs() (api, metrics string) {
 	if n.life.api == nil {
 		return "", ""
+	}
+
+	if n.life.met == nil {
+		return n.life.api.String(), ""
 	}
 	return n.life.api.String(), n.life.met.String()
 }
