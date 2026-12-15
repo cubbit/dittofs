@@ -2228,6 +2228,105 @@ semantics table above and passes the nightly row of
 deployed, AWS S3 and MinIO, are the first to measure; until then a deployment on
 either runs on a service this set has not checked.
 
+**The production row by hand, 2026-12-14 and 2026-12-15.** [§7.4](#7.4%20Services)'s
+production row (`dt run remote-service`) and [§7.5](#7.5%20Benchmarks%20and%20targets)'s benchmarks
+(`dt run remote-bench`) were run by hand against Cubbit DS3 (`s3.cubbit.eu`,
+`eu-west-1`) and Scaleway (`fr-par`), with aws-sdk-go-v2 `service/s3` v1.117.1
+and Go 1.27.4, on one Apple M1 Max box with 32 GiB under macOS 26.7.1. This is
+not the reference box, so no proposed target is replaced. Each run ran in a
+bucket of its own, created for the run and deleted after it with every bucket
+its rows made, and the run's output was searched for the run's keys, raw and
+URL-encoded, and for any signature before it was printed or kept. **Neither
+service is supported**: a service is supported once it passes the nightly row,
+which waits for CI to hold credentials.
+
+| Run | Cubbit DS3 | Scaleway |
+| --- | --- | --- |
+| `remote-service` | 2026-12-14 20:49–23:34 UTC at `b5087170a`: 1,322 passed, 38 skipped, 2 failed | 2026-12-15 01:16–01:47 UTC at `1ee7a62da`: 1,336 passed, 29 skipped, 2 failed |
+| Rows rerun alone | `TestConformance/one_name/ListWalk` at `1c678f73c`: passed (1,239 s) | `TestHealthUnderAPrefixRevoke` at `3bf19490a`: passed (56 s) |
+| `remote-bench` | 2026-12-14 23:55 to 2026-12-15 00:17 UTC at `1c678f73c`: passed, without `list`; the put group again at `-benchtime=64x`, 00:30–00:36 UTC | 2026-12-15 01:48–02:21 UTC at `1ee7a62da`: every group's figures, the cell failed on `list`'s cleanup; `list` again at `3bf19490a`: passed, its cleanup of 100,000 keys done, 02:22–02:39 UTC |
+
+What each failure was, and what was left out:
+
+- **DS3, `ListWalk`:** the service answered one put `503 SlowDown` about an hour
+  into the run, and the store's client does not retry; the row passed run alone.
+  A throttle, not a defect.
+- **DS3, `TestServiceWithoutTheVariablesIsLocalStack`:** a LocalStack row that
+  left the key-source and ledger variables set, fixed in `1c678f73c` and passing
+  on LocalStack; it reaches no production service.
+- **Scaleway, `TestProveIntegrityAllocatesFlat`:** the check allocates 1.26 MB
+  at 1 MiB against the row's 768 KiB, where DS3 allocates 370 KB. The SDK
+  compiles its partition regular expressions on every request for a region it
+  does not know, as `fr-par` is and `eu-west-1` is not; no block is held. The
+  row fails until #8220 is fixed.
+- **Scaleway, `TestHealthUnderAPrefixRevoke`:** in the full run the service
+  answered a delete `500 InternalError` and the store's client does not retry;
+  the row passed run alone, as it had before the full run. An error of the
+  service's, not a defect.
+- **Scaleway, `list`'s cleanup in the first bench:** deleting 100,000 keys
+  passed the one 10-minute deadline the whole cleanup shared; each page and each
+  batch delete now has its own, and the group passed again with its cleanup
+  done. The figures below are the first run's; the rerun's were 165 ms and 98 ms
+  a page.
+- **Seven rows that run the sweep were skipped** on both services: the sweep
+  lists the account's buckets to find what killed runs left, and a hand run
+  lists no bucket it did not make. Each run deleted its own buckets instead.
+- **DS3's `list` group was not run:** seeding 100,000 blocks at DS3's put
+  latency, about 945 ms, passes the group's 45-minute limit.
+
+What the capability check chose, and what each bucket setting did when applied
+for real on a fresh bucket:
+
+| Behaviour | Cubbit DS3 | Scaleway |
+| --- | --- | --- |
+| Integrity mechanism the check chose | the ETag | CRC32C |
+| Batch delete | taken, with `Content-MD5` alone | taken, with `Content-MD5` alone |
+| Path-style addressing | accepted | accepted |
+| Signatures | validated: a wrong secret is refused, cause access | validated: a wrong secret is refused, cause access |
+| Class a get reports for a put in `STANDARD` | `STANDARD` | `STANDARD` |
+| A put in `STANDARD_IA` | refused, `400 InvalidStorageClass` | refused, `400 InvalidStorageClass` |
+| Versioning enabled, or suspended after it | held: the open refuses | held: the open refuses |
+| Lifecycle rule expiring on the prefix | refused, `400 InvalidRequest` | held: the open refuses |
+| Lifecycle rule moving every key to `GLACIER` after 90 days | refused, `400 InvalidRequest` | held: the open refuses; under 90 days refused, `400 InvalidArgument` |
+| Intelligent-tiering configuration with an archive tier | refused, `501 NotImplemented` | refused, `405 NotImplemented`, and its read answered the same (#8219) |
+| Default encryption `AES256` | refused, `501 NotImplemented` | held: the ETag stays the MD5 and the open opens |
+| Default encryption `aws:kms` | refused, `501 NotImplemented` | refused, `400 InvalidArgument`: it needs a key of the service's own key manager, which the run holds none of |
+| Bucket policy denying a put or a get on one prefix | refused, `501 NotImplemented` | held in the form `bucket/prefix*`; the ARN form is refused, `400 MalformedPolicy` |
+| Bytes the fault transport adds to a 1 MiB put | 1,128 | 744 |
+
+No measured service holds an archive tiering rule or a KMS default encryption,
+and no run applied an archive storage class: those rows go to the plan's §6.1
+ledger row on real-bucket rows no measured service holds.
+
+**Benchmarks**, 4 MiB blocks, the store beside the raw SDK, median of 10 counts
+at Go's default `-benchtime` unless stated; the client's connection limit is 16
+for the put, get and list groups and 8 for the steady load:
+
+| Benchmark | Cubbit DS3, store / raw | Scaleway, store / raw |
+| --- | --- | --- |
+| Put, 1 worker | 2.32 s / 2.31 s | 196 ms, 21.4 MB/s / 183 ms, 22.9 MB/s |
+| Put, 16 workers | not measured at this `-benchtime` (below) | 127 ms, 33.1 MB/s / 138 ms, 30.6 MB/s |
+| Ranged get of 4 KiB, p50 | 180 ms / 173 ms | 37 ms / 35 ms |
+| Ranged get of 1 MiB, p50 | 349 ms / 318 ms | 67 ms / 60 ms |
+| Whole-block get | 517 ms, 8.1 MB/s / 508 ms, 8.3 MB/s | 103 ms, 40.9 MB/s / 117 ms, 35.8 MB/s |
+| Health probe, put / get | 524 ms / 190 ms | 44 ms / 35 ms |
+| List of 100,000 blocks, a page of 1,000 / of 500 | not run | 83 ms / 66 ms a page, 66 KB / 34 KB held at peak |
+| Codec put with / without the measuring pass | 3.07 / 2.42 MB/s | 23.8 / 23.8 MB/s |
+| Steady load, 1 MiB blocks, 8 workers, 10 minutes | 5,002 put-get pairs, 8 connections opened, none closed by the service | 13,195 pairs, 9 connections opened, 1 closed by the service |
+| Steady load, its planted twin | 28 connections opened | 29 connections opened |
+
+At Go's default `-benchtime` a DS3 put of about 2 s runs 1 to 9 times, so a
+count at 16 workers never holds 16 puts at once. DS3's put curve was measured
+again at `-benchtime=64x -count=1`, 64 puts for each row, in 6 minutes:
+
+| Workers | Store | Raw SDK |
+| --- | --- | --- |
+| 1 | 915 ms a put, 4.58 MB/s | 963 ms, 4.36 MB/s |
+| 2 | 485 ms, 8.64 MB/s | 693 ms, 6.05 MB/s |
+| 4 | 430 ms, 9.76 MB/s | 453 ms, 9.26 MB/s |
+| 8 | 351 ms, 11.96 MB/s | 364 ms, 11.51 MB/s |
+| 16 | 201 ms, 20.90 MB/s | 250 ms, 16.76 MB/s |
+
 ## Appendix C — the S3-compatible block store
 
 S3-compatible object storage is the primary backend. This appendix is its
