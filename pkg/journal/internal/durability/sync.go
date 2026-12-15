@@ -738,19 +738,6 @@ type entry struct {
 	original *copyEntry
 }
 
-// stream is one stream's state.
-//
-// decision: mu is a leaf mutex outside the six lock domains, never held
-// across I/O, a sync, the clock or a file domain, because both sinks run
-// under the segment's append domain and must not wait on anything. It does
-// take other locks inside it, none of which takes anything while held: the
-// change channel's cmu, dmu, which a hold's count of records its corrupt
-// segment cannot produce takes (pinLocked), the directory registry's mutex,
-// which a raise of the generation takes, so a raise and the change that makes
-// its loss visible are one step, and the set's capacity-ranked lock, which a
-// hold's claim, release and lookup take (segHold says why). That last one is
-// an unranked lock held above a ranked one, which the lock recorder cannot
-// see.
 // syncedRemoval is a removal record a sync completed: its final place and
 // sequence number.
 type syncedRemoval struct {
@@ -780,6 +767,19 @@ func (st *stream) noteSegmentLocked(seg core.SegmentID) {
 	st.segOrder[seg] = st.segOrderNext
 }
 
+// stream is one stream's state.
+//
+// decision: mu is a leaf mutex outside the six lock domains, never held
+// across I/O, a sync, the clock or a file domain, because both sinks run
+// under the segment's append domain and must not wait on anything. It does
+// take other locks inside it, none of which takes anything while held: the
+// change channel's cmu, dmu, which a hold's count of records its corrupt
+// segment cannot produce takes (pinLocked), the directory registry's mutex,
+// which a raise of the generation takes, so a raise and the change that makes
+// its loss visible are one step, and the set's capacity-ranked lock, which a
+// hold's claim, release and lookup take (segHold says why). That last one is
+// an unranked lock held above a ranked one, which the lock recorder cannot
+// see.
 type stream struct {
 	d  *Durability
 	no uint32
