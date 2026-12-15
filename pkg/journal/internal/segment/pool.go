@@ -1112,6 +1112,16 @@ func (p *Pool) ReadyContent() int {
 	return max(len(p.ready[Content])-int(p.held.Load()), 0)
 }
 
+// MakingContent returns the content spares being made, counted from before
+// the maker reserves their cap against the maximum until the spare lands or
+// fails: a snapshot can see a make whose cap is not reserved yet. It takes
+// the pool's lock briefly and makes no I/O.
+func (p *Pool) MakingContent() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.making
+}
+
 // BorrowHeadroom records that an open's re-appends took n headroom spares,
 // which the refill, or a retirement's recycle, makes again: HeadroomShort
 // reports at most this many, and the count only falls as the headroom

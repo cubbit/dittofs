@@ -28,16 +28,14 @@ import (
 // caller's Settle, covering the marker, ends the copy's registration, read
 // in the index the only way this rig can: the carried copy is the file's one
 // surviving index entry before the settle and none after it — for the copy
-// rides the stream's active segment, below the idle sealer's threshold, and
-// retires nowhere inside this row — and after the settle a single pass finds
-// nothing left to free or to fail on.
+// rides the stream's active segment and retires nowhere inside this row
+// before the settle — and after the settle a single pass reclaims that
+// segment and fails on nothing.
 //
-// decision: the row's index-entry reading rides the idle sealer's
-// threshold — the copy's segment is the stream's active one and never
-// seals inside this row, so the copy's registration is the only entry the
-// settle can spend. A sealer change that seals the copy's segment makes
-// the row red over a threshold it does not control; re-seed the copy into
-// a sealed segment then, never narrow the row.
+// The index count is read before the convergence pass: a zero-scope pass
+// seals the copy's active segment once the settle leaves it holding nothing
+// live, so the segment's leaving names the copy's storage, never a
+// registration the settle left.
 // The record it lost was a synced one, so its loss record is live while the
 // marker it left is unsettled, which nothing does here until the Settle: the
 // liveness has a record it reaches without any other segment standing.
@@ -56,6 +54,11 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	v := write(t, h, id, 0, p)
 	syncFile(t, h, id)
 	loc := entryAt(t, f, id, 0).Location
+	src, found := segmentInfo(f, loc.Segment)
+	if !found {
+		t.Fatalf("the source segment %d is not in the set", loc.Segment)
+	}
+	sourceStream := src.Stream
 	name := segmentName(loc.Segment)
 	data := liveBytes(t, f, name)
 	start := bytes.Index(data[loc.Offset:], p)
@@ -99,7 +102,7 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	if s, ok := segmentInfo(f, loc.Segment); !ok || !s.Sealed {
 		t.Fatalf("the segment %d the loss record holds is %v, want it sealed idle for a pass to take", loc.Segment, s)
 	}
-	freed, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{})
+	_, err := f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{})
 	if err != nil {
 		t.Fatalf("the pass over the loss record's segment: %v", err)
 	}
@@ -136,8 +139,10 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 	// without its marker covered; zero after it names the relay's own
 	// spend. The copy's segment itself — the stream's active one, holding
 	// no more than the copy's header past its last catalogued point —
-	// sits below the idle sealer's threshold and never seals within this
-	// row's window, so no retirement of it can be the settle's proof.
+	// sits below the idle sealer's threshold, so no idle seal retires it
+	// before the settle and spends the copy's registration in place of the
+	// relay; the zero-scope pass after the settle is what seals and reclaims
+	// it.
 	// The Retired bit is set in the retirer's hook, before the durable
 	// signal that releases the source's own registration, so the count is
 	// polled, bounded, until it names the one copy. A second carried copy
@@ -160,16 +165,28 @@ func TestALossRecordCarriedFromItsSegmentJournalLevel(t *testing.T) {
 		t.Fatalf("the journal holds %d live registrations after the settle, want none: the copy's registration is the liveness the settle's relay was to spend, and a settle that spent nothing leaves it standing", regsAfter)
 	}
 
-	// What the convergence pass then proves is only that nothing stands
-	// for a pass to free or to fail on — it does not prove the liveness
-	// ended, which the index count above does; a pass that frees or fails
-	// here names a segment something still holds, or a fault to name.
-	freed, err = f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{})
-	if err != nil {
+	// What the convergence pass then proves is that the copy's segment, left
+	// holding nothing live by the settle, is reclaimed and fails on nothing —
+	// it does not prove the liveness ended, which the index count above does.
+	// The copy rides the source stream's open segment: the file's entry names
+	// the source, and a stream takes appends in one healthy segment at a time.
+	// Naming that segment leaves another stream's active segments out of the
+	// row. The segment is named before the pass, so the assertion does not
+	// depend on whether the pass or the retirement worker took it.
+	var carried []journal.SegmentID
+	for _, seg := range f.J.Inspect().Segments() {
+		if seg.Stream == sourceStream && !seg.Sealed && !seg.Retired && !seg.Failed {
+			carried = append(carried, seg.ID)
+		}
+	}
+	if len(carried) != 1 {
+		t.Fatalf("the source stream holds %d open segments after the settle (%v), want the one carrying the copy", len(carried), carried)
+	}
+	if _, err = f.J.Repack(t.Context(), journaltest.FixtureMaxBytes, journal.RepackScope{}); err != nil {
 		t.Fatalf("the repack after the settle: %v", err)
 	}
-	if freed != 0 {
-		t.Fatalf("the repack after the settle freed %d bytes, want none: the source retired with the carrying pass and the copy's segment stands active, so any storage freed after the settle names a segment something still holds", freed)
+	if _, ok := segmentInfo(f, carried[0]); ok {
+		t.Errorf("segment %d is still in the set after the convergence pass, want the copy's segment reclaimed", carried[0])
 	}
 
 	// What the loss record names stays lost after the passes: nothing of

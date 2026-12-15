@@ -2318,7 +2318,11 @@ func TestRFC28C_RetiredSegmentsAreRecycled(t *testing.T) {
 	held = o.Seam.Hold(t, kit.OpCreate, "*.spare.tmp")
 	err = writeUntilRefused(t, o, 0)
 	wantNoSpace(t, err, journal.LimitSpare, "a roll with no spare ready")
-	if held.Waiting() == 0 {
+	// The refusal answers before the maker's create reaches the seam, so
+	// wait for the park rather than sampling it.
+	select {
+	case <-held.Reached():
+	case <-time.After(10 * time.Second):
 		t.Fatalf("the roll was refused with no spare-making parked at the seam")
 	}
 	// decision: `SpareRefusals` is demanded to stay at zero here, for the

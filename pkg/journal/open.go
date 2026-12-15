@@ -612,6 +612,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if cfg.IdlePassReady != nil {
 			cfg.IdlePassReady(c)
 		}
+		if cfg.SealsWaitReady != nil {
+			cfg.SealsWaitReady(c)
+		}
 		return newRecoveredJournal(c, found), nil
 	}
 
@@ -662,6 +665,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	}
 	if cfg.IdlePassReady != nil {
 		cfg.IdlePassReady(c)
+	}
+	if cfg.SealsWaitReady != nil {
+		cfg.SealsWaitReady(c)
 	}
 	return newJournal(c), nil
 }

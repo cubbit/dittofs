@@ -229,17 +229,23 @@ func (p *Pass) Run(ctx context.Context, budget int64, scope Scope) (Outcome, err
 	// nothing can stop early. Overturned by a wait or poll for the refill, or
 	// by a caller contract that retries after the retirements report.
 	allowed := p.res.held()
-	// The share seal: only a pass aimed at one share by tag alone closes
-	// its active segments, which no selection offers while they are open. A
-	// zero scope and a segment-set scope name segments or none, and seal
-	// nothing. A budget that runs no unit seals nothing either. The context
-	// is checked before it: the seal writes the marker, and a dead caller's
-	// deadline must not be held by I/O its refusal will never live to use.
+	// The scope's seal: a pass aimed at one share by tag alone closes that
+	// share's active segments; a zero scope closes every stream's active
+	// segment that would be a candidate once sealed, so a journal-wide
+	// capacity refusal can reach the bytes an active segment holds. A
+	// segment-set scope names its own segments and seals nothing. A budget
+	// that runs no unit seals nothing either. The context is checked first:
+	// the seal writes the marker, and a dead caller's deadline must not be
+	// held by I/O its refusal will never live to use.
 	if err := ctx.Err(); err != nil {
 		return Outcome{}, err
 	}
-	if p.seal != nil && budget > 0 && scope.Share != 0 && len(scope.Segments) == 0 {
-		p.seal.SealShare(scope.Share)
+	if p.seal != nil && budget > 0 && len(scope.Segments) == 0 {
+		if scope.Share != 0 {
+			p.seal.SealShare(scope.Share)
+		} else {
+			p.seal.SealAll(p.tr.hasLiveHeader)
+		}
 	}
 	// reheld are the sources whose unit stayed: their claims — the run's,
 	// not the unit's, from the moment they stay — keep every later Select

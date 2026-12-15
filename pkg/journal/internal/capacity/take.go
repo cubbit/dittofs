@@ -32,9 +32,10 @@ import (
 // decision: Config is plain data — no lock of its own and none taken while
 // it is read — because every field is set once at construction and never
 // after; the funcs it carries are the wiring's lock discipline to keep, and
-// the ones that take a capacity-domain lock (the pool's ReadySpares, the
-// headroom's BelowHalf, the set's Footprint and ShareFigures) are called
-// as snapshots outside the decision section, never under it.
+// the ones that take a capacity-domain lock (the pool's ReadySpares and
+// MakingSpares, the headroom's BelowHalf, the set's Footprint and
+// ShareFigures) are called as snapshots outside the decision section, never
+// under it.
 type Config struct {
 	// Admit is the read-only check: a non-nil error is the sentinel that
 	// journal-wide state carries, and a write is refused with it at once,
@@ -93,6 +94,15 @@ type Config struct {
 	// ReadySpares reports the content spares an unreserved take can reach:
 	// the ready ones less those owed to open holds.
 	ReadySpares func() int
+
+	// MakingSpares reports the content spares being made, counted from before
+	// the maker reserves their cap until the spare lands or fails: no take can
+	// reach them yet, and a snapshot can see one whose cap is not in Footprint
+	// yet. A write whose uncovered need they would cover is refused naming the
+	// spare pool (retry-later), not the journal's maximum. A make seen before
+	// its cap is reserved makes that answer transient; the next attempt
+	// re-reads both.
+	MakingSpares func() int
 
 	// Hold reserves n content spares from the pool for the grant, returned
 	// when the write no longer needs them; slack of them are borrowed —
@@ -311,7 +321,7 @@ func New(cfg Config) *Capacity {
 	if cfg.Admit == nil || cfg.CheckIndex == nil || cfg.CheckFillIndex == nil ||
 		cfg.VersionsLeft == nil || cfg.DrawVersion == nil || cfg.EntriesLeft == nil ||
 		cfg.Footprint == nil || cfg.ShareFigures == nil || cfg.Room == nil ||
-		cfg.ReadySpares == nil || cfg.Hold == nil || cfg.BelowHalf == nil {
+		cfg.ReadySpares == nil || cfg.MakingSpares == nil || cfg.Hold == nil || cfg.BelowHalf == nil {
 		panic("capacity: the admission needs every injected fact")
 	}
 	if cfg.SegmentCap <= 0 {
@@ -440,10 +450,10 @@ type Grant struct {
 // counter read that takes no lock of this domain — the Config says each
 // injected fact must be a plain read, and the wiring that supplies a
 // locking one moves it to a snapshot above, as the pool's, the set's and
-// the share's are. Nothing else is read under mu: the pool's ReadySpares,
-// the set's Footprint and ShareFigures are snapshotted before the section,
-// Hold runs after it, and the reservation counters are this package's
-// own.
+// the share's are. Nothing else is read under mu: the pool's ReadySpares
+// and MakingSpares, the set's Footprint and ShareFigures are snapshotted
+// before the section, Hold runs after it, and the reservation counters are
+// this package's own.
 //
 // decision: Reserve takes a reservation ahead of several writes as its own
 // type, not as this one grant: one grant is one write, drawn in the write's own
@@ -466,16 +476,24 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	}
 
 	// The capacity-domain facts of other layers are read before the
-	// section, as snapshots: the pool's ReadySpares and the set's Footprint
-	// both take locks of this same capacity domain, and no two locks of one
-	// domain are held at once (RFC 1 §8.3) — the section would nest c.mu
-	// over them. A snapshot is safe to decide on because the reservation of
-	// uncovered segments below and the hold's own all-or-nothing refusal
-	// are what keep it honest: a snapshot that overstates the ready spares
-	// or understates the footprint admits an uncovered need whose hold the
-	// pool then refuses whole, and both directions fail closed. The
-	// deadlocked alternative — holding c.mu across the pool's or the
-	// set's own lock — is what the ordering forbids.
+	// section, as snapshots: the pool's ReadySpares and MakingSpares and the
+	// set's Footprint each take a lock of this same capacity domain, and no
+	// two locks of one domain are held at once (RFC 1 §8.3) — the section
+	// would nest c.mu over them. Footprint is read before MakingSpares
+	// because the pool counts a make from before it reserves its cap: a make
+	// that starts between the two reads is in the making snapshot but not the
+	// footprint, so it can only turn the answer into the spare pool's
+	// retry-later; the reverse order read the cap without the make and
+	// refused the journal's maximum while the make was in flight. ReadySpares
+	// is read after both, so a make that landed in between is seen as ready
+	// rather than as a cap in the footprint with no spare beside it. A
+	// snapshot is safe to decide on because the reservation of uncovered segments
+	// below and the hold's own all-or-nothing refusal are what keep it
+	// honest: a snapshot that overstates the ready spares or understates the
+	// footprint admits an uncovered need whose hold the pool then refuses
+	// whole, and both directions fail closed. The deadlocked alternative —
+	// holding c.mu across the pool's or the set's own lock — is what the
+	// ordering forbids.
 	//
 	// The headroom's gate reads the set's footprint without a lock, and a
 	// read in the middle of a recycle errs high, never low, so the gate fails
@@ -494,8 +512,9 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	if g != nil || err != nil {
 		return g, err
 	}
-	readySnap := c.cfg.ReadySpares()
 	footSnap := c.cfg.Footprint()
+	makingSnap := c.cfg.MakingSpares()
+	readySnap := c.cfg.ReadySpares()
 	// The share's settled figure is seeded once per tag, read from the set
 	// before the section — the set's lock is of this same domain, so the
 	// seed never runs under mu — and every move after the seed is this
@@ -876,22 +895,6 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	// the pool's answer alone. The part of an open reservation's ask
 	// no held spare covers is not the write's to spend either: it rides beside
 	// the footprint.
-	//
-	// decision: a spare the pool is still making covers nothing here, though
-	// its cap is already in the footprint: the maker reserves it against the
-	// maximum before it creates the file. So a write that needs a segment
-	// while the journal's only missing spare is in flight, at a footprint
-	// that reached the maximum with it, is refused naming the journal's
-	// maximum, which the engine answers as nothing left to free. RFC 1
-	// section 6 reads the other way: "a content write that needs a segment
-	// while no spare is ready is refused at once with ErrNoSpace naming the
-	// spare pool", which the engine retries, and the maximum is not exceeded
-	// once that spare lands. The ceiling: a journal sized to its spare
-	// targets refuses its first write so on a device whose preallocation is
-	// slow, and a journal at its limit does so whenever a write races the
-	// remaking of a spare. Overturned by a test that holds a content spare's
-	// allocate at a footprint at the maximum and requires the write to be
-	// answered retry-later, naming the spare pool.
 	var seats int
 	if sparesN > 0 && c.cfg.MaxBytes > 0 {
 		cover := readySnap - c.pendingSeats
@@ -917,6 +920,20 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 			k := int64(c.pendingSeats + uncovered)
 			headroom := c.cfg.MaxBytes - footSnap - c.reservedAsk
 			if k > headroom/c.cfg.SegmentCap {
+				// decision: a make counted before it reserves its cap can
+				// name the spare pool here where the journal's maximum
+				// would refuse once the make lands and its cap takes the
+				// room: the pool counts a make before reserving and the
+				// two snapshots cannot share one lock. It fails safe to
+				// retry-later; the next attempt re-reads both and names
+				// the maximum, or sees a failed make gone. Overturned by
+				// one snapshot reading both the pool's makes and the
+				// ledger's footprint together.
+				if k-int64(makingSnap) <= headroom/c.cfg.SegmentCap {
+					ln.mu.Unlock()
+					c.mu.Unlock()
+					return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitSpare, Missing: int64(uncovered), Unit: core.UnitSegments})
+				}
 				missing := k*c.cfg.SegmentCap - headroom
 				if missing < 0 {
 					missing = int64(math.MaxInt64)

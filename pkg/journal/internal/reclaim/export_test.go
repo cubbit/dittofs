@@ -5,6 +5,7 @@ import (
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 	"github.com/cubbit/dittofs/pkg/journal/internal/index"
+	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
 // ReadSource reads one record of seg whole through the unread set, the same
@@ -50,3 +51,19 @@ func (t *Tracker) ForgetPendingOf(rec Rec) bool { return t.forgetPendingOf(rec) 
 
 // ForgetSnapshotOf returns a clone of rec's forget snapshot.
 func (t *Tracker) ForgetSnapshotOf(rec Rec) []core.SegmentID { return t.forgetSnapshotOf(rec) }
+
+// HasLiveHeader reports whether seg holds a registered record a pass would
+// carry, for the zero-scope seal's guard.
+func (t *Tracker) HasLiveHeader(seg core.SegmentID) bool { return t.hasLiveHeader(seg) }
+
+// WorthSealing reports worthSealing over rows, so a test can decide a row no
+// stream can be driven to hold: an active segment holding no record. The
+// optional liveHeader answers whether a header-only segment holds a record a
+// pass would carry.
+func (s *Sealer) WorthSealing(rows []segment.Row, id core.SegmentID, liveHeader ...func(core.SegmentID) bool) bool {
+	var live func(core.SegmentID) bool
+	if len(liveHeader) > 0 {
+		live = liveHeader[0]
+	}
+	return s.worthSealingLive(rows, id, live)
+}

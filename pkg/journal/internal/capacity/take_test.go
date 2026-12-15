@@ -70,6 +70,7 @@ type rig struct {
 	c       *Capacity
 	set     *segment.Set
 	pool    *segment.Pool
+	seam    *kit.Seam
 	idx     *index.Index
 	ctr     *index.Counters
 	dur     *durability.Durability
@@ -109,7 +110,7 @@ func newRig(t *testing.T, o rigOpts) *rig {
 	if err != nil {
 		t.Fatalf("NewSeam: %v", err)
 	}
-	r := &rig{ctr: &index.Counters{}}
+	r := &rig{ctr: &index.Counters{}, seam: seam}
 	if !o.noVersions {
 		if err := r.ctr.SetVersionLimit(core.Version{Counter: limitBig}); err != nil {
 			t.Fatalf("SetVersionLimit: %v", err)
@@ -200,11 +201,12 @@ func newRig(t *testing.T, o rigOpts) *rig {
 			}
 			return r.streams.Stream(stream).Room()
 		},
-		ReadySpares: r.pool.ReadyContent,
-		Hold:        r.hold,
-		BelowHalf:   func() bool { return false },
-		MaxBytes:    o.maxBytes,
-		SegmentCap:  testCap,
+		ReadySpares:  r.pool.ReadyContent,
+		MakingSpares: r.pool.MakingContent,
+		Hold:         r.hold,
+		BelowHalf:    func() bool { return false },
+		MaxBytes:     o.maxBytes,
+		SegmentCap:   testCap,
 	}
 	if o.cfg != nil {
 		o.cfg(&c)
@@ -1247,6 +1249,134 @@ func TestTake_JournalMaximumIsAtomic(t *testing.T) {
 	// spare, and once it is ready a take it can serve is granted.
 	r.awaitReady(t, 2)
 	g := r.grant(t, q)
+	g.Release()
+}
+
+// TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted starts a real make
+// from inside the Footprint snapshot, so the make is in flight when the
+// making snapshot is read while its cap is not in the footprint. At the
+// maximum the write is answered retry-later (the spare pool), not the
+// journal's maximum: the pool counts a make from before it reserves, and
+// once the make lands it covers the write's need.
+func TestTake_AMakeStartedAfterTheFootprintSnapshotIsCounted(t *testing.T) {
+	o := std()
+	o.unprimed, o.spares = true, 0
+	// The maker's ceiling is one cap above the admission maximum so the refill
+	// can reserve a segment's cap and start the make; the admission is one
+	// byte short, making the journal maximum the refusal under test.
+	o.makerMax = 2 * testCap
+	o.maxBytes = 2*testCap - 1
+	var (
+		r       *rig
+		hold    *segment.Hold
+		held    *kit.Hold
+		foot    int64
+		started bool
+	)
+	// The snapshot callbacks inject the interleaving at the exact reads and
+	// drive the real pool, not answers in its place.
+	o.cfg = func(c *Config) {
+		c.Footprint = func() int64 {
+			if started {
+				return r.set.Counters().UsedBytes
+			}
+			started = true
+			// The make starts after the footprint was read and before the making
+			// snapshot: release the held spare, take it, and hold the refill's
+			// make at its create.
+			hold.Close()
+			if _, err := r.pool.Take(segment.Content); err != nil {
+				t.Fatalf("Take of the held spare: %v", err)
+			}
+			select {
+			case <-held.Reached():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the pool's spare make never reached the held create")
+			}
+			return foot
+		}
+	}
+	r = newRig(t, o)
+
+	// The opening spare is the pool's one ready spare. Hold it out of the
+	// unreserved takes' reach without letting the pool replace it, so the
+	// write's ready snapshot is empty and the make starts only where the
+	// Footprint snapshot starts it.
+	var err error
+	hold, err = r.pool.Hold(1, 0)
+	if err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	held = r.seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+	foot = r.set.Counters().UsedBytes
+
+	q := req() // the stream is unprimed: the write needs one whole segment
+	ns := r.refused(t, q, core.LimitSpare)
+	if ns.Missing < 1 || ns.Unit != core.UnitSegments {
+		t.Fatalf("the spare refusal = %d %s, want segments missing", ns.Missing, ns.Unit)
+	}
+	if got := r.pool.MakingContent(); got != 1 {
+		t.Fatalf("MakingContent = %d, want 1: the held make is in flight", got)
+	}
+}
+
+// TestTake_ASpareLandedBetweenSnapshotsIsSeen lands a real make after the
+// footprint snapshot took its cap and before the ready snapshot: the write
+// must see the ready spare, not refuse the journal's maximum over a cap with
+// no spare beside it.
+func TestTake_ASpareLandedBetweenSnapshotsIsSeen(t *testing.T) {
+	o := std()
+	o.unprimed, o.spares = true, 0
+	// The maker's ceiling is one cap above the admission maximum so the refill
+	// can reserve a segment's cap and start the make; the admission is one
+	// byte short, making the journal maximum the refusal under test.
+	o.makerMax = 2 * testCap
+	o.maxBytes = 2*testCap - 1
+	var (
+		r       *rig
+		hold    *segment.Hold
+		held    *kit.Hold
+		started bool
+	)
+	// The snapshot callbacks inject the interleaving at the exact reads and
+	// drive the real pool, not answers in its place.
+	o.cfg = func(c *Config) {
+		c.Footprint = func() int64 {
+			if started {
+				return r.set.Counters().UsedBytes
+			}
+			started = true
+			// Start the make and let it reserve its cap, then report the
+			// footprint with that cap in it.
+			hold.Close()
+			if _, err := r.pool.Take(segment.Content); err != nil {
+				t.Fatalf("Take of the held spare: %v", err)
+			}
+			select {
+			case <-held.Reached():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the pool's spare make never reached the held create")
+			}
+			return r.set.Counters().UsedBytes
+		}
+		c.MakingSpares = func() int {
+			// The make lands after the footprint and making snapshots and
+			// before the ready snapshot.
+			held.Release()
+			r.awaitReady(t, 1)
+			return r.pool.MakingContent()
+		}
+	}
+	r = newRig(t, o)
+
+	var err error
+	hold, err = r.pool.Hold(1, 0)
+	if err != nil {
+		t.Fatalf("Hold: %v", err)
+	}
+	held = r.seam.Hold(t, kit.OpCreate, "*.spare.tmp")
+
+	g := r.grant(t, req())
 	g.Release()
 }
 

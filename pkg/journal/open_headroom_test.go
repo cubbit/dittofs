@@ -54,6 +54,7 @@ func TestOpenWiresTheHeadroom(t *testing.T) {
 				f.Reopen()
 				h = f.Share(0)
 			}
+			f.WaitSeals()
 
 			st := f.J.Stats()
 			before, unused := st.Counters.HeadroomDraws, st.HeadroomBytes

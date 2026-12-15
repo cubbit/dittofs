@@ -71,6 +71,46 @@ func (t *Tracker) Droppable(rec Rec) bool {
 	return t.droppableLocked(rec)
 }
 
+// hasLiveHeader reports whether seg holds a registered record a pass would
+// carry: one Droppable does not answer for. A segment whose registrations are
+// all droppable can be sealed and reclaimed without copying, so it does not
+// hold a zero-scope seal back; one with a live record does, since the
+// selector treats a live header-only record as live and would copy it into
+// another repack segment every pass.
+//
+// ponytail: holds rm while copying the segment's files and walking each
+// file's records in every segment so the droppable answers stay consistent;
+// a file whose records fill a full headroom segment (~65k) blocks
+// registrations and re-tests for that walk. Upgrade to a per-segment map of
+// live registrations when a zero-scope pass on a full headroom segment shows
+// here in a profile.
+func (t *Tracker) hasLiveHeader(seg core.SegmentID) bool {
+	t.rm.Lock()
+	defer t.rm.Unlock()
+	st := t.stateOf(seg)
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	if len(st.files) == 0 {
+		st.mu.Unlock()
+		return false
+	}
+	files := make([]core.FileID, 0, len(st.files))
+	for f := range st.files {
+		files = append(files, f)
+	}
+	st.mu.Unlock()
+	for _, f := range files {
+		for rec := range t.recs[f] {
+			if rec.Seg == seg && !t.droppableLocked(rec) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // droppableLocked is Droppable with the registry lock held by the caller, so
 // the re-test's walk can ask after each record without taking the lock a
 // second time.
