@@ -57,7 +57,7 @@ just connect.
 - A DittoFS host the domain controllers can reach, with a fixed IP address.
 - The DittoFS host's **protocol key** (`keys.protocol` in its config file).
   DittoFS seals the directory password and the machine password under it.
-  Without it, step 5 and step 6 fail with `500 internal error`. No `dfs`
+  Without it, step 5 and step 6 fail with `409 no_role_key`. No `dfs`
   command creates this key file yet: write it with the helper shown in
   [Encryption: local key files](encryption.md#local-key-files).
 
@@ -503,7 +503,7 @@ refuses a keytab that holds them.
 | Access denied despite a grant | Check the grant with `dfsctl grant list archive`. For a group grant, check the user is in the group: `Get-ADPrincipalGroupMembership alice`. Group changes reach the user's ticket at the next logon. |
 | A domain user fails when connecting by IP | NTLM needs the join (step 6). |
 | `ldaps://` certificate error | Set `identity.directory.trust_roots` to your CA's PEM (step 4). |
-| `500 internal error` when setting the bind password | The DittoFS host has no protocol key (`keys.protocol`). See [Before you begin](#what-you-need). |
+| `409 no_role_key` when setting the bind password | The DittoFS host has no protocol key (`keys.protocol`). See [Before you begin](#what-you-need). |
 | A Windows client logs `LOGON_FAILURE` on a second connection but keeps working | SMB multichannel session binding is not supported for NTLM pass-through users. The spare connection fails; the main one keeps working. Browsing and mounting are not affected. |
 
 ---

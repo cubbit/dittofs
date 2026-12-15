@@ -27,7 +27,7 @@ Each entry shows the error, what it means, and what to do.
 | `not logged in - run 'dfsctl login' first` | [`dfsctl login` refuses the server](#dfsctl-login-refuses-the-server) |
 | `400 required: ... refused by the settings table` | [A store or namespace command is refused](#a-store-or-namespace-command-is-refused) |
 | `400 unknown_key: ... refused by the settings table` | [A setting's key is not known](#a-settings-key-is-not-known) |
-| `dfsctl user set-password`: `503 unavailable` | [Setting a password fails](#setting-a-password-fails) |
+| `dfsctl user set-password`: `409 no_protocol_key` | [Setting a password fails](#setting-a-password-fails) |
 | `mount.nfs: Connection refused` | [Cannot mount: Connection refused](#cannot-mount-connection-refused) |
 | `Permission denied`, `Read-only file system` | [Permission issues](#permission-issues) |
 | `Stale file handle` | [File handle issues](#file-handle-issues) |
@@ -273,7 +273,7 @@ names the closest key of its section, when that section exists. `dfsctl adapter 
 $ dfsctl user set-password alice
 new password:
 new password again:
-Error: dfsctl user set-password: user c763989b-76b9-4204-ac7e-a7e2a066d128: 503 unavailable: Service Unavailable
+Error: dfsctl user set-password: user c763989b-76b9-4204-ac7e-a7e2a066d128: 409 no_protocol_key: Conflict: keys.protocol is not set: this account's NT hash is sealed under it; set it or turn NTLM off
 ```
 
 The node stores a user's NT hash, for SMB, under the protocol key, and the config file
