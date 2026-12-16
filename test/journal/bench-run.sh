@@ -96,6 +96,8 @@ small | full)
 	if [ -r "$loadavg" ]; then
 		quiet_reads=0
 		while [ "$quiet_reads" -lt 3 ]; do
+			[ "$(date +%s)" -lt "$deadline" ] || { echo "host not quiet under ${BENCH_QUIET_LOAD:-4} within ${BENCH_QUIET_LOAD_MAX_WAIT:-14400}s" >&2; exit 2; }
+			[ "$(date +%s)" -lt "$BENCH_NOT_AFTER" ] || { echo "too late to start before the nightly work" >&2; exit 2; }
 			if [ "$(cut -d' ' -f4 "$loadavg" | cut -d/ -f1)" -ge "${BENCH_QUIET_LOAD:-4}" ]; then
 				quiet_reads=0
 				pause=${BENCH_QUIET_POLL:-300}
@@ -104,8 +106,6 @@ small | full)
 				[ "$quiet_reads" -lt 3 ] || break
 				pause=${BENCH_QUIET_SAMPLE_GAP:-5}
 			fi
-			[ "$(date +%s)" -lt "$deadline" ] || { echo "host not quiet under ${BENCH_QUIET_LOAD:-4} within ${BENCH_QUIET_LOAD_MAX_WAIT:-14400}s" >&2; exit 2; }
-			[ "$(date +%s)" -lt "$BENCH_NOT_AFTER" ] || { echo "too late to start before the nightly work" >&2; exit 2; }
 			sleep "$pause"
 		done
 	fi
