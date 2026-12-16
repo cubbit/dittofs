@@ -173,6 +173,9 @@ type model struct {
 	// overHeld counts the turns that ended on the ring not in debt, a
 	// SetRate since their round held its quantum making the head cost more.
 	overHeld int
+	// boundJoins counts the joins that met a full bound: refused, or
+	// admitted in another entry's place.
+	boundJoins int
 }
 
 const nClasses = int(sched.Speculation) + 1
@@ -749,6 +752,10 @@ func lowestOf(f *mFlow, c sched.Class) *mFC {
 }
 
 func (m *model) refuse(v *mEntry, why sched.Reason) {
+	if len(v.fc.queue) > 1 && v.fc.queue[0] == v {
+		m.headTaken(v.fc) // joined entries behind it, passed over
+	}
+
 	m.unqueue(v)
 	v.state, v.e.Refused = idle, why
 
@@ -1717,6 +1724,10 @@ func (m *model) join(f sched.FlowKey, c sched.Class, e *sched.Entry) ([]*sched.E
 	me.joined = true
 
 	v, err := m.admit(fl, c, false)
+	if err != nil || v != nil {
+		m.boundJoins++
+	}
+
 	if err != nil {
 		me.joined = !first
 

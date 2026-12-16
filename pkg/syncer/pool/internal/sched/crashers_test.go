@@ -204,3 +204,37 @@ func TestReleaseRejudgesFlowInDebt(t *testing.T) {
 		}
 	}
 }
+
+// Each join seed of FuzzSched's corpus decodes, with the join steps drawn, to
+// a run that joins at a full bound, leaves, re-homes and promotes, so the
+// corpus reaches the steps it was added for however the decoding changes.
+func TestJoinSeedsReachTheirSteps(t *testing.T) {
+	paths, err := filepath.Glob("testdata/fuzz/FuzzSched/seed-join-*")
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("join seeds: %v, %v; want some", paths, err)
+	}
+
+	for _, p := range paths {
+		src := &byteSource{b: corpusInput(t, p)}
+		r := newRun(src)
+		r.joins = true
+		if err := r.steps(fuzzSteps, src.done); err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+
+		n := map[opKind]int{}
+		for _, o := range r.ops {
+			n[o.kind]++
+		}
+
+		for _, k := range []opKind{opJoin, opLeave, opRehome, opPromote} {
+			if n[k] == 0 {
+				t.Errorf("%s: no %s step, want at least one", p, opNames[k])
+			}
+		}
+
+		if r.m.boundJoins == 0 {
+			t.Errorf("%s: no join met a full bound, want at least one", p)
+		}
+	}
+}
