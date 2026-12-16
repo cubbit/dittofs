@@ -33,23 +33,24 @@ func assertProtocolPicker(t *testing.T, file string, d grafanaDashboard) {
 			t.Errorf("%s: protocol variable query = %q, want %q", file, query, vfsProtocolPickerQuery)
 		}
 		matchesAllProtocols(t, file, "protocol", v.Regex)
-		// An empty allValue makes All expand to the options present when the
-		// variable last refreshed; require the explicit wildcard instead.
-		if v.AllValue == "" {
-			t.Errorf("%s: allValue = %q, want it to match every protocol", file, v.AllValue)
+		if v.AllValue != ".*" {
+			t.Errorf("%s: allValue = %q, want %q", file, v.AllValue, ".*")
 		}
-		matchesAllProtocols(t, file, "allValue", v.AllValue)
 	}
 	if !found {
 		t.Fatalf(`%s has no "protocol" template variable`, file)
 	}
 }
 
+var dashboardSelector = regexp.MustCompile(`dittofs_[a-z0-9_]+\{[^}]*\}`)
+
 // TestServerOverviewProtocolScope guards that the server overview's
-// protocol-filtered panels filter every target on the protocol picker.
+// protocol-filtered panels filter every series selector (except build_info
+// zero-fill arms) on the protocol picker.
 func TestServerOverviewProtocolScope(t *testing.T) {
 	t.Parallel()
-	d := readDashboard(t, "05-server-overview.json")
+	const file = "05-server-overview.json"
+	d := readDashboard(t, file)
 
 	want := map[string]bool{
 		"Requests/s":                                false,
@@ -71,27 +72,31 @@ func TestServerOverviewProtocolScope(t *testing.T) {
 			return
 		}
 		if _, ok := want[p.Title]; !ok {
-			t.Errorf("panel %q filters on $protocol but is not in the expected set", p.Title)
+			t.Errorf("%s: panel %q filters on $protocol but is not in the expected set", file, p.Title)
 			return
 		}
 		want[p.Title] = true
 		for _, target := range p.Targets {
-			if !strings.Contains(target.Expr, `protocol=~"$protocol"`) {
-				t.Errorf("panel %q target does not filter on $protocol: %s", p.Title, target.Expr)
+			for _, selector := range dashboardSelector.FindAllString(target.Expr, -1) {
+				if strings.Contains(selector, "dittofs_build_info") {
+					continue
+				}
+				if !strings.Contains(selector, `protocol=~"$protocol"`) {
+					t.Errorf("%s: panel %q selector does not filter on $protocol: %s", file, p.Title, selector)
+				}
 			}
 		}
 	})
 	for title, seen := range want {
 		if !seen {
-			t.Errorf("panel %q does not filter on $protocol", title)
+			t.Errorf("%s: panel %q does not filter on $protocol", file, title)
 		}
 	}
 }
 
 // TestVFSDashboardProtocolScope guards the VFS dashboard's NFS and SMB
-// protocol scope: the title and uid, a protocol selector that lists every
-// adapter protocol and All that includes them, and the marks identifying the
-// NFS-only and SMB-only series on the replay panel.
+// protocol scope: the title and uid, and the marks identifying the NFS-only
+// and SMB-only series on the replay panel.
 func TestVFSDashboardProtocolScope(t *testing.T) {
 	t.Parallel()
 	d := readDashboard(t, "80-vfs-nfs.json")
