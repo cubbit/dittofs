@@ -309,16 +309,39 @@ func counted(t txnKeys) bool {
 }
 
 // appendIntervalError checks the existence commits of an append-interval
-// window, which opens once every watched write was staged: RFC 8 §5.2 commits
-// every file synced since the last group commit together, so one group commit
-// takes them all and the window holds at most one.
-func appendIntervalError(commits []existenceCommit) error {
-	if len(commits) > 1 {
+// window against RFC 8 §15.4's at most one per journal per existence interval.
+// Every burst writes each of the files once, and the engine takes every file
+// staged at or before a group commit's first clock reading into that group
+// commit, in one transaction since the files fit one batch. A round starts one
+// existence age after the last at the earliest, so when no file went an age
+// without a write (widest) each file was written again before the next round:
+// a whole round commits all the files. Only the last commit of the window, the
+// next round of the files written after the one before it was taken, may carry
+// fewer. One with fewer files followed by another is a round split in two.
+//
+// decision: the check is on file counts, not on the commits' starts: a start is
+// read when the store transaction begins, after the journal sync of its batch,
+// which under the bench's load can take a large part of an age, so a split and
+// the next round cannot be told apart by time.
+func appendIntervalError(commits []existenceCommit, files int, widest, age time.Duration) error {
+	for i := 0; i+1 < len(commits); i++ {
+		if commits[i].files >= files {
+			continue
+		}
+
+		if widest >= age {
+			return fmt.Errorf(
+				"existence commits %v: commit %d carries %d of %d files, but a file went %v "+
+					"between two writes, not under the existence age %v, so a round may miss it "+
+					"and a split cannot be told apart",
+				commits, i+1, commits[i].files, files, widest, age,
+			)
+		}
+
 		return fmt.Errorf(
-			"%d existence commits %v, want at most one: every watched write was staged "+
-				"before the window, so one group commit takes them all",
-			len(commits),
-			commits,
+			"existence commits %v, want at most one per existence interval: commit %d carries "+
+				"%d of %d files and another follows it, a round split in two",
+			commits, i+1, commits[i].files, files,
 		)
 	}
 

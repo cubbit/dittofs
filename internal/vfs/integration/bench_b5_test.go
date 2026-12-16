@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -135,21 +136,20 @@ func benchB5Append(b *testing.B) {
 
 // benchB5AppendInterval appends with no fsync, at the benchmark's existence
 // age, then counts the existence commits of the bench's files from the end of
-// the writes until every size is committed: at most one per journal, and the
-// composition has one journal.
+// the writes until every size is committed: at most one per journal per
+// existence interval, and the composition has one journal.
 //
 // decision: RFC 8 §5.2 commits every file synced since the last group commit
-// together, and the window opens once every write of the run was staged, so
-// one group commit takes every file still pending, in one transaction since
-// the 64 writers fit one batch of benchMaxFiles. A second commit in the window
-// is a round split in two, which §15.4's one per existence interval forbids.
-// The one legal exception is a group commit taken just before the window whose
-// transaction begins inside it, followed by one more for the files written
-// after its take: then the two begin about one existence age apart, while a
-// split begins milliseconds apart. Each commit's start and the write phase are
-// reported to tell them apart. Forty runs on the team's benchmark host showed
-// one commit of 64 files each, so the exception is left to fail. Revisit if a
-// failure shows two commits about one age apart.
+// together, one transaction per bounded batch, and the 64 writers fit one
+// batch of benchMaxFiles, so a whole round is one commit of every file. A
+// group commit taken just before the window may begin its transaction inside
+// it, followed by the next round for the files written after its take: that
+// is legal. appendIntervalError tells it from a round split in two by file
+// counts, which needs no file to go an existence age without a write, so the
+// widest gap between a file's writes is measured and reported. On a device so
+// slow that a file does, a partial commit followed by another fails as not
+// told apart rather than passing: a split must not hide there. Revisit if the
+// team's benchmark host gets there.
 func benchB5AppendInterval(b *testing.B) {
 	c := composeBench(b, benchWriters, benchExistenceAge, 0)
 	ctx := b.Context()
@@ -160,17 +160,30 @@ func benchB5AppendInterval(b *testing.B) {
 	for i := range b.N {
 		started := time.Now()
 
+		// since is when each file's last write began, gap the longest any file
+		// went between two writes, from one's start to the next one's end, so
+		// at least as long as between their staging. Each writer owns its slot.
+		since, gap := make([]time.Time, benchWriters), make([]time.Duration, benchWriters)
+		for w := range since {
+			since[w] = started
+		}
+
 		for k := range b5Bursts {
 			off := int64(i*b5Bursts+k) * mib
 			if err := together(ctx, benchWriters, func(ctx context.Context, w int) error {
+				begun := time.Now()
 				ref := vfs.Anonymous(c.files[w])
 				_, err := c.fs.Write(ctx, c.admin, ref, off, data, vfs.Unstable)
+				gap[w] = max(gap[w], time.Since(since[w]))
+				since[w] = begun
 
 				return err
 			}); err != nil {
 				b.Fatalf("burst %d of run %d: a write refused: %v", k+1, i+1, err)
 			}
 		}
+
+		widest := slices.Max(gap)
 
 		writes := time.Since(started)
 
@@ -180,14 +193,16 @@ func benchB5AppendInterval(b *testing.B) {
 		})
 
 		b.Logf(
-			"run %d: existence commits %v in a window of %v, after writes of %v",
+			"run %d: existence commits %v in a window of %v, after writes of %v, "+
+				"widest gap between a file's writes %v",
 			i+1,
 			commits,
 			took,
 			writes,
+			widest,
 		)
 
-		if err := appendIntervalError(commits); err != nil {
+		if err := appendIntervalError(commits, benchWriters, widest, benchExistenceAge); err != nil {
 			b.Fatalf("run %d: %v; window %v, writes %v", i+1, err, took, writes)
 		}
 	}

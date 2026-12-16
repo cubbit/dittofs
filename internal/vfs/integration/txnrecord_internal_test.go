@@ -566,26 +566,89 @@ func TestTxnRecordWindowTimesEachCommit(t *testing.T) {
 }
 
 func TestAppendIntervalError(t *testing.T) {
+	const (
+		files = 64
+		age   = time.Second
+		quick = 100 * time.Millisecond
+	)
+
 	for _, tc := range []struct {
 		name    string
 		commits []existenceCommit
+		widest  time.Duration
 		want    string
 	}{
-		{"nothing committed", nil, ""},
-		{"one round", []existenceCommit{{files: 64, at: 900 * time.Millisecond}}, ""},
+		{"nothing committed", nil, quick, ""},
+		{"one round", []existenceCommit{{files: 64, at: 900 * time.Millisecond}}, quick, ""},
+		{"one partial round", []existenceCommit{{files: 13, at: 900 * time.Millisecond}}, quick, ""},
+		{
+			"the next round just after a whole one",
+			[]existenceCommit{
+				{files: 64, at: 900 * time.Millisecond},
+				{files: 51, at: 905 * time.Millisecond},
+			},
+			quick,
+			"",
+		},
+		{
+			"a round one file short",
+			[]existenceCommit{
+				{files: 63, at: 900 * time.Millisecond},
+				{files: 1, at: 905 * time.Millisecond},
+			},
+			quick,
+			"existence commits [63 files at 900ms 1 files at 905ms], want at most one per " +
+				"existence interval: commit 1 carries 63 of 64 files and another follows it, " +
+				"a round split in two",
+		},
 		{
 			"a round split in two",
 			[]existenceCommit{
 				{files: 13, at: 900 * time.Millisecond},
 				{files: 51, at: 905 * time.Millisecond},
 			},
-			"2 existence commits [13 files at 900ms 51 files at 905ms], " +
-				"want at most one: every watched write was staged before the window, " +
-				"so one group commit takes them all",
+			quick,
+			"existence commits [13 files at 900ms 51 files at 905ms], want at most one per " +
+				"existence interval: commit 1 carries 13 of 64 files and another follows it, " +
+				"a round split in two",
+		},
+		{
+			"a split one age apart",
+			[]existenceCommit{
+				{files: 13, at: 900 * time.Millisecond},
+				{files: 51, at: 1900 * time.Millisecond},
+			},
+			age - time.Nanosecond,
+			"existence commits [13 files at 900ms 51 files at 1.9s], want at most one per " +
+				"existence interval: commit 1 carries 13 of 64 files and another follows it, " +
+				"a round split in two",
+		},
+		{
+			"a split after a whole round",
+			[]existenceCommit{
+				{files: 64, at: 900 * time.Millisecond},
+				{files: 49, at: 1900 * time.Millisecond},
+				{files: 2, at: 1905 * time.Millisecond},
+			},
+			quick,
+			"existence commits [64 files at 900ms 49 files at 1.9s 2 files at 1.905s], want at " +
+				"most one per existence interval: commit 2 carries 49 of 64 files and another " +
+				"follows it, a round split in two",
+		},
+		{
+			"a gap of one age between a file's writes",
+			[]existenceCommit{
+				{files: 13, at: 900 * time.Millisecond},
+				{files: 51, at: 1900 * time.Millisecond},
+			},
+			age,
+			"existence commits [13 files at 900ms 51 files at 1.9s]: commit 1 carries 13 of 64 " +
+				"files, but a file went 1s between two writes, not under the existence age 1s, " +
+				"so a round may miss it and a split cannot be told apart",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := appendIntervalError(tc.commits)
+			err := appendIntervalError(tc.commits, files, tc.widest, age)
 
 			got := ""
 			if err != nil {
