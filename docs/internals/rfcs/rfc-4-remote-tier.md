@@ -577,6 +577,10 @@ type Range struct{ Off, Len int64 }
 type Chunk struct {
 	Hash  [32]byte
 	Bytes []byte
+	// Keep, when set, may be called while the chunk is being yielded: Bytes then
+	// belong to the caller, and the get decodes its next chunk into a fresh
+	// buffer (RFC 3 §4.3).
+	Keep func()
 }
 
 // ChunkRange asks for one chunk of a block: the hash it is verified against
@@ -591,10 +595,14 @@ type ChunkRange struct {
 // transfer carries them, and Sent once a put's last byte has been sent; a codec
 // put that puts its block again after an overlapping try's failed put calls
 // Moved for that put too, after Sent (§4.3). A nil func is skipped, so the zero
-// Meter meters nothing. It is two funcs and carries no behaviour of its own.
+// Meter meters nothing. It is three funcs and carries no behaviour of its own.
 type Meter struct {
 	Moved func(n int64)
 	Sent  func()
+	// Index, when set, is called once by a whole-block get, after the header's
+	// name check and before its first chunk, with every chunk's hash and range in
+	// block order; the slice is valid until the call returns (RFC 3 §2.4).
+	Index func(rs []ChunkRange)
 }
 
 // Cursor is where a walk of List resumes: the last service key the previous
