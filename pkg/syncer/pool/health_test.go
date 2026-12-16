@@ -123,9 +123,6 @@ func TestNext(t *testing.T) {
 		{"two own passes clear a window trip once its backoff has run",
 			slices.Concat(windowTrip, []step{ownPass(45 * time.Second), ownPass(45 * time.Second)}),
 			want{n: 1, ef: effect{turnedHealthy: true}}},
-		{"a failed own probe of a window trip sets the next one a backoff on",
-			slices.Concat(windowTrip, []step{ownFail(45*time.Second, errProbe1)}),
-			want{unhealthy: true, byWindow: true, n: 1, cause: errXfer2, ef: effect{ownProbeAt: 50 * time.Second}}},
 
 		{"a third failed probe of a shared turn schedules no own probe",
 			[]step{sharedFail(5*time.Second, errProbe1), sharedFail(5*time.Second, errProbe2), sharedFail(10*time.Second, errProbe1)},
@@ -153,6 +150,19 @@ func TestNext(t *testing.T) {
 		{"a throttled own probe of a window trip falls due an interval on",
 			slices.Concat(healthyN3, []step{xferFail(45*time.Second, accessErr, true), ownFail(85*time.Second, remote.ErrThrottled)}),
 			want{unhealthy: true, byWindow: true, n: 4, cause: accessErr, ef: effect{ownProbeAt: 90 * time.Second}}},
+
+		{"a turn clears the run of passes before it",
+			slices.Concat([]step{ownPass(5 * time.Second), ownPass(10 * time.Second)}, windowTrip, []step{ownPass(45 * time.Second)}),
+			want{unhealthy: true, byWindow: true, n: 1, cause: errXfer2, ef: effect{ownProbeAt: 45 * time.Second}}},
+		{"a failed own probe at n above one waits its backoff",
+			slices.Concat(healthyN3, []step{xferFail(45*time.Second, accessErr, true), ownFail(85*time.Second, errProbe1)}),
+			want{unhealthy: true, byWindow: true, n: 4, cause: accessErr, ef: effect{ownProbeAt: 85*time.Second + probeInterval<<3}}},
+		{"an early own pair at n above one waits for its backoff's end",
+			slices.Concat(healthyN3, []step{xferFail(45*time.Second, accessErr, true), ownPass(50 * time.Second), ownPass(51 * time.Second)}),
+			want{unhealthy: true, byWindow: true, n: 4, cause: accessErr, ef: effect{ownProbeAt: 45*time.Second + probeInterval<<3}}},
+		{"a shared result leaves an own-evidence direction's schedule",
+			slices.Concat(windowTrip, []step{sharedFail(41*time.Second, errProbe1)}),
+			want{unhealthy: true, byWindow: true, n: 1, cause: errXfer2}},
 
 		// The failure window.
 		{"a window trip's own probe falls due one backoff after the turn",
@@ -229,7 +239,7 @@ func TestNext(t *testing.T) {
 		{"an ErrDenied try trips at once while n is above one",
 			slices.Concat(healthyN3, []step{xferFail(45*time.Second, accessErr, true)}),
 			want{unhealthy: true, byWindow: true, n: 4, cause: accessErr,
-				ef: effect{turnedUnhealthy: true, ownProbeAt: 45*time.Second + 40*time.Second}}},
+				ef: effect{turnedUnhealthy: true, ownProbeAt: 45*time.Second + probeInterval<<3}}},
 		{"an ErrDenied try only starts the streak while n is one",
 			[]step{xferFail(5*time.Second, accessErr, true)},
 			healthy(1)},

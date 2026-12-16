@@ -135,8 +135,4 @@ const (
 	readmitCap    = 15 * time.Minute
 	retripWindow  = 60 * time.Second
 	failureWindow = 30 * time.Second
-
-	// probesToTurn is the run of consecutive probe results, all failed or all
-	// passed, that turns a direction.
-	probesToTurn = 2
 )

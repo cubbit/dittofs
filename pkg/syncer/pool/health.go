@@ -8,7 +8,8 @@ import (
 )
 
 // dirState is one store's health in one direction (RFC 3 §2.8). Times are
-// the clock's Elapsed; only next changes it.
+// the clock's Elapsed; only next changes it, and newDirState makes it: the
+// zero value's n of zero is no backoff.
 type dirState struct {
 	unhealthy bool
 	// byWindow marks a direction turned by its own evidence: the failure
@@ -39,8 +40,8 @@ func (s dirState) backoff() time.Duration {
 type eventKind uint8
 
 const (
-	probeOwn       eventKind = iota + 1 // a probe of the store's own namespace
-	probeShared                         // the probe of another store on its ProbeKey
+	probeOwn       eventKind = iota + 1 // the store's own re-admission probe, or the verdict that a failed shared pair was its alone
+	probeShared                         // a result of its group's shared probe, or of a check probe
 	transferOK                          // a try that succeeded
 	transferFailed                      // a try that failed
 )
@@ -56,8 +57,16 @@ type event struct {
 // effect is what a step changed that its caller acts on.
 type effect struct {
 	turnedUnhealthy, turnedHealthy bool
-	ownProbeAt                     time.Duration // while only own probes re-admit the direction, when the next falls due; 0 otherwise
+	// ownProbeAt is, after a turn by own evidence or an own probe's result
+	// while only own probes re-admit, when the next own probe falls due; 0
+	// keeps the schedule the caller has. Elapsed is above zero by the time a
+	// probe ends, since the first runs an interval after registration.
+	ownProbeAt time.Duration
 }
+
+// probesToTurn is the run of consecutive probe results, all failed or all
+// passed, that turns a direction.
+const probesToTurn = 2
 
 // ownDue is the effect that schedules a direction's next own probe at at,
 // while only its own probes can re-admit it; otherwise none.
@@ -83,10 +92,26 @@ func (s dirState) ownDue(at time.Duration) effect {
 // re-trip or a pair whose turning result was its own probe, ignores shared
 // evidence, and a failed own probe makes an unhealthy direction one: the
 // shared probe passing says nothing of this store's namespace. While it is
-// one, every probe result names when its next own probe falls due: at once
-// after a first pass, an interval after a throttled answer, a backoff after a
-// failure, and at the backoff's end after a pair that passed too early, so a
-// caller that schedules from ownProbeAt is never left with none.
+// one, its turn and every own probe result name when its next own probe falls
+// due: at once after a first pass, an interval after a throttled answer, a
+// backoff after a failure, and at the backoff's end after a pair that passed
+// too early.
+//
+// decision: a group's shared probe and the check probe that follows a failed
+// shared pair are probeShared for every member, the store the probe called
+// included, so an outage the whole key sees turns and re-admits every member
+// by shared evidence and queues no own probe. probeOwn is only an own
+// re-admission probe, and the verdict that a failed shared pair was the
+// called store's alone, which turns it, or marks it if already unhealthy, as
+// its own evidence. Revisit if a check probe's failure is ever to count
+// against the store it called.
+//
+// decision: a run of own passes is not broken by the shared results that
+// arrive between them, which an own-evidence direction ignores, so its pair
+// can straddle a key-wide outage that paused own probes. Each pass still
+// came after the backoff began, and the shared probe never re-admits it.
+// Reset the run on a shared failure if a store re-admitted across an outage
+// is seen failing at once.
 //
 // decision: the failure window is a streak since the last success, not a ring
 // of outcomes: the first counting failure starts it, a counting failure ending
@@ -120,11 +145,9 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		s.lastProbe = e.err
 		if e.err != nil {
 			s.run = min(s.run, 0) - 1
+			s.byWindow = s.byWindow || (e.kind == probeOwn && s.unhealthy)
 		} else {
 			s.run = max(s.run, 0) + 1
-		}
-		if e.kind == probeOwn && e.err != nil && s.unhealthy {
-			s.byWindow = true
 		}
 
 		switch {
@@ -152,12 +175,10 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 			return s, effect{}
 		}
 		s.lastXfer = e.err
-		switch {
-		case s.n > 1 && errors.Is(e.err, remote.ErrDenied):
-			return turn(s, e.err, true, now)
-		case s.streak < 0:
+		if s.streak < 0 {
 			s.streak = now
-		case now-s.streak >= failureWindow:
+		}
+		if (s.n > 1 && errors.Is(e.err, remote.ErrDenied)) || now-s.streak >= failureWindow {
 			return turn(s, e.err, true, now)
 		}
 
