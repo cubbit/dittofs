@@ -44,16 +44,24 @@ func CheckLocalName(name string) error {
 	return fmt.Errorf("%w: %s", ErrLocalName, detail)
 }
 
-// CheckPrincipalName refuses, wrapping ErrLocalName, a local user's or
-// group's name that CheckLocalName refuses, since such names reach NFSv4
-// owner strings and NTLM sign-in names, or that holds @ or \: a sign-in name
-// with @ always names a directory principal, and a DOMAIN\name spelling,
-// whose prefix a lookup strips, names one principal.
-func CheckPrincipalName(name string) error {
+// CheckPrincipalName refuses, wrapping ErrLocalName, a user's or group's
+// name that CheckLocalName refuses, since such names reach NFSv4 owner
+// strings and NTLM sign-in names, or that holds @ or \: a sign-in name with @
+// always names a directory principal, and a DOMAIN\name spelling, whose
+// prefix a lookup strips, names one principal. A directory group, directory
+// saying the record holds a directory entry's ID, may hold either: no sign-in
+// names a group, and every lookup of one takes its name whole.
+//
+// decision: a directory user's name is refused @ and \ as a local one's is,
+// because PrincipalUserPart strips both from a name presented at sign-in: a
+// directory user named alice@corp would be one string with the user alice.
+// Such a user is kept without its name, found by its SID and entry ID. Admit
+// it once a sign-in's lookup cannot reduce one user's stored name to another's.
+func CheckPrincipalName(kind PrincipalKind, name string, directory bool) error {
 	if err := CheckLocalName(name); err != nil {
 		return err
 	}
-	if strings.ContainsAny(name, `@\`) {
+	if (kind != PrincipalGroup || !directory) && strings.ContainsAny(name, `@\`) {
 		return fmt.Errorf("%w: holds @ or \\", ErrLocalName)
 	}
 	return nil
