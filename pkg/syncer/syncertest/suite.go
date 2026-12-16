@@ -70,6 +70,12 @@ type Env struct {
 	// never moves time or sleeps itself (RFC 3 §1.4).
 	Wait func(done <-chan struct{})
 
+	// MaxChunk is the largest chunk a put through NewPut may carry, and
+	// BlockTarget the block target of the syncer's namespaces, a multiple of
+	// it: together they give the largest block a carver cuts.
+	MaxChunk    int
+	BlockTarget int64
+
 	Faults Faults
 }
 
@@ -327,6 +333,8 @@ func missing(e Env) []string {
 		{"NewPut", e.NewPut == nil},
 		{"Chunk", e.Chunk == nil},
 		{"Wait", e.Wait == nil},
+		{"MaxChunk", e.MaxChunk <= 0},
+		{"BlockTarget", e.BlockTarget <= 0},
 	} {
 		if f.nil {
 			miss = append(miss, f.name)
