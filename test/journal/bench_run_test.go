@@ -162,7 +162,8 @@ func TestBenchRunSmallGuards(t *testing.T) {
 // legitimate configured run proceed past every guard: it enters the named
 // checkout and dies at its git fetch, creating nothing under the run root or
 // the checkout. The quiet wait never starts (the threshold sits far above
-// any load; one loop iteration would sleep 300s) and the lock is unset.
+// any runnable count; one loop iteration would sleep 300s) and the lock is
+// unset.
 func TestBenchRunSmallReachesGitInsideCheckout(t *testing.T) {
 	root := t.TempDir()
 	checkout := t.TempDir()
@@ -188,7 +189,7 @@ func TestBenchRunSmallReachesGitInsideCheckout(t *testing.T) {
 
 // TestBenchRunQuietLoadMustBeWholeNumber proves the quiet wait cannot be
 // silently turned off: a decimal threshold errors the wait's [ -ge ] test,
-// whose failure would let a load check pass through. The guard is the first
+// whose failure would let a busy host pass as quiet. The guard is the first
 // check to refuse a threshold that is not a whole number, with every other
 // guard satisfied and nothing created anywhere.
 func TestBenchRunQuietLoadMustBeWholeNumber(t *testing.T) {

@@ -62,9 +62,9 @@ small | full)
 
 	# One bench run at a time: a lock held past its wait refuses the run
 	# rather than racing the other kind over the same host. The lock is
-	# taken before the quiet wait, so the wait re-judges the load only after
-	# the run has the host: waiting on the lock and then starting while the
-	# other kind's load is still high is the overlap the lock prevents.
+	# taken before the quiet wait, so the wait re-judges the host only after
+	# the run has the lock: waiting on the lock and then starting while the
+	# other kind is still running is the overlap the lock prevents.
 	# decision: an unset BENCH_LOCK takes no lock and runs anyway — the
 	# scheduled environment always sets it, and a hand run has no host lock
 	# to take. The exemption is worth only what a forgotten cron env costs
@@ -75,16 +75,19 @@ small | full)
 		flock -w "${BENCH_LOCK_WAIT:-7200}" 9 || { echo "lock $BENCH_LOCK not free within ${BENCH_LOCK_WAIT:-7200}s" >&2; exit 2; }
 	fi
 
-	# A load that never drops under the threshold within the budget refuses
-	# the run instead of running hot. The wait ends at the earlier of its
-	# budget and the latest start: it runs under the host's lock, so sitting
-	# past the latest start would hold the lock the scheduled work needs.
+	# A runnable-task count that never drops under the threshold within the
+	# budget refuses the run instead of running hot. It is the running
+	# numerator of /proc/loadavg's running/total field, which excludes
+	# uninterruptible (D-state) tasks that the load average counts. The wait
+	# ends at the earlier of its budget and the latest start: it runs under
+	# the host's lock, so sitting past the latest start would hold the lock
+	# the scheduled work needs.
 	# decision: a missing or unreadable /proc/loadavg skips the quiet wait
 	# and runs immediately (a dev machine has no /proc; the bench host has
 	# it). The exemption is worth only what running hot costs — take on the
 	# host check before pointing this script at a host without /proc.
 	if [ -r /proc/loadavg ]; then
-		while [ "$(cut -d' ' -f1 /proc/loadavg | cut -d. -f1)" -ge "${BENCH_QUIET_LOAD:-4}" ]; do
+		while [ "$(cut -d' ' -f4 /proc/loadavg | cut -d/ -f1)" -ge "${BENCH_QUIET_LOAD:-4}" ]; do
 			[ "$(date +%s)" -lt "$deadline" ] || { echo "host not quiet under ${BENCH_QUIET_LOAD:-4} within ${BENCH_QUIET_LOAD_MAX_WAIT:-14400}s" >&2; exit 2; }
 			[ "$(date +%s)" -lt "$BENCH_NOT_AFTER" ] || { echo "too late to start before the nightly work" >&2; exit 2; }
 			sleep "${BENCH_QUIET_POLL:-300}"
