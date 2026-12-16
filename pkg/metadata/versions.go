@@ -73,12 +73,14 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 	slices.SortFunc(rms, func(a, b entity.Removal) int { return cmp.Compare(a.Extent.Offset, b.Extent.Offset) })
 
 	cuts := []int64{e.Offset, e.End()}
-	add := func(x entity.Extent) {
-		for _, p := range []int64{x.Offset, x.End()} {
-			if p > e.Offset && p < e.End() {
-				cuts = append(cuts, p)
-			}
+	cut := func(p int64) {
+		if p > e.Offset && p < e.End() {
+			cuts = append(cuts, p)
 		}
+	}
+	add := func(x entity.Extent) {
+		cut(x.Offset)
+		cut(x.End())
 	}
 	for _, h := range holes {
 		add(h.Extent)
@@ -92,8 +94,8 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 	for _, m := range rms {
 		add(m.Extent)
 	}
-	if !removedThrough.IsZero() && removedFrom > e.Offset && removedFrom < e.End() {
-		cuts = append(cuts, removedFrom)
+	if !removedThrough.IsZero() {
+		cut(removedFrom)
 	}
 	slices.Sort(cuts)
 	cuts = slices.Compact(cuts)

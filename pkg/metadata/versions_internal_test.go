@@ -79,24 +79,23 @@ func TestExistenceVersions(t *testing.T) {
 	}
 }
 
-// A finished removal floors the version metadata reports over the offsets it
-// removed, so content held below that version is superseded rather than
-// current. The floor starts at RemovedFrom and keeps the lowest offset and
-// newest version across several removals.
+// A finished removal floors the version metadata reports at and past
+// RemovedFrom, so content held below that version is superseded rather than
+// current; successive removals keep the lowest start and newest version.
 func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 	ctx := context.Background()
 	versions := func(f *cfix, file entity.FileID, off, n int64) ([]VersionRun, int64, entity.JournalVersion) {
-		t.Helper()
+		f.t.Helper()
 		runs, size, applied, err := f.s.Existence().Versions(ctx, f.share, file, off, n)
 		if err != nil {
-			t.Fatalf("Versions(%d, %d): %v", off, n, err)
+			f.t.Fatalf("Versions(%d, %d): %v", off, n, err)
 		}
 		return runs, size, applied
 	}
-	equal := func(t *testing.T, what string, got, want []VersionRun) {
+	equal := func(t *testing.T, got, want []VersionRun) {
 		t.Helper()
 		if !slices.Equal(got, want) {
-			t.Errorf("%s: runs %+v, want %+v", what, got, want)
+			t.Errorf("runs %+v, want %+v", got, want)
 		}
 	}
 
@@ -112,7 +111,7 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 		if size != n || applied != entity.VersionOf(3) {
 			t.Errorf("size %d applied %d, want %d and 3", size, applied.Counter(), n)
 		}
-		equal(t, "rewritten range", runs, []VersionRun{{Offset: 0, Length: n, Version: entity.VersionOf(2)}})
+		equal(t, runs, []VersionRun{{Offset: 0, Length: n, Version: entity.VersionOf(2)}})
 	})
 
 	t.Run("truncate keeps the part below RemovedFrom", func(t *testing.T) {
@@ -126,7 +125,7 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 		if size != 6*mib {
 			t.Errorf("size %d, want %d", size, 6*mib)
 		}
-		equal(t, "below and above RemovedFrom", runs, []VersionRun{
+		equal(t, runs, []VersionRun{
 			{Offset: 0, Length: 3 * mib, Version: entity.JournalVersion{}},
 			{Offset: 3 * mib, Length: 2 * mib, Version: entity.VersionOf(5)},
 			{Offset: 5 * mib, Length: mib, Version: entity.VersionOf(4)},
@@ -143,7 +142,7 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 		f.remove(file, dealloc(5, 4*mib, 2*mib))
 		f.resume(file)
 		runs, _, _ := versions(f, file, 0, 10*mib)
-		equal(t, "deallocated range and past it", runs, []VersionRun{
+		equal(t, runs, []VersionRun{
 			{Offset: 0, Length: 4 * mib, Version: entity.JournalVersion{}},
 			{Offset: 4 * mib, Length: 6 * mib, Version: entity.VersionOf(5)},
 		})
@@ -162,7 +161,7 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 			t.Fatalf("removedFrom %d removedThrough %d, want 0 and 4", got.RemovedFrom, got.RemovedThrough.Counter())
 		}
 		runs, _, _ := versions(f, file, 0, 3*mib)
-		equal(t, "floored from zero", runs, []VersionRun{{Offset: 0, Length: 3 * mib, Version: entity.VersionOf(4)}})
+		equal(t, runs, []VersionRun{{Offset: 0, Length: 3 * mib, Version: entity.VersionOf(4)}})
 	})
 
 	t.Run("clone floors from its destination", func(t *testing.T) {
@@ -173,7 +172,7 @@ func TestExistenceVersionsFinishedRemoval(t *testing.T) {
 		f.clone(f.cloneOp(src, dst, 0, 2*mib, 4*mib, 5))
 		f.resume(dst)
 		runs, _, _ := versions(f, dst, 0, 8*mib)
-		equal(t, "clone destination and past it", runs, []VersionRun{
+		equal(t, runs, []VersionRun{
 			{Offset: 0, Length: 2 * mib, Version: entity.JournalVersion{}},
 			{Offset: 2 * mib, Length: 6 * mib, Version: entity.VersionOf(5)},
 		})
