@@ -43,7 +43,7 @@ type half struct {
 	// any call.
 	dispatchHook func()
 
-	// watchHook, when set, runs as each put try's supervision starts, handed
+	// watchHook, when set, runs as each try's supervision starts, handed
 	// the channel that closes once the try returned; only tests set it,
 	// before any call.
 	watchHook func(done <-chan struct{})
@@ -292,21 +292,6 @@ func (h *half) closeFlow(f *flow) {
 	h.dispatch()
 }
 
-// run runs one transfer of class on flow f, charged at size: it admits and
-// queues the call, waits for a worker, runs attempt once with a meter
-// counting the bytes it moves, and returns attempt's error as it is. inStore
-// is as transfer's.
-func (h *half) run(ctx context.Context, f *flow, c sched.Class, size int64, attempt func(context.Context, remote.Meter) error, inStore func() time.Duration) error {
-	cl, err := h.queue(ctx, f, c, size)
-	if err != nil {
-		return err
-	}
-
-	var moved atomic.Int64
-	defer func() { h.done(cl, moved.Load(), inStore) }()
-	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
-}
-
 // admit queues the call, refusing it on a closed flow or syncer or as the
 // scheduler says, and refuses the entry the scheduler refused in its place,
 // if any. Every call passes it before it queues. The flow's closed flag is
@@ -385,7 +370,7 @@ func (h *half) wait(ctx context.Context, cl *call) error {
 // kernel and HTTP buffers keep receiving while the loop body runs, so the
 // rate it gives is an upper bound when the body overlaps the transfer; the
 // flow's correction by the whole hold bounds what that costs other flows.
-func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
+func (h *half) done(cl *call, moved int64, inStore *time.Duration) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	held := h.clock.Elapsed() - cl.start
@@ -393,7 +378,7 @@ func (h *half) done(cl *call, moved int64, inStore func() time.Duration) {
 	h.hold(cl, -1)
 	store := held
 	if inStore != nil {
-		store = inStore()
+		store = *inStore
 	}
 	if store > 0 && moved > 0 {
 		h.s.SetRate(cl.sh.key, cl.sh.fold(moved, store))

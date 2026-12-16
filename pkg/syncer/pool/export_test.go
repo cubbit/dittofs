@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/remote"
@@ -45,10 +46,26 @@ const (
 	Speculation = int(sched.Speculation)
 )
 
-// RunInHalf runs attempt once as a transfer of class c of f in half i, the
-// single-attempt path a fetch takes, through either half and in any class.
+// RunInHalf runs attempt once as a transfer of class c of f in half i,
+// through either half and in any class, counted inside the syncer from entry
+// to return: it admits and queues the call, waits for a worker, runs attempt
+// once with a meter counting the bytes it moves, and returns attempt's error
+// as it is. It is the loop's queue and done without its retries, so the
+// scheduler's tests drive the halves with attempts of their own.
 func RunInHalf(i int, f syncer.Flow, ctx context.Context, c int, size int64, attempt func(context.Context, remote.Meter) error) error {
-	return f.(*flow).transfer(i, ctx, sched.Class(c), size, attempt, nil)
+	fl := f.(*flow)
+	if err := fl.p.enter(); err != nil {
+		return err
+	}
+	defer fl.p.leave()
+	h := fl.p.halves[i]
+	cl, err := h.queue(ctx, fl, sched.Class(c), size)
+	if err != nil {
+		return err
+	}
+	var moved atomic.Int64
+	defer func() { h.done(cl, moved.Load(), nil) }()
+	return attempt(ctx, remote.Meter{Moved: func(n int64) { moved.Add(n) }})
 }
 
 // SetWaitHook makes half i run hook in each wait between the caller's ctx
@@ -142,7 +159,7 @@ type Queued struct {
 	N     [classes]int
 }
 
-// SetWatchHook makes half i run hook as each put try's supervision starts,
+// SetWatchHook makes half i run hook as each try's supervision starts,
 // handed the channel that closes once the try returned. Call it before any
 // transfer.
 func SetWatchHook(s syncer.Syncer, i int, hook func(done <-chan struct{})) {
@@ -223,5 +240,6 @@ const (
 	FloorRate            = floorRate
 	FloorSlots           = floorSlots
 	MaxThrottledAttempts = maxThrottledAttempts
+	BackoffBase          = backoffBase
 	TokenTenths          = tokenTenths
 )
