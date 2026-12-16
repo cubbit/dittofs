@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"iter"
 	"reflect"
 	"slices"
@@ -61,6 +60,8 @@ type Env struct {
 	// NewPut builds the put of src's block through the codec, under a name
 	// it mints as production does, from a fresh nonce, the chain and the
 	// chunk IDs, so a row builds an upload's attempt without importing it.
+	// It ranges src exactly once, to name the block, so a row can tell that
+	// range from the codec's.
 	NewPut func(src iter.Seq2[remote.Chunk, error]) Put
 
 	// Chunk makes a chunk of plain whose Hash is the one the codec verifies.
@@ -71,8 +72,9 @@ type Env struct {
 	Wait func(done <-chan struct{})
 
 	// MaxChunk is the largest chunk a put through NewPut may carry, and
-	// BlockTarget the block target of the syncer's namespaces, a multiple of
-	// it: together they give the largest block a carver cuts.
+	// BlockTarget the block target of the syncer's namespaces: together they
+	// give the largest block a carver cuts. A row that needs them is skipped
+	// while either is unset.
 	MaxChunk    int
 	BlockTarget int64
 
@@ -333,8 +335,6 @@ func missing(e Env) []string {
 		{"NewPut", e.NewPut == nil},
 		{"Chunk", e.Chunk == nil},
 		{"Wait", e.Wait == nil},
-		{"MaxChunk", e.MaxChunk <= 0},
-		{"BlockTarget", e.BlockTarget <= 0},
 	} {
 		if f.nil {
 			miss = append(miss, f.name)
@@ -423,18 +423,9 @@ func readBack(ctx context.Context, e Env, m Mode) error {
 		}
 	}
 
-	body, _, err := e.Remote.Get(ctx, name, remote.Range{})
+	raw, err := object(ctx, e, name)
 	if err != nil {
-		return fmt.Errorf("the block put is not found in Env.Remote: %w", err)
-	}
-
-	raw, err := io.ReadAll(body)
-	if cerr := body.Close(); err == nil {
-		err = cerr
-	}
-
-	if err != nil {
-		return fmt.Errorf("reading the block from Env.Remote: %w", err)
+		return fmt.Errorf("the block put is not read back whole from Env.Remote: %w", err)
 	}
 
 	return sealed(raw, plain, m)

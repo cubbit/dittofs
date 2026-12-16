@@ -202,7 +202,7 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 		},
 		Wait:        func(done <-chan struct{}) { e.wait(tb, done) },
 		Faults:      e.faults(tb),
-		MaxChunk:    e.maxChunk,
+		MaxChunk:    e.maxChunk, // the codec's, which the rows' chunks must fit
 		BlockTarget: e.cfg.BlockTarget,
 	}
 }
