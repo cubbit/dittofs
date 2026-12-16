@@ -6,7 +6,9 @@
 # others in non-blocking, which nothing waits for. gate waits for plan and run,
 # always runs, and is the check that decides. post, after a push to develop,
 # posts the blocking cells' failures to the develop-status issue; score, on the
-# schedule, posts the nightly conformance score to #dittofs-ci.
+# nightly schedule, posts the nightly conformance score to #dittofs-ci. The
+# weekly schedule plans the long fuzz campaign, fuzz-weekly, alone, and runs
+# and posts it as the nightly's cells are run and posted.
 #
 # The suites move in from their own workflows one at a time. A conformance
 # suite runs here beside its old job until their results match on 5
@@ -36,6 +38,9 @@ on:
   schedule:
     # Nightly at 22:13 UTC, staggered from the other suites' runs.
     - cron: '13 22 * * *'
+    # Weekly on Saturday at 02:13 UTC, after Friday's nightly: fuzz-weekly alone.
+    # The jobs below tell it by this string, github.event.schedule.
+    - cron: '13 2 * * 6'
   workflow_dispatch:
     inputs:
       tier:
@@ -52,17 +57,20 @@ permissions:
   contents: read
 
 concurrency:
-  # A scheduled run has a group of its own, so it and a push never replace
-  # each other. A newer pull-request run cancels the one in progress.
+  # A scheduled run has a group of its own, the weekly one apart from the
+  # nightly, so it and a push never replace each other. A newer pull-request
+  # run cancels the one in progress.
   # decision: a push waits for the run in progress, and a newer push replaces
   # it while it waits, so pushes that land faster than a run are tested
   # together by the next one, and the one replaced, cancelled, has no result.
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && (github.event.schedule == '13 2 * * 6' && 'weekly' || 'nightly') || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The tier of the run, and the retry: a test that fails is run once more after
 # a merge and on the schedule, and never on a pull request or in the merge
-# queue, so a pull request can't merge a flaky test it introduced.
+# queue, so a pull request can't merge a flaky test it introduced. The weekly
+# schedule runs at nightly too, so its failures post as the nightly's do; only
+# its plan differs.
 env:
   TIER: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'pr' || github.event_name == 'push' && 'merge' || github.event_name == 'schedule' && 'nightly' || inputs.tier }}
   RETRY: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && '1' || '0' }}
@@ -128,10 +136,15 @@ jobs:
           # base only lets a group whose changes are all documentation plan
           # nothing, as such a pull request does.
           QUEUE_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || '' }}
-          SUITE: ${{ inputs.suite }}
+          # The weekly schedule plans fuzz-weekly alone: a manual suite, which
+          # only the manual tier plans. dt run runs a cell at its suite's tier
+          # where that is wider than the run's, so its cells run, and post, as
+          # the nightly's do.
+          PLAN_TIER: ${{ github.event.schedule == '13 2 * * 6' && 'manual' || '' }}
+          SUITE: ${{ github.event.schedule == '13 2 * * 6' && 'fuzz-weekly' || inputs.suite }}
         run: |
           set -o pipefail
-          "$RUNNER_TEMP/dt" plan --tier "$TIER" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
+          "$RUNNER_TEMP/dt" plan --tier "${PLAN_TIER:-$TIER}" ${BASE:+--base "$BASE"} ${QUEUE_BASE:+--docs-only-base "$QUEUE_BASE"} --json > "$RUNNER_TEMP/plan.json"
           # decision: the data path answers unavailable until the adapters run
           # on vfs.Service, so the skip drops the data-path suites, and of e2e
           # the cell whose mounts nothing serves yet: e2e/cross-protocol. e2e
@@ -173,6 +186,7 @@ jobs:
                 or .suite == "adapter-conformance"
                 or .suite == "fuzz"
                 or .suite == "fuzz-engine"
+                or .suite == "fuzz-weekly"
                 or .suite == "fs-fuzz"
                 or .suite == "lint-extra"
                 or .suite == "settings-scan-smoke"
@@ -972,11 +986,12 @@ jobs:
   # for uploaded, and posts a thread to #dittofs-ci through a bot token: the
   # recap title in the channel and the report as its reply. A missing token or
   # channel, or no run, posts nothing; the job is continue-on-error, so the
-  # score never turns the run red.
+  # score never turns the run red. The weekly schedule runs no conformance
+  # cell, so it scores nothing.
   score:
     name: score
     needs: [plan, gate]
-    if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/develop' }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.event.schedule != '13 2 * * 6' && github.ref == 'refs/heads/develop' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 10
