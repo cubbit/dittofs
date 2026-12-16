@@ -975,7 +975,11 @@ func TestShareEntryMNTIsRefused(t *testing.T) {
 	}
 
 	// The node counts the MNT in flight until it answers, so one in flight is
-	// the MNT waiting for /frozen when the resume is sent.
+	// the MNT waiting for /frozen when the resume is sent. A call leaves flight
+	// only after its reply is sent, so /closed's can still count here: wait for
+	// none, or the one counted below could be it and the resume land before
+	// /frozen waits.
+	awaitInFlight(t, n.h, 0, "MNT of /closed ended")
 	xid := mountSent(t, n.v3, n.frozen.Path, "MNT of /frozen, resumed while it waits")
 	awaitInFlight(t, n.h, 1, "MNT of /frozen waiting for the share")
 	n.resume(t)
