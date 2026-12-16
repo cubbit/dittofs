@@ -904,6 +904,15 @@ A suggestion only: one pull request per subtask works as well.
   engine); and the "§3.4 measuring pass" row's "eight" read as "seven", since RFC 3 §2.4 reports
   the eighth throttling reply as `ErrThrottled` (amended with T4.8, which runs seven then success,
   and eight reported, and asserts `src` read at most 20 times in both).
+- **Decided by the user, 2026-12-16: "§2.4 throttling lowers concurrency" as T4.9 runs it.**
+  Throttled whenever eight are in flight, a transfer is unlucky eight times in a row about once
+  in 500 runs, and RFC 3 §2.4 reports that eighth attempt, so T4.9's row caps the store's
+  throttling at seven replies per block, and gives each put its own time on the link so no two
+  dispatched together finish together. Its "stays near it" is held only loosely, at most 32
+  workers once the limit has fallen to eight: two puts that finish at one instant each raise the
+  limit before a reply halves it, which RFC 3 allows, and measured that explains every peak of
+  ten, while runs with no such tie stay at nine. The tight half moved to #8351: its fix writes
+  the row that asserts the bug itself, the limit rising while every flow is held in backoff.
 - **"§2.4 wire bytes" has no put half.** The RFC 3 plan's Done-when for this epic names "its put
   half", but RFC 3 §7.2's row fetches only, so the row is wholly E6's. T4.10 runs E4's own put
   check for R33 instead; the plan's wording should drop "its put half".
