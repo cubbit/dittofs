@@ -73,6 +73,20 @@ func (a *accessFixture) write(t *testing.T) {
 	a.must(t, err)
 }
 
+// store stores the access times held.
+func (a *accessFixture) store(t *testing.T) {
+	t.Helper()
+	a.must(t, a.atimes.store(t.Context(), a.fs.Store.Files()))
+}
+
+// answered is the access time GetAttr answers of f.
+func (a *accessFixture) answered(t *testing.T) time.Time {
+	t.Helper()
+	f, err := a.GetAttr(t.Context(), a.admin, a.h)
+	a.must(t, err)
+	return f.Access
+}
+
 // read reads all of f as c through ref and answers the file the read
 // answers.
 func (a *accessFixture) read(t *testing.T, c vfs.Call, ref vfs.OpenRef) vfs.File {
@@ -87,11 +101,12 @@ func (a *accessFixture) read(t *testing.T, c vfs.Call, ref vfs.OpenRef) vfs.File
 
 // Under the relative policy a read moves the access time to the server's
 // when it is not newer than the modify or the change time, staged writes'
-// included, or is a day old or more, and otherwise writes nothing; a modify time
-// a client set ahead keeps every read moving it. A move is one key and
-// changes nothing else in the record, the change time and the version clients
-// validate by among them; the read, its GetAttr and the store agree on the
-// time. The reader holds no right to write the file or the share.
+// included, or is a day old or more; a modify time a client set ahead keeps
+// every read moving it. No read writes to the store: the time is stored later,
+// one key a move, and changes nothing else in the record, the change time and
+// the version clients validate by among them. The read, its GetAttr and, once
+// stored, the store agree on the time. The reader holds no right to write the
+// file or the share.
 func TestAReadMovesTheAccessTimeRelatively(t *testing.T) {
 	a := newAccessFixture(t)
 	ctx := t.Context()
@@ -125,10 +140,22 @@ func TestAReadMovesTheAccessTimeRelatively(t *testing.T) {
 		if c.moves {
 			want.Access, sets = a.clk.Now(), 1
 		}
+		a.atimes.storing.Lock() // the background store, if its delay passed, waits
 		a.count.Take()
 		got := a.read(t, a.carol, vfs.Anonymous(a.h))
+		if n := a.count.Take().Sets; n != 0 {
+			t.Errorf("%s wrote %d keys before it answered, want none", c.name, n)
+		}
+		held, err := a.GetAttr(ctx, a.carol, a.h)
+		a.must(t, err)
+		if !held.Access.Equal(got.Access) {
+			t.Errorf("GetAttr after %s, before its time is stored: access %v, the read answered %v", c.name, held.Access, got.Access)
+		}
+		a.count.Take()
+		a.atimes.storing.Unlock()
+		a.store(t)
 		if n := a.count.Take().Sets; n != sets {
-			t.Errorf("%s wrote %d keys, want %d", c.name, n, sets)
+			t.Errorf("storing the time of %s wrote %d keys, want %d", c.name, n, sets)
 		}
 		rec := a.record(t, a.h)
 		if d := rec.Access.Sub(want.Access); d < 0 || d >= time.Microsecond {
@@ -152,8 +179,8 @@ func TestAReadMovesTheAccessTimeRelatively(t *testing.T) {
 
 // A read that would move the access time leaves it, and still answers as any
 // read does, when it asks no byte, when the engine fails it, in a read-only
-// share, of an immutable file, through an open that suspends the access time,
-// and when the store refuses the move; the next read without that moves it.
+// share, of an immutable file, and through an open that suspends the access
+// time; the next read without that moves it.
 func TestAReadThatLeavesTheAccessTime(t *testing.T) {
 	policy := func(readOnly bool) func(*testing.T, *accessFixture) {
 		return func(t *testing.T, a *accessFixture) {
@@ -193,46 +220,37 @@ func TestAReadThatLeavesTheAccessTime(t *testing.T) {
 			a.must(t, errOf(a.SetAttr(t.Context(), pc, vfs.Target{H: a.h, Open: &ref}, vfs.AttrChange{Suspend: entity.TimeAccess})))
 			a.read(t, pc, ref)
 		}},
-		{name: "a read whose move the store refuses", read: func(t *testing.T, a *accessFixture) {
-			full, err := sim.NewSchedule(1, a.clk, sim.Rule{Op: kvtest.OpSet, Key: "*", Action: sim.FaultAction{Err: errors.New("the store is full")}})
-			a.must(t, err)
-			a.kv.SetFault(full)
-			was := a.record(t, a.h).Access
-			if got := a.read(t, a.carol, vfs.Anonymous(a.h)).Access; !got.Equal(was) {
-				t.Errorf("the read answered the access time %v the store refused, want %v", got, was)
-			}
-			a.kv.SetFault(nil)
-		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := newAccessFixture(t)
 			if c.set != nil {
 				c.set(t, a)
 			}
-			was := a.record(t, a.h).Access
+			was := a.answered(t)
 			c.read(t, a)
-			if got := a.record(t, a.h).Access; !got.Equal(was) {
+			if got := a.answered(t); !got.Equal(was) {
 				t.Errorf("%s moved the access time from %v to %v", c.name, was, got)
 			}
 			if c.clear != nil {
 				c.clear(t, a)
 			}
 			all(t, a)
-			if got := a.record(t, a.h).Access; !got.After(was) {
+			if got := a.answered(t); !got.After(was) {
 				t.Errorf("the next read after %s left the access time at %v", c.name, got)
 			}
 		})
 	}
 }
 
-// Reads side by side that all found the access time behind write it once, and
-// each answers the time written.
+// Reads side by side that all found the access time behind move it once, and
+// each answers the time stored.
 func TestReadsSideBySideMoveTheAccessTimeOnce(t *testing.T) {
 	a := newAccessFixture(t)
 	const readers = 8
 	var in, done sync.WaitGroup
 	in.Add(readers)
-	a.on(contenttest.OpRead, func(entity.FileID) { in.Done(); in.Wait() })
+	// Each read then draws its own time, so only the first's may stand.
+	a.on(contenttest.OpRead, func(entity.FileID) { in.Done(); in.Wait(); a.clk.Advance(time.Millisecond) })
 	a.count.Take()
 	var got [readers]vfs.ReadResult
 	var errs [readers]error
@@ -242,6 +260,7 @@ func TestReadsSideBySideMoveTheAccessTimeOnce(t *testing.T) {
 		})
 	}
 	done.Wait()
+	a.store(t)
 	if n := a.count.Take().Sets; n != 1 {
 		t.Errorf("%d reads side by side wrote %d keys, want 1", readers, n)
 	}
@@ -250,5 +269,171 @@ func TestReadsSideBySideMoveTheAccessTimeOnce(t *testing.T) {
 		if errs[i] != nil || !got[i].File.Access.Equal(want) {
 			t.Errorf("read %d: access time %v, %v, want the stored %v", i, got[i].File.Access, errs[i], want)
 		}
+	}
+}
+
+// refuse has the store refuse every write until the fault is lifted.
+func (a *accessFixture) refuse(t *testing.T) (lift func()) {
+	t.Helper()
+	full, err := sim.NewSchedule(1, a.clk, sim.Rule{Op: kvtest.OpSet, Key: "*", Action: sim.FaultAction{Err: errors.New("the store is full")}})
+	a.must(t, err)
+	a.kv.SetFault(full)
+	return func() { a.kv.SetFault(nil) }
+}
+
+// A time the store refuses is still answered, and is stored once the store
+// takes it.
+func TestAnAccessTimeTheStoreRefusesIsKept(t *testing.T) {
+	a := newAccessFixture(t)
+	was := a.record(t, a.h).Access
+	lift := a.refuse(t)
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	if !moved.After(was) {
+		t.Fatalf("the read answered the access time %v, want it moved past %v", moved, was)
+	}
+	if err := a.atimes.store(t.Context(), a.fs.Store.Files()); err == nil {
+		t.Fatal("storing the time succeeded on a full store")
+	}
+	if got := a.answered(t); !got.Equal(moved) {
+		t.Errorf("after the store refused it, GetAttr answers the access time %v, want %v", got, moved)
+	}
+	lift()
+	a.store(t)
+	if got := a.record(t, a.h).Access; !got.Equal(moved) {
+		t.Errorf("the store holds the access time %v once it takes writes, want %v", got, moved)
+	}
+}
+
+// An access time a client sets replaces the one a read moved, even an earlier
+// one, as a backup restoring it sets, and storing the moves does not bring
+// the read's back. A set the store refuses leaves the read's.
+func TestASetAccessTimeReplacesAReads(t *testing.T) {
+	a := newAccessFixture(t)
+	set := func(at time.Time) error {
+		return errOf(a.SetAttr(t.Context(), a.admin, vfs.Target{H: a.h}, vfs.AttrChange{Attrs: vfs.Attrs{}.WithAccess(at)}))
+	}
+	want := a.record(t, a.h).Access
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	lift := a.refuse(t)
+	if err := set(want); err == nil {
+		t.Fatal("setting the access time succeeded on a full store")
+	}
+	lift()
+	if got := a.answered(t); !got.Equal(moved) {
+		t.Errorf("after a refused set, the access time is %v, want the read's %v", got, moved)
+	}
+	a.must(t, set(want))
+	if got := a.answered(t); !got.Equal(want) {
+		t.Errorf("after the set, the access time is %v, want %v", got, want)
+	}
+	a.store(t)
+	if got := a.record(t, a.h).Access; !got.Equal(want) {
+		t.Errorf("once the moves are stored, the store holds the access time %v, want the one set %v", got, want)
+	}
+}
+
+// A time is answered by GetAttr and by a lookup while it is only held, and
+// when it is stored between a join's two reads.
+func TestAHeldAccessTimeIsAnsweredByEveryJoin(t *testing.T) {
+	for name, get := range map[string]func(*testing.T, *accessFixture) time.Time{
+		"GetAttr": func(t *testing.T, a *accessFixture) time.Time { return a.answered(t) },
+		"Lookup": func(t *testing.T, a *accessFixture) time.Time {
+			_, f, err := a.Lookup(t.Context(), a.admin, a.fs.Root, []byte("f"))
+			a.must(t, err)
+			return f.Access
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAccessFixture(t)
+			moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+			if got := get(t, a); !got.Equal(moved) {
+				t.Errorf("the access time answered while held is %v, want the read's %v", got, moved)
+			}
+			a.pauseJoinsWith(t, func() { a.store(t) })
+			if got := get(t, a); !got.Equal(moved) {
+				t.Errorf("the access time answered as it is stored is %v, want the read's %v", got, moved)
+			}
+		})
+	}
+}
+
+// A serving filesystem stores a read's time accessDelay after it, with no
+// other call, and Stop stores one that has not waited as long.
+func TestAccessTimesAreStoredInTheBackgroundAndAtStop(t *testing.T) {
+	a := newAccessFixture(t)
+	armed := a.clk.Armed(accessDelay)
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	select {
+	case <-armed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no store of the read's access time was armed")
+	}
+	if got := a.record(t, a.h).Access; got.Equal(moved) {
+		t.Fatal("the access time was stored before its delay")
+	}
+	a.clk.Advance(accessDelay)
+	for end := time.Now().Add(30 * time.Second); !a.record(t, a.h).Access.Equal(moved); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("the store holds the access time %v after the delay, want %v", a.record(t, a.h).Access, moved)
+		}
+	}
+	a.write(t)
+	a.clk.Advance(tick)
+	moved = a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	a.must(t, a.Drain(t.Context()))
+	a.must(t, a.Stop())
+	if got := a.record(t, a.h).Access; !got.Equal(moved) {
+		t.Errorf("after Stop the store holds the access time %v, want %v", got, moved)
+	}
+}
+
+// fillAccess holds n more access times, of files that do not exist.
+func fillAccess(m *accessMoves, share entity.ShareID, n int, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range n {
+		m.to[accessKey{share: share, file: entity.FileID{0xff, byte(i >> 16), byte(i >> 8), byte(i)}}] = at
+	}
+}
+
+// Half the bound of the times held has them stored with no delay passed: the
+// fixture's clock never advances after the read.
+func TestHalfTheHeldAccessTimesAreStoredBeforeTheDelay(t *testing.T) {
+	a := newAccessFixture(t)
+	fillAccess(a.atimes, a.share, maxAccessMoves/2-1, a.clk.Now())
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	for end := time.Now().Add(30 * time.Second); !a.record(t, a.h).Access.Equal(moved); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("with half the bound held and no delay passed, the store holds the access time %v, want the read's %v", a.record(t, a.h).Access, moved)
+		}
+	}
+}
+
+// A refused set holds the read's time again, though other reads took its place
+// up to the bound meanwhile.
+func TestARefusedSetKeepsTheAccessTimeAtTheBound(t *testing.T) {
+	m := newAccessMoves(func() {})
+	k, at := accessKey{file: entity.FileID{1}}, time.Unix(100, 0)
+	if _, held := m.move(k, time.Time{}, at); !held {
+		t.Fatal("the read's access time is not held in an empty set")
+	}
+	undo := m.drop(k)
+	fillAccess(m, entity.ShareID{}, maxAccessMoves, at)
+	undo()
+	if got := m.at(k); !got.Equal(at) {
+		t.Errorf("after the refused set, the access time held is %v, want the read's %v", got, at)
+	}
+}
+
+// Past the bound of the times held, a read stores its own before it answers.
+func TestAReadPastTheHeldAccessTimesStoresItsOwn(t *testing.T) {
+	a := newAccessFixture(t)
+	fillAccess(a.atimes, a.share, maxAccessMoves, a.clk.Now())
+	moved := a.read(t, a.carol, vfs.Anonymous(a.h)).Access
+	if got := a.record(t, a.h).Access; !got.Equal(moved) {
+		t.Errorf("the store holds the access time %v, want the read's %v", got, moved)
+	}
+	if n := a.atimes.len(); n != maxAccessMoves {
+		t.Errorf("%d times held, want the bound of %d", n, maxAccessMoves)
 	}
 }

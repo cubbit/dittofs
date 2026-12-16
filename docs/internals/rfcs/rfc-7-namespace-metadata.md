@@ -2139,7 +2139,8 @@ behind it ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)).
 ### 9.1 Attributes are answers, not caches
 
 `GetAttr` reads the File ([§2.5](#2.5%20Where%20%60size%60%20lives)), and the filesystem service applies the
-engine's write overlay over it while writes are uncommitted. An implementation **MUST NOT** hold a materialised attribute row
+engine's write overlay over it while writes are uncommitted, and the `Access` a
+read moved while it is not yet stored ([§9.2](#9.2%20Timestamps)). An implementation **MUST NOT** hold a materialised attribute row
 that a background pass refreshes: it is a cache that can outlive its inputs, and
 [RFC 0 §4.2](rfc-0-data-lifecycle.md#4.2%20The%20residency%20function) forbids exactly that shape for residency for exactly this reason.
 
@@ -2260,12 +2261,24 @@ default:
 
 - **`relative`**, Linux's `relatime`: a read moves `Access` only when it is not
   newer than `Modify` or `Change`, as the overlay reports them, or is a day old or
-  more. A file costs one write per change read back, and one a day.
+  more. A file costs at most one write per change read back, and one a day.
 - **`off`**: no read moves it.
 
-The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) and its own
-transaction, and of several readers that find one `Access` stale only one writes.
-It is the one change of a File that advances neither `Change` nor `Version`, and
+The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)),
+and of several readers that find one `Access` stale only one moves
+it. **No read waits for its move to be stored.** The filesystem service holds the
+moves in memory, bounded, joins them to every `File` it answers, so a client
+sees a move at once, and stores many in one transaction, about 5 seconds
+after the first of them, sooner when many are held, and when it stops. A read that finds
+the bound reached stores its own. A crash **MAY** lose the moves not yet stored
+and **MUST NOT** lose anything else; an `Access` a client sets is stored before
+it is answered, and replaces a held move, even a later one. Any other change of
+the file, a content write included, leaves the move held and does not store it;
+the next batch does. With several primaries a file's moves are held at its own:
+the overlay it answers another primary with (`Peers.Overlay`,
+[RFC 17 §2.3](rfc-17-vfs.md#2.3%20Dependencies%20and%20wiring)) **MUST** carry the held `Access`, and a primary
+**MUST** store its held moves before it hands a shard over. A move is
+the one change of a File that advances neither `Change` nor `Version`, and
 it keeps `CreateVerifier`: a read that moved the change attribute would have every
 client drop the cache it was filling, and one that moved `Change` would leave
 `Access` stale for the next read. It asks the reader no right beyond the read's.
@@ -2275,8 +2288,15 @@ file ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at
 the read. Listing a directory and reading a symlink's target move nothing under
 either policy.
 
-> decision: the move rewrites the File's record, so a change of the same file that
-> commits at that moment may conflict with it and run again. Nothing is lost, and a
+> decision: a move is not durable when the read is answered, as Linux's
+> `relatime` writes it back later. Stored first, it cost a synced transaction on
+> the first read of every file: 282 small files read a second where 8,224 were
+> with no move. Store each before its read answers if a client is found that
+> relies on an `Access` surviving a crash.
+
+> decision: storing the moves rewrites each File's record, so a change of one of
+> those files that commits at that moment may conflict with it and run again, or
+> have the batch run again. Nothing is lost, and a
 > file takes one move per change read back. Keep `Access` in a record of its own if
 > such conflicts show under load.
 
@@ -2486,7 +2506,7 @@ order; the IDs are kept as issued, because other RFCs and tests cite them.
 | N9 | A release verifies inside its transaction that `Nlink` is zero, its pending release exists and no durable open names the file or a stream of it, range-guarding their durable open records; an open of a file that has lost its last entry (for a stream, whose base has) guards that File record; a file's streams are released with it, each as a file. |
 | N10 | Every wait in this component ends without operator action. |
 | N11 | A listing is ordered by a 63-bit keyed digest of each entry's key; its cookie is that digest, at least 3 with the top bit clear, and resolves with no stored state; no page ends inside a collision chain. |
-| N12 | `Size`, `Charged`, `Applied`, `RemovedThrough`, `RemovedFrom`, a file's `Modify` and its write `Change` are fields of the File, stored once, written only by an existence commit, which also advances `Version`, and, for `Charged` alone, by the transaction that finishes a removal ([RFC 6 §2.4](rfc-6-block-metadata.md#2.4%20FileData%20and%20holes)); a directory's `Modify`, `Change` and `Version` advance instead by entry deltas folded into its record ([§9.2](#9.2%20Timestamps)); `GetAttr` is `Files.Get` with the engine's overlay applied by the filesystem service. This component calls no other component. |
+| N12 | `Size`, `Charged`, `Applied`, `RemovedThrough`, `RemovedFrom`, a file's `Modify` and its write `Change` are fields of the File, stored once, written only by an existence commit, which also advances `Version`, and, for `Charged` alone, by the transaction that finishes a removal ([RFC 6 §2.4](rfc-6-block-metadata.md#2.4%20FileData%20and%20holes)); a directory's `Modify`, `Change` and `Version` advance instead by entry deltas folded into its record ([§9.2](#9.2%20Timestamps)); `GetAttr` is `Files.Get` with the engine's overlay and the held access times ([§9.2](#9.2%20Timestamps)) applied by the filesystem service. This component calls no other component. |
 | N13 | An entry is its own record, and no operation's cost grows with the size of its directory beyond the results it returns. |
 | N14 | Residency is not an attribute. |
 | N15 | `Mode` and the ACL agree after every transaction; `chmod` merges into the ACL as RFC 19 §4.3 specifies and never replaces it. |
@@ -2577,11 +2597,17 @@ type OpenGrant struct {
 // Orphaned names the file an operation left with no entry; zero when none.
 type Orphaned struct{ File FileID }
 
+// AccessMove is a file's access time as a read moved it.
+type AccessMove struct {
+	File Handle
+	To   time.Time
+}
+
 type Files interface {
 	Get(ctx context.Context, id Identity, h Handle) (File, error) // GetAttr: cost as §2.5 states
-	// MoveAccess moves Access from seen to the server's time for a read already
-	// judged, and returns the one stored; a File no longer at seen is left (§9.2).
-	MoveAccess(ctx context.Context, h Handle, seen time.Time) (time.Time, error)
+	// MoveAccess stores the access times of reads already judged, many files in
+	// a transaction; it only moves a time later, and skips a file gone (§9.2).
+	MoveAccess(ctx context.Context, moves []AccessMove) error
 	// open, on SetAttrs, SetACL, SetXattr and RemoveXattr: the open the
 	// request came through, as for Rename; nil for a request on no open.
 	SetAttrs(ctx context.Context, id Identity, v JournalVersion, h Handle, a Attrs, modeMask *uint32, acl *ACLSet, open *OpenGrant) (File, error) // v: as for Namespace's mutating calls; modeMask, when set: a's Mode applies only to the bits it names, a zero mask to none; acl, when set: applied with a in one transaction (§2.6)
@@ -2885,8 +2911,9 @@ failover.
    the folded name and the value holds the name as given ([§3.3](#3.3%20Case)); no second
    index is written.
 2. ~~**`Access` cost.**~~ Closed: the share's `atime` policy, `relative` by
-   default, moves it at most once per change read back and once a day
-   ([§9.2](#9.2%20Timestamps)); `off` removes the write from the read path.
+   default, moves it at most once per change read back and once a day, and no
+   read waits for the move to be stored ([§9.2](#9.2%20Timestamps)); `off` moves
+   nothing.
 3. ~~**Placing a new file near its parent.**~~ Closed: `FileID`s are unguessable
    ([§6.1](#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)); placement near the parent returns only with MACed handles.
 4. **Where a recycle bin sits.** Nothing below the namespace has to know a

@@ -79,15 +79,15 @@ func accessStale(f vfs.File, now time.Time) bool {
 
 // accessed moves f's access time for a read of it through ref that just
 // succeeded, where the share's policy has it move, and answers the one the file then
-// holds. It asks the caller no right beyond the read's. A file in a read-only
+// has, which the store holds within accessDelay (accessMoves). It asks the caller no right beyond the read's. A file in a read-only
 // share, an immutable one and one read through an open that suspends its
 // access time (RFC 14 §2.2) keep theirs. It runs under the read's hold of the
 // admission lock, so no write lands between the bytes read and the time that
 // says they were, and no Suspend between the question and the change.
 //
-// decision: a move the store refuses, as a full store does, leaves the time
-// where it was and fails nothing: the bytes were read. The next read tries
-// again.
+// decision: a move the store refuses, as a full store does, fails nothing:
+// the bytes were read. It stays held in memory and is tried again; past the
+// bound of those, the time is left where it was and the next read tries again.
 func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref vfs.OpenRef) time.Time {
 	if a.policy.ReadOnly || f.IsImmutable() || !accessStale(f, fs.clock.Now()) ||
 		fs.movesAccess != nil && !fs.movesAccess(f.Share) {
@@ -97,7 +97,7 @@ func (fs *Filesystem) accessed(ctx context.Context, a *admitted, f vfs.File, ref
 	if err != nil || suspended&entity.TimeAccess != 0 {
 		return f.Access
 	}
-	at, err := fs.meta.Files().MoveAccess(ctx, ref.Handle, f.Access)
+	at, err := fs.moveAccess(ctx, ref.Handle, f.Access)
 	if err != nil {
 		fs.log.Debug("vfs: a read left the access time unmoved", "file", f.ID, "error", err)
 		return f.Access

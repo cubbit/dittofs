@@ -67,10 +67,11 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 	return fs.file(ctx, a, h)
 }
 
-// file is h's record joined with the engine's overlay, the overlay read
-// first: a commit folds staged operations into the store before it takes
-// them out of the overlay, so what the overlay no longer holds is in a
-// record read after it. A file neither regular nor a stream answers its
+// file is h's record joined with the engine's overlay and with the access
+// time a read moved and the store does not hold yet, both read first: a commit
+// folds staged operations into the store before it takes them out of the
+// overlay, as a stored access time leaves the held ones, so what they no
+// longer hold is in a record read after them. A file neither regular nor a stream answers its
 // record alone, whatever the overlay's read answered. The overlay is read
 // before the type is known, so a GetAttr of a directory or a symlink calls
 // the engine too. That is cheap: it enters the share's gate and looks the
@@ -79,6 +80,7 @@ func (fs *Filesystem) GetAttr(ctx context.Context, c vfs.Call, h vfs.Handle) (vf
 func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.File, error) {
 	share, id, _ := h.Parse() // a handle that does not parse fails the Get
 	o, pending, oerr := fs.engine.Overlay(ctx, share, id)
+	access := fs.atimes.at(accessKey{share, id})
 	fs.pause()
 	f, err := fs.meta.Files().Get(ctx, a.caller.Identity, h)
 	if err != nil {
@@ -90,6 +92,7 @@ func (fs *Filesystem) file(ctx context.Context, a *admitted, h vfs.Handle) (vfs.
 	if oerr != nil {
 		return vfs.File{}, storeErr(oerr)
 	}
+	f.Access = later(f.Access, access)
 	return withOverlay(f, o, pending), nil
 }
 
@@ -102,7 +105,7 @@ func (fs *Filesystem) joined(ctx context.Context, f vfs.File) (vfs.File, error) 
 }
 
 // joinAll joins each regular file and stream of files, records of one share
-// already read, with the engine's overlay: every overlay read first, then the
+// already read, with the engine's overlay and the access times held: those read first, then the
 // records read again in one batch, as file reads them, so a commit folding
 // staged operations into the store after the first read of a record is in
 // the second. A file gone since its first read keeps that record. Others are
@@ -112,6 +115,7 @@ func (fs *Filesystem) joinAll(ctx context.Context, files []vfs.File) error {
 		i       int
 		o       Overlay
 		pending bool
+		access  time.Time
 	}
 	var reads []overlaid
 	var ids []entity.FileID
@@ -123,7 +127,7 @@ func (fs *Filesystem) joinAll(ctx context.Context, files []vfs.File) error {
 		if err != nil {
 			return storeErr(err)
 		}
-		reads = append(reads, overlaid{i: i, o: o, pending: pending})
+		reads = append(reads, overlaid{i: i, o: o, pending: pending, access: fs.atimes.at(accessKey{f.Share, f.ID})})
 		ids = append(ids, f.ID)
 	}
 	if len(reads) == 0 {
@@ -139,6 +143,7 @@ func (fs *Filesystem) joinAll(ctx context.Context, files []vfs.File) error {
 			files[r.i] = again[k]
 		}
 		files[r.i] = withOverlay(files[r.i], r.o, r.pending)
+		files[r.i].Access = later(files[r.i].Access, r.access)
 	}
 	return nil
 }
@@ -452,7 +457,12 @@ func (fs *Filesystem) setAttr(ctx context.Context, c vfs.Call, t vfs.Target, ch 
 		if onOpen {
 			id.Privileged = true
 		}
+		undo := func() {}
+		if rest.Mask&(entity.AttrAccess|entity.AttrAccessNow) != 0 {
+			undo = fs.atimes.drop(accessKey{f.Share, f.ID})
+		}
 		if _, err := fs.meta.Files().SetAttrs(ctx, id, t.H, rest, ch.ModeMask, ch.ACL); err != nil {
+			undo()
 			return vfs.WCC{}, storeErr(err)
 		}
 		applied = true

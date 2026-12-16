@@ -1412,3 +1412,30 @@ func testCreatePastTheEntryLimit(t *testing.T, kvo Opener) {
 		t.Errorf("a create whose access list takes the place of one past the limit: %v", err)
 	}
 }
+
+// MoveAccess stores each file's time and changes nothing else in its record,
+// never moves one back, and a file that is gone does not keep the rest from
+// theirs.
+func testMoveAccess(t *testing.T, kvo Opener) {
+	f := newFS(t, kvo, entity.FoldIdentity)
+	files := f.s.Files()
+	var moves []metadata.AccessMove
+	var was []entity.File
+	for _, name := range []string{"a", "gone", "b", "c"} {
+		h, file := f.create(f.admin, f.root, name, regular(0o644))
+		moves, was = append(moves, metadata.AccessMove{File: h, To: file.Access.Add(time.Hour)}), append(was, file)
+	}
+	moves[1].File = entity.NewHandle(f.share.ID, entity.FileID{0xff})
+	moves[3].To = was[3].Access.Add(-time.Hour)
+	must(t, files.MoveAccess(ctx, moves))
+	for i, want := range []time.Time{moves[0].To, was[1].Access, moves[2].To, was[3].Access} {
+		got, err := files.Get(ctx, f.admin, entity.NewHandle(f.share.ID, was[i].ID))
+		must(t, err)
+		w := was[i]
+		w.Access = want
+		if !got.Access.Equal(want) || got.Version != w.Version || !got.Change.Equal(w.Change) || !got.Modify.Equal(w.Modify) {
+			t.Errorf("file %d after MoveAccess: access %v version %v change %v modify %v; want %v %v %v %v", i,
+				got.Access, got.Version, got.Change, got.Modify, want, w.Version, w.Change, w.Modify)
+		}
+	}
+}

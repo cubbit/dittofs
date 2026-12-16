@@ -182,6 +182,8 @@ type Filesystem struct {
 	sending   sync.WaitGroup // the callbacks being delivered and the releases being run
 	rescans   sync.WaitGroup // the shards' rescans, each begun by a goroutine of sending
 	marks     releaser
+	atimes    *accessMoves   // the access times reads moved, not yet stored
+	storer    sync.WaitGroup // storeAccess, while a move is held
 
 	mu       sync.Mutex
 	state    state
@@ -308,6 +310,7 @@ func New(d Deps) (*Filesystem, error) {
 		}
 	}
 	fs.stop, fs.cancel = context.WithCancel(context.Background())
+	fs.atimes = newAccessMoves(func() { fs.storer.Go(fs.storeAccess) })
 	return fs, nil
 }
 
@@ -446,7 +449,8 @@ func (fs *Filesystem) Drain(ctx context.Context) error {
 // a built one whose Start was never called or failed. It ends the callbacks
 // being delivered and the releases being run and waits for them to return,
 // and keeps no queue to flush: a release it ends is pending in the store,
-// and the next start's recovery runs it.
+// and the next start's recovery runs it. It stores the access times still
+// held, and one the store refuses is lost.
 // It closes nothing it was handed: the node stops open state, then the
 // engine, the event sink and the store, after it.
 //
@@ -467,6 +471,12 @@ func (fs *Filesystem) Stop() error {
 	fs.mu.Unlock()
 	fs.sending.Wait()
 	fs.rescans.Wait()
+	fs.storer.Wait()
+	ctx, cancel := context.WithTimeout(context.Background(), accessStopWait)
+	defer cancel()
+	if err := fs.atimes.store(ctx, fs.meta.Files()); err != nil {
+		fs.log.Warn("vfs: access times lost at stop", "files", fs.atimes.len(), "error", err)
+	}
 	return nil
 }
 

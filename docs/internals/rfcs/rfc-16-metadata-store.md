@@ -1699,7 +1699,8 @@ What each consumer holds:
 **The metadata store is a leaf.** It never calls the engine, and no view here
 holds an engine interface. There is one read path for a file's attributes: the
 filesystem service's `GetAttr` joins `Files.Get` with the engine's overlay of
-`Size`, `Times` and `Version` for bytes not yet committed ([RFC 8](rfc-8-engine.md)); nothing
+`Size`, `Times` and `Version` for bytes not yet committed ([RFC 8](rfc-8-engine.md)), and with the
+access times reads moved that are not yet stored ([RFC 7 §9.2](rfc-7-namespace-metadata.md#9.2%20Timestamps)); nothing
 else answers size or times, and `Existence` offers no read of them.
 
 **`Lifecycle` reads what start needs, and raises an incarnation in two forms.**
