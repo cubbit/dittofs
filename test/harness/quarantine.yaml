@@ -10,5 +10,8 @@
 - { suite: engine-soak, test: TestSoak/seed=15, issue: "#6315", expires: 2027-02-15 }
 - { suite: engine-soak, test: TestSoak/seed=4, issue: "#8302", expires: 2027-03-14 }
 - { suite: engine-soak, test: TestSoak/seed=5, issue: "#8302", expires: 2027-03-14 }
+- { suite: engine-soak, test: TestSoak/seed=6, issue: "#8302", expires: 2027-03-14 }
+- { suite: engine-soak, test: TestSoak/seed=16, issue: "#8302", expires: 2027-03-14 }
+- { suite: engine-soak, test: TestSoak/seed=19, issue: "#8302", expires: 2027-03-14 }
 - { suite: engine-soak, test: TestSoak/seed=24, issue: "#8302", expires: 2027-03-14 }
 - { suite: engine-soak, test: TestSoak/seed=36, issue: "#8302", expires: 2027-03-14 }

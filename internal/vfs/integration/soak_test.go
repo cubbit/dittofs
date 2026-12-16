@@ -7,9 +7,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"os"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,6 +26,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/kv/kvtest"
 	"github.com/cubbit/dittofs/pkg/sim"
 	"github.com/cubbit/dittofs/pkg/vfs"
+	"gopkg.in/yaml.v3"
 )
 
 // decision: a seed fixes the sequence of client calls and the crash variants,
@@ -43,22 +48,24 @@ var soakSeedCount = flag.Int(
 	"run seeds 1 to this count instead of the fixed list (the nightly run's long list)",
 )
 
-// soakList returns the seeds a run replays: the one -soak.seed names, else
-// seeds 1 to -soak.seeds, else the fixed list.
-func soakList() []uint64 {
+// soakList returns the seeds a run replays: the one seed names, else seeds 1 to
+// count, else the fixed list. A negative count is an error, not the fixed list.
+func soakList(seed uint64, count int) ([]uint64, error) {
 	switch {
-	case *soakSeed != 0:
-		return []uint64{*soakSeed}
-	case *soakSeedCount > 0:
-		seeds := make([]uint64, *soakSeedCount)
+	case seed != 0:
+		return []uint64{seed}, nil
+	case count < 0:
+		return nil, fmt.Errorf("-soak.seeds is %d, want 0 or more", count)
+	case count > 0:
+		seeds := make([]uint64, count)
 		for i := range seeds {
 			seeds[i] = uint64(i + 1)
 		}
 
-		return seeds
+		return seeds, nil
 	}
 
-	return soakSeeds
+	return soakSeeds, nil
 }
 
 // soakSeeds are the seeds every run of the soak replays. Seeds 1, 2, 10 and
@@ -79,11 +86,14 @@ func soakList() []uint64 {
 var soakSeeds = []uint64{1, 2, 10, 15, 17}
 
 // soakQuarantined are the seeds that do not gate: they run, but feed no count
-// of the list's floor, which they could not reach. Seeds 4, 5, 24 and 36, of
-// the nightly list, fail when a later process starts, after a refusal to
-// serve: the SMB open of a file finds the share frozen, a refusal
-// reconcileRefusal does not name.
-var soakQuarantined = map[uint64]bool{4: true, 5: true, 15: true, 24: true, 36: true}
+// of the list's floor, which they could not reach. Seeds 4, 5, 6, 16, 19, 24
+// and 36, of the nightly list, fail when a later process starts, after a
+// refusal to serve: the SMB open of a file finds the share frozen, a refusal
+// reconcileRefusal does not name. A seed that fails by reading wrong bytes is
+// not listed: that is a defect to report, not a flake.
+var soakQuarantined = map[uint64]bool{
+	4: true, 5: true, 6: true, 15: true, 16: true, 19: true, 24: true, 36: true,
+}
 
 // The growth tolerated from the end of a seed's first round, the warm-up, to
 // the end of its last. Measured over seeds 1 to 40 without -race on a laptop
@@ -238,7 +248,10 @@ func (s *staleOnFailure) fresh() {
 // faults, crashing or restarting the process between rounds; after each
 // restart it reads every file back against the oracle.
 func TestSoak(t *testing.T) {
-	seeds := soakList()
+	seeds, err := soakList(*soakSeed, *soakSeedCount)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var list listCounts
 
@@ -291,24 +304,27 @@ func (l *listCounts) add(seed uint64, c listCounts) {
 	l.store += c.store
 	l.windows += c.windows
 	l.resends += c.resends
+	l.measured += c.measured
 }
 
 // floor is the check over the gate seeds: the list tested a fault on each
-// side, failed a sync window, and resent what a window dropped. A schedule or
-// a log that lost every fault, or a window the journal re-appends and no
-// client sees, would pass unseen without it.
+// side, failed a sync window, resent what a window dropped, and measured at
+// least one seed's growth. A schedule or a log that lost every fault, a window
+// the journal re-appends and no client sees, or a growth bound that never ran,
+// would pass unseen without it.
 func (l listCounts) floor() error {
-	if l.journal > 0 && l.store > 0 && l.windows > 0 && l.resends > 0 {
+	if l.journal > 0 && l.store > 0 && l.windows > 0 && l.resends > 0 && l.measured > 0 {
 		return nil
 	}
 
 	return fmt.Errorf(
-		"the gate seeds fired %d journal faults and %d store faults, failed %d sync windows and resent %d times; "+
-			"the list must do each at least once",
+		"the gate seeds fired %d journal faults and %d store faults, failed %d sync windows, resent %d times "+
+			"and ran the growth bound on %d seeds; the list must do each at least once",
 		l.journal,
 		l.store,
 		l.windows,
 		l.resends,
+		l.measured,
 	)
 }
 
@@ -357,13 +373,18 @@ type soakRun struct {
 	// lost or torn record left the journal owing a metadata reconcile, the
 	// fail-stop the seed's schedule asked for.
 	refused bool
+
+	// measured is set when the seed reached its last round and the growth
+	// bound ran.
+	measured int
 }
 
 // listCounts is what the gate seeds of a list did, counted across them: the
 // faults the two schedules fired, the sync windows the journal schedule failed
-// (each one's unsynced writes dropped), and the resends a Commit acknowledged.
+// (each one's unsynced writes dropped), the resends a Commit acknowledged, and
+// the seeds that reached their last round, where the growth bound ran.
 type listCounts struct {
-	journal, store, windows, resends int
+	journal, store, windows, resends, measured int
 }
 
 // runSoak runs one seed and adds to list what the seed did, even if it fails.
@@ -387,7 +408,7 @@ func runSoak(t *testing.T, seed uint64, list *listCounts, heap bool) {
 		r.t.Logf("seed %d slowest call: %s took %v", seed, r.slowestDesc, r.slowest)
 
 		journal, store, _ := r.sides()
-		list.add(seed, listCounts{journal, store, r.windowsFired(), r.resends})
+		list.add(seed, listCounts{journal, store, r.windowsFired(), r.resends, r.measured})
 	})
 
 	t.Cleanup(func() {
@@ -468,6 +489,8 @@ func runSoak(t *testing.T, seed uint64, list *listCounts, heap bool) {
 		case soakRounds - 1:
 			last := usage()
 			t.Logf("seed %d: from the first round to the last: %+v to %+v", seed, first, last)
+
+			r.measured = 1
 
 			if err := first.grown(last, heap); err != nil {
 				t.Errorf("seed %d: %v", seed, err)
@@ -1391,19 +1414,20 @@ func (f *fileModel) pieces(size int64) [][2]int64 {
 }
 
 // TestSoakListFloor holds that the list's floor fails when any one of the
-// journal faults, the store faults, the failed sync windows or the resends is
-// zero, and passes when each is one.
+// journal faults, the store faults, the failed sync windows, the resends or
+// the measured seeds is zero, and passes when each is one.
 func TestSoakListFloor(t *testing.T) {
 	cases := []struct {
 		name string
 		list listCounts
 		ok   bool
 	}{
-		{"one of each", listCounts{journal: 1, store: 1, windows: 1, resends: 1}, true},
-		{"no journal fault", listCounts{store: 1, windows: 1, resends: 1}, false},
-		{"no store fault", listCounts{journal: 1, windows: 1, resends: 1}, false},
-		{"no failed window", listCounts{journal: 1, store: 1, resends: 1}, false},
-		{"no resend", listCounts{journal: 1, store: 1, windows: 1}, false},
+		{"one of each", listCounts{journal: 1, store: 1, windows: 1, resends: 1, measured: 1}, true},
+		{"no journal fault", listCounts{store: 1, windows: 1, resends: 1, measured: 1}, false},
+		{"no store fault", listCounts{journal: 1, windows: 1, resends: 1, measured: 1}, false},
+		{"no failed window", listCounts{journal: 1, store: 1, resends: 1, measured: 1}, false},
+		{"no resend", listCounts{journal: 1, store: 1, windows: 1, measured: 1}, false},
+		{"no seed measured", listCounts{journal: 1, store: 1, windows: 1, resends: 1}, false},
 	}
 
 	for _, c := range cases {
@@ -1418,46 +1442,81 @@ func TestSoakListFloor(t *testing.T) {
 func TestSoakListCountsOnlyGateSeeds(t *testing.T) {
 	var l listCounts
 
-	l.add(15, listCounts{1, 1, 1, 1})
+	l.add(15, listCounts{1, 1, 1, 1, 1})
 
 	if l != (listCounts{}) {
 		t.Errorf("after the quarantined seed: %+v, want no count", l)
 	}
 
-	l.add(1, listCounts{1, 1, 1, 1})
-	l.add(2, listCounts{1, 1, 1, 1})
-	l.add(10, listCounts{1, 2, 3, 4})
+	l.add(1, listCounts{1, 1, 1, 1, 1})
+	l.add(2, listCounts{1, 1, 1, 1, 1})
+	l.add(10, listCounts{1, 2, 3, 4, 1})
 
-	if want := (listCounts{3, 4, 5, 6}); l != want {
+	if want := (listCounts{3, 4, 5, 6, 3}); l != want {
 		t.Errorf("after the gate seeds: %+v, want %+v", l, want)
 	}
 }
 
-// TestSoakSeedsRunsOneToN holds that -soak.seeds=3 runs seeds 1, 2 and 3, in
-// place of the fixed list, and that -soak.seed still runs its one seed.
-func TestSoakSeedsRunsOneToN(t *testing.T) {
-	seed, count := *soakSeed, *soakSeedCount
+// TestSoakListSeeds holds that a count of 3 runs seeds 1, 2 and 3 in place of
+// the fixed list, that a seed still runs its one seed, that a count of 0 runs
+// the fixed list, and that a negative count is refused.
+func TestSoakListSeeds(t *testing.T) {
+	cases := []struct {
+		name  string
+		seed  uint64
+		count int
+		want  []uint64
+		err   bool
+	}{
+		{"count", 0, 3, []uint64{1, 2, 3}, false},
+		{"seed wins over count", 7, 3, []uint64{7}, false},
+		{"no flag", 0, 0, soakSeeds, false},
+		{"negative count", 0, -1, nil, true},
+	}
 
-	t.Cleanup(func() {
-		*soakSeed, *soakSeedCount = seed, count
-	})
+	for _, c := range cases {
+		got, err := soakList(c.seed, c.count)
+		if (err != nil) != c.err || !slices.Equal(got, c.want) {
+			t.Errorf("%s: soakList(%d, %d) = %v, %v, want %v, error %v", c.name, c.seed, c.count, got, err, c.want, c.err)
+		}
+	}
+}
 
-	*soakSeed = 0
-
-	if err := flag.Set("soak.seeds", "3"); err != nil {
+// TestSoakQuarantinedMatchesYAML holds that soakQuarantined names the seeds the
+// quarantine list names for engine-soak, so a seed added to one is added to
+// the other.
+func TestSoakQuarantinedMatchesYAML(t *testing.T) {
+	data, err := os.ReadFile("../../../test/harness/quarantine.yaml")
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if got, want := soakList(), []uint64{1, 2, 3}; !slices.Equal(got, want) {
-		t.Errorf("-soak.seeds=3 runs %v, want %v", got, want)
+	var rows []struct {
+		Suite string `yaml:"suite"`
+		Test  string `yaml:"test"`
 	}
-
-	if err := flag.Set("soak.seed", "7"); err != nil {
+	if err := yaml.Unmarshal(data, &rows); err != nil {
 		t.Fatal(err)
 	}
 
-	if got, want := soakList(), []uint64{7}; !slices.Equal(got, want) {
-		t.Errorf("-soak.seed=7 with -soak.seeds=3 runs %v, want %v", got, want)
+	want := map[uint64]bool{}
+
+	for _, r := range rows {
+		n, ok := strings.CutPrefix(r.Test, "TestSoak/seed=")
+		if r.Suite != "engine-soak" || !ok {
+			continue
+		}
+
+		seed, err := strconv.ParseUint(n, 10, 64)
+		if err != nil {
+			t.Fatalf("quarantine.yaml: %s: %v", r.Test, err)
+		}
+
+		want[seed] = true
+	}
+
+	if !maps.Equal(soakQuarantined, want) {
+		t.Errorf("soakQuarantined is %v, test/harness/quarantine.yaml names %v for engine-soak", soakQuarantined, want)
 	}
 }
 

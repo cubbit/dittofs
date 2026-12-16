@@ -370,9 +370,10 @@ suites:
     cmd: go test -race -tags=engine_conformance -timeout=30m ./pkg/engine/conformance/...
     known: test/engine/known.yaml
     tier: pr
-  # The crash-and-restart soak over the composed engine, a short fixed list of seeds, over the
-  # real journal. No -race: the race detector changes the timing a soak explores. unit runs the
-  # rest of the package, the soak's fault log included, under -race.
+  # The crash-and-restart soak over the composed engine, a short fixed list of seeds on pull
+  # requests and seeds 1 to 40 nightly, over the real journal. No -race: the race detector changes
+  # the timing a soak explores. unit runs the rest of the package, the soak's fault log included,
+  # under -race.
   engine-soak:
     format: go-json
     cmd: go test -tags=engine_soak -run=^(TestSoak|TestOracle) -timeout=20m ./internal/vfs/integration/...
