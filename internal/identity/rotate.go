@@ -77,9 +77,9 @@ func (s *Server) RotateProgress(_ context.Context, op entity.Operation) apiv1.Pr
 // RotateStep runs one turn of a rotate-machine-password operation on the
 // installation op targets, in RFC 18 §3.5's order, from the cursor op.Step
 // holds. A failure that ends the rotation is a *apiv1.Problem naming the
-// controller, the version or the join that ended it, and a role key this node
-// does not hold ends it too (step.Failure); every other error is retried with
-// the same cursor.
+// controller, the version, the join or the bind credential setting the
+// directory record lacks, and a role key this node does not hold ends it too
+// (step.Failure); every other error is retried with the same cursor.
 func (s *Server) RotateStep(ctx context.Context, op entity.Operation) (step.StepResult, error) {
 	if op.Target.Kind != entity.ResourceInstallation {
 		return step.StepResult{}, fmt.Errorf("%w: %s's target %s names no installation", step.ErrStepFailed, op.Kind, op.Target.Kind)
@@ -108,6 +108,12 @@ func (s *Server) RotateStep(ctx context.Context, op entity.Operation) (step.Step
 	in, err := s.deps.Store.Installation(ctx)
 	if err != nil {
 		return step.StepResult{}, err
+	}
+	if in.Join.Joined && st.Directory != nil {
+		err := s.needBindCredential(ctx, st.Directory, func(detail string) error { return problem(http.StatusConflict, "", detail) })
+		if err != nil {
+			return step.StepResult{}, err
+		}
 	}
 	r := &rotation{s: s, st: st, in: in, c: c}
 	if c.Phase != phaseStart && (!in.Join.Joined || st.Directory == nil) {

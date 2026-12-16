@@ -235,6 +235,22 @@ func dropSetting(t *testing.T, h *nodetest.Harness, key string) {
 	}
 }
 
+// wantProblem wants op ended failed with a 409 coded code, not retryable,
+// whose detail names what.
+func wantProblem(t *testing.T, name string, op entity.Operation, code apiv1.Code, what string) {
+	t.Helper()
+	if op.State != entity.OpFailed {
+		t.Fatalf("%s: ended %v, want failed", name, op.State)
+	}
+	var p apiv1.Problem
+	if err := json.Unmarshal(op.Error, &p); err != nil {
+		t.Fatalf("%s: the error %s: %v", name, op.Error, err)
+	}
+	if p.Status != http.StatusConflict || p.Code != code || p.Retryable || !strings.Contains(p.Detail, what) {
+		t.Errorf("%s: the error %+v, want a 409 coded %q, not retryable, naming %q", name, p, code, what)
+	}
+}
+
 // A join on a node with no protocol key cannot open or seal a secret of that
 // role. The directory record names no bind credential, since a node refuses to
 // start with one it has no key to open. The join fails 409 no_role_key, not
@@ -244,22 +260,69 @@ func TestAJoinWithNoProtocolKeyFails(t *testing.T) {
 	m := newMachine(t, true)
 	m.noProtocolKey = true
 	m.h.Restart(t)
-	dropSetting(t, m.h, "identity.directory.bind_credential")
+	dropSetting(t, m.h, bindCredentialKey)
 	started(t, m.h)
 
-	op := m.ended(t, m.joinOnline(t))
-	if op.State != entity.OpFailed {
-		t.Fatalf("a join with no protocol key: ended %v, want failed", op.State)
-	}
-	var p apiv1.Problem
-	if err := json.Unmarshal(op.Error, &p); err != nil {
-		t.Fatalf("the failed join's error %s: %v", op.Error, err)
-	}
-	if p.Status != http.StatusConflict || p.Code != "no_role_key" || p.Retryable || !strings.Contains(p.Detail, "keys.protocol") {
-		t.Errorf("the failed join's error: %+v, want 409 no_role_key, not retryable, naming keys.protocol", p)
-	}
+	wantProblem(t, "a join with no protocol key", m.ended(t, m.joinOnline(t)), "no_role_key", "keys.protocol")
 	if in := m.installation(t); in.Join.Joined || in.MachinePassword != (entity.SecretRef{}) {
 		t.Errorf("after the failed join: joined %v, machine password %v; want neither", in.Join.Joined, uuid.UUID(in.MachinePassword))
+	}
+}
+
+// wantNoBindCredential wants op failed at its first turn, its cursor never
+// written, for the unset bind credential.
+func wantNoBindCredential(t *testing.T, name string, op entity.Operation) {
+	t.Helper()
+	wantProblem(t, name, op, "", bindCredentialKey+" is not set")
+	if len(op.Step) != 0 {
+		t.Errorf("%s: failed with the cursor %s, want it failed at the first turn", name, op.Step)
+	}
+}
+
+// A join of either mode on a directory record that names no bind credential
+// fails at its first turn naming the setting, rather than being retried for
+// as long as it is unset, and records no join.
+func TestAJoinWithNoBindCredentialFails(t *testing.T) {
+	m := newMachine(t, false)
+	dropSetting(t, m.h, bindCredentialKey)
+	caughtUp(t, m.h)
+
+	for name, start := range map[string]func(*testing.T) entity.OperationID{
+		"the online join":  m.joinOnline,
+		"the offline join": func(t *testing.T) entity.OperationID { return m.joinOffline(t, "Nas-Staged-Passw0rd", false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantNoBindCredential(t, name, m.ended(t, start(t)))
+			if m.installation(t).Join.Joined {
+				t.Errorf("%s: the installation reads joined, want not", name)
+			}
+		})
+	}
+}
+
+// On a joined installation whose bind credential is unset, a rotation and an
+// online leave fail at their first turn naming the setting, the installation
+// still joined, and an offline leave, which asks no controller, leaves.
+// Catches a rotation that waits out the hour it gives a controller, and a
+// leave that unjoins and is then retried for as long as the setting is unset.
+func TestARotationAndALeaveWithNoBindCredential(t *testing.T) {
+	m := newMachine(t, false)
+	m.join(t)
+	before := m.password(t).Number
+	dropSetting(t, m.h, bindCredentialKey)
+	caughtUp(t, m.h)
+
+	wantNoBindCredential(t, "the rotation", m.ended(t, m.post(t, "rotate-machine-password", "")))
+	if in := m.installation(t); !in.Join.LastRotation.Failed || m.password(t).Number != before {
+		t.Errorf("after the rotation: last rotation failed %v, version %d; want failed, version %d", in.Join.LastRotation.Failed, m.password(t).Number, before)
+	}
+	wantNoBindCredential(t, "the online leave", m.leaving(t, apiv1.LeaveDomainParams{Mode: apiv1.JoinOnline}))
+	if !m.installation(t).Join.Joined {
+		t.Error("after the refused online leave: the installation reads not joined, want still joined")
+	}
+	m.leave(t, apiv1.LeaveDomainParams{Mode: apiv1.JoinOffline})
+	if m.installation(t).Join.Joined {
+		t.Error("after the offline leave: the installation reads joined, want not")
 	}
 }
 
@@ -421,10 +484,9 @@ func TestARotationThroughTheAPIReportsTheNewVersion(t *testing.T) {
 	m.passedThrough(t, "after the rotation")
 }
 
-// leave leaves the domain through the API with params, online as the
-// controller's administrator, waits for the leave to succeed and for the
-// node to catch up, and returns its result.
-func (m *machine) leave(t *testing.T, params apiv1.LeaveDomainParams) apiv1.LeaveDomainResult {
+// leaving leaves the domain through the API with params, online as the
+// controller's administrator, and returns the ended operation.
+func (m *machine) leaving(t *testing.T, params apiv1.LeaveDomainParams) entity.Operation {
 	t.Helper()
 	body := apiv1.LeaveDomain{Spec: params}
 	if params.Mode == apiv1.JoinOnline {
@@ -435,7 +497,14 @@ func (m *machine) leave(t *testing.T, params apiv1.LeaveDomainParams) apiv1.Leav
 	if err != nil {
 		t.Fatal(err)
 	}
-	op := m.ended(t, m.post(t, "leave-domain", string(b)))
+	return m.ended(t, m.post(t, "leave-domain", string(b)))
+}
+
+// leave is leaving, wanting it to succeed; it waits for the node to catch up
+// and returns the leave's result.
+func (m *machine) leave(t *testing.T, params apiv1.LeaveDomainParams) apiv1.LeaveDomainResult {
+	t.Helper()
+	op := m.leaving(t, params)
 	if op.State != entity.OpSucceeded {
 		t.Fatalf("the %s leave: operation ended %v with %s, want succeeded", params.Mode, op.State, op.Error)
 	}
