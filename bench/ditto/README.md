@@ -198,18 +198,21 @@ Pass when every step is `ok`, each named comparison has a figure at each version
 Every target's mount goes through `force_unmount` (`unmount.sh`): a forced unmount; for an NFS
 mount it could not take, its client shut down through `/sys/fs/nfs/<major:minor>/shutdown` and a
 second forced unmount; then a lazy one. `unmount_test.sh` runs in `lint-repo`. The end-to-end
-check needs root and the kernel's NFS server, so it runs on the host outside the nightly window,
-by hand or as a queued job. Run by a user other than root, it runs itself again under `sudo -n`:
+check needs root and the kernel's NFS server, so it runs on bench, the benchmark host, by hand
+or as a queued job. Run by a user other than root, it runs itself again under `sudo -n`:
 
 ```sh
 bench/ditto/unmount_root_test.sh
-ditto-run --ref <branch> --script bench/ditto/unmount_root_test.sh   # the same, queued
+ditto-run --ref <branch> --bench --script bench/ditto/unmount_root_test.sh   # the same, queued
 ```
 
 It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
 knfsd target's options, stops the server while the client holds dirty pages, and passes when
-`force_unmount` takes the mount and nothing is left waiting on it. It exits 75 on a host whose
-NFS server or `rpc.mountd` already runs, and fails if its cleanup leaves anything behind.
+`force_unmount` takes the mount and nothing is left waiting on it. The server, its rpcbind and
+both mounts run in a network and mount namespace of the test's own, which mounts its own nfsd
+file system and its own sysfs (`/sys/fs/nfs` shows only the namespace's NFS clients), so the
+host's port 2049, NFS server, rpcbind and mount table stay as they are. It fails if the host's
+NFS state differs afterwards, or its cleanup leaves anything behind.
 
 ## The figures
 
