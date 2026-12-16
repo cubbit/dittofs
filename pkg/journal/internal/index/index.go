@@ -94,13 +94,12 @@ func (ix *Index) CheckWrite(id core.FileID, e core.Extent) (int64, error) {
 // back whole, and a zero-length e has no gaps.
 func (ix *Index) FillGaps(id core.FileID, e core.Extent, v core.Version) []core.Extent {
 	var gaps []core.Extent
-	var placed []Placed
 	if e.Len <= 0 {
 		return gaps
 	}
 	if !ix.fs.view(id, func(f *file) {
 		f.fillParts(Placed{Extent: e, Version: v}, func(part Placed) {
-			placed, gaps = f.held.span(part.Extent, placed, gaps)
+			gaps = f.held.gapsInto(part.Extent, gaps)
 		})
 	}) {
 		gaps = []core.Extent{e}

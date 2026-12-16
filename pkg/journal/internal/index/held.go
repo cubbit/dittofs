@@ -371,6 +371,27 @@ func (s *heldSet) lookup(off int64) (Placed, bool) {
 	return Placed{Extent: p.Extent, Record: p.Record, Skip: p.Skip, Version: p.Version, Seq: p.Seq, Tag: p.Tag}, true
 }
 
+// gapsInto appends the absent sub-extents of e to gaps, in offset order.
+func (s *heldSet) gapsInto(e core.Extent, gaps []core.Extent) []core.Extent {
+	if e.Len <= 0 {
+		return gaps
+	}
+	cursor := e.Off
+	s.visit(e, func(p Piece) bool {
+		lo := max(p.Extent.Off, e.Off)
+		hi := min(p.Extent.Off+p.Extent.Len, e.Off+e.Len)
+		if lo > cursor {
+			gaps = append(gaps, core.Extent{Off: cursor, Len: lo - cursor})
+		}
+		cursor = max(cursor, hi)
+		return true
+	})
+	if end := e.Off + e.Len; end > cursor {
+		gaps = append(gaps, core.Extent{Off: cursor, Len: end - cursor})
+	}
+	return gaps
+}
+
 // span appends to placed the pieces held inside e, clipped to it, and to
 // missing the exact gaps between them, both in offset order. Neighbouring
 // pieces of one record that differ only in their offloaded bit are returned as

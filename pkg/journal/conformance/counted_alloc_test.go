@@ -5,6 +5,7 @@ package conformance
 import (
 	"testing"
 
+	"github.com/cubbit/dittofs/pkg/journal"
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
@@ -33,6 +34,10 @@ const (
 	maxSyncCleanAllocs = 3.0
 	// Exactly what one Reserve and its Close spent.
 	maxReserveAllocs = 1.0
+	// Steady-state fills, marks and unmarks allocate nothing.
+	maxFillAllocs   = 0.0
+	maxMarkAllocs   = 0.0
+	maxUnmarkAllocs = 0.0
 )
 
 // allocRig is the fixture the allocation checks measure against, with the
@@ -106,8 +111,8 @@ func allocsOf(t *testing.T, f *journaltest.Fixture, call func()) float64 {
 // otherAllocRig is the fixture the other production calls are measured on: one
 // file written and synced, so its Sync is clean and its extents are held.
 type otherAllocRig struct {
-	f                           *journaltest.Fixture
-	syncClean, extents, reserve func()
+	f                                               *journaltest.Fixture
+	syncClean, extents, reserve, fill, mark, unmark func()
 }
 
 func newOtherAllocRig(t *testing.T) *otherAllocRig {
@@ -135,6 +140,20 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 		stub(t, "Reservation.Close", err)
 		t.Fatalf("one reservation close: %v", err)
 	}
+	fillBuf := pattern("counted-fill", countedWrite)
+	if err := h.Fill(ctx, id, 0, fillBuf, journal.Version{Counter: 1}, journal.Version{Counter: 1}); err != nil {
+		stub(t, "Fill", err)
+		t.Fatalf("one fill of held bytes: %v", err)
+	}
+	exts := []journal.Extent{{Off: 0, Len: countedWrite}}
+	if err := h.MarkOffloaded(ctx, id, exts, journal.Version{Counter: 1}, journal.Version{Counter: 1}); err != nil {
+		stub(t, "MarkOffloaded", err)
+		t.Fatalf("one mark: %v", err)
+	}
+	if err := h.Unmark(ctx, id, exts); err != nil {
+		stub(t, "Unmark", err)
+		t.Fatalf("one unmark: %v", err)
+	}
 	return &otherAllocRig{
 		f:         f,
 		syncClean: func() { _, _ = h.Sync(ctx, id) },
@@ -145,6 +164,13 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 				_ = r.Close()
 			}
 		},
+		fill: func() {
+			_ = h.Fill(ctx, id, 0, fillBuf, journal.Version{Counter: 1}, journal.Version{Counter: 1})
+		},
+		mark: func() {
+			_ = h.MarkOffloaded(ctx, id, exts, journal.Version{Counter: 1}, journal.Version{Counter: 1})
+		},
+		unmark: func() { _ = h.Unmark(ctx, id, exts) },
 	}
 }
 
@@ -219,7 +245,11 @@ func TestCounted_OtherCallsAllocations(t *testing.T) {
 	e := allocsOf(t, r.f, r.extents)
 	s := allocsOf(t, r.f, r.syncClean)
 	rv := allocsOf(t, r.f, r.reserve)
-	t.Logf("allocations per call: Extents %.0f, clean Sync %.0f, Reserve+Close %.0f", e, s, rv)
+	fill := allocsOf(t, r.f, r.fill)
+	mark := allocsOf(t, r.f, r.mark)
+	unmark := allocsOf(t, r.f, r.unmark)
+	t.Logf("allocations per call: Extents %.0f, clean Sync %.0f, Reserve+Close %.0f, Fill %.0f, MarkOffloaded %.0f, Unmark %.0f",
+		e, s, rv, fill, mark, unmark)
 
 	if e > maxExtentsAllocs {
 		t.Fatalf("Extents spends %.0f allocations per call, above the pinned %.0f", e, maxExtentsAllocs)
@@ -229,6 +259,18 @@ func TestCounted_OtherCallsAllocations(t *testing.T) {
 	}
 	if rv > maxReserveAllocs {
 		t.Fatalf("Reserve+Close spends %.0f allocations per call, above the pinned %.0f", rv, maxReserveAllocs)
+	}
+	for _, tc := range []struct {
+		op         string
+		got, bound float64
+	}{
+		{"Fill", fill, maxFillAllocs},
+		{"MarkOffloaded", mark, maxMarkAllocs},
+		{"Unmark", unmark, maxUnmarkAllocs},
+	} {
+		if tc.got > tc.bound {
+			t.Fatalf("%s spends %.0f allocations per call, above the pinned %.0f", tc.op, tc.got, tc.bound)
+		}
 	}
 }
 
@@ -248,6 +290,9 @@ func TestCounted_OtherCallsAllocationsFailWithOneAdded(t *testing.T) {
 		{"Extents", maxExtentsAllocs, r.extents},
 		{"clean Sync", maxSyncCleanAllocs, r.syncClean},
 		{"Reserve+Close", maxReserveAllocs, r.reserve},
+		{"Fill", maxFillAllocs, r.fill},
+		{"MarkOffloaded", maxMarkAllocs, r.mark},
+		{"Unmark", maxUnmarkAllocs, r.unmark},
 	} {
 		if got := allocsOf(t, r.f, tc.call); got > tc.bound {
 			t.Fatalf("%s spends %.0f allocations per call, already above its pinned %.0f: the calibration fails", tc.op, got, tc.bound)

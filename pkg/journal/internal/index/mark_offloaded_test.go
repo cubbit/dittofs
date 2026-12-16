@@ -152,6 +152,24 @@ func TestUnmarkClearsEveryMarkedPiece(t *testing.T) {
 	}
 }
 
+func TestSingleExtentMarkAndUnmark(t *testing.T) {
+	ix := versionsFile(t)
+	stale, marked, hd, err := ix.MarkOffloadedOne(testTag, testFile, ext(4, 4), ver(2), ver(2))
+	if err != nil {
+		t.Fatalf("MarkOffloadedOne: %v", err)
+	}
+	if len(stale) != 0 || marked.Extent != ext(4, 4) || marked.Count != 1 || marked.Newest != ver(2) || hd.DirtyBytes != -4 {
+		t.Fatalf("MarkOffloadedOne = stale %+v, marked %+v, delta %+v", stale, marked, hd)
+	}
+	cleared, hd, err := ix.UnmarkOne(testTag, testFile, ext(4, 4))
+	if err != nil {
+		t.Fatalf("UnmarkOne: %v", err)
+	}
+	if cleared.Extent != ext(4, 4) || cleared.Count != 1 || cleared.Newest != ver(2) || hd.DirtyBytes != 4 {
+		t.Fatalf("UnmarkOne = cleared %+v, delta %+v", cleared, hd)
+	}
+}
+
 // TestMarkOffloadedRefusesAnotherSharesFile: the tag check is the index's,
 // as every mutator's is, and a refused mark changes nothing.
 func TestMarkOffloadedRefusesAnotherSharesFile(t *testing.T) {

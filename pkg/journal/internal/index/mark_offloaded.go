@@ -27,31 +27,18 @@ type Marked struct {
 // to the retirement path that owns them, as a corrupt drop's own does.
 // Overturned by a retirement those segments miss.
 func (ix *Index) MarkOffloaded(tag core.ShareTag, id core.FileID, extents []core.Extent, oldest, newest core.Version) (stale []Piece, marked []Marked, hd HeldDelta, err error) {
-	var bad error
-	if !ix.fs.view(id, func(f *file) { bad = f.check(tag, id) }) {
-		return nil, nil, HeldDelta{}, nil
-	}
-	if bad != nil {
-		return nil, nil, HeldDelta{}, bad
-	}
-	hd, err = ix.fs.update(id, func(f *file) error {
-		for _, e := range extents {
-			st, n, top := f.held.markSweep(e, oldest, newest)
-			stale = append(stale, st...)
-			marked = append(marked, Marked{Extent: e, Newest: top, Count: n})
-		}
-		return nil
-	})
+	stale, hd, err = ix.markOffloaded(tag, id, extents, oldest, newest, nil, &marked)
 	return stale, marked, hd, err
 }
 
-// Unmark applies one Unmark call to id under tag over the extents it names:
-// it clears the offloaded bit of each marked held piece inside them and
-// returns, per extent, how many it cleared and the highest version among
-// them — the version an unmark record names, so recovery clearing at or
-// below it clears exactly these pieces. It takes the file's lock exclusively
-// and creates no entry, and a file with no entry changes nothing.
-func (ix *Index) Unmark(tag core.ShareTag, id core.FileID, extents []core.Extent) (cleared []Marked, hd HeldDelta, err error) {
+// MarkOffloadedOne is MarkOffloaded over one extent, returning its Marked
+// directly so a caller that marks one extent at a time allocates no slice.
+func (ix *Index) MarkOffloadedOne(tag core.ShareTag, id core.FileID, e core.Extent, oldest, newest core.Version) (stale []Piece, marked Marked, hd HeldDelta, err error) {
+	stale, hd, err = ix.markOffloaded(tag, id, []core.Extent{e}, oldest, newest, &marked, nil)
+	return stale, marked, hd, err
+}
+
+func (ix *Index) markOffloaded(tag core.ShareTag, id core.FileID, extents []core.Extent, oldest, newest core.Version, one *Marked, list *[]Marked) (stale []Piece, hd HeldDelta, err error) {
 	var bad error
 	if !ix.fs.view(id, func(f *file) { bad = f.check(tag, id) }) {
 		return nil, HeldDelta{}, nil
@@ -61,10 +48,59 @@ func (ix *Index) Unmark(tag core.ShareTag, id core.FileID, extents []core.Extent
 	}
 	hd, err = ix.fs.update(id, func(f *file) error {
 		for _, e := range extents {
-			n, top := f.held.unmarkAll(e)
-			cleared = append(cleared, Marked{Extent: e, Newest: top, Count: n})
+			st, n, top := f.held.markSweep(e, oldest, newest)
+			stale = append(stale, st...)
+			m := Marked{Extent: e, Newest: top, Count: n}
+			if one != nil {
+				*one = m
+			}
+			if list != nil {
+				*list = append(*list, m)
+			}
 		}
 		return nil
 	})
+	return stale, hd, err
+}
+
+// Unmark applies one Unmark call to id under tag over the extents it names:
+// it clears the offloaded bit of each marked held piece inside them and
+// returns, per extent, how many it cleared and the highest version among
+// them — the version an unmark record names, so recovery clearing at or
+// below it clears exactly these pieces. It takes the file's lock exclusively
+// and creates no entry, and a file with no entry changes nothing.
+func (ix *Index) Unmark(tag core.ShareTag, id core.FileID, extents []core.Extent) (cleared []Marked, hd HeldDelta, err error) {
+	hd, err = ix.unmark(tag, id, extents, nil, &cleared)
 	return cleared, hd, err
+}
+
+// UnmarkOne is Unmark over one extent, returning its Marked directly so a
+// caller that unmarks one extent at a time allocates no slice.
+func (ix *Index) UnmarkOne(tag core.ShareTag, id core.FileID, e core.Extent) (cleared Marked, hd HeldDelta, err error) {
+	hd, err = ix.unmark(tag, id, []core.Extent{e}, &cleared, nil)
+	return cleared, hd, err
+}
+
+func (ix *Index) unmark(tag core.ShareTag, id core.FileID, extents []core.Extent, one *Marked, list *[]Marked) (hd HeldDelta, err error) {
+	var bad error
+	if !ix.fs.view(id, func(f *file) { bad = f.check(tag, id) }) {
+		return HeldDelta{}, nil
+	}
+	if bad != nil {
+		return HeldDelta{}, bad
+	}
+	hd, err = ix.fs.update(id, func(f *file) error {
+		for _, e := range extents {
+			n, top := f.held.unmarkAll(e)
+			m := Marked{Extent: e, Newest: top, Count: n}
+			if one != nil {
+				*one = m
+			}
+			if list != nil {
+				*list = append(*list, m)
+			}
+		}
+		return nil
+	})
+	return hd, err
 }

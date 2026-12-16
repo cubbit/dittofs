@@ -490,7 +490,7 @@ func (a *ackRun) unmark(ctx context.Context, id core.FileID) error {
 	}
 	unlock = c.domains.Lock(id)
 	for _, pe := range pend {
-		_, hd, err := c.index.Unmark(tag, id, []core.Extent{pe.e})
+		_, hd, err := c.index.UnmarkOne(tag, id, pe.e)
 		c.Account(hd)
 		if err != nil {
 			unlock()

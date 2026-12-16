@@ -1617,6 +1617,9 @@ stack.
 | `Extents` | 3 | **1** | the returned `[]Extent` |
 | Clean `Sync` | 8 | **3** | the `work` slice, the candidate slice and the returned marks slice |
 | `Reserve` + `Close` | 3 | **1** | the returned `Reservation` |
+| Held `Fill` (no-op) | 1 | **0** | none |
+| `MarkOffloaded` | 1 | **0** | none |
+| `Unmark` | 2 | **0** | none |
 
 `Stats` is flat at that count: the 10^5-extent cost row still reports 3 per call, and after an
 open it reports 5 per call at both 10^3 and 10^5 extents (was 6): `Durability.MarksView` hands
@@ -1653,11 +1656,17 @@ remain.
   `capacity.Reservation`; `Core.ReserveInto` and `Capacity.ReserveInto` fill it in place, and
   `Pool.HoldInto` seats its hold in the reservation's inline storage. `Reserve`+`Close` falls
   3 → 1, the returned `*Reservation` itself.
+- **Steady fills, marks and unmarks allocate nothing.** `Index.FillGaps` computes only the
+  missing extents (`heldSet.gapsInto`) instead of building the discarded `placed` output.
+  `Index.MarkOffloadedOne` and `Index.UnmarkOne` return the single `Marked` directly so the
+  datapath allocates no per-extent result slice, and `Core.Unmark` takes its per-file shard lock
+  directly instead of returning a method value. Held `Fill`, `MarkOffloaded` and `Unmark` fall
+  to 0 allocations.
 
 The conformance allocation gate now pins `WriteAt` 4, `ReadAt` 1 and `Stats` 3, and
-`TestCounted_OtherCallsAllocations` pins `Extents` 1, clean `Sync` 3 and `Reserve`+`Close` 1,
-with matching one-added-allocation proofs. `test/suites.yaml`'s non-race leg and race skip
-select carry the new test prefix.
+`TestCounted_OtherCallsAllocations` pins `Extents` 1, clean `Sync` 3, `Reserve`+`Close` 1,
+`Fill` 0, `MarkOffloaded` 0 and `Unmark` 0, with matching one-added-allocation proofs.
+`test/suites.yaml`'s non-race leg and race skip select carry the new test prefix.
 
 **Not checked**: wall-clock movement on the reference host; Linux amd64 allocation counts
 (only darwin/arm64 was run).

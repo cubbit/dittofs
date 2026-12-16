@@ -185,14 +185,14 @@ func (c *Core) markOffloadedLocked(s *Share, id core.FileID, extents []core.Exte
 		if err != nil {
 			return err
 		}
-		pieces, marked, hd, err := c.index.MarkOffloaded(s.Tag, id, []core.Extent{e}, oldest, newest)
+		pieces, marked, hd, err := c.index.MarkOffloadedOne(s.Tag, id, e, oldest, newest)
 		if err != nil {
 			c.headroom.Refund(draw)
 			return err
 		}
 		c.Account(hd)
 		*stale = append(*stale, pieces...)
-		if len(marked) == 0 || marked[0].Count == 0 || !draw.Append {
+		if marked.Count == 0 || !draw.Append {
 			// decision: an extent that marks nothing appends no record, so a
 			// bit a below-half mark set in memory is never counted by a later
 			// mark, however far the headroom has recovered: the piece reads
@@ -204,7 +204,7 @@ func (c *Core) markOffloadedLocked(s *Share, id core.FileID, extents []core.Exte
 			c.headroom.Refund(draw)
 			continue
 		}
-		if _, err := c.appendHeader(s.Tag, id, format.KindOffloaded, e, marked[0].Newest, draw); err != nil {
+		if _, err := c.appendHeader(s.Tag, id, format.KindOffloaded, e, marked.Newest, draw); err != nil {
 			return err
 		}
 	}
@@ -217,15 +217,6 @@ func (c *Core) markOffloadedLocked(s *Share, id core.FileID, extents []core.Exte
 type pendingUnmark struct {
 	extent  core.Extent
 	version core.Version
-}
-
-// lockUnmark serializes Unmark calls of one file across the durability wait,
-// so a retry cannot overtake the call that left a pending record. It returns
-// the unlock.
-func (c *Core) lockUnmark(id core.FileID) func() {
-	mu := &c.unmarkShards[hashFileID(id)&(unmarkShardCount-1)]
-	mu.Lock()
-	return mu.Unlock
 }
 
 // pendingUnmarks returns a copy of the file's pending unmark records.
@@ -278,8 +269,11 @@ func (c *Core) Unmark(ctx context.Context, s *Share, id core.FileID, extents []c
 		}
 	}
 
-	unlockUnmark := c.lockUnmark(id)
-	defer unlockUnmark()
+	// Serialize Unmark calls of one file across the durability wait, so a retry
+	// cannot overtake the call that left a pending record.
+	unmark := &c.unmarkShards[hashFileID(id)&(unmarkShardCount-1)]
+	unmark.Lock()
+	defer unmark.Unlock()
 	if err := c.checkTag(s, id); err != nil {
 		return err
 	}
@@ -335,15 +329,15 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 		// version must cover every piece the re-clear changed. Keep the
 		// raised version in the pending entry: a retry whose append fails
 		// must not fall back to a version that no longer covers the clear.
-		cleared, hd, err := c.index.Unmark(s.Tag, id, []core.Extent{p.extent})
+		cleared, hd, err := c.index.UnmarkOne(s.Tag, id, p.extent)
 		if err != nil {
 			c.headroom.Refund(draw)
 			return locs, clearedNow, err
 		}
 		c.Account(hd)
 		v := p.version
-		if len(cleared) > 0 && cleared[0].Count > 0 && cleared[0].Newest.Compare(v) > 0 {
-			v = cleared[0].Newest
+		if cleared.Count > 0 && cleared.Newest.Compare(v) > 0 {
+			v = cleared.Newest
 		}
 		pending[i].version = v
 		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, p.extent, v, draw)
@@ -357,22 +351,22 @@ func (c *Core) appendUnmarksLocked(s *Share, id core.FileID, pending []pendingUn
 		if err != nil {
 			return locs, clearedNow, err
 		}
-		cleared, hd, err := c.index.Unmark(s.Tag, id, []core.Extent{e})
+		cleared, hd, err := c.index.UnmarkOne(s.Tag, id, e)
 		if err != nil {
 			c.headroom.Refund(draw)
-			if len(cleared) > 0 && cleared[0].Count > 0 {
-				clearedNow = append(clearedNow, pendingUnmark{extent: e, version: cleared[0].Newest})
+			if cleared.Count > 0 {
+				clearedNow = append(clearedNow, pendingUnmark{extent: e, version: cleared.Newest})
 			}
 			return locs, clearedNow, err
 		}
 		c.Account(hd)
-		if len(cleared) == 0 || cleared[0].Count == 0 {
+		if cleared.Count == 0 {
 			c.headroom.Refund(draw)
 			continue
 		}
-		pe := pendingUnmark{extent: e, version: cleared[0].Newest}
+		pe := pendingUnmark{extent: e, version: cleared.Newest}
 		clearedNow = append(clearedNow, pe)
-		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, e, cleared[0].Newest, draw)
+		loc, err := c.appendHeader(s.Tag, id, format.KindUnmark, e, cleared.Newest, draw)
 		if err != nil {
 			return locs, clearedNow, err
 		}
