@@ -2,6 +2,7 @@ package integration
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,6 +122,115 @@ func (l *faultLog) String() string {
 // write, or one torn with no error.
 func (f firedFault) lostRecord() bool {
 	return f.side == "journal" && f.op == kit.OpWrite && (f.tear < 0 || f.tear > 0 && f.err == nil)
+}
+
+// explainsReconcileRefusal reports whether a lost journal record the seed's
+// schedule fired explains a journal's refusal of its shares for an unnamed
+// metadata reconcile. A debt that is unaccounted for or names no range is
+// explained by any lost record whose key names a segment, since no range ties
+// it to one; one naming ranges only by a lost record in one of them.
+func (l *faultLog) explainsReconcileRefusal(unaccounted bool, ranges map[uint64]bool) bool {
+	for _, f := range l.since(0) {
+		if !f.lostRecord() {
+			continue
+		}
+		seg, ok := faultSegment(f.key)
+		if !ok {
+			continue
+		}
+		if unaccounted || len(ranges) == 0 || ranges[seg] {
+			return true
+		}
+	}
+	return false
+}
+
+// faultSegment reads the segment number from a *.seg fault key.
+func faultSegment(key string) (uint64, bool) {
+	name, ok := strings.CutSuffix(key, ".seg")
+	if !ok {
+		return 0, false
+	}
+	seg, err := strconv.ParseUint(name, 10, 64)
+	return seg, err == nil
+}
+
+func TestReconcileRefusalExplainedByLostRecords(t *testing.T) {
+	lost := func(key string) firedFault {
+		return firedFault{side: "journal", op: kit.OpWrite, key: key, tear: sim.Lose}
+	}
+	torn := func(key string) firedFault {
+		return firedFault{side: "journal", op: kit.OpWrite, key: key, tear: 16}
+	}
+	syncErr := firedFault{side: "journal", op: kit.OpSync, key: "00000000000000000006.seg", err: fmt.Errorf("injected")}
+
+	for _, tc := range []struct {
+		name        string
+		faults      []firedFault
+		unaccounted bool
+		ranges      map[uint64]bool
+		want        bool
+	}{
+		{
+			name:   "a lost record in a named range",
+			faults: []firedFault{lost("00000000000000000006.seg")},
+			ranges: map[uint64]bool{6: true},
+			want:   true,
+		},
+		{
+			name:   "a torn record in a named range",
+			faults: []firedFault{torn("00000000000000000006.seg")},
+			ranges: map[uint64]bool{6: true},
+			want:   true,
+		},
+		{
+			name:   "a lost record outside the named ranges",
+			faults: []firedFault{lost("00000000000000000007.seg")},
+			ranges: map[uint64]bool{6: true},
+			want:   false,
+		},
+		{
+			name:        "an unaccounted debt explained by any lost record",
+			faults:      []firedFault{torn("00000000000000000007.seg")},
+			unaccounted: true,
+			want:        true,
+		},
+		{
+			name:        "an unaccounted debt ignores named ranges",
+			faults:      []firedFault{lost("00000000000000000007.seg")},
+			unaccounted: true,
+			ranges:      map[uint64]bool{6: true},
+			want:        true,
+		},
+		{
+			name:   "a debt naming no range explained by any lost record",
+			faults: []firedFault{lost("00000000000000000007.seg")},
+			want:   true,
+		},
+		{
+			name:   "a failed sync alone",
+			faults: []firedFault{syncErr},
+			want:   false,
+		},
+		{
+			name:   "no fault",
+			faults: nil,
+			want:   false,
+		},
+		{
+			name:        "a lost record with a non-segment key",
+			faults:      []firedFault{lost("other")},
+			unaccounted: true,
+			want:        false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &faultLog{fired: tc.faults}
+			if got := l.explainsReconcileRefusal(tc.unaccounted, tc.ranges); got != tc.want {
+				t.Errorf("explainsReconcileRefusal() = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 // TestFaultLogUnderConcurrentCalls has many goroutines consult one logged

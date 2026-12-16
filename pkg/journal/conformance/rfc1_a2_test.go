@@ -347,7 +347,9 @@ func TestRFC1A_CrashAfterARemovalRecordCarriedToItsCopy(t *testing.T) {
 // still reads removed from the placement that stands.
 func TestRFC1A_CrashWhileARemovalRecordsUnlinkIsNotDurable(t *testing.T) {
 	const size = 256 << 10
-	f := journaltest.New(t)
+	// The retirement worker is held so the pass itself hands the source over,
+	// rather than claiming it in the gap before the pass does.
+	f := journaltest.NewWithOptions(t, nil, journaltest.HoldRetirements())
 	dv, seg := soleRemovalSource(t, f, 0, journaltest.File(9), size)
 
 	// The pass's reclamation is parked at its unlink-or-rename — the copy is
@@ -376,6 +378,12 @@ func TestRFC1A_CrashWhileARemovalRecordsUnlinkIsNotDurable(t *testing.T) {
 	}
 	if copySeg == 0 {
 		t.Fatal("the journal owns no segment beside the parked source, want the carried copy's segment")
+	}
+	// A spare make runs its own directory sync; let the pool go idle so no
+	// sync already past its fault check can make the unlink durable after the
+	// drop is armed.
+	if err := f.WaitPoolIdle(t.Context()); err != nil {
+		t.Fatalf("the spare pool did not go idle: %v", err)
 	}
 	f.Drop(kit.OpSyncDir, "*")
 	unlink.Release()
