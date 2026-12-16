@@ -1327,8 +1327,8 @@ each direction on its own:
   below the floor ([§2.4](#2.4%20Every%20transfer%20terminates%2C%20and%20reports)), and a local error is about this host; none of
   them counts;
 - **a direction made unhealthy by the failure window recovers only on evidence
-  about that store in that direction:** a successful transfer, or a probe of that
-  direction against the store's own namespace. The shared probe passed the whole
+  about that store in that direction:** a probe of that direction against the
+  store's own namespace. The shared probe passed the whole
   time the window was failing, so its passing again proves nothing; letting it
   clear the state would flap the store between unhealthy and healthy once per
   interval. Such a store is retried once per re-admission backoff, by its own
