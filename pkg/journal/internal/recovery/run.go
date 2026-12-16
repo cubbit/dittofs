@@ -92,15 +92,15 @@ type Deps struct {
 	Retire func(id core.SegmentID, reason segment.Reason) (segment.Retirement, error)
 
 	// DrawReserve hands back one spare of the pool's repack reserve whose id
-	// is above floor, the one class an open's copies draw on — a ready one
+	// is above floor, the first class an open's copies draw on — a ready one
 	// that clears the floor, else a low one renamed above every id the
-	// directory held, which needs no new space: the journal the open built
-	// answers it with its pool's own take of that class, so the emptying
-	// draws on the pool the assembled journal runs rather than a list
-	// recovery keeps for itself. Its error — the pool's refusal when no
-	// spare of the class is ready and none can be made, or the wait's word
-	// for why the refill stopped — is the open's when it answers a draw. Nil
-	// is no emptying, the same refusal as Liveness's.
+	// directory held, which needs no new space, with the headroom and then
+	// a spare made past the maximum behind it. The journal the open built
+	// answers it with its core's TakeReserve, so the emptying draws on the
+	// pool the assembled journal runs rather than a list recovery keeps for
+	// itself. Its error — a stopped pool, an ended context, or the device's
+	// refusal of the past-limit make — is the open's when it answers a draw.
+	// Nil is no emptying, the same refusal as Liveness's.
 	DrawReserve func(floor core.SegmentID) (core.SegmentID, error)
 
 	// EndDeferral ends one deferred loss whose record the emptying copied

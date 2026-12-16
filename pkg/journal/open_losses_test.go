@@ -322,6 +322,83 @@ func TestOpenAtItsMaximumEndingASegmentOpens(t *testing.T) {
 	}
 }
 
+// TestOpenAtItsMaximumWithOneSpareEndingASegmentOpens holds the emptying at
+// the limit where the only spare is the reconcile spare: the open ends a
+// segment whose records it must carry, and the copy makes its own spare past
+// the maximum when no reserve or headroom spare can be made, leaving the
+// reconcile spare whole and the journal within the maximum once the source is
+// unlinked.
+func TestOpenAtItsMaximumWithOneSpareEndingASegmentOpens(t *testing.T) {
+	f := seededJournal(t)
+	seg := core.SegmentID(941)
+	plantEndedSegment(t, f, seg)
+	plantSealedBytes(t, f, format.SegmentName(950), make([]byte, openSegmentCap))
+	maxBytes := int64(len(f.segmentFileNames(t))) * openSegmentCap
+
+	j2, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(func(s *Settings) { s.MaxBytes = maxBytes })...)
+	if err != nil {
+		t.Fatalf("the reopen at the maximum %d with one spare and an ended segment answered %v, want it open", maxBytes, err)
+	}
+	t.Cleanup(func() {
+		if err := j2.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the reopened journal: %v", err)
+		}
+	})
+	if slices.Contains(f.segmentFileNames(t), format.SegmentName(seg)) {
+		t.Fatalf("the ended segment %d is still on disk after the open, want it unlinked by the emptying", seg)
+	}
+	if got := j2.Stats().ReconcileSpares; got != 1 {
+		t.Fatalf("ReconcileSpares = %d after the open, want 1: the copy did not spend the reconcile spare", got)
+	}
+	h := shareOf(t, j2, ownerTag)
+	p := make([]byte, 64)
+	n, missing, _, _, err := h.ReadAt(t.Context(), fileOf(2), 0, p)
+	if err != nil || n != 64 || len(missing) != 0 {
+		t.Fatalf("reading the records the ended segment held: n %d, missing %+v, err %v, want both served whole from the copy", n, missing, err)
+	}
+	if got := j2.Stats().UsedBytes; got > maxBytes {
+		t.Fatalf("the reopened journal's UsedBytes = %d, want at most the maximum %d", got, maxBytes)
+	}
+	if got := int64(len(f.segmentFileNames(t))) * openSegmentCap; got > maxBytes {
+		t.Fatalf("the reopened journal's files hold %d bytes, want at most the maximum %d", got, maxBytes)
+	}
+}
+
+// TestOpenOverItsMaximumWithOneSpareEndingASegmentOpens holds the emptying
+// over a directory already above its maximum, as a carried probe spare or a
+// lowered maximum leaves it: with the one spare in the reconcile class, the
+// copy still makes a spare outside every limit, empties the ended segment,
+// and serves its records.
+func TestOpenOverItsMaximumWithOneSpareEndingASegmentOpens(t *testing.T) {
+	f := seededJournal(t)
+	seg := core.SegmentID(941)
+	plantEndedSegment(t, f, seg)
+	plantSealedBytes(t, f, format.SegmentName(950), make([]byte, openSegmentCap))
+	maxBytes := int64(len(f.segmentFileNames(t))-1) * openSegmentCap
+
+	j2, err := Open(t.Context(), f.dir, Version{}, f.id, nil, f.opts(func(s *Settings) { s.MaxBytes = maxBytes })...)
+	if err != nil {
+		t.Fatalf("the reopen over the maximum %d with one spare and an ended segment answered %v, want it open", maxBytes, err)
+	}
+	t.Cleanup(func() {
+		if err := j2.Close(); err != nil && !errors.Is(err, ErrClosed) {
+			t.Errorf("close the reopened journal: %v", err)
+		}
+	})
+	if slices.Contains(f.segmentFileNames(t), format.SegmentName(seg)) {
+		t.Fatalf("the ended segment %d is still on disk after the open, want it unlinked by the emptying", seg)
+	}
+	if got := j2.Stats().ReconcileSpares; got != 1 {
+		t.Fatalf("ReconcileSpares = %d after the open, want 1: the copy did not spend the reconcile spare", got)
+	}
+	h := shareOf(t, j2, ownerTag)
+	p := make([]byte, 64)
+	n, missing, _, _, err := h.ReadAt(t.Context(), fileOf(2), 0, p)
+	if err != nil || n != 64 || len(missing) != 0 {
+		t.Fatalf("reading the records the ended segment held: n %d, missing %+v, err %v, want both served whole from the copy", n, missing, err)
+	}
+}
+
 // TestOpenWhoseReserveIsEmptyAtTheCopyWaitsForTheReserveAlone holds the
 // open's draw at a maximum that leaves the content class short: the
 // directory holds no spare when the reopen starts, so the copy draws before

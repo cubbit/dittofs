@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 
@@ -118,6 +119,62 @@ func (f *failedFixture) settled(t *testing.T, st *State) {
 			t.Errorf("the failed extent at %d serves seq %d, want nothing: a failed record is never served", off, p.Seq)
 		}
 	}
+}
+
+// TestEarlySealedHolderEmptiesIntoAnEarlySealedCopy holds the copy's own
+// sealed shape for an early-sealed source: the source is accounted below the
+// cap, so its copy is sealed early at the records' own end rather than at the
+// cap, and the footprint does not grow past what the source's unlink frees.
+func TestEarlySealedHolderEmptiesIntoAnEarlySealedCopy(t *testing.T) {
+	f := newFailedFixture(t)
+	st, h := f.open(t)
+	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying: %v", err)
+	}
+	h.settle(t)
+	f.settled(t, st)
+	placed, ok := st.Rebuilt.Index.Lookup(f.file, f.survOff)
+	if !ok || placed.Record.Segment == 5 {
+		t.Fatalf("the survivor serves %+v (%v), want it from the copy", placed, ok)
+	}
+	target := placed.Record.Segment
+	if st.Assembled.Set.SealedFull(target) {
+		t.Errorf("the copy target %d is sealed full, want it early-sealed at the records' end as its source was", target)
+	}
+	if state, err := st.Assembled.Set.State(target); err != nil || state != segment.Sealed {
+		t.Errorf("the copy target %d is in state %v (err %v), want Sealed", target, state, err)
+	}
+	row, ok := st.Assembled.Set.Row(target)
+	if !ok {
+		t.Fatalf("the copy target %d is not in the assembled ledger", target)
+	}
+	if row.Size >= st.Assembled.Set.Cap() {
+		t.Errorf("the copy target %d is accounted at %d, want below the cap %d", target, row.Size, st.Assembled.Set.Cap())
+	}
+	bs, derr := f.r.seam.Durable(format.SegmentName(target))
+	if derr != nil {
+		t.Fatalf("read the copy target %d: %v", target, derr)
+	}
+	if int64(len(bs)) != row.Size {
+		t.Errorf("the copy target %d is %d bytes on disk and accounted at %d, want them equal", target, len(bs), row.Size)
+	}
+}
+
+// TestEarlySealTailFailureUsesTheSealedTarget holds the early-sealed copy
+// path when the tail cut fails: the marker, footer and trailer are durable
+// at the trailer's end, so the target is used at the cap the seal reports
+// and never retried into a duplicate sealed copy.
+func TestEarlySealTailFailureUsesTheSealedTarget(t *testing.T) {
+	f := newFailedFixture(t)
+	st, h := f.open(t)
+	if err := f.r.seam.Schedule(kit.Failing(kit.OpTruncate, "*", 1, syscall.EIO)); err != nil {
+		t.Fatalf("schedule the truncate failure: %v", err)
+	}
+	if err := Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying over a failed early tail cut: %v", err)
+	}
+	h.settle(t)
+	f.settled(t, st)
 }
 
 // TestSealedHolderOfAFailedRecordIsEmptied holds the emptying at its own

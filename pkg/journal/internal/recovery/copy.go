@@ -42,6 +42,17 @@ type copier struct {
 	deps     Deps
 	identity core.JournalID
 
+	// early seals the target early, at the records' end, rather than full at
+	// the cap: the emptying sets it when its source is an early-sealed
+	// segment, so the copy is accounted near the source's own size rather
+	// than a full cap.
+	early bool
+
+	// sealedSize is the size the target was sealed at, the cap for a full
+	// seal and the trailer's end for an early one; the emptying shrinks the
+	// continued ledger's row to it.
+	sealedSize int64
+
 	// draw hands back one spare this copy may take. Its error answers a
 	// shortage — no spare ready and none to be made — or the device's own
 	// word for why none may be taken, and is the answer the copy returns
@@ -165,16 +176,16 @@ func (c *copier) copy(ctx context.Context, recs []copyInput) (target core.Segmen
 // writeTarget writes the encoded records into the spare id, which no stream
 // owns, and seals it there: the segment's header then every record
 // contiguously from the first record slot in one write, then the seal
-// writer's own two syncs carrying first the records to the device and then
-// the marker, the footer and the trailer. The seal's marker ends the file
-// where its records end, and the full seal puts the trailer in the cap's last
-// bytes, so the cap-sized spare needs no truncation. A write or sync that
-// fails ends the target in the seal writer's own ledger — the throwaway set
-// this write builds, whose end never reaches the rebuilt state — and the
-// phase ends it in the rebuilt fates once its retry lands, before the error
-// answers — a failed segment, never sealed — for a segment whose bytes the
-// device never took whole is one no marker may speak for. at answers the
-// offset each record landed at, aligned with recs.
+// writer's own syncs carrying first the records to the device and then the
+// marker, the footer and the trailer. A full seal puts the trailer in the
+// cap's last bytes, so the cap-sized spare needs no truncation; an early one
+// cuts the tail and accounts the target at the trailer's end. A write or
+// sync that fails ends the target in the seal writer's own ledger — the
+// throwaway set this write builds, whose end never reaches the rebuilt state
+// — and the phase ends it in the rebuilt fates once its retry lands, before
+// the error answers — a failed segment, never sealed — for a segment whose
+// bytes the device never took whole is one no marker may speak for. at
+// answers the offset each record landed at, aligned with recs.
 func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodies []format.RecordBody) ([]int64, error) {
 	// The ledger the seal writer hands its steps: a spare accounted at its
 	// cap, taken as the segment it becomes for this one write, and ended by
@@ -227,7 +238,15 @@ func (c *copier) writeTarget(id core.SegmentID, recs []format.RecordHeader, bodi
 		// The seal's own syncs are the copy's proof: nothing of this open
 		// reports them further, for no durability layer runs at recovery, and
 		// the sealed target itself is what a later open reads whole.
-		_, err = segment.WriteSeal(set, ref, c.identity, id, marker, entries, false, func(core.SegmentID, int64) {}, nil)
+		var res segment.SealResult
+		res, err = segment.WriteSeal(set, ref, c.identity, id, marker, entries, c.early, func(core.SegmentID, int64) {}, nil)
+		if err == nil {
+			// An early seal whose tail cut or cut sync failed still holds the
+			// sealed marker and catalog at the trailer's end: the target is
+			// used at the cap size the seal reported, never retried into a
+			// duplicate.
+			c.sealedSize = res.Size
+		}
 	}
 	ref.Release()
 	if serr := cache.Shutdown(); err == nil {
