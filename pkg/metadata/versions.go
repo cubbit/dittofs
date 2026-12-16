@@ -100,9 +100,11 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 		// decision: the floor applies from removedFrom to the end of e, not
 		// only where the newest removal reached: content past a deallocation's
 		// or clone's end older than removedThrough is floored too. The over-drop
-		// costs a reported Lost, never a stale read, so it is preferred to
-		// keeping pre-removal bytes. Overturned by a per-file record of each
-		// removal's range kept until the journal holds nothing older under it.
+		// costs a reported loss, never a stale read: dropping a floored piece
+		// resolves through metadata — a ref, a hole, past end or Lost — or
+		// keeps it retained under a snapshot hold. Overturned by a per-file
+		// record of each removal's range kept until the journal holds nothing
+		// older under it.
 		cut(removedFrom)
 	}
 	slices.Sort(cuts)
