@@ -250,7 +250,9 @@ the counters T5.5 keeps as E3's D11 does.
   others. A window-tripped store ignores shared evidence (R14), and is re-admitted by its own
   probes (D3). A zero key makes a group of one, whose shared probe is therefore its own. `next`'s
   `decision:` states which results reach it as `probeOwn`: an own probe, the shared probe's result
-  for the store it called while that store is own-evidence, and the verdict below. When
+  for the store it called while that store is own-evidence, and the verdict below. Such a called
+  store is left out of the hold and the verdict, and its own probes, kept on `ownProbeAt`'s
+  schedule, are skipped only while it is the store the shared probe calls. When
   the oldest store is unregistered the next one takes over.
   Since every probe reads a store's own namespace (RFC 4 §4.7), a failed shared pair may be the
   representative's prefix alone. So before a failed pair counts as shared, the slot probes the
@@ -270,8 +272,9 @@ the counters T5.5 keeps as E3's D11 does.
   1. the shared probe, when it is due: the interval has run, D5 sends a pair's second probe at
      once (R8), or a transfer failure asked for one (D6);
   2. the second own probe of a store whose first own probe just passed;
-  3. own probes due, earliest due first: a window-tripped store's falls due when its backoff
-     runs out, and again one backoff after each own probe that fails. They run only while the
+  3. own probes due, earliest due first, except the store the shared probe calls: a
+     window-tripped store's falls due when its backoff runs out, and again one backoff after
+     each own probe that fails. They run only while the
      group's last shared result passed.
 
   What queues and what it costs:
@@ -418,7 +421,7 @@ internal/node/content/
   }
   type effect struct {
       turnedUnhealthy, turnedHealthy bool
-      ownProbeAt                     time.Duration // for an own-evidence store, when its next own probe falls due; 0 keeps the schedule, turnedHealthy drops it
+      ownProbeAt                     time.Duration // for an own-evidence store, when its next own probe falls due, skipped while it is the store the shared probe calls; 0 keeps the schedule, turnedHealthy drops it
   }
   func next(s dirState, e event, now time.Duration) (dirState, effect)
   ```

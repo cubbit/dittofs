@@ -9,7 +9,7 @@ import (
 
 // dirState is one store's health in one direction (RFC 3 §2.8). Times are
 // the clock's Elapsed; only next changes it, and newDirState makes it: the
-// zero value's n of zero is no backoff.
+// zero value is not a state, since backoff needs n of at least one.
 type dirState struct {
 	unhealthy bool
 	// byWindow marks a direction turned by its own evidence: the failure
@@ -59,8 +59,9 @@ type effect struct {
 	turnedUnhealthy, turnedHealthy bool
 	// ownProbeAt is, after a turn by own evidence or an own probe's result
 	// while only own probes re-admit, when the next own probe falls due; 0
-	// keeps the schedule the caller has, and turnedHealthy drops it. Elapsed is above zero by the time a
-	// probe ends, since the first runs an interval after registration.
+	// keeps the schedule the caller has, and turnedHealthy drops it. Elapsed
+	// is above zero by the time a probe ends, since the first runs an
+	// interval after registration.
 	ownProbeAt time.Duration
 }
 
@@ -86,8 +87,8 @@ func (s dirState) ownDue(at time.Duration) effect {
 // before any other error, since it wraps ErrTransient. Every other probe
 // error fails, a get probe's ErrNotFound included. Two consecutive failures
 // turn a healthy direction, the second's error its cause, as does one failed
-// own verdict; two consecutive
-// passes re-admit an unhealthy one once its backoff has run.
+// own verdict; two consecutive passes re-admit an unhealthy one once its
+// backoff has run.
 //
 // A direction turned by its own evidence ignores shared evidence: the shared
 // probe passing says nothing of this store's namespace. Its turn and every
@@ -99,19 +100,21 @@ func (s dirState) ownDue(at time.Duration) effect {
 // its own evidence: an own re-admission probe; the shared probe's result for
 // the store it called, while that store is own-evidence, a zero key's group
 // of one included; and the verdict that a failed shared pair was the called
-// store's alone. The caller picks the kind when the result arrives. A called
-// store that is own-evidence takes each result as probeOwn at once, is left
-// out of the hold and the verdict below, and has no own probe queued from
-// ownProbeAt, since the shared probe is its own probe. Every other shared or
-// check result is probeShared, so an outage the whole key sees turns and
-// re-admits every member by shared evidence and queues no own probe. The
-// caller holds a failed shared pair until its check probe ends: if the check
-// fails, the pair and the check go to every member as probeShared; if it
-// passes, the check goes to every member but the called store, which gets
-// the verdict instead, carrying the pair's second error. The verdict stands for a pair the check confirmed, so
-// a failed probeOwn turns a healthy direction at once, and marks an
-// unhealthy one, as its own evidence. Revisit if a check probe's failure is
-// ever to count against the store it called.
+// store's alone. The caller picks the kind when the result arrives. Every
+// other shared or check result is probeShared, so an outage the whole key
+// sees turns and re-admits every member by shared evidence and queues no own
+// probe. The caller holds a failed shared pair until its check probe ends: if
+// the check fails, the pair and the check go to every member as probeShared;
+// if it passes, the check goes to every member but the called store, which
+// gets the verdict instead, carrying the pair's second error. A called store
+// that is own-evidence takes each result as probeOwn at once and is left out
+// of the hold and the verdict. The caller always keeps the schedule
+// ownProbeAt sets, and skips a due own probe only while the store is the one
+// the shared probe calls, so a store the shared role leaves is probed on its
+// schedule. The verdict stands for a pair the check confirmed, so a failed
+// probeOwn turns a healthy direction at once, and marks an unhealthy one, as
+// its own evidence. Revisit if a check probe's failure is ever to count
+// against the store it called.
 //
 // decision: a run of own passes is not broken by the shared results that
 // arrive between them, which an own-evidence direction ignores, so its pair
