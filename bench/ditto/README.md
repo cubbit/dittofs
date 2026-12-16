@@ -199,8 +199,11 @@ Every target's mount goes through `force_unmount` (`unmount.sh`): a forced unmou
 mount it could not take, its client shut down through `/sys/fs/nfs/<major:minor>/shutdown` and a
 second forced unmount; then a lazy one. `unmount_test.sh` runs in `lint-repo`. The end-to-end
 check needs root and the kernel's NFS server, so it runs on bench, the benchmark host, by hand
-or as a queued job. Run by a user other than root, it runs itself again under `sudo -n` when
-sudo lets it run this script without a password, and exits 75 as not run when sudo refuses:
+or as a queued job. Run by a user other than root, it first runs itself under `sudo -n` with
+`--can-sudo`, which only checks that it is root, then again under `sudo -n` with no arguments
+for the test; when sudo refuses the check, it exits 75 as not run. A sudoers rule that allows
+only this script names its path alone, which allows both commands; a rule that pins its
+arguments has to allow `--can-sudo` and no arguments:
 
 ```sh
 bench/ditto/unmount_root_test.sh
