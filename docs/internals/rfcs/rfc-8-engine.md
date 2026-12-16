@@ -4512,8 +4512,19 @@ enough to exhaust the local device's write cache.
 in-process layer, not RFC 17/19/20's kernel-client rows), which carries RFC 0 §1.4's
 single-node checks, and in `integration` where a row needs a metadata or remote store's
 container. The engine's own conformance suite, planned for §15's rows, joins them with the
-engine's first package. No suite runs yet §15.4's benchmarks or the rows that need a second
-node or a shard move.
+engine's first package. The crash-and-restart soak `engine-soak` runs a fixed list of seeds on
+pull requests. It is not §6.3's offload soak row, which no suite runs yet. Each seed is four
+rounds of the composed engine over the real journal, under seeded faults: a journal write lost or
+torn now and then, one failed sync and one failed store transaction. Each round ends in a
+restart, clean or after a crash. The option `engine-soak/long` runs seeds 1 to 40 nightly. A seed
+on the [quarantine list](rfc-29-test-harness.md#4.7%20Grading%3A%20known%20failures%2C%20expected%20skips%2C%20quarantine%2C%20retries)
+still runs and is graded, but its failure never fails a run. Each seed that reaches its last round
+also checks growth: from the end of the first round to the end of the last, goroutines may grow by
+at most 2, descriptors by at most 10 and the live heap by at most 1 MiB. The heap is not checked
+under the race detector. A seed that stops early at the fail-stop its schedule asks for has no
+last round, so it does not check growth. `engine-bench` is not run automatically: it runs B5, B7
+and B9 on a directory named by DITTOFS_BENCH_DIR, four counts by default. No suite yet runs the
+other §15.4 benchmarks (B1 to B4, B6 and B8), or the rows that need a second node or a shard move.
 
 ## 16. Open questions
 
