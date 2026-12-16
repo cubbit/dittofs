@@ -35,7 +35,7 @@ func defaultVMSpec() vmSpec {
 	}
 	return vmSpec{
 		Zone:    env("SCW_ZONE", "fr-par-1"),
-		Type:    env("SCW_INSTANCE_TYPE", "POP2-8C-32G"), // the #1432 baseline shape
+		Type:    env("SCW_INSTANCE_TYPE", "POP2-8C-32G"), // the baseline runs' shape
 		Image:   env("SCW_IMAGE", "ubuntu_noble"),
 		RootVol: env("SCW_ROOT_VOLUME", "sbs:100GB:5000"), // ample scratch
 		Name:    env("SCW_NAME", ""),                      // timestamped if empty

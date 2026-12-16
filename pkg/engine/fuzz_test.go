@@ -435,7 +435,7 @@ func (s *faultState) crashed() {
 //
 // decision: a deallocate of a tail the store has not recorded is skipped while
 // the store fails, because a crash after it leaves the file shorter (an engine
-// bug, issue #6499). Delete this guard when that is fixed; the seed then
+// bug). Delete this guard when that is fixed; the seed then
 // becomes its regression test.
 func tailOverUnrecordedSize(size, recorded, off, length int) bool {
 	// A range that starts past the end takes no byte of the file.

@@ -38,7 +38,7 @@ func SizeBytes(s string) int64 {
 // <name>.fio. Kept as an explicit list (not a dir scan) so --workloads
 // selection and `list` have a stable, ordered set.
 //
-// metadata runs FIRST, before any write-heavy workload (#1739). The warm pass
+// metadata runs FIRST, before any write-heavy workload. The warm pass
 // runs every workload sequentially against one live server/mount, so if metadata
 // ran last it would measure creates while the block syncer is still draining the
 // GBs of async S3 backlog that seq-write/rand-write/mixed queued — IO-wait

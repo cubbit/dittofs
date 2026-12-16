@@ -151,7 +151,7 @@ func (s *Stream) endLocked(cause EndCause, err error) (core.SegmentID, bool) {
 // and the roll that could start one waits on this very record.
 //
 // decision: the wait covers the later slots, a superset of the ones before
-// the failed slot, because RFC 28 §4.2's zero-slot row and epic 6's window
+// the failed slot, because RFC 28 §4.2's zero-slot row and the durability window
 // require the record of the append that completed after the failure to be in
 // the window the durability code reads: an event handed over while a later
 // slot still writes would leave an acknowledged record out of the window, and

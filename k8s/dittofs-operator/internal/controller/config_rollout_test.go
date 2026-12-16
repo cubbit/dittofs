@@ -31,7 +31,7 @@ func getSTS(t *testing.T, r *DittoServerReconciler) *appsv1.StatefulSet {
 	return sts
 }
 
-// TestLoggingChangeRollsPod is the #1319 acceptance: a config-only logging change
+// TestLoggingChangeRollsPod checks that a config-only logging change
 // re-renders the config and flips the pod-template config-hash annotation so the
 // StatefulSet rolls. Generation bumps on the spec edit, which alone is enough.
 func TestLoggingChangeRollsPod(t *testing.T) {

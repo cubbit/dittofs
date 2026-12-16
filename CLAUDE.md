@@ -422,7 +422,9 @@ n := entry3Min + (len(name)+xdrUnit-1)&^(xdrUnit-1)
   the code itself. Never reference things external to the code: no issue/PR
   numbers, no CI/runner/OS names, no phase/plan/epic/subtask/requirement/decision
   IDs (E3, T4.2, R13, S2, D1). Those belong in commit messages, PR descriptions,
-  or `.planning/`, not in source.
+  or `.planning/`, not in source. `test/no-comment-references.sh` in `lint-repo`
+  fails an issue or pull request number, a subtask ID, an epic by number or a
+  `.planning/` path in a Go comment; the one-letter IDs it leaves to review.
 
 ### `ponytail:` markers
 

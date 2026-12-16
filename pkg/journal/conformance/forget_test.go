@@ -423,7 +423,7 @@ func TestRFC1C_ForgetRules(t *testing.T) {
 		// Delete and settle at its own version: the file holds nothing and no
 		// marker answers a Since, but its owner tag stands while its records
 		// ride their segments — the shape a full Release of every extent will
-		// give too, once epic 9b lands it.
+		// give too.
 		dv, err := th.Delete(t.Context(), fid)
 		stub(t, "Delete", err)
 		if err != nil {

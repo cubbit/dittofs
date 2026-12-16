@@ -2,7 +2,7 @@
 //
 // It wires a fio load-generator driver, a per-cell result schema with crash-safe
 // resume, and a comparison-table report, plus a competitor backend registry,
-// protocol re-export, and SCW cloud orchestration (see issue #1602). The command
+// protocol re-export, and SCW cloud orchestration. The command
 // tree is assembled here from the packages under internal/dfsbench/.
 package main
 

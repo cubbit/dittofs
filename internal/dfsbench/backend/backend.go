@@ -51,7 +51,7 @@ type Backend struct {
 
 	// Tier states the effective durability tier the backend acks writes from, so
 	// the run log makes the apples-to-apples comparison auditable: a competitor
-	// acking from RAM would be the unfair inflation (#1739). The fair cohort is
+	// acking from RAM would be the unfair inflation. The fair cohort is
 	// "durable-to-local + async S3 writeback" (DittoFS default == JuiceFS
 	// --writeback); the re-export layer's knfsd `sync` export keeps NFS/SMB on
 	// that same durable tier. Logged once per system after Setup.

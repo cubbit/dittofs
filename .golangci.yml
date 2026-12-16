@@ -10,5 +10,14 @@ linters:
     - errcheck
     - staticcheck
     - ineffassign
+    - nolintlint
   disable:
     - intrange  # Disable "range over int" modernization suggestions
+  settings:
+    # A //nolint names the linter it silences and says why, after its own //:
+    # //nolint:staticcheck // the reason. Whether each still silences a finding
+    # is not checked: the directives sit in builds this run does not analyse.
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+      allow-unused: true
