@@ -25,8 +25,9 @@ func (s *Server) ResolvePrincipalProgress(context.Context, entity.Operation) api
 // finds the principal op.Params names, by its qualified name or its SID,
 // minting a directory principal no one holds yet, and answers the
 // principal's ID. A spelling no principal holds, or one that does not parse,
-// fails the operation with a *apiv1.Problem naming it; every other error,
-// the directory's ErrUnavailable among them, is retried.
+// fails the operation with a *apiv1.Problem naming it, and a role key this
+// node does not hold fails it too (step.Failure); every other error, the
+// directory's ErrUnavailable among them, is retried.
 func (s *Server) ResolvePrincipalStep(ctx context.Context, op entity.Operation) (step.StepResult, error) {
 	var params apiv1.ResolvePrincipalParams
 	if err := json.Unmarshal(op.Params, &params); err != nil {

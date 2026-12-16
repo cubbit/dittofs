@@ -14,6 +14,7 @@ import (
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
 	"github.com/cubbit/dittofs/pkg/node/apiv1"
 	"github.com/cubbit/dittofs/pkg/secrets/secreterr"
+	"github.com/cubbit/dittofs/pkg/vfs/vfserr"
 )
 
 // TestFailureSortsAStepsError pins the contract a step's error speaks: a
@@ -32,6 +33,10 @@ func TestFailureSortsAStepsError(t *testing.T) {
 		{name: "ErrStepFailed fails as internal", err: fmt.Errorf("%w: bad target", step.ErrStepFailed), fails: true,
 			want: apiv1.Problem{Status: http.StatusInternalServerError, Title: "the operation failed", Detail: "step failed: bad target"}},
 		{name: "a missing role key fails as the API answers it", err: fmt.Errorf("seal: %w: protocol", secreterr.ErrNoRoleKey), fails: true,
+			want: apiv1.Problem{Status: http.StatusConflict, Code: "no_role_key", Title: "the operation failed",
+				Detail: "keys.protocol is not set: the operation's secret is sealed under it; set it and restart the node"}},
+		{name: "a missing role key fails inside a retried error", fails: true,
+			err: fmt.Errorf("%w: bind credential: %w", vfserr.ErrUnavailable, secreterr.ErrNoRoleKey),
 			want: apiv1.Problem{Status: http.StatusConflict, Code: "no_role_key", Title: "the operation failed",
 				Detail: "keys.protocol is not set: the operation's secret is sealed under it; set it and restart the node"}},
 		{name: "wrapped problem fails as itself", err: fmt.Errorf("wrap: %w", coded), fails: true, want: *coded},

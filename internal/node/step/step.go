@@ -61,13 +61,22 @@ func Run(ctx context.Context, s Step, op entity.Operation) (res StepResult, err 
 
 // Failure reports whether err fails the operation a step returned it for,
 // and the problem body recorded as its Error: a *apiv1.Problem as it is, a
-// role key this node does not hold as the management API answers it, any
-// other error wrapping ErrStepFailed as an internal problem carrying its
-// text. Any other error is retried, and Failure answers false.
+// role key this node does not hold with the status and code the management
+// API answers it with, any other error wrapping ErrStepFailed as an internal
+// problem carrying its text. Any other error is retried, and Failure answers
+// false.
 //
 // decision: a missing role key fails the operation rather than being
 // retried, since the keys are read once, when the node is built, so no later
-// turn on this node can find it. Overturned if a running node can take a key.
+// turn on this node can find it, also when the error reaches here wrapped as
+// an unavailable directory's. An operation a restart without the key resumes
+// fails too, though a later start with it could finish it: it is started
+// again by hand. Overturned if a running node can take a key.
+//
+// decision: the problem names keys.protocol without reading the error's role,
+// since a node with no keys.storage is never built, so protocol is the only
+// key a running node can lack. Overturned if a node can start without its
+// storage key.
 //
 // ponytail: of the owners' error values only the missing role key has a
 // code here; another that should fail an operation needs a case of its own.

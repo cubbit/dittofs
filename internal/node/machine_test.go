@@ -235,10 +235,11 @@ func dropSetting(t *testing.T, h *nodetest.Harness, key string) {
 	}
 }
 
-// A join on a node with no protocol key, whose directory record names no bind
-// credential, so the node starts, cannot open or seal a secret of that role:
-// it fails 409 no_role_key, not retryable, naming keys.protocol, rather than
-// being retried for as long as the key is missing, and records no join.
+// A join on a node with no protocol key cannot open or seal a secret of that
+// role. The directory record names no bind credential, since a node refuses to
+// start with one it has no key to open. The join fails 409 no_role_key, not
+// retryable, naming keys.protocol, rather than being retried for as long as
+// the key is missing, and records no join.
 func TestAJoinWithNoProtocolKeyFails(t *testing.T) {
 	m := newMachine(t, true)
 	m.noProtocolKey = true
