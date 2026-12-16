@@ -1368,13 +1368,12 @@ func (w *worker) do(call func() error) error {
 // roundBarrier keeps the workers in step: each finishes one call before any
 // starts the next, so a fast kind cannot spend its whole round budget before
 // a slower kind changes anything. wait reports whether the run should stop;
-// failed releases the others after an error.
+// abort releases the others after an error.
 type roundBarrier struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
 	workers int
 	arrived int
-	gen     int
 	round   int
 	stop    bool
 	floor   int
@@ -1388,31 +1387,32 @@ func newRoundBarrier(workers, floor, max int, allDid func() bool) *roundBarrier 
 	return b
 }
 
-func (b *roundBarrier) wait(failed bool) bool {
+func (b *roundBarrier) wait() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.stop {
 		return true
 	}
-	if failed {
-		b.stop = true
-		b.cond.Broadcast()
-		return true
-	}
-	gen := b.gen
+	round := b.round
 	b.arrived++
 	if b.arrived == b.workers {
 		b.arrived = 0
 		b.round++
-		b.gen++
 		b.stop = b.round >= b.max || (b.round >= b.floor && b.allDid())
 		b.cond.Broadcast()
 		return b.stop
 	}
-	for b.gen == gen && !b.stop {
+	for b.round == round && !b.stop {
 		b.cond.Wait()
 	}
 	return b.stop
+}
+
+func (b *roundBarrier) abort() {
+	b.mu.Lock()
+	b.stop = true
+	b.cond.Broadcast()
+	b.mu.Unlock()
 }
 
 // watchCalls returns true once finished is closed. If a worker's call has
@@ -1495,18 +1495,18 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 		k := r.IntN(files)
 		return hs[k%2], ids[k], journal.Extent{Off: r.Int64N(span/chunk) * chunk, Len: chunk}
 	}
-	// noSpace reports a refusal by a limit that clears as the other workers
-	// repack and retire segments.
-	noSpace := func(err error) bool {
+	// limit reports whether err is a NoSpaceError naming one of want.
+	limit := func(err error, want ...journal.Limit) bool {
 		var ns *journal.NoSpaceError
-		return errors.As(err, &ns)
+		return errors.As(err, &ns) && slices.Contains(want, ns.Limit)
 	}
 	kinds := map[string]func(r *rand.Rand, w *worker) error{
 		"write": func(r *rand.Rand, w *worker) error {
 			h, id, e := pick(r)
 			return w.do(func() error {
 				_, err := tryWrite(t, h, id, e.Off, pattern(fmt.Sprint("w", r.Uint64()), chunk))
-				if noSpace(err) {
+				if limit(err, journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
+					journal.LimitVersion, journal.LimitSpare, journal.LimitHeadroom) {
 					return nil // full while repack catches up
 				}
 				return named("WriteAt", err)
@@ -1527,7 +1527,7 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 					return named("ReadAt", err) // nothing whole to release
 				}
 				if err := h.MarkOffloaded(t.Context(), id, []journal.Extent{e}, held[0].Version, held[0].Version); err != nil {
-					if noSpace(err) {
+					if limit(err, journal.LimitHeadroom) {
 						return nil // full while repack catches up
 					}
 					return named("MarkOffloaded", err)
@@ -1536,7 +1536,7 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 				if errors.Is(err, journal.ErrNotOffloaded) {
 					return nil // overwritten since the mark
 				}
-				if noSpace(err) {
+				if limit(err, journal.LimitHeadroom, journal.LimitIndex) {
 					return nil // full while repack catches up
 				}
 				if err == nil {
@@ -1562,7 +1562,8 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 				if errors.Is(err, journal.ErrStaleFill) {
 					return nil // written since the read
 				}
-				if noSpace(err) {
+				if limit(err, journal.LimitShare, journal.LimitJournal, journal.LimitIndex,
+					journal.LimitSpare, journal.LimitHeadroom) {
 					return nil // full while repack catches up
 				}
 				if err == nil {
@@ -1576,6 +1577,9 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 				freed, err := j.Repack(t.Context(), 2*journaltest.FixtureSegmentCap, journal.RepackScope{})
 				if freed > 0 {
 					done["repack"].Add(1)
+				}
+				if limit(err, journal.LimitSpare) {
+					return nil // reserve spare refills off path
 				}
 				return named("Repack", err)
 			})
@@ -1592,7 +1596,6 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 	// names. The calls in flight stay bounded by the watchdog either way.
 	// Overturned by a kind whose failure a later round can clear.
 	const maxRounds = 20 * rounds
-	var settled atomic.Bool
 	type job struct {
 		w    *worker
 		kind func(*rand.Rand, *worker) error
@@ -1613,14 +1616,13 @@ func TestRFC1B_NoDeadlock(t *testing.T) {
 	for _, j := range jobs {
 		wg.Go(func() {
 			<-start
-			for !settled.Load() {
+			for {
 				if err := j.kind(j.r, j.w); err != nil {
-					settled.Store(true)
 					j.w.err = err
-					barrier.wait(true)
+					barrier.abort()
 					return
 				}
-				if barrier.wait(false) {
+				if barrier.wait() {
 					return
 				}
 			}

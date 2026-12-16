@@ -1648,21 +1648,24 @@ func reorderScript(t *testing.T, tb testing.TB, d *driven) (*kit.Hold, []pieced)
 	// waited out, so the unsynced writes are the same on every pass rather
 	// than whatever part of the seal or header had landed.
 	left := entryAt(t, d.f, recs[2].id, writes[2].pieces[0].Off).Location.Segment
-	awaitSealedBehind(t, d, left)
+	if !awaitSealedBehind(d, left) {
+		t.Fatalf("%s: segment %d after its seal behind the roll: %+v, want sealed", d.label, left, ownedSegment(t, d.f, left, d.label))
+	}
 
 	return spares, writes
 }
 
 // awaitSealedBehind waits out the seal a roll left running behind its stream,
 // including the successor's header written once the seal is durable, and
-// checks that the left segment is sealed.
-func awaitSealedBehind(t *testing.T, d *driven, left journal.SegmentID) {
-	t.Helper()
-
+// reports whether the left segment is sealed.
+func awaitSealedBehind(d *driven, left journal.SegmentID) bool {
 	d.f.WaitSeals()
-	if s := ownedSegment(t, d.f, left, d.label); !s.Sealed {
-		t.Fatalf("%s: segment %d after its seal behind the roll: %+v, want sealed", d.label, left, s)
+	for _, s := range d.f.J.Inspect().Segments() {
+		if s.ID == left {
+			return s.Sealed
+		}
 	}
+	return false
 }
 
 // maxReorderedWrites bounds the unsynced seam writes the reordered sweep
@@ -1738,20 +1741,25 @@ func TestAwaitSealedBehindWaitsForTheSuccessorHeader(t *testing.T) {
 		t.Fatalf("precondition: %s: %d unsynced seam writes while the successor's header write is parked, want the script's 3 without the header write", d.label, n)
 	}
 
-	done := make(chan struct{})
+	started := make(chan struct{})
+	done := make(chan bool, 1)
 	go func() {
-		defer close(done)
-		awaitSealedBehind(t, d, left)
+		close(started)
+		done <- awaitSealedBehind(d, left)
 	}()
+	<-started
 	select {
 	case <-done:
 		t.Fatalf("%s: the seal wait returned while the successor's header write was parked, want it to wait for the header", d.label)
-	case <-time.After(200 * time.Millisecond): // bounded wait is the assertion: a wait that returns early closes done at once
+	case <-time.After(200 * time.Millisecond): // bounded wait is the assertion: a wait that returns early sends done at once
 	}
 
 	header.Release()
 	select {
-	case <-done:
+	case sealed := <-done:
+		if !sealed {
+			t.Fatalf("%s: segment %d after its seal behind the roll: %+v, want sealed", d.label, left, ownedSegment(t, d.f, left, d.label))
+		}
 	case <-time.After(backgroundWait):
 		t.Fatalf("%s: the seal wait did not return after the successor's header write was released", d.label)
 	}

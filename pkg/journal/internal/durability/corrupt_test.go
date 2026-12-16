@@ -1134,11 +1134,18 @@ func TestASyncSnapshottingItsCorruptDebtRacesTheQueueNothing(t *testing.T) {
 				if !errors.As(err, &ns) || ns.Limit != core.LimitSpare {
 					break
 				}
-				// The writer and the corrupt-loss worker append on one stream
-				// faster than the pool refills, so a roll may find no spare
-				// ready yet; wait for one and retry as a journal caller does.
-				if err = cr.pool.WaitSpares(context.Background()); err != nil {
-					break
+				// Spares fill off the write path and the loss worker shares
+				// this stream; release the file domain while waiting for the
+				// refill, then retry. A wait can itself name the spare limit
+				// when the loss worker takes the spare it woke for.
+				unlock()
+				err = cr.pool.WaitSpares(context.Background())
+				unlock = cr.d.domains.Lock(f)
+				if err != nil {
+					var short *core.NoSpaceError
+					if !errors.As(err, &short) || short.Limit != core.LimitSpare {
+						break
+					}
 				}
 			}
 			if err == nil {
