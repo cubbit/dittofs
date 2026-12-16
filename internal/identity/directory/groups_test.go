@@ -655,7 +655,7 @@ func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
 			if tc.wantNum && !errors.As(err, &numErr) {
 				t.Errorf("Groups with %s = %v, want it wrapping *strconv.NumError", tc.name, err)
 			}
-			if tc.wantMessage != "" && !strings.Contains(err.Error(), tc.wantMessage) {
+			if tc.wantMessage != "" && (err == nil || !strings.Contains(err.Error(), tc.wantMessage)) {
 				t.Errorf("Groups with %s = %v, want an error containing %q", tc.name, err, tc.wantMessage)
 			}
 			if len(got) != 0 {

@@ -252,6 +252,9 @@ func TestChannelToAnUnreachableControllerIsNoRejection(t *testing.T) {
 			if tc.wantMapper && !strings.Contains(err.Error(), "endpoint mapper") {
 				t.Errorf("Channel to an unreachable endpoint mapper = %v, want an error naming the endpoint mapper", err)
 			}
+			if !tc.wantMapper && strings.Contains(err.Error(), "endpoint mapper") {
+				t.Errorf("Channel to a closing NETLOGON port = %v, want an error from NETLOGON, not the endpoint mapper", err)
+			}
 		})
 	}
 }

@@ -78,19 +78,18 @@ func TestTrustPassword(t *testing.T) {
 			if err != nil {
 				t.Fatalf("trustPassword: %v", err)
 			}
-			plainBytes := utf16Unit*trustPasswordRunes + lengthWord
-			cipher := make([]byte, 0, plainBytes)
+			end := utf16Unit * trustPasswordRunes
+			cipher := make([]byte, 0, end+lengthWord)
 			for _, u := range tp.Buffer {
 				cipher = binary.LittleEndian.AppendUint16(cipher, u)
 			}
 			cipher = binary.LittleEndian.AppendUint32(cipher, tp.Length)
 			plain := crypto.AES_CFB(key, make([]byte, aes.BlockSize), cipher, true)
-			n := binary.LittleEndian.Uint32(plain[utf16Unit*trustPasswordRunes:])
+			n := binary.LittleEndian.Uint32(plain[end:])
 			want := utf16le(pw)
 			if int(n) != len(want) {
 				t.Fatalf("decrypted password length = %d, want %d", n, len(want))
 			}
-			end := utf16Unit * trustPasswordRunes
 			if !bytes.Equal(plain[end-int(n):end], want) {
 				t.Errorf("decrypted password = %x, want %x", plain[end-int(n):end], want)
 			}
