@@ -380,23 +380,24 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		}
 		found := openedFigures{reporting: st.Reporting(), took: cfg.Clock.Elapsed() - started, unnamed: st.Unnamed}
 		deps, state := continueFrom(st, datapath.Deps{
-			FS:              cfg.Storage,
-			Clock:           cfg.Clock,
-			Tracer:          cfg.Tracer,
-			Log:             cfg.Logger,
-			Dir:             dir,
-			Identity:        ff.Identity,
-			Streams:         s.Streams,
-			SegmentCap:      core.SegmentCapOf(s),
-			ExtentLimit:     s.ExtentLimit,
-			Descriptors:     cfg.Budget,
-			Targets:         buildTargets(s),
-			HeadroomRecords: s.HeadroomRecords,
-			MaxBytes:        s.MaxBytes,
-			IdleSealBytes:   s.IdleSealBytes,
-			ConditionSpares: conditionsSpares(cfg.Storage),
-			Check:           probeCheck(dir, cfg),
-			NoRetireStart:   cfg.NoRetireStart,
+			FS:                cfg.Storage,
+			Clock:             cfg.Clock,
+			Tracer:            cfg.Tracer,
+			Log:               cfg.Logger,
+			Dir:               dir,
+			Identity:          ff.Identity,
+			Streams:           s.Streams,
+			SegmentCap:        core.SegmentCapOf(s),
+			ExtentLimit:       s.ExtentLimit,
+			Descriptors:       cfg.Budget,
+			Targets:           buildTargets(s),
+			HeadroomRecords:   s.HeadroomRecords,
+			MaxBytes:          s.MaxBytes,
+			IdleSealBytes:     s.IdleSealBytes,
+			ConditionSpares:   conditionsSpares(cfg.Storage),
+			Check:             probeCheck(dir, cfg),
+			NoRetireStart:     cfg.NoRetireStart,
+			ObserveCallerSync: cfg.ObserveCallerSync,
 		})
 		// The re-append's sealed target reaches the continuation as the
 		// active row its all-zero rebuild scan seeded it with, for no fate
@@ -615,6 +616,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		if cfg.SealsWaitReady != nil {
 			cfg.SealsWaitReady(c)
 		}
+		if cfg.DurabilityReady != nil {
+			cfg.DurabilityReady(c.Durability())
+		}
 		return newRecoveredJournal(c, found), nil
 	}
 
@@ -640,12 +644,13 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 		Descriptors: cfg.Budget,
 		Targets:     buildTargets(s),
 
-		HeadroomRecords: s.HeadroomRecords,
-		MaxBytes:        s.MaxBytes,
-		IdleSealBytes:   s.IdleSealBytes,
-		ConditionSpares: conditionsSpares(cfg.Storage),
-		Check:           probeCheck(dir, cfg),
-		NoRetireStart:   cfg.NoRetireStart,
+		HeadroomRecords:   s.HeadroomRecords,
+		MaxBytes:          s.MaxBytes,
+		IdleSealBytes:     s.IdleSealBytes,
+		ConditionSpares:   conditionsSpares(cfg.Storage),
+		Check:             probeCheck(dir, cfg),
+		NoRetireStart:     cfg.NoRetireStart,
+		ObserveCallerSync: cfg.ObserveCallerSync,
 	}, datapath.State{Counters: counters})
 	if err != nil {
 		// datapath.New takes its own cleanup when a layer below it fails, and
@@ -668,6 +673,9 @@ func Open(ctx context.Context, dir string, floor Version, expect JournalID, mark
 	}
 	if cfg.SealsWaitReady != nil {
 		cfg.SealsWaitReady(c)
+	}
+	if cfg.DurabilityReady != nil {
+		cfg.DurabilityReady(c.Durability())
 	}
 	return newJournal(c), nil
 }

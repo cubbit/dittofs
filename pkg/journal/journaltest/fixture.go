@@ -151,6 +151,12 @@ type Fixture struct {
 	// the first open.
 	seals core.SealsWait
 
+	// dur is the durability layer's idle wait and waiter-sync query the
+	// opened journal handed over; nil until the first open. durMu guards it
+	// because a seam fault callback reads it from a worker goroutine.
+	durMu sync.RWMutex
+	dur   core.DurabilityWait
+
 	// armedFault is the schedule the last FailNext or FailNextFrom armed,
 	// which FaultFired answers over after the seam's fault is gone too.
 	armedFault *sim.Schedule
@@ -305,7 +311,11 @@ func bareFixture(tb testing.TB, fault sim.Fault, segCap int64, set func(*journal
 		journal.WithClock(clock), journal.WithSettings(settings),
 		journal.WithSparesReady(f.takeSparesWait),
 		journal.WithIdlePassReady(f.takeIdlePass),
-		journal.NewOption(func(cfg *core.Config) { cfg.SealsWaitReady = f.takeSealsWait }))...)
+		journal.NewOption(func(cfg *core.Config) {
+			cfg.SealsWaitReady = f.takeSealsWait
+			cfg.DurabilityReady = f.takeDurabilityWait
+			cfg.ObserveCallerSync = true
+		}))...)
 	tb.Cleanup(f.close)
 	return f
 }
@@ -344,6 +354,22 @@ func (f *Fixture) takeIdlePass(w core.IdlePass) { f.idle = w }
 // it built. The fixture keeps the last one, so WaitSeals waits on the journal
 // it opened last.
 func (f *Fixture) takeSealsWait(w core.SealsWait) { f.seals = w }
+
+// takeDurabilityWait is the callback Open hands the durability wait of the
+// journal it built. The fixture keeps the last one, so Quiesce and the
+// synchronous window fault observe the journal it opened last.
+func (f *Fixture) takeDurabilityWait(w core.DurabilityWait) {
+	f.durMu.Lock()
+	f.dur = w
+	f.durMu.Unlock()
+}
+
+// durabilityWait returns the durability wait of the journal open now.
+func (f *Fixture) durabilityWait() core.DurabilityWait {
+	f.durMu.RLock()
+	defer f.durMu.RUnlock()
+	return f.dur
+}
 
 // options returns the journal's options with a view of the seam the next
 // journal opened is the only one to use.
@@ -432,6 +458,9 @@ func (f *Fixture) close() {
 	f.spares = nil
 	f.idle = nil
 	f.seals = nil
+	f.durMu.Lock()
+	f.dur = nil
+	f.durMu.Unlock()
 
 	for _, err := range errs {
 		if err != nil && !errors.Is(err, journal.ErrClosed) {
@@ -863,7 +892,8 @@ func (f *Fixture) FailNextWindow() (journal.SegmentID, bool) {
 
 // failNextWindowInSync is FailNextWindow for the fsync a Sync through a model
 // handle asks for: the segment's other fsyncs pass, among them the one that
-// seals it when a write rolls it.
+// seals it when a write rolls it and the sync bound's timer when a Sync of
+// another stream is in flight.
 //
 // decision: the fsync that seals the segment when a write rolls it passes. A
 // failure there fails the write that rolled it, with the ended segment's
@@ -872,7 +902,10 @@ func (f *Fixture) FailNextWindow() (journal.SegmentID, bool) {
 // segment it ended could not be made durable.
 func (f *Fixture) failNextWindowInSync() (journal.SegmentID, bool) {
 	f.tb.Helper()
-	return f.armWindow(&f.inSync)
+	return f.armWindow(func(seg journal.SegmentID) bool {
+		w := f.durabilityWait()
+		return f.inSync.Load() && w != nil && w.WaiterSync(core.SegmentID(seg))
+	})
 }
 
 // newestSegment returns the segment of the newest held write: the held
@@ -891,8 +924,8 @@ func (f *Fixture) newestSegment() (journal.SegmentID, bool) {
 }
 
 // armWindow arms the segment of the newest held write, failing its fsync only
-// while gate is set when there is one.
-func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
+// while match reports the segment's fsync in scope when match is non-nil.
+func (f *Fixture) armWindow(match func(journal.SegmentID) bool) (journal.SegmentID, bool) {
 	f.tb.Helper()
 
 	seg, found := f.newestSegment()
@@ -908,8 +941,8 @@ func (f *Fixture) armWindow(gate *atomic.Bool) (journal.SegmentID, bool) {
 	if err != nil {
 		f.tb.Fatalf("fixture: fail the sync of %s: %v", name, err)
 	}
-	f.windowArmed.Store(gate != nil)
-	f.Seam.SetFault(staleOnFailure{fault, f.Seam, f, name, gate})
+	f.windowArmed.Store(match != nil)
+	f.Seam.SetFault(staleOnFailure{fault, f.Seam, f, seg, name, match})
 	return seg, true
 }
 
@@ -982,15 +1015,17 @@ const quiesceYields = 1 << 10
 
 // Quiesce returns once the journal's own work is over: no held record a sync
 // mark does not cover sits in a segment that failed, so every failed window
-// has been re-appended and its records repointed, and the seam has been still
-// for quiesceYields yields in a row: no call in flight, none started or
+// has been re-appended and its records repointed, the durability workers have
+// parked with no ready wake or fired sync-bound timer, and the seam has been
+// still for quiesceYields yields in a row: no call in flight, none started or
 // ended. The wait is bounded by quiesceBound.
 //
-// ponytail: the index shows a failed window's re-append, and quiet yields
-// stand for the rest of the journal's background work, a timer's fsync among
-// it, which shows in no state a handle reads. A goroutine not scheduled within
-// them lets its call land in the next step. Wait on the durability worker's
-// pending windows and timers when the journal exposes them.
+// ponytail: the index shows a failed window's re-append and the durability
+// hook shows its workers idle, while quiet yields stand for the remaining
+// background work, a roll seal or a spare make among it, which shows in no
+// state a handle reads. A goroutine not scheduled within them lets its call
+// land in the next step. Wait on the seals and the pool too when every
+// background writer exposes a wait on the fixture.
 func (f *Fixture) Quiesce() {
 	bound := cmp.Or(f.quiesceBound, quiesceBound)
 	if f.settleExhausted.Load() {
@@ -1002,6 +1037,15 @@ func (f *Fixture) Quiesce() {
 	deadline := time.Now().Add(bound)
 	for {
 		if f.settledNow() {
+			if w := f.durabilityWait(); w != nil && bound > 0 && time.Now().Before(deadline) {
+				ctx, cancel := context.WithDeadline(f.tb.Context(), deadline)
+				err := w.WaitIdle(ctx)
+				cancel()
+				if err != nil && !errors.Is(err, core.ErrClosed) {
+					f.settleExhausted.Store(true)
+					return
+				}
+			}
 			last, _ := f.Seam.Activity()
 			quiet := true
 			for range quiesceYields {
@@ -1095,22 +1139,24 @@ func (g gatedFault) At(op string, key []byte) (time.Duration, int, error) {
 
 // staleOnFailure is the fault FailNextWindow sets, making a segment serve its
 // durable image from the moment its fsync is failed: the failure is what makes
-// the page cache of the segment no evidence of what was written. With a gate
-// it consults its rule only while the gate is set.
+// the page cache of the segment no evidence of what was written. With match it
+// consults its rule only while match reports the segment's fsync in scope.
 type staleOnFailure struct {
 	sim.Fault
-	seam *kit.Seam
-	f    *Fixture
-	name string
-	gate *atomic.Bool
+	seam  *kit.Seam
+	f     *Fixture
+	seg   journal.SegmentID
+	name  string
+	match func(journal.SegmentID) bool
 }
 
 func (s staleOnFailure) At(op string, key []byte) (time.Duration, int, error) {
-	if s.gate != nil && !s.gate.Load() {
+	target := op == kit.OpSync && string(key) == s.name
+	if !target || (s.match != nil && !s.match(s.seg)) {
 		return 0, 0, nil
 	}
 	d, n, err := s.Fault.At(op, key)
-	if err != nil && op == kit.OpSync && string(key) == s.name {
+	if err != nil {
 		s.seam.StaleReads(s.name)
 		s.f.noteStale(s.name)
 	}
