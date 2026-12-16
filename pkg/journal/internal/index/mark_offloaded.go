@@ -26,6 +26,9 @@ type Marked struct {
 // delta, as a loss marker's is; a stale drop leaves the segments it empties
 // to the retirement path that owns them, as a corrupt drop's own does.
 // Overturned by a retirement those segments miss.
+//
+// decision: tests alone call MarkOffloaded; production marks one extent at a
+// time through MarkOffloadedOne, so no interface holds this signature up.
 func (ix *Index) MarkOffloaded(tag core.ShareTag, id core.FileID, extents []core.Extent, oldest, newest core.Version) (stale []Piece, marked []Marked, hd HeldDelta, err error) {
 	stale, hd, err = ix.markOffloaded(tag, id, extents, oldest, newest, nil, &marked)
 	return stale, marked, hd, err
@@ -69,6 +72,9 @@ func (ix *Index) markOffloaded(tag core.ShareTag, id core.FileID, extents []core
 // them — the version an unmark record names, so recovery clearing at or
 // below it clears exactly these pieces. It takes the file's lock exclusively
 // and creates no entry, and a file with no entry changes nothing.
+//
+// decision: tests alone call Unmark; production unmarks one extent at a time
+// through UnmarkOne, so no interface holds this signature up.
 func (ix *Index) Unmark(tag core.ShareTag, id core.FileID, extents []core.Extent) (cleared []Marked, hd HeldDelta, err error) {
 	hd, err = ix.unmark(tag, id, extents, nil, &cleared)
 	return cleared, hd, err

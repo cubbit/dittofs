@@ -69,8 +69,8 @@ func (c *Core) Extents(s *Share, id core.FileID) ([]core.Extent, error) {
 	if err := c.checkTag(s, id); err != nil {
 		return nil, err
 	}
-	var placedBuf [4]index.Placed
-	var missingBuf [4]core.Extent
+	var placedBuf [spanScratchPieces]index.Placed
+	var missingBuf [spanScratchPieces]core.Extent
 	placed, _ := c.index.SpanInto(id, core.Extent{Off: 0, Len: 1<<63 - 1}, placedBuf[:0], missingBuf[:0])
 	var out []core.Extent
 	for _, p := range placed {

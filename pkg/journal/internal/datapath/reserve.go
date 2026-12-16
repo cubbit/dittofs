@@ -8,27 +8,18 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
-// Reserve takes, at once, everything writes writes of bytes record bytes in
-// all will need, as the admission takes it: the bytes against the share's
+// ReserveInto takes, at once, everything writes writes of bytes record bytes
+// in all will need, as the admission takes it: the bytes against the share's
 // limit and the journal's maximum, a footer entry and an index entry per
 // piece, one version per write below the version limit, and the spares the
-// bytes roll into from the pool. A reservation is taken once and its writes
-// draw on it through WriteReserved, so an operation that must not fail
-// part-way — a clone's copies — finds every refusal before it changes
-// anything.
+// bytes roll into from the pool, storing the reservation in caller-owned dst.
+// A reservation is taken once and its writes draw on it through WriteReserved,
+// so an operation that must not fail part-way — a clone's copies — finds every
+// refusal before it changes anything.
 //
 // A cancelled ctx and a handle whose close began are refused as WriteAt
 // refuses them; a request of negative bytes or non-positive writes is a
 // caller bug, core.ErrInvalidExtent.
-func (c *Core) Reserve(ctx context.Context, s *Share, bytes int64, writes int) (*capacity.Reservation, error) {
-	r := new(capacity.Reservation)
-	if err := c.ReserveInto(ctx, s, bytes, writes, r); err != nil {
-		return nil, err
-	}
-	return r, nil
-}
-
-// ReserveInto is Reserve storing the reservation in caller-owned dst.
 func (c *Core) ReserveInto(ctx context.Context, s *Share, bytes int64, writes int, dst *capacity.Reservation) error {
 	exit, err := beginCall(ctx, s)
 	if err != nil {

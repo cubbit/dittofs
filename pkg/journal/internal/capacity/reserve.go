@@ -107,6 +107,10 @@ func PiecesFor(bytes int64, writes int, segCap int64) (pieces, spares int) {
 // concurrent take may be refused by room a refused Hold then returns. That
 // fails closed and is accepted, exactly as Take accepts it; the alternative
 // would hold the section across the pool's lock.
+//
+// decision: tests alone call Reserve; production stores its reservation in
+// caller-owned storage through ReserveInto, so no interface holds this
+// signature up.
 func (c *Capacity) Reserve(ctx context.Context, r ReserveRequest) (*Reservation, error) {
 	rs := new(Reservation)
 	if err := c.ReserveInto(ctx, r, rs); err != nil {
@@ -244,17 +248,7 @@ func (c *Capacity) ReserveInto(ctx context.Context, r ReserveRequest, dst *Reser
 	// reservation back whole; the pool's own refusal counts and spans like
 	// every other, and an error that is not a limit's own — the filesystem's
 	// ENOSPC among them — passes through as itself.
-	var hold *segment.Hold
-	var err error
-	embedded := c.cfg.HoldInto != nil
-	if embedded {
-		if err = c.cfg.HoldInto(&dst.holdBuf, spares, 0); err == nil {
-			hold = &dst.holdBuf
-		}
-	} else {
-		hold, err = c.cfg.Hold(spares, 0)
-	}
-	if err != nil {
+	if err := c.cfg.HoldInto(&dst.holdBuf, spares, 0); err != nil {
 		c.releaseAsk(r.Tag, r.Bytes, r.Bytes+footer, idx, versions)
 		if ns := asNoSpace(err); ns != nil {
 			_ = c.refuse(ctx, *ns)
@@ -277,13 +271,10 @@ func (c *Capacity) ReserveInto(ctx context.Context, r ReserveRequest, dst *Reser
 	dst.bytesAsk = charged
 	dst.entries = idx
 	dst.versions = versions
-	dst.hold = hold
+	dst.hold = &dst.holdBuf
 	dst.leftBytes = r.Bytes
 	dst.leftEntries = idx
 	dst.leftVersions = versions
-	if !embedded {
-		dst.holdBuf = segment.Hold{}
-	}
 	return nil
 }
 
@@ -301,7 +292,8 @@ func (c *Capacity) ReserveInto(ctx context.Context, r ReserveRequest, dst *Reser
 // serialising the pool behind a reservation-wide lock, the shape the pool's own
 // holds keep. Overturned by a caller that must run one reservation's writes
 // concurrently, which would take a lock of the reservation around draw and
-// replace together.
+// replace together. A Reservation is never copied: hold points into holdBuf,
+// so a copy would release the same pool hold twice.
 type Reservation struct {
 	c   *Capacity
 	tag core.ShareTag
@@ -315,7 +307,7 @@ type Reservation struct {
 	bytesAsk int64
 	entries  int64
 	versions uint64
-	// holdBuf is the embedded hold storage; hold points at it when HoldInto filled it.
+	// holdBuf is the embedded hold storage hold points at.
 	holdBuf segment.Hold
 	// hold is the pool's hold on the spares the bytes roll into.
 	hold *segment.Hold
@@ -399,6 +391,9 @@ func (r *Reservation) EntriesLeft() int64 {
 // the share may exceed its limit by at most that header per clamped straddling
 // write until a retirement frees the segment. Upgrade to charging the room the
 // append will find, which a reservation cannot know before its writes land.
+//
+// decision: tests alone call Draw; production stores its grant in caller-owned
+// storage through DrawInto, so no interface holds this signature up.
 func (r *Reservation) Draw(payload int64) (*Grant, error) {
 	g := new(Grant)
 	if err := r.DrawInto(payload, g); err != nil {

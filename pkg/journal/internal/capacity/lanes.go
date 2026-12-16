@@ -94,6 +94,11 @@ type lane struct {
 // claimSlot is a covered grant's protection storage, recycled on its lane so
 // the grant stays on the caller's stack. pins and done, guarded by the lane's
 // mu, keep a protector off a recycled slot.
+//
+// decision: freeSlots grows to the lane's peak concurrent covered grants and
+// never shrinks, so recycling keeps the grant on the caller's stack without
+// unbounded storage. A slot returns only when its owner is done and its pins
+// are zero.
 type claimSlot struct {
 	lane  *lane
 	state grantState

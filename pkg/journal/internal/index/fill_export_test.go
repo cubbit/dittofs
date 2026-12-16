@@ -8,12 +8,12 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
 )
 
-// TestFillGapsNetOfHeldAndMarkers: the gaps a fill at v would hold are the
+// TestFillGapsIntoNetOfHeldAndMarkers: the gaps a fill at v would hold are the
 // sub-extents nothing holds, minus what a removal marker above v masks — a
 // marker at v masks nothing — in offset order. A file with no entry holds
 // nothing, so a positive extent comes back whole, and the read creates no
 // entry.
-func TestFillGapsNetOfHeldAndMarkers(t *testing.T) {
+func TestFillGapsIntoNetOfHeldAndMarkers(t *testing.T) {
 	ix := New(1 << 20)
 	id := fid(21)
 	if _, err := ix.WriteRetain(testTag, id, write(10, 10, rec(1, 0), 1), 1); err != nil {
@@ -27,27 +27,27 @@ func TestFillGapsNetOfHeldAndMarkers(t *testing.T) {
 	// Held [10,20), the marker over [30,40) above v: the gaps run around
 	// the piece and around the marker.
 	want := []core.Extent{ext(0, 10), ext(20, 10), ext(40, 10)}
-	if got := ix.FillGaps(id, ext(0, 50), ver(2)); !slices.Equal(got, want) {
-		t.Fatalf("FillGaps = %v, want %v", got, want)
+	if got := ix.FillGapsInto(id, ext(0, 50), ver(2), nil); !slices.Equal(got, want) {
+		t.Fatalf("FillGapsInto = %v, want %v", got, want)
 	}
 
 	// At the marker's own version it masks nothing, so [30,40) is a gap like
 	// any other: only the held piece keeps its two sides apart.
 	want = []core.Extent{ext(0, 10), ext(20, 30)}
-	if got := ix.FillGaps(id, ext(0, 50), ver(5)); !slices.Equal(got, want) {
-		t.Fatalf("FillGaps at the marker's version = %v, want %v", got, want)
+	if got := ix.FillGapsInto(id, ext(0, 50), ver(5), nil); !slices.Equal(got, want) {
+		t.Fatalf("FillGapsInto at the marker's version = %v, want %v", got, want)
 	}
 
 	// A zero-length extent has no gaps.
-	if got := ix.FillGaps(id, ext(3, 0), ver(2)); len(got) != 0 {
-		t.Fatalf("FillGaps of a zero-length extent = %v, want none", got)
+	if got := ix.FillGapsInto(id, ext(3, 0), ver(2), nil); len(got) != 0 {
+		t.Fatalf("FillGapsInto of a zero-length extent = %v, want none", got)
 	}
 
 	// A file with no entry holds nothing: the whole extent is one gap, and
 	// the read leaves the file table as it was.
 	other := fid(22)
-	if got := ix.FillGaps(other, ext(4, 100), ver(0)); !slices.Equal(got, []core.Extent{ext(4, 100)}) {
-		t.Fatalf("FillGaps of a file with no entry = %v, want [4,104)", got)
+	if got := ix.FillGapsInto(other, ext(4, 100), ver(0), nil); !slices.Equal(got, []core.Extent{ext(4, 100)}) {
+		t.Fatalf("FillGapsInto of a file with no entry = %v, want [4,104)", got)
 	}
 	if n := ix.fs.len(); n != 1 {
 		t.Fatalf("file table holds %d entries after the reads, want 1", n)

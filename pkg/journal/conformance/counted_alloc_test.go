@@ -9,11 +9,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/journaltest"
 )
 
-// The allocations per operation of RFC 1 §9.7's counted row: one warm WriteAt, one ReadAt of held
-// bytes and one Stats, counted per call against a pinned bound, so an
-// operation that grows an allocation fails the check. None of it times
-// anything: allocations are the one cost a check can count without a
-// baseline.
+// The allocation bounds of the operations mapped to RFC 1 §9.7's counted row:
+// one warm WriteAt, one ReadAt of held bytes, one Stats and the other hot
+// production calls, counted per call against a pinned bound, so an operation
+// that grows an allocation fails the check. None of it times anything:
+// allocations are the one cost a check can count without a baseline.
 
 const (
 	// Exactly what one warm WriteAt spent when TestCounted_AllocationsPerCall
@@ -34,10 +34,13 @@ const (
 	maxSyncCleanAllocs = 3.0
 	// Exactly what one Reserve and its Close spent.
 	maxReserveAllocs = 1.0
-	// Steady-state fills, marks and unmarks allocate nothing.
-	maxFillAllocs   = 0.0
-	maxMarkAllocs   = 0.0
-	maxUnmarkAllocs = 0.0
+	// Each measured call does its work and appends a record. Fill spends only
+	// the fixture seam's three allocations per record; MarkOffloaded and
+	// Unmark add the header-only encode buffer, liveness registration and
+	// Unmark's durability wait with its pending slices.
+	maxFillAllocs   = 3.0
+	maxMarkAllocs   = 11.0
+	maxUnmarkAllocs = 19.0
 )
 
 // allocRig is the fixture the allocation checks measure against, with the
@@ -95,21 +98,40 @@ func allocsPerCall(t *testing.T, r *allocRig, op string, call func()) float64 {
 	return allocsOf(t, r.f, call)
 }
 
+const (
+	allocsRuns    = 10
+	allocsSamples = 5
+)
+
 // allocsOf waits for f's background work to go quiet and returns the least of
 // five testing.AllocsPerRun samples of call.
 func allocsOf(t *testing.T, f *journaltest.Fixture, call func()) float64 {
 	t.Helper()
 
 	quiet(t, f)
-	least := testing.AllocsPerRun(10, call)
-	for range 4 {
-		least = min(least, testing.AllocsPerRun(10, call))
+	least := testing.AllocsPerRun(allocsRuns, call)
+	for range allocsSamples - 1 {
+		least = min(least, testing.AllocsPerRun(allocsRuns, call))
 	}
 	return least
 }
 
+// The independent operations each measured call of Fill, MarkOffloaded and
+// Unmark works on. Each op consumes one unit per call, so every measured call
+// changes state instead of hitting the no-op path past the first.
+const (
+	// allocWorkOps covers both allocsOf passes the one-added proof test makes
+	// over one closure: each AllocsPerRun call runs the closure once to warm up
+	// and allocsRuns times measured.
+	allocWorkOps    = 2 * allocsSamples * (allocsRuns + 1)
+	allocWorkPiece  = 64
+	allocWorkStride = 2 * allocWorkPiece
+)
+
 // otherAllocRig is the fixture the other production calls are measured on: one
-// file written and synced, so its Sync is clean and its extents are held.
+// file written and synced, so its Sync is clean and its extents are held;
+// beside it, files whose Fill, MarkOffloaded and Unmark calls each have real
+// work to do until allocWorkOps calls have run.
 type otherAllocRig struct {
 	f                                               *journaltest.Fixture
 	syncClean, extents, reserve, fill, mark, unmark func()
@@ -123,6 +145,45 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 	h := f.Share(0)
 	id := journaltest.File(0)
 	write(t, h, id, 0, pattern("counted-clean", countedWrite))
+
+	// Fill's file holds a piece after each gap, so every measured fill finds
+	// a gap beside held content and publishes into an existing file.
+	idFill := journaltest.File(1)
+	fillBuf := pattern("counted-fill", allocWorkPiece)
+	for k := range allocWorkOps {
+		write(t, h, idFill, int64(k)*allocWorkStride+allocWorkPiece, fillBuf)
+	}
+	_, _, _, fillAsOf, err := h.ReadAt(ctx, idFill, 0, nil)
+	if err != nil {
+		stub(t, "ReadAt", err)
+		t.Fatalf("one read of the fill file's change version: %v", err)
+	}
+	fillVersion := journal.Version{Counter: 1}
+
+	// Mark's file holds one unmarked piece per extent; Unmark's holds one
+	// marked piece per extent, marked in one call before measurement.
+	idMark, idUnmark := journaltest.File(2), journaltest.File(3)
+	markBuf := pattern("counted-mark", allocWorkPiece)
+	markExts := make([]journal.Extent, allocWorkOps)
+	var markVersion journal.Version
+	for k := range allocWorkOps {
+		off := int64(k) * allocWorkStride
+		markVersion = write(t, h, idMark, off, markBuf)
+		markExts[k] = journal.Extent{Off: off, Len: allocWorkPiece}
+	}
+	unmarkExts := make([]journal.Extent, allocWorkOps)
+	var unmarkVersion journal.Version
+	for k := range allocWorkOps {
+		off := int64(k) * allocWorkStride
+		unmarkVersion = write(t, h, idUnmark, off, markBuf)
+		unmarkExts[k] = journal.Extent{Off: off, Len: allocWorkPiece}
+	}
+	allUnmark := []journal.Extent{{Off: 0, Len: int64(allocWorkOps) * allocWorkStride}}
+	if err := h.MarkOffloaded(ctx, idUnmark, allUnmark, journal.Version{}, unmarkVersion); err != nil {
+		stub(t, "MarkOffloaded", err)
+		t.Fatalf("mark every unmark extent before measuring: %v", err)
+	}
+
 	if _, err := h.Sync(ctx, id); err != nil {
 		stub(t, "Sync", err)
 		t.Fatalf("one sync of the written file: %v", err)
@@ -140,20 +201,45 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 		stub(t, "Reservation.Close", err)
 		t.Fatalf("one reservation close: %v", err)
 	}
-	fillBuf := pattern("counted-fill", countedWrite)
-	if err := h.Fill(ctx, id, 0, fillBuf, journal.Version{Counter: 1}, journal.Version{Counter: 1}); err != nil {
-		stub(t, "Fill", err)
-		t.Fatalf("one fill of held bytes: %v", err)
+
+	fillNext, markNext, unmarkNext := 0, 0, 0
+	fill := func() {
+		k := fillNext
+		fillNext++
+		if k >= allocWorkOps {
+			t.Fatalf("Fill measured past its %d working gaps", allocWorkOps)
+			return
+		}
+		if err := h.Fill(ctx, idFill, int64(k)*allocWorkStride, fillBuf, fillAsOf, fillVersion); err != nil {
+			stub(t, "Fill", err)
+			t.Fatalf("measured fill %d: %v", k, err)
+		}
 	}
-	exts := []journal.Extent{{Off: 0, Len: countedWrite}}
-	if err := h.MarkOffloaded(ctx, id, exts, journal.Version{Counter: 1}, journal.Version{Counter: 1}); err != nil {
-		stub(t, "MarkOffloaded", err)
-		t.Fatalf("one mark: %v", err)
+	mark := func() {
+		k := markNext
+		markNext++
+		if k >= allocWorkOps {
+			t.Fatalf("MarkOffloaded measured past its %d working extents", allocWorkOps)
+			return
+		}
+		if err := h.MarkOffloaded(ctx, idMark, markExts[k:k+1], journal.Version{}, markVersion); err != nil {
+			stub(t, "MarkOffloaded", err)
+			t.Fatalf("measured mark %d: %v", k, err)
+		}
 	}
-	if err := h.Unmark(ctx, id, exts); err != nil {
-		stub(t, "Unmark", err)
-		t.Fatalf("one unmark: %v", err)
+	unmark := func() {
+		k := unmarkNext
+		unmarkNext++
+		if k >= allocWorkOps {
+			t.Fatalf("Unmark measured past its %d working extents", allocWorkOps)
+			return
+		}
+		if err := h.Unmark(ctx, idUnmark, unmarkExts[k:k+1]); err != nil {
+			stub(t, "Unmark", err)
+			t.Fatalf("measured unmark %d: %v", k, err)
+		}
 	}
+
 	return &otherAllocRig{
 		f:         f,
 		syncClean: func() { _, _ = h.Sync(ctx, id) },
@@ -164,13 +250,9 @@ func newOtherAllocRig(t *testing.T) *otherAllocRig {
 				_ = r.Close()
 			}
 		},
-		fill: func() {
-			_ = h.Fill(ctx, id, 0, fillBuf, journal.Version{Counter: 1}, journal.Version{Counter: 1})
-		},
-		mark: func() {
-			_ = h.MarkOffloaded(ctx, id, exts, journal.Version{Counter: 1}, journal.Version{Counter: 1})
-		},
-		unmark: func() { _ = h.Unmark(ctx, id, exts) },
+		fill:   fill,
+		mark:   mark,
+		unmark: unmark,
 	}
 }
 
@@ -233,9 +315,10 @@ func TestCounted_AllocationsPerCallFailsWithOneAdded(t *testing.T) {
 	}
 }
 
-// TestCounted_OtherCallsAllocations checks the other hot production calls that
-// are not part of RFC 1 §9.7's counted row: Extents, a clean Sync and
-// Reserve/Close.
+// TestCounted_OtherCallsAllocations checks the other hot production calls of
+// RFC 1 §9.7's counted row beside the three in TestCounted_AllocationsPerCall:
+// Extents, a clean Sync, Reserve/Close, and Fill, MarkOffloaded and Unmark
+// each doing real work.
 func TestCounted_OtherCallsAllocations(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector changes allocation counts")

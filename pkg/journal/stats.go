@@ -357,6 +357,10 @@ type Stats struct {
 }
 
 // ShareStats is one share's statistics. Every field is a gauge.
+//
+// decision: ShareStats aliases datapath's type so Stats hands the core's
+// per-share map over without allocating a second one to translate it;
+// datapath owns the public field shape, and its stats tests pin every field.
 type ShareStats = datapath.ShareStats
 
 // Counters are the journal's cumulative counts since open. Every field is a

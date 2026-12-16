@@ -84,8 +84,7 @@ func TestDoneContextChangesNothingAndTakesNoReservation(t *testing.T) {
 			return err
 		}},
 		{"Reserve", func(ctx context.Context, c *Core, s *Share, fa, fb core.FileID, r *capacity.Reservation) error {
-			_, err := c.Reserve(ctx, s, 64, 1)
-			return err
+			return c.ReserveInto(ctx, s, 64, 1, new(capacity.Reservation))
 		}},
 		{"WriteReserved", func(ctx context.Context, c *Core, s *Share, fa, fb core.FileID, r *capacity.Reservation) error {
 			_, err := c.WriteReserved(ctx, s, r, fa, 0, ff(4), 1)
@@ -102,9 +101,9 @@ func TestDoneContextChangesNothingAndTakesNoReservation(t *testing.T) {
 			// The reservation the reserved-write leg draws on, taken for
 			// real through the same share before the context is cancelled,
 			// so the leg's only refusal is the context's.
-			r, err := c.Reserve(context.Background(), s, 4096, 1)
-			if err != nil {
-				t.Fatalf("Reserve: %v", err)
+			r := new(capacity.Reservation)
+			if err := c.ReserveInto(context.Background(), s, 4096, 1, r); err != nil {
+				t.Fatalf("ReserveInto: %v", err)
 			}
 			// The reservation's hold takes ready spares, and the pool
 			// fills above its content target by what holds demand, so the
@@ -120,7 +119,7 @@ func TestDoneContextChangesNothingAndTakesNoReservation(t *testing.T) {
 			before := seamCensus(seam)
 			beforeReserved := c.ReservedBytes()
 
-			err = tc.call(ctx, c, s, fa, fb, r)
+			err := tc.call(ctx, c, s, fa, fb, r)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("%s with a done context = %v, want context.Canceled answered before any refusal", tc.name, err)
 			}
@@ -252,8 +251,7 @@ func TestRefusalPastContextReturnsAsItself(t *testing.T) {
 			return c.Fill(ctx, s, f, 1<<20, ff(4), c.Index().AsOf(f), ver(1))
 		}},
 		{"Reserve", func(ctx context.Context, c *Core, s *Share, f core.FileID) error {
-			_, err := c.Reserve(ctx, s, recordBytes(1)+1, 1)
-			return err
+			return c.ReserveInto(ctx, s, recordBytes(1)+1, 1, new(capacity.Reservation))
 		}},
 	} {
 		t.Run(tc.name+" at the share's limit", func(t *testing.T) {

@@ -15,6 +15,11 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/segment"
 )
 
+// spanScratchPieces is the stack room ReadAt and Extents keep for a span's
+// pieces and gaps: four covers a small file or a read of one record without
+// allocating, and a wider span grows onto the heap.
+const spanScratchPieces = 4
+
 // ReadAt fills p with the bytes of file id at off that the journal holds. It
 // returns the count of bytes it copied into p in n, the extents of
 // (off, len(p)) it holds nothing for in missing, the content version of each
@@ -96,7 +101,7 @@ func (c *Core) ReadAt(ctx context.Context, s *Share, id core.FileID, off int64, 
 	if c.beforeResolve != nil {
 		c.beforeResolve()
 	}
-	var placedBuf [4]index.Placed
+	var placedBuf [spanScratchPieces]index.Placed
 	placed, gaps := c.index.SpanInto(id, core.Extent{Off: off, Len: int64(len(p))}, placedBuf[:0], nil)
 	if c.beforeRead != nil {
 		c.beforeRead()

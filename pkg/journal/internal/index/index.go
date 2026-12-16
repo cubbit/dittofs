@@ -86,14 +86,12 @@ func (ix *Index) CheckWrite(id core.FileID, e core.Extent) (int64, error) {
 	return ix.fs.checkWrite(id, e, true)
 }
 
-// FillGaps returns the sub-extents of e where a fill at v would hold
-// content: where nothing is held and no removal marker above v masks — a
-// marker at v masks nothing, since only content below a marker's version is
-// excluded — in offset order. It takes the file's lock shared, as a read, and
-// creates no entry: a file with no entry holds nothing, so a positive e comes
-// back whole, and a zero-length e has no gaps.
-func (ix *Index) FillGaps(id core.FileID, e core.Extent, v core.Version) []core.Extent {
-	var gaps []core.Extent
+// FillGapsInto appends the sub-extents of e where a fill at v would hold
+// content — where nothing is held and no removal marker above v masks, a
+// marker at v masking nothing — to gaps, in offset order. A file with no entry
+// holds nothing, so a positive e is appended whole, and a zero-length e adds
+// no gap. It takes the file's lock shared, as a read, and creates no entry.
+func (ix *Index) FillGapsInto(id core.FileID, e core.Extent, v core.Version, gaps []core.Extent) []core.Extent {
 	if e.Len <= 0 {
 		return gaps
 	}
@@ -102,7 +100,7 @@ func (ix *Index) FillGaps(id core.FileID, e core.Extent, v core.Version) []core.
 			gaps = f.held.gapsInto(part.Extent, gaps)
 		})
 	}) {
-		gaps = []core.Extent{e}
+		gaps = append(gaps, e)
 	}
 	return gaps
 }

@@ -110,7 +110,7 @@ type Config struct {
 	// Pool.Hold).
 	Hold func(n, slack int) (*segment.Hold, error)
 
-	// HoldInto is Hold storing the hold in caller-owned h; nil falls back to Hold.
+	// HoldInto is Hold storing the hold in caller-owned h.
 	HoldInto func(h *segment.Hold, n, slack int) error
 
 	// HandleInto seats a covered grant's empty handle in the grant's own
@@ -338,7 +338,8 @@ func New(cfg Config) *Capacity {
 	if cfg.Admit == nil || cfg.CheckIndex == nil || cfg.CheckFillIndex == nil ||
 		cfg.VersionsLeft == nil || cfg.DrawVersion == nil || cfg.EntriesLeft == nil ||
 		cfg.Footprint == nil || cfg.ShareFigures == nil || cfg.Room == nil ||
-		cfg.ReadySpares == nil || cfg.MakingSpares == nil || cfg.Hold == nil || cfg.BelowHalf == nil {
+		cfg.ReadySpares == nil || cfg.MakingSpares == nil || cfg.Hold == nil || cfg.HoldInto == nil ||
+		cfg.BelowHalf == nil {
 		panic("capacity: the admission needs every injected fact")
 	}
 	if cfg.SegmentCap <= 0 {
@@ -560,6 +561,9 @@ func (g *Grant) isReleased() bool { return g.released }
 // across many draws and returns what they do not use at Release. The two share
 // this package's counters, which is why Take and Reserve size against the same
 // held and pending figures.
+//
+// decision: tests alone call Take; production stores its grant in caller-owned
+// storage through TakeInto, so no interface holds this signature up.
 func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 	g := new(Grant)
 	if err := c.TakeInto(ctx, r, g); err != nil {
@@ -570,7 +574,7 @@ func (c *Capacity) Take(ctx context.Context, r Request) (*Grant, error) {
 
 // TakeInto is Take storing the grant in caller-owned dst, zeroed on refusal.
 func (c *Capacity) TakeInto(ctx context.Context, r Request, dst *Grant) error {
-	if _, err := c.take(ctx, r, dst); err != nil {
+	if err := c.take(ctx, r, dst); err != nil {
 		dst.reset()
 		return err
 	}
@@ -578,38 +582,22 @@ func (c *Capacity) TakeInto(ctx context.Context, r Request, dst *Grant) error {
 }
 
 func (g *Grant) reset() {
-	g.c = nil
-	g.tag = 0
-	g.stream = 0
-	g.lane = nil
-	g.limited = false
-	g.bytes = 0
-	g.left = 0
-	g.roomPart = 0
-	g.spares = 0
-	g.hold = nil
-	g.slot = nil
-	g.released = false
-	g.spareHolder = false
-	g.coveredReg = false
-	g.version = core.Version{}
-	g.reservation = nil
-	g.heldEntries = 0
+	*g = Grant{}
 }
 
-func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, error) {
+func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) error {
 	dst.reset()
 	// The read-only check consults no limit, so it needs no counter and
 	// runs before the section: a read-only journal answers at once,
 	// reading nothing of the reservation state it refuses to move.
 	if err := c.cfg.Admit(); err != nil {
-		return nil, err
+		return err
 	}
 	// A request of negative payload names no write that could exist, so it
 	// is a caller bug rather than a limit's refusal: refused here,
 	// consulting no limit, counted by none.
 	if r.Payload < 0 {
-		return nil, core.ErrInvalidExtent
+		return core.ErrInvalidExtent
 	}
 
 	// The capacity-domain facts of other layers are read before the
@@ -641,16 +629,16 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 	// half — one entry short, nothing held, the one limit only the
 	// engine's own reclaim clears.
 	if belowHalf {
-		return nil, c.refuse(ctx, *refuseHeadroom(1))
+		return c.refuse(ctx, *refuseHeadroom(1))
 	}
 	// A write its stream's lane covers is admitted there, without the
 	// section; pre carries the index's answer when the lane asked it.
 	accepted, pre, err := c.takeLane(ctx, r, dst)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if accepted {
-		return dst, nil
+		return nil
 	}
 	footSnap := c.cfg.Footprint()
 	makingSnap := c.cfg.MakingSpares()
@@ -712,7 +700,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 	if !r.Fill {
 		if c.versionsShort(1) {
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: 1, Unit: core.UnitVersions})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitVersion, Missing: 1, Unit: core.UnitVersions})
 		}
 	}
 
@@ -736,9 +724,9 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 	if err != nil {
 		c.mu.Unlock()
 		if ns := asNoSpace(err); ns != nil {
-			return nil, c.refuse(ctx, *ns)
+			return c.refuse(ctx, *ns)
 		}
-		return nil, err
+		return err
 	}
 	checked := adds // the pre-check's own count, before the pieces below
 
@@ -966,7 +954,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 		if left := c.cfg.EntriesLeft(); left < checked {
 			ln.mu.Unlock()
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: checked - left, Unit: core.UnitEntries})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: checked - left, Unit: core.UnitEntries})
 		}
 	}
 	if held > 0 || pending > 0 {
@@ -1006,13 +994,13 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 			}
 			ln.mu.Unlock()
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 		}
 		if left < adds {
 			missing := adds - left
 			ln.mu.Unlock()
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
+			return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitIndex, Missing: missing, Unit: core.UnitEntries})
 		}
 	}
 
@@ -1038,7 +1026,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 			tally, copies := c.shareTally.Get(r.Tag), c.copyHeld[r.Tag]
 			ln.mu.Unlock()
 			c.mu.Unlock()
-			return nil, c.refuse(ctx, core.NoSpaceError{
+			return c.refuse(ctx, core.NoSpaceError{
 				Limit: core.LimitShare, Missing: missing, Unit: core.UnitBytes,
 				Stale: c.staleFigure(r.Tag, tally, copies),
 			})
@@ -1092,7 +1080,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 				if k-int64(makingSnap) <= headroom/c.cfg.SegmentCap {
 					ln.mu.Unlock()
 					c.mu.Unlock()
-					return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitSpare, Missing: int64(uncovered), Unit: core.UnitSegments})
+					return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitSpare, Missing: int64(uncovered), Unit: core.UnitSegments})
 				}
 				missing := k*c.cfg.SegmentCap - headroom
 				if missing < 0 {
@@ -1100,7 +1088,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 				}
 				ln.mu.Unlock()
 				c.mu.Unlock()
-				return nil, c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: missing, Unit: core.UnitBytes})
+				return c.refuse(ctx, core.NoSpaceError{Limit: core.LimitJournal, Missing: missing, Unit: core.UnitBytes})
 			}
 		}
 	}
@@ -1127,9 +1115,9 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 			if ns := asNoSpace(err); ns != nil {
 				// Counted and spanned for the caller; the error returned is
 				// this same refusal.
-				return nil, c.refuse(ctx, *ns)
+				return c.refuse(ctx, *ns)
 			}
-			return nil, err
+			return err
 		}
 	}
 
@@ -1229,7 +1217,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 				// is this same refusal, which the line below answers with.
 				_ = c.refuse(ctx, *ns)
 			}
-			return nil, err
+			return err
 		}
 		c.protect(hold, victims)
 		dst.c = c
@@ -1245,17 +1233,17 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 		dst.heldEntries = adds
 		dst.spareHolder = spareHolder
 		dst.hold = hold
-		return dst, nil
+		return nil
 	}
 
 	if covered {
 		if selfProtect {
 			if err := c.selfProtect(dst); err != nil {
 				c.abortCovered(ctx, dst, adds, err)
-				return nil, err
+				return err
 			}
 		}
-		return dst, nil
+		return nil
 	}
 	dst.c = c
 	dst.tag = r.Tag
@@ -1268,7 +1256,7 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 	dst.version = v
 	dst.heldEntries = adds
 	dst.spareHolder = spareHolder
-	return dst, nil
+	return nil
 }
 
 // selfProtect holds one borrowed spare for a covered grant.
@@ -2070,13 +2058,17 @@ func (c *Capacity) PendingEntries() int64 {
 
 // ReservedByTag returns a copy of what open reservations hold per share tag,
 // read from atomics without the capacity's lock — no walk.
+//
+// decision: tests alone call ReservedByTag; production reads a share's figure
+// through ReservedOf, so no interface holds this signature up.
 func (c *Capacity) ReservedByTag() map[core.ShareTag]int64 {
 	return c.reservedTagged.Snapshot()
 }
 
-// EachReservedTag calls fn for each share tag with a non-zero reserved figure.
-func (c *Capacity) EachReservedTag(fn func(tag core.ShareTag, n int64)) {
-	c.reservedTagged.Each(fn)
+// ReservedOf returns what open reservations hold under tag, one atomic read
+// with no lock and allocation.
+func (c *Capacity) ReservedOf(tag core.ShareTag) int64 {
+	return c.reservedTagged.Get(tag)
 }
 
 // RefusedCount returns the reservation_refused counter: how many
