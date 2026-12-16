@@ -144,12 +144,21 @@ func TestCodecovIgnoreExcludesTestHelpers(t *testing.T) {
 		"internal/dfsbench/x.go",
 		"pkg/sim/x.go",
 		"pkg/carver/corpus/x.go",
+		"internal/identity/identitymem/x.go",
+		"pkg/remote/s3/s3fault/x.go",
+		"internal/prof/x.go",
 	} {
 		if !ignored(name, cfg.Ignore) {
 			t.Errorf("%s is not ignored by codecov.yml", name)
 		}
 	}
-	for _, name := range []string{"pkg/metadata/x.go", "internal/logger/x.go"} {
+	for _, name := range []string{
+		"pkg/metadata/x.go",
+		"internal/logger/x.go",
+		"pkg/remote/s3/x.go",
+		"internal/identity/x.go",
+		"pkg/resources/x.go",
+	} {
 		if ignored(name, cfg.Ignore) {
 			t.Errorf("%s is ignored by codecov.yml", name)
 		}
