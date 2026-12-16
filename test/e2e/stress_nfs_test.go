@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
-	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/test/e2e/framework"
 	"github.com/cubbit/dittofs/test/e2e/helpers"
 )
@@ -43,13 +42,6 @@ const scrapeWithin = 10 * time.Second
 
 // pollEvery is how often the soak reads the node's metrics while it waits.
 const pollEvery = time.Second
-
-// servedWithin is how long a share just served has to start the goroutine it
-// keeps, which the next sweep of the open state starts: two sweeps.
-//
-// decision: a fixed wait, since no series or API answer shows that goroutine
-// started. Wait on one once the node exports it.
-const servedWithin = 2 * openstate.SweepEvery
 
 // quietFor is how long the node's goroutine count must not fall before the
 // soak counts its start: longer than the 30 seconds the node keeps an idle
@@ -104,18 +96,13 @@ func TestStressNFSSoak(t *testing.T) {
 	helpers.Grant(t, sh, entity.Everyone.ID.String(), helpers.ReadWrite)
 	tree := writeTree(t)
 
-	// A share made on a running node is served by the first mount, with every
-	// other share not yet served, and each then keeps one goroutine that runs
-	// its pending releases again: they are the node's own, so they run before
-	// the start is counted.
-	first, err := helpers.MountNFS(t, sh, soakVersions[0].vers, "sys")
-	if err != nil {
-		t.Fatalf("mounting %s over NFSv%s before the soak: %v", sh.Name, soakVersions[0].vers, err)
-	}
-	first.Unmount()
-	time.Sleep(servedWithin)
-
-	start := quietGoroutines(t, s.Metrics)
+	start := servedGoroutines(t, s, func() {
+		m, err := helpers.MountNFS(t, sh, soakVersions[0].vers, "sys")
+		if err != nil {
+			t.Fatalf("mounting %s over NFSv%s before the soak: %v", sh.Name, soakVersions[0].vers, err)
+		}
+		m.Unmount()
+	})
 	var mounts []*framework.Mount
 	var dirs []string
 	for _, v := range soakVersions {
@@ -372,6 +359,38 @@ func quietGoroutines(t *testing.T, addr string) float64 {
 		}
 	}
 	return low
+}
+
+// servedGoroutines is the quiet goroutine count of s, none of whose shares is
+// served yet, once serve has served them: the first mount serves every share,
+// and the next sweep of the open state then starts one goroutine in each,
+// which runs its pending releases again for as long as the share is served. It
+// fails t when the count has not risen by one a share within settleWithin.
+//
+// decision: both counts are quiet ones. A connection of the setup's still
+// open in a single reading before serve hides the rise, and one of serve's
+// still open after it reads as the rise.
+func servedGoroutines(t *testing.T, s helpers.Server, serve func()) float64 {
+	t.Helper()
+	shares := 0
+	for _, err := range s.API.Shares().List(t.Context(), nil) {
+		if err != nil {
+			t.Fatalf("listing the node's shares: %v", err)
+		}
+		shares++
+	}
+	before := quietGoroutines(t, s.Metrics)
+	serve()
+	for deadline := time.Now().Add(settleWithin); ; {
+		g := quietGoroutines(t, s.Metrics)
+		if g >= before+float64(shares) {
+			return g
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%v after the first mount the node runs %v goroutines, %v before it; want one more for each of its %d shares",
+				settleWithin, g, before, shares)
+		}
+	}
 }
 
 // held names each memory pool the node's metrics report holding reserved
