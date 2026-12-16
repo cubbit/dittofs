@@ -94,7 +94,7 @@ Use this list to guide the review. Do not paste it into the review: report only 
 - **Code quality**: no data races or deadlocks; context cancellation respected; proper error handling with structured errors; thread safety ensured.
 - **Performance**: no unnecessary allocations in hot paths; buffer pooling used appropriately; efficient algorithms for common operations.
 - **Security**: input validated; permission checks at the correct layer; no sensitive data logged.
-- **Testing**: new code covered by unit tests; integration/E2E tests for protocol changes; error paths tested.
+- **Testing**: new code covered by unit tests; integration/E2E tests for protocol changes; error paths tested; a fix's `Fails without the fix` field quotes the new test's own assertion failing on the base, and `Ran` names where each test ran (the `PR evidence` check sees only that both are filled).
 - **Documentation**: public APIs commented; user documentation updated; configuration examples provided.
 
 ## Replying to review threads

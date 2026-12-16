@@ -111,6 +111,30 @@ it does not, and the reason it was left out:
 - A subtask finished only in part (`Part of #<N>`, `Part of:`) names its remainder here.
 - Nothing left out: delete the section rather than leave it empty.
 
+### Verification evidence
+
+The template's `Testing` section opens with two fields, and the `PR evidence` check fails
+the PR while either is missing or empty, keeps the template's placeholder, or says
+`not applicable` with no reason:
+
+```markdown
+- **Fails without the fix:** `TestReaddirAfterCookieReset`, run on the base:
+  `readdir_test.go:41: got 2 entries, want 3`
+- **Ran:** `go test -race ./pkg/nfs/...` locally; CI on this PR; ditto-run job 412 on ditto
+```
+
+- **Fails without the fix**: for a fix, run the new test on the base with only the test
+  added (stash the fix, or add the test to a checkout of the base), and quote the line it
+  fails on: the assertion, not the log. A test that passes there does not test the fix. Any
+  other PR may show its new test failing on the base the same way.
+- **Ran**: each test command, and where it ran: local (dtc included), CI, or the
+  `ditto-run` job number on ditto or, with `--bench`, on bench. Only runs you made.
+- A field that does not apply says `not applicable: <why>`: a docs-only change, or a
+  refactor with no change in behavior, for Fails without the fix.
+- Below the two fields, the section carries what else a reviewer needs, such as new tests
+  by the behavior they protect, break checks or a flaky-hunt verdict, and does not repeat
+  the fields.
+
 ## Stack or not
 
 Stack a PR on another one only when they must merge in order: this PR builds on code that
