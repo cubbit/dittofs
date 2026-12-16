@@ -393,11 +393,13 @@ func corruptLoss(c corruptRecord) durability.Loss {
 // handed back with the failure, so nothing holds the retry behind the
 // record the first attempt could not append, and its number is on the
 // directory's failed list for the next open to answer. The corrupt drops
-// the plan deferred, or converted to deferred from a failed wait or append,
-// are recorded and published before that error returns, so a refused open
-// does not discard the corruption the pass found. The generational raise,
-// the marker and the counters are Lose's own, whichever call they came from:
-// extension of the one rule, not a second one.
+// the plan deferred, or converted to deferred from a spare shortage or a
+// failed append, are recorded and published before that error returns, so a
+// refused open does not discard the deferral the pass planned. A wait that
+// fails for any other reason returns its error without recording the plan:
+// the corrupt drops are still on disk for the next open to find again. The
+// generational raise, the marker and the counters are Lose's own, whichever
+// call they came from: extension of the one rule, not a second one.
 func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headroomRecords int, waitForSpares func(streams int) error) error {
 	for _, lo := range st.Kinds.Losses {
 		d.Place(lo.Ev, lo.Dropped)
@@ -482,7 +484,13 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 	}
 	if err := waitSpares(); err != nil {
 		var ns *core.NoSpaceError
-		short := errors.As(err, &ns)
+		if !errors.As(err, &ns) {
+			// A wait a cancel or a stopped pool answers refuses the open
+			// before any record: the corrupt drops are still on disk for the
+			// next open to find, so recording them here would only rewrite
+			// the same deferrals the next open makes again.
+			return err
+		}
 		changed := false
 		for i := range plan {
 			if !plan[i].Deferred && plan[i].Reason == core.LossCorrupt {
@@ -490,7 +498,7 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 				changed = true
 			}
 		}
-		if !short || !changed {
+		if !changed {
 			markDebt()
 			if derr := recordDeferred(0); derr != nil {
 				err = errors.Join(err, derr)
@@ -505,6 +513,10 @@ func OpenLosses(ctx context.Context, st *State, d *durability.Durability, headro
 		// segment writes its loss record. The failed leg's records never
 		// defer.
 		if werr := waitSpares(); werr != nil {
+			var wns *core.NoSpaceError
+			if !errors.As(werr, &wns) {
+				return werr
+			}
 			markDebt()
 			if derr := recordDeferred(0); derr != nil {
 				werr = errors.Join(werr, derr)

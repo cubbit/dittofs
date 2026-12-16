@@ -2779,11 +2779,11 @@ reserve holds, the open appends none of them past it and instead empties each
 segment that still holds one, as it empties a segment it ends ([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)),
 leaving the failed records out of the copy: an unsynced loss reaches nothing
 but the record it names, so a record no segment holds any more needs no loss
-record. That draws on the repack reserve, which each retirement refills, never
-on the headroom, so however many records a read-only journal failed, the
-headroom does not refuse the reopen. The loss records the open's emptying writes
-with its copies go in the copies' spare, on the repack reserve, and draw on
-neither. No record appended while the journal
+record. That draws on the repack reserve, which each retirement refills, then
+the headroom, then a spare made past the maximum when neither can serve, so
+however many records a read-only journal failed, the headroom does not refuse
+the reopen. The loss records the open's emptying writes with its copies go in
+the copies' spare, drawn the same way, and draw on neither. No record appended while the journal
 serves draws on it, so a journal that ran its headroom out before a crash still
 finds the open reserve whole at the next open, unless an earlier open drew it
 and nothing has returned the headroom since. Headroom the journal regains goes
@@ -2829,9 +2829,8 @@ copy that writes the deferred record, and the open's emptying copy can make its
 own past-limit spare when the reserve is empty.
 
 The record is written by whatever retires the segment holding the dropped
-record, and never on the headroom. Repack ([§7.2](#7.2%20Repack)) and the open's emptying
-([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) carry it into their target with the records they copy, under the
-repack reserve, as they carry a loss record already on disk, and a segment
+record. Repack ([§7.2](#7.2%20Repack)) and the open's emptying
+([RFC 28 §3.3](rfc-28-journal-format.md#3.3%20Torn%20and%20corrupt%20records)) carry it into their target with the records they copy, on the spare that copy draws, as they carry a loss record already on disk, and a segment
 holding a deferred loss is never retired without that copy, even with nothing
 else live in it. The deferral ends only once the target is synced, and the
 source is unlinked only after that sync, so a power loss in between finds the

@@ -140,6 +140,52 @@ func TestOpenLossesDefersOnlyCorruptDropsWhenSparesAreShort(t *testing.T) {
 		}
 	})
 
+	t.Run("a non-shortage wait failure records nothing", func(t *testing.T) {
+		for _, want := range []error{context.Canceled, core.ErrClosed} {
+			r := newRig(t)
+			dur := r.registryDurability(t, journalID)
+			var st State
+			st.Tails.Corrupt = []corruptRecord{planCorrupt(951, 12)}
+			err := OpenLosses(context.Background(), &st, dur, 4, func(int) error { return want })
+			if !errors.Is(err, want) {
+				t.Fatalf("OpenLosses with a wait answering %v = %v, want that error", want, err)
+			}
+			deferred, derr := durability.DeferredFor(r.dir, journalID)
+			if derr != nil || len(deferred) != 0 {
+				t.Fatalf("the deferred registry after a wait answering %v = %+v (err %v), want empty", want, deferred, derr)
+			}
+			if events := dur.Losses(); len(events) != 0 {
+				t.Fatalf("loss events after a wait answering %v = %+v, want none", want, events)
+			}
+		}
+	})
+
+	t.Run("a non-shortage retry wait failure records nothing", func(t *testing.T) {
+		r := newRig(t)
+		dur := r.registryDurability(t, journalID)
+		var st State
+		st.Kinds.ReadOnlyDrops = []ReadOnlyDrop{planFailed(10)}
+		st.Tails.Corrupt = []corruptRecord{planCorrupt(951, 12)}
+		calls := 0
+		err := OpenLosses(context.Background(), &st, dur, 4, func(int) error {
+			calls++
+			if calls == 1 {
+				return short
+			}
+			return core.ErrClosed
+		})
+		if !errors.Is(err, core.ErrClosed) {
+			t.Fatalf("OpenLosses with a retry wait answering ErrClosed = %v, want ErrClosed", err)
+		}
+		deferred, derr := durability.DeferredFor(r.dir, journalID)
+		if derr != nil || len(deferred) != 0 {
+			t.Fatalf("the deferred registry after a refused retry wait = %+v (err %v), want empty", deferred, derr)
+		}
+		if events := dur.Losses(); len(events) != 0 {
+			t.Fatalf("loss events after a refused retry wait = %+v, want none", events)
+		}
+	})
+
 	t.Run("a pre-deferred corrupt drop is recorded when the failed leg is short", func(t *testing.T) {
 		r := newRig(t)
 		dur := r.registryDurability(t, journalID)
@@ -167,7 +213,7 @@ func TestOpenLossesDefersOnlyCorruptDropsWhenSparesAreShort(t *testing.T) {
 		}
 	})
 
-	t.Run("a cancelled open still records and publishes deferred corrupt drops", func(t *testing.T) {
+	t.Run("a cancelled append defers and records the corrupt drop", func(t *testing.T) {
 		r := newRig(t)
 		dur := r.registryDurability(t, journalID)
 		var st State

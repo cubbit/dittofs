@@ -114,6 +114,14 @@ func (f *failedFixture) settled(t *testing.T, st *State) {
 	if !ok || placed.Seq != f.survSeq || placed.Record.Segment == 5 {
 		t.Errorf("the survivor serves %+v (%v), want seq %d from the copy", placed, ok, f.survSeq)
 	}
+	if ok {
+		if state, serr := st.Assembled.Set.State(placed.Record.Segment); serr != nil || state != segment.Sealed {
+			t.Errorf("the survivor's copy segment %d is in state %v (err %v), want Sealed", placed.Record.Segment, state, serr)
+		}
+		if st.Assembled.Set.SealedFull(placed.Record.Segment) {
+			t.Errorf("the survivor's copy segment %d is sealed full, want early-sealed as its source", placed.Record.Segment)
+		}
+	}
 	for _, off := range f.failOffs {
 		if p, ok := st.Rebuilt.Index.Lookup(f.file, off); ok {
 			t.Errorf("the failed extent at %d serves seq %d, want nothing: a failed record is never served", off, p.Seq)
@@ -175,6 +183,31 @@ func TestEarlySealTailFailureUsesTheSealedTarget(t *testing.T) {
 	}
 	h.settle(t)
 	f.settled(t, st)
+	placed, ok := st.Rebuilt.Index.Lookup(f.file, f.survOff)
+	if !ok || placed.Record.Segment == 5 {
+		t.Fatalf("the survivor serves %+v (%v), want it from the copy", placed, ok)
+	}
+	target := placed.Record.Segment
+	if st.Assembled.Set.SealedFull(target) {
+		t.Errorf("the copy target %d is sealed full, want the open's early seal used on its early-sealed source", target)
+	}
+	if state, serr := st.Assembled.Set.State(target); serr != nil || state != segment.Sealed {
+		t.Errorf("the copy target %d is in state %v (err %v), want Sealed", target, state, serr)
+	}
+	row, ok := st.Assembled.Set.Row(target)
+	if !ok {
+		t.Fatalf("the copy target %d is not in the assembled ledger", target)
+	}
+	if row.Size != st.Assembled.Set.Cap() {
+		t.Errorf("the copy target %d is accounted at %d, want the cap %d the failed cut left", target, row.Size, st.Assembled.Set.Cap())
+	}
+	bs, derr := f.r.seam.Durable(format.SegmentName(target))
+	if derr != nil {
+		t.Fatalf("read the copy target %d: %v", target, derr)
+	}
+	if int64(len(bs)) != row.Size {
+		t.Errorf("the copy target %d is %d bytes on disk and accounted at %d, want them equal", target, len(bs), row.Size)
+	}
 }
 
 // TestSealedHolderOfAFailedRecordIsEmptied holds the emptying at its own
@@ -190,12 +223,15 @@ func TestSealedHolderOfAFailedRecordIsEmptied(t *testing.T) {
 	f.settled(t, st)
 }
 
-// TestCrashAtEveryFailedHolderEmptyingStep crashes the emptying of a sealed
-// holder at each write step with writes reordered, and holds that the unlink
-// of the source waits for the copy: at the unlink the copy is already
+// TestCrashAtEveryFailedHolderEmptyingStep crashes the emptying of an
+// early-sealed holder at each write step it takes — the copy's append, its
+// two seal syncs, the early tail cut and that cut's sync, the source's
+// unlink, and the directory sync after the unlink — and holds that the
+// source's unlink waits for the copy: at the unlink the copy is already
 // durable with the survivor, so a power loss in between leaves the survivor
-// somewhere. Each crash is followed by a reopen, and by a second power loss
-// and reopen, each settling to the same state.
+// somewhere, early-sealed as its source was. Each crash is followed by a
+// reopen, and by a second power loss and reopen, each settling to the same
+// state.
 func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -206,12 +242,17 @@ func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
 		{name: "target_append", op: "write", nth: 1},
 		{name: "target_seal_first_sync", op: "sync", nth: 1},
 		{name: "target_seal_second_sync", op: "sync", nth: 2},
+		{name: "target_early_cut", op: "truncate", nth: 1},
+		{name: "target_early_cut_sync", op: "sync", nth: 3},
 		{name: "source_unlink", op: "remove", nth: 1},
 		{name: "directory_sync_after_unlink", op: "remove", nth: 1, afterRemove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFailedFixture(t)
 			st, h := f.open(t)
+			if st.Assembled.Set.SealedFull(5) {
+				t.Fatalf("the fixture's source segment 5 is sealed full, want early-sealed so the crash table covers the early copy")
+			}
 			if err := h.pool.WaitSpares(context.Background()); err != nil {
 				t.Fatalf("the pool's prewarm: %v", err)
 			}
@@ -240,13 +281,7 @@ func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
 			hold := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
 			go func() { done <- Emptying(context.Background(), h.deps, st, journalID, core.Version{}, nil) }()
 			reach(hold, tc.op+" on "+key)
-			switch {
-			case tc.nth == 2:
-				next := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
-				hold.Release()
-				reach(next, "the second "+tc.op+" on "+key)
-				hold = next
-			case tc.afterRemove:
+			if tc.afterRemove {
 				hold.Release()
 				reach(dirSyncs, "the directory sync after the unlink")
 				hold = dirSyncs
@@ -259,6 +294,13 @@ func TestCrashAtEveryFailedHolderEmptyingStep(t *testing.T) {
 						t.Fatalf("the source is still listed with the directory syncs held, want the unlink applied before the cut")
 					}
 					time.Sleep(time.Millisecond)
+				}
+			} else {
+				for n := 1; n < tc.nth; n++ {
+					next := f.r.seam.HoldFirst(t, kitOp(tc.op), key)
+					hold.Release()
+					reach(next, tc.op+" on "+key)
+					hold = next
 				}
 			}
 			if tc.op == "remove" {
