@@ -1,6 +1,7 @@
 package quality
 
 import (
+	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -138,8 +139,10 @@ linters:
 		"sub/.golangci.yml":  "linters: { exclusions: { rules: [ { path: x }, { path: y } ] } }\n",
 		// Known files a suite and an option name, one named twice: three
 		// known failures, one with a field this dt doesn't know, and one
-		// expected skip.
+		// expected skip. A known key outside a suite or an option names no
+		// known file.
 		"test/suites.yaml": `version: 1
+defaults: { known: test/a/missing.yaml }
 suites:
   a:
     cmd: "true"
@@ -262,5 +265,40 @@ func TestAt(t *testing.T) {
 	}
 	if commit, _, err := At(ctx, repo, "HEAD", at(t, "2026-11-30T00:00:00Z")); err == nil || !strings.Contains(err.Error(), "no commit") {
 		t.Errorf("At before the first commit = %s, %v; want no commit", commit, err)
+	}
+}
+
+// readObjects takes git cat-file --batch's answer apart by each object's
+// size, and refuses one that doesn't end where its size says or claims more
+// than a file the baselines read can be.
+func TestReadObjects(t *testing.T) {
+	const a, b = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	for _, c := range []struct {
+		name, answer string
+		want         []string // each name and content given, as name=content
+		wantErr      string
+	}{
+		{"two files", a + " blob 9\npackage a\n" + b + " blob 0\n\n", []string{"a.go=package a", "b.yaml="}, ""},
+		{"a content longer than its size", a + " blob 7\npackage a\n" + b + " blob 0\n\n", nil, "doesn't end where its size says"},
+		{"a size past the bound", a + " blob 99999999999\n", nil, "blob 99999999999"},
+		{"an object git doesn't have", a + " missing\n", nil, "missing"},
+		{"another object than asked", b + " blob 0\n\n", nil, b},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got []string
+			err := readObjects(bufio.NewReader(strings.NewReader(c.answer)), []string{"a.go", "b.yaml"}, []string{a, b}, func(name string, data []byte) error {
+				got = append(got, name+"="+strings.TrimSuffix(string(data), "\n"))
+				return nil
+			})
+			if c.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+					t.Fatalf("readObjects = %q, %v; want an error naming %q", got, err, c.wantErr)
+				}
+				return
+			}
+			if err != nil || strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("readObjects = %q, %v; want %q", got, err, c.want)
+			}
+		})
 	}
 }

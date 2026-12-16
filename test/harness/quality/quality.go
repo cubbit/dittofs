@@ -139,7 +139,11 @@ type row struct {
 func (s Summary) flakyRow() row {
 	r := row{name: "Flaky tests", what: "the nightly runs' results that failed or passed only on a retry", nowErr: s.This.FlakesErr, thenErr: s.Last.FlakesErr, part: "The nightly runs"}
 	of := func(f Flakes) string {
-		return fmt.Sprintf("%d failed and %d passed only on a retry, of %s results in %s", f.Failed, f.Flaky, comma(f.Results), plural(f.Runs, "nightly run"))
+		text := fmt.Sprintf("%d failed and %d passed only on a retry, of %s results in %s", f.Failed, f.Flaky, comma(f.Results), plural(f.Runs, "nightly run"))
+		if f.Skipped > 0 {
+			text += ", " + plural(f.Skipped, "artifact") + " not read"
+		}
+		return text
 	}
 	if r.nowErr == nil {
 		r.now, r.nowOf = percent(s.This.Flakes.Rate()), of(s.This.Flakes)
@@ -185,7 +189,7 @@ func (s Summary) revertRow() row {
 }
 
 func (s Summary) roundsRow() row {
-	r := row{name: "Review rounds per merged pull request", what: "the commits someone other than its author reviewed", nowErr: s.This.PRsErr, thenErr: s.Last.PRsErr, part: "The merged pull requests"}
+	r := row{name: "Review rounds per merged pull request", what: "the commits someone other than its author, and not a bot, reviewed", nowErr: s.This.PRsErr, thenErr: s.Last.PRsErr, part: "The merged pull requests"}
 	of := func(w Week) (string, string) {
 		mean, median := w.Rounds()
 		return strconv.FormatFloat(mean, 'f', 1, 64), "median " + strconv.FormatFloat(median, 'f', -1, 64) + ", over " + plural(len(w.PRs), "merged pull request")
@@ -256,7 +260,7 @@ func (s Summary) baselineRows() []row {
 
 // title is the report's first line, without its markup.
 func (s Summary) title() string {
-	const layout = "2 Jan 15:04"
+	const layout = "2 Jan 2006 15:04"
 	return fmt.Sprintf("Weekly quality: %s to %s UTC, beside the week before", s.This.Start.UTC().Format(layout), s.This.End.UTC().Format(layout))
 }
 
@@ -377,8 +381,14 @@ func percent(f float64) string { return strconv.FormatFloat(100*f, 'f', 2, 64) +
 func points(now, then float64) string { return delta(100*now, 100*then, 2, " points") }
 
 // delta says how now moved from then, to digits decimals: up or down by how
-// much, with unit, or same when the shown values match.
+// much, with unit, or same when the shown values match. Each is rounded as it
+// is shown before the two are compared, so the change is the shown values'.
 func delta(now, then float64, digits int, unit string) string {
+	shown := func(f float64) float64 {
+		v, _ := strconv.ParseFloat(strconv.FormatFloat(f, 'f', digits, 64), 64)
+		return v
+	}
+	now, then = shown(now), shown(then)
 	d := strconv.FormatFloat(now-then, 'f', digits, 64)
 	switch {
 	case strings.Trim(d, "-0.") == "":

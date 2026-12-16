@@ -37,31 +37,45 @@ type Review struct {
 
 // revertTitle is the title of a pull request that reverts an earlier one: its
 // first word is revert, as in GitHub's own Revert "TITLE", Revert #N: why, or
-// a conventional commit of type revert.
-var revertTitle = regexp.MustCompile(`(?i)^revert\b`)
+// a conventional commit of type revert. relandTitle is GitHub's revert of a
+// revert, which lands the change again.
+var (
+	revertTitle = regexp.MustCompile(`(?i)^revert\b`)
+	relandTitle = regexp.MustCompile(`(?i)^revert\s+"revert\b`)
+)
 
 // Revert reports whether p reverts an earlier change, as its title says.
 //
 // decision: only the title counts. A pull request that undoes part of an
 // earlier one under another type, as a fix that restores what a merge
-// dropped, is not a revert here: no field says so reliably.
-func (p PR) Revert() bool { return revertTitle.MatchString(p.Title) }
+// dropped, is not a revert here: no field says so reliably. GitHub's revert
+// of a revert lands the change again, so it is not one either.
+func (p PR) Revert() bool {
+	return revertTitle.MatchString(p.Title) && !relandTitle.MatchString(p.Title)
+}
 
 // Rounds is how many review rounds p went through: the distinct commits on
-// which someone other than its author, and not a bot, left a review.
+// which someone other than its author, and not a bot, left a review. A review
+// whose commit is gone is a round of its own, and when the author's account
+// is gone, so its name is "", no review is taken for the author's.
 //
 // decision: a round is a commit reviewed, not a review. A reply to a review
 // thread is a review by its writer, and the author's replies are most of the
 // reviews on a pull request; two reviewers of one commit are one round.
 func (p PR) Rounds() int {
+	rounds := 0
 	var commits []string
 	for _, r := range p.Reviews {
-		if r.Bot || r.Author == p.Author || slices.Contains(commits, r.Commit) {
-			continue
+		switch {
+		case r.Bot, p.Author != "" && r.Author == p.Author:
+		case r.Commit == "":
+			rounds++
+		case !slices.Contains(commits, r.Commit):
+			commits = append(commits, r.Commit)
+			rounds++
 		}
-		commits = append(commits, r.Commit)
 	}
-	return len(commits)
+	return rounds
 }
 
 // Bug is an issue labelled bug, closed in the week.
@@ -291,7 +305,7 @@ func parseBugs(body []byte) (page[Bug], error) {
 		}
 		b := Bug{Number: n.Number, ClosedAt: n.ClosedAt}
 		for _, l := range n.Labels.Nodes {
-			b.Flaky = b.Flaky || l.Name == "flaky"
+			b.Flaky = b.Flaky || strings.EqualFold(strings.TrimSpace(l.Name), "flaky")
 		}
 		// The last close is the one that holds: an issue reopened and closed
 		// again was closed by whatever closed it last.
@@ -325,7 +339,7 @@ func FromEnv() (Client, error) {
 	}
 	repo := cmp.Or(os.Getenv("GITHUB_REPOSITORY"), "cubbit/dittofs")
 	owner, name, ok := strings.Cut(repo, "/")
-	if !ok || owner == "" || name == "" {
+	if !ok || !repoName.MatchString(owner) || !repoName.MatchString(name) {
 		return Client{}, fmt.Errorf("GITHUB_REPOSITORY %q is not OWNER/NAME", repo)
 	}
 	return Client{cmp.Or(os.Getenv("GITHUB_GRAPHQL_URL"), "https://api.github.com/graphql"), token, owner, name, &http.Client{Timeout: 2 * time.Minute}}, nil
@@ -386,9 +400,28 @@ func search[T any](ctx context.Context, c Client, query, q string, parse func([]
 	}
 }
 
+// repoName and branchName match the names a search query is built from, so
+// none can add a qualifier of its own.
+var (
+	repoName   = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	branchName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+)
+
+// CheckBranch refuses a name that isn't a branch's, as one with a space or a
+// quote, which a search query would read as more than the branch.
+func CheckBranch(name string) error {
+	if !branchName.MatchString(name) {
+		return fmt.Errorf("%q is not a branch name", name)
+	}
+	return nil
+}
+
 // Merged returns the pull requests merged into base in w, each with all its
 // reviews.
 func (c Client) Merged(ctx context.Context, base string, w Window) ([]PR, error) {
+	if err := CheckBranch(base); err != nil {
+		return nil, err
+	}
 	q := fmt.Sprintf("repo:%s/%s is:pr is:merged base:%s merged:%s", c.owner, c.name, base, w.search())
 	prs, err := search(ctx, c, mergedQuery, q, parseMerged)
 	if err != nil {

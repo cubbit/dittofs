@@ -44,6 +44,8 @@ func TestDelta(t *testing.T) {
 		{1.0, 2.5, 1, "", "down 1.5"},
 		{2.04, 2.01, 1, "", "same"},
 		{0.118, 0.2, 2, " points", "down 0.08 points"},
+		{10.0049, 9.9951, 2, " points", "same"},
+		{10.006, 9.994, 2, " points", "up 0.02 points"},
 		{25, 0, 2, " points", "up 25.00 points"},
 	} {
 		if got := delta(c.now, c.then, c.digits, c.unit); got != c.want {
@@ -62,7 +64,7 @@ func summary(t *testing.T) Summary {
 	return Summary{
 		This: Week{
 			Window: this,
-			Flakes: Flakes{Runs: 7, Results: 15230, Failed: 3, Flaky: 15},
+			Flakes: Flakes{Runs: 7, Skipped: 2, Results: 15230, Failed: 3, Flaky: 15},
 			PRs: []PR{
 				{Number: 9001, Title: `Revert "feat(x): y"`, Author: "a", Reviews: []Review{review("b", "c1")}},
 				{Number: 9002, Title: "feat(x): y", Author: "a", Reviews: []Review{review("b", "c1"), review("a", "c1"), review("b", "c2")}},
@@ -104,8 +106,8 @@ func TestWrite(t *testing.T) {
 		s            Summary
 		want         string
 	}{
-		{"everything read", "slack", read, `*Weekly quality: 12 Dec 04:37 to 19 Dec 04:37 UTC, beside the week before*
-Flaky tests: 0.12%, 3 failed and 15 passed only on a retry, of 15,230 results in 7 nightly runs (last week 0.20%, down 0.08 points)
+		{"everything read", "slack", read, `*Weekly quality: 12 Dec 2026 04:37 to 19 Dec 2026 04:37 UTC, beside the week before*
+Flaky tests: 0.12%, 3 failed and 15 passed only on a retry, of 15,230 results in 7 nightly runs, 2 artifacts not read (last week 0.20%, down 0.08 points)
 Reverts: 25.00%, 1 of 4 merged pull requests: #9001 (last week 0.00%, up 25.00 points)
 Review rounds per merged pull request: 1.0, median 1, over 4 merged pull requests (last week 2.5, down 1.5)
 Bugs found after merge: 2, 1 flaky (last week 1, up 1)
@@ -118,11 +120,11 @@ Known failures: 210 (down 5)
 Expected skips: 12 (same)
 Quarantined tests: 1 (same)
 `},
-		{"everything read", "md", read, "**Weekly quality: 12 Dec 04:37 to 19 Dec 04:37 UTC, beside the week before**\n\n" +
+		{"everything read", "md", read, "**Weekly quality: 12 Dec 2026 04:37 to 19 Dec 2026 04:37 UTC, beside the week before**\n\n" +
 			"| Figure | This week | Last week | Change |\n| --- | ---: | ---: | --- |\n" +
-			"| Flaky tests: the nightly runs' results that failed or passed only on a retry | 0.12% (3 failed and 15 passed only on a retry, of 15,230 results in 7 nightly runs) | 0.20% (10 failed and 20 passed only on a retry, of 15,000 results in 7 nightly runs) | down 0.08 points |\n" +
+			"| Flaky tests: the nightly runs' results that failed or passed only on a retry | 0.12% (3 failed and 15 passed only on a retry, of 15,230 results in 7 nightly runs, 2 artifacts not read) | 0.20% (10 failed and 20 passed only on a retry, of 15,000 results in 7 nightly runs) | down 0.08 points |\n" +
 			"| Reverts: the merged pull requests that revert one | 25.00% (1 of 4 merged pull requests: #9001) | 0.00% (0 of 2 merged pull requests) | up 25.00 points |\n" +
-			"| Review rounds per merged pull request: the commits someone other than its author reviewed | 1.0 (median 1, over 4 merged pull requests) | 2.5 (median 2.5, over 2 merged pull requests) | down 1.5 |\n" +
+			"| Review rounds per merged pull request: the commits someone other than its author, and not a bot, reviewed | 1.0 (median 1, over 4 merged pull requests) | 2.5 (median 2.5, over 2 merged pull requests) | down 1.5 |\n" +
 			"| Bugs found after merge: the bug issues a merged pull request closed | 2 (1 flaky) | 1 (0 flaky) | up 1 |\n" +
 			"| `//nolint` directives | 35 | 35 | same |\n" +
 			"| Lint exclusion rules | 329 | 330 | down 1 |\n" +
@@ -132,7 +134,7 @@ Quarantined tests: 1 (same)
 			"| Expected skips | 12 | 12 | same |\n" +
 			"| Quarantined tests | 1 | 1 | same |\n" +
 			"\nBaselines at `a5af228fa9`, last week at `1b2c3d4e5f`.\n"},
-		{"parts not read", "slack", broken, `*Weekly quality: 12 Dec 04:37 to 19 Dec 04:37 UTC, beside the week before*
+		{"parts not read", "slack", broken, `*Weekly quality: 12 Dec 2026 04:37 to 19 Dec 2026 04:37 UTC, beside the week before*
 Flaky tests: not read (last week not read)
 Reverts: not read (last week 0.00%)
 Review rounds per merged pull request: not read (last week 2.5)

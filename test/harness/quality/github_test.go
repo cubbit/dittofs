@@ -1,6 +1,10 @@
 package quality
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -10,9 +14,11 @@ import (
 
 // The files under testdata are GitHub's answers to the queries this package
 // sends, recorded with gh api graphql on 16 Dec 2026 and only indented since.
-// Two ask for smaller pages than the client does, to record a next page:
+// Some ask for smaller pages than the client does, to record a next page:
 // merged-8155-first-5-reviews.json asks mergedQuery for 5 reviews a pull
-// request, and the bugs pages ask bugsQuery for 4 issues a page.
+// request, the bugs pages ask bugsQuery for 4 issues a page, and
+// issues-2026-first-1.json asks it for 1 issue of every issue closed in
+// 2026, a search that finds more than 1,000.
 func answer(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile("testdata/" + name)
@@ -116,6 +122,7 @@ func TestRevert(t *testing.T) {
 		{"revert: drop the spare pool", true},
 		{"Reverted the spare pool, then fixed it", false},
 		{"fix(smb): re-apply the gates a revert dropped", false},
+		{`Revert "Revert "fix(smb): honour CREATE AllocationSize""`, false},
 	} {
 		if got := (PR{Title: c.title}).Revert(); got != c.want {
 			t.Errorf("Revert of %q = %v, want %v", c.title, got, c.want)
@@ -164,6 +171,12 @@ func TestParseBugs(t *testing.T) {
 	if fixed != 5 || flaky != 4 {
 		t.Errorf("Fixed: %d, %d flaky; want 5, 4 flaky", fixed, flaky)
 	}
+
+	// A label's name is matched as GitHub matches it, whatever its case.
+	renamed, err := parseBugs([]byte(strings.ReplaceAll(string(answer(t, "bugs-2026-12-14.json")), `"name": "flaky"`, `"name": "Flaky"`)))
+	if err != nil || !slices.EqualFunc(renamed.items, want, same) {
+		t.Errorf("parseBugs with the label written Flaky: %+v, %v; want %+v", renamed.items, err, want)
+	}
 }
 
 // An answer that carries errors, as one to a query GitHub refuses, is an
@@ -188,4 +201,173 @@ func at(t *testing.T, s string) time.Time {
 		t.Fatal(err)
 	}
 	return v
+}
+
+// A review whose commit is gone is a round of its own, and when the author's
+// account is gone, a reviewer whose account is gone too is still a reviewer.
+func TestRoundsUnknown(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		pr   PR
+		want int
+	}{
+		{"two reviews of commits gone", PR{Author: "a", Reviews: []Review{{Author: "b"}, {Author: "c"}, {Author: "b", Commit: "c1"}}}, 3},
+		{"the author's account gone", PR{Reviews: []Review{{Author: "", Commit: "c1"}, {Author: "b", Commit: "c2"}, {Author: "b", Commit: "c2"}}}, 2},
+	} {
+		if got := c.pr.Rounds(); got != c.want {
+			t.Errorf("%s: %d rounds, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// The client asks GitHub's GraphQL API with the token, one search page after
+// another from the cursor each gives, follows a pull request's reviews past
+// its first page, keeps only what the window holds, and refuses a search
+// that finds more than it can list. A refused query and an error status are
+// errors. Its answers are the recorded ones the parsers are tested on.
+func TestClient(t *testing.T) {
+	var asked []string // each search's query, and each reviews read's pull request and cursor
+	// decision: this server answers recorded JSON in GitHub's place, as
+	// history's tests do, so the test proves what the client asks for and
+	// does with those answers, not that GitHub answers so.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/graphql" || r.Header.Get("Authorization") != "Bearer tok" || r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "not a GraphQL request with the token", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		q, _ := req.Variables["q"].(string)
+		after, _ := req.Variables["after"].(string)
+		var file string
+		switch {
+		case req.Query == reviewsQuery:
+			asked = append(asked, "reviews "+req.Variables["owner"].(string)+"/"+req.Variables["name"].(string)+" "+jsonText(req.Variables["number"])+" "+after)
+			file = "reviews-8155-rest.json"
+		case strings.Contains(q, "base:down"):
+			http.Error(w, "the gateway's page", http.StatusBadGateway)
+			return
+		case strings.Contains(q, "base:broken"):
+			file = "error.json"
+		case after != "" && after != "Y3Vyc29yOjQ=":
+			http.Error(w, "no recorded page after "+after, http.StatusNotFound)
+			return
+		case req.Query == mergedQuery && strings.Contains(q, "base:develop"):
+			file = "merged-2026-12-15.json"
+		case req.Query == mergedQuery && strings.Contains(q, "base:release"):
+			file = "merged-8155-first-5-reviews.json"
+		case req.Query == bugsQuery && strings.Contains(q, "closed:2026-01-01"):
+			file = "issues-2026-first-1.json"
+		case req.Query == bugsQuery && after == "":
+			file = "bugs-2026-12-14-page-1.json"
+		case req.Query == bugsQuery && after == "Y3Vyc29yOjQ=":
+			file = "bugs-2026-12-14-page-2.json"
+		default:
+			http.Error(w, "no recorded answer", http.StatusNotFound)
+			return
+		}
+		if req.Query != reviewsQuery {
+			asked = append(asked, q+" after "+after)
+		}
+		_, _ = w.Write(answer(t, file))
+	}))
+	defer srv.Close()
+	t.Setenv("GITHUB_GRAPHQL_URL", srv.URL+"/graphql")
+	t.Setenv("GITHUB_REPOSITORY", "o/r")
+	t.Setenv("GITHUB_TOKEN", "tok")
+	c, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	window := func(start, end string) Window { return Window{at(t, start), at(t, end)} }
+	numbers := func(prs []PR) []int {
+		var n []int
+		for _, p := range prs {
+			n = append(n, p.Number)
+		}
+		return n
+	}
+
+	// Of the six merged from 09:00 to 10:00, the three before 09:30.
+	asked = nil
+	prs, err := c.Merged(ctx, "develop", window("2026-12-15T09:00:00Z", "2026-12-15T09:30:00Z"))
+	if err != nil || !slices.Equal(numbers(prs), []int{8223, 8192, 8155}) {
+		t.Errorf("Merged before 09:30: %v, %v; want 8223, 8192, 8155", numbers(prs), err)
+	}
+	if want := []string{"repo:o/r is:pr is:merged base:develop merged:2026-12-15T09:00:00Z..2026-12-15T09:30:00Z after "}; !slices.Equal(asked, want) {
+		t.Errorf("asked %q, want %q", asked, want)
+	}
+
+	// The reviews past the first five are read from where they go on.
+	asked = nil
+	prs, err = c.Merged(ctx, "release", window("2026-12-15T09:00:00Z", "2026-12-15T10:00:00Z"))
+	if err != nil || len(prs) != 1 || len(prs[0].Reviews) != 51 || prs[0].Rounds() != 6 {
+		t.Errorf("Merged with reviews past a page: %+v, %v; want 8155 with 51 reviews, 6 rounds", prs, err)
+	}
+	if len(asked) != 2 || asked[1] != "reviews o/r 8155 Y3Vyc29yOnYyOpO0MjAyNi0xMi0xNFQxNTowNjoxNVq0MjAyNi0xMi0xNFQxNTowNjoxNVrPAAAAAXl9WTE=" {
+		t.Errorf("asked %q, want the search, then 8155's reviews from the first page's cursor", asked)
+	}
+
+	// Two pages of bugs, the second asked from the first's cursor, and of the
+	// six closed from 08:00 to 11:00, the four from 09:30 to 10:45.
+	asked = nil
+	bugs, err := c.Bugs(ctx, window("2026-12-14T09:30:00Z", "2026-12-14T10:45:00Z"))
+	var got []int
+	for _, b := range bugs {
+		got = append(got, b.Number)
+	}
+	if err != nil || !slices.Equal(got, []int{8114, 8091, 8059, 8003}) {
+		t.Errorf("Bugs from 09:30 to 10:45: %v, %v; want 8114, 8091, 8059, 8003", got, err)
+	}
+	q := "repo:o/r is:issue label:bug closed:2026-12-14T09:30:00Z..2026-12-14T10:45:00Z"
+	if want := []string{q + " after ", q + " after Y3Vyc29yOjQ="}; !slices.Equal(asked, want) {
+		t.Errorf("asked %q, want %q", asked, want)
+	}
+
+	for _, e := range []struct {
+		name string
+		do   func() error
+		want string
+	}{
+		{"a search that finds more than it lists", func() error {
+			_, err := c.Bugs(ctx, window("2026-01-01T00:00:00Z", "2026-12-16T00:00:00Z"))
+			return err
+		}, "found 2921, more than the 1000"},
+		{"a refused query", func() error {
+			_, err := c.Merged(ctx, "broken", window("2026-12-15T09:00:00Z", "2026-12-15T10:00:00Z"))
+			return err
+		}, "Field must have selections"},
+		{"an error status", func() error {
+			_, err := c.Merged(ctx, "down", window("2026-12-15T09:00:00Z", "2026-12-15T10:00:00Z"))
+			return err
+		}, "502 Bad Gateway"},
+		{"a branch that would add a qualifier", func() error {
+			_, err := c.Merged(ctx, "develop is:open", window("2026-12-15T09:00:00Z", "2026-12-15T10:00:00Z"))
+			return err
+		}, "is not a branch name"},
+	} {
+		if err := e.do(); err == nil || !strings.Contains(err.Error(), e.want) {
+			t.Errorf("%s: %v, want an error naming %q", e.name, err, e.want)
+		}
+	}
+
+	for _, repo := range []string{"o", "o/r is:open", "/r"} {
+		t.Setenv("GITHUB_REPOSITORY", repo)
+		if _, err := FromEnv(); err == nil {
+			t.Errorf("FromEnv with GITHUB_REPOSITORY %q succeeded, want it refused", repo)
+		}
+	}
+}
+
+// jsonText is a JSON value as text.
+func jsonText(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

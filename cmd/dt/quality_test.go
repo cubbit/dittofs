@@ -11,8 +11,8 @@ import (
 // dt quality summary counts the baselines of the week and of the week before
 // from git, at the last commit before each week's end, and with no token says
 // the nightly runs, the pull requests and the bug issues weren't read, in
-// both formats; it refuses a format it doesn't write and an --until that
-// isn't a time.
+// both formats; it refuses a format it doesn't write, an --until that isn't
+// a time and a --branch that isn't a branch's name.
 func TestQualitySummary(t *testing.T) {
 	root := t.TempDir()
 	git := func(date string, args ...string) string {
@@ -48,7 +48,7 @@ func TestQualitySummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"*Weekly quality: 5 Dec 00:00 to 12 Dec 00:00 UTC, beside the week before*\n",
+		"*Weekly quality: 5 Dec 2026 00:00 to 12 Dec 2026 00:00 UTC, beside the week before*\n",
 		"Baselines at " + after[:10] + ", last week at " + before[:10] + ":\n",
 		"time.Sleep calls in tests: 2 (up 1)\n",
 		"Flaky tests: not read (last week not read)\n",
@@ -72,6 +72,7 @@ func TestQualitySummary(t *testing.T) {
 		"--format|text":   `--format "text" is not one of md, slack`,
 		"--until|Friday":  `--until "Friday" is not an RFC 3339 time`,
 		"--until|2026-12": `--until "2026-12" is not an RFC 3339 time`,
+		"--branch|a b":    `--branch: "a b" is not a branch name`,
 	} {
 		if _, err := dt(t, append([]string{"quality", "summary"}, strings.Split(args, "|")...)...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("dt quality summary %s: %v, want %s", strings.ReplaceAll(args, "|", " "), err, want)

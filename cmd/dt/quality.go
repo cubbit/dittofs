@@ -9,7 +9,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/cubbit/dittofs/test/harness/history"
 	"github.com/cubbit/dittofs/test/harness/quality"
 )
 
@@ -36,13 +35,17 @@ func newQualitySummary() *cobra.Command {
 			if !slices.Contains(quality.Formats, format) {
 				return fmt.Errorf("--format %q is not one of %s", format, strings.Join(quality.Formats, ", "))
 			}
+			if err := quality.CheckBranch(branch); err != nil {
+				return fmt.Errorf("--branch: %w", err)
+			}
 			end := time.Now().UTC().Truncate(time.Minute)
 			if until != "" {
 				t, err := time.Parse(time.RFC3339, until)
 				if err != nil {
 					return fmt.Errorf("--until %q is not an RFC 3339 time, as 2026-12-19T04:37:00Z", until)
 				}
-				end = t
+				// The API's windows are to the second.
+				end = t.Truncate(time.Second)
 			}
 			root, err := repoRoot()
 			if err != nil {
@@ -68,8 +71,7 @@ func newQualitySummary() *cobra.Command {
 				w.Bugs, w.BugsErr = client.Bugs(ctx, w.Window)
 			}
 			for _, w := range weeks {
-				runs, err := history.Between(ctx, branch, "schedule", w.Start, w.End, warn)
-				w.Flakes, w.FlakesErr = quality.CountFlakes(runs), err
+				w.Flakes, w.FlakesErr = quality.Nightly(ctx, branch, w.Window, warn)
 			}
 			if mdFile != "" {
 				f, err := os.Create(mdFile)

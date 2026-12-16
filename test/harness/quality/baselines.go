@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -40,7 +41,8 @@ const lintConfigs = ".golangci*.y*ml"
 
 // CountBaselines counts the baselines of the checkout fsys holds. Files are
 // read as the go tool reads packages: a directory named testdata, or whose
-// name begins with . or _, is left out.
+// name begins with . or _, is left out. A nested module's files count too,
+// since its findings are the repository's as much as the root module's.
 func CountBaselines(fsys fs.FS) (Baselines, error) {
 	c := newCounter()
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -226,8 +228,8 @@ func exclusions(name string, data []byte) (int, error) {
 }
 
 // knownFiles are the known files the registry names, relative to the
-// checkout's root, each once, in the order it first names them: every value
-// of a known key, a suite's or an option's.
+// checkout's root, each once, in the order of its suites' names: a suite's
+// known file, then its options'.
 //
 // decision: the registry is read as YAML, not loaded, so a week-old checkout
 // whose registry this dt no longer accepts still gives its known files.
@@ -236,29 +238,29 @@ func (c *counter) knownFiles() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	type entry struct {
+		Known   string           `yaml:"known"`
+		Options map[string]entry `yaml:"options"`
+	}
+	var reg struct {
+		Suites map[string]entry `yaml:"suites"`
+	}
+	if err := yaml.Unmarshal(data, &reg); err != nil {
 		return nil, fmt.Errorf("%s: %w", registry.Path, err)
 	}
 	var files []string
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		if n.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				k, v := n.Content[i], n.Content[i+1]
-				if k.Value != "known" || v.Kind != yaml.ScalarNode || v.Value == "" {
-					continue
-				}
-				if name := path.Clean(v.Value); !slices.Contains(files, name) {
-					files = append(files, name)
-				}
-			}
-		}
-		for _, c := range n.Content {
-			walk(c)
+	add := func(e entry) {
+		if name := path.Clean(e.Known); e.Known != "" && !slices.Contains(files, name) {
+			files = append(files, name)
 		}
 	}
-	walk(&doc)
+	for _, suite := range slices.Sorted(maps.Keys(reg.Suites)) {
+		add(reg.Suites[suite])
+		options := reg.Suites[suite].Options
+		for _, option := range slices.Sorted(maps.Keys(options)) {
+			add(options[option])
+		}
+	}
 	return files, nil
 }
 
@@ -387,12 +389,15 @@ func readObjects(r *bufio.Reader, names, objects []string, add func(name string,
 			return fmt.Errorf("git cat-file %s (%s): %q", object, names[i], strings.TrimSpace(header))
 		}
 		size, err := strconv.Atoi(fields[2])
-		if err != nil {
+		if err != nil || size < 0 || size > maxBlob {
 			return fmt.Errorf("git cat-file %s (%s): %q", object, names[i], strings.TrimSpace(header))
 		}
 		data := make([]byte, size+1)
 		if _, err := io.ReadFull(r, data); err != nil {
 			return fmt.Errorf("git cat-file %s (%s): %w", object, names[i], err)
+		}
+		if data[size] != '\n' {
+			return fmt.Errorf("git cat-file %s (%s): the content doesn't end where its size says", object, names[i])
 		}
 		if err := add(names[i], data[:size]); err != nil {
 			return err
@@ -400,3 +405,7 @@ func readObjects(r *bufio.Reader, names, objects []string, add func(name string,
 	}
 	return nil
 }
+
+// maxBlob bounds the size of one file read from git: a source or YAML file
+// larger than this is not one the baselines are counted from.
+const maxBlob = 64 << 20

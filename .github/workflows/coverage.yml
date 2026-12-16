@@ -366,11 +366,16 @@ jobs:
   # stays short and about one thing, a coverage run that failed, whose post
   # says so, leaves the quality figures whole, and either can move to another
   # channel or schedule alone.
+  #
+  # decision: only on develop, as the figures it reads are develop's, and
+  # beside the coverage cells rather than gating them: a quality report that
+  # fails leaves the coverage run green, and notify says it failed.
   quality:
     name: quality
-    if: github.repository == 'cubbit/dittofs'
+    if: github.repository == 'cubbit/dittofs' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    continue-on-error: true
     # The token reads the nightly runs' artifacts, and searches the pull
     # requests and the issues.
     permissions:
@@ -414,7 +419,7 @@ jobs:
         with:
           name: quality-report
           overwrite: true
-          retention-days: 14
+          retention-days: 7
           path: |
             quality-summary.md
             quality-summary.slack
@@ -497,7 +502,8 @@ jobs:
           fi
 
       # Posted after the coverage summary, whether or not that post went
-      # through.
+      # through, a moment later: the webhook takes about one message a
+      # second.
       - name: Post the weekly quality report
         if: ${{ always() && (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/develop' }}
         env:
@@ -512,8 +518,9 @@ jobs:
           mkdir -p quality
           if [ "${QUALITY:-}" != success ] || [ ! -s quality/quality-summary.slack ]; then
             run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "*Weekly quality report failed* before a summary was written ($QUALITY); see <$run|the run>." > quality/quality-summary.slack
+            echo "*Weekly quality report*: no report reached this job (the quality job: $QUALITY); see <$run|the run>." > quality/quality-summary.slack
           fi
+          sleep 2
           jq -n --rawfile text quality/quality-summary.slack \
             '{text: $text, unfurl_links: false, unfurl_media: false}' > quality.json
           reply=$(curl -q --silent --show-error --fail-with-body --globoff --proto '=https' \
