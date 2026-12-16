@@ -56,16 +56,18 @@ const waitBound = time.Hour
 // wrapper, as production composes them. register adds the codec as a store
 // and opens one flow on it; the in-memory opener leaves both to its rows.
 type env struct {
-	s      syncer.Syncer
-	cfg    pool.Config
-	codec  *codec.Store
-	mem    *memory.Store
-	w      *memory.Wrapper
-	pin    transform.Attempt
-	clock  *envClock
-	id     syncer.StoreID
-	f      syncer.Flow
-	nonces atomic.Uint64
+	s     syncer.Syncer
+	cfg   pool.Config
+	codec *codec.Store
+	mem   *memory.Store
+	w     *memory.Wrapper
+	pin   transform.Attempt
+	clock *envClock
+	id    syncer.StoreID
+	// maxChunk is the largest chunk the codec cuts.
+	maxChunk int
+	f        syncer.Flow
+	nonces   atomic.Uint64
 
 	mu     sync.Mutex
 	census map[remote.Name][]transform.Encoded // what each put stored, for the codec's Census
@@ -96,7 +98,7 @@ func newCodec(tb testing.TB, maxChunk int, sum remote.Checksum) *env {
 		tb.Fatalf("WriteHeaderLen(%d): unknown version", envVersion)
 	}
 	chunkMax := max(maxChunk, envMax)
-	e := &env{pin: pin, census: map[remote.Name][]transform.Encoded{}}
+	e := &env{pin: pin, maxChunk: maxChunk, census: map[remote.Name][]transform.Encoded{}}
 	e.cfg = pool.Config{
 		Max:          int64(chunkMax),
 		MaxDecodeLen: int64(c.MaxDecodeLen(chunkMax)),
@@ -198,8 +200,10 @@ func (e *env) suite(tb testing.TB) syncertest.Env {
 		Chunk: func(plain []byte) remote.Chunk {
 			return remote.Chunk{Hash: sha256.Sum256(plain), Bytes: plain}
 		},
-		Wait:   func(done <-chan struct{}) { e.wait(tb, done) },
-		Faults: e.faults(tb),
+		Wait:        func(done <-chan struct{}) { e.wait(tb, done) },
+		Faults:      e.faults(tb),
+		MaxChunk:    e.maxChunk, // the codec's, which the rows' chunks must fit
+		BlockTarget: e.cfg.BlockTarget,
 	}
 }
 
@@ -388,13 +392,15 @@ const openerWorkers = 2
 // inMemory is the Group A suite's opener over the in-memory store: a fresh
 // env, nothing registered, run inside the bubble synctest.Test gives the row.
 //
-// ponytail: the zero Mode only, since no row yet asks another. Build the
-// checksum and encrypting chains in newEnv when a row does.
+// A mode's checksum is the store's, None unless the row picks one.
+//
+// ponytail: no encrypting mode, since no row yet asks one. Build the
+// encrypting chain in newCodec when a row does.
 func inMemory(t *testing.T, m syncertest.Mode) (syncertest.Env, bool) {
-	if m != (syncertest.Mode{}) {
+	if m.Encrypt {
 		return syncertest.Env{}, false
 	}
-	return newEnv(t, openerWorkers, openerWorkers, envMax).suite(t), true
+	return newEnvOver(t, openerWorkers, openerWorkers, envMax, m.Sum(remote.ChecksumNone)).suite(t), true
 }
 
 func TestGroupASuiteOverTheInMemoryStore(t *testing.T) {

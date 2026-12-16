@@ -105,7 +105,7 @@ number and title, not copied.
 | rule 8, real dependencies for properties of those dependencies ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | T2.1, T2.2 | The wrapper wraps the real in-memory store, and `remotetest` holds it to RFC 4's contract. What the in-memory store cannot fail like is RFC 8 offload plan epic 21's run of the suite over the S3 store |
 | rule 9, code comment conventions ([`CLAUDE.md`, "Code comments"](../CLAUDE.md#code-comments)) | T2.1, T2.2 | A `decision:` marker where `Inject` panics on an effect named for an operation it cannot apply to (D1), and one at the timing that runs inside the store's call (D2) |
 | rule 10, a test must be able to fail ([`CLAUDE.md`, "Writing tests"](../CLAUDE.md#writing-tests)) | all | Each fault's test is checked by disabling that fault and watching the assertion fail; the frame's skip test by making a missing fault pass |
-| rule 11, a symbol is exported only if the RFC's interface uses it | T2.3 | `syncertest` exports only the suite: `Run`, `Opener`, `Env`, `Put`, `Mode`, `Faults` and `End` (D4). Its rows are unexported. E1's frozen-exports test gains its list |
+| rule 11, a symbol is exported only if the RFC's interface uses it | T2.3 | `syncertest` exports only the suite: `Run`, `Opener`, `Env`, `Put`, `Mode`, `Faults` and `End` (D4). `Env` carries the syncer, the stores, `NewPut`, `Chunk`, `Wait`, `Faults`, and the optional `MaxChunk` and `BlockTarget`, whose rows are skipped when an opener leaves them unset (added 2026-12-16, after the user's acceptance). Its rows are unexported. E1's frozen-exports test gains its list |
 | rule 12, each subtask creates only what it declares | all | Each fault names the row that first uses it (§6). The frame lands before its rows because three epics on two tracks and RFC 8 offload plan epic 21 write against it (D4). The log handler and the heap measurement are not built (D6) |
 
 ## 3. Requirements and invariants
@@ -199,8 +199,14 @@ which E3 to E7 write over T2.2's `Link`, and a lifetime count as the source of h
   B, and RFC 8 offload plan epic 21 write against it; four authors growing it by need would race
   on its shape. `Run(t, Opener, run)` opens an `Env` per row and runs it through `run`. `Env` carries the syncer, the store it
   was built over, the remote store to read back, a way to build a put's attempt without
-  importing the codec (`NewPut`, which the opener backs with `codec.Store.NewPut`), the chunk
-  maker whose hash the codec verifies, `Wait`, and `Faults`. `Faults` is a struct of function
+  importing the codec (`NewPut`, which the opener backs with `codec.Store.NewPut`; it ranges `src`
+  exactly once, to name the block, so a row can tell that range from the codec's (added
+  2026-12-16)), the chunk
+  maker whose hash the codec verifies, `Wait`, and `Faults`. It also carries two optional sizes,
+  `MaxChunk` and `BlockTarget`, the largest chunk a put may carry and the namespaces' block
+  target, from which a row builds the largest block a carver cuts; an opener that leaves either
+  unset has the rows needing them skipped, naming both, as a nil fault is (added 2026-12-16,
+  after the user's acceptance). `Faults` is a struct of function
   fields, one per fault kind: a nil field is a fault the caller cannot give, and a field
   returning `ok == false` refuses one case of it (an error its proxy cannot answer). Not a type
   assertion, which would let a capability silently not exist. `Mode` selects the checksum mode
