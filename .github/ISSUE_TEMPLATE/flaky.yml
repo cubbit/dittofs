@@ -13,7 +13,12 @@ body:
     id: fields
     attributes:
       label: Fields
-      description: One per line, kept in this form so a script can read them. `unknown` is fine.
+      description: >-
+        One per line, kept in this form so a script can read them. `unknown` is fine. A `Test`
+        left at `TestName`, or set to `unknown`, `n/a`, `none`, a mark such as `-` or `?`, or a
+        note in parentheses such as `(see title)`, names no test, so the title must name it. One
+        list mark before the name, as in `- TestFoo` or `> TestFoo`, is skipped, and a Go test's
+        name in parentheses, as in `(TestFoo)`, names it.
       value: |
         Test: TestName (./pkg/...)
         Suite: unit

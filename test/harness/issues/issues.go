@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/cubbit/dittofs/test/harness/report"
 )
@@ -451,6 +452,17 @@ func (c Client) postFlaky(ctx context.Context, cells map[string]report.Cell, las
 	}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(flaky)) {
+		// decision: a name that isn't valid UTF-8 gets no issue, and the post
+		// says so on out, as no regexp can hold it to find the test's issue.
+		// dt report never passes one: it reads its runs from summary.json,
+		// whose JSON replaces such bytes with U+FFFD on write and on read, so
+		// a script suite's test is posted under its name with them replaced.
+		// Only a caller that builds its runs itself can pass one; replace the
+		// bytes here too if one ever does.
+		if !utf8.ValidString(name) {
+			_, _ = fmt.Fprintf(out, "%q isn't valid UTF-8, so no issue can name it: its flake isn't posted\n", name)
+			continue
+		}
 		f := flaky[name]
 		is, recurs := naming(labelled, f.names())
 		was, _, _, err := lastFlake(is.Body)
@@ -564,7 +576,9 @@ func flakes(c report.Cell) []flaked {
 // line; or else the test whose name dt's own title cuts short. A record that
 // doesn't parse counts as none here, so the Test field or the title finds the
 // issue, and postFlaky leaves it with an error. An issue labelled develop-red
-// is never one: it is a failing test's.
+// is never one: it is a failing test's. Each of names is valid UTF-8, as a
+// regexp holds nothing else: postFlaky checks the test's, and its parent's
+// begins it, so that one is too.
 //
 // decision: a . after a name ends it only at the end of the line, as a full
 // stop: inside a line it can go on a longer name, as TestX/v1.2 goes on
@@ -614,23 +628,62 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 }
 
 // testField is the value of body's Test field, "" when it has none or the
-// field names no test: its first word, without the marks around it, as in
-// `unknown` or unknown., is unknown, which the flaky test's issue form allows,
-// or the form's own TestName, left in place. A _ is a name's own, so it stays,
-// and TestName_ names a test.
+// field names no test, so the title is read instead. A first word with no
+// letter or digit and no ? or (, as -, *, +, •, > and -- are, is a list mark,
+// skipped when another word follows. The field names no test when its next
+// word, or its first when it has no mark:
+//   - has no letter or digit, as ? does, so a field of marks alone names none;
+//   - has a ( before its first letter or digit, as (see title) and
+//     `(see title)` do, unless the parenthesis holds a Go test's name, as
+//     (TestLstat) does;
+//   - is unknown, n/a or none, in any case and without the marks around it,
+//     as in `unknown` or n/a., which the flaky test's issue form allows;
+//   - is the form's own TestName, left in place.
 //
-// decision: a field whose first word is TestName names no test, though a test
-// could have that name: none has, and its issue would still be found by its
-// title.
+// A _ is a name's own, so it stays, and TestName_ names a test.
+//
+// decision: a field whose first word is TestName, n/a or none names no test,
+// though a test could have that name: none has, and its issue would still be
+// found by its title.
 func testField(body string) string {
 	_, line := field(body, "Test")
 	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
-	first, _, _ := strings.Cut(value, " ")
-	first = strings.TrimFunc(first, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' })
-	if first == "TestName" || strings.EqualFold(first, "unknown") {
+	letterOrDigit := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	words := strings.Fields(value)
+	// decision: any word of marks before the name is a list mark, so a name
+	// after a bullet or a quote's > is read as one after a - is; not a ?,
+	// which says the name isn't known, nor a (, which opens a note.
+	if len(words) > 1 && !strings.ContainsFunc(words[0], letterOrDigit) && !strings.ContainsAny(words[0], "?(") {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	first := strings.TrimFunc(words[0], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
+	// decision: a ( before the word's first letter or digit, quoted or
+	// emphasized or not, opens a note, which names no test, so the title is
+	// read, unless the note is a Go test's name, as (TestLstat) is. A note of
+	// other words, as (see title) is, names none, though a script suite's test
+	// could have such a name: its title still finds its issue.
+	if i := strings.IndexFunc(words[0], letterOrDigit); i < 0 || (strings.Contains(words[0][:i], "(") && !goTest(first)) {
+		return ""
+	}
+	placeholder := func(p string) bool { return strings.EqualFold(first, p) }
+	if first == "TestName" || slices.ContainsFunc([]string{"unknown", "n/a", "none"}, placeholder) {
 		return ""
 	}
 	return value
+}
+
+// goTest reports whether name is a Go test's name, as go test finds one, or
+// a subtest's, whose part before its first / is: Test, then nothing or a
+// rune that isn't a lowercase letter, and only letters, digits and _.
+func goTest(name string) bool {
+	top, _, _ := strings.Cut(name, "/")
+	rest, ok := strings.CutPrefix(top, "Test")
+	next, _ := utf8.DecodeRuneInString(rest)
+	other := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }
+	return ok && !unicode.IsLower(next) && !strings.ContainsFunc(rest, other)
 }
 
 // cutInName reports whether title is dt's own title for name's issue, cut

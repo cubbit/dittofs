@@ -548,6 +548,126 @@ func TestFlakyIssueFieldNameEndingInUnderscore(t *testing.T) {
 	}
 }
 
+// An issue with no Test field whose title ends in the test's name and a full
+// stop, as flaky: TestEvict. does, is the test's issue: the title finds it,
+// and no second one opens.
+func TestFlakyIssueTitleNameEndingInAFullStop(t *testing.T) {
+	g, c := newTracker(t)
+	g.add("flaky: TestEvict.", "open")
+	g.issues[0].labels = flakyLabels
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestEvict", "")}}))
+	if len(g.issues) != 1 {
+		t.Fatalf("%d issues, want TestEvict's flake on the one issue", len(g.issues))
+	}
+	if !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("the first issue's body %q, want TestEvict's flake counted there", g.issues[0].Body)
+	}
+}
+
+// A Test field set to n/a or none, in any case and with marks around it, to a
+// mark with no letter or digit, as - or ?, or to a note in parentheses, quoted
+// or emphasized or not, names no test, the same as unknown: the title finds
+// the issue, and no second one opens. A name that holds none, as TestNone
+// does, still names its test, found by the field.
+// TestFlakyIssueFieldListMarks and TestFlakyIssueFieldOtherMarks have the
+// fields written as a list item, and TestFlakyIssueFieldInParentheses a Go
+// test's name in parentheses.
+func TestFlakyIssueFieldPlaceholders(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: TestFsync: a write is lost", "Test: -\n", "TestFsync"},
+		{"flaky: TestMmap: a page reads stale", "Test: ?\n", "TestMmap"},
+		{"flaky: TestLink: the count is off", "Test: n/a\n", "TestLink"},
+		{"flaky: TestChmod: a mode is lost", "Test: `N/A`.\n", "TestChmod"},
+		{"flaky: TestChown: the owner reads 0", "Test: none\n", "TestChown"},
+		{"flaky: TestStat: a size is stale", "Test: `(see title)`\n", "TestStat"},
+		{"flaky: TestRead: a byte is off", "Test: *(see title)*\n", "TestRead"},
+		{"flaky: TestWrite: a block is lost", "Test: _(see title)_\n", "TestWrite"},
+		{"flaky: a lookup misses", "Test: TestNone (./pkg/cache)\n", "TestNone"},
+	})
+}
+
+// A Test field written as a list item, after one -, * or +, is read past the
+// mark: a name there names its test, found by the field though the title
+// names none, and a placeholder, a mark or a parenthesis there names none, so
+// the title finds the issue. Only one mark is skipped, so a second one names
+// no test, as in - - TestMknod, and a ? is no list mark, as it says the name
+// isn't known. In no case does a second issue open.
+func TestFlakyIssueFieldListMarks(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: a rename races", "Test: - TestRename (./pkg/vfs)\n", "TestRename"},
+		{"flaky: an unlink races", "Test: * TestUnlink\n", "TestUnlink"},
+		{"flaky: a dir lingers", "Test: + TestRmdir\n", "TestRmdir"},
+		{"flaky: TestFsync: a write is lost", "Test: - n/a\n", "TestFsync"},
+		{"flaky: TestMmap: a page reads stale", "Test: * TestName (./pkg/x)\n", "TestMmap"},
+		{"flaky: TestLink: the count is off", "Test: ? not sure\n", "TestLink"},
+		{"flaky: TestChmod: a mode is lost", "Test: - (see title)\n", "TestChmod"},
+		{"flaky: TestMkdir: a dir is missing", "Test: - - TestMknod\n", "TestMkdir"},
+	})
+}
+
+// Any other word of marks before the name, as a bullet, an em dash, a quote's
+// > or -- is, is a list mark too, read past as a - is: the name there names
+// its test, found by the field though the title names none, and marks alone
+// name none, so the title finds the issue. In no case does a second issue
+// open.
+func TestFlakyIssueFieldOtherMarks(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: a symlink dangles", "Test: • TestSymlink\n", "TestSymlink"},
+		{"flaky: a dir reads short", "Test: \u2014 TestReaddir\n", "TestReaddir"},
+		{"flaky: a file stays long", "Test: > TestTruncate\n", "TestTruncate"},
+		{"flaky: a time is lost", "Test: -- TestUtimes\n", "TestUtimes"},
+		{"flaky: TestOpen: a handle leaks", "Test: > --\n", "TestOpen"},
+	})
+}
+
+// A Test field that opens a parenthesis names no test, as (see title) and a
+// note that starts with Test but holds no Go test's name don't, so the title
+// finds the issue, unless the parenthesis holds a Go test's name, quoted or
+// not, as (TestLstat) does: that names its test, found by the field though
+// the title names none. The form's TestName there still names none. In no
+// case does a second issue open.
+func TestFlakyIssueFieldInParentheses(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: TestStat: a size is stale", "Test: (see title)\n", "TestStat"},
+		{"flaky: TestFstat: a size is stale", "Test: (Tested by hand)\n", "TestFstat"},
+		{"flaky: TestOpen: a handle leaks", "Test: (TestName)\n", "TestOpen"},
+		{"flaky: a link's size is stale", "Test: (TestLstat)\n", "TestLstat"},
+		{"flaky: a link reads short", "Test: `(TestReadlink)` (./pkg/vfs)\n", "TestReadlink"},
+	})
+}
+
+// fieldIssue is an open flaky issue a person filed, with its title, its body,
+// which holds its Test field, and the test whose issue it is.
+type fieldIssue struct{ title, body, test string }
+
+// postToFieldIssues opens issues on a tracker and posts a run in which each
+// one's test flakes: each issue must count its test's flake, and no issue may
+// open. A run with more than maxFlaky flaky tests posts to none, so issues
+// holds at most that many.
+func postToFieldIssues(t *testing.T, issues []fieldIssue) {
+	t.Helper()
+	if len(issues) > maxFlaky {
+		t.Fatalf("%d issues, more than the %d flaky tests a run posts for", len(issues), maxFlaky)
+	}
+	g, c := newTracker(t)
+	var tests []report.Test
+	for _, is := range issues {
+		g.add(is.title, "open")
+		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
+		tests = append(tests, flaky(is.test, ""))
+	}
+	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: tests}
+	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
+	for i, is := range g.issues {
+		if !strings.Contains(is.Body, "Rate: 1 develop run since 2026-10-22") {
+			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
+		}
+	}
+	if len(g.issues) != len(issues) {
+		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
+	}
+}
+
 // A retry runs a Go test again whole, so the test is flaky with each subtest
 // that failed: the subtest gets the issue when one failed alone, the test when
 // several did, and a subtest's flake counts on its test's open issue when it
@@ -789,6 +909,30 @@ func TestFlakyIssueErrorsDontStopThePost(t *testing.T) {
 	}
 	if status := g.titled(statusTitle); len(status) != 1 || !strings.Contains(status[0].Body, "| `unit` | `TestRed` | new | 1 |") {
 		t.Errorf("the develop-status issue: %+v", status)
+	}
+}
+
+// A flaky test whose name isn't valid UTF-8, which only a caller that builds
+// its runs itself can pass, as dt report's come through JSON, gets no issue,
+// as no regexp can hold the name to find one: the post says so on its output,
+// the name quoted, and goes on to the run's other flaky tests.
+func TestFlakyIssueNameNotUTF8(t *testing.T) {
+	g, c := newTracker(t)
+	cell := report.Cell{Name: "smbtorture/badger-s3", Result: report.Passed,
+		Tests: []report.Test{flaky("smb2.lock\xff", "lock refused"), flaky("smb2.read", "short read")}}
+	var out strings.Builder
+	if err := c.Post(context.Background(), []report.Run{run("20261022T100000Z-vvvvvvv1", "merge", cell)}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var titles []string
+	for _, is := range g.issues {
+		titles = append(titles, is.Title)
+	}
+	if want := []string{"flaky: smb2.read: short read"}; !slices.Equal(titles, want) {
+		t.Errorf("the issues: %q, want %q", titles, want)
+	}
+	if want := `"smb2.lock\xff" isn't valid UTF-8`; !strings.Contains(out.String(), want) {
+		t.Errorf("output %q, want it to say %s", out.String(), want)
 	}
 }
 

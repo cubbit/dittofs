@@ -1240,14 +1240,22 @@ version is narrow, so it can't flood the tracker as #1705's alarm did:
   test's was closed. A subtest that failed alone stands for its test, and the test for several.
   The test's issue is the open `flaky` issue that names the test or one of its subtests: in the
   record its body keeps, as `dt` writes on the issues it opens, or else in its `Test` field, or
-  else, with no such field or one that names no test (`unknown`, or the form's `TestName` left in
-  place), in its title, alone or with others, however worded; a Go subtest with no issue of its
-  own has its top-level test's, so it counts on an issue that names any of its test's subtests.
+  else, with no such field or one that names no test (below), in its title, alone or with others,
+  however worded; a Go subtest with no issue of its own has its top-level test's, so it counts on
+  an issue that names any of its test's subtests.
   An issue labelled `develop-red` is never one.
   Each later run the test flakes in links the run in the issue's `Seen`, which keeps the latest
   run while the body keeps the first's log, and counts it in its `Rate`, once, keeping what a person
   wrote there, and comments on nothing, so a flaky test notifies once, when its issue opens. The
-  board's priority and the area label are left to whoever triages it;
+  board's priority and the area label are left to whoever triages it. A `Test` field names no test
+  when its first word, after one list mark if it has one (a word with no letter or digit and no `?`
+  or `(`, such as `-`, `*`, `+`, `•`, `>` or `--`):
+  - has no letter or digit, such as `?`, so a field of marks alone names none;
+  - has a `(` before its first letter or digit, quoted or not, as `(see title)` has, unless the
+    parenthesis holds a Go test's or subtest's name, as `(TestLstat)` does, which names that test;
+  - is `unknown`, `n/a` or `none`, in any case and without the marks around it, such as quotes or a
+    full stop;
+  - is the form's `TestName`, left in place;
 - issues are found again by a label and the test's ID, so a test has one `develop-red` issue: the
   label `develop-red`, and the title `CELL TEST fails on develop`, cut to the 256 characters GitHub
   allows. The ID is the cell and the test, as CTRF names a test by its suite, so a test failing in
@@ -1948,7 +1956,7 @@ One workflow, `tests.yml`, runs every registered suite:
   use it are skipped, as `lint.yml` skips the commit checks today, and say so in the log. A
   skipped command neither fails the cell nor leaves it not run: there is no change to check. A
   cell whose every command is skipped this way passes.
-- **Docs-only PRs:** given `--base` (the PR's base), `dt plan` compares the branch with it, and when every changed path is documentation (`docs/**` but Go source and module files, `*.md`, images, `LICENSE`, `.gitignore`, the paths the workflows ignore today) it returns no cells, and `gate` passes. In the merge queue, `--docs-only-base` takes the group's parent (`merge_group.base_sha`: the group of the pull request ahead, or the branch's tip for the first) and applies that rule alone to the one pull request squashed on it: a docs-only one returns no cells, and any other returns every cell of the tier, with no `paths` narrowing, as the queue tests everything. Judging each pull request alone is enough because the queue merges groups only when all of them pass (`ALLGREEN`), so the code ahead is tested by its own group's run, and a group thrown out rebuilds the ones behind it on a new parent, which run again. The unit tests named in `lint-repo` that read the docs and the RFCs run in `Repo Checks`, which runs on every change, so a docs-only change still meets them; a test that reads them joins that list by name. On a docs-only change `dt plan --json` sets `docs_only`, which `plan` gives as its `docs-only` output, and `Go Checks` is skipped. CodeQL's `Analyze (go)` asks `dt plan` the same question and skips its steps, not the job, since a job skipped by its `if:` never expands its matrix and would leave the required `Analyze (go)` pending. Neither reads documentation, and both run in full on a push.
+- **Docs-only PRs:** given `--base` (the PR's base), `dt plan` compares the branch with it, and when every changed path is documentation (`docs/**` but Go source, module and workspace files and `vendor/modules.txt`, `*.md`, images, `LICENSE`, `.gitignore`, the paths the workflows ignore today) it returns no cells, and `gate` passes. In the merge queue, `--docs-only-base` takes the group's parent (`merge_group.base_sha`: the group of the pull request ahead, or the branch's tip for the first) and applies that rule alone to the one pull request squashed on it: a docs-only one returns no cells, and any other returns every cell of the tier, with no `paths` narrowing, as the queue tests everything. Judging each pull request alone is enough because the queue merges groups only when all of them pass (`ALLGREEN`), so the code ahead is tested by its own group's run, and a group thrown out rebuilds the ones behind it on a new parent, which run again. The unit tests named in `lint-repo` that read the docs and the RFCs run in `Repo Checks`, which runs on every change, so a docs-only change still meets them; a test that reads them joins that list by name. On a docs-only change `dt plan --json` sets `docs_only`, which `plan` gives as its `docs-only` output, and `Go Checks` is skipped. CodeQL's `Analyze (go)` asks `dt plan` the same question and skips its steps, not the job, since a job skipped by its `if:` never expands its matrix and would leave the required `Analyze (go)` pending. Neither reads documentation, and both run in full on a push.
 
 **Merging.**
 - develop requires `gate`, the Tests workflow's job, beside the lint and security checks (`Go Checks`, `Repo Checks`,
