@@ -56,6 +56,32 @@ func waitOvers(cb *vfstest.Callbacks) map[string]bool {
 	return got
 }
 
+// A stored ACL granting a caller read data but not read attributes refuses it
+// neither an open nor a lock, though an open by handle and a lock read the
+// file's record as the caller: bob opens alice's file by name and by its
+// handle, and locks it through an open and, as NLM does, under none.
+func TestAnACLWithoutReadAttributesStillOpensAndLocks(t *testing.T) {
+	s := newAttrs(t)
+	ctx := t.Context()
+	h := s.file(t, "f", s.alice.Principal, 0o600)
+	s.must(t, errOf(s.fs.Store.Files().SetACL(ctx, s.fs.Admin, h, entity.ACL{Entries: []entity.ACE{
+		{Type: entity.ACEAllow, Mask: entity.ReadData, Who: s.bob.Principal},
+	}})))
+
+	pc := s.smb(t, "bob-pc", s.bob.Principal)
+	ref := s.opener(t, pc, "f", entity.ReadData)
+	if _, err := s.Open(ctx, pc, vfs.OpenRequest{H: h, Disposition: vfs.OpenExisting, Access: entity.ReadData}); err != nil {
+		t.Errorf("an open by handle of a file whose ACL grants read data alone: %v, want it opened", err)
+	}
+	if _, err := s.Lock(ctx, pc, ref, vfs.LockReq{Owner: vfs.LockOwner{Client: pc.Client, Name: []byte("smb"), Stack: true}, Ranges: span(0, 1, false)}); err != nil {
+		t.Errorf("a lock through an open of a file whose ACL grants read data alone: %v, want it held", err)
+	}
+	host, _ := s.connected(t, proven(s.bob.Principal, inLab), nlmHost("build01", 1))
+	if _, err := s.Lock(ctx, host, vfs.Anonymous(h), vfs.LockReq{Owner: vfs.LockOwner{Client: host.Client, Name: []byte("nlm")}, Ranges: span(1, 1, false)}); err != nil {
+		t.Errorf("a lock under no open of a file whose ACL grants read data alone: %v, want it held", err)
+	}
+}
+
 // V23: an NLM and an SMB lock that wait are answered ErrBlocked, hold no
 // goroutine while they wait, and are granted through LockWaitOver once the
 // range frees; an NFSv4 one that polls is ErrLocked, and granted at its
