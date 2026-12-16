@@ -130,13 +130,14 @@ import (
 //   - A join is a waiter on the joining caller's flow, never an entry: it is
 //     admitted against the waiter bound as a call is, never as QueueFull, and
 //     no entry a caller joined, the one it joins included, is displaced or
-//     evicted (the decision: at evictable). From its first join an entry
-//     holds no waiter of its own once dispatched: its starter's waiter, if it
-//     was queued fresh, becomes a joined caller of its flow, and a requeue of
-//     it adds none. A re-home moves a joined queued entry to another flow's
-//     demand queue, a requeued one behind that queue's released entries,
-//     moving no caller's waiter; a promotion moves a running entry's charge
-//     to its flow's demand deficit (the decisions: at join.go).
+//     evicted (the decision: at evictable). An entry whose first admitted
+//     join found it queued fresh is converted: its starter's waiter becomes a
+//     joined caller of its flow, and a requeue of it adds none. Any other
+//     entry holds its starter's waiter whenever queued, which a requeue adds
+//     and a re-home moves. A re-home moves a joined queued entry to another
+//     flow's demand queue, a requeued one behind that queue's released
+//     entries; a promotion moves a running entry's charge to its flow's
+//     demand deficit (the decisions: at join.go).
 type model struct {
 	cfg        sched.Config
 	stores     map[sched.StoreKey]*mStore
@@ -173,10 +174,11 @@ type model struct {
 	// SetRate since their round held its quantum making the head cost more.
 	overHeld int
 	// boundJoins counts the joins that met a full bound: refused, or
-	// admitted in another entry's place; joinedRequeues the requeues of a
-	// converted entry, keptRehomes the re-homes of a requeued one, and
+	// admitted in another entry's place; convertedRequeues the requeues of a
+	// converted entry, unconvertedRequeues those of an entry joined after its
+	// dispatch, keptRehomes the re-homes of a requeued one, and
 	// evictSkips the evictions that passed over joined speculation.
-	boundJoins, joinedRequeues, keptRehomes, evictSkips int
+	boundJoins, convertedRequeues, unconvertedRequeues, keptRehomes, evictSkips int
 	// releasedRehomes counts the re-homes of a released requeued entry to
 	// the head of a flow on its ring, which judge it again.
 	releasedRehomes int
@@ -1644,8 +1646,11 @@ func (m *model) requeue(e *sched.Entry) {
 	if !me.converted {
 		fc.f.waiters++
 		m.waiters++
+		if me.joined {
+			m.unconvertedRequeues++
+		}
 	} else {
-		m.joinedRequeues++
+		m.convertedRequeues++
 	}
 	m.rehead(fc)
 	m.uncapFlow(fc.f)
@@ -3529,7 +3534,7 @@ func (r *run) check() {
 	}
 
 	if m.inflight > m.cfg.Pool || m.waiters-kept > m.cfg.Waiters || m.waiters+alone > m.cfg.Waiters+m.cfg.Pool {
-		r.failf("S1/S20: %d in flight of %d, %d of them joined by no caller, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, alone, m.waiters, kept, m.cfg.Waiters)
+		r.failf("S1/S20: %d in flight of %d, %d of them not converted, %d waiters, %d of them requeued, of %d", m.inflight, m.cfg.Pool, alone, m.waiters, kept, m.cfg.Waiters)
 	}
 
 	r.checkWaiters()
@@ -3743,7 +3748,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	}
 
 	ran, drawn := 0, map[opKind]int{}
-	var bound, requeues, rehomes, skips, released int
+	var bound, requeues, unconverted, rehomes, skips, released int
 	for seed := range uint64(n) {
 		if r := runSeed(t, seed, true); r != nil {
 			ran++
@@ -3751,7 +3756,8 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 				drawn[o.kind]++
 			}
 
-			bound, requeues = bound+r.m.boundJoins, requeues+r.m.joinedRequeues
+			bound, requeues = bound+r.m.boundJoins, requeues+r.m.convertedRequeues
+			unconverted += r.m.unconvertedRequeues
 			rehomes, skips = rehomes+r.m.keptRehomes, skips+r.m.evictSkips
 			released += r.m.releasedRehomes
 		}
@@ -3770,7 +3776,7 @@ func TestSchedMatchesModelWithJoins(t *testing.T) {
 	for _, rule := range []struct {
 		name string
 		n    int
-	}{{"joins at a full bound", bound}, {"requeues of a converted entry", requeues}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
+	}{{"joins at a full bound", bound}, {"requeues of a converted entry", requeues}, {"requeues of an entry joined after its dispatch", unconverted}, {"re-homes of a requeued entry", rehomes}, {"evictions past joined speculation", skips}, {"re-homes of a released entry judged again", released}} {
 		if rule.n == 0 {
 			t.Errorf("over %d seeds with joins, no %s, want some", ran, rule.name)
 		}
