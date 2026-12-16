@@ -2694,11 +2694,11 @@ type Existence interface {
     Overwrites(ctx context.Context, file FileID, runs []Extent) (bool, error)
     // Versions reports, over [off, off+n), each run with the highest version
     // metadata records over it — its overwrite record, the covering live ref's
-    // newest, a committed hole, a removal not done, or the file's finished
-    // removal at and past RemovedFrom — and the file's committed size and
-    // applied, in one read, for RFC 8 §2.5's metadata reconcile and RFC 28
-    // §3.3's unnamed-range sweep. A file with no File record and no removal not
-    // done is ErrStale.
+    // newest, a committed hole, a removal not done, or the file's RemovedThrough
+    // at and past RemovedFrom — and the file's committed size and applied, in
+    // one read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's
+    // unnamed-range sweep. A file with no File record and no removal not done is
+    // ErrStale.
     Versions(ctx context.Context, file FileID, off, n int64) (runs []VersionRun, size int64, applied JournalVersion, err error)
     // PruneOverwrites deletes the file's overwrite records that refs at or above
     // their version actually cover, or that lie in a hole or past size (§3.3);
@@ -2914,7 +2914,7 @@ After every step it asserts:
 | refs | A file's refs never overlap; every ref's `newest` is at or above every overwrite record that leaves its extent carved. |
 | counts | [§6.1](#6.1%20A%20refcount%20is%20exactly%20its%20refs)'s row: refcounts equal reverse keys and refs; `live` and state agree. |
 | history | No history key was written twice; every history ref's `died` equals the model's supersession cut. |
-| [§10.1](#10.1%20Interface) `Existence.Versions` | Over one file, commit an overwrite record at v7 over `[0, 64K)`, a live ref with `newest` v9 over `[32K, 128K)`, a hole at v5 over `[128K, 256K)`, and an unfinished deallocate at v11 over `[256K, 320K)`, which leaves `size` alone, with `size` 320K and `applied` v11; call `Versions` over `[0, 384K)`. Assert the runs split wherever the highest version changes, each with the highest version over it (v7 to 32K, v9 to 128K, v5 to 256K, v11 to 320K), and that `size` 320K and `applied` v11 are returned, so the caller bounds the piece past `size` by `applied`. Truncate the file to 256K at v12, finish phase 2, grow it and commit a write past 256K at v13: assert `Versions` reports v12 at and past `RemovedFrom` and leaves the offsets below it unchanged. Delete the file and finish its removal; assert `ErrStale`. |
+| [§10.1](#10.1%20Interface) `Existence.Versions` | Over one file, commit an overwrite record at v7 over `[0, 64K)`, a live ref with `newest` v9 over `[32K, 128K)`, a hole at v5 over `[128K, 256K)`, and an unfinished deallocate at v11 over `[256K, 320K)`, which leaves `size` alone, with `size` 320K and `applied` v11; call `Versions` over `[0, 384K)`. Assert the runs split wherever the highest version changes, each with the highest version over it (v7 to 32K, v9 to 128K, v5 to 256K, v11 to 320K), and that `size` 320K and `applied` v11 are returned, so the caller bounds the piece past `size` by `applied`. Truncate a file with committed content down at v12, finish phase 2 and commit a write past `RemovedFrom` at v13: assert `Versions` reports v12 at and past `RemovedFrom`, leaves the offsets below it unchanged, and reports no run past `size`. Delete the file and finish its removal; assert `ErrStale`. |
 
 The sequences **MUST** include, as fixed seeds kept as regression cases: overwrite
 pruning while an older pass of the extent is in flight, its commit landing after

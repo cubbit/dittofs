@@ -1759,10 +1759,10 @@ the two do the same:
    > than the file's newest removal and past the lowest offset any removal of
    > the file started at is dropped and reads **Lost**, including content past
    > a deallocated range's end that no removal touched — after a truncate to
-   > 0, all of it, for the file's life. Only an unnamed-range reconcile or
-   > acknowledgement pays it, and every extra drop is a reported loss, never
-   > a wrong read. Overturned by a per-file record of each removal's range kept
-   > until the journal holds nothing older under it.
+   > 0, all of it, for the file's life. Only a metadata reconcile or an
+   > acknowledgement of an unnamed range pays it, and every extra drop is a
+   > reported loss, never a wrong read. Overturned by a per-file record of each
+   > removal's range kept until the journal holds nothing older under it.
 
    > decision: a segment the drop must repack that holds an unread record
    > outside the acknowledgement makes the files it would drop from unread,
