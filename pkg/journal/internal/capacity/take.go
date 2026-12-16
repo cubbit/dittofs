@@ -991,6 +991,14 @@ func (c *Capacity) take(ctx context.Context, r Request, dst *Grant) (*Grant, err
 		// the pre-check's own test named them against the whole count; the
 		// stricter refusal answers.
 		left := c.cfg.EntriesLeft() - held - pending
+		if adds > 0 && left < adds {
+			// A reserved publish can raise the index count before Claimed
+			// lowers heldEntries; recall leased credit before refusing on that
+			// transient.
+			c.reclaim(ln)
+			held, pending = c.heldEntries.Load(), c.pendingEntries.Load()
+			left = c.cfg.EntriesLeft() - held - pending
+		}
 		if adds == 0 {
 			missing := int64(1)
 			if left < 0 {
