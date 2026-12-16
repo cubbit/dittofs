@@ -1,0 +1,1235 @@
+{
+  "uid": "dittofs-server-overview",
+  "title": "05. Server Overview",
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timezone": "browser",
+  "tags": [
+    "dittofs",
+    "overview"
+  ],
+  "links": [
+    {
+      "asDropdown": true,
+      "includeVars": true,
+      "keepTime": true,
+      "tags": [
+        "dittofs"
+      ],
+      "title": "DittoFS dashboards",
+      "type": "dashboards",
+      "url": ""
+    }
+  ],
+  "schemaVersion": 41,
+  "version": 1,
+  "templating": {
+    "list": [
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_build_info, instance)",
+        "query": "label_values(dittofs_build_info, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "options": [],
+        "current": {},
+        "allValue": ".*"
+      },
+      {
+        "name": "node",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+          "refId": "node"
+        },
+        "definition": "query_result(label_join(last_over_time(dittofs_build_info{instance=~\"$instance\"}[$__range]), \"node\", \" / \", \"run\", \"cell\", \"pid\"))",
+        "regex": "/node=\"(?<text>[^\"]*)\".*pid=\"(?<value>[^\"]*)\"/",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "description": "The DittoFS nodes of the chosen instances, as run / cell / pid, where the host's metrics agent labels each node (a test host runs many). All draws every node, and is the one choice where nothing labels them, as in the local stack."
+      },
+      {
+        "name": "protocol",
+        "label": "Protocol",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(dittofs_adapter_requests_in_flight{instance=~\"$instance\",pid=~\"$node\"}, protocol)",
+        "query": "label_values(dittofs_adapter_requests_in_flight{instance=~\"$instance\",pid=~\"$node\"}, protocol)",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "sort": 1,
+        "regex": "/^nfs.*/",
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Service",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Requests/s",
+      "description": "Wire requests per second that reached routing, summed over the selected instances, nodes and protocols. This counts wire requests; one request can make several filesystem service calls. Reads 0 before the node has routed any request. Request rate by protocol and operation is in VFS and NFS.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 1
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — request rate detail",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(dittofs_adapter_wire_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\",stage=\"route\"}[$__rate_interval])) or sum(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "requests/s",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Service error ratio",
+      "description": "Share of filesystem service calls that ended with an error, over every outcome and selected protocol in the current rate interval. Routine errors such as not_found keep this above zero on a healthy node; watch for a change. A node with no recent calls has no ratio rather than an error ratio.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 1
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — error ratio detail",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum(rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\",outcome=\"error\"}[$__rate_interval])) or 0 * sum(rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval]))) / (sum(rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])) > 0)",
+          "legendFormat": "error ratio",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Established connections",
+      "description": "Open connections in the established state, summed over the selected instances, nodes and protocols. Reads 0 before the node has accepted a connection. Connection state detail and handshakes are in VFS and NFS.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 1
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — connection detail",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(dittofs_adapter_connections{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\",state=\"established\"}) or sum(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "established",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Service latency by protocol (p50/p90/p99)",
+      "description": "Filesystem service call latency quantiles by protocol (p50, p90, p99), over every outcome. A protocol with no calls has no line. Per-operation latency is in VFS and NFS.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — per-operation latency",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": 300000
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.5, sum by (le, protocol) (rate(dittofs_vfs_op_seconds_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} p50",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.9, sum by (le, protocol) (rate(dittofs_vfs_op_seconds_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} p90",
+          "interval": "5s",
+          "range": true,
+          "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "histogram_quantile(0.99, sum by (le, protocol) (rate(dittofs_vfs_op_seconds_bucket{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])))",
+          "legendFormat": "{{protocol}} p99",
+          "interval": "5s",
+          "range": true,
+          "refId": "C"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Service error ratio by protocol",
+      "description": "Share of filesystem service calls that ended with an error, per protocol: errors over all calls, delays included. outcome=\"error\" includes routine errors such as not_found, so watch for a change, not a level. A protocol with no calls has no line rather than an error ratio, and gaps are not joined. Per-operation error detail is in VFS and NFS.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — per-operation detail",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "custom": {
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "fillOpacity": 10,
+            "lineWidth": 1,
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "spanNulls": false
+          },
+          "min": 0,
+          "max": 1,
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum by (protocol) (rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\",outcome=\"error\"}[$__rate_interval])) or 0 * sum by (protocol) (rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval]))) / (sum by (protocol) (rate(dittofs_vfs_op_seconds_count{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__rate_interval])) > 0)",
+          "legendFormat": "{{protocol}}",
+          "interval": "5s",
+          "range": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "Data at risk and backlog",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 14
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Not yet offloaded",
+      "description": "Dirty bytes held in the journal and not yet offloaded, summed over the selected instances and nodes. Yellow at 1 GiB, red at 8 GiB; these are suggested levels to adjust to the journal's capacity. Per-share unoffloaded bytes and journal capacity detail are in the Journal dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 15
+      },
+      "links": [
+        {
+          "title": "Journal — offload backlog detail",
+          "url": "/d/dittofs-journal?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1073741824
+              },
+              {
+                "color": "red",
+                "value": 8589934592
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(dittofs_journal_dirty_bytes{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "not offloaded",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Oldest unoffloaded data",
+      "description": "Age of the oldest held extent not yet offloaded, across the selected instances and nodes. Zero when nothing is dirty; content restored at a restart carries no write time and is not counted. Yellow at 60 s and red at 300 s, against offload.max_age (5 s by default): a steady rise means offload is behind or one file is stuck. Per-journal detail is in the Journal dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 15
+      },
+      "links": [
+        {
+          "title": "Journal — oldest unoffloaded data detail",
+          "url": "/d/dittofs-journal?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(dittofs_journal_oldest_dirty_seconds{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "oldest unoffloaded",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Removals pending",
+      "description": "Removals not done across the selected instances and nodes, the sum over shares. Yellow at 100 and red at 1,000; these are suggested levels, adjusted to the deployment's removal rate. Per-share removal detail is in the Engine dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 15
+      },
+      "links": [
+        {
+          "title": "Engine — removal detail",
+          "url": "/d/dittofs-engine?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 100
+              },
+              {
+                "color": "red",
+                "value": 1000
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(dittofs_engine_removals_pending{instance=~\"$instance\",pid=~\"$node\",share=\"\"})",
+          "legendFormat": "removals pending",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "Oldest removal age",
+      "description": "Age of the oldest removal not done, across the selected instances and nodes. Yellow at 60 s and red at 300 s; a removal that waits for a failing store keeps ageing here. Five failed runs in a row on one removal raise removal_stalled, which this age does not measure. Per-share detail is in the Engine dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 15
+      },
+      "links": [
+        {
+          "title": "Engine — oldest removal age detail",
+          "url": "/d/dittofs-engine?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 60
+              },
+              {
+                "color": "red",
+                "value": 300
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(dittofs_engine_removals_oldest_seconds{instance=~\"$instance\",pid=~\"$node\",share=\"\"})",
+          "legendFormat": "oldest removal",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "Faults in range",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "panels": []
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Journal read-only",
+      "description": "One when any selected journal refuses writes, zero when every one takes them. The journal's state flags are in the Journal dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 21
+      },
+      "links": [
+        {
+          "title": "Journal — state flags",
+          "url": "/d/dittofs-journal?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(dittofs_journal_read_only{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "read only",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Journal sync failed since open",
+      "description": "One when any selected journal has had a failed sync since open, zero when none has. Sync failures in the range and the journal state flags are in the Journal dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 21
+      },
+      "links": [
+        {
+          "title": "Journal — state flags",
+          "url": "/d/dittofs-journal?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(dittofs_journal_last_sync_error{instance=~\"$instance\",pid=~\"$node\"})",
+          "legendFormat": "last sync failed",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Bad reads",
+      "description": "Reads that found data lost, corrupt or unavailable, summed over the selected instances and nodes in the dashboard time range. Any value means a client got an error. Counted with increase() over the range, whose first sample is not counted, so the first increment since the node started can be missed. Per-class detail is in the Engine dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 21
+      },
+      "links": [
+        {
+          "title": "Engine — bad reads detail",
+          "url": "/d/dittofs-engine?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(dittofs_engine_reads_total{instance=~\"$instance\",pid=~\"$node\",class=~\"lost|corrupt|unavailable\"}[$__range])) or sum(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "bad reads",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Sync failures",
+      "description": "Failed journal syncs in the dashboard time range, summed over the selected instances and nodes. Yellow at 1, red at 5; any sustained failure rate is serious. Counted with increase(), whose first sample is not counted. Per-journal detail is in the Journal dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 0,
+        "y": 26
+      },
+      "links": [
+        {
+          "title": "Journal — sync failures detail",
+          "url": "/d/dittofs-journal?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(dittofs_journal_sync_failures_total{instance=~\"$instance\",pid=~\"$node\"}[$__range])) or sum(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "sync failures",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Write refusals",
+      "description": "Writes the engine held back at a capacity limit in the dashboard time range, summed over the selected instances and nodes. Nearly all are a retry-later answer, not a lost write; a rising count means capacity is holding writes back. Yellow at 1, red at 10. Counted with increase(), whose first sample is not counted. Detail is in the Engine dashboard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 8,
+        "y": 26
+      },
+      "links": [
+        {
+          "title": "Engine — write refusals detail",
+          "url": "/d/dittofs-engine?${__url_time_range}&${instance:queryparam}&${node:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(increase(dittofs_engine_write_refusals_total{instance=~\"$instance\",pid=~\"$node\"}[$__range])) or sum(dittofs_build_info{instance=~\"$instance\",pid=~\"$node\"} * 0)",
+          "legendFormat": "write refusals",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Unmapped errors and handler panics",
+      "description": "Errors no row of the adapter's error table maps, plus handlers that panicked, over the selected protocols in the dashboard time range. Both read zero on a healthy node; any value is a bug to report. Detail is in VFS and NFS.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 8,
+        "x": 16,
+        "y": 26
+      },
+      "links": [
+        {
+          "title": "VFS and NFS — unmapped errors and panics",
+          "url": "/d/dittofs-vfs-nfs?${__url_time_range}&${instance:queryparam}&${node:queryparam}&${protocol:queryparam}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(sum(increase(dittofs_adapter_unmapped_errors_total{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__range])) or vector(0)) + (sum(increase(dittofs_adapter_handler_panics_total{instance=~\"$instance\",pid=~\"$node\",protocol=~\"$protocol\"}[$__range])) or vector(0))",
+          "legendFormat": "unmapped + panics",
+          "interval": "5s",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

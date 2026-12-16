@@ -145,7 +145,7 @@ func seriesDeclared(name string) bool {
 }
 
 // journalDashboards are the provisioned dashboards that name journal series.
-var journalDashboards = []string{"30-system-limits.json", "50-journal.json"}
+var journalDashboards = []string{"05-server-overview.json", "30-system-limits.json", "50-journal.json"}
 
 // TestJournalDashboardsUseExportedSeries fails when a dashboard names a
 // dittofs_journal_* series the node's collector does not declare.

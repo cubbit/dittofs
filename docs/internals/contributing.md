@@ -455,12 +455,18 @@ starts.
 > OTLP receivers are published on loopback without authentication too — a local
 > process can push traces, metrics or logs — so keep them on `127.0.0.1`, never `0.0.0.0`.
 
-Eight dashboards are provisioned from
+Nine dashboards are provisioned from
 `scripts/monitoring/grafana/dashboards/` into the "DittoFS" folder — no manual
 import. Each title starts with its number and a dot, so the list sorts in
-reading order: `10. Node State`, `20. Performance`, `30. System Limits`,
-`40. Engine`, `50. Journal`, `60. Journal Traces`, `70. Metadata Store`,
-`80. VFS and NFS`.
+reading order: `05. Server Overview`, `10. Node State`, `20. Performance`,
+`30. System Limits`, `40. Engine`, `50. Journal`, `60. Journal Traces`,
+`70. Metadata Store`, `80. VFS and NFS`.
+
+`05. Server Overview` is the landing page for "is anything wrong right now?":
+requests, errors, connections and latency, the offload and removal backlog,
+and the faults in the selected time range. Every tile links to the dashboard
+that owns its detail, and the local monitoring stack opens on it as its home
+dashboard.
 
 `30. System Limits` is the one place a value is charted against its bound:
 the host's RAM, filesystem, inodes and device utilisation; the journal's

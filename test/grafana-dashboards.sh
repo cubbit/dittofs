@@ -13,7 +13,8 @@
 #      without one is drawn from the default datasource and its series fall back to
 #      "A-series"/"B-series" names, so its legendFormat is lost.
 #
-# The engine dashboard (uid dittofs-engine) also names, in its queries, only series the node
+# The engine dashboard (uid dittofs-engine) and the server overview (uid
+# dittofs-server-overview) also have their engine and health series checked against the node's
 # exports:
 #   6. each dittofs_engine_* and dittofs_health_* name is one the stack ingests from
 #      internal/node/stats.go: a counter as name_total (the suffix is added when the
@@ -133,9 +134,9 @@ for f in "${files[@]}"; do
 		fi
 	done <<<"$missing"
 
-	# The engine dashboard is found by uid, not by file name: its folder and
-	# numeric prefix change, its uid does not.
-	if [ "${uid:-}" = dittofs-engine ]; then
+	# The dashboards whose engine series are checked are found by uid, not by
+	# file name: their folder and numeric prefix change, their uid does not.
+	if [ "${uid:-}" = dittofs-engine ] || [ "${uid:-}" = dittofs-server-overview ]; then
 		[ -f "$STATS" ] && [ -r "$STATS" ] || { bad "$STATS: cannot be read, so the engine series are not checked"; continue; }
 		known=$(declared)
 		names=$(jq -r "$QUERIES"'queries | map(scan("dittofs_(?:engine|health)_[a-zA-Z0-9_:]+")) | unique | .[]' "$f") ||
