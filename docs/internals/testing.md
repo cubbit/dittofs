@@ -171,9 +171,10 @@ client, `cifs-utils`, `smbclient`, `nfs4-acl-tools`, and a running `rpcbind` for
 nfstest from the repository's Nix flake (`nix build .#NAME`), so install Nix, or run those suites
 in dtc, whose image carries them.
 
-cthon04's and nfstest's sources come from git.linux-nfs.org, which speaks only git's dumb http.
-Determinate Nix fetches them from there; upstream Nix cannot ("dumb http transport does not
-support shallow capabilities"). Either Nix takes them instead from the binary cache CI publishes,
+cthon04's and nfstest's sources come from git.linux-nfs.org, which speaks only git's dumb http,
+so a fetch of them must be whole: their flake inputs ask for `shallow=0`, and their `flake.lock`
+entries carry no `revCount` (Determinate Nix shallow-clones whenever `revCount` is present,
+whatever `shallow` says). Both Nix flavours can also take them from the binary cache CI publishes,
 which holds the sources as well as the built tools. Add these lines to `/etc/nix/nix.conf` and
 restart the Nix daemon (a trusted user can put them in `~/.config/nix/nix.conf` instead):
 
