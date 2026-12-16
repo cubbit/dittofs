@@ -63,6 +63,7 @@ suites:
       - test/scenarios/lib/slack_test.sh       # the Slack poster and its daily threads
       - python3 -m unittest bench.ditto.score_test  # the perf harness's own scoring and posture checks
       - bench/ditto/unmount_test.sh            # force_unmount's mount-table lookup and its shutdown write
+      - python3 .claude/skills/module-audit/kg_test.py  # module-audit's palace helper: its refusals; its facts where mempalace is installed
       - scripts/hotfix_test.sh                 # hotfix.sh's version and branch checks
       - scripts/release-notes_test.sh          # release notes stay under GitHub's size limit
       - scripts/release-latest_test.sh         # only the highest final tag is latest

@@ -13,14 +13,14 @@ knowledge_graph.sqlite3 inside it. Run with MemPalace's own Python, the one
 
 A time is an ISO date or a UTC instant (2026-12-16T09:30:00Z). It defaults to now, in UTC, and
 a time in the future is refused: a fact that starts later is hidden from every current query.
+Both checks, and the palace's, run before anything is read or written. kg_test.py, beside this
+file, tests them.
 """
 import argparse
 import json
 import os
 import sys
 from datetime import datetime, timezone
-
-from mempalace.knowledge_graph import KnowledgeGraph
 
 
 def instant(value):
@@ -39,48 +39,70 @@ def instant(value):
     return value
 
 
-palace = os.environ.get("MEMPALACE_PALACE", "")
-if not palace or not os.path.isdir(palace):
-    sys.exit("kg.py: set MEMPALACE_PALACE to an existing palace directory")
+def parse(argv):
+    ap = argparse.ArgumentParser(
+        description="A MemPalace palace's knowledge graph, from a shell. "
+        "The palace is the directory MEMPALACE_PALACE names."
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    q = sub.add_parser("query", help="facts about an entity, both directions")
+    q.add_argument("entity")
+    q.add_argument("--as-of")
+    a = sub.add_parser("add", help="add a fact")
+    a.add_argument("s")
+    a.add_argument("p")
+    a.add_argument("o")
+    a.add_argument("--from", dest="valid_from")
+    a.add_argument("--source")
+    s = sub.add_parser("supersede", help="close a fact and open its successor at one instant")
+    s.add_argument("s")
+    s.add_argument("p")
+    s.add_argument("old")
+    s.add_argument("new")
+    s.add_argument("--at")
+    s.add_argument("--source")
+    i = sub.add_parser("invalidate", help="close a fact")
+    i.add_argument("s")
+    i.add_argument("p")
+    i.add_argument("o")
+    i.add_argument("--ended")
+    t = sub.add_parser("timeline", help="facts in time order, of one entity or all")
+    t.add_argument("entity", nargs="?")
+    t.add_argument("--limit", type=int, default=100)
+    return ap.parse_args(argv)
 
-ap = argparse.ArgumentParser(description="MemPalace knowledge graph, from a shell")
-sub = ap.add_subparsers(dest="cmd", required=True)
-q = sub.add_parser("query", help="facts about an entity, both directions")
-q.add_argument("entity")
-q.add_argument("--as-of")
-a = sub.add_parser("add", help="add a fact")
-a.add_argument("s")
-a.add_argument("p")
-a.add_argument("o")
-a.add_argument("--from", dest="valid_from")
-a.add_argument("--source")
-s = sub.add_parser("supersede", help="close a fact and open its successor at one instant")
-s.add_argument("s")
-s.add_argument("p")
-s.add_argument("old")
-s.add_argument("new")
-s.add_argument("--at")
-s.add_argument("--source")
-i = sub.add_parser("invalidate", help="close a fact")
-i.add_argument("s")
-i.add_argument("p")
-i.add_argument("o")
-i.add_argument("--ended")
-t = sub.add_parser("timeline", help="facts in time order, of one entity or all")
-t.add_argument("entity", nargs="?")
-t.add_argument("--limit", type=int, default=100)
-args = ap.parse_args()
 
-with KnowledgeGraph(db_path=os.path.join(palace, "knowledge_graph.sqlite3")) as kg:
+def main(argv=None):
+    args = parse(argv)
+    palace = os.environ.get("MEMPALACE_PALACE", "")
+    if not palace or not os.path.isdir(palace):
+        sys.exit("kg.py: set MEMPALACE_PALACE to an existing palace directory")
     if args.cmd == "query":
-        as_of = instant(args.as_of) if args.as_of else None
-        out = kg.query_entity(args.entity, as_of=as_of, direction="both")
+        when = instant(args.as_of) if args.as_of else None
     elif args.cmd == "add":
-        out = kg.add_triple(args.s, args.p, args.o, valid_from=instant(args.valid_from), source_file=args.source)
+        when = instant(args.valid_from)
     elif args.cmd == "supersede":
-        out = kg.supersede(args.s, args.p, args.old, args.new, at=instant(args.at), source_file=args.source)
+        when = instant(args.at)
     elif args.cmd == "invalidate":
-        out = kg.invalidate(args.s, args.p, args.o, ended=instant(args.ended))
-    else:
-        out = kg.timeline(args.entity, limit=args.limit)
-print(json.dumps(out, indent=1, default=str))
+        when = instant(args.ended)
+    try:
+        from mempalace.knowledge_graph import KnowledgeGraph
+    except ImportError:
+        sys.exit('kg.py: mempalace is not installed for this Python; use "$(uv tool dir)/mempalace/bin/python"')
+
+    with KnowledgeGraph(db_path=os.path.join(palace, "knowledge_graph.sqlite3")) as kg:
+        if args.cmd == "query":
+            out = kg.query_entity(args.entity, as_of=when, direction="both")
+        elif args.cmd == "add":
+            out = kg.add_triple(args.s, args.p, args.o, valid_from=when, source_file=args.source)
+        elif args.cmd == "supersede":
+            out = kg.supersede(args.s, args.p, args.old, args.new, at=when, source_file=args.source)
+        elif args.cmd == "invalidate":
+            out = kg.invalidate(args.s, args.p, args.o, ended=when)
+        else:
+            out = kg.timeline(args.entity, limit=args.limit)
+    print(json.dumps(out, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main()
