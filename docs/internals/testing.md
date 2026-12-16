@@ -582,13 +582,18 @@ Commits and pull request descriptions carry no AI attribution trailers (`no-ai-a
   The test's open `flaky` issue gets each later run in its `Seen` and `Rate` instead, with no
   comment: the one that names the test or one of its subtests, in the record dt keeps in the body
   of an issue it opened, or else in its `Test:` field, or else, with no such field or one that
-  names no test (after one list mark, `-`, `*` or `+`: a word that, without the marks around it,
-  is `unknown`, `n/a` or `none` in any case or the form's `TestName` left in place, a word with no
-  letter or digit, such as `?`, or one that opens a parenthesis before its first letter or digit,
-  as `(see title)` does, quoted or not), in its title. A Go subtest with no issue of its own
-  counts on its top-level test's, so on an issue that names any of the test's subtests, as
+  names no test (below), in its title. A Go subtest with no issue of its own counts on its
+  top-level test's, so on an issue that names any of the test's subtests, as
   `flaky: TestSoak/seed=2: ...` does. A run with more than 10 flaky tests posts to no issue and
-  says so in its log. Develop stays green; the test's owner fixes it.
+  says so in its log. Develop stays green; the test's owner fixes it. A `Test:` field names no test
+  when its first word, after one list mark if it has one (a word with no letter or digit and no `?`
+  or `(`, such as `-`, `*`, `+`, `•`, `>` or `--`):
+  - has no letter or digit, such as `?`, so a field of marks alone names none;
+  - has a `(` before its first letter or digit, quoted or not, as `(see title)` has, unless the
+    parenthesis holds a Go test's or subtest's name, as `(TestLstat)` does, which names that test;
+  - is `unknown`, `n/a` or `none`, in any case and without the marks around it, such as quotes or a
+    full stop;
+  - is the form's `TestName`, left in place.
 - **The CI Health comment:** pull requests from branches of this repository get a comment while
   develop is red.
 

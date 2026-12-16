@@ -628,12 +628,18 @@ func naming(issues []issue, names []string) (open issue, closed int) {
 }
 
 // testField is the value of body's Test field, "" when it has none or the
-// field names no test, so the title is read instead. One list mark, -, * or +,
-// before the first word is skipped. The field names no test when that word
-// holds no letter or digit, as ? does, or a ( before its first one, as
-// (see title) and `(see title)` do, or when, without the marks around it, as
-// in `unknown` or n/a., it is unknown, n/a or none, in any case, which the
-// flaky test's issue form allows, or the form's own TestName, left in place.
+// field names no test, so the title is read instead. A first word with no
+// letter or digit and no ? or (, as -, *, +, •, > and -- are, is a list mark,
+// skipped when another word follows. The field names no test when its next
+// word, or its first when it has no mark:
+//   - has no letter or digit, as ? does, so a field of marks alone names none;
+//   - has a ( before its first letter or digit, as (see title) and
+//     `(see title)` do, unless the parenthesis holds a Go test's name, as
+//     (TestLstat) does;
+//   - is unknown, n/a or none, in any case and without the marks around it,
+//     as in `unknown` or n/a., which the flaky test's issue form allows;
+//   - is the form's own TestName, left in place.
+//
 // A _ is a name's own, so it stays, and TestName_ names a test.
 //
 // decision: a field whose first word is TestName, n/a or none names no test,
@@ -644,27 +650,40 @@ func testField(body string) string {
 	value := strings.TrimSpace(strings.TrimPrefix(line, "Test: "))
 	letterOrDigit := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	words := strings.Fields(value)
-	if len(words) > 1 && slices.Contains([]string{"-", "*", "+"}, words[0]) {
+	// decision: any word of marks before the name is a list mark, so a name
+	// after a bullet or a quote's > is read as one after a - is; not a ?,
+	// which says the name isn't known, nor a (, which opens a note.
+	if len(words) > 1 && !strings.ContainsFunc(words[0], letterOrDigit) && !strings.ContainsAny(words[0], "?(") {
 		words = words[1:]
 	}
 	if len(words) == 0 {
 		return ""
 	}
-	// decision: a first word with no letter or digit is a mark, and one with a
-	// ( before its first letter or digit, quoted or emphasized or not, opens a
-	// note, so neither names a test and the title is read, even when the note
-	// holds a name, as (TestFoo) does: the title still finds that test's issue
-	// when it names the test. Read a name inside a parenthesis if an issue
-	// ever names its test only there.
-	if i := strings.IndexFunc(words[0], letterOrDigit); i < 0 || strings.Contains(words[0][:i], "(") {
+	first := strings.TrimFunc(words[0], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
+	// decision: a ( before the word's first letter or digit, quoted or
+	// emphasized or not, opens a note, which names no test, so the title is
+	// read, unless the note is a Go test's name, as (TestLstat) is. A note of
+	// other words, as (see title) is, names none, though a script suite's test
+	// could have such a name: its title still finds its issue.
+	if i := strings.IndexFunc(words[0], letterOrDigit); i < 0 || (strings.Contains(words[0][:i], "(") && !goTest(first)) {
 		return ""
 	}
-	first := strings.TrimFunc(words[0], func(r rune) bool { return !letterOrDigit(r) && r != '_' })
 	placeholder := func(p string) bool { return strings.EqualFold(first, p) }
 	if first == "TestName" || slices.ContainsFunc([]string{"unknown", "n/a", "none"}, placeholder) {
 		return ""
 	}
 	return value
+}
+
+// goTest reports whether name is a Go test's name, as go test finds one, or
+// a subtest's, whose part before its first / is: Test, then nothing or a
+// rune that isn't a lowercase letter, and only letters, digits and _.
+func goTest(name string) bool {
+	top, _, _ := strings.Cut(name, "/")
+	rest, ok := strings.CutPrefix(top, "Test")
+	next, _ := utf8.DecodeRuneInString(rest)
+	other := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' }
+	return ok && !unicode.IsLower(next) && !strings.ContainsFunc(rest, other)
 }
 
 // cutInName reports whether title is dt's own title for name's issue, cut

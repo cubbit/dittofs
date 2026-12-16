@@ -556,8 +556,11 @@ func TestFlakyIssueTitleNameEndingInAFullStop(t *testing.T) {
 	g.add("flaky: TestEvict.", "open")
 	g.issues[0].labels = flakyLabels
 	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", report.Cell{Name: "unit", Result: report.Passed, Tests: []report.Test{flaky("TestEvict", "")}}))
-	if len(g.issues) != 1 || !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
-		t.Errorf("%d issues, the first's body %q, want TestEvict's flake on the one issue", len(g.issues), g.issues[0].Body)
+	if len(g.issues) != 1 {
+		t.Fatalf("%d issues, want TestEvict's flake on the one issue", len(g.issues))
+	}
+	if !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
+		t.Errorf("the first issue's body %q, want TestEvict's flake counted there", g.issues[0].Body)
 	}
 }
 
@@ -566,11 +569,11 @@ func TestFlakyIssueTitleNameEndingInAFullStop(t *testing.T) {
 // or emphasized or not, names no test, the same as unknown: the title finds
 // the issue, and no second one opens. A name that holds none, as TestNone
 // does, still names its test, found by the field.
-// TestFlakyIssueFieldListMarks has the fields written as a list item.
+// TestFlakyIssueFieldListMarks and TestFlakyIssueFieldOtherMarks have the
+// fields written as a list item, and TestFlakyIssueFieldInParentheses a Go
+// test's name in parentheses.
 func TestFlakyIssueFieldPlaceholders(t *testing.T) {
-	g, c := newTracker(t)
-	var tests []report.Test
-	for _, is := range []struct{ title, body, test string }{
+	postToFieldIssues(t, []fieldIssue{
 		{"flaky: TestFsync: a write is lost", "Test: -\n", "TestFsync"},
 		{"flaky: TestMmap: a page reads stale", "Test: ?\n", "TestMmap"},
 		{"flaky: TestLink: the count is off", "Test: n/a\n", "TestLink"},
@@ -580,32 +583,17 @@ func TestFlakyIssueFieldPlaceholders(t *testing.T) {
 		{"flaky: TestRead: a byte is off", "Test: *(see title)*\n", "TestRead"},
 		{"flaky: TestWrite: a block is lost", "Test: _(see title)_\n", "TestWrite"},
 		{"flaky: a lookup misses", "Test: TestNone (./pkg/cache)\n", "TestNone"},
-	} {
-		g.add(is.title, "open")
-		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
-		tests = append(tests, flaky(is.test, ""))
-	}
-	cell := report.Cell{Name: "unit", Result: report.Passed, Tests: tests}
-	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
-	for i, is := range g.issues {
-		if !strings.Contains(is.Body, "Rate: 1 develop run since 2026-10-22") {
-			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
-		}
-	}
-	if len(g.issues) != len(tests) {
-		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
-	}
+	})
 }
 
 // A Test field written as a list item, after one -, * or +, is read past the
 // mark: a name there names its test, found by the field though the title
 // names none, and a placeholder, a mark or a parenthesis there names none, so
 // the title finds the issue. Only one mark is skipped, so a second one names
-// no test, as in - - TestMknod. In no case does a second issue open.
+// no test, as in - - TestMknod, and a ? is no list mark, as it says the name
+// isn't known. In no case does a second issue open.
 func TestFlakyIssueFieldListMarks(t *testing.T) {
-	g, c := newTracker(t)
-	var tests []report.Test
-	for _, is := range []struct{ title, body, test string }{
+	postToFieldIssues(t, []fieldIssue{
 		{"flaky: a rename races", "Test: - TestRename (./pkg/vfs)\n", "TestRename"},
 		{"flaky: an unlink races", "Test: * TestUnlink\n", "TestUnlink"},
 		{"flaky: a dir lingers", "Test: + TestRmdir\n", "TestRmdir"},
@@ -614,7 +602,56 @@ func TestFlakyIssueFieldListMarks(t *testing.T) {
 		{"flaky: TestLink: the count is off", "Test: ? not sure\n", "TestLink"},
 		{"flaky: TestChmod: a mode is lost", "Test: - (see title)\n", "TestChmod"},
 		{"flaky: TestMkdir: a dir is missing", "Test: - - TestMknod\n", "TestMkdir"},
-	} {
+	})
+}
+
+// Any other word of marks before the name, as a bullet, an em dash, a quote's
+// > or -- is, is a list mark too, read past as a - is: the name there names
+// its test, found by the field though the title names none, and marks alone
+// name none, so the title finds the issue. In no case does a second issue
+// open.
+func TestFlakyIssueFieldOtherMarks(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: a symlink dangles", "Test: • TestSymlink\n", "TestSymlink"},
+		{"flaky: a dir reads short", "Test: \u2014 TestReaddir\n", "TestReaddir"},
+		{"flaky: a file stays long", "Test: > TestTruncate\n", "TestTruncate"},
+		{"flaky: a time is lost", "Test: -- TestUtimes\n", "TestUtimes"},
+		{"flaky: TestOpen: a handle leaks", "Test: > --\n", "TestOpen"},
+	})
+}
+
+// A Test field that opens a parenthesis names no test, as (see title) and a
+// note that starts with Test but holds no Go test's name don't, so the title
+// finds the issue, unless the parenthesis holds a Go test's name, quoted or
+// not, as (TestLstat) does: that names its test, found by the field though
+// the title names none. The form's TestName there still names none. In no
+// case does a second issue open.
+func TestFlakyIssueFieldInParentheses(t *testing.T) {
+	postToFieldIssues(t, []fieldIssue{
+		{"flaky: TestStat: a size is stale", "Test: (see title)\n", "TestStat"},
+		{"flaky: TestFstat: a size is stale", "Test: (Tested by hand)\n", "TestFstat"},
+		{"flaky: TestOpen: a handle leaks", "Test: (TestName)\n", "TestOpen"},
+		{"flaky: a link's size is stale", "Test: (TestLstat)\n", "TestLstat"},
+		{"flaky: a link reads short", "Test: `(TestReadlink)` (./pkg/vfs)\n", "TestReadlink"},
+	})
+}
+
+// fieldIssue is an open flaky issue a person filed, with its title, its body,
+// which holds its Test field, and the test whose issue it is.
+type fieldIssue struct{ title, body, test string }
+
+// postToFieldIssues opens issues on a tracker and posts a run in which each
+// one's test flakes: each issue must count its test's flake, and no issue may
+// open. A run with more than maxFlaky flaky tests posts to none, so issues
+// holds at most that many.
+func postToFieldIssues(t *testing.T, issues []fieldIssue) {
+	t.Helper()
+	if len(issues) > maxFlaky {
+		t.Fatalf("%d issues, more than the %d flaky tests a run posts for", len(issues), maxFlaky)
+	}
+	g, c := newTracker(t)
+	var tests []report.Test
+	for _, is := range issues {
 		g.add(is.title, "open")
 		g.issues[len(g.issues)-1].labels, g.issues[len(g.issues)-1].Body = flakyLabels, is.body
 		tests = append(tests, flaky(is.test, ""))
@@ -626,27 +663,8 @@ func TestFlakyIssueFieldListMarks(t *testing.T) {
 			t.Errorf("#%d, %s: its test's flake isn't counted there:\n%s", i+1, is.Title, is.Body)
 		}
 	}
-	if len(g.issues) != len(tests) {
+	if len(g.issues) != len(issues) {
 		t.Errorf("%d issues, the last %q, want none opened", len(g.issues), g.issues[len(g.issues)-1].Title)
-	}
-}
-
-// A Test field that opens a parenthesis names no test, though a name is
-// written in it, as (TestLstat) is: the title is read instead, so the issue
-// counts the flake of TestStat, which its title names, and TestLstat's flake
-// opens an issue of its own.
-func TestFlakyIssueFieldInParenthesesNamesNoTest(t *testing.T) {
-	g, c := newTracker(t)
-	g.add("flaky: TestStat: a size is stale", "open")
-	g.issues[0].labels, g.issues[0].Body = flakyLabels, "Test: (TestLstat)\n"
-	cell := report.Cell{Name: "unit", Result: report.Passed,
-		Tests: []report.Test{flaky("TestStat", ""), flaky("TestLstat", "")}}
-	postAs(t, c, "7", run("20261022T100000Z-wwwwwww1", "merge", cell))
-	if len(g.issues) != 2 || !strings.HasPrefix(g.issues[1].Title, "flaky: TestLstat: ") {
-		t.Errorf("%d issues, the last %q, want TestLstat's opened", len(g.issues), g.issues[len(g.issues)-1].Title)
-	}
-	if !strings.Contains(g.issues[0].Body, "Rate: 1 develop run since 2026-10-22") {
-		t.Errorf("#1, %s: TestStat's flake isn't counted there:\n%s", g.issues[0].Title, g.issues[0].Body)
 	}
 }
 
