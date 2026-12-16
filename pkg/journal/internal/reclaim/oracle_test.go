@@ -334,7 +334,7 @@ func (s *scenario) run(t *testing.T, step int, o op) {
 		// and the tracker registers the record live. Even-bucket draws
 		// are release-shaped, an extent of their own and no marker
 		// term; odd-bucket ones truncate-shaped, the header-only
-		// offset-only Rec the planted tests use, so covered() spells
+		// offset-only Rec the planted tests use, so Covered() spells
 		// them to the end of the file and the marker term applies —
 		// the removal rule of RFC 1 §7.2's planted case: a truncate
 		// kept by a record whose sequence is higher and whose version

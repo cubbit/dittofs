@@ -576,6 +576,12 @@ func TestDroppable_UnsyncedLoss(t *testing.T) {
 	if got := tr3.Droppable(loss3); got {
 		t.Fatalf("Droppable of an unsynced loss whose named record is unregistered but a lower-pair record overlaps = %v, want false: the outranking guard bounds a registry gap", got)
 	}
+	// A failed truncate's loss carries its header, length 0: its reach is the
+	// truncate's, so the same guard keeps it.
+	loss3.Ext = core.Extent{Off: 1024}
+	if got := tr3.Droppable(loss3); got {
+		t.Fatalf("Droppable of the unsynced loss of a truncate to 1024 over a lower-pair record of [0,4096) = %v, want false: the truncate reached to the end of the file", got)
+	}
 }
 
 // TestSegmentRetired_StateGone: retirement removes the segment's state, so

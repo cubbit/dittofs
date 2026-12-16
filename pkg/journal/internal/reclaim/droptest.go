@@ -8,18 +8,24 @@ import (
 	"github.com/cubbit/dittofs/pkg/journal/internal/format"
 )
 
-// covered returns the extent rec's record covers, spelled the way the drop
+// Covered returns the extent rec's record covers, spelled the way the drop
 // query keeps its ranges: a truncate covers everything past the size its
 // header names, a delete the whole file, and every other kind the header's
 // own extent. A header-only rec for a truncate or delete carries the length 0
 // the format spells those removals with, which alone would cover no byte and
-// every drop test on one would trivially pass.
-func covered(rec Rec) core.Extent {
+// every drop test on one would trivially pass. A loss of one carries its
+// dropped record's header, length 0 included, so it covers what that covers.
+func Covered(rec Rec) core.Extent {
 	switch rec.Kind {
 	case format.KindTruncate:
 		return core.Extent{Off: rec.Ext.Off, Len: math.MaxInt64 - rec.Ext.Off}
 	case format.KindDelete:
 		return core.Extent{Off: 0, Len: math.MaxInt64}
+	case format.KindLoss:
+		if rec.Ext.Len == 0 {
+			return core.Extent{Off: rec.Ext.Off, Len: math.MaxInt64 - rec.Ext.Off}
+		}
+		return rec.Ext
 	default:
 		return rec.Ext
 	}
@@ -119,7 +125,7 @@ func (t *Tracker) hasLiveHeader(seg core.SegmentID) bool {
 // keeps a record whose bytes an emptying copies whole: a kind added here
 // needs its guard there too.
 func (t *Tracker) droppableLocked(rec Rec) bool {
-	e := covered(rec)
+	e := Covered(rec)
 	switch rec.Kind {
 	case format.KindTruncate, format.KindDeallocate, format.KindDelete, format.KindCloneTarget:
 		return t.ix.MarkerSettled(rec.File, rec.Pair.Version) &&

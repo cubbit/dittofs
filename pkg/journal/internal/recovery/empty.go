@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"slices"
 
 	"github.com/cubbit/dittofs/pkg/journal/internal/core"
@@ -740,6 +739,10 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		cp.Loc = segment.Location{Segment: target, Off: at[i], Len: int64(len(ins[i].in.Bytes))}
 		if rec.Kind == format.KindForget {
 			deps.Liveness.RegisterForget(cp, forgetSnapshot(st, rec))
+		} else if rec.Kind == format.KindLoss && !rec.Synced {
+			// Its marks move with it: the record it names may sit in a segment
+			// that outlives this one.
+			deps.Liveness.RegisterAtOpen(nil, nil, []reclaim.UnsyncedLoss{{Rec: cp, HeldBy: holdersOf(st.Kinds.Losses, rec)}})
 		} else {
 			deps.Liveness.Register(cp)
 		}
@@ -748,7 +751,7 @@ func (e *emptying) oneSegment(ctx context.Context, id core.SegmentID, deferred [
 		}
 		e.carried[asideKey{rec.Kind, rec.Seq, rec.File, rec.Ext}] = true
 		if rec.File != (core.FileID{}) {
-			if nerr := st.Rebuilt.Index.NotePlaced(rec.Tag, rec.File, target, coveredRec(rec), rec.Pair); nerr != nil {
+			if nerr := st.Rebuilt.Index.NotePlaced(rec.Tag, rec.File, target, reclaim.Covered(rec), rec.Pair); nerr != nil {
 				return nerr
 			}
 		}
@@ -1172,7 +1175,7 @@ func forgetSnapshot(st *State, rec reclaim.Rec) []core.SegmentID {
 // to be carried with it: dropped, the next open serves those bytes again.
 // Its per-kind reach mirrors reclaim.droppableLocked; keep the two in step.
 func cutsCopiedWhole(rec reclaim.Rec, whole []index.Record) bool {
-	e := coveredRec(rec)
+	e := reclaim.Covered(rec)
 	if e.Len == 0 {
 		return false
 	}
@@ -1198,19 +1201,4 @@ func cutsCopiedWhole(rec reclaim.Rec, whole []index.Record) bool {
 		}
 	}
 	return false
-}
-
-// coveredRec spells the extent the record rec covers, the way the index's
-// drop ranges keep it: a truncate covers everything past the size its header
-// names, a delete the whole file, and every other kind the header's own
-// extent.
-func coveredRec(rec reclaim.Rec) core.Extent {
-	switch rec.Kind {
-	case format.KindTruncate:
-		return core.Extent{Off: rec.Ext.Off, Len: math.MaxInt64 - rec.Ext.Off}
-	case format.KindDelete:
-		return core.Extent{Off: 0, Len: math.MaxInt64}
-	default:
-		return rec.Ext
-	}
 }

@@ -551,6 +551,49 @@ func TestAnUnsealedRowsAsideDuplicateIsNoStandingCopy(t *testing.T) {
 	}
 }
 
+// TestACarriedLossOutlivesTheRecordItNames empties an ended segment holding
+// the loss record of a failed truncate that sits in a segment other content
+// keeps. Nothing overlaps the truncate's reach, so only the mark of that
+// segment keeps the loss: carried without it, the copy is dropped first and
+// the next process applies the truncate.
+func TestACarriedLossOutlivesTheRecordItNames(t *testing.T) {
+	const tag = core.ShareTag(7)
+	const holder, ended = core.SegmentID(4), core.SegmentID(5)
+	file := tailFile()
+	r := newRig(t)
+	r.writeFormat()
+	b, _ := buildSealed(holder,
+		collectRec(uint8(format.KindTruncate), tag, file, 40, 940, 0x200, 0),
+		collectWrite(tag, kindsFile(2), 39, 939, 0, 64))
+	r.plantSeg(holder, b)
+	r.plantSeg(ended, damageHeader(buildSeg(ended,
+		collectLoss(tag, file, 40, 41, 940, 0x200, 0, uint64(format.LossFailedSync)<<8))))
+
+	st, err := Run(t.Context(), r.runDeps(), core.Version{}, journalID, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	h := newEmptyingHarness(t, r, &st, segment.Targets{Reserve: 2})
+	if err := Emptying(t.Context(), h.deps, &st, journalID, core.Version{}, nil); err != nil {
+		t.Fatalf("Emptying: %v", err)
+	}
+	h.settle(t)
+	names := r.listing()
+	if slices.Contains(names, format.SegmentName(ended)) || !slices.Contains(names, format.SegmentName(holder)) {
+		t.Fatalf("the segments left are %v, want the ended one emptied and the truncate's standing", names)
+	}
+
+	// The harness's Retire does not relay the retirement, so the test does;
+	// it re-tests the file, dropping every record the drop test lets go.
+	h.deps.Liveness.SegmentRetired(ended, []core.FileID{file})
+	if !slices.ContainsFunc(names, func(name string) bool {
+		kind, id := format.ClassifyName(name)
+		return kind == format.NameSegment && id != holder && h.deps.Liveness.Held(id)
+	}) {
+		t.Error("no segment is held for the carried loss record, want it kept while the truncate it names is on disk")
+	}
+}
+
 // TestDeferredLossWrittenIntoTheCopy holds the deferred-loss leg:
 // a deferred loss whose dropped record sits in an ended segment is written
 // into the copy the emptying makes, the deferral ends — the registry gives

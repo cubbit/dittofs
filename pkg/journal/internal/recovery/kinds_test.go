@@ -151,6 +151,33 @@ func kindsRun(t *testing.T, r *rig) State {
 	return st
 }
 
+// TestRunWithholdsTheRemovalAZeroLengthFailedLossNames holds the one
+// zero-length loss record the open accepts: the unsynced one of a failed
+// window that names a truncate or a delete. The directory's failed list is
+// empty, as in a new process, so the loss record alone keeps the removal its
+// caller was told failed from taking the content.
+func TestRunWithholdsTheRemovalAZeroLengthFailedLossNames(t *testing.T) {
+	for _, kind := range []format.Kind{format.KindTruncate, format.KindDelete} {
+		t.Run(kind.String(), func(t *testing.T) {
+			r := newRig(t)
+			r.writeFormat()
+			file := kindsFile(1)
+			removal := rec(uint8(kind), func(rc *raw.Record) {
+				rc.FileID = file.Bytes()
+				rc.Seq, rc.Version = 101, raw.Version{Counter: 201}
+				rc.Offset, rc.Length = 0, 0
+			})
+			r.plantSeg(core.SegmentID(2), buildSeg(core.SegmentID(2), writeRec(100, 200, 0, 64), removal,
+				plantLossRec(file, 101, 102, 201, 0, 0, uint64(format.LossFailedSync)<<8)))
+
+			st := kindsRun(t, r)
+			if p, ok := st.Rebuilt.Index.Lookup(file, 0); !ok || p.Seq != 100 {
+				t.Errorf("the content under the failed %s reads seq %d (held %v), want seq 100: the loss record drops the removal", kind, p.Seq, ok)
+			}
+		})
+	}
+}
+
 // TestRunWithholdsTheWholeRecordAnUnsyncedLossNames holds the feed filter's
 // whole-loss rule: a loss record whose payload says unsynced names a record
 // by sequence number, so the record is withheld whole however intact its

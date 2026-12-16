@@ -359,7 +359,10 @@ type lossPiece struct {
 // hands over, empty for none.
 //
 // A loss record whose header names a zero-length extent, or one that names
-// no file, refuses the open naming its segment and its offset. A body that
+// no file, refuses the open naming its segment and its offset. The one
+// zero-length loss the journal writes is an unsynced one of a failed window:
+// it names a truncate or a delete a read-only journal failed, whose own
+// header has length 0, and drops that record whole by its sequence number. A body that
 // fails its checksum never reached the pass: a lost loss record errs toward
 // fetching the extent again.
 func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Failed, scs []segmentScan) (kindState, error) {
@@ -391,7 +394,11 @@ func decodeAsides(rd *reader, identity core.JournalID, failed []durability.Faile
 			h := a.Header
 			switch h.Kind {
 			case format.KindLoss:
-				if h.Extent.Len == 0 {
+				// decision: the kind of the record it names is not checked: this
+				// pass reads loss records before any record they name, which
+				// may be gone. The checksum covers the flags read here. Check
+				// it if the journal ever writes such a loss of another kind.
+				if h.Extent.Len == 0 && (a.Body.Loss.Synced || a.Body.Loss.Reason != format.LossFailedSync) {
 					return ks, fmt.Errorf("%w: segment %d: the loss record at %d names a zero-length extent",
 						core.ErrZeroLength, h.Segment, h.Offset)
 				}
