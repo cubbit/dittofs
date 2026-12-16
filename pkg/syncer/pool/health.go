@@ -40,7 +40,7 @@ func (s dirState) backoff() time.Duration {
 type eventKind uint8
 
 const (
-	probeOwn       eventKind = iota + 1 // the store's own re-admission probe, or the verdict that a failed shared pair was its alone
+	probeOwn       eventKind = iota + 1 // a result taken as the store's own evidence; next's decision: lists them
 	probeShared                         // a result of its group's shared probe, or of a check probe
 	transferOK                          // a try that succeeded
 	transferFailed                      // a try that failed
@@ -85,7 +85,8 @@ func (s dirState) ownDue(at time.Duration) effect {
 // s as it was, and the next probe falls due an interval later; it is matched
 // before any other error, since it wraps ErrTransient. Every other probe
 // error fails, a get probe's ErrNotFound included. Two consecutive failures
-// turn a healthy direction, the second's error its cause; two consecutive
+// turn a healthy direction, the second's error its cause, as does one failed
+// own verdict; two consecutive
 // passes re-admit an unhealthy one once its backoff has run.
 //
 // A direction turned by its own evidence ignores shared evidence: the shared
@@ -97,14 +98,17 @@ func (s dirState) ownDue(at time.Duration) effect {
 // decision: probeOwn is a result about the store's own namespace taken as
 // its own evidence: an own re-admission probe; the shared probe's result for
 // the store it called, while that store is own-evidence, a zero key's group
-// of one included, so no extra probe is queued for it; and the verdict that a
-// failed shared pair was the called store's alone. Every other shared or
+// of one included; and the verdict that a failed shared pair was the called
+// store's alone. The caller picks the kind when the result arrives. A called
+// store that is own-evidence takes each result as probeOwn at once, is left
+// out of the hold and the verdict below, and has no own probe queued from
+// ownProbeAt, since the shared probe is its own probe. Every other shared or
 // check result is probeShared, so an outage the whole key sees turns and
 // re-admits every member by shared evidence and queues no own probe. The
 // caller holds a failed shared pair until its check probe ends: if the check
 // fails, the pair and the check go to every member as probeShared; if it
 // passes, the check goes to every member but the called store, which gets
-// the verdict instead. The verdict stands for a pair the check confirmed, so
+// the verdict instead, carrying the pair's second error. The verdict stands for a pair the check confirmed, so
 // a failed probeOwn turns a healthy direction at once, and marks an
 // unhealthy one, as its own evidence. Revisit if a check probe's failure is
 // ever to count against the store it called.
@@ -135,7 +139,7 @@ func (s dirState) ownDue(at time.Duration) effect {
 // the cap is one round of refused transfers per store and direction every 15
 // minutes. Lower the cap if operators report waiting on it after a fix; raise
 // it if a failing store's re-admissions show up in a service's request bill or
-// audit log. n stops rising once the backoff is at the cap.
+// audit log.
 func next(s dirState, e event, now time.Duration) (dirState, effect) {
 	switch e.kind {
 	case probeOwn, probeShared:
@@ -154,10 +158,8 @@ func next(s dirState, e event, now time.Duration) (dirState, effect) {
 		}
 
 		switch {
-		case !s.unhealthy && e.kind == probeOwn && e.err != nil:
-			return turn(s, e.err, true, now)
-		case !s.unhealthy && s.run <= -probesToTurn:
-			return turn(s, e.err, false, now)
+		case !s.unhealthy && e.err != nil && (e.kind == probeOwn || s.run <= -probesToTurn):
+			return turn(s, e.err, e.kind == probeOwn, now)
 		case s.unhealthy && s.run >= probesToTurn && now >= s.turned+s.backoff():
 			return readmit(s, now)
 		case e.err != nil:

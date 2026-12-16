@@ -238,8 +238,8 @@ the counters T5.5 keeps as E3's D11 does.
   A success that ends while its direction is unhealthy can only be a transfer dispatched before
   the turn, since every later one is refused. It changes nothing: it neither re-admits nor resets
   *n*, so a transfer in flight at a trip cannot cut a flapping store's backoff short. Re-admission
-  is by probes, as RFC 3 §2.8's backoff rule says; its "recovers on a successful transfer" is
-  therefore met only through own probes (§9). A `decision:` marker at `next` names the streak,
+  is by probes, as RFC 3 §2.8's backoff rule says; its "recovers on a successful transfer" was
+  therefore dropped from §2.8 by T5.1 (§9). A `decision:` marker at `next` names the streak,
   its lack of expiry, and the ignored success. Prior art: Envoy's outlier detection, consecutive failures per
   host; Finagle's failure accrual (both from memory). Not chosen: a 30 s ring of outcomes, which
   costs memory per transfer and decides the same cases.
@@ -428,7 +428,8 @@ internal/node/content/
   `decision:` on the cap sits at `next`. Consumed by T5.2 and T5.4, which call `next`, and T5.5,
   which logs its effects.
 - **Acceptance criteria:**
-  - Two consecutive failed probes turn the state unhealthy with the second's error as the cause;
+  - Two consecutive failed probes, or one failed own verdict (D2), turn the state unhealthy with
+    the second's error as the cause;
     two consecutive passes turn it healthy only once `now` is at least the backoff past `turned`.
   - Shared evidence never changes a `byWindow` state; own evidence does.
   - The backoff is 5 s × 2^(*n*−1), at most 15 min; *n* rises on a turn within 60 s of
@@ -706,7 +707,7 @@ wait for probes to end at shutdown and at `Unregister`.
   - §7.2's "§2.8 failure window" row says puts are retried "once per probe interval"; under R16 a
     denial raises *n*, so after the `ErrDenied` run the retry comes once per backoff, two
     intervals. The row reads "once per re-admission backoff, not continuously" (T5.4).
-  - A successful transfer never re-admits (D1). RFC 3 §2.8 lists one as recovery evidence for a
+  - A successful transfer never re-admits (D1). RFC 3 §2.8 listed one as recovery evidence for a
     window-tripped direction, but refusal leaves only transfers dispatched before the turn, whose
     success predates it. §2.8 reads "a probe of that direction against the store's own
     namespace", dropping "a successful transfer, or" (T5.1).

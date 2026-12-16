@@ -108,8 +108,8 @@ func TestNext(t *testing.T) {
 			[]step{sharedFail(10*time.Second, errProbe1), sharedFail(10*time.Second, errProbe1),
 				sharedPass(15 * time.Second), sharedPass(15 * time.Second)},
 			want{n: 1, ef: effect{turnedHealthy: true}}},
-		{"a failed own verdict after the check's passes turns it at once as its own",
-			[]step{sharedFail(5*time.Second, errProbe1), sharedPass(5 * time.Second), sharedPass(5 * time.Second), ownFail(5*time.Second, errProbe2)},
+		{"a failed own verdict turns a healthy direction at once as its own",
+			[]step{ownFail(5*time.Second, errProbe2)},
 			want{unhealthy: true, byWindow: true, n: 1, cause: errProbe2,
 				ef: effect{turnedUnhealthy: true, ownProbeAt: 10 * time.Second}}},
 		{"a failed shared pair turns it by shared evidence",
@@ -299,6 +299,17 @@ func TestNextLogFields(t *testing.T) {
 	s, _ = next(s, event{kind: probeShared}, 15*time.Second)
 	if s.lastProbe != nil {
 		t.Errorf("lastProbe = %v, want nil after a pass", s.lastProbe)
+	}
+
+	// An own-evidence direction keeps the errors that turned it: an ignored
+	// shared pass leaves lastProbe, and a try ending while unhealthy lastXfer.
+	s, _ = replay(slices.Concat(windowTrip, []step{ownFail(45*time.Second, errProbe1), sharedPass(46 * time.Second),
+		xferFail(47*time.Second, accessErr, true)})...)
+	if s.lastProbe != errProbe1 {
+		t.Errorf("lastProbe = %v, want %v after an ignored shared pass", s.lastProbe, errProbe1)
+	}
+	if s.lastXfer != errXfer2 {
+		t.Errorf("lastXfer = %v, want %v after a try ended while unhealthy", s.lastXfer, errXfer2)
 	}
 }
 
