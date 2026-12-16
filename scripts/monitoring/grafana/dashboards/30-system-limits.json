@@ -1638,7 +1638,7 @@
     {
       "id": 21,
       "type": "row",
-      "title": "VFS and NFS",
+      "title": "VFS, NFS and SMB",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -1652,7 +1652,7 @@
       "id": 22,
       "type": "stat",
       "title": "Memory pools: reserved / ceiling (latest in range)",
-      "description": "Each pool's reserved share of its ceiling, at the latest sample in the dashboard time range (lastNotNull, the value on the right) with a sparkline of the range. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "description": "Each pool's reserved share of its ceiling, at the latest sample in the dashboard time range (lastNotNull, the value on the right) with a sparkline of the range. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS, NFS and SMB dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1728,7 +1728,7 @@
       "id": 23,
       "type": "timeseries",
       "title": "Memory pools over time",
-      "description": "Each pool's reserved share of its ceiling over time. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "description": "Each pool's reserved share of its ceiling over time. Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS, NFS and SMB dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1811,7 +1811,7 @@
       "id": 24,
       "type": "timeseries",
       "title": "Hold pool: charged / ceiling",
-      "description": "Bytes the adapters charged to the hold pool, as a share of the hold pool's ceiling. Held requests wait here for a retry; near 100% a connection past its floor has its requests refused (hold refusals on the VFS and NFS dashboard). Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS and NFS dashboard.",
+      "description": "Bytes the adapters charged to the hold pool, as a share of the hold pool's ceiling. Held requests wait here for a retry; near 100% a connection past its floor has its requests refused (hold refusals on the VFS, NFS and SMB dashboard). Reserved bytes as a share of the pool's ceiling. The ceiling is constant per pool; reserved moves with the workload. Above 70% the pool is filling; at 100% new receives and replies wait for room and connection or hold charges are refused, which shows as refusals on the VFS, NFS and SMB dashboard.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
