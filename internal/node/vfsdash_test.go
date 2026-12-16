@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+const vfsProtocolPickerQuery = `label_values(dittofs_adapter_requests_in_flight{instance=~"$instance",pid=~"$node"}, protocol)`
+
 // TestVFSDashboardProtocolScope guards the VFS dashboard's NFS and SMB
 // protocol scope: the title and uid, a protocol selector that lists every
 // adapter protocol and All that includes them, and the marks identifying the
@@ -27,11 +29,8 @@ func TestVFSDashboardProtocolScope(t *testing.T) {
 		}
 		found = true
 		query := templatingQuery(v.Query)
-		if !strings.Contains(query, "dittofs_adapter_requests_in_flight") {
-			t.Errorf("protocol variable query = %q, want it to read dittofs_adapter_requests_in_flight", query)
-		}
-		if strings.Contains(query, "protocol=") {
-			t.Errorf("protocol variable query %q filters on the protocol label", query)
+		if query != vfsProtocolPickerQuery {
+			t.Errorf("protocol variable query = %q, want %q", query, vfsProtocolPickerQuery)
 		}
 		matchesAllProtocols(t, "protocol", v.Regex)
 		matchesAllProtocols(t, "allValue", v.AllValue)

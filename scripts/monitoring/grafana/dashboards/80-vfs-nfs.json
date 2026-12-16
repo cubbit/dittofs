@@ -1391,7 +1391,7 @@
       "id": 20,
       "type": "timeseries",
       "title": "Filesystem service: callback errors and refused deferred unlinks",
-      "description": "Callbacks to clients (lock waits, recalls, notifications) that failed or found no path to the client, by kind, and deletes-on-close refused after their client closed, which leave the file under its name. A steady callback error rate means clients do not answer recalls; refused deferred unlinks leave files behind. Callback errors are NFS-only; deferred unlink refusals apply to both NFS and SMB.",
+      "description": "Callbacks to clients (lock waits, recalls, notifications) that failed or found no path to the client, by kind, and deletes-on-close refused after their client closed, which leave the file under its name. A steady callback error rate means clients do not answer recalls; refused deferred unlinks leave files behind. Callback errors and deferred unlink refusals apply to both NFS and SMB.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
