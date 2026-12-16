@@ -3,7 +3,9 @@ package metadata
 import (
 	"bytes"
 	"context"
+	"errors"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
@@ -325,31 +327,49 @@ func mayChange(r kv.Reader, id entity.Identity, f entity.File, a entity.Attrs) e
 // an ACL entry.
 const times = entity.AttrBirth | entity.AttrAccess | entity.AttrModify | entity.AttrAccessNow | entity.AttrModifyNow
 
-// MoveAccess moves the access time of the file h names to the server's, for a
-// read its caller has already judged, and answers the one it then holds. It
-// moves it only from seen, the time that caller read: of several reads that
-// saw one time, one writes and the rest answer what it wrote. It stamps no
-// Change and draws no Version, since a read changes nothing a client caches,
-// and keeps the exclusive-create verifier, which only a SetAttrs clears.
-func (f Files) MoveAccess(ctx context.Context, h entity.Handle, seen time.Time) (time.Time, error) {
-	var out time.Time
-	err := f.s.kv.Update(ctx, func(tx kv.Txn) error {
-		share, _, err := h.Parse()
+// AccessMove is a file's access time as a read moved it.
+type AccessMove struct {
+	File entity.Handle
+	To   time.Time
+}
+
+// MoveAccess stores the access times reads moved, for a caller that judged
+// each read, as many in a transaction as the backend's limits allow. It only
+// moves a file's time later, so one the store has since moved past is left,
+// and it skips a file that is gone. It stamps no Change and draws no Version,
+// since a read changes nothing a client caches, and keeps the
+// exclusive-create verifier, which only a SetAttrs clears.
+func (f Files) MoveAccess(ctx context.Context, moves []AccessMove) error {
+	for batch := range slices.Chunk(moves, f.s.k) {
+		if err := f.s.kv.Update(ctx, func(tx kv.Txn) error { return moveAccess(tx, batch) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func moveAccess(tx kv.Txn, moves []AccessMove) error {
+	for _, m := range moves {
+		share, id, err := m.File.Parse()
 		if err != nil {
 			return err
 		}
-		_, file, err := resolveIn(tx, share, h)
+		file, err := fileIn(tx, share, id)
+		if errors.Is(err, entity.ErrStale) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		if out = file.Access; !out.Equal(seen) {
-			return nil
+		if !m.To.After(file.Access) {
+			continue
 		}
-		file.Access = entity.ServerTime(tx.Now(), seen)
-		out = file.Access
-		return putFile(tx, file.Version, file)
-	})
-	return out, err
+		file.Access = m.To
+		if err := putFile(tx, file.Version, file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ClearSetID clears setuid and setgid on a regular file, as an unprivileged

@@ -512,8 +512,10 @@ $ dfsctl setting unset share:projects journal_limit   # no limit of its own agai
 
 A share's `atime` says when reading a file moves its access time. With `relative`,
 the default and what Linux does, a read moves it only when it is not newer than the
-file's modify or change time, or is a day old or more, so a file costs one
-metadata write per change read back and one a day. With `off` no read moves it. A
+file's modify or change time, or is a day old or more, so a file costs at most one
+metadata write per change read back and one a day. The read does not wait for that
+write: the new time is visible at once and stored within about 5 seconds, so a
+crash can lose the last few seconds of access times, and no data. With `off` no read moves it. A
 change takes effect at the next read. Setting the access time explicitly, as
 `touch -a` does, works under both. Listing a directory or reading a symlink never
 moves theirs.

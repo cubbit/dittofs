@@ -2138,7 +2138,8 @@ behind it ([RFC 14 §9.4](rfc-14-open-state.md#9.4%20Delete%20on%20close)).
 ### 9.1 Attributes are answers, not caches
 
 `GetAttr` reads the File ([§2.5](#2.5%20Where%20%60size%60%20lives)), and the filesystem service applies the
-engine's write overlay over it while writes are uncommitted. An implementation **MUST NOT** hold a materialised attribute row
+engine's write overlay over it while writes are uncommitted, and the `Access` a
+read moved while it is not yet stored ([§9.2](#9.2%20Timestamps)). An implementation **MUST NOT** hold a materialised attribute row
 that a background pass refreshes: it is a cache that can outlive its inputs, and
 [RFC 0 §4.2](rfc-0-data-lifecycle.md#4.2%20The%20residency%20function) forbids exactly that shape for residency for exactly this reason.
 
@@ -2259,12 +2260,19 @@ default:
 
 - **`relative`**, Linux's `relatime`: a read moves `Access` only when it is not
   newer than `Modify` or `Change`, as the overlay reports them, or is a day old or
-  more. A file costs one write per change read back, and one a day.
+  more. A file costs at most one write per change read back, and one a day.
 - **`off`**: no read moves it.
 
-The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)) and its own
-transaction, and of several readers that find one `Access` stale only one writes.
-It is the one change of a File that advances neither `Change` nor `Version`, and
+The move is server-chosen ([§9.4](#9.4%20The%20change%20attribute%20and%20ctime%20never%20move%20backward)),
+and of several readers that find one `Access` stale only one moves
+it. **No read waits for its move to be stored.** The filesystem service holds the
+moves in memory, bounded, joins them to every `File` it answers, so a client
+sees a move at once, and stores many in one transaction, 5 seconds after the
+first of them, sooner when many are held, and when it stops. A read that finds
+the bound reached stores its own. A crash **MAY** lose the moves not yet stored
+and **MUST NOT** lose anything else; an `Access` a client sets is stored before
+it is answered, and replaces a held move, even a later one. A move is
+the one change of a File that advances neither `Change` nor `Version`, and
 it keeps `CreateVerifier`: a read that moved the change attribute would have every
 client drop the cache it was filling, and one that moved `Change` would leave
 `Access` stale for the next read. It asks the reader no right beyond the read's.
@@ -2274,8 +2282,15 @@ file ([§7.8](#7.8%20Immutable%20and%20append-only%20flags%20are%20enforced%20at
 the read. Listing a directory and reading a symlink's target move nothing under
 either policy.
 
-> decision: the move rewrites the File's record, so a change of the same file that
-> commits at that moment may conflict with it and run again. Nothing is lost, and a
+> decision: a move is not durable when the read is answered, as Linux's
+> `relatime` writes it back later. Stored first, it cost a synced transaction on
+> the first read of every file: 282 small files read a second where 8,224 were
+> with no move. Store each before its read answers if a client is found that
+> relies on an `Access` surviving a crash.
+
+> decision: storing the moves rewrites each File's record, so a change of one of
+> those files that commits at that moment may conflict with it and run again, or
+> have the batch run again. Nothing is lost, and a
 > file takes one move per change read back. Keep `Access` in a record of its own if
 > such conflicts show under load.
 
@@ -2884,8 +2899,9 @@ failover.
    the folded name and the value holds the name as given ([§3.3](#3.3%20Case)); no second
    index is written.
 2. ~~**`Access` cost.**~~ Closed: the share's `atime` policy, `relative` by
-   default, moves it at most once per change read back and once a day
-   ([§9.2](#9.2%20Timestamps)); `off` removes the write from the read path.
+   default, moves it at most once per change read back and once a day, and no
+   read waits for the move to be stored ([§9.2](#9.2%20Timestamps)); `off` moves
+   nothing.
 3. ~~**Placing a new file near its parent.**~~ Closed: `FileID`s are unguessable
    ([§6.1](#6.1%20A%20handle%20names%20a%20file%2C%20never%20a%20path)); placement near the parent returns only with MACed handles.
 4. **Where a recycle bin sits.** Nothing below the namespace has to know a
