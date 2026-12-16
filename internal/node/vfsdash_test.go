@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const vfsProtocolPickerQuery = `label_values(dittofs_adapter_requests_in_flight{instance=~"$instance",pid=~"$node"}, protocol)`
+const protocolPickerQuery = `label_values(dittofs_adapter_requests_in_flight{instance=~"$instance",pid=~"$node"}, protocol)`
 
 // TestDashboardProtocolPicker guards that each dashboard with a protocol
 // selector lists every adapter protocol and its All includes them.
@@ -29,10 +29,10 @@ func assertProtocolPicker(t *testing.T, file string, d grafanaDashboard) {
 		}
 		found = true
 		query := templatingQuery(v.Query)
-		if query != vfsProtocolPickerQuery {
-			t.Errorf("%s: protocol variable query = %q, want %q", file, query, vfsProtocolPickerQuery)
+		if query != protocolPickerQuery {
+			t.Errorf("%s: protocol variable query = %q, want %q", file, query, protocolPickerQuery)
 		}
-		matchesAllProtocols(t, file, "protocol", v.Regex)
+		matchesAllProtocols(t, file, v.Regex)
 		if v.AllValue != ".*" {
 			t.Errorf("%s: allValue = %q, want %q", file, v.AllValue, ".*")
 		}
@@ -42,7 +42,7 @@ func assertProtocolPicker(t *testing.T, file string, d grafanaDashboard) {
 	}
 }
 
-var dashboardSelector = regexp.MustCompile(`dittofs_[a-z0-9_]+\{[^}]*\}`)
+var dashboardSelector = regexp.MustCompile(`dittofs_[a-z0-9_]+(?:\{[^}]*\})?`)
 
 // TestServerOverviewProtocolScope guards that the server overview's
 // protocol-filtered panels filter every series selector (except build_info
@@ -136,9 +136,10 @@ func TestVFSDashboardProtocolScope(t *testing.T) {
 	}
 }
 
-func matchesAllProtocols(t *testing.T, file, name, pattern string) {
+func matchesAllProtocols(t *testing.T, file, pattern string) {
 	t.Helper()
 	if pattern == "" {
+		// An empty regex filters nothing, so every protocol passes.
 		return
 	}
 	expr := pattern
@@ -149,11 +150,11 @@ func matchesAllProtocols(t *testing.T, file, name, pattern string) {
 	}
 	re, err := regexp.Compile(expr)
 	if err != nil {
-		t.Fatalf("%s: %s regex %q does not compile: %v", file, name, pattern, err)
+		t.Fatalf("%s: protocol regex %q does not compile: %v", file, pattern, err)
 	}
 	for _, protocol := range []string{"nfs3", "nfs4", "smb"} {
 		if !re.MatchString(protocol) {
-			t.Errorf("%s: %s regex %q does not match %q", file, name, pattern, protocol)
+			t.Errorf("%s: protocol regex %q does not match %q", file, pattern, protocol)
 		}
 	}
 }
