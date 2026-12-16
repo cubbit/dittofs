@@ -1458,7 +1458,9 @@ demotes to a scan and the record is gone rather than repaired, and a device
 that loses the acknowledged sync holding the record leaves the removal
 uncounted. A `Sync` naming a file with a removal record therefore returns a
 mark naming that record even after its segment seals, and its mark is dropped
-only once the segment is absent; a mark proved while its segment seals still
+once the segment is absent, or once it is sealed and the stream's figure is in
+a later segment: the figure holds one mark per stream, so the record's could
+never be recorded, and its later loss goes uncounted; a mark proved while its segment seals still
 raises the stream's figure over an older segment's, so the group commit
 records it ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)). A mark naming a removal
 record in a segment the open no longer holds is read as a retired segment like

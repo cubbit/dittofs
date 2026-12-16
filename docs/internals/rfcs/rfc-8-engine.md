@@ -1660,7 +1660,8 @@ after a loss, each client resends its recent unstable writes once.
   for a transaction that records sync marks read after the `Sync` returned ([§5.2](#5.2%20Group%20commit%20is%20bounded%2C%20and%20retries%20only%20the%20files%20that%20conflict)),
   then checks again; if a returned mark is still not covered because the record's
   segment ended meanwhile, it calls `Sync` again. A seal proves the record, so
-  `Sync` then returns no mark for it; a failure that ended the segment re-appends it
+  `Sync` then returns no mark for it, nor for a removal's once the stream's mark
+  is past its segment ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)); a failure that ended the segment re-appends it
   ([RFC 1 §3.1](rfc-1-journal.md#3.1%20Write)), bounded by the rule that two refusals in a row turn the journal
   read-only ([RFC 1 §5.4](rfc-1-journal.md#5.4%20A%20journal%20that%20cannot%20write)). The journal's `Sync` proves the records in-process,
   and the recorded mark carries that proof to disk. An extent that covers no

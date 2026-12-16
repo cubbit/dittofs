@@ -2047,7 +2047,7 @@ func (st *stream) removalSyncedLocked(file core.FileID, loc segment.Location, se
 // content record sits in a sealed segment while an older one sits outside is
 // marked for the older record, never skipped. A removal record carries its
 // effect in its own bytes, so a seal does not prove it and its mark survives
-// one. Production cannot order that pair today -- every roll seals
+// one, until the stream's figure is past it (figurePast). Production cannot order that pair today -- every roll seals
 // the segment it leaves, so a stream's unsealed segment is its active one,
 // holding its newest appends -- which makes the filtering order belt for a
 // reverse some later path (a recycle, a reseed) could produce. It runs once
@@ -2074,13 +2074,14 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 			}
 			// A content record's seal proves its synced prefix; a removal
 			// record carries its effect in its own bytes, so its mark is
-			// kept over a sealed segment and dropped only once the segment
-			// is gone.
+			// kept over a sealed segment until the segment is gone or the
+			// stream's figure is past it.
+			sealed := isSealed != nil && isSealed(c.final.Segment)
 			if c.removal || c.t.removal {
-				if isAbsent != nil && isAbsent(c.final.Segment) {
+				if isAbsent != nil && isAbsent(c.final.Segment) || sealed && d.figurePast(c.mark(w.st.no)) {
 					continue
 				}
-			} else if isSealed != nil && isSealed(c.final.Segment) {
+			} else if sealed {
 				continue
 			}
 			if !found || newer(c.final, best.final) {
@@ -2090,16 +2091,21 @@ func (d *Durability) marksOf(ws []work) []core.SyncMark {
 		if !found {
 			continue
 		}
-		out = append(out, core.SyncMark{
-			Stream:   w.st.no,
-			Segment:  uint64(best.final.Segment),
-			Through:  best.along,
-			Offset:   best.final.Off + best.final.Len,
-			Sequence: uint64(best.t.seq),
-		})
+		out = append(out, best.mark(w.st.no))
 	}
 	slices.SortFunc(out, func(a, b core.SyncMark) int { return cmp.Compare(a.Stream, b.Stream) })
 	return out
+}
+
+// mark is the mark that names c's record, on stream no.
+func (c cand) mark(no uint32) core.SyncMark {
+	return core.SyncMark{
+		Stream:   no,
+		Segment:  uint64(c.final.Segment),
+		Through:  c.along,
+		Offset:   c.final.Off + c.final.Len,
+		Sequence: uint64(c.t.seq),
+	}
 }
 
 // WaitDurable returns nil once the record at the location is durable,

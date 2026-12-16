@@ -270,3 +270,35 @@ func TestMarksRaiseASealedRemovalMarkAfterTheStreamRolledOn(t *testing.T) {
 	}
 	wantMarks(t, "a sealed removal mark raised after the stream rolled on", r.d, marks[0])
 }
+
+// TestSyncDropsASealedRemovalMarkTheFigureIsPast covers a removal record in a
+// sealed segment once the figure holds its stream's mark in a later one: the
+// figure never goes back to the record's segment, so a Sync returns no mark
+// for it rather than one no caller can ever record.
+func TestSyncDropsASealedRemovalMarkTheFigureIsPast(t *testing.T) {
+	prof.Watch(t, prof.Options{})
+	r := newRig(t, 1)
+	f, g := file(1), file(2)
+	removal := r.appendKind(t, f, format.KindTruncate, format.RecordBody{})
+	r.syncStream(t, f)
+	if _, err := r.streams.For(f).Seal(false); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	r.d.sealed = func(id core.SegmentID) bool { return id == removal.Segment }
+	r.d.latest = func(id core.FileID) (segment.Location, core.Seq, format.Kind, bool) {
+		return removal, 0, format.KindTruncate, id == f
+	}
+	if marks, err := r.d.Sync(t.Context(), f); err != nil || len(marks) != 1 || marks[0].Segment != uint64(removal.Segment) {
+		t.Fatalf("a Sync before the stream's next mark: %+v, %v; want the sealed removal's mark", marks, err)
+	}
+
+	r.appendWrite(t, g, 0, "bbbb")
+	later, err := r.d.Sync(t.Context(), g)
+	if err != nil || len(later) != 1 || later[0].Segment == uint64(removal.Segment) {
+		t.Fatalf("a Sync of a write after the seal: %+v, %v; want its mark in a later segment", later, err)
+	}
+	if marks, err := r.d.Sync(t.Context(), f); err != nil || len(marks) != 0 {
+		t.Errorf("a Sync of the removal once the figure is past its segment: %+v, %v; want no mark", marks, err)
+	}
+	wantMarks(t, "the figure after both", r.d, later[0])
+}
