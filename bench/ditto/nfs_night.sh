@@ -56,6 +56,8 @@ export HERE WORK DATA MNT NIGHTS RUNTIME RAMP FILE_SIZE UNTAR DEPTH NODE_CONNS
 log() { echo "$(date '+%F %T') $*"; }
 secret() { od -An -N16 -tx1 /dev/urandom | tr -d ' \n'; }
 listening() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+# shellcheck source=unmount.sh
+. "$HERE/unmount.sh"
 
 # The steps run in time boxes as this script again, nfs_night.sh STEP TARGET, which reads the
 # target's mount point from DIR and its results directory from RES.
@@ -242,7 +244,7 @@ TREE
 # goes whatever the claim, since a run killed at its timeout skips this and leaves it.
 stop() {
     local pid owned mp
-    timeout 60 umount -f "$MNT/$1" 2>/dev/null || umount -l "$MNT/$1" 2>/dev/null || true
+    force_unmount "$MNT/$1"
     case "$1" in
     dittofs-nfs)
         # SIGKILL, as night.sh's: a graceful stop would wait for uploads that never happen.

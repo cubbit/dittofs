@@ -193,6 +193,23 @@ Pass when every step is `ok`, each named comparison has a figure at each version
 `kill -9` mid-run followed by a rerun reclaims the competitor servers and mounts it owns
 (a stale core NFS mount may still need one manual `umount`).
 
+## The teardown's unmount
+
+Every target's mount goes through `force_unmount` (`unmount.sh`): a forced unmount; for an NFS
+mount it could not take, its client shut down through `/sys/fs/nfs/<major:minor>/shutdown` and a
+second forced unmount; then a lazy one. `unmount_test.sh` runs in `lint-repo`. The end-to-end
+check needs root and the kernel's NFS server, so it runs by hand on the host, outside the nightly
+window:
+
+```sh
+sudo bench/ditto/unmount_root_test.sh
+```
+
+It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
+knfsd target's options, stops the server while the client holds dirty pages, and passes when
+`force_unmount` takes the mount and nothing is left waiting on it. It exits 75 on a host whose
+NFS server or `rpc.mountd` already runs, and fails if its cleanup leaves anything behind.
+
 ## The figures
 
 A point's value on a target is the median of its repeats. Its ratio is DittoFS's performance over

@@ -134,6 +134,8 @@ test "$CALIBRATION" = no || : "${REPEATS:=3}"
 export HERE PERF_USER SMOKE PORT_API PORT_DFS PORT_NFS PORT_DEAD NFS_OPTS NFS41_OPTS DATA FILE_SIZE RUNTIME RAMP \
     RW_LIST BS_LIST THREADS_LIST USERS_LIST VHDX_SIZE MAILBOX_RUNTIME MAILBOX FILE_SETS FILES BIG_LIST
 
+# shellcheck source=unmount.sh
+. "$HERE/unmount.sh"
 # shellcheck source=competitors.sh
 . "$HERE/competitors.sh"
 export PORT_JFS_METRICS
@@ -751,7 +753,7 @@ stop() {
     local mnt="$MNT/$1" pid owned
     case "$1" in
     dittofs-nfs-v41)
-        timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
+        force_unmount "$mnt"
         stop dittofs-nfs
         return
         ;;
@@ -767,9 +769,10 @@ stop() {
         return
         ;;
     esac
-    # -f on the hard mount first: a target cut off mid-write leaves dirty pages behind, and
-    # unmounting lazily makes the next drop_caches's sync wait on a server already gone.
-    timeout 60 umount -f "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true
+    # Forced, and never lazily on a live NFS client (unmount.sh): a target cut off mid-write
+    # leaves dirty pages behind, which the next drop_caches's sync would wait on with the server
+    # gone.
+    force_unmount "$mnt"
     pid="$(cat "$RUN/pid" 2>/dev/null || true)"
     # SIGKILL: a graceful dfs stop would wait for uploads that never happen. Anything else started
     # from this run's configuration goes too.
