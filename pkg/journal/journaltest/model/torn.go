@@ -26,13 +26,11 @@ import (
 // reaches a segment, so a tear fires only on a write that was accepted so far:
 // any other answer is not the fault's.
 //
-// decision: no sync makes a torn write's record durable the way syncs cover
-// the records of accepted writes: the failed append ended its segment, and
-// the journal owes nothing for a record no call ever reported written. A
-// journal that synced such a segment and then lost a whole record the device
-// had already landed would therefore diverge nothing here — the crash states
-// that keep it are enumerated beside the ones that lose it. Hold the model to
-// it once a rule says what a synced record the call reported failed owes.
+// A record whose append failed is owed nothing by a later sync (RFC 1 §5.3):
+// the failed append ended its segment, and the journal owes no durability for
+// a record no call ever reported written. Recovery reads the bytes it landed:
+// a write record that verifies whole may be served, and torn bytes are read
+// as absent; neither is a loss or damage (RFC 28 §3.3).
 //
 // decision: only a tear that fails the write is decided. A tear the device
 // reports done, and a write it reports done and loses, leave a hole inside a

@@ -289,6 +289,8 @@ rfc28 / 4.2 / C / "a scan resynchronises":
   tests: [TestRFC28C_ScanResynchronises]
 rfc28 / 4.2 / C / "torn tail cut off":
   tests: [TestRFC28C_TornTailCutOff]
+rfc28 / 4.2 / C / "a failed append's record":
+  tests: [TestRFC28C_FailedAppendRecordIsReadFromItsBytes]
 rfc28 / 4.2 / C / "a bad copy does not mask a good one":
   tests: [TestRFC28C_BadCopyDoesNotMaskAGoodOne]
 rfc28 / 4.2 / C / "record layout":

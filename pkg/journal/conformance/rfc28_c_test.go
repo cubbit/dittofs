@@ -548,6 +548,82 @@ func TestRFC28C_TornTailCutOff(t *testing.T) {
 	wantBytes(t, f.Share(1), other.id, 0, other.p)
 }
 
+// TestRFC28C_FailedAppendRecordIsReadFromItsBytes checks that recovery reads
+// the bytes a failed append landed: a record that verifies whole is served at
+// the version the call drew, torn bytes are cut off, and neither outcome is
+// reported as a loss or damage.
+func TestRFC28C_FailedAppendRecordIsReadFromItsBytes(t *testing.T) {
+	const (
+		baseLen    = 64
+		payloadLen = 9
+		bodyEnd    = raw.RecordHeaderSize + raw.WriteMTimeSize + payloadLen
+		recordSize = (bodyEnd + raw.RecordAlign - 1) &^ (raw.RecordAlign - 1)
+		paddingCut = bodyEnd + 1
+		bodyCut    = raw.RecordHeaderSize + raw.WriteMTimeSize + 1
+	)
+	if paddingCut <= bodyEnd || paddingCut >= recordSize {
+		t.Fatalf("precondition: the padding cut %d must lie in the record's trailing padding [%d,%d)", paddingCut, bodyEnd, recordSize)
+	}
+	for _, tc := range []struct {
+		name       string
+		cut        int
+		deviceSync bool
+		keeping    bool
+		wantHeld   bool
+	}{
+		{"whole record kept by the crash is served with no loss or damage", paddingCut, false, true, true},
+		{"whole record synced behind the journal is served with no loss or damage", paddingCut, true, false, true},
+		{"whole record lost by the crash is absent with no loss or damage", paddingCut, false, false, false},
+		{"torn record kept by the crash is cut off with no loss or damage", bodyCut, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := journaltest.New(t)
+			id := journaltest.File(0)
+			base := writeSynced(t, f, 0, 0, 0, baseLen)
+			seg := segmentOf(t, f, id, 0)
+			schedule(t, f, kit.Tearing(kit.OpWrite, segmentName(seg), 1, tc.cut, syscall.EIO))
+			beforeGen := f.J.Stats().LossGeneration
+			drew := f.J.NextVersion()
+			p := distinct(2, payloadLen)
+			_, err := tryWrite(t, f.Share(0), id, baseLen, p)
+			f.Seam.SetFault(nil)
+			if !errors.Is(err, syscall.EIO) {
+				t.Fatalf("the torn write returned %v, want the device's error", err)
+			}
+			if tc.deviceSync {
+				deviceSync(t, f, segmentName(seg))
+			}
+			var opts []kit.CrashOption
+			if tc.keeping {
+				if n := f.Seam.Unsynced(); n != 1 {
+					t.Fatalf("precondition: %d unsynced writes before the crash, want the failed append's 1", n)
+				}
+				opts = append(opts, kit.Keeping(1))
+			}
+			f.Crash(opts...)
+			s := f.J.Stats()
+			if s.LossGeneration != beforeGen {
+				t.Fatalf("LossGeneration = %d after the reopen, want its %d", s.LossGeneration, beforeGen)
+			}
+			if len(s.Losses) != 0 {
+				t.Fatalf("losses after the reopen = %+v, want none", s.Losses)
+			}
+			if s.DamagedSegments != 0 {
+				t.Fatalf("DamagedSegments = %d after the reopen, want 0", s.DamagedSegments)
+			}
+			wantBytes(t, f.Share(0), id, 0, base.p)
+			if tc.wantHeld {
+				wantBytes(t, f.Share(0), id, baseLen, p)
+				if got := entryAt(t, f, id, baseLen).Version; got != drew {
+					t.Fatalf("the recovered record's version = %v, want %v, the version the failed write drew", got, drew)
+				}
+			} else {
+				wantExtentMissing(t, f.Share(0), id, journal.Extent{Off: baseLen, Len: payloadLen})
+			}
+		})
+	}
+}
+
 // truncateSegment cuts the segment file name to size bytes through the seam
 // and syncs it, as an edit from outside would.
 func truncateSegment(t *testing.T, f *journaltest.Fixture, name string, size int64) {
