@@ -1210,13 +1210,13 @@ test/suites.yaml           T3.8  FuzzSched in the fuzz suite's commands
   scheduler (four times the workers to the slow flow), no store level, caps on configured stores, a
   global queue within the upload half, which delays B's upload past one round (rule 10). `Link`, never an instant store (R35).
 
-- **Left in T3.9:** the pool-level "§2.9 fair by worker-time" row and its "bytes per
-  flow within one quantum" half. The scheduler rows `TestWorkerTimeEvenWhenOneFlowOverruns`
-  (#8141) and `TestWorkerTimeEvenWhileTheRateMoves` (#8202) hold the rule with a fixed and a
-  learned rate. Over the pool, worker-time held, read from the half's held hook, differs from
-  worker-time credited by more than a quantum, through each flow's deficit and its running
-  transfers' overrun at the cut, so the pool row needs the credited figure through `export_test.go`.
-  It stays T3.9's (#6146) last acceptance item rather than a deferral.
+- **Worker-time over the pool:** `TestFairBytesPerFlow` (`fair_test.go`) holds the bytes half,
+  reading the credited figure through `export_test.go` (`pool.Credit`, `Held.Charge`/`Took`).
+  The worker-time half, `TestFairWorkerTimePerFlow` (`fair_red_test.go`, tag
+  `syncer_fairness`), is red as a known failure of the `syncer-fairness` suite under #8275:
+  with transfers an eighth of the largest block the slow flow is credited about forty quanta
+  more. The scheduler rows `TestWorkerTimeEvenWhenOneFlowOverruns` (#8141) and
+  `TestWorkerTimeEvenWhileTheRateMoves` (#8202) hold the rule with transfers near the quantum.
 
 ### T3.10 The bound rows and the scheduler counts
 

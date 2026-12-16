@@ -1383,9 +1383,14 @@ func (m *model) forgive(fc *mFC) {
 	was := fc.deficit
 	fc.deficit = m.charge(sc.st, fc.queue[0].e.Size)
 	m.credit(fc, fc.deficit-was)
-	fc.due, fc.recSum, fc.recSits = sc.round, sc.qsum, sc.sits
+	fc.due = sc.round
 	m.ringFlow(fc)
-	fc.recQ = m.roundQuantum(sc)
+
+	// It parked in this Next with no round of its store since, so the sums
+	// its park recorded give its release at its turn, next, nothing.
+	if g := m.given(fc, m.roundQuantum(sc)); g != 0 {
+		panic(fmt.Sprintf("model: flow %d forgiven with %d given since its park", fc.f.key, g))
+	}
 }
 
 func (m *model) resit(sc *mSC) {
@@ -1649,7 +1654,7 @@ func (m *model) correct(me *mEntry, held time.Duration) {
 
 	switch {
 	case m.parked(fc):
-		if int64(held) < me.charge || paid > 0 {
+		if int64(held) < me.charge {
 			m.repark(fc)
 		}
 	case fc.where == onRing:
@@ -3129,6 +3134,12 @@ func (r *run) check() {
 				fc.ledger = 0
 			default:
 				fc.ledger = min(fc.ledger, 0)
+			}
+
+			// A flow parks only in debt, the bank spent, and only a release
+			// refills the bank: no correction of a parked flow is paid from it.
+			if fc.bank > 0 && m.parked(fc) {
+				r.failf("S22: flow %d's %s is parked while its bank holds %d", fl.key, className(sched.Class(c)), fc.bank)
 			}
 
 			// The bank pays debt at once: a flow never banks credit while in

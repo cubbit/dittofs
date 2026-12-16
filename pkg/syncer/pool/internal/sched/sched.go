@@ -344,6 +344,44 @@ func (s *Sched) Has(st StoreKey) bool {
 	return ok
 }
 
+// Credit is the worker-time f has been credited in class c and not yet
+// dispatched: its deficit, negative in debt, its bank, and, until its
+// release, what its store's rounds gave it since it parked, before the
+// release's cap. A flow's credited worker-time over a run is what it held
+// plus its Credit plus its running entries' charges, less their time held so
+// far.
+//
+// While f's store sits out, Credit leaves out the class rounds that ended
+// since the store was last touched: catchUp moves them into the store's sums
+// only when the store is next touched. It is exact while f's store is the
+// only one with work, or once that store has been touched again.
+//
+// decision: only pool's tests call it, Charge and Quantum, to hold the pool to
+// fairness in worker-time credited rather than held; pool itself never asks.
+// Drop them if those tests read the figure another way.
+func (s *Sched) Credit(f FlowKey, c Class) time.Duration {
+	fl, ok := s.flows[f]
+	if !ok {
+		return 0
+	}
+
+	fc := &fl.fc[c]
+	credit := time.Duration(fc.deficit + fc.bank)
+	if fc.where == inWheel { // parked, or spliced and not yet released
+		// Zero in its park round, whose credit is in its deficit already:
+		// given(0) then wraps below zero by that round's quantum.
+		credit += max(time.Duration(fc.given(0)), 0)
+	}
+
+	return credit
+}
+
+// Charge is the worker-time e was charged at its dispatch.
+func (e *Entry) Charge() time.Duration { return time.Duration(e.charge) }
+
+// Quantum is class c's quantum now, in nanoseconds.
+func (s *Sched) Quantum(c Class) int64 { return s.cls[c].quantum() }
+
 // RemoveStore drops st, whose flows are all closed: at once when it holds no
 // worker, else at the Done that returns its last.
 func (s *Sched) RemoveStore(st StoreKey) {
@@ -607,9 +645,13 @@ func (s *Sched) correct(e *Entry, held time.Duration) {
 	fc.deficit += paid
 	fc.bank -= paid
 
+	// Only a refund reparks a parked flow. The bank pays no parked flow's
+	// debt: a flow parks only in debt, so with its bank spent, and only a
+	// release refills the bank. An overrun leaves the flow in its slot, to
+	// park again at its release if still short.
 	switch {
 	case s.parked(fc):
-		if int64(held) < e.charge || paid > 0 {
+		if int64(held) < e.charge {
 			s.repark(fc)
 		}
 	case fc.where == onRing:
@@ -1210,9 +1252,10 @@ func (s *Sched) forgive(fc *flowClass) {
 	s.catchUp(sc)
 	sc.wheel.remove(&s.ops, fc.due%wheelSlots, &fc.n)
 	fc.deficit = s.charge(sc.st, fc.head().Size)
-	fc.due, fc.recSum, fc.recSits = sc.round, sc.qsum, sc.sits
+	// Its park in this Next, with no flow round of its store since, recorded
+	// the sums its release at its turn reads, so that turn is given nothing.
+	fc.due = sc.round
 	s.ringFlow(fc)
-	fc.recQ = s.roundQuantum(sc) // its turn now is given nothing
 }
 
 // resit moves a sitting-out store to the slot of its flow wheel's next
