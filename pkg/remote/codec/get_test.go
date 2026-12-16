@@ -1030,4 +1030,17 @@ func TestGetIndexReportsTheStoredRanges(t *testing.T) {
 	if len(got) != 0 {
 		t.Errorf("Get under another name: Index called %d times, want never", len(got))
 	}
+
+	// A block whose last body ends short has reported its index before the
+	// read fails, so a fetch cut short can resume from it.
+	obj := g.object(t, name)
+	g.replace(t, name, obj[:len(obj)-1])
+	got = nil
+	r = collect(g.s.Get(t.Context(), name, nil, m))
+	if len(r.errs) != 1 || !errors.Is(r.errs[0], remote.ErrCorrupt) || len(r.chunks) != len(cs)-1 {
+		t.Fatalf("Get of a block cut short yielded %d chunks and errors %v, want %d and one ErrCorrupt", len(r.chunks), r.errs, len(cs)-1)
+	}
+	if len(got) != 1 || !slices.Equal(got[0], ranges) {
+		t.Errorf("Get of a block cut short: Index called with %v, want once with Put.Stored's %v", got, ranges)
+	}
 }
