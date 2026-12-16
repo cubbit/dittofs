@@ -1162,8 +1162,9 @@ suites:
         # decision: starts non-blocking while known-nfs.yaml is untriaged;
         # divergences are triaged under #8090. The explicit --known path makes a
         # missing file fail instead of loading empty.
-        # A timed-out run receives SIGINT, which fsfuzz's signal handler uses to
-        # tear down the NFS fixture in this namespace before exiting.
+        # A timed-out run receives SIGINT when dt runs as a user, which
+        # fsfuzz's signal handler uses to tear down the NFS fixture in this
+        # namespace before exiting; under dtc the client teardown removes it.
         matrix: { nfs: ["3"] }
         fixture:
           server: dfs
@@ -1171,6 +1172,8 @@ suites:
           nfs: export
           squash: none
           users: [20001, 20002, 20003]
+          # The gids the callers claim; chown targets 20001/21001 are stored
+          # as bare numeric ids without a group record.
           groups: [21000, 21002, 21003]
           client: namespace
           rpcbind: host

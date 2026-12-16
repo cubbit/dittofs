@@ -39,7 +39,8 @@ after which earlier operation, while which lock is held by whom.
 - **Minimised:** a failing round is replayed, then shrunk one step at a time to the smallest
   plan that still diverges the same way, and that plan is what is reported.
 - **Registered with `dt`** as suite `fs-fuzz`: nightly on a random block of rounds, with its
-  SMB reference control; the DittoFS base cell stays off the schedule until the node serves SMB.
+  SMB and NFS reference controls and the NFS DittoFS cell; the DittoFS SMB base cell stays
+  off the schedule until the node serves SMB.
 
 ### Protocols and references
 
@@ -1443,9 +1444,11 @@ are gone is not used to stop a running server.
 
 ### 12.3 Under `dt`
 
-`fs-fuzz` is a suite of [RFC 29](../../docs/internals/rfcs/rfc-29-test-harness.md)'s registry, with needs
-`[linux, root, docker, smb-client]` and a fixture that brings up §3's DC, reference and DittoFS and
-mounts both shares. It reports one JUnit test case per round (`fs-fuzz/round-<N>`), graded by `dt`
+`fs-fuzz` is a suite of [RFC 29](../../docs/internals/rfcs/rfc-29-test-harness.md)'s registry.
+Its SMB options need `[linux, root, docker, smb-client]` and a fixture that brings up §3's DC,
+reference and DittoFS and mounts both shares; its NFS options need `[linux, root, knfsd,
+nfs-client, rpcbind]` and export the reference beside the DittoFS share. It reports one JUnit
+test case per round (`fs-fuzz/round-<N>`), graded by `dt`
 like every other suite: `run --junit FILE` writes each round as a JUnit test case, which the
 suite's `junit` format reads. A round that passed, or met only known divergences, passes; one
 with a new divergence fails, its message the signature, the step and §11.4's report directory;
@@ -1564,8 +1567,9 @@ Each step ships on its own and is useful alone.
 6. **The rest of §7.** Truncate, fallocate, lseek, copy, clone, rename, link, xattrs, times;
    the `posix` profile with `chmod` and `chown`.
 7. **Minimisation.** Replay, step removal, parameter shrinking, reports.
-8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, the corpus, JUnit results. The SMB
-   control runs nightly on a random block of rounds; the DittoFS base cell waits for the node.
+8. **Harness.** The `fs-fuzz` suite, `known-smb.yaml`, `known-nfs.yaml`, the corpus, JUnit
+   results. The SMB and NFS controls run nightly, the NFS DittoFS cell runs nightly
+   non-blocking, and the SMB DittoFS base cell waits for the node.
 
 Generator version 1 is released at the end of step 6, once every operation it draws exists;
 until then the generator is unreleased and may change freely.

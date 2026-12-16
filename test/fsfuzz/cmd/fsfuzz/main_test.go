@@ -152,7 +152,7 @@ func TestLoadKnown(t *testing.T) {
 	if err != nil || got != nil {
 		t.Errorf("ref with no explicit file = %v, %v; want nil, nil", got, err)
 	}
-	if got, err := loadKnown("dfs", "nfs", "", repo); err != nil || got == nil || len(got.Entries) != 0 {
+	if got, err := loadKnown("dfs", "nfs", "", repo); err != nil || got == nil {
 		t.Errorf("dfs nfs known: %v, %v", got, err)
 	}
 	if got, err := loadKnown("dfs", "smb", "", repo); err != nil || !got.Match("x", nil) {
