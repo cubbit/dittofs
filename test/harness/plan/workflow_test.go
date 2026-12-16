@@ -1,8 +1,10 @@
 package plan
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -12,6 +14,10 @@ var (
 	inList  = regexp.MustCompile(`IN\(\.(suite|name);([^)]*)\)`)
 	quoted  = regexp.MustCompile(`"([^"]+)"`)
 	stepRun = regexp.MustCompile(`"\$RUNNER_TEMP/dt" run ([a-z0-9./-]+) `)
+
+	cron       = regexp.MustCompile(`(?m)^ +- cron: '([^']+)'`)
+	weeklyCron = regexp.MustCompile(`(?m)^( +WEEKLY_CRON: )'([^']+)'`)
+	scheduleIs = regexp.MustCompile(`github\.event\.schedule *[!=]= *'[^']*'`)
 )
 
 // reach is what tests.yml says about the plan's cells: the suites and cell
@@ -78,6 +84,52 @@ func TestEveryTierCellReachesTheWorkflow(t *testing.T) {
 			if !r.runs(c) {
 				t.Errorf("%s cell %s: tests.yml gives it no job, its plan filter neither keeps nor skips it, and no step runs it", tier, c.Name)
 			}
+		}
+	}
+}
+
+// weeklyCronDrift is what keeps tests.yml from telling its weekly run apart:
+// no WEEKLY_CRON, a WEEKLY_CRON that none of its schedules' crons is, or an
+// expression that compares github.event.schedule with a string of its own.
+// on.schedule can't read env, so the weekly's cron is written twice, and a
+// copy left behind would plan the weekly as a nightly, without a word.
+func weeklyCronDrift(workflow string) error {
+	m := weeklyCron.FindStringSubmatch(workflow)
+	if m == nil {
+		return fmt.Errorf("tests.yml sets no WEEKLY_CRON in its env")
+	}
+	var crons []string
+	for _, c := range cron.FindAllStringSubmatch(workflow, -1) {
+		crons = append(crons, c[1])
+	}
+	if !slices.Contains(crons, m[2]) {
+		return fmt.Errorf("tests.yml's WEEKLY_CRON is %q, which none of its schedules' crons %q is", m[2], crons)
+	}
+	if lit := scheduleIs.FindString(workflow); lit != "" {
+		return fmt.Errorf("tests.yml compares %s: compare with env.WEEKLY_CRON instead", lit)
+	}
+	return nil
+}
+
+// tests.yml's WEEKLY_CRON is one of its schedules' crons, and no expression
+// names a cron of its own; a moved cron or a string beside it fails.
+func TestWeeklyCronIsASchedule(t *testing.T) {
+	b, err := os.ReadFile("../../../.github/workflows/tests.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflow := string(b)
+	if err := weeklyCronDrift(workflow); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]string{
+		"env moved alone":   weeklyCron.ReplaceAllString(workflow, "${1}'0 3 * * 0'"),
+		"cron moved alone":  strings.Replace(workflow, "- cron: '"+weeklyCron.FindStringSubmatch(workflow)[2], "- cron: '0 3 * * 0", 1),
+		"env gone":          weeklyCron.ReplaceAllString(workflow, "${1}"),
+		"string of its own": workflow + "\n    if: ${{ github.event.schedule != '0 3 * * 0' }}\n",
+	} {
+		if weeklyCronDrift(bad) == nil {
+			t.Errorf("%s: tests.yml passes", name)
 		}
 	}
 }

@@ -17,6 +17,7 @@ design and its reasons are in [RFC 29](rfcs/rfc-29-test-harness.md).
 - [Known failures, expected skips and quarantine](#known-failures-expected-skips-and-quarantine)
 - [When a test fails](#when-a-test-fails)
 - [CI](#ci)
+- [Fuzzing](#fuzzing)
 - [Git hooks](#git-hooks)
 - [Writing tests](#writing-tests)
 - [Adding or changing a suite](#adding-or-changing-a-suite)
@@ -110,7 +111,8 @@ To see what CI will run for your branch, `test/harness/bin/dt plan --tier pr --b
 | `settings-scan-smoke` | the reconcile scan benchmark once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `reconcile-settings-smoke` | the reconcile benchmark's settings case, the whole settings reconcile, once per change at `-benchtime=1x`, non-blocking | pr | any machine |
 | `adapter-conformance` | the adapters' conformance specifications, behind their own tag | pr | any machine |
-| `fuzz` | the fuzz targets it lists, past their seeds, ten minutes each; a crasher lands in the cell's output, to commit as a seed | nightly | any machine |
+| `fuzz` | the fuzz targets it lists, past their seeds, five minutes each, six of the NFS and SMB codecs among them; a crasher lands in the cell's output, to commit as a seed ([Fuzzing](#fuzzing)) | nightly | any machine |
+| `fuzz-weekly` | every target of `fuzz` and the NFSv3 and NFSv4 codecs, an hour each (the NFSv4 codec two), one cell per owner and shard ([Fuzzing](#fuzzing)) | manual; the weekly schedule runs it | any machine |
 | `fuzz-engine` | `FuzzEngine`'s operation sequences against its model, ten minutes, non-blocking until #7939 | nightly | Linux; `/dev/shm` when writable and executable, else `TMPDIR` |
 | `fs-fuzz` | random 12-step plans of filesystem calls beside a reference server; the SMB control runs a random 900-round block, non-blocking until it holds; the DittoFS base cell is skipped | nightly | Linux, root, Docker, `smb-client` |
 | `integration` | `-tags=integration` tests against real services | pr | Docker with KMIP and LocalStack up; `integration/portmap` needs a Linux host with rpcbind |
@@ -517,6 +519,7 @@ of its own with `dt run CELL --ci`. A new suite in the registry reaches CI with 
 | Merge queue | `pr` | none | The whole `pr` tier, on the merged result |
 | Push to `develop`, `main` | `merge` | 1 | Posts failures on develop (below) |
 | Nightly (22:13 UTC, on `develop`, the default branch) | `nightly` | 1 | Posts failures on develop |
+| Weekly (Saturday 02:13 UTC, on `develop`) | `nightly` | 1 | Plans `fuzz-weekly` alone, a `manual` suite; posts failures on develop ([Fuzzing](#fuzzing)) |
 | Manual dispatch | chosen | none | Maintainers: `gh workflow run tests.yml -f tier=nightly -f suite=nfstest --ref BRANCH` |
 
 **What a pull request runs.**
@@ -651,6 +654,53 @@ workflow token's hourly limit. A part that can't be read, such as the API withou
 in its place and the rest is still posted. To see the report for the current checkout:
 `GITHUB_TOKEN=$(gh auth token) test/harness/bin/dt quality summary`; without a token, only the
 baselines are counted.
+
+## Fuzzing
+
+`unit` runs every Go fuzz target's seeds, its `f.Add` inputs and its `testdata/fuzz/` files, as
+plain tests. Past the seeds, two suites fuzz a fixed list of targets on develop:
+
+- **Nightly, `fuzz`** (22:13 UTC): one serial cell, five minutes a target, about an hour and a
+  half in all: the storage stack's targets, the journal against its model, and the NFS and SMB
+  codecs' round trips, `FuzzCodec` in `internal/adapter/nfs/wire`, `nfs/ops/mount`, `nlm`,
+  `nsm` and `cb`, and in `internal/adapter/smb/wire`. `fuzz-engine` runs `FuzzEngine` for ten
+  minutes beside it, non-blocking.
+- **Weekly, `fuzz-weekly`** (Saturday 02:13 UTC): every target of `fuzz` for an hour, and the
+  NFSv3 and NFSv4 codecs, which run only here. A target replays its seeds before it mutates, and
+  theirs, each golden file once per codec, outlast the nightly's five minutes; the NFSv4 codec's
+  148 thousand take most of an hour, so it fuzzes for two. One cell per owner and shard, the
+  largest about four hours. The weekly schedule plans it alone and runs it at `nightly`, so its
+  failures reach the develop-status issue as the nightly's do.
+
+The list is [`test/fuzz-weekly/tests.txt`](../../test/fuzz-weekly/tests.txt): a line per target,
+with `owner=`, who triages what the target finds, the package's main author in its git history,
+and where a target runs longer, its own limit and `-fuzztime`. A weekly cell is named for its
+owner (`fuzz-weekly/rif/shard-2`), and a failing weekly target prints its owner in the log. A
+target joins with its line in `fuzz`, its line in the list, and, for a new owner, the owner in
+`fuzz-weekly`'s `owner` axis. The weekly schedule's cron is written twice in `tests.yml`, in
+`on.schedule` and in `WEEKLY_CRON`, and a test in dt's plan package fails when the two differ.
+
+To fuzz one target as the campaign does, for an hour:
+`test/harness/bin/dt run fuzz-weekly internal/adapter/nfs/ops/v3/FuzzCodec`.
+
+**A finding.**
+
+1. **Get the input.** The log prints `Failing input written to testdata/fuzz/<FuzzName>/<hash>`,
+   and the cell's artifact (`dt-run-<cell>-<attempt>`) holds the file at its path in the
+   repository, under the cell's output directory. The generated corpus is not kept between runs.
+2. **Replay it.** Copy the file into the package's `testdata/fuzz/<FuzzName>/` and run
+   `go test -run '^<FuzzName>/<hash>$' ./<package>/`. A model target such as `FuzzJournal`
+   prints the failing program and shrinks it on this replay.
+3. **Open one bug issue** per new failure, as
+   [`issue-opening.instructions.md`](../../.github/instructions/issue-opening.instructions.md)
+   asks, with the input and the replay command. dt gives a failure an issue of its own only at
+   its second failing run in a row, a week later for `fuzz-weekly`, so the owner opens one from
+   the first.
+4. **Fix it and keep the input.** The fix commits the crasher under the package's
+   `testdata/fuzz/<FuzzName>/`, where `unit` replays it on every change. An input that shows a
+   false alarm in the target's own check is fixed in the target, and committed too.
+5. **An input that doesn't replay** means the target depends on more than its input: a flaky
+   target, fixed as [testing-flaky.md](testing-flaky.md) says.
 
 ## Git hooks
 

@@ -246,27 +246,45 @@ suites:
           - go test -race -timeout=5m -run=^(TestReferenceMatchesCommandTrees|TestImports|TestOpenAPIMatchesRouteTable|TestRepositoryNamesNoRefusedVariable)$ ./internal/node/api/ ./cmd/gendocs/ ./pkg/identity/ ./pkg/bootstrap/
   # The fuzz targets listed here, past their seeds, which unit runs; unrelated to test/fuzz.
   # go test fuzzes one target of one package at a time, so each is one line, and every line runs
-  # even after one fails; a target joins with its line and raises both timeouts by its ten
-  # minutes. A crasher lands under its package's testdata/fuzz/, and the last line copies it into
-  # {out} for its owner to commit as a seed. The generated corpus is not kept between nights.
-  # ponytail: one serial cell, ten minutes a target, fits about thirty targets in a job's six
-  # hours. Split it into options, one cell per owning package or RFC, when the list nears that.
+  # even after one fails. A target joins with its line here and its line in
+  # test/fuzz-weekly/tests.txt, which names its owner. A crasher lands under its package's
+  # testdata/fuzz/, and the last line copies it into {out} for its owner to commit as a seed.
+  # The generated corpus is not kept between nights.
+  # decision: five minutes a target, so six codec targets joined the eleven before them within
+  # the two hours the cell had for ten minutes each of the eleven: with each line's build, about
+  # 95 of the 115 minutes the test limit allows. The night, whose longest cell is journal-soak
+  # at about two hours, ends no later. fuzz-weekly gives every target an hour a week.
+  # decision: the NFSv3 and NFSv4 codecs run only in fuzz-weekly. A target replays its seeds
+  # before it mutates, and theirs, every golden file once per codec, outlast five minutes, so
+  # here they would only replay what unit runs already.
+  # ponytail: about three targets more fill the test limit, and past it the cell outlasts
+  # journal-soak. Split it then into options, one cell per owner, rather than cut each
+  # target's time again.
   fuzz:
     tier: nightly
     cmd:
-      - go test -run=^$ -fuzz=^FuzzReferenceBounds$ -fuzztime=10m ./pkg/carver/internal/carvetest/
-      - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=10m ./pkg/transform/compress/lz4/
-      - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=10m ./pkg/transform/compress/zstd/
+      - go test -run=^$ -fuzz=^FuzzReferenceBounds$ -fuzztime=5m ./pkg/carver/internal/carvetest/
+      - go test -run=^$ -fuzz=^FuzzLZ4Decode$ -fuzztime=5m ./pkg/transform/compress/lz4/
+      - go test -run=^$ -fuzz=^FuzzZstdDecode$ -fuzztime=5m ./pkg/transform/compress/zstd/
       # Each remote line lists its target before fuzzing it, under one name, so a renamed
       # target fails the line rather than fuzzing nothing.
-      - { sh: 't=FuzzGet; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
-      - { sh: 't=FuzzHeader; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
-      - { sh: 't=FuzzContentRange; p=./pkg/remote/s3/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
-      - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=10m -fuzzminimizetime=0 ./pkg/journal/
-      - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=10m ./pkg/transform/encrypt/aesgcm/
-      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=10m ./pkg/metadata/
-      - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=10m ./pkg/transform/keys/provider/
-      - { sh: 't=FuzzSched; p=./pkg/syncer/pool/internal/sched/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=10m $p' }
+      - { sh: 't=FuzzGet; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzHeader; p=./pkg/remote/codec/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzContentRange; p=./pkg/remote/s3/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - go test -run=^$ -fuzz=^FuzzJournal$ -fuzztime=5m -fuzzminimizetime=0 ./pkg/journal/
+      - go test -run=^$ -fuzz=^FuzzAESGCMDecode$ -fuzztime=5m ./pkg/transform/encrypt/aesgcm/
+      - go test -run=^$ -fuzz=^FuzzKeyRecordRow$ -fuzztime=5m ./pkg/metadata/
+      - go test -run=^$ -fuzz=^FuzzKeysObject$ -fuzztime=5m ./pkg/transform/keys/provider/
+      - { sh: 't=FuzzSched; p=./pkg/syncer/pool/internal/sched/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      # The NFS and SMB codecs' round trips but NFSv3's and NFSv4's, each listed before it is
+      # fuzzed: decode, encode and decode again to the same value, and in each wire package
+      # against a second decoder too.
+      - { sh: 't=FuzzCodec; p=./internal/adapter/nfs/wire/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzCodec; p=./internal/adapter/nfs/ops/mount/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzCodec; p=./internal/adapter/nfs/ops/nlm/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzCodec; p=./internal/adapter/nfs/ops/nsm/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzCodec; p=./internal/adapter/nfs/ops/cb/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
+      - { sh: 't=FuzzCodec; p=./internal/adapter/smb/wire/; go test -list "^$t$" $p | grep -qx $t && go test -run=^$ -fuzz="^$t$" -fuzztime=5m $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 115m, cell: 120m }
   # FuzzEngine, the engine's operation sequences against its model (test/fuzz). Its own
@@ -287,6 +305,29 @@ suites:
       - { sh: 't=FuzzEngine; p=./pkg/engine/; d=${TMPDIR:-/tmp}; case "$d" in /dev/shm*) d=/tmp;; esac; if [ -d /dev/shm ] && [ -w /dev/shm ]; then q=$(mktemp /dev/shm/.dt-fuzz-exec.XXXXXX 2>/dev/null) || q=; if [ -n "$q" ] && printf "#!/bin/sh\nexit 0\n" >"$q" && chmod +x "$q" && "$q"; then d=/dev/shm; fi; [ -z "$q" ] || rm -f "$q"; fi; unset GOTMPDIR; go test -list "^$t$" $p | grep -qx $t && TMPDIR="$d" go test -run=^$ -fuzz="^$t$" -fuzztime=10m -fuzzminimizetime=0 $p' }
       - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
     timeout: { test: 15m, cell: 20m }
+  # The weekly fuzz campaign: every target of fuzz and the NFSv3 codec for an hour, the NFSv4
+  # codec for two, one cell per owner and shard. Its tests are test/fuzz-weekly/tests.txt, a
+  # line per target: its package directory and name, owner= for who triages what it finds, a
+  # limit of its own where it runs longer, and after -- its own go test flags, which come after
+  # the -fuzztime here and so win.
+  # tests.yml's weekly schedule plans it alone and runs it as a scheduled run, so a failure
+  # reaches the develop-status issue as a nightly one does. A failing target prints its owner, a
+  # crasher lands under its package's testdata/fuzz/, and the last command copies it into {out}.
+  # decision: manual, so no tier plans it: the weekly schedule asks for it by name.
+  # decision: three shards per owner keep the largest cell, four targets, near four hours,
+  # inside a hosted job's six.
+  # decision: FuzzEngine stays out while fuzz-engine finds its known divergence within a minute.
+  fuzz-weekly:
+    tier: manual
+    tests: test/fuzz-weekly/tests.txt
+    matrix:
+      owner: [didimelli, llucian-iws, marmos91, rif]
+    shards: 3
+    cmd:
+      - { sh: 'p=./$(dirname {test})/; t=$(basename {test}); o={owner}; go test -list "^$t$" "$p" | grep -qx "$t" && go test -run=^$ -fuzz="^$t$" -fuzztime=60m {test-args} "$p" || { echo "fuzz-weekly: $t in $p failed, or is gone; its owner, $o, triages it"; exit 1; }' }
+      - { sh: 'fs=$(git ls-files -o --exclude-standard -- ":(glob)**/testdata/fuzz/**") || exit 1; test -n "$fs" || exit 0; printf "%s\n" "$fs" | while IFS= read -r f; do mkdir -p {out}/"$(dirname "$f")" && cp "$f" {out}/"$f" || exit 1; done' }
+    # An hour of fuzzing and the target's build; the largest cell, four of them and the copy.
+    timeout: { test: 65m, cell: 265m }
   # The journal's conformance checks, behind their own tag: they fail until the journal they
   # check is written, and each failure is a known one, so the unit suite would turn red on them.
   journal-conformance:
