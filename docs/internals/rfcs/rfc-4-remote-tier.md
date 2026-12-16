@@ -582,7 +582,7 @@ type Chunk struct {
 	// and never writes them again. A Keep made on another goroutine must happen
 	// before the yield returns; a later one is a misuse that races with the get and
 	// may keep the next chunk instead. A caller that never calls it borrows Bytes
-	// until its next iteration (RFC 3 §4.3). Only a get sets it; a put ignores it
+	// until its next iteration (RFC 3 §1.3, §4.3). Only a get sets it; a put ignores it
 	// on its source's chunks.
 	Keep func()
 }
