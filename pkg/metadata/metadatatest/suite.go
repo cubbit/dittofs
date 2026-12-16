@@ -76,6 +76,7 @@ func Run(t *testing.T, open Opener) {
 		{"SpellingUniqueAcrossKinds", testSpellingUniqueAcrossKinds},
 		{"PrincipalNameCase", testPrincipalNameCase},
 		{"PrincipalNameChars", testPrincipalNameChars},
+		{"DirectoryGroupName", testDirectoryGroupName},
 		{"AllocNeverRepeats", testAllocNeverRepeats},
 		{"AllocSkipsHeldIDs", testAllocSkipsHeldIDs},
 		{"AllocPastHeldBlock", testAllocPastHeldBlock},

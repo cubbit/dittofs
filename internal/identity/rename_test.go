@@ -409,3 +409,93 @@ func TestRefreshFoldEqualTakes(t *testing.T) {
 		t.Errorf("identity_renames_unnamed_total{kind=group} %v, want 1", n)
 	}
 }
+
+// A directory group is minted, and renamed by a later answer, under a name
+// holding @ or \, and no spelling of it finds another principal, nor another
+// principal's spelling it: the local group its name starts or ends with keeps
+// its own. A directory user so named stays unnamed, since a sign-in as
+// alice@corp names the user alice.
+func TestDirectoryNamesHoldingAtOrBackslash(t *testing.T) {
+	e := newAD(t)
+	ctx := context.Background()
+	local := map[string]entity.Principal{}
+	for _, name := range []string{"team", "ops"} {
+		g := entity.Group{Principal: entity.NewGroup(), Name: name}
+		if _, err := e.st.ControlPlane().PutGroup(ctx, g, 0, entity.Alloc{GID: true, RID: true, Range: entity.DefaultIDRange}); err != nil {
+			t.Fatal(err)
+		}
+		local[name] = g.Principal
+	}
+	alice := entity.User{Principal: entity.NewUser(), Name: "alice"}
+	if _, err := e.st.ControlPlane().PutUser(ctx, alice, 0, entity.Alloc{UID: true, RID: true, Range: entity.DefaultIDRange}); err != nil {
+		t.Fatal(err)
+	}
+
+	dns, gs := e.groupsOf(t, "alice@corp", "team@corp", `OPS\team`, "plain")
+	dirAlice := e.mustFind(t, sidOf(t, e.entry(t, directory.ByUserName, "alice@corp")), false)
+	if n := e.nameOf(t, dirAlice); n != "" {
+		t.Errorf("directory user alice@corp: stored name %q, want none", n)
+	}
+	if p, err := e.s.Lookup(ctx, "alice@corp"); err != nil || p != alice.Principal {
+		t.Errorf("Lookup(alice@corp) = %v, %v; want the local alice %v", p, err, alice.Principal)
+	}
+
+	spelled := func(p entity.Principal, name string) {
+		t.Helper()
+		for scheme, want := range map[pid.Scheme]string{
+			pid.SchemeGroupName: name, pid.SchemeQualified: `KORP\` + name,
+			pid.SchemeOwnerGroup: name + "@localdomain", pid.SchemeWhoGroup: name + "@localdomain",
+		} {
+			sp, err := e.spell(t, p, scheme)
+			if err != nil || sp.Text != want {
+				t.Errorf("group %s in scheme %d: %q, %v; want %q", name, scheme, sp.Text, err, want)
+				continue
+			}
+			if got, err := e.find(t, sp, false); err != nil || got != p {
+				t.Errorf("Find(%q) in scheme %d = %v, %v; want %v", sp.Text, scheme, got, err, p)
+			}
+		}
+	}
+	spelled(gs[0], "team@corp")
+	spelled(gs[1], `OPS\team`)
+
+	e.clock.Advance(pastTTL) // so no answer of the old names is served from the cache
+	e.rename(dns[0], "ops@corp")
+	e.rename(dns[2], "team@corp")
+	e.addMember(t, "u2", dns...)
+	e.mustFind(t, qualified("u2"), true)
+	spelled(gs[0], "ops@corp")
+	spelled(gs[2], "team@corp")
+
+	for name, p := range local {
+		for scheme, text := range map[pid.Scheme]string{
+			pid.SchemeGroupName: name, pid.SchemeOwnerGroup: name + "@localdomain", pid.SchemeWhoGroup: name + "@localdomain",
+		} {
+			if got, err := e.find(t, pid.Spelling{Scheme: scheme, Text: text}, false); err != nil || got != p {
+				t.Errorf("Find(%q) in scheme %d = %v, %v; want the local group %v", text, scheme, got, err, p)
+			}
+		}
+	}
+	if n := e.counter(t, "identity_mints_unnamed_total", "kind", "group"); n != 0 {
+		t.Errorf("identity_mints_unnamed_total{kind=group} %v, want 0", n)
+	}
+	if n := e.counter(t, "identity_renames_unnamed_total", "kind", "group"); n != 0 {
+		t.Errorf("identity_renames_unnamed_total{kind=group} %v, want 0", n)
+	}
+}
+
+// The directory group that gives its name up to a renamed one takes its own
+// new name though that holds @.
+func TestRefreshHolderTakesANameHoldingAt(t *testing.T) {
+	e := newAD(t)
+	dns, gs := e.groupsOf(t, "u1", "team", "ops")
+	e.rename(dns[0], "team@corp")
+	e.rename(dns[1], "team")
+	e.addMember(t, "u2", dns[1])
+	e.mustFind(t, qualified("u2"), true)
+	for i, want := range []string{"team@corp", "team"} {
+		if n := e.nameOf(t, gs[i]); n != want {
+			t.Errorf("group %d after the refresh: name %q, want %q", i, n, want)
+		}
+	}
+}

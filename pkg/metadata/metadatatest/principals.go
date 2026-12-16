@@ -324,6 +324,47 @@ func testPrincipalNameCase(t *testing.T, kvo Opener) {
 	}
 }
 
+// A group holding a directory entry's ID is minted and renamed under a name
+// with @ or \, and found by the whole of it alone. A local group is refused
+// such a name, a directory user too, and a directory group one no protocol
+// carries.
+func testDirectoryGroupName(t *testing.T, kvo Opener) {
+	s, _ := newStore(t, kvo)
+	dir := func(v string) entity.ProtocolID { return entity.ProtocolID{Scheme: entity.SchemeDir, Value: v} }
+	local, g, u := group("team"), group("team@corp"), user("alice", dir("entry-alice"))
+	g.IDs = append(g.IDs, dir("entry-team"))
+	must(t, errOf(s.ControlPlane().PutGroup(ctx, local, 0, entity.Alloc{})))
+	if err := s.Minter().Create(ctx, entity.MintBatch{Users: []entity.MintUser{{User: u}}, Groups: []entity.MintGroup{{Group: g}}}); err != nil {
+		t.Fatalf("minting a directory group named %s: %v, want accepted", g.Name, err)
+	}
+	held := func(name string, want entity.Principal) {
+		t.Helper()
+		if got := holder(t, s, entity.PrincipalGroup, name); got != want {
+			t.Errorf("group %s held by %v, want %v", name, got, want)
+		}
+	}
+	held("team@corp", g.Principal)
+	held("team", local.Principal)
+
+	if err := s.Minter().Rename(ctx, []entity.Renaming{{P: g.Principal, Name: `OPS\team`}}); err != nil {
+		t.Fatalf(`renaming a directory group to OPS\team: %v, want accepted`, err)
+	}
+	held(`OPS\team`, g.Principal)
+	held("team@corp", entity.Principal{})
+	held("team", local.Principal)
+
+	for _, r := range []entity.Renaming{
+		{P: local.Principal, Name: "staff@corp"},
+		{P: u.Principal, Name: "alice@corp"},
+		{P: u.Principal, Name: `OPS\alice`},
+		{P: g.Principal, Name: "bell\x07"},
+	} {
+		if err := s.Minter().Rename(ctx, []entity.Renaming{r}); !isCode(err, merrs.ErrInvalidArgument) || !errors.Is(err, entity.ErrLocalName) {
+			t.Errorf("renaming %v to %q: %v, want invalid argument wrapping ErrLocalName", r.P, r.Name, err)
+		}
+	}
+}
+
 // A user's or group's name no protocol carries is refused invalid argument
 // on create, on rename and on a mint, and nothing is written: the rule is
 // the store's, so every path writing a name holds it. A name of exactly 255

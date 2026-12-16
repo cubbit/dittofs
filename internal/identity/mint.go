@@ -130,7 +130,7 @@ func (s *Server) unnameHeld(ctx context.Context, b *entity.MintBatch, marked map
 	n := 0
 	for i := range b.Users {
 		r := &b.Users[i]
-		r.Unnamed = r.Unnamed || entity.CheckPrincipalName(r.User.Name) != nil
+		r.Unnamed = r.Unnamed || entity.CheckPrincipalName(entity.PrincipalUser, r.User.Name, has(r.User.IDs, entity.SchemeDir)) != nil
 		holder, held, err := s.held(ctx, entity.PrincipalUser, r.User.Principal, r.User.Name, r.Unnamed, users)
 		if err != nil {
 			return 0, err
@@ -142,7 +142,7 @@ func (s *Server) unnameHeld(ctx context.Context, b *entity.MintBatch, marked map
 	}
 	for i := range b.Groups {
 		r := &b.Groups[i]
-		r.Unnamed = r.Unnamed || entity.CheckPrincipalName(r.Group.Name) != nil
+		r.Unnamed = r.Unnamed || entity.CheckPrincipalName(entity.PrincipalGroup, r.Group.Name, has(r.Group.IDs, entity.SchemeDir)) != nil
 		holder, held, err := s.held(ctx, entity.PrincipalGroup, r.Group.Principal, r.Group.Name, r.Unnamed, groups)
 		if err != nil {
 			return 0, err

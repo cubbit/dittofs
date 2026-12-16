@@ -126,7 +126,7 @@ func (s *Server) planRenames(ctx context.Context, st *State, bound []dirBound) (
 			plan.emails[b.p] = b.a.Mail
 		}
 		r := rec{p: b.p, cur: name, want: b.a.Name}
-		if entity.CheckPrincipalName(r.want) != nil {
+		if entity.CheckPrincipalName(r.p.Kind, r.want, true) != nil {
 			r.refused, r.want = r.want != "", ""
 		}
 		if r.want == r.cur {
@@ -205,7 +205,7 @@ func (s *Server) planRenames(ctx context.Context, st *State, bound []dirBound) (
 		switch {
 		case hn == "":
 			list(h, "", entity.Principal{}, false)
-		case entity.CheckPrincipalName(hn) != nil, takes[takeKey(h, hn)]:
+		case entity.CheckPrincipalName(h.Kind, hn, true) != nil, takes[takeKey(h, hn)]:
 			list(h, "", entity.Principal{}, true)
 		default:
 			hh, err := holdsFor(h, hn)

@@ -240,7 +240,7 @@ func (c controlTx) PutUser(u entity.User, expect uint64, a entity.Alloc) (uint64
 			return 0, notFound(nil, u.Principal)
 		}
 	}
-	if err := localName(u.Name, existed, old.Name); err != nil {
+	if err := localName(u.Principal.Kind, u.Name, u.IDs, existed, old.Name); err != nil {
 		return 0, err
 	}
 	if err := expected(old.Generation, expect); err != nil {
@@ -302,7 +302,7 @@ func (c controlTx) PutGroup(g entity.Group, expect uint64, a entity.Alloc) (uint
 			return 0, notFound(nil, g.Principal)
 		}
 	}
-	if err := localName(g.Name, existed, old.Name); err != nil {
+	if err := localName(g.Principal.Kind, g.Name, g.IDs, existed, old.Name); err != nil {
 		return 0, err
 	}
 	if err := expected(old.Generation, expect); err != nil {
@@ -417,13 +417,19 @@ func (c controlTx) ownSecrets(u entity.User, atMark bool) error {
 // localName refuses, as an invalid argument wrapping entity.ErrLocalName, a
 // created or renamed user or group name entity.CheckPrincipalName refuses.
 // Every write of a name, the API's, a mint's and the server's own, reaches
-// it here. A stored name is kept as it is, so a record written before the
-// rule stays writable on its other fields.
-func localName(name string, existed bool, oldName string) error {
+// it here.
+//
+// decision: a stored name a write keeps byte for byte is not checked, so a
+// record whose name the rule refuses, as one written before the rule, stays
+// writable on its other fields: an operator can still disable such a user. It
+// admits no new name, a change of case included. Withdraw it once a migration
+// renames every such record.
+func localName(kind entity.PrincipalKind, name string, ids entity.ProtocolIDs, existed bool, oldName string) error {
 	if existed && name == oldName {
 		return nil
 	}
-	if err := entity.CheckPrincipalName(name); err != nil {
+	directory := slices.ContainsFunc(ids, func(id entity.ProtocolID) bool { return id.Scheme == entity.SchemeDir })
+	if err := entity.CheckPrincipalName(kind, name, directory); err != nil {
 		return &merrs.StoreError{Code: merrs.ErrInvalidArgument, Message: err.Error() + ": " + strconv.Quote(name), Cause: err}
 	}
 	return nil

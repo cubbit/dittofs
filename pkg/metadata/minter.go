@@ -113,18 +113,19 @@ func (m Minter) Rename(ctx context.Context, rs []entity.Renaming) error {
 		groups := make([]entity.Group, len(rs))
 		old := make([]string, len(rs))
 		for i, r := range rs {
+			var ids entity.ProtocolIDs
 			var err error
 			if r.P.Kind == entity.PrincipalUser {
 				users[i], err = c.liveUser(r.P)
-				old[i] = users[i].Name
+				old[i], ids = users[i].Name, users[i].IDs
 			} else {
 				groups[i], err = c.liveGroup(r.P)
-				old[i] = groups[i].Name
+				old[i], ids = groups[i].Name, groups[i].IDs
 			}
 			if err != nil {
 				return err
 			}
-			if err := localName(r.Name, true, old[i]); r.Name != "" && err != nil {
+			if err := localName(r.P.Kind, r.Name, ids, true, old[i]); r.Name != "" && err != nil {
 				return err
 			}
 			if old[i] != "" {
