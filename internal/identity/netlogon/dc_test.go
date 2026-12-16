@@ -371,7 +371,7 @@ func TestClosedControllerRefusesEveryCall(t *testing.T) {
 		t.Errorf("Delete after Close = %v, want errClosed", err)
 	}
 	if dialed != 0 {
-		t.Errorf("a call on a closed controller dialled %d times, want none", dialed)
+		t.Errorf("Channel on a closed controller dialled %d times, want none", dialed)
 	}
 }
 

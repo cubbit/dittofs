@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -159,6 +160,20 @@ func zeroComputedCredential(t *testing.T) (*nlssp.Config, *nlssp.SecureCredentia
 	return nil, nil
 }
 
+// refuseDialer wraps a real net.Dialer and fails every dial on cue with a
+// refused connection, as a fault wrapper does.
+type refuseDialer struct {
+	dial   *net.Dialer
+	refuse bool
+}
+
+func (d *refuseDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if d.refuse {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	}
+	return d.dial.DialContext(ctx, network, addr)
+}
+
 // A controller that cannot be asked — the endpoint mapper refuses or closes
 // the connection, or NETLOGON's port closes it — answers an error that is
 // never ErrRejected, so the probe does not take an unreachable controller for
@@ -197,13 +212,8 @@ func TestChannelToAnUnreachableControllerIsNoRejection(t *testing.T) {
 		wantMapper bool
 	}{
 		{"endpoint mapper refuses", func(t *testing.T) DC {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			closed := ln.Addr().String()
-			_ = ln.Close()
-			d, err := redirect(closed).Dial(ctx, directory.Record{}, "dc1.corp.example")
+			fault := &refuseDialer{dial: &net.Dialer{}, refuse: true}
+			d, err := NewDialer(fault.DialContext).Dial(ctx, directory.Record{}, "dc1.corp.example")
 			if err != nil {
 				t.Fatalf("Dial: %v", err)
 			}
@@ -246,9 +256,9 @@ func TestChannelToAnUnreachableControllerIsNoRejection(t *testing.T) {
 	}
 }
 
-// A context cancelled while the sealed bind waits leaves Logon with an error
-// and no association: the bind is bound under a context its cancellation does
-// not reach, so the abort hook must close the connection instead.
+// A context cancelled while the sealed bind waits leaves Logon with an error:
+// the bind is bound under a context its cancellation does not reach, so the
+// abort hook must close the connection instead.
 func TestLogonEndsWithItsContextDuringTheBind(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

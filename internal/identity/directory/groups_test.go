@@ -615,17 +615,18 @@ func TestLookupSIDs(t *testing.T) {
 func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
 	lost := errors.New("lost")
 	for _, tc := range []struct {
-		name     string
-		hidden   bool
-		pg       string
-		rule     *sim.Rule
-		wantNum  bool
-		wantLost bool
+		name        string
+		hidden      bool
+		pg          string
+		rule        *sim.Rule
+		wantNum     bool
+		wantLost    bool
+		wantMessage string
 	}{
-		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true},
-		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true},
-		{"primaryGroupID not a number", true, "x", nil, true, false},
-		{"primaryGroupID names no group", true, "9999", nil, false, false},
+		{"tokenGroups lookup fails", false, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true, ""},
+		{"primary group lookup fails", true, "", &sim.Rule{Op: "search", Key: "(|(objectSid=*", Action: sim.FaultAction{Err: lost}}, false, true, ""},
+		{"primaryGroupID not a number", true, "x", nil, true, false, ""},
+		{"primaryGroupID names no group", true, "9999", nil, false, false, "no entry holds the primary group's SID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -653,6 +654,9 @@ func TestGroupsADUnresolvableClosureIsUnavailable(t *testing.T) {
 			var numErr *strconv.NumError
 			if tc.wantNum && !errors.As(err, &numErr) {
 				t.Errorf("Groups with %s = %v, want it wrapping *strconv.NumError", tc.name, err)
+			}
+			if tc.wantMessage != "" && !strings.Contains(err.Error(), tc.wantMessage) {
+				t.Errorf("Groups with %s = %v, want an error containing %q", tc.name, err, tc.wantMessage)
 			}
 			if len(got) != 0 {
 				t.Errorf("Groups with %s answered %d groups, want none", tc.name, len(got))
