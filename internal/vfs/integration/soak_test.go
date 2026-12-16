@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -434,7 +432,7 @@ func (r *soakRun) startProcess() {
 		}
 
 		if err != nil {
-			if r.reconcileRefusal() {
+			if r.reconcileRefusal(err) {
 				r.refused = true
 				r.t.Logf("seed %d: process %d: the journal's fail-stop is expected: %v", r.seed, r.proc, err)
 				return
@@ -449,11 +447,16 @@ func (r *soakRun) startProcess() {
 
 // reconcileRefusal reports whether the engine refused every share because a
 // silently lost or torn record left the journal owing a metadata reconcile,
-// and the seed's schedule fired such a fault. A refusal no injected fault
-// explains is a bug the seed must fail on.
-func (r *soakRun) reconcileRefusal() bool {
+// and the seed's schedule fired such a fault. A refused share's open answers
+// a frozen delay, and a refusal no injected fault explains is a bug the seed
+// must fail on.
+func (r *soakRun) reconcileRefusal(err error) bool {
+	if !errors.Is(err, &vfs.Delay{Cause: vfs.DelayFrozen}) {
+		return false
+	}
 	st := r.c.E.Stats()
 	owed := false
+	unaccounted := false
 	segments := map[uint64]bool{}
 	for _, js := range st.Journals {
 		cond := false
@@ -464,6 +467,7 @@ func (r *soakRun) reconcileRefusal() bool {
 		}
 		if cond && js.Stats != nil && js.Stats.Recovery.Owed && js.Stats.Recovery.UnnamedDebt {
 			owed = true
+			unaccounted = unaccounted || js.Stats.Recovery.Unaccounted
 			for _, rg := range js.Stats.Recovery.Ranges {
 				segments[uint64(rg.Segment)] = true
 			}
@@ -477,23 +481,7 @@ func (r *soakRun) reconcileRefusal() bool {
 			return false
 		}
 	}
-	for _, f := range r.log.since(0) {
-		seg, ok := faultSegment(f.key)
-		if f.lostRecord() && ok && segments[seg] {
-			return true
-		}
-	}
-	return false
-}
-
-// faultSegment reads the segment number from a *.seg fault key.
-func faultSegment(key string) (uint64, bool) {
-	name, ok := strings.CutSuffix(key, ".seg")
-	if !ok {
-		return 0, false
-	}
-	seg, err := strconv.ParseUint(name, 10, 64)
-	return seg, err == nil
+	return r.log.explainsReconcileRefusal(unaccounted, segments)
 }
 
 // firedBoth fails a seed that ends at the fail-stop without a fault on each
