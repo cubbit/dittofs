@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/cubbit/dittofs/pkg/metadata/entity"
+	"github.com/cubbit/dittofs/pkg/openstate"
 	"github.com/cubbit/dittofs/test/e2e/framework"
 	"github.com/cubbit/dittofs/test/e2e/helpers"
 )
@@ -42,6 +43,13 @@ const scrapeWithin = 10 * time.Second
 
 // pollEvery is how often the soak reads the node's metrics while it waits.
 const pollEvery = time.Second
+
+// servedWithin is how long a share just served has to start the goroutine it
+// keeps, which the next sweep of the open state starts: two sweeps.
+//
+// decision: a fixed wait, since no series or API answer shows that goroutine
+// started. Wait on one once the node exports it.
+const servedWithin = 2 * openstate.SweepEvery
 
 // quietFor is how long the node's goroutine count must not fall before the
 // soak counts its start: longer than the 30 seconds the node keeps an idle
@@ -73,8 +81,9 @@ var soakVersions = []struct{ vers, protocol string }{{"3", "nfs3"}, {"4.1", "nfs
 // node then counts no error a table left unmapped and no handler panic, and,
 // polled until both hold, every memory pool its metrics report holds zero
 // reserved bytes and the node runs at most the goroutines it ran, quiet,
-// before the mounts were made, which the mounts' connections, closing after
-// the unmount, only delay.
+// before the mounts were made and after a first mount had every share
+// served, which the mounts' connections, closing after the unmount, only
+// delay.
 //
 // ponytail: the soak is bounded by its option's 45-minute timeout, so a leak
 // too slow to show within 20 minutes passes it. Move it to the dedicated host,
@@ -94,6 +103,17 @@ func TestStressNFSSoak(t *testing.T) {
 	sh := helpers.NewShare(t, "soak")
 	helpers.Grant(t, sh, entity.Everyone.ID.String(), helpers.ReadWrite)
 	tree := writeTree(t)
+
+	// A share made on a running node is served by the first mount, with every
+	// other share not yet served, and each then keeps one goroutine that runs
+	// its pending releases again: they are the node's own, so they run before
+	// the start is counted.
+	first, err := helpers.MountNFS(t, sh, soakVersions[0].vers, "sys")
+	if err != nil {
+		t.Fatalf("mounting %s over NFSv%s before the soak: %v", sh.Name, soakVersions[0].vers, err)
+	}
+	first.Unmount()
+	time.Sleep(servedWithin)
 
 	start := quietGoroutines(t, s.Metrics)
 	var mounts []*framework.Mount
