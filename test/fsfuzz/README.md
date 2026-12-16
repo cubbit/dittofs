@@ -34,7 +34,8 @@ go build -o /var/tmp/fsfuzz-bin ./test/fsfuzz/cmd/fsfuzz   # as yourself, not ro
 /var/tmp/fsfuzz-bin fixture down --proto smb               # --proto nfs for an NFS fixture
 ```
 
-Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds. The log names the range and
+Nightly, `dt` runs `fs-fuzz/samba` on a random block of rounds, `fs-fuzz/knfsd` as the NFSv3
+reference control, and `fs-fuzz/nfs` with DittoFS as the NFSv3 DUT. The log names the range and
 commit, and a failure names its round and the report directory. Replaying needs the fixture up
 first (`fixture up --proto smb --dut ref`), then at that commit
 `fsfuzz run --proto smb --dut ref --gen <report's gen> --from <round> --count 1`, or from the
@@ -79,6 +80,8 @@ included; `dt` grades 75 as not run), 2 the command could not start.
 
 - `known-smb.yaml` — accepted SMB divergences, one per signature, each with its reason and an
   issue, or a `spec` citing the rule for a by-design difference (DESIGN.md §12.2).
+- `known-nfs.yaml` — accepted NFS divergences, in the same format; the nightly `fs-fuzz/nfs`
+  cell passes it explicitly to `run`.
 - `corpus/` — minimised plans of fixed bugs, replayed with `run --plan`.
 
 | Package | What |

@@ -20,7 +20,7 @@ var fixtureSetup = plan.FixtureSetup
 type fixtureServer interface {
 	Placeholders() map[string]string
 	Reset(ctx context.Context, share string) error
-	Command(argv []string, dir string, env []string) ([]string, error)
+	Command(argv []string, dir string, env []string, root bool) ([]string, error)
 	Stop() error
 }
 

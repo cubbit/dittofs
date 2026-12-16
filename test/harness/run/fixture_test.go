@@ -26,13 +26,14 @@ import (
 // {mount} when mount is set. Each reset says which share in the cell's
 // output.
 type fakeServer struct {
-	stops    int
-	resets   int
-	err      error // what Stop reports
-	resetErr error // what Reset reports
-	mount    string
-	client   []string  // what Command puts before a command, as a client would
-	out      io.Writer // the cell's output
+	stops      int
+	resets     int
+	err        error // what Stop reports
+	resetErr   error // what Reset reports
+	mount      string
+	client     []string  // what Command puts before a command, as a client would
+	clientRoot bool      // the root flag Command was last called with
+	out        io.Writer // the cell's output
 }
 
 func (f *fakeServer) Placeholders() map[string]string {
@@ -50,7 +51,8 @@ func (f *fakeServer) Reset(_ context.Context, share string) error {
 	return f.resetErr
 }
 
-func (f *fakeServer) Command(argv []string, _ string, _ []string) ([]string, error) {
+func (f *fakeServer) Command(argv []string, _ string, _ []string, root bool) ([]string, error) {
+	f.clientRoot = root
 	return append(slices.Clone(f.client), argv...), nil
 }
 

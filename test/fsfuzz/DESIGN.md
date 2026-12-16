@@ -1406,9 +1406,10 @@ are gone is not used to stop a running server.
 
 ### 12.2 Known divergences and the corpus
 
-- `test/fsfuzz/known-smb.yaml` lists accepted divergences, one entry per signature and mount
-  option scope, each with a `reason` and either an `issue` (a number or a URL) or, when
-  DittoFS differs by design, a `spec` citing the rule it follows (`spec: RFC 22 §12.2`).
+- `test/fsfuzz/known-smb.yaml` and `test/fsfuzz/known-nfs.yaml` list accepted divergences,
+  one entry per signature and mount option scope for their protocol, each with a `reason`
+  and either an `issue` (a number or a URL) or, when DittoFS differs by design, a `spec`
+  citing the rule it follows (`spec: RFC 22 §12.2`).
   `run` refuses a file with an entry that has neither, an issue that is neither a number nor
   a URL, a field it does not know, a signature and `where` listed twice, or a `where` key or
   value outside the protocol's mount domain.
@@ -1459,7 +1460,9 @@ when minimisation completed; `original.plan` is written before it, and the repor
 its generator version and its commit. The block's size is the measured round cost fitted into
 the cell's budget. With `--stop`, the rounds after the first divergence are not reported as not
 run, because the run exits 1 on that divergence rather than finishing the block. The DittoFS
-base cell stays not run, and off the workflow's schedule, until the node serves SMB.
+base cell stays not run, and off the workflow's schedule, until the node serves SMB. The NFS
+DittoFS cell `fs-fuzz/nfs` runs a fixed 50-round NFSv3 block against a DittoFS share beside
+the knfsd reference, starting non-blocking; new divergences are triaged under #8090.
 
 At the end of a `run`, a mount-option coverage table is written to
 `{reports}/mount-options.txt` and its path is printed: for every option and value the run's

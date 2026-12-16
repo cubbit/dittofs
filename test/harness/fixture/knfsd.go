@@ -208,7 +208,9 @@ func (k *Knfsd) Reset(context.Context, string) error {
 }
 
 // Command is argv as it is: the tests run on this machine.
-func (k *Knfsd) Command(argv []string, _ string, _ []string) ([]string, error) { return argv, nil }
+func (k *Knfsd) Command(argv []string, _ string, _ []string, _ bool) ([]string, error) {
+	return argv, nil
+}
 
 // Stop undoes each step StartKnfsd did, the last first, whatever the ones
 // before did: the server stops, rpc.mountd ends, the export goes, the lease

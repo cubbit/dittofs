@@ -1072,7 +1072,7 @@ func (t tester) run(test string, limit time.Duration) testRun {
 			printed = strings.Join(argv, " ")
 		}
 		if t.server != nil {
-			wrapped, err := t.server.Command(argv, t.dir, t.own)
+			wrapped, err := t.server.Command(argv, t.dir, t.own, asRoot(t.cell))
 			if err != nil {
 				return testRun{result: report.NotRun, notRun: []string{err.Error()}}
 			}
@@ -1396,12 +1396,6 @@ func inDtc(u *registry.Suite, fix func(*registry.Fixture, string) string) string
 func unsupported(u *registry.Suite, goos string, fix func(*registry.Fixture, string) string) string {
 	if u.Format == "go-json" && u.Fixture != nil && u.Fixture.Client != "" {
 		return "dt doesn't run go test on a namespaced client yet"
-	}
-	// decision: no suite that runs as root has a namespaced client, so dt
-	// doesn't run one. Its commands would enter the client's namespaces as
-	// root, without dropping to the user, as they do when dt runs as root.
-	if slices.Contains(u.Needs, "root") && u.Fixture != nil && u.Fixture.Client != "" {
-		return "dt doesn't run a suite that needs root on a namespaced client yet"
 	}
 	if u.Fixture != nil {
 		return fix(u.Fixture, goos)

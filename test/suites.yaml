@@ -1141,8 +1141,7 @@ suites:
         # decision: 50 rounds while the NFS reference's cost per round is
         # unmeasured; raise it when the nightly budget is measured.
         # decision: v3 first. NFSv4 mounts hang at the kernel level on the
-        # reference host, and the DittoFS NFS cell waits on dt's fixture
-        # sign-in, so both are follow-ups; the reference control runs here.
+        # reference host, so v3 runs here.
         matrix: { nfs: ["3"] }
         cmd:
           - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
@@ -1151,6 +1150,35 @@ suites:
           - /var/tmp/fsfuzz-bin fixture down --proto nfs
         needs: [linux, root, knfsd, nfs-client, rpcbind, "port:2049"]
         blocking: false
+      nfs:
+        # decision: 50 rounds, the same fixed block as the reference control,
+        # so a round that diverges here points at DittoFS. The namespaced
+        # client gives the reference its own rpcbind and statd beside the
+        # DittoFS share, which registers on the host's rpcbind.
+        # decision: the reference knfsd mounts its nfsd filesystem again inside
+        # the client's network namespace, so it exports and listens there
+        # rather than on the host's stack.
+        # decision: starts non-blocking while known-nfs.yaml is untriaged;
+        # divergences are triaged under #8090.
+        matrix: { nfs: ["3"] }
+        fixture:
+          server: dfs
+          profile: badger
+          nfs: export
+          squash: none
+          users: [20001, 20002, 20003]
+          groups: [21000, 21002, 21003]
+          client: namespace
+          rpcbind: host
+        cmd:
+          - install -m 0755 {bin}/fsfuzz /var/tmp/fsfuzz-bin
+          - mount -t nfsd nfsd /proc/fs/nfsd
+          - /var/tmp/fsfuzz-bin fixture up --proto nfs --vers {nfs} --dut dfs --dut-server {server} --dut-port {nfs-port} --dut-export /export
+          - /var/tmp/fsfuzz-bin run --proto nfs --dut dfs --from 1 --count 50 --minimise=false --stop --known test/fsfuzz/known-nfs.yaml --reports {out}/fs-fuzz --junit {out}/fs-fuzz.xml
+          - /var/tmp/fsfuzz-bin fixture down --proto nfs
+        needs: [linux, root, knfsd, nfs-client, rpcbind]
+        blocking: false
+        timeout: { test: 30m, cell: 35m }
 
   # Each platform's own client mounts the fixture's share over SMB, and the workloads run over the
   # mount. The suite itself runs on linux, and also sees its blocks reach the bucket.

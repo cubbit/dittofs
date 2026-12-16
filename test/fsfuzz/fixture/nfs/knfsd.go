@@ -572,6 +572,9 @@ func MountOptions(vers string, port string, opts map[string]string) string {
 		"rsize=1048576", "wsize=1048576"}
 	if port != "" {
 		o = append(o, "port="+port)
+		if vers == "3" {
+			o = append(o, "mountport="+port)
+		}
 	} else {
 		o = append(o, "port=2049")
 	}

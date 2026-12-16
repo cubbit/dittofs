@@ -234,7 +234,7 @@ func TestClientCommand(t *testing.T) {
 	t.Cleanup(func() { geteuid = realEuid })
 	geteuid = func() int { return 1000 }
 	s := &Server{clients: &clients{bridge: "dtnfs7", dir: "/c"}}
-	got, err := s.Command([]string{"prog", "arg"}, "/work", []string{"A=1"})
+	got, err := s.Command([]string{"prog", "arg"}, "/work", []string{"A=1"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,12 +244,19 @@ func TestClientCommand(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
+	rootWant := []string{"nsenter", "--net=/run/netns/dtnfs7-1", "--mount=/c/ns/1.mnt", "--uts=/c/ns/1.uts", "--wd=/work", "--", "prog", "arg"}
+	if got, _ := s.Command([]string{"prog", "arg"}, "/work", []string{"A=1"}, true); !slices.Equal(got, rootWant) {
+		t.Errorf("as root on the client: got %q\nwant %q", got, rootWant)
+	}
 	geteuid = func() int { return 0 }
-	if got, _ := s.Command([]string{"prog"}, "", nil); !slices.Equal(got, []string{"nsenter", "--net=/run/netns/dtnfs7-1", "--mount=/c/ns/1.mnt", "--uts=/c/ns/1.uts", "--", "prog"}) {
+	if got, _ := s.Command([]string{"prog"}, "", nil, false); !slices.Equal(got, []string{"nsenter", "--net=/run/netns/dtnfs7-1", "--mount=/c/ns/1.mnt", "--uts=/c/ns/1.uts", "--", "prog"}) {
 		t.Errorf("as root: %q", got)
 	}
-	if got, _ := (&Server{}).Command([]string{"prog"}, "/work", []string{"A=1"}); !slices.Equal(got, []string{"prog"}) {
+	if got, _ := (&Server{}).Command([]string{"prog"}, "/work", []string{"A=1"}, false); !slices.Equal(got, []string{"prog"}) {
 		t.Errorf("without a client: %q", got)
+	}
+	if got, _ := (&Server{}).Command([]string{"prog"}, "/work", []string{"A=1"}, true); !slices.Equal(got, []string{"prog"}) {
+		t.Errorf("root without a client: %q", got)
 	}
 }
 
@@ -307,7 +314,7 @@ func TestStartServesNamespacedClients(t *testing.T) {
 	}
 	bridge, vals := s.clients.bridge, s.Placeholders()
 	run := func(argv ...string) string {
-		cmd, err := s.Command(argv, "/", nil)
+		cmd, err := s.Command(argv, "/", nil, os.Geteuid() == 0)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -92,10 +92,14 @@ type Server struct {
 }
 
 // Command is argv as a cell's test runs it, in dir with env added: on the
-// fixture's namespaced client, as the user dt runs as, or else as it is.
-func (s *Server) Command(argv []string, dir string, env []string) ([]string, error) {
+// fixture's namespaced client, as the user dt runs as or as root for a root
+// suite, or else as it is.
+func (s *Server) Command(argv []string, dir string, env []string, root bool) ([]string, error) {
 	if s.clients == nil {
 		return argv, nil
+	}
+	if root {
+		return s.clients.asRootClient(argv, dir), nil
 	}
 	return s.clients.asUser(argv, dir, env)
 }
