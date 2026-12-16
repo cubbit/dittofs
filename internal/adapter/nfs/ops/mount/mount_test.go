@@ -206,12 +206,13 @@ func TestFlavorNumbers(t *testing.T) {
 	}
 }
 
-// MNT mounts a share's path exactly as RFC 17 section 3.0 matches it, so
-// until the service cleans a path, every other spelling of it finds nothing;
-// an unknown path, the empty path, which names no share and never the
-// pseudo-root, and the path of a share being removed find nothing too, the
-// last answered ErrStale; each is MNT3ERR_ACCES, as knfsd answers a path it
-// does not export (RFC 21 section 11.5).
+// MNT matches a share's path as sent, as RFC 17 section 3.0 matches it, so
+// until the service cleans a path, every other spelling of it finds nothing,
+// an empty or "." component past it refused; an unknown path, the empty
+// path, which names no share and never the pseudo-root, and the path of a
+// share being removed find nothing too, the last answered ErrStale; each is
+// MNT3ERR_ACCES, as knfsd answers a path it does not export (RFC 21 sections
+// 6.3 and 11.5).
 func TestMntPathSpellings(t *testing.T) {
 	rn := adaptertest.NewRunner(t)
 	tab := Table(&Handlers{VFS: rn.Rec})

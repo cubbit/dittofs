@@ -103,8 +103,6 @@ over loopback where they name the wire.
   and TCP".
 - rquota's `GETQUOTA`, answered `PROG_UNAVAIL`: the same ledger, "rquota".
 - A batched `Spell` for `READDIRPLUS`: the same ledger, "A batched `Spell`".
-- `MNT` of a path below a share's root, answered `MNT3ERR_NOENT` since `Root` matches a share's path
-  exactly: the same ledger, "`MNT` below a share's root" (§9, point 6).
 - MOUNT versions 1 and 2, for `showmount -e`: the same ledger, "MOUNT versions 1 and 2" (§9, point 7).
 
 ### 1.3 Names used here
@@ -177,7 +175,7 @@ subtasks and tests can cite them.
 | R2 | Withdrawn: keyed on the call's `Protocol`; R54 states it on `HostCall` | withdrawn | RFC 17 §3.0 | — |
 | R3 | Withdrawn: RFC 17 §3.0 now has the adapter state the exemption by a capability, `HostCall`, the opposite of this row; R55 and R56 replace it | withdrawn | RFC 17 §3.0 | — |
 | R53 | A lock call (`Lock`, `TestLock`, `Unlock`, `CancelLock`), a `GetAttr` (the one NLM makes before a blocking `LOCK`, once #5735 and #5736 amend §4.9) or a share reservation's `Open` or `Close` whose `Call` sets `HostCall` meets `MinProof` lowered to at most `Claimed` and no `MinProtection`, so such a call below `Claimed` is still refused | MUST | RFC 17 §4.9 (step 2); RFC 21 §6.1 | T4.1 |
-| R54 | A `Root` or `ListShares` whose `Call` sets `HostCall`, which only `MNT` and `EXPORT` make, meets neither minimum but still meets the share's state and its client rules; every call that does not set it, every NFSv3 call and a later call with the handle `MNT` returned among them, meets both minimums | MUST | RFC 17 §4.9 (step 2); RFC 21 §6.3 | T4.1, T4.7 |
+| R54 | A `Root`, `ListShares` or `Lookup` whose `Call` sets `HostCall`, which only `MNT` and `EXPORT` make, `Lookup` for `MNT`'s walk below a share's root, meets neither minimum but still meets the share's state and its client rules; every call that does not set it, every NFSv3 call and a later call with the handle `MNT` returned among them, meets both minimums | MUST | RFC 17 §4.9 (step 2); RFC 21 §6.3 | T4.1, T4.7 |
 | R55 | `HostCall` lowers nothing beyond R53 and R54: any other method naming a share whose `Call` sets it, and any call that sets it and carries a `Session` (#5735, #5736), is refused `ErrInvalid`, and the same lock, `Open` and `Close` methods without it, an NFSv4 or SMB caller's, meet the share's full minimums | MUST | RFC 17 §4.9 (step 2 and its `decision:`) | T4.1 |
 | R56 | Admission reads `HostCall` and the method called, never `Call.Protocol`: the same call answers the same under every protocol label, the zero one included | MUST NOT | RFC 17 §3.0, §6 (V43) | T4.1 |
 | R57 | `MNT` and `EXPORT` reach the service with `HostCall` set, and no NFSv3 procedure does, as E3's route sets it (E3's T3.1) | MUST | RFC 17 §3.0 (the capability table); RFC 21 §6.3 | T4.7 |
@@ -206,9 +204,9 @@ subtasks and tests can cite them.
 
 | # | Requirement | Kind | Source | Subtasks |
 | --- | --- | --- | --- | --- |
-| R14 | `MNT` is `Root` with the path, returning the root handle and the share's flavours; `EXPORT` is `ListShares`, the shares the caller may see, sorted by export path in byte order and cut to whole entries that fit 64 KiB, the ones left out logged and not counted; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing | MUST | RFC 21 §6.3, Appendix D; RFC 20 §4.2; RFC 17 §4.9 (no mount table) | T4.6 |
+| R14 | `MNT` is `Root` with the share's path that prefixes the dirpath by whole components, the longest, then `Lookup` of each component past it, returning that directory's handle and the share's flavours: a missing component is `MNT3ERR_NOENT`, one that is no directory `MNT3ERR_NOTDIR`, a refused step `MNT3ERR_ACCES`, and a path no share's path prefixes, or one with an empty, `.` or `..` component past it, `MNT3ERR_ACCES`; a delay is waited on every 100 ms up to 3 s, then answered `MNT3ERR_ACCES`, never no reply; `EXPORT` is `ListShares`, the shares the caller may see, sorted by export path in byte order and cut to whole entries that fit 64 KiB, the ones left out logged and not counted; `DUMP` is empty, and `UMNT` and `UMNTALL` change nothing | MUST | RFC 21 §6.3, Appendix D; RFC 20 §4.2; RFC 17 §4.9 (no mount table) | T4.6 |
 | R15 | `Root`, `SecInfo` and `ListShares` are called from the entry handlers' files and nowhere else in the adapter: over NFSv3, `nfs/ops/mount/mnt.go` and `export.go` | invariant | RFC 20 §4.10, §7.1 | T4.6 |
-| R16 | A `MOUNT` of the path of a share being removed or retired is `MNT3ERR_NOENT`, and MOUNT's fault status is the accept state `SYSTEM_ERR` | MUST | RFC 21 §11.5 (`ErrStale`, the fault status) | T4.6 |
+| R16 | A `MOUNT` of the path of a share being removed or retired is `MNT3ERR_ACCES`, and MOUNT's fault status is the accept state `SYSTEM_ERR` | MUST | RFC 21 §11.5 (`ErrStale`, the fault status) | T4.6 |
 | R17 | The handle `MNT` returns is gated like any other on every later call | invariant | RFC 21 §6.3 | T4.7, T4.8, T4.9, T4.10, T4.11, T4.12 |
 
 **Handles, file ids and names**
@@ -343,16 +341,16 @@ the service answers (RFC 17 §5.10).
   `CreateArgs` and `ACL` and `ModeMask` to `AttrChange` (E6's D1); the fields are independent of
   these, and whichever pull request lands second adds its own beside the other's. E5's
   `SET_TO_SERVER_TIME4` (T5.5) uses this server-time choice.
-- **D3. MOUNT's error column.** RFC 21 §11.5 gives MOUNT `ErrStale`'s `MNT3ERR_NOENT` and its fault
+- **D3. MOUNT's error column.** RFC 21 §11.5 gives MOUNT `ErrStale`'s `MNT3ERR_ACCES` and its fault
   alone. `ops/mount`'s table maps the rest to RFC 1813 §5.1.5's `mountstat3` as the NFSv3 column
   maps them: `ErrNotFound` `MNT3ERR_NOENT`, `ErrAccess` `MNT3ERR_ACCES`, `ErrNotDir`
   `MNT3ERR_NOTDIR`, `ErrInvalid` `MNT3ERR_INVAL`, `ErrNameTooLong` `MNT3ERR_NAMETOOLONG`, `ErrIO`
-  and `ErrInconsistent` `MNT3ERR_IO`; `ErrDelay`, which MOUNT has no retry status for, is answered
-  no reply, so the client's RPC layer retransmits until the quiesce ends. The column is proposed as
-  RFC 21 §11.5 text (§9, points 3 and 10). Prior art: none found for a mount daemon's retry; Linux's
-  `mount.nfs` retransmits a MOUNT call that times out (from memory). A `decision:` marker at the
-  table: a mount waits out its RPC timeout per retry during a quiesce; overturned if a client is
-  seen giving up on the silence before the quiesce ends.
+  and `ErrInconsistent` `MNT3ERR_IO`; `ErrDelay`, which MOUNT has no retry status for, is never
+  answered no reply: `MNT` waits on it every 100 ms up to 3 s (R14), and a delay that outlasts the
+  wait is `MNT3ERR_ACCES`. The column is proposed as RFC 21 §11.5 text (§9, points 3 and 10). Prior
+  art: knfsd answers a path it does not export `MNT3ERR_ACCES`, which a share not yet served or
+  quiesced is not, or not for now. A `decision:` marker at the table: a delay past the wait is
+  `MNT3ERR_ACCES`; overturned if a supported client is found to retry a mount on another status.
 - **D4. `SETATTR`'s failed guard is `NFS3ERR_NOT_SYNC`, told apart by its own error.** The
   service answers a ctime guard that no longer holds with an unexported error wrapping `ErrInvalid`,
   and, after the guard passed, a size change on a file that is not regular or a negative size with
@@ -1067,10 +1065,10 @@ PR 3 beside PR 1.
    encode and decode with this epic's generated structs. E7's T7.1 resolves the `Claimed` caller
    those loopback rows send; until it lands they fail at admission, which E7's §9, point 1 asks to
    avoid by landing T7.1 at S2.
-6. **`MNT` of a path below a share's root.** `Root` matches a share's path exactly, so `MNT` of
-   `/export/sub` is `MNT3ERR_NOENT`, where knfsd mounts a subdirectory of an export (from memory).
-   Its row is in the RFC 21 implementation plan's §6.6 deferral ledger, "`MNT` below a share's
-   root", added with this document (point 11).
+6. **`MNT` of a path below a share's root.** Built since, as knfsd mounts a subdirectory of an
+   export: `MNT` takes the share whose path prefixes the dirpath and looks up each component past
+   it (R14, RFC 21 §6.3), so its row has left the RFC 21 implementation plan's §6.6 deferral
+   ledger.
 7. **MOUNT versions 1 and 2.** RFC 21 §2.1 serves MOUNT v3 alone; `showmount -e` sends `EXPORT`
    over MOUNT version 1 by default (from memory, not checked), whose `exports` encoding is v3's.
    If E16's rows show `showmount -e` failing, serving `EXPORT` on versions 1 and 2 is an RFC 21
@@ -1101,10 +1099,10 @@ PR 3 beside PR 1.
     and `AttrChange` beside D2's (D2); E3's touches RFC 20 §4.4, §4.7 and §5.5 and RFC 21 §2.2;
     E7's touches RFC 18 and RFC 16. D10's upgrade and E5's D17 name one future field, a capacity on
     `FilesystemInfo`, which neither proposes now.
-11. **The deferral ledger rows this epic needs, added to the plan with this document.** Point 6's
-    `MNT` below a share's root and point 7's MOUNT versions 1 and 2 are rows of the RFC 21
-    implementation plan's §6.6 ledger, and E16's "done when" in the plan names the composed-node run
-    of §13's "§9.1 failed stable write" that §1.2 sends it.
+11. **The deferral ledger rows this epic needs, added to the plan with this document.** Point 7's
+    MOUNT versions 1 and 2 is a row of the RFC 21 implementation plan's §6.6 ledger, as point 6's
+    `MNT` below a share's root was until it was built, and E16's "done when" in the plan names the
+    composed-node run of §13's "§9.1 failed stable write" that §1.2 sends it.
 12. **Pending the user's answer: `SETATTR`'s `Find` runs before admission.** T4.4 resolves a
     `sattr3` uid or gid with `Find`, which RFC 17 does not admit (§3.1, `Principals`), before
     `SetAttr` admits the call. An `AUTH_SYS` caller holding a Kerberos-only share's handle then gets

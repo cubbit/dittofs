@@ -36,7 +36,7 @@ type how uint8
 const (
 	releasing how = 1 << iota // the call only releases state: exempt from the client rules' refusal
 	unsecured                 // the share's minimums are skipped, for the one call whose answer is the remedy for failing them
-	hostMount                 // a HostCall meets no minimum: Root and ListShares, which a mount service calls
+	hostMount                 // a HostCall meets no minimum: Root, ListShares and Lookup, which a mount service calls
 	hostLock                  // a HostCall meets MinProof lowered to at most Claimed and no MinProtection: the lock calls, GetAttr, which a blocking lock makes first, and Open and Close, which a lock service calls
 )
 
@@ -154,18 +154,22 @@ func (fs *Filesystem) servedShard(ctx context.Context, sh entity.Share) error {
 // release-only call passes it once it is written.
 //
 // decision: HostCall lowers the minimums only for the calls a host's mount or
-// lock service makes, which w names: Root and ListShares, the lock calls,
-// GetAttr, Close, and an Open of an existing file by handle that neither
-// creates, overwrites nor deletes on close. Any other call that sets it,
-// naming a share or a pseudo directory, is ErrInvalid, a creating or deleting
-// open included, and so is one with a Session, which no mount or lock service
-// has, so an adapter setting it by mistake lowers nothing there. Within those
-// calls the flag is the only guard: one an NFSv4 or SMB adapter set by mistake
-// on a lock call, a GetAttr or such an open would admit it at Claimed. The
-// lowered minimums are worth only what those calls reach: a share's root and
-// flavours, a byte-range lock, a file's attributes, and an open of an existing
-// file with its close. Key the lowering on something an adapter cannot set by
-// mistake if a mis-set flag is ever found.
+// lock service makes, which w names: Root, ListShares and Lookup, the lock
+// calls, GetAttr, Close, and an Open of an existing file by handle that
+// neither creates, overwrites nor deletes on close. Any other call that sets
+// it, naming a share or a pseudo directory, is ErrInvalid, a creating or
+// deleting open included, and so is one with a Session, which no mount or
+// lock service has, so an adapter setting it by mistake lowers nothing there.
+// Within those calls the flag is the only guard: one an NFSv4 or SMB adapter
+// set by mistake on a lock call, a GetAttr or such an open would admit it at
+// Claimed, and on a Lookup with none of the minimums. NLM and NSM state it
+// too, so the adapters' import check refuses a Lookup in their handlers, as
+// it refuses Root and ListShares outside the entry handlers. The lowered
+// minimums are worth only what those calls reach: a share's root and
+// flavours, a name's handle and attributes below it, a byte-range lock, a
+// file's attributes, and an open of an existing file with its close. Key the
+// lowering on something an adapter cannot set by mistake if a mis-set flag
+// is ever found.
 func (fs *Filesystem) check(ctx context.Context, c vfs.Call, share entity.ShareID, paused bool, w how) (*admitted, error) {
 	if hostRefused(c, w) {
 		return nil, vfs.ErrInvalid

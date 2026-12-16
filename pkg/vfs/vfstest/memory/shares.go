@@ -100,6 +100,31 @@ func (s *Service) ReadOnly(t *testing.T, share vfs.ShareID) {
 	must(t, err)
 }
 
+// SquashRoot sets whether share's export policy squashes a root caller to
+// the share's anonymous principal, as a new share's does, and keeps the rest
+// of it.
+func (s *Service) SquashRoot(t *testing.T, share vfs.ShareID, squash bool) {
+	t.Helper()
+	cp := s.Store.Store.ControlPlane()
+	ep, err := cp.ExportPolicy(t.Context(), share)
+	must(t, err)
+	expect := ep.Version
+	ep.Squash = entity.SquashNone
+	if squash {
+		ep.Squash = entity.SquashRoot
+	}
+	_, err = cp.PutExportPolicy(t.Context(), ep, expect)
+	must(t, err)
+}
+
+// Unserve makes share one the node has read but not bound, as a node holds a
+// share between its create and the reconcile pass that binds it: every call
+// into it is refused ErrDelay until Serve.
+func (s *Service) Unserve(share vfs.ShareID) { s.unserved.Store(share, struct{}{}) }
+
+// Serve binds share again after Unserve.
+func (s *Service) Serve(share vfs.ShareID) { s.unserved.Delete(share) }
+
 // Quiesce pauses share, as a move does: every call into it is refused
 // ErrDelay.
 func (s *Service) Quiesce(t *testing.T, share vfs.ShareID) {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest"
 	"github.com/cubbit/dittofs/internal/adapter/adaptertest/nfsclient"
@@ -608,12 +609,12 @@ func TestNFSLockRecallWaitsWhileTheHolderDelaysItsDelegReturn(t *testing.T) {
 	}
 }
 
-// The MOUNT numbers the share-entry rows send (RFC 1813 section 5): the
-// program and MNT, and its NULL for the bounded wait a quiesced share's MNT
-// is dropped under, since MOUNT has no retry status.
+// The MOUNT status the share-entry rows want beyond the identity rows'
+// (RFC 1813 section 5), and mntWait, how long MNT waits for a quiesced share
+// to serve before it answers MNT3ERR_ACCES (RFC 21 section 6.3).
 const (
-	procMntNull = 0
-	mnt3OK      = 0 // MNT3_OK
+	mnt3OK  = 0 // MNT3_OK
+	mntWait = 3 * time.Second
 )
 
 // entryNode is a node serving NFS on loopback, its API authenticated as an
@@ -760,7 +761,20 @@ func (n *entryNode) post(t *testing.T, path, key string) {
 // /closed's netgroup, so both shares serve again.
 func (n *entryNode) restore(t *testing.T) {
 	t.Helper()
+	n.resume(t)
+	n.admit(t)
+}
+
+// resume resumes /frozen through the API.
+func (n *entryNode) resume(t *testing.T) {
+	t.Helper()
 	n.post(t, "/api/v1/shares/"+n.frozen.ID.String()+":resume", n.resumedKey)
+}
+
+// admit admits the client's address to /closed's netgroup, and waits for the
+// node to apply every change made so far.
+func (n *entryNode) admit(t *testing.T) {
+	t.Helper()
 	cp := n.h.Store().ControlPlane()
 	g, found, err := cp.Netgroup(t.Context(), "lab")
 	if err != nil || !found {
@@ -834,52 +848,31 @@ func mountMNT(t *testing.T, c *nfsclient.Client, path, what string) uint32 {
 	return binary.BigEndian.Uint32(rep.Body)
 }
 
-// mountDropped sends MNT of path and then MOUNT's NULL on the same
-// connection, and fails unless the MNT is left unanswered, as a quiesced
-// share's is. The NULL's reply alone does not show that: the node runs a
-// connection's calls at once, so the NULL can be answered while the MNT has
-// not yet run, and it would run after the share is resumed. The node counts
-// the MNT in flight before it reads the NULL, and hands any reply to the
-// connection's writer before the call leaves flight. So once no call is in
-// flight the MNT has ended, and a second NULL's reply, read next, shows that
-// no reply to it went out first.
-func mountDropped(t *testing.T, h *nodetest.Harness, c *nfsclient.Client, path, what string) {
+// mountSent sends MNT of path over the v3 client without reading its reply,
+// and answers the call's XID.
+func mountSent(t *testing.T, c *nfsclient.Client, path, what string) uint32 {
 	t.Helper()
-	mntX := xids.Add(1)
-	if err := c.Send(nfsclient.Encode(mntX, nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMnt,
+	xid := xids.Add(1)
+	if err := c.Send(nfsclient.Encode(xid, nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMnt,
 		Cred: nfsclient.AuthSys(0, 0), Args: xdrOpaque([]byte(path))})); err != nil {
 		t.Fatalf("%s: send: %v", what, err)
 	}
-	mountNullAnswered(t, c, mntX, what+", the NULL sent beside it")
-	awaitInFlight(t, h, 0, what+": the MNT ended")
-	mountNullAnswered(t, c, mntX, what+", the NULL sent once it ended")
+	return xid
 }
 
-// mountNullAnswered sends MOUNT's NULL and fails unless the next record on the
-// connection is its reply: one to the MNT mntX means the MNT was answered.
-func mountNullAnswered(t *testing.T, c *nfsclient.Client, mntX uint32, what string) {
+// mountAnswered reads the next reply on the v3 client, which must be the MNT
+// xid's, and answers its mountstat3.
+func mountAnswered(t *testing.T, c *nfsclient.Client, xid uint32, what string) uint32 {
 	t.Helper()
-	nullX := xids.Add(1)
-	if err := c.Send(nfsclient.Encode(nullX, nfsclient.Call{Prog: progMount, Vers: 3, Proc: procMntNull,
-		Cred: nfsclient.AuthSys(0, 0)})); err != nil {
-		t.Fatalf("%s: send: %v", what, err)
-	}
 	rec, err := c.Read(gssWithin(t))
 	if err != nil {
-		t.Fatalf("%s: no reply, not even the NULL's: %v", what, err)
+		t.Fatalf("%s: no reply: %v", what, err)
 	}
 	rep, err := nfsclient.Decode(rec)
-	if err != nil {
-		t.Fatalf("%s: decode the reply: %v", what, err)
+	if err != nil || rep.XID != xid || rep.Denied || rep.Stat != 0 || len(rep.Body) < xdrWord {
+		t.Fatalf("%s = %+v, %v; want an accepted reply to call %d carrying a mountstat3", what, rep, err, xid)
 	}
-	switch rep.XID {
-	case nullX:
-		// Nothing went out for the MNT before the NULL's reply.
-	case mntX:
-		t.Fatalf("%s: MNT was answered %+v, want it dropped while the share is quiesced", what, rep)
-	default:
-		t.Fatalf("%s: a reply to call %d, want the NULL's %d or the MNT's %d", what, rep.XID, nullX, mntX)
-	}
+	return binary.BigEndian.Uint32(rep.Body)
 }
 
 // v3Getattr sends GETATTR of fh over NFSv3 and answers its nfsstat3.
@@ -961,18 +954,36 @@ func TestShareEntryALockNamingOnlyAnOpenIsRefused(t *testing.T) {
 	}
 }
 
-// Share-entry row, MNT: a quiesced share's MNT is dropped, since MOUNT has no
-// retry status, and a restricted one's is MNT3ERR_ACCES; both are served once
-// each change is undone. R40, RFC 20 §7.4.
+// Share-entry row, MNT: a quiesced share's MNT waits for the share, since
+// MOUNT has no retry status and no reply would leave the client waiting: it
+// is answered MNT3ERR_ACCES once the wait passes, and the mount when the
+// share is resumed within it. A restricted share's MNT is MNT3ERR_ACCES at
+// once, and is served once its change is undone. R40, RFC 20 §7.4, RFC 21
+// §6.3.
 func TestShareEntryMNTIsRefused(t *testing.T) {
 	n := newEntryNode(t)
 
-	mountDropped(t, n.h, n.v3, n.frozen.Path, "MNT of /frozen")
+	start := time.Now()
+	if got := mountMNT(t, n.v3, n.frozen.Path, "MNT of /frozen"); got != mnt3ErrAcces {
+		t.Errorf("MNT of /frozen: status %d, want MNT3ERR_ACCES", got)
+	}
+	if took := time.Since(start); took < mntWait {
+		t.Errorf("MNT of /frozen was answered after %v, want no sooner than its wait for the share, %v", took, mntWait)
+	}
 	if got := mountMNT(t, n.v3, n.closed.Path, "MNT of /closed"); got != mnt3ErrAcces {
 		t.Errorf("MNT of /closed: status %d, want MNT3ERR_ACCES", got)
 	}
 
-	n.restore(t)
+	// The node counts the MNT in flight until it answers, so one in flight is
+	// the MNT waiting for /frozen when the resume is sent.
+	xid := mountSent(t, n.v3, n.frozen.Path, "MNT of /frozen, resumed while it waits")
+	awaitInFlight(t, n.h, 1, "MNT of /frozen waiting for the share")
+	n.resume(t)
+	if got := mountAnswered(t, n.v3, xid, "MNT of /frozen, resumed while it waits"); got != mnt3OK {
+		t.Errorf("MNT of /frozen, resumed while it waits: status %d, want MNT3_OK", got)
+	}
+
+	n.admit(t)
 	for _, path := range []string{n.frozen.Path, n.closed.Path} {
 		if got := mountMNT(t, n.v3, path, "MNT of "+path+" once admitted"); got != mnt3OK {
 			t.Errorf("MNT of %s once admitted: status %d, want MNT3_OK", path, got)

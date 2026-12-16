@@ -3734,7 +3734,7 @@ adapter each entry point is one handler and one call:
 
 | Client does | Handler, in its file | Service call | Adapter keeps |
 | --- | --- | --- | --- |
-| NFSv3 `mount` | MOUNT `MNT`, an auxiliary service (§3.1): `nfs/ops/mount/mnt.go` | `Root(path)` → root handle, share info with flavours | nothing |
+| NFSv3 `mount` | MOUNT `MNT`, an auxiliary service (§3.1): `nfs/ops/mount/mnt.go` | `Root` of the share whose path prefixes the dirpath → root handle, share info with flavours; `Lookup` of each component past it → the mounted directory's handle | the walk down the share's path prefixes and the wait for a share not yet served ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)) |
 | NFSv3 `showmount -e` | MOUNT `EXPORT`: `nfs/ops/mount/export.go` | `ListShares` | the sort by export path and the cut of the list to its bound ([RFC 21 §6.3](rfc-21-nfs.md#6.3%20MOUNT)) |
 | NFSv3 `umount` | MOUNT `UMNT`, `UMNTALL`, `DUMP`: `nfs/ops/mount/umnt.go`, `dump.go` | none: answered success, or an empty list | nothing — no mount table ([RFC 17 §4.9](rfc-17-vfs.md#4.9%20Shares%2C%20mounts%20and%20trees)) |
 | NFSv4 mount | `PUTROOTFH`: `nfs/ops/v4/putrootfh.go`; then `LOOKUP`s | `Root` with the zero `ShareRef` (the pseudo-root), then `Lookup` | the compound's current filehandle (§2.2) |

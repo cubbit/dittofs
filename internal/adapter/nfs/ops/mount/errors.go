@@ -20,15 +20,19 @@ func errorTable() *core.ErrorTable {
 	ioErr := status(wire.MNT3ErrIO)
 
 	return protocol.ErrorTable(core.Status(wire.StatusAccept|wire.AcceptSystemErr),
-		// decision: MNT of a path no share has is MNT3ERR_ACCES, as knfsd
-		// answers any path it does not export, and so is a share being
-		// removed or retired, whose path no longer mounts: the client is told
-		// the path is not exported to it, the same answer a refused one gets,
-		// so MNT shows no difference between a path never shared and one it
-		// may not mount. RFC 1813 section 5.1.5 sets no per-procedure table,
-		// so MNT3ERR_NOENT is as allowed. Overturned if a supported client is
-		// shown to treat ACCES worse than NOENT on a mistyped path.
-		core.ErrorRow{Err: vfs.ErrNotFound, Status: acces},
+		// A name below a share's path that its directory does not hold. A
+		// path no share's path prefixes never reaches here: MNT answers it
+		// ErrAccess itself.
+		core.ErrorRow{Err: vfs.ErrNotFound, Status: status(wire.MNT3ErrNoEnt)},
+		// decision: a share being removed or retired is MNT3ERR_ACCES, as
+		// knfsd answers any path it does not export and as MNT answers a path
+		// no share's path prefixes: its path no longer mounts, and the client
+		// is told the path is not exported to it, the same answer a refused
+		// one gets, so MNT shows no difference between a path never shared
+		// and one it may not mount. RFC 1813 section 5.1.5 sets no
+		// per-procedure table, so MNT3ERR_NOENT is as allowed. Overturned if a
+		// supported client is shown to treat ACCES worse than NOENT on a
+		// mistyped path.
 		core.ErrorRow{Err: vfs.ErrStale, Status: acces},
 		core.ErrorRow{Err: vfs.ErrAccess, Status: acces},
 		core.ErrorRow{Err: vfs.ErrNotDir, Status: status(wire.MNT3ErrNotDir)},
@@ -39,17 +43,20 @@ func errorTable() *core.ErrorTable {
 		// A service not serving, or a store failure it names no other way:
 		// the fault, as everything MOUNT has no status for.
 		core.ErrorRow{Err: vfs.ErrUnavailable, Status: core.Status(wire.StatusAccept | wire.AcceptSystemErr)},
-		// decision: a delay, a quiesced share's, is answered no reply, since
-		// MOUNT has no retry status: the client's RPC layer retransmits until
-		// the quiesce ends, a mount waiting out its RPC timeout per retry.
-		// Overturned if a client is seen giving up on the silence before the
-		// quiesce ends.
-		core.ErrorRow{Err: vfs.ErrDelay, NoReply: true},
+		// decision: a delay MNT's wait did not outlast, a share this node has
+		// not applied yet or a quiesced one, is MNT3ERR_ACCES, as knfsd
+		// answers a path it does not export, which such a path is not yet, or
+		// not for now; so is a reply reservation that waited past its
+		// deadline, and EXPORT answers either an empty list. MOUNT has no
+		// status asking for a retry, and no reply would leave a client over
+		// TCP waiting (see mnt). Overturned if a supported client is found to
+		// retry a mount on another status.
+		core.ErrorRow{Err: vfs.ErrDelay, Status: acces},
 	)
 }
 
-// Receives is what MOUNT's table is handed: the errors MNT's Root and
-// EXPORT's ListShares return, a refused flavour and a failed sign-in among
+// Receives is what MOUNT's table is handed: the errors MNT's Root and Lookup
+// and EXPORT's ListShares return, a refused flavour and a failed sign-in among
 // them, and core's refusals that reach the NFSv3 family (RFC 20 section 7.3,
 // RFC 21 section 11.5). DUMP, UMNT and UMNTALL call no service.
 func Receives() []error {

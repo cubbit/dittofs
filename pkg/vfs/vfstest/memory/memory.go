@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,12 +44,13 @@ type Service struct {
 	Content *contenttest.Memory // the share's content, bound
 	Clock   *sim.TestClock      // open state's and the filesystem's clock, which only a test advances
 
-	keytab  []byte
-	faults  *kvtest.FaultKV // beneath the store, passing every call until a test fails some
-	fs      *ivfs.Filesystem
-	open    *openstate.Table
-	reapply func(testing.TB) // applies the identity server the store's current principals
-	stop    func()           // stops the filesystem, then open state
+	keytab   []byte
+	faults   *kvtest.FaultKV // beneath the store, passing every call until a test fails some
+	unserved *sync.Map       // the shares Unserve made unbound, each an entity.ShareID
+	fs       *ivfs.Filesystem
+	open     *openstate.Table
+	reapply  func(testing.TB) // applies the identity server the store's current principals
+	stop     func()           // stops the filesystem, then open state
 }
 
 // New is a serving filesystem over memory, with the null event sink, drained
@@ -112,7 +114,9 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	content := contenttest.NewOver(wallClock{}, fs.Store)
 	content.Bind(fs.Share.ID)
 	srv := identitymem.WithKeytab(t, fs.Store, keytab)
-	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock})
+	unserved := new(sync.Map)
+	running := func(share entity.ShareID) bool { _, out := unserved.Load(share); return !out }
+	f, err := ivfs.New(ivfs.Deps{Meta: fs.Store, Open: tab, Engine: content, Identity: srv, Auth: srv, Names: srv, Clock: clock, Running: running})
 	must(t, err)
 	must(t, tab.Start(t.Context(), f, f.Admission))
 	stop := func() {
@@ -122,7 +126,7 @@ func over(t testing.TB, fs *metadatatest.FS, keytab []byte, faults *kvtest.Fault
 	}
 	t.Cleanup(stop)
 	must(t, f.Start(t.Context()))
-	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, keytab) }, stop: stop}
+	return &Service{Mutations: vfstest.RecordMutations(f), Store: fs, Content: content, Clock: clock, keytab: keytab, faults: faults, unserved: unserved, fs: f, open: tab, reapply: func(t testing.TB) { identitymem.Reapply(t, srv, fs.Store, keytab) }, stop: stop}
 }
 
 // Restart stops s and answers a new serving filesystem over s's store, as a

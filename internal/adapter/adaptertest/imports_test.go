@@ -71,6 +71,14 @@ var entryFiles = []string{
 	"internal/adapter/smb/dcerpc/srvsvc/netsharegetinfo.go",
 }
 
+// lockServiceDirs are the packages of the handlers a host's lock service
+// reaches, NLM's and NSM's, whose calls the route states under NLMCaps,
+// HostCall among them (RFC 17 section 3.0).
+var lockServiceDirs = []string{
+	"internal/adapter/nfs/ops/nlm",
+	"internal/adapter/nfs/ops/nsm",
+}
+
 // maxLines is the most lines a hand-written adapter file has unless long
 // lists it (RFC 20 §2.5).
 const maxLines = 800
@@ -428,6 +436,34 @@ func entryCalls(rel string, f *ast.File) []string {
 	return found
 }
 
+// lockLookups names each call of Lookup in f, the adapter file rel in dir,
+// when dir is a lock service's package.
+//
+// decision: a lock service's handler calls no Lookup, since admission
+// lowers no minimum for a HostCall Lookup, the walk below a share's root
+// MNT makes, and NLMCaps states HostCall too: an NLM or NSM handler that
+// looked a name up would inherit that exemption. Admission reads the
+// capabilities and the method called, never the program (RFC 17 section
+// 3.0), so this check, as the entry handlers' one for Root, SecInfo and
+// ListShares, is what keeps the exemption MOUNT's. Withdraw it if a lock
+// service must look a name up, and give that call a profile of its own.
+func lockLookups(rel, dir string, f *ast.File) []string {
+	if !slices.ContainsFunc(lockServiceDirs, func(d string) bool { return under(dir, d) }) {
+		return nil
+	}
+	var found []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok {
+			if s, ok := c.Fun.(*ast.SelectorExpr); ok && s.Sel.Name == "Lookup" {
+				found = append(found, rel+": calls "+types.ExprString(s)+", which a HostCall call makes past the share's minimums, from a lock service's handler")
+			}
+		}
+		return true
+	})
+
+	return found
+}
+
 // declaredFuncs is the names of the functions, methods aside, that the
 // package in dir declares in its files other than tests; none where dir
 // holds no package.
@@ -538,6 +574,7 @@ func violations(t *testing.T, root string, long []string) []string {
 		}
 		if adapterFile {
 			found = append(found, entryCalls(rel, parsed)...)
+			found = append(found, lockLookups(rel, dir, parsed)...)
 			// decision: a generated file, recognised by Go's "// Code
 			// generated ... DO NOT EDIT." header and not by its name, is not
 			// counted: its generator's check holds it, failing a change whose
@@ -652,6 +689,8 @@ func TestImportCheckReportsEachSeededViolation(t *testing.T) {
 		"internal/adapter/nfs/ops/v4/lookup.go: calls svc.Root, an entry method, outside the entry handlers' files",
 		"internal/adapter/nfs/ops/v4/lookup.go: calls svc.SecInfo, an entry method, outside the entry handlers' files",
 		"internal/adapter/nfs/ops/v4/lookup.go: calls svc.ListShares, an entry method, outside the entry handlers' files",
+		"internal/adapter/nfs/ops/nlm/lookup.go: calls svc.Lookup, which a HostCall call makes past the share's minimums, from a lock service's handler",
+		"internal/adapter/nfs/ops/nsm/lookup.go: calls svc.Lookup, which a HostCall call makes past the share's minimums, from a lock service's handler",
 		"internal/adapter/core/server.go: 801 lines, over 800 and not on the allowlist",
 		"internal/adapter/core/hold.go: on the allowlist, and no hand-written adapter file over 800 lines: drop its entry",
 		"internal/adapter/core/gone.go: on the allowlist, and no hand-written adapter file over 800 lines: drop its entry",
