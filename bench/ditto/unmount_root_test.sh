@@ -19,7 +19,9 @@
 # kills and unmounts what it started, then takes away the export, the server and its directory,
 # and fails if anything of its own is left.
 #
-# Usage: sudo bench/ditto/unmount_root_test.sh
+# Run by a user other than root, it runs itself again under sudo -n, as a queued job needs.
+#
+# Usage: bench/ditto/unmount_root_test.sh
 
 set -uo pipefail
 
@@ -193,7 +195,11 @@ cleanup() {
 
 # --- What the test needs.
 
-test "$(id -u)" -eq 0 || skip "needs root: it starts knfsd, exports a directory and mounts it"
+if test "$(id -u)" -ne 0; then
+    sudo -n true 2>/dev/null ||
+        skip "needs root, or sudo without a password: it starts knfsd, exports a directory and mounts it"
+    exec sudo -n "$HERE/${BASH_SOURCE[0]##*/}" "$@"
+fi
 for c in rpc.nfsd rpc.mountd exportfs mount.nfs rpcinfo umount timeout; do
     command -v "$c" >/dev/null || skip "no $c on the PATH"
 done

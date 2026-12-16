@@ -198,11 +198,12 @@ Pass when every step is `ok`, each named comparison has a figure at each version
 Every target's mount goes through `force_unmount` (`unmount.sh`): a forced unmount; for an NFS
 mount it could not take, its client shut down through `/sys/fs/nfs/<major:minor>/shutdown` and a
 second forced unmount; then a lazy one. `unmount_test.sh` runs in `lint-repo`. The end-to-end
-check needs root and the kernel's NFS server, so it runs by hand on the host, outside the nightly
-window:
+check needs root and the kernel's NFS server, so it runs on the host outside the nightly window,
+by hand or as a queued job. Run by a user other than root, it runs itself again under `sudo -n`:
 
 ```sh
-sudo bench/ditto/unmount_root_test.sh
+bench/ditto/unmount_root_test.sh
+ditto-run --ref <branch> --script bench/ditto/unmount_root_test.sh   # the same, queued
 ```
 
 It exports a scratch directory under `/var/tmp` from knfsd on 127.0.0.1, mounts it with the
