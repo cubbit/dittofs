@@ -12,10 +12,11 @@ import (
 
 // Versions reports, over [off, off+n), each run with the highest version
 // metadata records over it — its overwrite record, the covering live ref's
-// newest, a committed hole, or a removal not done — and the file's committed
-// size and applied, in one read, for RFC 8 §2.5's metadata reconcile. A file
-// with no File record and no removal not done is ErrStale, the value every
-// Existence read answers for a missing file.
+// newest, a committed hole, a removal not done, or the file's finished
+// removal at and past RemovedFrom — and the file's committed size and applied,
+// in one read, for RFC 8 §2.5's metadata reconcile and RFC 28 §3.3's
+// unnamed-range sweep. A file with no File record and no removal not done is
+// ErrStale, the value every Existence read answers for a missing file.
 func (e Existence) Versions(ctx context.Context, share entity.ShareID, file entity.FileID, off, n int64) (runs []VersionRun, size int64, applied entity.JournalVersion, err error) {
 	err = e.s.kv.View(ctx, func(r kv.Reader) error {
 		runs, size, applied = nil, 0, entity.JournalVersion{}
@@ -33,7 +34,7 @@ func (e Existence) Versions(ctx context.Context, share entity.ShareID, file enti
 			}
 			// The File is gone and a removal is not done: only the removal
 			// bounds what the file held.
-			runs = versionRuns(entity.Extent{Offset: off, Length: n}, nil, nil, nil, ms)
+			runs = versionRuns(entity.Extent{Offset: off, Length: n}, nil, nil, nil, ms, entity.JournalVersion{}, 0)
 			return nil
 		}
 		size, applied = f.Size, f.Applied
@@ -56,16 +57,18 @@ func (e Existence) Versions(ctx context.Context, share entity.ShareID, file enti
 		if len(ms) > 0 {
 			holes, refs, ovs = ms.apply(holes, refs, ovs)
 		}
-		runs = versionRuns(want, holes, refs, ovs, ms)
+		runs = versionRuns(want, holes, refs, ovs, ms, f.RemovedThrough, f.RemovedFrom)
 		return nil
 	})
 	return runs, size, applied, err
 }
 
-// versionRuns cuts e at every record edge and answers the highest version
-// over each piece: a hole's, a covering live ref's newest, an overwrite
-// record's, or a removal not done's. Adjacent pieces of one version merge.
-func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []overwrite, ms masks) []VersionRun {
+// versionRuns cuts e at every record edge and at removedFrom, and answers
+// the highest version over each piece: a hole's, a covering live ref's
+// newest, an overwrite record's, a removal not done's, or a finished
+// removal's RemovedThrough at and past removedFrom. Adjacent pieces of one
+// version merge.
+func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []overwrite, ms masks, removedThrough entity.JournalVersion, removedFrom int64) []VersionRun {
 	rms := slices.Clone(ms)
 	slices.SortFunc(rms, func(a, b entity.Removal) int { return cmp.Compare(a.Extent.Offset, b.Extent.Offset) })
 
@@ -88,6 +91,9 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 	}
 	for _, m := range rms {
 		add(m.Extent)
+	}
+	if !removedThrough.IsZero() && removedFrom > e.Offset && removedFrom < e.End() {
+		cuts = append(cuts, removedFrom)
 	}
 	slices.Sort(cuts)
 	cuts = slices.Compact(cuts)
@@ -117,6 +123,9 @@ func versionRuns(e entity.Extent, holes []hole, refs []entity.ChunkRef, ovs []ov
 			if m.Extent.Contains(piece) {
 				v = entity.MaxVersion(v, m.Version)
 			}
+		}
+		if !removedThrough.IsZero() && piece.Offset >= removedFrom {
+			v = entity.MaxVersion(v, removedThrough)
 		}
 		if n := len(out); n > 0 && out[n-1].Version == v && out[n-1].Offset+out[n-1].Length == piece.Offset {
 			out[n-1].Length += piece.Length
